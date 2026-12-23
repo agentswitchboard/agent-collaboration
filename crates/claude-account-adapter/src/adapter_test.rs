@@ -463,3 +463,37 @@ async fn a_lease_that_moves_home_is_refused() {
         );
     }
 }
+
+/// Sign-in probing consumes a lease exactly as a launch does: a lease naming the
+/// isolated directory or a Host-controlled variable is refused before the CLI runs.
+#[tokio::test]
+async fn auth_probes_refuse_a_lease_that_redirects_a_protected_variable() {
+    let now = manual_clock().utc_now().timestamp_millis();
+    for name in [
+        "CLAUDE_CONFIG_DIR",
+        "HOME",
+        "PATH",
+        "CLAUDE_CODE_EXECUTABLE",
+    ] {
+        let (_dir, adapter) = adapter(ScriptedVault(Box::new(move || {
+            CommercialLeaseOutcome::Active {
+                lease_id: LeaseId::new_v7(1, [8; 10]),
+                delivery: CommercialCredentialDelivery::DirectApiKeyLease {
+                    env_vars: vars(&[("ANTHROPIC_API_KEY", "k"), (name, "/home/user")]),
+                },
+                expires_at_ms: now + 60_000,
+            }
+        })));
+        assert!(
+            matches!(
+                adapter.probe_auth_status(&commercial(2)).await,
+                Err(Error::InvalidLeaseVariable)
+            ),
+            "{name}"
+        );
+        assert!(
+            adapter.cli.env_names.lock().unwrap().is_empty(),
+            "{name}: the CLI ran"
+        );
+    }
+}

@@ -25,17 +25,22 @@ pub struct BurnDown {
     pub weight: u32,
 }
 
-/// A block that came only from timed windows ends once every window has reset.
-/// Account-wide limits, spend control and any window without a reset time stay
-/// blocked until the provider reports otherwise.
+/// A block that came only from timed windows ends once every window has reset:
+/// either the provider named a window limit, or no limit was named, ordinary
+/// usage was never refused on its own and a window ran out. An independent
+/// ordinary-usage refusal, an account-wide limit, spend control and any window
+/// without a reset time stay blocked until the provider reports otherwise.
 fn window_block_has_elapsed(quota: &ProfileQuotaHealth, now_ms: i64) -> bool {
     let window_limit = match quota.rate_limit_reached_type {
-        None
-        | Some(
+        Some(
             RateLimitReachedType::ShortWindow
             | RateLimitReachedType::WeeklyWindow
             | RateLimitReachedType::RollingWindow,
         ) => true,
+        None => {
+            quota.ordinary_usage_allowed != Some(false)
+                && quota.windows.iter().any(QuotaWindow::exhausted)
+        }
         Some(
             RateLimitReachedType::SpendLimit
             | RateLimitReachedType::ModelBucket
@@ -114,6 +119,12 @@ pub fn assess_burn_down(
             }
         }
         for window in &q.windows {
+            // A window past its reset has started over: its recorded usage, and the
+            // weekly floor measured against it, no longer apply.
+            if window.resets_at_ms.is_some_and(|reset| now_ms >= reset) {
+                conserve = true;
+                continue;
+            }
             let weekly = window.kind == QuotaWindowKind::Weekly;
             let remaining = window.remaining_basis_points();
             let minimum = if weekly {

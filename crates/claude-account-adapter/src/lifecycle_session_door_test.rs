@@ -177,7 +177,7 @@ impl Run {
         reach.mark("starting session refuses dispatch");
     }
 
-    fn confirm(&mut self, index: usize, stale: bool, reach: &mut ReachTracker) {
+    fn confirm(&mut self, index: usize, fault: u8, reach: &mut ReachTracker) {
         let Some(ModelPin::Starting(epoch)) = self.model.pins[index] else {
             let epoch = self.model.last_epoch.max(1);
             let spec = self.spec(epoch, self.modes[index].clone());
@@ -189,14 +189,41 @@ impl Run {
             reach.mark("confirm without a starting pin refused");
             return;
         };
-        if stale {
-            let spec = self.spec(epoch + 1, self.modes[index].clone());
+        let session = self.sessions[index].clone();
+        let other = self.sessions[(index + 1) % SESSIONS].clone();
+        let restoring = matches!(self.modes[index], LaunchMode::RestorePinned { .. });
+        let substitute = match (fault, restoring) {
+            (0, _) => None,
+            (1, _) => Some((
+                self.spec(epoch + 1, self.modes[index].clone()),
+                "stale confirm refused",
+            )),
+            (2, true) => Some((
+                self.spec(epoch, LaunchMode::Create),
+                "create spec refused for a pending restore",
+            )),
+            (2 | 3, false) => Some((
+                self.spec(
+                    epoch,
+                    LaunchMode::RestorePinned {
+                        session: session.clone(),
+                    },
+                ),
+                "restore spec refused for a pending create",
+            )),
+            (_, true) => Some((
+                self.spec(epoch, LaunchMode::RestorePinned { session: other }),
+                "restore spec for another session refused",
+            )),
+            (_, false) => None,
+        };
+        if let Some((spec, label)) = substitute {
             assert!(
-                self.owner
-                    .confirm_door_ready(&self.sessions[index], &spec)
-                    .is_err()
+                self.owner.confirm_door_ready(&session, &spec).is_err(),
+                "{label}"
             );
-            reach.mark("stale confirm refused");
+            self.check();
+            reach.mark(label);
             return;
         }
         let spec = self.spec(epoch, self.modes[index].clone());
@@ -293,7 +320,8 @@ fn history(case: &hegel::TestCase, reach: &mut ReachTracker) {
             0 | 1 => run.prepare(index, case.draw(gs::booleans()), reach),
             2 | 3 => run.confirm(
                 index,
-                case.draw(gs::integers::<u8>().max_value(4)) == 0,
+                case.draw(gs::integers::<u8>().max_value(6))
+                    .saturating_sub(3),
                 reach,
             ),
             4 => run.fail(index, reach),
@@ -319,6 +347,9 @@ fn prepared_sessions_never_dispatch_before_their_worker_confirms() {
         "confirm readies the door",
         "confirm joins a ready door",
         "stale confirm refused",
+        "create spec refused for a pending restore",
+        "restore spec refused for a pending create",
+        "restore spec for another session refused",
         "confirm without a starting pin refused",
         "failed start fences its waiters",
         "failed session keeps a ready door",

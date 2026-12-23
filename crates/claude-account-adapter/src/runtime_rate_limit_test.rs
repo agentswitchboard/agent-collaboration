@@ -109,3 +109,35 @@ fn malformed_statuses_are_refused_rather_than_coerced() {
         );
     }
 }
+
+#[test]
+fn a_usage_update_carries_its_rate_limit_status_under_the_claude_meta_key() {
+    let rejected = r#"{"used":1200,"size":200000,"_meta":{"_claude/rateLimit":{"status":"rejected","rateLimitType":"five_hour","resetsAt":60}}}"#;
+    let health = parse_claude_usage_update_rate_limit(rejected, 5)
+        .unwrap()
+        .unwrap();
+    assert_eq!(health.observed_at_ms, 5);
+    assert_eq!(
+        health.rate_limit_reached_type,
+        Some(RateLimitReachedType::ShortWindow)
+    );
+    assert_eq!(health.windows[0].resets_at_ms, Some(60_000));
+    for silent in [
+        r#"{"used":1200,"size":200000}"#,
+        r#"{"used":1,"_meta":{"other":{"status":"rejected"}}}"#,
+    ] {
+        assert_eq!(
+            parse_claude_usage_update_rate_limit(silent, 5).unwrap(),
+            None
+        );
+    }
+    for malformed in [
+        "not json",
+        r#"{"_meta":{"_claude/rateLimit":{"status":"throttled"}}}"#,
+    ] {
+        assert!(matches!(
+            parse_claude_usage_update_rate_limit(malformed, 5),
+            Err(Error::MalformedUsage { .. })
+        ));
+    }
+}

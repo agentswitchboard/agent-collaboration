@@ -282,6 +282,7 @@ where
     ) -> Result<(ClaudeProfileHome, Credentials), Error> {
         let home = self.prepare_door(profile).await?;
         let (_, credentials) = self.credentials(profile).await?;
+        crate::launch_spec::validate_lease_env_entries(&credentials)?;
         Ok((home, credentials))
     }
 

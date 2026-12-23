@@ -342,6 +342,18 @@ impl CollaborationRuntime {
                             service_id: &service_id,
                             provider_store: provider_store.as_ref(),
                             clock: worker_clock.clone(),
+                            claude_cli: provider_launches.iter().find_map(|provider| match provider {
+                                crate::ExternalProviderStartup::Launch(binding)
+                                    if binding.provider
+                                        == collaboration_protocol::ProviderKind::ClaudeCode =>
+                                {
+                                    crate::global_claude_executable::resolve_bound_claude_executable(
+                                        &binding.launch.environment,
+                                    )
+                                }
+                                crate::ExternalProviderStartup::Launch(_)
+                                | crate::ExternalProviderStartup::Unavailable { .. } => None,
+                            }),
                             unenrolled_fixture,
                         },
                     )
@@ -693,11 +705,11 @@ impl CollaborationRuntime {
                 ),
             );
         }
-        for (retirement, description) in provider_retirements {
+        for (retirement, endpoint) in provider_retirements {
             provider_retirement_tasks.spawn(
                 crate::provider_startup_composition::publish_provider_retirement(
                     retirement,
-                    description,
+                    endpoint,
                     endpoint_directory.clone(),
                     worker_clock.clone(),
                 ),

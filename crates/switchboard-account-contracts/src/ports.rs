@@ -115,6 +115,12 @@ pub trait SessionPinStorePort {
         session: &SessionRef,
         profile: AccountProfileId,
     ) -> impl Future<Output = Result<AccountProfileId, AdapterPortError>> + Send;
+    /// The harness whose sessions this session's endpoint runs. A session that is
+    /// not this machine's, or whose endpoint holds no account sessions, is refused.
+    fn session_harness(
+        &self,
+        session: &SessionRef,
+    ) -> impl Future<Output = Result<AccountHarnessKind, AdapterPortError>> + Send;
 }
 
 pub trait AccountDirectoryLockPort {
@@ -139,72 +145,4 @@ pub trait WorkspaceExtensionProjectionPort {
         revision: u64,
         digest: &str,
     ) -> impl Future<Output = Result<ProjectionReport, ProjectionError>> + Send;
-}
-
-/// One opened store may serve the controller and the session pin check alike.
-impl<T: AccountProfileStorePort + Send + Sync> AccountProfileStorePort for std::sync::Arc<T> {
-    async fn list_profiles(
-        &self,
-        harness: AccountHarnessKind,
-    ) -> Result<Vec<AccountProfile>, AdapterPortError> {
-        self.as_ref().list_profiles(harness).await
-    }
-    async fn set_admin_status(
-        &self,
-        id: AccountProfileId,
-        status: ProfileAdminStatus,
-        updated_at_ms: i64,
-    ) -> Result<(), AdapterPortError> {
-        self.as_ref()
-            .set_admin_status(id, status, updated_at_ms)
-            .await
-    }
-    async fn set_weekly_floor(
-        &self,
-        id: AccountProfileId,
-        floor: Option<WeeklyQuotaFloorBps>,
-        updated_at_ms: i64,
-    ) -> Result<(), AdapterPortError> {
-        self.as_ref()
-            .set_weekly_floor(id, floor, updated_at_ms)
-            .await
-    }
-    async fn record_run_rate_observation(
-        &self,
-        id: ObservationId,
-        profile_id: AccountProfileId,
-        obs: QuotaRunRateObservation,
-        now_ms: i64,
-    ) -> Result<(), AdapterPortError> {
-        self.as_ref()
-            .record_run_rate_observation(id, profile_id, obs, now_ms)
-            .await
-    }
-    async fn prune_run_rate_observations(
-        &self,
-        older_than_ms: i64,
-        limit: u32,
-    ) -> Result<u64, AdapterPortError> {
-        self.as_ref()
-            .prune_run_rate_observations(older_than_ms, limit)
-            .await
-    }
-    async fn load_run_rate_observations(
-        &self,
-        profile_id: AccountProfileId,
-        since_ms: i64,
-    ) -> Result<Vec<QuotaRunRateObservation>, AdapterPortError> {
-        self.as_ref()
-            .load_run_rate_observations(profile_id, since_ms)
-            .await
-    }
-    async fn load_profile(
-        &self,
-        id: AccountProfileId,
-    ) -> Result<Option<AccountProfile>, AdapterPortError> {
-        self.as_ref().load_profile(id).await
-    }
-    async fn save_profile(&self, profile: &AccountProfile) -> Result<(), AdapterPortError> {
-        self.as_ref().save_profile(profile).await
-    }
 }

@@ -272,3 +272,152 @@ async fn a_boot_door_that_failed_cannot_be_confirmed() {
         Some(RuntimeState::Unhealthy { .. })
     ));
 }
+
+type Observed = (AccountProfileId, ProfileQuotaHealth, QuotaUpdateKind, bool);
+
+/// The controller as the coordinator sees it: one selectable profile, and every
+/// quota observation recorded.
+struct ScriptedPool {
+    harness: AccountHarnessKind,
+    requester: PersonId,
+    profile: AccountProfile,
+    observed: std::sync::Mutex<Vec<Observed>>,
+}
+
+impl ScriptedPool {
+    fn new(harness: AccountHarnessKind, profile: AccountProfile) -> Self {
+        Self {
+            harness,
+            requester: person(1),
+            profile,
+            observed: std::sync::Mutex::default(),
+        }
+    }
+    fn observed(&self) -> Vec<Observed> {
+        self.observed.lock().unwrap().clone()
+    }
+}
+
+impl ClaudeSessionPool for ScriptedPool {
+    type Guard = ();
+    type Error = Error;
+    fn harness(&self) -> AccountHarnessKind {
+        self.harness
+    }
+    fn requester(&self) -> &PersonId {
+        &self.requester
+    }
+    async fn select_new(
+        &self,
+        _: &SessionRef,
+        _: Option<AccountProfileId>,
+    ) -> Result<(AccountProfileId, ()), Error> {
+        Ok((self.profile.profile_id, ()))
+    }
+    async fn acquire_pin(&self, _: &SessionRef) -> Result<(AccountProfileId, ()), Error> {
+        Ok((self.profile.profile_id, ()))
+    }
+    async fn load_profile(&self, id: AccountProfileId) -> Result<Option<AccountProfile>, Error> {
+        Ok((id == self.profile.profile_id).then(|| self.profile.clone()))
+    }
+    async fn observe_quota(
+        &self,
+        id: AccountProfileId,
+        health: ProfileQuotaHealth,
+        kind: QuotaUpdateKind,
+        is_load_bearing: bool,
+    ) -> Result<(), Error> {
+        self.observed
+            .lock()
+            .unwrap()
+            .push((id, health, kind, is_load_bearing));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn the_pool_path_prepares_create_and_restore_for_claude_profiles_only() {
+    let (_dir, _clock, coordinator) = coordinator();
+    let profile = personal(1, 1);
+    let one = session("one");
+    let wrong_scope = ScriptedPool::new(AccountHarnessKind::Codex, profile.clone());
+    assert!(matches!(
+        coordinator.select_and_pin(&wrong_scope, &one, None).await,
+        Err(Error::WrongHarness)
+    ));
+    assert_eq!(coordinator.door_state(profile.profile_id).unwrap(), None);
+    let mut codex_profile = profile.clone();
+    codex_profile.harness = AccountHarnessKind::Codex;
+    let stray = ScriptedPool::new(AccountHarnessKind::Claude, codex_profile);
+    assert!(matches!(
+        coordinator.select_and_pin(&stray, &one, None).await,
+        Err(Error::WrongHarness)
+    ));
+    let pool = ScriptedPool::new(AccountHarnessKind::Claude, profile.clone());
+    let (id, spec, ()) = coordinator.select_and_pin(&pool, &one, None).await.unwrap();
+    assert_eq!(
+        (id, spec.mode.clone()),
+        (profile.profile_id, LaunchMode::Create)
+    );
+    coordinator.confirm_launch(&one, &spec).unwrap();
+    coordinator.on_door_crashed(id, spec.epoch).unwrap();
+    _clock.advance(Duration::from_secs(1)).unwrap();
+    let (_, restored, ()) = coordinator.restore_pinned(&pool, &one).await.unwrap();
+    assert_eq!(
+        restored.mode,
+        LaunchMode::RestorePinned {
+            session: one.clone()
+        }
+    );
+}
+
+/// Runtime reports reach the controller as sparse, load-bearing observations; a
+/// usage report without a rate-limit status reaches it not at all.
+#[tokio::test]
+async fn runtime_reports_become_sparse_load_bearing_observations() {
+    let (_dir, clock, coordinator) = coordinator();
+    let profile = personal(1, 1);
+    let pool = ScriptedPool::new(AccountHarnessKind::Claude, profile.clone());
+    let id = profile.profile_id;
+    coordinator
+        .observe_usage_update(&pool, id, r#"{"used":10,"size":100}"#)
+        .await
+        .unwrap();
+    assert!(pool.observed().is_empty());
+    coordinator
+        .observe_usage_update(
+            &pool,
+            id,
+            r#"{"used":10,"_meta":{"_claude/rateLimit":{"status":"rejected","rateLimitType":"seven_day","resetsAt":60}}}"#,
+        )
+        .await
+        .unwrap();
+    coordinator
+        .record_rate_limit_response(
+            &pool,
+            id,
+            br#"{"status":"rejected","rateLimitType":"five_hour"}"#,
+        )
+        .await
+        .unwrap();
+    let observed = pool.observed();
+    assert_eq!(observed.len(), 2);
+    let now = clock.utc_now().timestamp_millis();
+    for (observed_id, health, kind, load_bearing) in observed {
+        assert_eq!(observed_id, id);
+        assert_eq!(health.observed_at_ms, now);
+        assert_eq!(health.ordinary_usage_allowed, Some(false));
+        assert_eq!(kind, QuotaUpdateKind::SparseIncremental);
+        assert!(load_bearing);
+    }
+    assert!(matches!(
+        coordinator
+            .observe_usage_update(
+                &pool,
+                id,
+                r#"{"_meta":{"_claude/rateLimit":{"status":"?"}}}"#
+            )
+            .await,
+        Err(Error::MalformedUsage { .. })
+    ));
+}

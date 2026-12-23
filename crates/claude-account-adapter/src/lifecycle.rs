@@ -77,12 +77,29 @@ impl Drop for Door {
     }
 }
 
+/// What a prepared session launch is for. Only a specification made for the same
+/// purpose can confirm it: a create never stands in for a restore, nor the reverse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchPurpose {
+    Create,
+    RestorePinned,
+}
+impl From<&LaunchMode> for LaunchPurpose {
+    fn from(mode: &LaunchMode) -> Self {
+        match mode {
+            LaunchMode::Create => Self::Create,
+            LaunchMode::RestorePinned { .. } => Self::RestorePinned,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionPin {
     /// Prepared on a door epoch whose worker has not confirmed yet. Never dispatches.
     Starting {
         profile_id: AccountProfileId,
         epoch: DoorEpoch,
+        purpose: LaunchPurpose,
     },
     Live {
         profile_id: AccountProfileId,
@@ -220,9 +237,19 @@ impl ClaudeDoorLifecycleOwner {
 
     fn fence_sessions(&mut self, profile_id: AccountProfileId, epoch: DoorEpoch) {
         for pin in self.sessions.values_mut() {
-            if *pin == (SessionPin::Live { profile_id, epoch })
-                || *pin == (SessionPin::Starting { profile_id, epoch })
-            {
+            let on_epoch = match *pin {
+                SessionPin::Live {
+                    profile_id: pinned,
+                    epoch: at,
+                }
+                | SessionPin::Starting {
+                    profile_id: pinned,
+                    epoch: at,
+                    ..
+                } => pinned == profile_id && at == epoch,
+                SessionPin::NeedsRestorePinned { .. } => false,
+            };
+            if on_epoch {
                 *pin = SessionPin::NeedsRestorePinned { profile_id };
             }
         }
@@ -381,8 +408,14 @@ impl ClaudeDoorLifecycleOwner {
             })
             | None => self.start_door(home)?,
         };
-        self.sessions
-            .insert(session.clone(), SessionPin::Starting { profile_id, epoch });
+        self.sessions.insert(
+            session.clone(),
+            SessionPin::Starting {
+                profile_id,
+                epoch,
+                purpose: mode.into(),
+            },
+        );
         Ok(epoch)
     }
 
@@ -394,7 +427,12 @@ impl ClaudeDoorLifecycleOwner {
         spec: &ClaudeLaunchSpec,
     ) -> Result<ClaudeEpochLivenessHandle, Error> {
         let (profile_id, epoch) = (spec.profile_id, spec.epoch);
-        if self.sessions.get(session) != Some(&SessionPin::Starting { profile_id, epoch }) {
+        let prepared = SessionPin::Starting {
+            profile_id,
+            epoch,
+            purpose: (&spec.mode).into(),
+        };
+        if self.sessions.get(session) != Some(&prepared) {
             return Err(fenced(session, profile_id));
         }
         let mode_matches = match &spec.mode {
@@ -440,7 +478,11 @@ impl ClaudeDoorLifecycleOwner {
         profile_id: AccountProfileId,
         epoch: DoorEpoch,
     ) -> Result<(), Error> {
-        if self.sessions.get(session) != Some(&SessionPin::Starting { profile_id, epoch }) {
+        if !matches!(
+            self.sessions.get(session),
+            Some(SessionPin::Starting { profile_id: pinned, epoch: at, .. })
+                if *pinned == profile_id && *at == epoch
+        ) {
             return Err(fenced(session, profile_id));
         }
         let starting = matches!(

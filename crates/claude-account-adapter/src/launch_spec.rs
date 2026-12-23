@@ -117,11 +117,25 @@ pub(crate) fn validate_variable_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Credentials never set the isolated directory or any variable the Host controls:
-/// a lease that moved `HOME`, `PATH` or `CLAUDE_CODE_EXECUTABLE` could redirect the
-/// profile home or swap the executable.
-pub(crate) fn is_protected_launch_variable(name: &str) -> bool {
-    name == CLAUDE_CONFIG_DIR_ENV || LAUNCH_ENV_ALLOWLIST.contains(&name)
+/// The one check every credential variable passes before any Claude child sees it,
+/// whether it launches the worker or only probes sign-in: a valid name, never the
+/// isolated directory, never a variable the Host controls, never twice.
+pub(crate) fn validate_lease_env_entries(
+    extra_env: &[(String, Zeroizing<String>)],
+) -> Result<(), Error> {
+    for (index, (name, _)) in extra_env.iter().enumerate() {
+        validate_variable_name(name)?;
+        if name == CLAUDE_CONFIG_DIR_ENV
+            || LAUNCH_ENV_ALLOWLIST.contains(&name.as_str())
+            || extra_env
+                .iter()
+                .take(index)
+                .any(|(earlier, _)| earlier == name)
+        {
+            return Err(Error::InvalidLeaseVariable);
+        }
+    }
+    Ok(())
 }
 
 fn set(environment: &mut Vec<(String, String)>, name: &str, value: &str) {
@@ -138,14 +152,10 @@ pub(crate) fn build_launch_spec(
     credential_source: ClaudeCredentialSource,
     credentials: Vec<(String, Zeroizing<String>)>,
 ) -> Result<ClaudeLaunchSpec, Error> {
-    let mut env_overrides = Vec::with_capacity(credentials.len() + 1);
-    for (name, value) in credentials {
-        validate_variable_name(&name)?;
-        if is_protected_launch_variable(&name) || env_overrides.iter().any(|(n, _)| *n == name) {
-            return Err(Error::InvalidLeaseVariable);
-        }
-        env_overrides.push((name, value));
-    }
+    // A lease that moved `HOME`, `PATH` or `CLAUDE_CODE_EXECUTABLE` could redirect
+    // the profile home or swap the executable.
+    validate_lease_env_entries(&credentials)?;
+    let mut env_overrides = credentials;
     let config_dir = home
         .config_dir
         .to_str()

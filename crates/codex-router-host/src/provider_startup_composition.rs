@@ -70,11 +70,18 @@ impl ExternalProviderStartup {
     }
 }
 
+/// An endpoint to mark unavailable when its provider process retires, with the
+/// account door that retires with it.
+pub(crate) struct RetiringEndpoint {
+    description: EndpointDescription,
+    claude: Option<crate::claude_account_startup::RetiringClaudeDoor>,
+}
+
 pub(crate) struct ProviderStartupComposition {
     pub supervisor: Option<Arc<ExternalProviderSupervisor>>,
     pub hub: Option<Arc<ProviderSessionEventHub>>,
     pub endpoints: Vec<EndpointDescription>,
-    pub retirements: Vec<(CancellationToken, EndpointDescription)>,
+    pub retirements: Vec<(CancellationToken, RetiringEndpoint)>,
     /// Started keep-warm endpoints and any local fallback setting.
     pub cache_warm_endpoints: Vec<(ProviderKind, EndpointRef, Option<crate::CacheWarmSetting>)>,
 }
@@ -155,8 +162,12 @@ pub(crate) async fn compose_provider_startup(
                 let claude_account = if binding.provider == ProviderKind::ClaudeCode
                     && let Some(accounts) = &harness_accounts
                 {
-                    match start_claude_under_account(accounts, account_owner.as_ref(), &mut launch)
-                        .await
+                    match crate::claude_account_startup::start_claude_under_account(
+                        accounts,
+                        account_owner.as_ref(),
+                        &mut launch,
+                    )
+                    .await
                     {
                         Ok(spec) => Some((accounts, spec)),
                         Err(reason) => {
@@ -284,6 +295,7 @@ pub(crate) async fn compose_provider_startup(
                     )
                     .await
                 };
+                let mut claude_door = None;
                 // The account door becomes ready only once its worker initialized.
                 if let Some((accounts, spec)) = &claude_account {
                     let ready = match &runtime {
@@ -310,6 +322,14 @@ pub(crate) async fn compose_provider_startup(
                             )?);
                             continue;
                         }
+                    } else if let Some(owner) = account_owner.clone() {
+                        claude_door = Some(crate::claude_account_startup::retiring_claude_door(
+                            accounts,
+                            owner,
+                            spec,
+                            hub.as_ref(),
+                            String::from(binding.endpoint_id.clone()),
+                        ));
                     }
                 }
                 match runtime {
@@ -403,7 +423,13 @@ pub(crate) async fn compose_provider_startup(
                             || runtime.retirement(),
                             ProfileLaunch::endpoint_retirement,
                         );
-                        retirements.push((retirement, description.clone()));
+                        retirements.push((
+                            retirement,
+                            RetiringEndpoint {
+                                description: description.clone(),
+                                claude: claude_door.take(),
+                            },
+                        ));
                         endpoints.push(description);
                         let mut primary = runtime.into_binding(identity.clone());
                         primary.profile = first;
@@ -457,28 +483,6 @@ pub(crate) async fn compose_provider_startup(
     })
 }
 
-/// Put the boot Claude launch under one of the owner's managed profiles: the
-/// profile's cleared, allowlisted environment replaces the ambient one before the
-/// launch is qualified. Its door stays Starting until the worker initializes.
-async fn start_claude_under_account(
-    accounts: &crate::HarnessAccountsRuntime,
-    owner: Option<&workspace_ids::PersonId>,
-    launch: &mut crate::ExternalProviderLaunch,
-) -> Result<claude_account_adapter::ClaudeLaunchSpec, String> {
-    let owner = owner.ok_or("this Mac's enrollment names no owner")?;
-    let spec = accounts
-        .prepare_claude_startup_launch(owner)
-        .await
-        .map_err(|error| error.to_string())?;
-    if let Err(error) = crate::apply_claude_launch_spec(launch, &spec) {
-        if let Err(failed) = accounts.fail_claude_door_start(spec.profile_id, spec.epoch) {
-            tracing::warn!(%failed, "the Claude account door could not record its failed start");
-        }
-        return Err(error.to_string());
-    }
-    Ok(spec)
-}
-
 fn provider_startup_failure_reason(
     executable: &str,
     error: &crate::ExternalProviderRuntimeError,
@@ -521,11 +525,17 @@ fn observed_at(clock: &dyn router_clock::RuntimeClock) -> io::Result<Observation
 
 pub(crate) async fn publish_provider_retirement(
     retirement: CancellationToken,
-    mut description: EndpointDescription,
+    endpoint: RetiringEndpoint,
     directory: collaboration_runtime::EndpointDirectory,
     clock: Arc<dyn router_clock::RuntimeClock>,
 ) -> io::Result<()> {
     retirement.cancelled().await;
+    let RetiringEndpoint {
+        mut description,
+        claude,
+    } = endpoint;
+    // The worker is gone: its account epoch ends before the endpoint says so.
+    drop(claude);
     description.availability = EndpointAvailability::Unavailable {
         observed_at: observed_at(clock.as_ref())?,
         reason: text("provider process retired")?,

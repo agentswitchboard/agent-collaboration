@@ -24,6 +24,8 @@ type RuntimeOverride = (PrincipalHealth, bool, Option<i64>);
 struct Fixture {
     profiles: Mutex<BTreeMap<Id, AccountProfile>>,
     pins: Mutex<BTreeMap<SessionRef, Id>>,
+    /// Each session's endpoint harness; a session not listed runs Codex.
+    session_harnesses: Mutex<BTreeMap<SessionRef, Harness>>,
     samples: Mutex<Vec<(Id, Observation)>>,
     events: Mutex<Vec<Event>>,
     probe_errors: Mutex<BTreeMap<Id, Error>>,
@@ -136,6 +138,16 @@ impl SessionPinStorePort for Ports {
             .unwrap()
             .entry(session.clone())
             .or_insert(profile))
+    }
+    async fn session_harness(&self, session: &SessionRef) -> Result<Harness, Error> {
+        Ok(self
+            .0
+            .session_harnesses
+            .lock()
+            .unwrap()
+            .get(session)
+            .copied()
+            .unwrap_or(Harness::Codex))
     }
 }
 impl AccountRouterHookPort for Ports {
@@ -264,6 +276,9 @@ async fn add(ports: &Ports, scope: &ExhaustionScope, key: u8) -> Id {
 
 #[path = "cache_warm_test.rs"]
 mod cache_warm_tests;
+
+#[path = "harness_binding_test.rs"]
+mod harness_binding_tests;
 
 #[tokio::test]
 async fn sixth_harness_balances_concurrent_creates_and_never_reselects_a_pin() {
@@ -576,11 +591,13 @@ async fn shared_controller_observes_quota_and_publishes_health_to_other_handles(
     let observer = Arc::clone(&controller);
     let target = session(&own, "after-observation");
     let request = personal_pool(&person, &own);
+    assert_eq!(controller.quota_health(id).unwrap(), None);
     let observed = observer.observe_quota(&request, id, quota(100), Kind::AuthoritativeFull, true);
     fn assert_send<T: Send>(_: &T) {}
     assert_send(&observed);
     observed.await.unwrap();
     assert_eq!(ports.0.samples.lock().unwrap().len(), 1);
+    assert_eq!(controller.quota_health(id).unwrap(), Some(quota(100)));
     assert!(matches!(
         controller
             .select_and_pin_new_session(&request, &target, None, true)

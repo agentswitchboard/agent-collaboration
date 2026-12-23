@@ -293,6 +293,7 @@ mod account_exhaustion_notice_bridge;
 pub use account_exhaustion_notice_bridge::{
     AccountExhaustionNoticeBridge, MessageUnitExhaustionDelivery,
 };
+mod claude_account_startup;
 mod harness_accounts_claude;
 mod harness_accounts_composition;
 mod harness_warm_account_pin_gate;

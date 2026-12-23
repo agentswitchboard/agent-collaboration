@@ -84,11 +84,8 @@ impl NativeClaudeCli {
                 command.env(name, value);
             }
         }
+        crate::launch_spec::validate_lease_env_entries(extra_env)?;
         for (name, value) in extra_env {
-            crate::launch_spec::validate_variable_name(name)?;
-            if name == CLAUDE_CONFIG_DIR_ENV {
-                return Err(Error::InvalidLeaseVariable);
-            }
             command.env(name, value.as_str());
         }
         command.env(CLAUDE_CONFIG_DIR_ENV, config_dir);

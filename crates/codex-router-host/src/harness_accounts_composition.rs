@@ -169,7 +169,7 @@ impl AccountAdapterRegistry for HostAccountAdapterRegistry {
 }
 
 pub struct HarnessAccountsRuntime<R = HostAccountAdapterRegistry, H = Hooks> {
-    controller: AccountController<Arc<AccountStore>, ProviderSessionAccountPinStore, H, R>,
+    controller: AccountController<AccountStore, ProviderSessionAccountPinStore, H, R>,
     pub(crate) pins: ProviderSessionAccountPinStore,
     homes: CodexHomeManager,
     adapter: Arc<Adapter>,
@@ -207,6 +207,7 @@ fn open_harness_token_custody(root: PathBuf, now_ms: i64) -> Result<OpenedCustod
 async fn compose_claude(
     root: &Path,
     default_claude_home: PathBuf,
+    claude_cli: PathBuf,
     clock: Arc<dyn RuntimeClock>,
 ) -> std::io::Result<ClaudeCoordinator> {
     let custody_root = root.join(HARNESS_TOKEN_CUSTODY);
@@ -220,7 +221,7 @@ async fn compose_claude(
         root,
         default_claude_home,
         NativeClaudeCli::new(
-            PathBuf::from(CLAUDE_EXECUTABLE),
+            claude_cli,
             clock.clone(),
             Duration::from_secs(10),
             claude_launch_ambient(),
@@ -239,6 +240,7 @@ async fn compose_claude(
 }
 
 impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime<R, H> {
+    /// Accounts whose Claude sign-in probes run `claude` from the Host's PATH.
     pub async fn compose(
         root: &Path,
         default_home: &Path,
@@ -248,13 +250,37 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         hooks: H,
         registry: impl FnOnce(HostAccountAdapters) -> R,
     ) -> std::io::Result<Self> {
-        let store = Arc::new(
-            AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
-                .await
-                .map_err(std::io::Error::other)?,
-        );
-        // The pin check reads profile harnesses through this same opened store.
-        pins.bind_profiles(store.clone())
+        Self::compose_with_claude_cli(
+            root,
+            default_home,
+            default_claude_home,
+            PathBuf::from(CLAUDE_EXECUTABLE),
+            clock,
+            pins,
+            hooks,
+            registry,
+        )
+        .await
+    }
+
+    /// Accounts whose Claude sign-in probes run `claude_cli`, the executable the
+    /// Claude worker itself runs.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "composition passes each root, executable and port explicitly"
+    )]
+    pub async fn compose_with_claude_cli(
+        root: &Path,
+        default_home: &Path,
+        default_claude_home: &Path,
+        claude_cli: PathBuf,
+        clock: Arc<dyn RuntimeClock>,
+        pins: ProviderSessionAccountPinStore,
+        hooks: H,
+        registry: impl FnOnce(HostAccountAdapters) -> R,
+    ) -> std::io::Result<Self> {
+        let store = AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
+            .await
             .map_err(std::io::Error::other)?;
         let homes = CodexHomeManager::for_router_root(root, default_home.to_owned())
             .map_err(std::io::Error::other)?;
@@ -267,8 +293,15 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             false,
             Duration::from_secs(900),
         ));
-        let claude =
-            Arc::new(compose_claude(root, default_claude_home.to_owned(), clock.clone()).await?);
+        let claude = Arc::new(
+            compose_claude(
+                root,
+                default_claude_home.to_owned(),
+                claude_cli,
+                clock.clone(),
+            )
+            .await?,
+        );
         let lifecycle = Arc::new(Mutex::new(AppServerLifecycleOwner::new(
             clock.clone(),
             Duration::from_secs(1),
@@ -303,7 +336,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
 
     pub fn controller(
         &self,
-    ) -> &AccountController<Arc<AccountStore>, ProviderSessionAccountPinStore, H, R> {
+    ) -> &AccountController<AccountStore, ProviderSessionAccountPinStore, H, R> {
         &self.controller
     }
 
@@ -316,9 +349,6 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         if request.scope.harness != AccountHarnessKind::Codex {
             return Err(ControllerError::OutsideScope.into());
         }
-        self.pins
-            .require_session_harness(session, AccountHarnessKind::Codex)
-            .await?;
         let (id, guard) = self
             .controller
             .select_and_pin_new_session(request, session, previous, true)
@@ -336,9 +366,6 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         if request.scope.harness != AccountHarnessKind::Codex {
             return Err(ControllerError::OutsideScope.into());
         }
-        self.pins
-            .require_session_harness(session, AccountHarnessKind::Codex)
-            .await?;
         let (id, guard) = self
             .controller
             .acquire_pinned_session(request, session, true)
@@ -388,7 +415,6 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .await?
             .map(|profile| profile.harness)
             .ok_or(ControllerError::OutsideScope)?;
-        self.pins.require_session_harness(session, harness).await?;
         match harness {
             AccountHarnessKind::Codex => self
                 .lifecycle
@@ -464,11 +490,13 @@ pub(crate) async fn compose_host_accounts(
     clock: Arc<dyn RuntimeClock>,
     pins: ProviderSessionAccountPinStore,
     hooks: Hooks,
+    claude_cli: Option<PathBuf>,
 ) -> std::io::Result<Arc<HarnessAccountsRuntime>> {
-    HarnessAccountsRuntime::compose(
+    HarnessAccountsRuntime::compose_with_claude_cli(
         root,
         default_home,
         &default_claude_home_beside(default_home)?,
+        claude_cli.unwrap_or_else(|| PathBuf::from(CLAUDE_EXECUTABLE)),
         clock,
         pins,
         hooks,

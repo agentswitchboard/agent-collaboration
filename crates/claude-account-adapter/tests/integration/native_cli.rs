@@ -106,14 +106,32 @@ async fn a_probe_reporting_another_directory_or_bad_json_is_refused() {
         Duration::from_secs(5),
         Vec::new(),
     );
-    let redirect = [(
-        "CLAUDE_CONFIG_DIR".to_owned(),
-        Zeroizing::new("/x".to_owned()),
-    )];
-    assert!(matches!(
-        cli.probe_auth_status(&config, &redirect).await,
-        Err(ClaudeAdapterError::InvalidLeaseVariable)
-    ));
+    // The probe applies the same guard as a launch: neither the isolated directory
+    // nor any Host-controlled variable can be redirected, and the CLI never runs.
+    let record = fixture.base.join("probe-env");
+    let _ = std::fs::remove_file(&record);
+    for name in [
+        "CLAUDE_CONFIG_DIR",
+        "HOME",
+        "PATH",
+        "CLAUDE_CODE_EXECUTABLE",
+    ] {
+        let redirect = [
+            (
+                "ANTHROPIC_API_KEY".to_owned(),
+                Zeroizing::new("k".to_owned()),
+            ),
+            (name.to_owned(), Zeroizing::new("/x".to_owned())),
+        ];
+        assert!(
+            matches!(
+                cli.probe_auth_status(&config, &redirect).await,
+                Err(ClaudeAdapterError::InvalidLeaseVariable)
+            ),
+            "{name}"
+        );
+        assert!(!record.exists(), "{name}: the CLI ran");
+    }
 }
 
 #[tokio::test]

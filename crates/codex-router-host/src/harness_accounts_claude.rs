@@ -1,38 +1,91 @@
 //! Forwards Claude account sessions between the shared controller and the Claude
-//! session coordinator. The coordinator owns the launch sequence and its fences.
+//! session coordinator. The coordinator owns the launch sequence, its fences and
+//! the quota semantics of runtime reports; this file only adapts the controller.
 #![deny(clippy::wildcard_enum_match_arm)]
 use crate::{
     HarnessAccountsError, HarnessAccountsRuntime, harness_accounts_composition::selection_refusal,
 };
 use acp_client_runtime::{ExternalProviderLaunch, LaunchEnvPolicy};
 use claude_account_adapter::{
-    ClaudeAdapterError, ClaudeEpochLivenessHandle, ClaudeLaunchSpec, RuntimeState,
+    ClaudeAdapterError, ClaudeEpochLivenessHandle, ClaudeLaunchSpec, ClaudeSessionPool,
+    PreparedClaudeSession, RuntimeState,
 };
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
-    AccountRouterHookPort, DoorEpoch, LaunchMode, PersonId, ProfileHomeKind, QuotaUpdateKind,
+    AccountRouterHookPort, DoorEpoch, ExhaustionScope, PersonId, ProfileQuotaHealth,
+    QuotaUpdateKind,
 };
 use switchboard_account_controller::{
     AccountAdapterRegistry, ControllerError, PoolRequest, ReservationGuard,
 };
 use workspace_ids::SessionRef;
 
-/// A pinned profile and its prepared, not yet confirmed, launch specification.
-type ClaudeLaunch = (AccountProfileId, ClaudeLaunchSpec, ReservationGuard);
+type ClaudeLaunch = PreparedClaudeSession<ReservationGuard>;
+
+/// The controller, scoped to one request, as the Claude coordinator sees it.
+struct SessionPool<'a, R, H> {
+    runtime: &'a HarnessAccountsRuntime<R, H>,
+    request: &'a PoolRequest<'a>,
+}
+impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> ClaudeSessionPool
+    for SessionPool<'_, R, H>
+{
+    type Guard = ReservationGuard;
+    type Error = HarnessAccountsError;
+    fn harness(&self) -> AccountHarnessKind {
+        self.request.scope.harness
+    }
+    fn requester(&self) -> &PersonId {
+        self.request.requester
+    }
+    async fn select_new(
+        &self,
+        session: &SessionRef,
+        previous: Option<AccountProfileId>,
+    ) -> Result<(AccountProfileId, ReservationGuard), HarnessAccountsError> {
+        self.runtime
+            .controller()
+            .select_and_pin_new_session(self.request, session, previous, true)
+            .await
+            .map_err(|err| selection_refusal(self.request, err))
+    }
+    async fn acquire_pin(
+        &self,
+        session: &SessionRef,
+    ) -> Result<(AccountProfileId, ReservationGuard), HarnessAccountsError> {
+        Ok(self
+            .runtime
+            .controller()
+            .acquire_pinned_session(self.request, session, true)
+            .await?)
+    }
+    async fn load_profile(
+        &self,
+        id: AccountProfileId,
+    ) -> Result<Option<AccountProfile>, HarnessAccountsError> {
+        Ok(self.runtime.controller().store().load_profile(id).await?)
+    }
+    async fn observe_quota(
+        &self,
+        id: AccountProfileId,
+        health: ProfileQuotaHealth,
+        kind: QuotaUpdateKind,
+        is_load_bearing: bool,
+    ) -> Result<(), HarnessAccountsError> {
+        self.runtime
+            .controller()
+            .observe_quota(self.request, id, health, kind, is_load_bearing)
+            .await?;
+        Ok(())
+    }
+}
 
 impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime<R, H> {
-    async fn claude_scope(
-        &self,
-        request: &PoolRequest<'_>,
-        session: &SessionRef,
-    ) -> Result<(), HarnessAccountsError> {
-        if request.scope.harness != AccountHarnessKind::Claude {
-            return Err(ControllerError::OutsideScope.into());
+    fn claude_pool<'a>(&'a self, request: &'a PoolRequest<'a>) -> SessionPool<'a, R, H> {
+        SessionPool {
+            runtime: self,
+            request,
         }
-        Ok(self
-            .pins
-            .require_session_harness(session, AccountHarnessKind::Claude)
-            .await?)
     }
 
     /// The specification the Host's boot Claude worker runs under: one of the
@@ -49,7 +102,6 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         Ok(self.claude.prepare_startup_launch(&profiles, owner).await?)
     }
 
-    /// The boot worker initialized: its door becomes ready.
     pub fn confirm_claude_startup_door_ready(
         &self,
         spec: &ClaudeLaunchSpec,
@@ -57,7 +109,6 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         self.claude.confirm_startup_launch(spec)
     }
 
-    /// The boot worker failed to start: its door backs off.
     pub fn fail_claude_door_start(
         &self,
         id: AccountProfileId,
@@ -66,7 +117,6 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         self.claude.on_door_crashed(id, epoch)
     }
 
-    /// The current lifecycle state of one Claude profile's door, if it has one.
     pub fn claude_door_state(
         &self,
         id: AccountProfileId,
@@ -74,67 +124,27 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         self.claude.door_state(id)
     }
 
-    async fn claude_profile(
-        &self,
-        id: AccountProfileId,
-    ) -> Result<AccountProfile, HarnessAccountsError> {
-        Ok(self
-            .controller()
-            .store()
-            .load_profile(id)
-            .await?
-            .filter(|p| {
-                p.harness == AccountHarnessKind::Claude
-                    && p.home == ProfileHomeKind::ManagedIsolated
-            })
-            .ok_or(ControllerError::OutsideScope)?)
-    }
-
-    /// Pin a new Claude session and prepare its launch. The session dispatches
-    /// only after `confirm_claude_launch`.
     pub async fn select_and_pin_claude_session(
         &self,
         request: &PoolRequest<'_>,
         session: &SessionRef,
         previous: Option<AccountProfileId>,
     ) -> Result<ClaudeLaunch, HarnessAccountsError> {
-        self.claude_scope(request, session).await?;
-        let (id, guard) = self
-            .controller()
-            .select_and_pin_new_session(request, session, previous, true)
+        self.claude
+            .select_and_pin(&self.claude_pool(request), session, previous)
             .await
-            .map_err(|err| selection_refusal(request, err))?;
-        let profile = self.claude_profile(id).await?;
-        let spec = self
-            .claude
-            .prepare_launch(&profile, request.requester, session, LaunchMode::Create)
-            .await?;
-        Ok((id, spec, guard))
     }
 
-    /// Restore only onto the session's durable pin. An unusable pin is refused, never re-selected.
     pub async fn restore_pinned_claude_session(
         &self,
         request: &PoolRequest<'_>,
         session: &SessionRef,
     ) -> Result<ClaudeLaunch, HarnessAccountsError> {
-        self.claude_scope(request, session).await?;
-        let (id, guard) = self
-            .controller()
-            .acquire_pinned_session(request, session, true)
-            .await?;
-        let profile = self.claude_profile(id).await?;
-        let mode = LaunchMode::RestorePinned {
-            session: session.clone(),
-        };
-        let spec = self
-            .claude
-            .prepare_launch(&profile, request.requester, session, mode)
-            .await?;
-        Ok((id, spec, guard))
+        self.claude
+            .restore_pinned(&self.claude_pool(request), session)
+            .await
     }
 
-    /// The worker started and holds the session: from now on it may dispatch.
     pub fn confirm_claude_launch(
         &self,
         session: &SessionRef,
@@ -143,7 +153,6 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         self.claude.confirm_launch(session, spec)
     }
 
-    /// The worker or the session inside it failed to start.
     pub fn fail_claude_launch(
         &self,
         session: &SessionRef,
@@ -169,28 +178,45 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         self.claude.validate_prompt_dispatch(session, id, epoch)
     }
 
-    /// Feed one runtime rate-limit status (the `_claude/rateLimit` payload) for a
-    /// profile into its health. A rejection blocks the profile at once, so the next
-    /// selection fails over; an allowed status never clears a block by itself.
-    /// The controller's refresh request is not acted on: the Claude CLI has no
-    /// authoritative usage read to confirm a recovery with.
     pub async fn record_claude_rate_limit_response(
         &self,
         request: &PoolRequest<'_>,
         id: AccountProfileId,
         payload: &[u8],
     ) -> Result<(), HarnessAccountsError> {
-        let health = self.claude.runtime_rate_limit_health(payload)?;
-        self.controller()
-            .observe_quota(
-                request,
-                id,
-                health,
-                QuotaUpdateKind::SparseIncremental,
-                true,
-            )
-            .await?;
-        Ok(())
+        self.claude
+            .record_rate_limit_response(&self.claude_pool(request), id, payload)
+            .await
+    }
+
+    /// A usage report from the boot Claude worker, which runs under profile `id`
+    /// on the owner's behalf: the request is the owner's, scoped to that profile.
+    pub async fn observe_claude_usage_update(
+        &self,
+        owner: &PersonId,
+        id: AccountProfileId,
+        usage_json: &str,
+    ) -> Result<(), HarnessAccountsError> {
+        let profile = self
+            .controller()
+            .store()
+            .load_profile(id)
+            .await?
+            .ok_or(ControllerError::OutsideScope)?;
+        let scope = ExhaustionScope {
+            harness: AccountHarnessKind::Claude,
+            machine_id: self.pins.machine.clone(),
+            eligibility: profile.credential,
+        };
+        let request = PoolRequest {
+            scope: &scope,
+            requester: owner,
+            limit_id: None,
+            active_sessions: &[],
+        };
+        self.claude
+            .observe_usage_update(&self.claude_pool(&request), id, usage_json)
+            .await
     }
 }
 

@@ -105,6 +105,24 @@ pub fn parse_claude_rate_limit_info(
     }
 }
 
+/// Read the rate-limit status, if any, out of one serialized ACP `UsageUpdate`. A
+/// usage report without `_meta["_claude/rateLimit"]` says nothing about limits.
+pub fn parse_claude_usage_update_rate_limit(
+    usage_json: &str,
+    observed_at_ms: i64,
+) -> Result<Option<ProfileQuotaHealth>, Error> {
+    let usage: serde_json::Value =
+        serde_json::from_str(usage_json).map_err(|_| malformed("not a usage update"))?;
+    let Some(status) = usage
+        .get("_meta")
+        .and_then(|meta| meta.get(CLAUDE_RATE_LIMIT_META_KEY))
+    else {
+        return Ok(None);
+    };
+    let bytes = serde_json::to_vec(status).map_err(|_| malformed("not a rate-limit status"))?;
+    parse_claude_rate_limit_info(&bytes, observed_at_ms).map(Some)
+}
+
 #[cfg(test)]
 #[path = "runtime_rate_limit_test.rs"]
 mod tests;

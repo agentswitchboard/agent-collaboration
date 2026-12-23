@@ -105,6 +105,18 @@ impl<
     pub fn store(&self) -> &Store {
         &self.store
     }
+    /// The merged quota health last observed for a profile, if any was.
+    pub fn quota_health(
+        &self,
+        id: AccountProfileId,
+    ) -> Result<Option<ProfileQuotaHealth>, ControllerError> {
+        Ok(self
+            .health
+            .lock()
+            .map_err(|_| AdapterPortError::Unavailable)?
+            .get(&id)
+            .and_then(|health| health.quota.clone()))
+    }
     pub fn load_snapshot_for(
         &self,
         id: AccountProfileId,
@@ -305,6 +317,44 @@ impl<
         Ok(())
     }
 
+    /// A session takes profiles only from the harness its own endpoint runs.
+    async fn require_session_harness(
+        &self,
+        session: &SessionRef,
+        harness: switchboard_account_contracts::AccountHarnessKind,
+    ) -> Result<(), ControllerError> {
+        if self.pins.session_harness(session).await? != harness {
+            return Err(AdapterPortError::NotSupported.into());
+        }
+        Ok(())
+    }
+
+    async fn require_profile_harness(
+        &self,
+        id: AccountProfileId,
+        harness: switchboard_account_contracts::AccountHarnessKind,
+    ) -> Result<(), ControllerError> {
+        match self.store.load_profile(id).await? {
+            Some(profile) if profile.harness == harness => Ok(()),
+            Some(_) => Err(AdapterPortError::NotSupported.into()),
+            None => Err(ControllerError::OutsideScope),
+        }
+    }
+
+    /// The session's durable pin. A stored pin naming another harness's profile is
+    /// refused, never honoured.
+    async fn harness_pin(
+        &self,
+        session: &SessionRef,
+    ) -> Result<Option<AccountProfileId>, ControllerError> {
+        let Some(pin) = self.pins.pinned_profile(session).await? else {
+            return Ok(None);
+        };
+        let harness = self.pins.session_harness(session).await?;
+        self.require_profile_harness(pin, harness).await?;
+        Ok(Some(pin))
+    }
+
     pub async fn select_and_pin_new_session(
         &self,
         request: &PoolRequest<'_>,
@@ -315,7 +365,9 @@ impl<
         if session.machine_id != request.scope.machine_id || !request.authorized() {
             return Err(ControllerError::OutsideScope);
         }
-        if let Some(pin) = self.pins.pinned_profile(session).await? {
+        self.require_session_harness(session, request.scope.harness)
+            .await?;
+        if let Some(pin) = self.harness_pin(session).await? {
             return self.acquire(request, session, pin, is_load_bearing).await;
         }
         let now = self.now();
@@ -351,6 +403,11 @@ impl<
             }
         };
         let winner = self.pins.pin_if_absent(session, id).await?;
+        if winner != id {
+            // A competing writer won: its profile must also run this session's harness.
+            self.require_profile_harness(winner, request.scope.harness)
+                .await?;
+        }
         let result = if winner != id {
             drop(guard);
             self.acquire(request, session, winner, is_load_bearing)
@@ -394,9 +451,10 @@ impl<
         if session.machine_id != request.scope.machine_id || !request.authorized() {
             return Err(ControllerError::OutsideScope);
         }
+        self.require_session_harness(session, request.scope.harness)
+            .await?;
         let pin = self
-            .pins
-            .pinned_profile(session)
+            .harness_pin(session)
             .await?
             .ok_or(ControllerError::OutsideScope)?;
         self.acquire(request, session, pin, is_load_bearing).await
@@ -411,9 +469,10 @@ impl<
         if session.machine_id != request.scope.machine_id || !request.authorized() {
             return Err(ControllerError::OutsideScope);
         }
+        self.require_session_harness(session, request.scope.harness)
+            .await?;
         let id = self
-            .pins
-            .pinned_profile(session)
+            .harness_pin(session)
             .await?
             .ok_or(ControllerError::OutsideScope)?;
         let profile = self
@@ -433,7 +492,7 @@ impl<
         if &session.machine_id != machine_id {
             return Err(ControllerError::OutsideScope);
         }
-        let Some(pin) = self.pins.pinned_profile(session).await? else {
+        let Some(pin) = self.harness_pin(session).await? else {
             return Ok(None);
         };
         let profile = self
@@ -549,10 +608,16 @@ impl<
         } = error;
         let mut affected = BTreeSet::new();
         for session in request.active_sessions {
-            if session.machine_id == request.scope.machine_id
-                && let Some(pin) = self.pins.pinned_profile(session).await?
-                && pool.iter().any(|c| c.profile_id == pin)
-            {
+            if session.machine_id != request.scope.machine_id {
+                continue;
+            }
+            // A stray pin naming another harness's profile is not this pool's session.
+            let pin = match self.harness_pin(session).await {
+                Ok(pin) => pin,
+                Err(ControllerError::Port(AdapterPortError::NotSupported)) => None,
+                Err(error) => return Err(error),
+            };
+            if pin.is_some_and(|pin| pool.iter().any(|c| c.profile_id == pin)) {
                 affected.insert(session.clone());
             }
         }
