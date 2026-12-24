@@ -1,0 +1,297 @@
+//! A v0.1.254 log before the title index and the archive request marker.
+use crate::session_log_fixtures::{AT_MS, event_with_request};
+use serde_json::json;
+use switchboard_session_log::{
+    BodyBlobRead, CommandEndOutcome, CommandEvent, CommandReceipt, PlacedUnseenPrompt, PromptVerb,
+    QueuePauseReason, ReceiptAction, SessionLogDecodeError, SessionLogEventPayload,
+    SessionLogGroupMember, SessionLogKey, SessionLogMemberOutcome, SessionLogStore,
+    SessionLogStoreError, StoredTitle, WaitingState,
+};
+use switchboard_session_payloads::CommandRefusalCode;
+
+mod released_rows;
+use released_rows::{
+    BLOB, DAMAGED, EventRow, GOOD, RECEIPTS, SENDER, TITLE, id, inline_part, large_part,
+    released_events, write_released_log,
+};
+
+async fn check_receipts_and_answers(
+    store: &mut SessionLogStore,
+    key: &SessionLogKey,
+    expected: &[EventRow],
+) {
+    let head = store.head(key).await.expect("read head").expect("history");
+    assert_eq!(head.session_log_id, id(GOOD));
+    assert_eq!(head.history_id.as_str(), id(GOOD + 1));
+    assert_eq!(head.newest_event_number, 37);
+    let events = store
+        .events_after(&head.history_id, 0, 100)
+        .await
+        .expect("all events");
+    assert_eq!(events.len(), expected.len());
+    for (index, (event, (request, body))) in events.iter().zip(expected).enumerate() {
+        let number = u32::try_from(index).expect("offset") + 1;
+        assert_eq!(event.event_number, u64::from(number));
+        assert_eq!(event.event_id.as_str(), id(GOOD + 100 + number));
+        assert_eq!(event.history_id, head.history_id);
+        assert_eq!(event.record.format_version, 1);
+        assert_eq!(event.record.encoding, "plainJson");
+        assert_eq!(event.record.request_id, id(*request));
+        assert_eq!(
+            serde_json::to_value(&event.record.payload).expect("decoded event"),
+            *body,
+            "event {number}"
+        );
+    }
+
+    for &(request, state, first, last, turn, refusal) in RECEIPTS {
+        let request_id = id(request);
+        let row = store
+            .receipt(key, &request_id)
+            .await
+            .expect("read receipt")
+            .expect("saved receipt");
+        assert_eq!(row.request_id, request_id);
+        assert_eq!(row.sender_person_id, SENDER);
+        assert_eq!(
+            row.content_sha256,
+            (state != "retired").then(|| "a".repeat(64))
+        );
+        assert_eq!(json!(row.state), state);
+        assert_eq!(row.receipt_event_number, u64::from(first));
+        assert_eq!(row.latest_event_number, u64::from(last));
+        assert_eq!(row.turn_id, turn.map(id));
+        assert_eq!(json!(row.refusal), json!(refusal));
+
+        // v0.1.254 switchboard-session-command-service/src/saved_answer.rs
+        // replays these events in order, including the title or queue action.
+        let answer = store
+            .request_events(key, &request_id)
+            .await
+            .expect("saved answer");
+        let original: Vec<_> = events
+            .iter()
+            .filter(|event| event.record.request_id == request_id)
+            .cloned()
+            .collect();
+        assert!(!original.is_empty());
+        assert_eq!(answer, original, "request {request}");
+    }
+}
+
+async fn check_prompt_and_title_indexes(store: &mut SessionLogStore, key: &SessionLogKey) {
+    let waiting = store.waiting_prompts(key).await.expect("waiting list");
+    assert_eq!(
+        waiting,
+        store
+            .rebuild_waiting_prompts_from_log(key)
+            .await
+            .expect("fold")
+    );
+    assert_eq!(waiting.len(), 3);
+    for (entry, (request, order, version, state, number, part)) in waiting.iter().zip([
+        (14, 1, 2, WaitingState::Queued, 32, inline_part()),
+        (16, 2, 1, WaitingState::Queued, 36, large_part()),
+        (17, 3, 1, WaitingState::Paused, 37, inline_part()),
+    ]) {
+        assert_eq!(entry.request_id.as_str(), id(request));
+        assert_eq!(
+            (
+                entry.order,
+                entry.version,
+                entry.state,
+                entry.queued_event_number
+            ),
+            (order, version, state, number)
+        );
+        assert_eq!(
+            json!(entry.prompt),
+            json!({"verb":{"kind":"queue"},"parts":[part],"expiresAtMs":1900000000000_u64})
+        );
+        assert_eq!(
+            json!(entry.authority),
+            json!({"personId":SENDER,"workspaces":[]})
+        );
+    }
+    let placed = store.placed_unseen_prompts(key).await.expect("placed");
+    assert_eq!(
+        placed,
+        vec![PlacedUnseenPrompt {
+            request_id: id(3),
+            verb: PromptVerb::Start { auto: true },
+            turn_id: id(303).parse().expect("turn"),
+            user_item_id: id(403).parse().expect("item"),
+        }]
+    );
+    let title = StoredTitle {
+        session_key: key.clone(),
+        title: TITLE.into(),
+        title_event_number: 15,
+        central_published_event_number: None,
+    };
+    assert_eq!(
+        store.latest_title(key).await.expect("latest"),
+        Some(title.clone())
+    );
+    assert_eq!(
+        store.unpublished_titles().await.expect("unpublished"),
+        vec![title]
+    );
+    let body = store
+        .read_body_blob(key, &BLOB.parse().expect("blob"), 0, None)
+        .await
+        .expect("large body");
+    assert!(
+        matches!(body,BodyBlobRead::Bytes{total_bytes:1_000_000,bytes} if bytes==vec![b'a';1_000_000])
+    );
+}
+
+async fn save_commands(
+    store: &mut SessionLogStore,
+    key: &SessionLogKey,
+    request: &str,
+    commands: Vec<CommandEvent>,
+) {
+    let events = commands
+        .into_iter()
+        .map(|command| {
+            event_with_request(store, request, SessionLogEventPayload::Command { command })
+        })
+        .collect();
+    let outcomes = store
+        .commit_group(
+            &[SessionLogGroupMember::Events {
+                session_key: key.clone(),
+                events,
+            }],
+            AT_MS,
+        )
+        .await
+        .expect("commit");
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [SessionLogMemberOutcome::EventsSaved { .. }]
+        ),
+        "{outcomes:?}"
+    );
+}
+
+async fn archive_after_upgrade(store: &mut SessionLogStore, key: &SessionLogKey) {
+    // Follow lifecycle_commands.rs through the public writer. Only an ended
+    // archive may satisfy completed_archive, even with other ended receipts.
+    let archive = id(19);
+    let receipt = CommandReceipt {
+        sender: SENDER.parse().expect("person"),
+        content_sha256: "c".repeat(64).parse().expect("digest"),
+        action: ReceiptAction::Archive,
+    };
+    save_commands(
+        store,
+        key,
+        &archive,
+        vec![
+            CommandEvent::Received { receipt },
+            CommandEvent::Claimed {
+                turn_id: None,
+                admission_id: id(519),
+            },
+        ],
+    )
+    .await;
+    assert_eq!(
+        store.completed_archive(&id(GOOD)).await.expect("claim"),
+        None
+    );
+    save_commands(
+        store,
+        key,
+        "",
+        vec![CommandEvent::QueuePaused {
+            reason: QueuePauseReason::UserInterrupt,
+        }],
+    )
+    .await;
+    for request in [14, 16, 17] {
+        save_commands(
+            store,
+            key,
+            &id(request),
+            vec![CommandEvent::Ended {
+                outcome: CommandEndOutcome::FailedBeforeEffect {
+                    reason: CommandRefusalCode::SessionArchived,
+                },
+            }],
+        )
+        .await;
+    }
+    store
+        .release_body_blob(&BLOB.parse().expect("blob"), AT_MS)
+        .await
+        .expect("release");
+    save_commands(
+        store,
+        key,
+        &archive,
+        vec![CommandEvent::Ended {
+            outcome: CommandEndOutcome::Done,
+        }],
+    )
+    .await;
+    assert!(
+        store
+            .waiting_prompts(key)
+            .await
+            .expect("after archive")
+            .is_empty()
+    );
+    assert_eq!(
+        store.completed_archive(&id(GOOD)).await.expect("archive"),
+        Some(archive)
+    );
+    assert_eq!(
+        store
+            .completed_archive(&id(DAMAGED))
+            .await
+            .expect("other log"),
+        None
+    );
+}
+
+#[tokio::test]
+async fn released_receipts_replay_beside_a_damaged_session_and_only_a_new_archive_counts() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let path = root
+        .path()
+        .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+    let events = released_events();
+    write_released_log(&path, &events).await;
+    let mut store = SessionLogStore::open(&path).await.expect("upgrade log");
+
+    for log in [GOOD, DAMAGED] {
+        assert_eq!(
+            store.completed_archive(&id(log)).await.expect("no archive"),
+            None
+        );
+    }
+    let damaged = SessionLogKey::new("damaged");
+    let good = SessionLogKey::new("good");
+    assert!(matches!(
+        store.placed_unseen_prompts(&damaged).await,
+        Err(SessionLogStoreError::Decode(SessionLogDecodeError::Body(_)))
+    ));
+    assert!(matches!(
+        store.request_events(&damaged, &id(18)).await,
+        Err(SessionLogStoreError::Decode(SessionLogDecodeError::Body(_)))
+    ));
+    assert_eq!(
+        store
+            .sessions_with_placed_prompts()
+            .await
+            .expect("recovery keys"),
+        vec![damaged, good.clone()]
+    );
+    check_receipts_and_answers(&mut store, &good, &events).await;
+    check_prompt_and_title_indexes(&mut store, &good).await;
+    archive_after_upgrade(&mut store, &good).await;
+}
