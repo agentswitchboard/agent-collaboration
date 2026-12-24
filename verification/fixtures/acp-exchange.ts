@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 import { AcpStdio, wireJson } from "./acp-stdio.ts";
 import { field } from "../exact-json.ts";
 
@@ -52,7 +52,9 @@ export class AcpExchange extends AcpStdio {
     this.respond(await this.read("session/new"), { sessionId, ...extra });
   }
   receipt(path: string, value: unknown): void {
-    writeFileSync(path, wireJson(value));
+    const staged = `${path}.${process.pid}.tmp`;
+    writeFileSync(staged, wireJson(value), { flag: "wx" });
+    renameSync(staged, path);
   }
   endTurn(request: Readonly<Record<string, unknown>>, stopReason: string = "end_turn"): void {
     this.respond(request, { stopReason });
