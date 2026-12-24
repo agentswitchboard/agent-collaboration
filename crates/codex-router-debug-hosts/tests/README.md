@@ -1,11 +1,16 @@
 # Debug Host test contracts
 
-The six bin targets enable their colocated unit tests. Run the existing Host
+The seven bin targets enable their colocated unit tests. Run the existing Host
 launcher unit tests with
 `cargo nextest run -p codex-router-debug-hosts --features runtime-test-support`.
 They cover automation launch options, permissions and diagnostics; board Host
 argument parsing; acceptance ownership and proof settings; and imagegen audit
-and profile projection. The provider-only launcher has no unit cases.
+and profile projection. The provider-only launcher has no unit cases. Run the
+Route A authenticated launcher's unit and Central+Host restart tests
+(`authenticated-provider-debug-host`, covering launch options, file-backed
+fixture keychain round-trip, and `authenticated_create_and_child_load_survive_central_and_host_restart`)
+with
+`cargo nextest run -p codex-router-debug-hosts --features local-central-debug-host`.
 
 The `e2e` aggregate requires `signin-test-support`. Its
 `central_signin_launcher` journey starts the compiled

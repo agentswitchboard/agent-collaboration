@@ -94,7 +94,7 @@ export const LEDGER_BASE = {
 
 /** Current locations of historical entries whose ownership moved or split. */
 export const LEDGER_RELOCATIONS = new Map<string, readonly string[]>([
-  // Route A now launches the authenticated variant alongside the original automation Host.
+  // Route A now launches the authenticated variant; the original automation Host stays intact for existing callers.
   [
     "crates/codex-router-debug-hosts/src/bin/automation-debug-host.rs",
     [
