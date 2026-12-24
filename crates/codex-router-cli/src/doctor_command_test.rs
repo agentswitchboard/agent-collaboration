@@ -227,11 +227,11 @@ fn install_fake_claude_acp_package(root: &Path, version: &str) -> PathBuf {
 
 #[tokio::test]
 async fn doctor_compares_the_installed_claude_acp_release_with_the_qualified_one() {
-    const PIN: &str = "pnpm add -g @agentclientprotocol/claude-agent-acp@0.81.0";
+    const PIN: &str = "pnpm add -g @agentclientprotocol/claude-agent-acp@0.117.0";
     for (version, status, warned) in [
         ("0.70.0", "outdated", true),
-        ("0.81.0", "qualified", false),
-        ("0.117.0", "unqualified_newer", true),
+        ("0.117.0", "qualified", false),
+        ("0.118.0", "unqualified_newer", true),
     ] {
         let temp = tempfile::tempdir().expect("temp dir");
         let bin = install_fake_claude_acp_package(temp.path(), version);
@@ -259,7 +259,7 @@ async fn doctor_compares_the_installed_claude_acp_release_with_the_qualified_one
         assert_eq!(claude["provider"], "claude", "{version}");
         assert_eq!(claude["found"], true, "{version}");
         assert_eq!(claude["installed_version"], version, "{version}");
-        assert_eq!(claude["qualified_version"], "0.81.0", "{version}");
+        assert_eq!(claude["qualified_version"], "0.117.0", "{version}");
         assert_eq!(claude["version_status"], status, "{version}");
         let warning = claude["version_warning"].as_str();
         if warned {
@@ -298,7 +298,7 @@ async fn doctor_compares_the_installed_claude_acp_release_with_the_qualified_one
         let shown_status = status.replace('_', " ");
         assert!(
             text.contains(&format!(
-                "    version: {version} ({shown_status}; Router qualifies 0.81.0)\n"
+                "    version: {version} ({shown_status}; Router qualifies 0.117.0)\n"
             )),
             "{text}"
         );
@@ -319,10 +319,10 @@ async fn doctor_reports_unknown_for_a_claude_executable_that_is_no_adapter_packa
     let claude = &report.providers[0];
     assert!(claude.found);
     assert_eq!(claude.installed_version, None);
-    assert_eq!(claude.qualified_version, Some("0.81.0"));
+    assert_eq!(claude.qualified_version, Some("0.117.0"));
     assert_eq!(claude.version_status, Some(ProviderVersionStatus::Unknown));
     assert!(claude.version_warning.as_deref().is_some_and(|warning| {
-        warning.contains("pnpm add -g @agentclientprotocol/claude-agent-acp@0.81.0")
+        warning.contains("pnpm add -g @agentclientprotocol/claude-agent-acp@0.117.0")
     }));
     // A missing adapter says only that it is missing.
     let missing = collect_doctor_report(
@@ -367,26 +367,22 @@ fn install_local_pnpm_claude_acp(root: &Path, version: &str, shim_target: &str) 
     bin
 }
 
-/// Oracle: Verifier report on ba0fe334e (LUNA-656): with a project-local
-/// `pnpm add @agentclientprotocol/claude-agent-acp@0.117.0` first on PATH,
-/// doctor reports 0.117.0 as `unqualified_newer` with the pin warning. That
-/// shim names its entry relative to its own folder; the wrong build accepted
-/// only absolute targets and reported `unknown`. An empty target stays
-/// `unknown`.
+/// LUNA-656: a project-local shim names its entry relative to its own folder.
+/// A newer release must trigger the pin warning. An empty target stays unknown.
 #[tokio::test]
 async fn doctor_reads_a_project_local_pnpm_shim_with_a_relative_target() {
-    let relative_target = "../.pnpm/@agentclientprotocol+claude-agent-acp@0.117.0/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js";
+    let relative_target = "../.pnpm/@agentclientprotocol+claude-agent-acp@0.118.0/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js";
     for (target, installed, status) in [
         (
             relative_target,
-            Some("0.117.0"),
+            Some("0.118.0"),
             ProviderVersionStatus::UnqualifiedNewer,
         ),
         ("", None, ProviderVersionStatus::Unknown),
     ] {
         // Arrange
         let temp = tempfile::tempdir().expect("temp dir");
-        let bin = install_local_pnpm_claude_acp(temp.path(), "0.117.0", target);
+        let bin = install_local_pnpm_claude_acp(temp.path(), "0.118.0", target);
         let context = CliContext::new(vec![("PATH".to_owned(), bin.display().to_string())]);
 
         // Act
@@ -399,12 +395,12 @@ async fn doctor_reads_a_project_local_pnpm_shim_with_a_relative_target() {
         assert_eq!(claude.version_status, Some(status), "{target:?}");
         let warning = claude.version_warning.as_deref().unwrap_or_default();
         assert!(
-            warning.contains("pnpm add -g @agentclientprotocol/claude-agent-acp@0.81.0"),
+            warning.contains("pnpm add -g @agentclientprotocol/claude-agent-acp@0.117.0"),
             "{target:?}: {warning}"
         );
         if installed.is_some() {
             assert!(
-                warning.contains("0.117.0 is newer") && warning.contains("runAcp"),
+                warning.contains("0.118.0 is newer") && warning.contains("acpProtocolRouter"),
                 "{warning}"
             );
         }

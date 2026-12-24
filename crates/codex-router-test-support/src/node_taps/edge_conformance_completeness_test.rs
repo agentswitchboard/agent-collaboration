@@ -245,36 +245,13 @@ fn an_acp_violation_does_not_hide_the_owned_meta_violation_of_the_same_frame() {
 
 #[test]
 fn claude_initialize_meta_is_held_to_the_pinned_x_meta() {
-    let initialize = |meta: Value| {
-        check_all(&[
-            (
-                AcpToAgent,
-                Produced,
-                json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": 1}}),
-            ),
-            (
-                AcpToAgent,
-                Consumed,
-                acp_result(
-                    0,
-                    json!({"protocolVersion": 1,
-                        "agentInfo": {"name": "@agentclientprotocol/claude-agent-acp", "version": "0.81.0"},
-                        "_meta": meta}),
-                ),
-            ),
-        ])
-        .remove(1)
-    };
-
-    let advertised = initialize(json!({
+    let advertised = claude_initialize_with(json!({
         "steering": {"supported": true},
-        "goal": {"version": 1, "controlMethod": "_session/goal", "actions": ["set", "clear"]},
-        "jetbrains": {"air": {"version": 1, "capabilities": ["sessionFailure"]}}}));
-    let wrong_steering = initialize(json!({"steering": {"supported": "yes"}}));
-    let wrong_goal = initialize(
-        json!({"goal": {"version": 1, "controlMethod": "_session/other",
-        "actions": ["set"]}}),
-    );
+        "jetbrains": {"air": {"version": 1, "capabilities": ["sessionFailure"],
+            "goal": {"version": 1, "controlMethod": "_session/goal", "actions": ["set", "clear"]}}}}));
+    let wrong_steering = claude_initialize_with(json!({"steering": {"supported": "yes"}}));
+    let wrong_goal = claude_initialize_with(json!({"jetbrains": {"air": {"version": 1,
+            "goal": {"version": 1, "controlMethod": "_session/other", "actions": ["set"]}}}}));
 
     assert!(violations(&advertised).is_empty(), "{advertised:?}");
     assert!(
@@ -286,7 +263,8 @@ fn claude_initialize_meta_is_held_to_the_pinned_x_meta() {
     assert!(
         violations(&wrong_goal)
             .iter()
-            .any(|violation| violation.instance_path == "/result/_meta/goal/controlMethod"),
+            .any(|violation| violation.instance_path
+                == "/result/_meta/jetbrains/air/goal/controlMethod"),
         "{wrong_goal:?}"
     );
 }
@@ -340,6 +318,45 @@ fn skill_annotations_are_held_to_their_owner_at_their_own_place() {
         vec!["/params/update/availableCommands/1/_meta/codexRouter"],
         "{registered:?}"
     );
+}
+
+#[test]
+fn ignored_claude_status_notifications_still_require_their_wire_payloads() {
+    for (method, valid, invalid) in [
+        (
+            "auth/status_update",
+            json!({"state":"authenticated","accounts":[{"label":"Session"}]}),
+            json!({"state":"authenticated","accounts":[{}]}),
+        ),
+        (
+            "quota/status_update",
+            json!({"pools":[{"poolId":"plan","meters":[{"meterId":"five_hour"}]}]}),
+            json!({"pools":[{"poolId":"plan","meters":[{}]}]}),
+        ),
+    ] {
+        let notification = |params: Value| {
+            (
+                AcpToAgent,
+                Consumed,
+                json!({"jsonrpc":"2.0","method":method,"params":params}),
+            )
+        };
+        let results = check_all_on(
+            Some(AcpPeer::Claude),
+            &[notification(valid), notification(invalid)],
+        );
+        assert!(
+            matches!(
+                &results[0],
+                EdgeConformance::Conforms {
+                    owner: ContractOwner::ClaudeExtra,
+                    ..
+                }
+            ),
+            "{results:?}"
+        );
+        assert!(!violations(&results[1]).is_empty(), "{results:?}");
+    }
 }
 
 // F: `_session/goal` is pinned.
@@ -583,7 +600,7 @@ fn claude_initialize_with(meta: Value) -> EdgeConformance {
             acp_result(
                 0,
                 json!({"protocolVersion": 1,
-                    "agentInfo": {"name": "@agentclientprotocol/claude-agent-acp", "version": "0.81.0"},
+                    "agentInfo": {"name": "@agentclientprotocol/claude-agent-acp", "version": "0.117.0"},
                     "_meta": meta}),
             ),
         ),
@@ -606,7 +623,7 @@ fn an_open_claude_meta_owner_does_not_cover_a_router_key_beside_it() {
             json!({"jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": "session-1",
                 "update": {"sessionUpdate": "session_info_update",
-                    "_meta": {"goal": null, "router": {"origin": 1}}}}}),
+                    "_meta": {"jetbrains": {"air": {"version": 1, "goal": null}}, "router": {"origin": 1}}}}}),
         ),
     ])
     .remove(2);
@@ -715,7 +732,7 @@ fn goal_request(meta: Value, params: Value) -> EdgeConformance {
             acp_result(
                 0,
                 json!({"protocolVersion": 1,
-                    "agentInfo": {"name": "@agentclientprotocol/claude-agent-acp", "version": "0.81.0"},
+                    "agentInfo": {"name": "@agentclientprotocol/claude-agent-acp", "version": "0.117.0"},
                     "_meta": meta}),
             ),
         ),
@@ -741,14 +758,18 @@ fn a_goal_request_is_held_to_the_installed_parser_and_its_own_advertisement() {
 
     // Each constraint of the installed parser fails on its own (correction 5).
     let empty_session = goal_request(
-        json!({"steering": {"supported": true}, "goal": goal}),
+        json!({"steering": {"supported": true}, "jetbrains": {"air": {"version": 1, "goal": goal}}}),
         json!({"sessionId": "", "action": "set", "objective": "ship"}),
     );
     let blank_objective = goal_request(
-        json!({"steering": {"supported": true}, "goal": goal}),
+        json!({"steering": {"supported": true}, "jetbrains": {"air": {"version": 1, "goal": goal}}}),
         json!({"sessionId": "session-1", "action": "set", "objective": "   "}),
     );
     let goal_only = goal_request(
+        json!({"jetbrains": {"air": {"version": 1, "goal": goal}}}),
+        json!({"sessionId": "session-1", "action": "clear"}),
+    );
+    let old_location = goal_request(
         json!({"goal": goal}),
         json!({"sessionId": "session-1", "action": "clear"}),
     );
@@ -767,6 +788,7 @@ fn a_goal_request_is_held_to_the_installed_parser_and_its_own_advertisement() {
         Some(Support::Negotiated),
         "{goal_only:?}"
     );
+    assert_eq!(support_of(&old_location), support_of(&steering_only));
     assert_eq!(
         support_of(&steering_only),
         Some(Support::NotNegotiated {
@@ -893,12 +915,13 @@ fn each_partial_fix_of_two_tools_names_the_defect_it_removed_through_settlement(
 fn a_router_key_nested_under_an_open_claude_property_is_reported() {
     let result = claude_initialize_with(json!({
         "steering": {"supported": true},
-        "goal": {"version": 1, "controlMethod": "_session/goal", "actions": ["set"],
-            "_meta": {"router": {"unchecked": true}}}}));
+        "jetbrains": {"air": {"version": 1,
+            "goal": {"version": 1, "controlMethod": "_session/goal", "actions": ["set"],
+                "_meta": {"router": {"unchecked": true}}}}}}));
 
     assert!(
         missing(&result).contains(&MissingContext::MissingOwner {
-            pointer: "/result/_meta/goal/_meta/router".to_owned()
+            pointer: "/result/_meta/jetbrains/air/goal/_meta/router".to_owned()
         }),
         "{result:?}"
     );

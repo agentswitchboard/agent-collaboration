@@ -358,7 +358,7 @@ fn steering_initialize() -> [(MessageFamily, TapDirection, Value); 2] {
             acp_result(
                 0,
                 json!({"protocolVersion": 1,
-                    "agentInfo": {"name": "@agentclientprotocol/claude-agent-acp", "version": "0.81.0"},
+                    "agentInfo": {"name": "@agentclientprotocol/claude-agent-acp", "version": "0.117.0"},
                     "_meta": {"steering": {"supported": true}}}),
             ),
         ),

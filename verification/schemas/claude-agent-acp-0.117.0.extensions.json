@@ -1,0 +1,602 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "claude-agent-acp 0.117.0 ACP v1 extensions",
+  "description": "Transcribed from verification/node_modules/@agentclientprotocol/claude-agent-acp 0.117.0, under dist/. Steering uses v1/steering.d.ts:7-35 and v1/steering.js:11-34. Goal uses v1/goal-extension.d.ts:2-32 and v1/goal-extension.js:20-37. Both are registered in v1/acp-agent.js:9591-9593. Initialize and session info metadata follow v1/acp-agent.js:665-687,1884-1899, session-read.js:19-26 and air-extension.js:82,104-134. The agent notification uses auth-status.d.ts:53-78 and v1/acp-agent.js:385. The adapter also sends auth/status_update and quota/status_update (v1/acp-agent.js:385-400, v1/client-connection.js:41-46, auth-status-reporter.js:63-90, quota-status.js:323-332). The Router ignores both. Their wire types follow @agentclientprotocol/sdk 2.14.0 dist/v1/unstable/schema/index.d.ts:42-43 and types.gen.d.ts:2487-2590,2623-2802,4873-4931. ContentBlock comes from the pinned ACP schema. Steering priority is internal. Only AIR clients receive the goal capability and nullable snapshots in _meta.jetbrains.air.goal.",
+  "x-methods": {
+    "_session/steering": {
+      "params": "#/$defs/SteerRequest",
+      "result": "#/$defs/SteerResponse"
+    },
+    "_session/goal": {
+      "params": "#/$defs/GoalRequest",
+      "result": "#/$defs/GoalControlResponse"
+    }
+  },
+  "x-notifications": {
+    "_auth/status_update": {
+      "sender": "agent",
+      "params": "#/$defs/AuthStatusUpdateNotification"
+    },
+    "auth/status_update": {
+      "sender": "agent",
+      "params": "#/$defs/ClaudeAcpAuthStatusUpdate",
+      "description": "Sent by the adapter and ignored by the Router."
+    },
+    "quota/status_update": {
+      "sender": "agent",
+      "params": "#/$defs/ClaudeAcpQuotaStatusUpdate",
+      "description": "Sent by the adapter and ignored by the Router."
+    }
+  },
+  "x-meta": {
+    "initializeResponse": "#/$defs/InitializeResponseMeta",
+    "sessionInfoUpdate": "#/$defs/SessionInfoUpdateMeta"
+  },
+  "$defs": {
+    "SteerMeta": {
+      "type": "object",
+      "properties": {
+        "steering": {
+          "type": "object",
+          "properties": {
+            "idleBehavior": {
+              "const": "promptRequired"
+            }
+          }
+        }
+      }
+    },
+    "SteerRequest": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "prompt"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "prompt": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContentBlock"
+          },
+          "minItems": 1
+        },
+        "_meta": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SteerMeta"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "SteerResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "outcome"
+          ],
+          "properties": {
+            "outcome": {
+              "const": "injected"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "outcome"
+          ],
+          "properties": {
+            "outcome": {
+              "const": "startedNewTurn"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "outcome",
+            "reason"
+          ],
+          "properties": {
+            "outcome": {
+              "const": "promptRequired"
+            },
+            "reason": {
+              "const": "noRunningTurn"
+            }
+          }
+        }
+      ]
+    },
+    "AuthStatusKind": {
+      "enum": [
+        "account",
+        "api_key",
+        "gateway",
+        "external",
+        "none"
+      ]
+    },
+    "AuthStatusAccount": {
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string"
+        },
+        "organization": {
+          "type": "string"
+        },
+        "plan": {
+          "type": "string"
+        }
+      }
+    },
+    "AuthStatus": {
+      "type": "object",
+      "required": [
+        "kind",
+        "label"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AuthStatusKind"
+        },
+        "label": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "account": {
+          "$ref": "#/$defs/AuthStatusAccount"
+        },
+        "vendor": {
+          "type": "object"
+        }
+      }
+    },
+    "AuthStatusUpdateNotification": {
+      "type": "object",
+      "required": [
+        "authStatus"
+      ],
+      "properties": {
+        "authStatus": {
+          "$ref": "#/$defs/AuthStatus"
+        }
+      }
+    },
+    "GoalCapability": {
+      "type": "object",
+      "required": [
+        "version",
+        "controlMethod",
+        "actions"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "controlMethod": {
+          "const": "_session/goal"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "set",
+              "clear"
+            ]
+          }
+        }
+      }
+    },
+    "GoalStatus": {
+      "enum": [
+        "active",
+        "paused",
+        "blocked",
+        "limited",
+        "complete"
+      ]
+    },
+    "GoalSnapshot": {
+      "type": "object",
+      "required": [
+        "objective",
+        "status",
+        "controlMethod"
+      ],
+      "properties": {
+        "objective": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/GoalStatus"
+        },
+        "iterations": {
+          "type": "number"
+        },
+        "lastReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        },
+        "tokenBudget": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tokensUsed": {
+          "type": "number"
+        },
+        "timeUsedSeconds": {
+          "type": "number"
+        },
+        "controlMethod": {
+          "const": "_session/goal"
+        }
+      }
+    },
+    "GoalRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "sessionId",
+            "action"
+          ],
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "action": {
+              "const": "clear"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "sessionId",
+            "action",
+            "objective"
+          ],
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "action": {
+              "const": "set"
+            },
+            "objective": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          }
+        }
+      ]
+    },
+    "GoalControlResponse": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "InitializeResponseMeta": {
+      "type": "object",
+      "properties": {
+        "steering": {
+          "type": "object",
+          "required": [
+            "supported"
+          ],
+          "properties": {
+            "supported": {
+              "type": "boolean"
+            }
+          }
+        },
+        "sessionRead": {
+          "type": "object",
+          "required": [
+            "supported"
+          ],
+          "properties": {
+            "supported": {
+              "const": true
+            },
+            "subagents": {
+              "type": "object"
+            },
+            "filters": {
+              "type": "object",
+              "properties": {
+                "subagents": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "jetbrains": {
+          "type": "object",
+          "properties": {
+            "air": {
+              "type": "object",
+              "required": [
+                "version"
+              ],
+              "properties": {
+                "version": {
+                  "const": 1
+                },
+                "capabilities": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "goal": {
+                  "$ref": "#/$defs/GoalCapability"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "SessionInfoUpdateMeta": {
+      "type": "object",
+      "properties": {
+        "jetbrains": {
+          "type": "object",
+          "properties": {
+            "air": {
+              "type": "object",
+              "required": [
+                "version"
+              ],
+              "properties": {
+                "version": {
+                  "const": 1
+                },
+                "goal": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/GoalSnapshot"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "ClaudeAcpAuthStatusUpdate": {
+      "type": "object",
+      "required": [
+        "state"
+      ],
+      "properties": {
+        "state": {
+          "type": "string"
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClaudeAcpAuthAccount"
+          }
+        },
+        "_meta": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "ClaudeAcpAuthAccount": {
+      "type": "object",
+      "required": [
+        "label"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "organization": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "_meta": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "ClaudeAcpQuotaStatusUpdate": {
+      "type": "object",
+      "required": [
+        "pools"
+      ],
+      "properties": {
+        "pools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClaudeAcpQuotaPool"
+          }
+        },
+        "_meta": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "ClaudeAcpQuotaPool": {
+      "type": "object",
+      "required": [
+        "poolId",
+        "meters"
+      ],
+      "properties": {
+        "poolId": {
+          "type": "string"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "meters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClaudeAcpQuotaMeter"
+          }
+        },
+        "_meta": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "ClaudeAcpQuotaMeter": {
+      "type": "object",
+      "required": [
+        "meterId"
+      ],
+      "properties": {
+        "meterId": {
+          "type": "string"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usedPercent": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "used": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "limit": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "remaining": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "window": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resetsAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "_meta": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

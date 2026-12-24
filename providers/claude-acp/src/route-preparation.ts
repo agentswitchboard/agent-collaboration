@@ -70,6 +70,22 @@ function publicEnvironment(value: unknown): Record<string, string | undefined> |
   return parsed.success ? parsed.data : undefined;
 }
 
+// These options can move private settings or MCP headers from stdin to argv.
+function overridesPrivateDelivery(options: Record<string, unknown>): boolean {
+  if ("settingsDelivery" in options || "mcpServersDelivery" in options) return true;
+  const extraArgs = options.extraArgs === undefined ? {} : publicRecord(options.extraArgs);
+  if (
+    extraArgs === undefined ||
+    Object.keys(extraArgs).some((key) => /^-*(settings|sdk-url|mcp-config)(=|$)/.test(key))
+  )
+    return true;
+  if (options.executableArgs === undefined) return false;
+  const args = z.array(z.string()).safeParse(options.executableArgs);
+  return (
+    !args.success || args.data.some((arg) => /^--(settings|sdk-url|mcp-config)(=|$)/.test(arg))
+  );
+}
+
 interface RoutePreparationInputs {
   readonly params: unknown;
   readonly route: HostClaudeRoute;
@@ -89,10 +105,10 @@ export function prepareClaudeRoute({
   if (request === undefined || metadata === undefined || claude === undefined)
     return { kind: "unsupported", reason: "MalformedMetadata" };
   const options = claude.options === undefined ? {} : publicRecord(claude.options);
-  if (options === undefined || options.sandbox !== undefined)
+  if (options === undefined || options.sandbox !== undefined || overridesPrivateDelivery(options))
     return { kind: "unsupported", reason: "UnsupportedSdkOptions" };
 
-  // Stock0.81 validates the post-policy config even when caller settings win.
+  // Validate the captured policy input even when caller settings replace the fallback.
   let configuredModels: Record<string, unknown> = {};
   if (modelConfig) {
     try {
@@ -104,7 +120,7 @@ export function prepareClaudeRoute({
       return { kind: "unsupported", reason: "UnsupportedSdkOptions" };
     }
   }
-  // Preserve the vendor's nullish caller-settings precedence and truthy projection.
+  // Preserve the Router's nullish caller-settings precedence and truthy projection.
   const fallback: Record<string, unknown> = {
     ...(configuredModels.modelOverrides ? { modelOverrides: configuredModels.modelOverrides } : {}),
     ...(configuredModels.availableModels
@@ -139,6 +155,7 @@ export function prepareClaudeRoute({
   try {
     serializedSettings = JSON.stringify({
       ...settings,
+      idleCompaction: false,
       apiKeyHelper: "",
       env: { ...settingsEnvironment, ...routeEnvironment },
     });
@@ -158,6 +175,7 @@ export function prepareClaudeRoute({
           ...claude,
           options: {
             ...options,
+            askWhenAutoModeCannotCheck: false,
             env: { ...environment, ...routeEnvironment },
             settings: settingsPath,
           },

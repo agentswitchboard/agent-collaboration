@@ -1,3 +1,4 @@
+import { fixtureProtocolRouter } from "./protocol-router.ts";
 interface FixtureNotification {
   sessionId: string;
   update: { sessionUpdate: string; availableCommands: { name: string; description: string }[] };
@@ -14,7 +15,7 @@ interface FixtureAgent {
   >;
   dispose: () => Promise<void>;
 }
-export function runAcp(): { connection: { closed: Promise<void> }; agent: FixtureAgent } {
+export const acpProtocolRouter = fixtureProtocolRouter((): FixtureAgent => {
   if (process.env.ROUTER_METADATA_POLICY_FIXTURE !== "applied")
     throw new Error("managed environment not applied");
   const descriptor = { name: "fixture-review", description: "Review", argumentHint: "" };
@@ -49,8 +50,5 @@ export function runAcp(): { connection: { closed: Promise<void> }; agent: Fixtur
       },
     });
   });
-  const closed = new Promise<void>((resolve): void => {
-    process.stdin.once("end", resolve);
-  });
-  return { connection: { closed }, agent };
-}
+  return agent;
+});
