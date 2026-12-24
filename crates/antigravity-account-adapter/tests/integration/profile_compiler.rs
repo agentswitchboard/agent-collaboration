@@ -27,7 +27,7 @@ fn identity(path: &Path) -> (u64, Vec<u8>) {
 }
 
 #[tokio::test]
-async fn launch_seeds_personal_links_and_config_then_sync_keeps_profile_overrides() {
+async fn launch_seeds_personal_links_and_sync_refreshes_user_config_without_touching_runtime() {
     let fixture = Fixture::new();
     let profile = oauth_profile(1, 1);
     let homes = fixture.homes();
@@ -46,14 +46,11 @@ async fn launch_seeds_personal_links_and_config_then_sync_keeps_profile_override
     }
     fs::write(user.join("GEMINI.md"), "user instructions").unwrap();
     let hooks = json!({"hooks":{"onStart":["one"]}});
-    let mcp = json!({"mcpServers":{"alpha":{"command":"one"}}});
-    let settings = json!({"theme":"dark","permissions":{"allow":["shell"]}});
+    let mcp = json!({"mcpServers":{"alpha":{"command":"one"},"removed":{"command":"old"}}});
+    let settings = json!({"model":"m1","theme":"dark","permissions":{"allow":["shell"],"deny":["read_file(/a)"]}});
     save(&user.join("config/hooks.json"), hooks.clone());
     save(&user.join("config/mcp_config.json"), mcp.clone());
-    save(
-        &user.join("antigravity-cli/settings.json"),
-        settings.clone(),
-    );
+    save(&user.join("antigravity-cli/settings.json"), settings);
 
     // Seed the same empty directories and broken links that a CLI may leave.
     drop(homes.acquire_lock(&profile).unwrap());
@@ -90,28 +87,26 @@ async fn launch_seeds_personal_links_and_config_then_sync_keeps_profile_override
     assert_eq!(load(&local_mcp), mcp);
     assert_eq!(
         load(&local_settings),
-        json!({"theme":"dark","permissions":{"allow":["shell","read_url(*)"]}})
+        json!({"model":"m1","theme":"dark","permissions":{"allow":["shell","read_url(*)"],"deny":["read_file(/a)"]}})
     );
+    let updated_hooks = json!({"hooks":{"onStart":["one","two"],"new":["added"]}});
+    let updated_mcp = json!({"mcpServers":{"alpha":{"command":"one","args":["a"]},"beta":{}}});
+    let updated_settings = json!({"model":"m2","theme":"light","permissions":{
+        "allow":["shell"],"deny":["read_file(/a)","read_file(/added-deny)"]
+    }});
+    save(&user.join("config/hooks.json"), updated_hooks.clone());
+    save(&user.join("config/mcp_config.json"), updated_mcp.clone());
     save(
-        &local_hooks,
-        json!({"hooks":{"onStart":["custom"],"onExit":["local"]}}),
+        &user.join("antigravity-cli/settings.json"),
+        updated_settings,
     );
-    save(
-        &local_mcp,
-        json!({"mcpServers":{"alpha":{"command":"custom"},"private":{}}}),
-    );
-    save(
-        &local_settings,
-        json!({"theme":"light","permissions":{"deny":["local"]}}),
-    );
-    save(
-        &user.join("config/hooks.json"),
-        json!({"hooks":{"onStart":["one"],"new":["added"]}}),
-    );
-    save(
-        &user.join("config/mcp_config.json"),
-        json!({"mcpServers":{"alpha":{"command":"one","args":["a"]},"beta":{}}}),
-    );
+    let sources = [
+        "config/hooks.json",
+        "config/mcp_config.json",
+        "antigravity-cli/settings.json",
+    ]
+    .map(|name| user.join(name));
+    let user_before = sources.each_ref().map(|path| identity(path));
 
     let protected = [
         paths.app_data_dir.join("antigravity-oauth-token"),
@@ -135,17 +130,13 @@ async fn launch_seeds_personal_links_and_config_then_sync_keeps_profile_override
     assert!(!personal.is_symlink());
     assert!(manual_link.is_symlink());
     assert!(paths.app_data_dir.join("skills/renamed").is_symlink());
-    assert_eq!(
-        load(&local_hooks),
-        json!({"hooks":{"onStart":["custom"],"onExit":["local"],"new":["added"]}})
-    );
-    assert_eq!(
-        load(&local_mcp),
-        json!({"mcpServers":{"alpha":{"command":"custom","args":["a"]},"private":{},"beta":{}}})
-    );
+    assert_eq!(load(&local_hooks), updated_hooks);
+    assert_eq!(load(&local_mcp), updated_mcp);
     assert_eq!(
         load(&local_settings),
-        json!({"theme":"light","permissions":{"allow":["shell","read_url(*)"],"deny":["local"]}})
+        json!({"model":"m2","theme":"light","permissions":{
+            "allow":["shell","read_url(*)"],"deny":["read_file(/a)","read_file(/added-deny)"]
+        }})
     );
     let configs = [
         local_hooks,
@@ -158,8 +149,83 @@ async fn launch_seeds_personal_links_and_config_then_sync_keeps_profile_override
     assert_eq!(snapshot, configs.each_ref().map(|path| identity(path)));
     assert_eq!(before, protected.each_ref().map(|path| identity(path)));
     assert_eq!(lock_before, identity(&lock));
-    assert_eq!(load(&user.join("antigravity-cli/settings.json")), settings);
+    assert_eq!(sources.each_ref().map(|path| identity(path)), user_before);
     assert!(!user.join("config/.migrated").exists());
+}
+
+#[test]
+fn resync_clears_deleted_hook_and_mcp_files_but_keeps_denies_without_source_settings() {
+    let fixture = Fixture::new();
+    let profile = oauth_profile(1, 1);
+    let homes = fixture.homes();
+    let user = &fixture.default_gemini;
+    fs::create_dir_all(user.join("config")).unwrap();
+    fs::create_dir_all(user.join("antigravity-cli")).unwrap();
+    save(
+        &user.join("config/hooks.json"),
+        json!({"hooks":{"onStart":["one"]}}),
+    );
+    save(
+        &user.join("config/mcp_config.json"),
+        json!({"mcpServers":{"old":{}}}),
+    );
+    save(
+        &user.join("antigravity-cli/settings.json"),
+        json!({"permissions":{"deny":["read_file(/a)"]}}),
+    );
+    let home = homes.sync_profile(&profile).unwrap();
+    let config = home.gemini_dir.join("config");
+    let settings = home.app_data_dir.join("settings.json");
+    let before = identity(&settings);
+    for file in ["hooks.json", "mcp_config.json"] {
+        assert!(config.join(file).is_file());
+        fs::remove_file(user.join("config").join(file)).unwrap();
+    }
+    fs::remove_file(user.join("antigravity-cli/settings.json")).unwrap();
+
+    homes.prepare_profile_home(&profile).unwrap();
+
+    assert!(!config.join("hooks.json").exists());
+    assert!(!config.join("mcp_config.json").exists());
+    assert_eq!(
+        load(&settings),
+        json!({"permissions":{"allow":["read_url(*)"],"deny":["read_file(/a)"]}})
+    );
+    assert_eq!(identity(&settings), before);
+}
+
+#[test]
+fn malformed_user_input_fails_without_overwriting_its_last_good_copy() {
+    let fixture = Fixture::new();
+    let profile = oauth_profile(1, 1);
+    let homes = fixture.homes();
+    let home = homes.sync_profile(&profile).unwrap();
+    for (name, destination) in [
+        (
+            "config/hooks.json",
+            home.gemini_dir.join("config/hooks.json"),
+        ),
+        (
+            "config/mcp_config.json",
+            home.gemini_dir.join("config/mcp_config.json"),
+        ),
+        (
+            "antigravity-cli/settings.json",
+            home.app_data_dir.join("settings.json"),
+        ),
+    ] {
+        let source = fixture.default_gemini.join(name);
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        save(&source, json!({"fixture":true}));
+        homes.sync_profile(&profile).unwrap();
+        let good = identity(&destination);
+        for bad in ["{broken", "[]"] {
+            fs::write(&source, bad).unwrap();
+            assert!(homes.sync_profile(&profile).is_err(), "{name}");
+            assert_eq!(identity(&destination), good);
+        }
+        save(&source, json!({"fixture":true}));
+    }
 }
 
 fn sync_skills(root: &Path, id: &WorkspaceId, revision: u64, names: &[&str]) {

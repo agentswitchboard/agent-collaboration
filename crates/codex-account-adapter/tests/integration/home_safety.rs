@@ -2,7 +2,7 @@ use super::profile;
 use codex_account_adapter::{CodexAdapterError as Error, CodexHomeManager};
 use std::{
     fs,
-    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink},
 };
 use switchboard_account_contracts::{AccountDirectoryLockPort, AdapterPortError};
 
@@ -218,20 +218,39 @@ fn auth_file_requires_private_mode_on_prepare_and_read() {
 }
 
 #[test]
-fn managed_socket_is_never_replaced_by_a_regular_file_or_a_link() {
+fn preparing_again_leaves_codex_socket_entries_and_targets_untouched() {
     let (_guard, root) = super::fixture_root();
     let homes = CodexHomeManager::new(root.clone(), root.join("default"));
     let account = profile(1);
     let spec = homes.prepare_profile_home(&account).unwrap();
-    let target = root.join("target.sock");
-    let _listener = std::os::unix::net::UnixListener::bind(&target).unwrap();
-    fs::write(&spec.socket_path, "preserved").unwrap();
-    assert!(homes.prepare_profile_home(&account).is_err());
-    assert!(homes.remove_profile_home(&account).is_err());
-    assert_eq!(fs::read(&spec.socket_path).unwrap(), b"preserved");
-    fs::remove_file(&spec.socket_path).unwrap();
-    symlink(target.canonicalize().unwrap(), &spec.socket_path).unwrap();
-    assert!(homes.prepare_profile_home(&account).is_err());
-    assert!(homes.remove_profile_home(&account).is_err());
-    assert!(target.exists());
+    let socket = &spec.socket_path;
+    let target = root.join("target");
+    fs::write(&target, b"preserved").unwrap();
+    let target = target.canonicalize().unwrap();
+    let original = target.metadata().unwrap();
+    symlink(&target, socket).unwrap();
+    let link = socket.symlink_metadata().unwrap();
+
+    assert_eq!(homes.prepare_profile_home(&account).unwrap(), spec);
+    assert_eq!(socket.symlink_metadata().unwrap().ino(), link.ino());
+    assert_eq!(fs::read_link(socket).unwrap(), target);
+    assert_eq!(target.metadata().unwrap().ino(), original.ino());
+    assert_eq!(fs::read(&target).unwrap(), b"preserved");
+
+    fs::remove_file(&target).unwrap();
+    assert_eq!(homes.prepare_profile_home(&account).unwrap(), spec);
+    assert_eq!(socket.symlink_metadata().unwrap().ino(), link.ino());
+    assert_eq!(fs::read_link(socket).unwrap(), target);
+    assert_eq!(
+        target.symlink_metadata().unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+
+    fs::remove_file(socket).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(socket).unwrap());
+    let leftover = socket.symlink_metadata().unwrap();
+    assert_eq!(homes.prepare_profile_home(&account).unwrap(), spec);
+    let after = socket.symlink_metadata().unwrap();
+    assert!(after.file_type().is_socket());
+    assert_eq!(after.ino(), leftover.ino());
 }

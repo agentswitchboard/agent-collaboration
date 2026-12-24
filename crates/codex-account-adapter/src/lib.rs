@@ -11,6 +11,7 @@ pub use profile_directory::{
 mod launch_spec;
 pub mod wire;
 pub use launch_spec::{CodexLaunchSpec, build_launch_spec};
+mod api_key_login;
 mod auth_file_watcher;
 mod transport;
 pub use auth_file_watcher::{

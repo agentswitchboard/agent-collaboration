@@ -5,7 +5,7 @@ use rustix::fs::{Mode, OFlags, open};
 use std::{
     fs::{self, File, Metadata},
     io::ErrorKind,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, symlink},
     path::{Component, Path, PathBuf},
 };
 use switchboard_account_contracts::{
@@ -17,6 +17,7 @@ const ACCOUNTS: &str = "accounts";
 const ANTIGRAVITY: &str = "antigravity";
 const GEMINI: &str = "gemini";
 const APP_DATA: &str = "app-data";
+const PROBE_HOME: &str = ".probe-home";
 const PROFILE_LOCK: &str = "profile.lock";
 const SKILLS: &str = "skills";
 const PLUGINS: &str = "plugins";
@@ -29,6 +30,29 @@ pub struct AntigravityProfileHome {
     pub gemini_dir: PathBuf,
     pub app_data_dir: PathBuf,
     pub skill_roots: Vec<PathBuf>,
+}
+
+impl AntigravityProfileHome {
+    pub(crate) fn probe_home(&self) -> PathBuf {
+        self.home.join(PROBE_HOME)
+    }
+
+    /// Called under profile.lock. agy 1.6.4 only accepts directory flags on
+    /// ACP. Status and quota locate the same state through HOME instead.
+    pub(crate) fn ensure_probe_links(&self) -> Result<(), Error> {
+        let probe_home = self.probe_home();
+        ensure_private_directory(&probe_home)?;
+        ensure_probe_link(&self.gemini_dir.join("antigravity-cli"), &self.app_data_dir)?;
+        ensure_probe_link(&probe_home.join(".gemini"), &self.gemini_dir)
+    }
+}
+
+fn ensure_probe_link(link: &Path, target: &Path) -> Result<(), Error> {
+    match existing(link)? {
+        Some(meta) if meta.is_symlink() && fs::read_link(link)? == target => Ok(()),
+        Some(_) => Err(invalid("probe path already belongs to another entry")),
+        None => Ok(symlink(target, link)?),
+    }
 }
 
 #[derive(Debug, Clone)]

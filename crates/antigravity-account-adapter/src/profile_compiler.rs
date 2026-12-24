@@ -1,7 +1,7 @@
 //! Refresh the profile from local user configuration and the machine's synced workspaces.
 use crate::{
     AntigravityAdapterError as Error, AntigravityHomeManager, AntigravityProfileHome,
-    acp_settings::merge_config, skill_frontmatter::rewrite_skill_names,
+    acp_settings::refresh_config, skill_frontmatter::rewrite_skill_names,
 };
 use std::{
     fs,
@@ -53,6 +53,7 @@ impl AntigravityHomeManager {
     pub fn sync_profile(&self, profile: &AccountProfile) -> Result<AntigravityProfileHome, Error> {
         let _guard = self.acquire_lock(profile)?;
         let home = self.home_paths(profile)?;
+        home.ensure_probe_links()?;
         let config = output_directory(&home.gemini_dir, "config")?;
         let skills = output_directory(&home.app_data_dir, "skills")?;
         let user_config = self.default_gemini_dir.join("config");
@@ -61,9 +62,9 @@ impl AntigravityHomeManager {
             write_if_changed(&marker, b"", 0o644)?;
         }
         for file in ["hooks.json", "mcp_config.json"] {
-            merge_config(&user_config, &config, file)?;
+            refresh_config(&user_config, &config, file)?;
         }
-        merge_config(
+        refresh_config(
             &self.default_gemini_dir.join("antigravity-cli"),
             &home.app_data_dir,
             "settings.json",

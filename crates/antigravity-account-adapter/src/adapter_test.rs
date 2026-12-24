@@ -69,7 +69,7 @@ async fn onboarding_requires_the_profiles_auth_method_and_isolates_login() {
     };
     let dir = adapter.homes.home_paths(&oauth).unwrap().gemini_dir;
     assert!(command_hint.ends_with(&format!(
-        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login --no-browser --gemini-dir '{}' --app-data-dir app-data",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy acp --login --gemini-dir '{}' --app-data-dir app-data",
         dir.display()
     )));
     assert!(command_hint.contains("-u GOOGLE_API_KEY"));

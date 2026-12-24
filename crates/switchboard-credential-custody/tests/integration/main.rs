@@ -82,6 +82,7 @@ fn public_handoff_consumes_the_challenge_once() {
             ID.parse().unwrap(),
             AccountHarnessKind::Claude,
             OnboardingMethod::SetupToken,
+            None,
             20,
             1,
         )

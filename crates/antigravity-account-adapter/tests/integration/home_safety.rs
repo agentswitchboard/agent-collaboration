@@ -58,6 +58,9 @@ async fn two_profiles_never_touch_the_default_home_or_each_other() {
                 .join("config/.migrated")
                 .exists()
         );
+        let paths = homes.home_paths(profile).unwrap();
+        assert!(!paths.home.join(".probe-home").exists());
+        assert!(!paths.gemini_dir.join("antigravity-cli").is_symlink());
         drop(guard);
         adapter.probe_auth(profile).await.unwrap();
         let spec = adapter
@@ -79,6 +82,21 @@ async fn two_profiles_never_touch_the_default_home_or_each_other() {
             spec.profile_home.join("gemini")
         );
         assert_eq!(spec.arguments[4], "app-data");
+        let ambient = vec![("HOME".to_owned(), fixture.base.to_str().unwrap().to_owned())];
+        let acp = spec.launch_environment(&[], &ambient).unwrap();
+        assert!(acp.contains(&ambient[0]));
+        assert!(fixture.recorded_env().contains(&(
+            "HOME".into(),
+            paths.home.join(".probe-home").to_str().unwrap().to_owned()
+        )));
+        assert_eq!(
+            paths
+                .home
+                .join(".probe-home/.gemini/antigravity-cli")
+                .canonicalize()
+                .unwrap(),
+            paths.app_data_dir
+        );
         specs.push(spec);
     }
     assert_ne!(specs[0].profile_home, specs[1].profile_home);

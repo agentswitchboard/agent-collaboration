@@ -112,9 +112,9 @@ export type MachineOnboardingRefusal = { kind: "notPermitted" } | { kind: "autho
 
 export type MachineOnboardingReply = MachineOnboardingReply_Serialize | MachineOnboardingReply_Deserialize;
 
-export type MachineOnboardingReply_Deserialize = { result: "status"; ceremonyId: CeremonyIdWire; state: OnboardingCeremonyStateWire; expiresAtMs: UnixMillis; challenge: OnboardingChallengeWire | null; lastErrorCode: string | null } | { result: "refused"; reason: MachineOnboardingRefusal };
+export type MachineOnboardingReply_Deserialize = { result: "status"; ceremonyId: CeremonyIdWire; state: OnboardingCeremonyStateWire; expiresAtMs: UnixMillis; challenge: OnboardingChallengeWire_Deserialize | null; lastErrorCode: string | null } | { result: "refused"; reason: MachineOnboardingRefusal };
 
-export type MachineOnboardingReply_Serialize = { result: "status"; ceremonyId: CeremonyIdWire; state: OnboardingCeremonyStateWire; expiresAtMs: UnixMillis; challenge: OnboardingChallengeWire | null; lastErrorCode: string | null } | { result: "refused"; reason: MachineOnboardingRefusal };
+export type MachineOnboardingReply_Serialize = { result: "status"; ceremonyId: CeremonyIdWire; state: OnboardingCeremonyStateWire; expiresAtMs: UnixMillis; challenge: OnboardingChallengeWire_Serialize | null; lastErrorCode: string | null } | { result: "refused"; reason: MachineOnboardingRefusal };
 
 export type MachineProfileStatusWire = MachineProfileStatusWire_Serialize | MachineProfileStatusWire_Deserialize;
 
@@ -168,7 +168,11 @@ export type MlKemEncapsulationKey = string;
 
 export type OnboardingCeremonyStateWire = "pendingChallenge" | "challengeReady" | "envelopeRelayed" | "completed" | "cancelled" | "expired" | "failed" | "macOffline" | "unknownOutcome";
 
-export type OnboardingChallengeWire = { kind: "sealedMachineHandoff"; ceremonyId: CeremonyIdWire; machineId: MachineId; harness: HarnessAccountKindWire; kid: MachineKeyIdWire; method: OnboardingMethodWire; expiresAtMs: UnixMillis; algorithm: HandoffAlgorithmWire; ephemeralMlKem768EkB64: MlKemEncapsulationKey; mlDsa65SignatureB64: MlDsaSignature } | { kind: "signedDeviceCode"; ceremonyId: CeremonyIdWire; machineId: MachineId; harness: HarnessAccountKindWire; kid: MachineKeyIdWire; verificationUri: string; userCode: DeviceUserCode; expiresAtMs: UnixMillis; mlDsa65SignatureB64: MlDsaSignature } | { kind: "localCliInstruction"; commandHint: string };
+export type OnboardingChallengeWire = OnboardingChallengeWire_Serialize | OnboardingChallengeWire_Deserialize;
+
+export type OnboardingChallengeWire_Deserialize = { kind: "sealedMachineHandoff"; ceremonyId: CeremonyIdWire; machineId: MachineId; harness: HarnessAccountKindWire; kid: MachineKeyIdWire; method: OnboardingMethodWire; authorizationUri: string | null; expiresAtMs: UnixMillis; algorithm: HandoffAlgorithmWire; ephemeralMlKem768EkB64: MlKemEncapsulationKey; mlDsa65SignatureB64: MlDsaSignature } | { kind: "signedDeviceCode"; ceremonyId: CeremonyIdWire; machineId: MachineId; harness: HarnessAccountKindWire; kid: MachineKeyIdWire; verificationUri: string; userCode: DeviceUserCode; expiresAtMs: UnixMillis; mlDsa65SignatureB64: MlDsaSignature } | { kind: "localCliInstruction"; commandHint: string };
+
+export type OnboardingChallengeWire_Serialize = { kind: "sealedMachineHandoff"; ceremonyId: CeremonyIdWire; machineId: MachineId; harness: HarnessAccountKindWire; kid: MachineKeyIdWire; method: OnboardingMethodWire; authorizationUri: string | null; expiresAtMs: UnixMillis; algorithm: HandoffAlgorithmWire; ephemeralMlKem768EkB64: MlKemEncapsulationKey; mlDsa65SignatureB64: MlDsaSignature } | { kind: "signedDeviceCode"; ceremonyId: CeremonyIdWire; machineId: MachineId; harness: HarnessAccountKindWire; kid: MachineKeyIdWire; verificationUri: string; userCode: DeviceUserCode; expiresAtMs: UnixMillis; mlDsa65SignatureB64: MlDsaSignature } | { kind: "localCliInstruction"; commandHint: string };
 
 export type OnboardingMethodWire = "deviceCode" | "browserCodePaste" | "setupToken" | "nativeApiKey";
 

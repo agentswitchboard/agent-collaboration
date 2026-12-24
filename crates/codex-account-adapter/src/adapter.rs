@@ -76,7 +76,8 @@ impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
                 profile_id: profile.profile_id,
             });
         }
-        verify_api_key_file(home.root_dir.join("auth.json"), Some(api_key)).await
+        verify_api_key_file(home.root_dir.join("auth.json"), Some(api_key)).await?;
+        Ok(())
     }
 
     pub async fn begin_device_login(

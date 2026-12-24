@@ -97,10 +97,17 @@ fn sync_account_config(user: &Path, config: &Path) -> Result<(), Error> {
     let mut local = previous.clone();
     // Start from the profile, so identity, onboarding and caches never cross homes.
     if let Some(servers) = source.remove("mcpServers") {
-        if !servers.is_object() {
+        let Value::Object(servers) = servers else {
             return Err(malformed("Claude mcpServers must be an object"));
-        }
-        local.insert("mcpServers".to_owned(), servers);
+        };
+        // Replace each shared server as a unit so stale arguments or environment
+        // values cannot survive a change. Other profile server names remain local.
+        local
+            .entry("mcpServers")
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .ok_or_else(|| malformed("profile mcpServers must be an object"))?
+            .extend(servers);
     }
     if let Some(projects) = source.get("projects") {
         merge_trust(&mut local, projects)?;

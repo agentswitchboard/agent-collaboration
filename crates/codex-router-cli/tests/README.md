@@ -47,4 +47,7 @@ unchanged; the case mapping records that one namespace adjustment.
 
 The `d136_admission` process case drops the acknowledgement on a private operator socket after a successful selection. It checks the exact workspace and recovery command emitted by the compiled CLI. The Host integration suite owns the joined test Mac and Central journey.
 
-The integration target exercises the compiled harness-account CLI against a private profile store, including floor readback and refusal.
+The integration target exercises the compiled harness-account CLI against a private profile store.
+It checks floor readback, profile administration, and cross-harness refusals. The credential
+cases use synthetic input, file-backed test custody, and a stand-in Codex CLI. They check
+sealed-record isolation, redaction, and rejection of missing, stale, linked or exposed auth files.

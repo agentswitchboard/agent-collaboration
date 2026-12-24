@@ -9,6 +9,25 @@ pub enum OnboardingMethod {
     NativeApiKey,
 }
 
+/// Validate without changing the exact text signed by the machine.
+pub fn valid_handoff_authorization_uri(method: OnboardingMethod, uri: Option<&str>) -> bool {
+    match method {
+        OnboardingMethod::DeviceCode => false,
+        OnboardingMethod::SetupToken | OnboardingMethod::NativeApiKey => uri.is_none(),
+        OnboardingMethod::BrowserCodePaste => uri.is_some_and(|raw| {
+            (1..=4096).contains(&raw.len())
+                && raw.bytes().all(|byte| byte.is_ascii_graphic())
+                && raw.starts_with("https://")
+                && url::Url::parse(raw).is_ok_and(|url| {
+                    url.has_host()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.fragment().is_none()
+                })
+        }),
+    }
+}
+
 pub enum OnboardingChallenge {
     DeviceCode {
         verification_uri: String,
@@ -24,6 +43,7 @@ pub enum OnboardingChallenge {
         ml_dsa_65_signature_b64: String,
         algorithm: String,
         method: OnboardingMethod,
+        authorization_uri: Option<String>,
         expires_at_ms: i64,
     },
     LocalCliInstruction {
@@ -50,3 +70,7 @@ pub struct SealedHandoffEnvelope {
     pub nonce_b64: String,
     pub aead_ciphertext_b64: String,
 }
+
+#[cfg(test)]
+#[path = "onboarding_test.rs"]
+mod tests;

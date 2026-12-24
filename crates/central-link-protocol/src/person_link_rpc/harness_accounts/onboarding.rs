@@ -56,6 +56,7 @@ person_wire_union! {
             harness: HarnessAccountKindWire,
             kid: MachineKeyIdWire,
             method: OnboardingMethodWire,
+            authorization_uri: Option<String> => "serde::Deserialize::deserialize",
             expires_at_ms: UnixMillis,
             algorithm: HandoffAlgorithmWire,
             ephemeral_ml_kem_768_ek_b64: MlKemEncapsulationKey,

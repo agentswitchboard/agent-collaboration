@@ -46,6 +46,24 @@ fn decode<T: Copy>(table: &[(T, &str)], value: &str) -> StoreResult<T> {
         .ok_or_else(|| corrupt("ceremony tag"))
 }
 
+fn valid_handoff_authorization_uri(method: Method, uri: Option<&str>) -> bool {
+    match method {
+        Method::DeviceCode => false,
+        Method::SetupToken | Method::NativeApiKey => uri.is_none(),
+        Method::BrowserCodePaste => uri.is_some_and(|raw| {
+            (1..=4096).contains(&raw.len())
+                && raw.bytes().all(|byte| byte.is_ascii_graphic())
+                && raw.starts_with("https://")
+                && url::Url::parse(raw).is_ok_and(|url| {
+                    url.has_host()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.fragment().is_none()
+                })
+        }),
+    }
+}
+
 pub(super) struct Ceremony {
     pub id: CeremonyIdWire,
     pub machine: MachineId,
@@ -90,13 +108,11 @@ impl Ceremony {
                 harness,
                 kid,
                 method,
+                authorization_uri,
                 expires_at_ms,
                 ..
             } if *method == self.method
-                && matches!(
-                    method,
-                    Method::SetupToken | Method::NativeApiKey | Method::BrowserCodePaste
-                ) =>
+                && valid_handoff_authorization_uri(*method, authorization_uri.as_deref()) =>
             {
                 (ceremony_id, machine_id, harness, kid, expires_at_ms)
             }
@@ -308,3 +324,7 @@ pub(super) fn public_code(code: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
+
+#[cfg(test)]
+#[path = "ceremony_store_test.rs"]
+mod tests;

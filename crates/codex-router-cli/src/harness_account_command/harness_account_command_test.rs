@@ -289,3 +289,59 @@ async fn sync_profile_compiles_local_files_for_each_primary_harness_and_defers_p
         assert_eq!(store.load_profile(profile_id).await.unwrap(), Some(profile));
     }
 }
+
+#[test]
+fn credential_input_accepts_one_line_and_redacts_the_value() {
+    use super::credential::parse_credential;
+    let limit = codex_router_host::HarnessDefaultHomes::MAX_CREDENTIAL_BYTES;
+    for suffix in ["", "\n", "\r\n"] {
+        let key = parse_credential(format!("fixture-canary{suffix}")).unwrap();
+        assert_eq!(key.expose_secret(), "fixture-canary");
+        assert!(!format!("{key:?}").contains("fixture-canary"));
+    }
+    for invalid in ["", " \r\n", "key\nsecond", "key\n\n", "key\0"] {
+        assert!(matches!(
+            parse_credential(invalid.into()),
+            Err(Error::InvalidCredential)
+        ));
+    }
+    assert!(parse_credential(format!("{}\r\n", "a".repeat(limit))).is_ok());
+    assert!(matches!(
+        parse_credential("a".repeat(limit + 1)),
+        Err(Error::InvalidCredential)
+    ));
+}
+
+#[test]
+fn only_the_selected_harness_exposes_its_credential_actions() {
+    let id = String::from(AccountProfileId::new_v7(1, [8; 10]));
+    for (harness, operation) in [
+        ("claude", "seal-credential"),
+        ("antigravity", "seal-api-key"),
+        ("codex", "login"),
+    ] {
+        for selected in ["claude", "antigravity", "codex"] {
+            let args = [selected, operation, "--profile", &id];
+            assert_eq!(
+                super::parse(args.into_iter().map(OsString::from).collect()).is_ok(),
+                selected == harness
+            );
+        }
+        for method in ["oauth", "api-key", "setup-token"] {
+            let args = [
+                harness,
+                "add",
+                "--label",
+                "test",
+                "--owner-person-id",
+                &id,
+                "--auth-method",
+                method,
+            ];
+            assert_eq!(
+                super::parse(args.into_iter().map(OsString::from).collect()).is_ok(),
+                method != "setup-token" || harness == "claude"
+            );
+        }
+    }
+}

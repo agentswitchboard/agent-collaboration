@@ -111,15 +111,23 @@ impl Fixture {
         Arc::new(SealedFileCustodyBackend::open(self.base.join("custody"), 1).unwrap())
     }
 
-    /// A stand-in `agy` that records its environment and answers like agy 1.6.3: the
-    /// login state and usage report come from files the test controls.
+    /// agy 1.6.4 accepts the directory flags only on ACP. Probe the same
+    /// login location through HOME and reject extra flags with exit 2.
     fn fake_agy(&self) -> PathBuf {
         let body = format!(
             r#"printf '%s\n' "$@" > '{base}/probe-args'
 /usr/bin/env > '{base}/probe-env'
+[ "$#" -eq 2 ] || exit 2
+case "$HOME" in
+  '{base}/router/accounts/antigravity/'*/.probe-home) ;;
+  *) exit 3 ;;
+esac
+[ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = "1" ] || exit 3
+data="$HOME/.gemini/antigravity-cli"
+[ -d "$data" ] || exit 3
 case "$1 $2" in
   "login --status")
-    if [ -f '{base}/signed-in' ]; then
+    if [ -f "$data/antigravity-oauth-token" ] || [ -f '{base}/signed-in' ]; then
       echo "Signed in as alice@example.com (Google OAuth)."
     else
       echo "Error: not signed in; run 'agy login' to sign in" >&2

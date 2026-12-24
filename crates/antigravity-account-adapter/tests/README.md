@@ -9,15 +9,19 @@ These cases do not verify a live provider, OAuth refresh or the Host's ACP trans
 
 - `home_safety` checks the two profiles use separate `gemini/app-data` trees and
   leave a fixture user's Gemini directory untouched.
-- `profile_compiler` covers the migration marker, personal links, JSON merges,
-  profile overrides and untouched credentials and runtime files across syncs.
+- `profile_compiler` covers the migration marker, personal links, refreshed permissions,
+  hooks and MCP servers, and untouched credentials and runtime files across syncs.
   Two workspaces with same-millisecond IDs verify independent pruning, full
   names in both the folder and YAML header, and helper script permissions.
 - `native_cli` exercises login status, quota parsing, failed processes and the
   manual clock timeout. A self-reexec case plants all seven conflicting variables
-  and requires the child's own success signal. The probes keep the original
-  `HOME` and unrelated environment settings. Only non-interactive API-key probes
-  receive the sealed key as `GEMINI_API_KEY`.
+  and requires the child's own success signal. The fixture rejects directory flags
+  on `login --status` and `usage --json`, matching `agy` 1.6.4. Those two probes set
+  `HOME=<profile>/.probe-home` and force file storage. Two links lead to the
+  same `gemini/app-data` as ACP. ACP launches keep the real `HOME` and pass
+  the directory flags directly, including for interactive `agy acp --login`.
+  The adapter supplies `GEMINI_API_KEY` only to non-interactive API-key probes.
+  Upstream `agy` 1.6.4 can expose ACP-authenticated keys in its own tool shells.
 - `api_key_restart` checks the key serialized in ACP `authenticate` parameters
   after reopening file custody and rotating the key. Damaged records and missing
   data keys must prevent launch.

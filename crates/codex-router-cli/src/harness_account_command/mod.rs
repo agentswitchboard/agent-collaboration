@@ -1,18 +1,19 @@
 #![deny(clippy::wildcard_enum_match_arm)]
-mod codex;
+mod credential;
+mod output;
+mod profiles;
+use output::Output;
 mod floor;
 #[cfg(test)]
 mod harness_account_command_test;
 mod parse;
 use crate::CliContext;
-use parse::{Action, Codex};
+use parse::{Action, Antigravity, Claude, Codex};
 pub(crate) use parse::{HarnessAccountCommand, parse};
 use router_clock::RuntimeClock;
-use serde_json::json;
 use std::{io::Write, os::unix::fs::DirBuilderExt, path::PathBuf, sync::Arc};
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
-    ProfileAdminStatus,
 };
 use switchboard_account_store::{AccountStore, HARNESS_ACCOUNTS_DATABASE};
 
@@ -45,6 +46,12 @@ pub enum HarnessAccountCommandError {
     Entropy,
     #[error("Codex device login requires an OAuth profile")]
     OAuthRequired,
+    #[error("Codex login --with-api-key requires an API-key profile")]
+    ApiKeyRequired,
+    #[error("OAuth profiles cannot accept a sealed credential")]
+    OAuthCannotSeal,
+    #[error("expected one nonempty credential on stdin")]
+    InvalidCredential,
     #[error("Codex device login failed")]
     LoginFailed,
     #[error("Codex login timed out")]
@@ -79,11 +86,7 @@ impl Accounts {
             .ok_or(Error::UnknownProfile)
     }
     async fn profile(&self, id: AccountProfileId) -> Result<AccountProfile, Error> {
-        self.store
-            .load_profile(id)
-            .await?
-            .filter(|p| p.harness == AccountHarnessKind::Codex)
-            .ok_or(Error::UnknownProfile)
+        self.harness_profile(AccountHarnessKind::Codex, id).await
     }
     async fn sync_profile(&self, profile: &AccountProfile) -> Result<(), Error> {
         if matches!(
@@ -102,13 +105,18 @@ impl Accounts {
         Ok(())
     }
 
-    async fn execute(&self, action: Action) -> Result<Vec<AccountProfile>, Error> {
+    async fn execute(
+        &self,
+        action: Action,
+        stdout: &mut (impl Write + Send),
+        json: bool,
+    ) -> Result<Output, Error> {
         let now = self.clock.utc_now().timestamp_millis();
-        let (id, status) = match action {
+        match action {
             Action::SyncProfile { profile } => {
                 let row = self.load_profile(profile).await?;
                 self.sync_profile(&row).await?;
-                return Ok(vec![row]);
+                Ok(Output::Synced(row))
             }
             Action::Floor { profile, value } => {
                 let row = self.load_profile(profile).await?;
@@ -122,7 +130,7 @@ impl Accounts {
                 if row.weekly_quota_floor_bps != value.0 {
                     return Err(Error::FloorMismatch);
                 }
-                return Ok(vec![row]);
+                Ok(Output::Profile(row))
             }
             Action::CreditPolicy { profile, value } => {
                 self.load_profile(profile).await?;
@@ -133,37 +141,59 @@ impl Accounts {
                 if row.credit_usage_policy != value {
                     return Err(Error::CreditPolicyMismatch);
                 }
-                return Ok(vec![row]);
+                Ok(Output::Profile(row))
             }
-            Action::Codex(command) => match command {
-                Codex::List | Codex::Status { profile: None } => {
-                    return self
-                        .store
-                        .list_profiles(AccountHarnessKind::Codex)
-                        .await
-                        .map_err(Error::from);
-                }
-                Codex::Status { profile: Some(id) } => return Ok(vec![self.profile(id).await?]),
-                Codex::Add {
-                    label,
-                    owner_person_id,
-                    auth_method,
-                } => {
-                    return self
-                        .add(label, owner_person_id, auth_method)
-                        .await
-                        .map(|p| vec![p]);
-                }
-                Codex::Disable { profile } => (profile, ProfileAdminStatus::Disabled),
-                Codex::Enable { profile } => (profile, ProfileAdminStatus::Enabled),
-                Codex::Drain { profile } => (profile, ProfileAdminStatus::Draining),
-                Codex::Retire { profile } => (profile, ProfileAdminStatus::Retired),
-                Codex::Login { .. } => return Err(Error::LoginFailed),
-            },
-        };
-        self.profile(id).await?;
-        self.store.set_admin_status(id, status, now).await?;
-        Ok(vec![self.profile(id).await?])
+            Action::Codex(Codex::Manage(action)) => {
+                self.manage(AccountHarnessKind::Codex, action).await
+            }
+            Action::Claude(Claude::Manage(action)) => {
+                self.manage(AccountHarnessKind::Claude, action).await
+            }
+            Action::Antigravity(Antigravity::Manage(action)) => {
+                self.manage(AccountHarnessKind::Antigravity, action).await
+            }
+            Action::Codex(Codex::Add(add)) => self
+                .add(AccountHarnessKind::Codex, add.identity, add.auth_method)
+                .await
+                .map(Output::Profile),
+            Action::Antigravity(Antigravity::Add(add)) => self
+                .add(
+                    AccountHarnessKind::Antigravity,
+                    add.identity,
+                    add.auth_method,
+                )
+                .await
+                .map(Output::Profile),
+            Action::Claude(Claude::Add {
+                identity,
+                auth_method,
+            }) => self
+                .add(AccountHarnessKind::Claude, identity, auth_method)
+                .await
+                .map(Output::Profile),
+            Action::Claude(Claude::SealCredential { profile }) => {
+                self.seal(AccountHarnessKind::Claude, profile).await
+            }
+            Action::Antigravity(Antigravity::SealApiKey { profile }) => {
+                self.seal(AccountHarnessKind::Antigravity, profile).await
+            }
+            Action::Codex(Codex::Login {
+                profile,
+                codex_executable,
+                with_api_key: false,
+            }) => {
+                self.login(profile, codex_executable, stdout, json).await?;
+                Ok(Output::DeviceLogin)
+            }
+            Action::Codex(Codex::Login {
+                profile,
+                codex_executable,
+                with_api_key: true,
+            }) => self
+                .login_with_api_key(profile, codex_executable)
+                .await
+                .map(Output::LoggedIn),
+        }
     }
 }
 
@@ -200,74 +230,8 @@ pub(crate) async fn run_harness_account_command(
         clock,
         store,
     };
-    if let Action::Codex(Codex::Login {
-        profile,
-        codex_executable,
-    }) = args.action
-    {
-        return accounts
-            .login(profile, codex_executable, stdout, args.json)
-            .await;
-    }
-    let list = matches!(
-        args.action,
-        Action::Codex(Codex::List | Codex::Status { profile: None })
-    );
-    let sync = matches!(args.action, Action::SyncProfile { .. });
-    let profiles = accounts.execute(args.action).await?;
-    if args.json {
-        let mut rows = profiles
-            .iter()
-            .map(|profile| {
-                let mut row = json!({
-                    "profile_id": profile.profile_id,
-                    "label": profile.label,
-                    "harness": profile.harness,
-                    "credit_usage_policy": profile.credit_usage_policy,
-                    "owner_person_id": profile.owner_person_id,
-                    "auth_method": profile.auth_method,
-                    "admin_status": profile.admin_status,
-                    "weekly_quota_floor_bps": profile.weekly_quota_floor_bps
-                });
-                if sync && let Some(object) = row.as_object_mut() {
-                    object.insert("synced".into(), json!(true));
-                    object.insert("discovery_status".into(), json!("unchecked"));
-                }
-                row
-            })
-            .collect::<Vec<_>>();
-        let response = if profiles.len() == 1 && !list {
-            rows.pop().ok_or(Error::UnknownProfile)?
-        } else {
-            json!(rows)
-        };
-        writeln!(stdout, "{response}")?;
-    } else {
-        for p in profiles {
-            if sync {
-                writeln!(
-                    stdout,
-                    "Synced {:?} profile {} from local files (discovery unchecked)",
-                    p.harness,
-                    String::from(p.profile_id)
-                )?;
-                continue;
-            }
-            writeln!(
-                stdout,
-                "Switchboard {}  {}  {:?}  harness={:?}  credit_usage_policy={}  weekly floor {}",
-                String::from(p.profile_id),
-                p.label.as_str(),
-                p.admin_status,
-                p.harness,
-                match p.credit_usage_policy {
-                    switchboard_account_contracts::CreditUsagePolicy::Allow => "allow",
-                    switchboard_account_contracts::CreditUsagePolicy::Disallow => "disallow",
-                },
-                p.weekly_quota_floor_bps
-                    .map_or_else(|| "clear".into(), |v| format!("{} bps", v.as_bps()))
-            )?;
-        }
-    }
-    Ok(())
+    accounts
+        .execute(args.action, stdout, args.json)
+        .await?
+        .write(stdout, args.json)
 }

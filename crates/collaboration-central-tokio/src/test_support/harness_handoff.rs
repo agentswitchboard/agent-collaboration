@@ -119,6 +119,7 @@ impl HandoffPeer for NativeHandoffPeer {
             b"codex",
             self.kid.as_str().as_bytes(),
             b"setup_token",
+            b"", // setupToken has a null authorizationUri.
             &expiry,
             ek.as_ref(),
         ];
@@ -129,6 +130,7 @@ impl HandoffPeer for NativeHandoffPeer {
             harness: begin.harness,
             kid: self.kid.clone(),
             method: begin.method,
+            authorization_uri: None,
             expires_at_ms: begin.expires_at_ms,
             algorithm: HandoffAlgorithmWire::V2,
             ephemeral_ml_kem_768_ek_b64: STANDARD.encode(ek.as_ref()).try_into()?,

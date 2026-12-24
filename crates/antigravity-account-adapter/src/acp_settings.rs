@@ -51,20 +51,6 @@ fn read_config(path: &Path) -> Result<Option<Value>, Error> {
     Ok(Some(value))
 }
 
-/// Merge missing settings recursively. Lists, scalars and explicit nulls are
-/// profile overrides, so repeated syncs cannot duplicate hooks or erase rules.
-fn fill_defaults(profile: &mut Value, defaults: Value) {
-    if let (Value::Object(local), Value::Object(user)) = (profile, defaults) {
-        for (name, value) in user {
-            if let Some(existing) = local.get_mut(&name) {
-                fill_defaults(existing, value);
-            } else {
-                local.insert(name, value);
-            }
-        }
-    }
-}
-
 fn grant_outbound(settings: &mut Value) -> Result<(), Error> {
     let shape = || invalid("ACP settings permissions have an unexpected shape");
     let allow = settings
@@ -85,24 +71,33 @@ fn grant_outbound(settings: &mut Value) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn merge_config(user: &Path, profile: &Path, name: &str) -> Result<(), Error> {
-    let defaults = read_config(&user.join(name))?;
-    let current = read_config(&profile.join(name))?;
-    if defaults.is_none() && name != SETTINGS {
-        return Ok(());
-    }
-    let mut merged = current.clone().unwrap_or_else(|| json!({}));
-    if let Some(defaults) = defaults {
-        fill_defaults(&mut merged, defaults);
-    }
+/// The user file is authoritative on each sync. If settings disappear, retain
+/// the last profile permissions so missing input cannot erase a deny rule.
+pub(crate) fn refresh_config(user: &Path, profile: &Path, name: &str) -> Result<(), Error> {
+    let source = read_config(&user.join(name))?;
+    let path = profile.join(name);
+    let current = read_config(&path)?;
+    let mut refreshed = match source {
+        Some(value) => value,
+        None if name == SETTINGS => current.clone().unwrap_or_else(|| json!({})),
+        None => {
+            // Removing an optional mirror must also retire its hooks or servers.
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            return Ok(());
+        }
+    };
     if name == SETTINGS {
-        grant_outbound(&mut merged)?;
+        grant_outbound(&mut refreshed)?;
     }
-    if current.as_ref() == Some(&merged) {
+    if current.as_ref() == Some(&refreshed) && !path.is_symlink() {
         return Ok(());
     }
     crate::atomic_file::write_atomically(&File::open(profile)?, name, |file| {
-        serde_json::to_writer_pretty(&mut *file, &merged).map_err(std::io::Error::from)?;
+        serde_json::to_writer_pretty(&mut *file, &refreshed).map_err(std::io::Error::from)?;
         file.write_all(b"\n")?;
         Ok(())
     })

@@ -36,7 +36,7 @@ pub(crate) fn api_key_login_hint(home: &Path, executable: &Path) -> Result<Strin
     ))
 }
 
-fn launch_environment(
+pub(crate) fn launch_environment(
     ambient: impl Iterator<Item = (OsString, OsString)>,
     home: &Path,
 ) -> Vec<(OsString, OsString)> {

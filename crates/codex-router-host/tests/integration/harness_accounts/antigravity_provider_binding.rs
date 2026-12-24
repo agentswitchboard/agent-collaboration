@@ -267,10 +267,6 @@ async fn ambient_launch_child() {
             assert_eq!(value(environment, name), Some(expected), "{name} dropped");
         }
         assert_eq!(
-            value(environment, "HOME"),
-            Some(std::env::var("HOME").unwrap().as_str())
-        );
-        assert_eq!(
             value(environment, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
             Some("1")
         );
@@ -287,6 +283,14 @@ async fn ambient_launch_child() {
         .root
         .join("accounts/antigravity")
         .join(String::from(profile.profile_id));
+    assert_eq!(
+        value(child, "HOME"),
+        Some(std::env::var("HOME").unwrap().as_str())
+    );
+    assert_eq!(
+        value(&probe_environment, "HOME"),
+        profile_root.join(".probe-home").to_str()
+    );
     let gemini = profile_root.join("gemini");
     assert!(!profile_root.join("home").exists());
     assert!(gemini.join("config/.migrated").is_file());
@@ -297,15 +301,7 @@ async fn ambient_launch_child() {
     let probe = std::fs::read_to_string(boot.root.join("probe")).unwrap();
     assert_eq!(
         probe.lines().collect::<Vec<_>>(),
-        [
-            executable.to_str().unwrap(),
-            "login",
-            "--status",
-            "--gemini-dir",
-            gemini.to_str().unwrap(),
-            "--app-data-dir",
-            "app-data"
-        ]
+        [executable.to_str().unwrap(), "login", "--status"]
     );
     let arguments = std::fs::read_to_string(boot.root.join("arguments")).unwrap();
     assert_eq!(

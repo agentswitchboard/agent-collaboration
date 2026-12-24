@@ -108,12 +108,18 @@ fn challenges_preserve_every_signed_field_and_redact_the_device_code() {
     common["kind"] = json!("sealedMachineHandoff");
     common["algorithm"] = json!(ALGORITHM);
     common["method"] = json!("setupToken");
+    common["authorizationUri"] = Value::Null;
     common["ephemeralMlKem768EkB64"] = json!(zero_bytes(1184));
     closed::<OnboardingChallengeWire>(&common);
+    let mut browser = common.clone();
+    browser["method"] = json!("browserCodePaste");
+    browser["authorizationUri"] = json!("https://Sign-In.example:443/auth?state=%2f");
+    closed::<OnboardingChallengeWire>(&browser);
     for key in [
         "machineId",
         "harness",
         "method",
+        "authorizationUri",
         "ceremonyId",
         "expiresAtMs",
         "kid",

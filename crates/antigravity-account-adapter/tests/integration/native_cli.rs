@@ -18,7 +18,7 @@ const CANARIES: [(&str, &str); 7] = [
 ];
 const SEALED: &str = "AIza-sealed-canary";
 
-fn assert_isolated(fixture: &Fixture, profile: &AccountProfile) {
+fn assert_isolated(fixture: &Fixture, profile: &AccountProfile, expected_args: &str) {
     let recorded = fixture.recorded_env();
     for (name, value) in CANARIES {
         assert!(
@@ -28,33 +28,36 @@ fn assert_isolated(fixture: &Fixture, profile: &AccountProfile) {
     }
     let contains =
         |name: &str, value: &str| recorded.contains(&(name.to_owned(), value.to_owned()));
-    assert!(contains("HOME", "/home/user"));
+    let paths = fixture.homes().home_paths(profile).unwrap();
+    let probe = paths.home.join(".probe-home");
+    assert!(contains("HOME", probe.to_str().unwrap()));
+    assert!(contains("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"));
+    assert_eq!(
+        probe
+            .join(".gemini/antigravity-cli")
+            .canonicalize()
+            .unwrap(),
+        paths.app_data_dir
+    );
     assert!(contains("MISE_TOOL", "keep"));
     match profile.auth_method {
         HarnessAuthMethod::OAuth => {
-            assert!(contains("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"));
             assert!(!recorded.iter().any(|(name, _)| name == "GEMINI_API_KEY"));
         }
         HarnessAuthMethod::ApiKey => assert!(contains("GEMINI_API_KEY", SEALED)),
         HarnessAuthMethod::SetupToken => panic!("unsupported profile"),
     }
     let args = std::fs::read_to_string(fixture.base.join("probe-args")).unwrap();
-    let dir = fixture.homes().home_paths(profile).unwrap().gemini_dir;
-    assert_eq!(
-        args,
-        format!(
-            "login\n--status\n--gemini-dir\n{}\n--app-data-dir\napp-data\n",
-            dir.display()
-        )
-    );
+    assert_eq!(args, expected_args);
 }
 
 #[tokio::test]
-async fn probes_keep_the_real_home_and_pin_the_gemini_directory() {
+async fn status_reads_only_its_own_profile_through_the_probe_home() {
     let fixture = Fixture::new();
     let ambient = vec![
         ("HOME".into(), "/home/user".into()),
         ("MISE_TOOL".into(), "keep".into()),
+        ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "0".into()),
     ];
     let clock = manual_clock();
     let adapter = fixture.adapter(fixture.custody(), &clock, ambient);
@@ -63,19 +66,30 @@ async fn probes_keep_the_real_home_and_pin_the_gemini_directory() {
         adapter.probe_auth(&profile).await.unwrap(),
         AuthProbeResult::SignedOut
     );
-    assert_isolated(&fixture, &profile);
+    assert_isolated(&fixture, &profile, "login\n--status\n");
     assert!(
         !fixture
             .recorded_env()
             .iter()
             .any(|(n, _)| n == "GEMINI_API_KEY")
     );
-    std::fs::write(fixture.base.join("signed-in"), b"").unwrap();
+    let token = fixture
+        .homes()
+        .home_paths(&profile)
+        .unwrap()
+        .app_data_dir
+        .join("antigravity-oauth-token");
+    std::fs::write(&token, b"synthetic").unwrap();
+    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(matches!(
         adapter.probe_auth(&profile).await.unwrap(),
         AuthProbeResult::Authenticated { ref auth_mode, .. } if auth_mode == "google-oauth"
     ));
-    std::fs::remove_file(fixture.base.join("signed-in")).unwrap();
+    assert_eq!(
+        adapter.probe_auth(&oauth_profile(3, 1)).await.unwrap(),
+        AuthProbeResult::SignedOut
+    );
+    assert_eq!(std::fs::read(&token).unwrap(), b"synthetic");
     let profile = api_key_profile(2);
     let key = HarnessToken::copy_from(SEALED).unwrap();
     adapter.seal_gemini_api_key(&profile, &key).await.unwrap();
@@ -83,7 +97,7 @@ async fn probes_keep_the_real_home_and_pin_the_gemini_directory() {
         adapter.probe_auth(&profile).await.unwrap(),
         AuthProbeResult::Authenticated { ref auth_mode, .. } if auth_mode == "gemini-api-key"
     ));
-    assert_isolated(&fixture, &profile);
+    assert_isolated(&fixture, &profile, "login\n--status\n");
 }
 
 #[tokio::test]
@@ -112,7 +126,12 @@ async fn an_api_key_only_profile_requires_a_recognised_cli_status() {
 async fn native_usage_is_parsed_and_bad_reports_are_refused() {
     let fixture = Fixture::new();
     let clock = manual_clock();
-    let adapter = fixture.adapter(fixture.custody(), &clock, Vec::new());
+    let ambient = vec![
+        ("HOME".into(), "/home/user".into()),
+        ("MISE_TOOL".into(), "keep".into()),
+        ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "0".into()),
+    ];
+    let adapter = fixture.adapter(fixture.custody(), &clock, ambient);
     let profile = oauth_profile(1, 1);
     std::fs::write(
         fixture.base.join("usage.json"),
@@ -122,6 +141,7 @@ async fn native_usage_is_parsed_and_bad_reports_are_refused() {
     )
     .unwrap();
     let health = adapter.probe_quota(&profile).await.unwrap();
+    assert_isolated(&fixture, &profile, "usage\n--json\n");
     assert_eq!(health.ordinary_usage_allowed, Some(false));
     assert_eq!(health.observed_at_ms, clock.utc_now().timestamp_millis());
     assert!(
@@ -250,7 +270,7 @@ async fn ambient_child() {
         adapter.probe_auth(&profile).await.unwrap(),
         AuthProbeResult::SignedOut
     );
-    assert_isolated(&fixture, &profile);
+    assert_isolated(&fixture, &profile, "login\n--status\n");
     let epoch = DoorEpoch::initial().next().unwrap();
     let spec = adapter
         .launch_spec(&profile, &person(1), epoch, LaunchMode::Create)

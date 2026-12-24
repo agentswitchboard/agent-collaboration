@@ -25,6 +25,10 @@ pub(crate) struct Arguments {
 pub(crate) enum Action {
     #[command(subcommand)]
     Codex(Codex),
+    #[command(subcommand)]
+    Claude(Claude),
+    #[command(subcommand)]
+    Antigravity(Antigravity),
     /// Refresh the profile from local user files and already synced workspaces.
     SyncProfile {
         #[arg(long,value_parser=profile_id)]
@@ -48,24 +52,71 @@ pub(crate) enum Action {
 
 #[derive(Clone, Debug, Eq, PartialEq, Subcommand)]
 pub(crate) enum Codex {
-    List,
-    Add {
-        #[arg(long)]
-        label: String,
-        #[arg(long)]
-        owner_person_id: PersonId,
-        #[arg(long,value_parser=codex_auth_method,default_value="oauth",value_name="oauth|api-key")]
-        auth_method: HarnessAuthMethod,
-    },
-    Status {
-        #[arg(long,value_parser=profile_id)]
-        profile: Option<AccountProfileId>,
-    },
+    #[command(flatten)]
+    Manage(Management),
+    Add(AddProfile),
     Login {
-        #[arg(long,value_parser=profile_id)]
+        #[arg(long, value_parser = profile_id)]
         profile: AccountProfileId,
         #[arg(long)]
         codex_executable: Option<PathBuf>,
+        /// Read an API key from stdin instead of starting device login.
+        #[arg(long)]
+        with_api_key: bool,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Subcommand)]
+pub(crate) enum Claude {
+    #[command(flatten)]
+    Manage(Management),
+    Add {
+        #[command(flatten)]
+        identity: ProfileIdentity,
+        #[arg(long, value_parser = claude_auth_method, default_value = "oauth", value_name = "oauth|setup-token|api-key")]
+        auth_method: HarnessAuthMethod,
+    },
+    /// Read the profile's setup token or API key from stdin and seal it locally.
+    SealCredential {
+        #[arg(long, value_parser = profile_id)]
+        profile: AccountProfileId,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Subcommand)]
+pub(crate) enum Antigravity {
+    #[command(flatten)]
+    Manage(Management),
+    Add(AddProfile),
+    /// Read the profile's Gemini API key from stdin and seal it locally.
+    SealApiKey {
+        #[arg(long, value_parser = profile_id)]
+        profile: AccountProfileId,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, clap::Args)]
+pub(crate) struct ProfileIdentity {
+    #[arg(long)]
+    pub label: String,
+    #[arg(long)]
+    pub owner_person_id: PersonId,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, clap::Args)]
+pub(crate) struct AddProfile {
+    #[command(flatten)]
+    pub identity: ProfileIdentity,
+    #[arg(long, value_parser = auth_method, default_value = "oauth", value_name = "oauth|api-key")]
+    pub auth_method: HarnessAuthMethod,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Subcommand)]
+pub(crate) enum Management {
+    List,
+    Status {
+        #[arg(long, value_parser = profile_id)]
+        profile: Option<AccountProfileId>,
     },
     Disable {
         #[arg(long,value_parser=profile_id)]
@@ -84,11 +135,20 @@ pub(crate) enum Codex {
         profile: AccountProfileId,
     },
 }
-fn codex_auth_method(raw: &str) -> Result<HarnessAuthMethod, String> {
+fn auth_method(raw: &str) -> Result<HarnessAuthMethod, String> {
     match raw {
         "oauth" => Ok(HarnessAuthMethod::OAuth),
         "api-key" => Ok(HarnessAuthMethod::ApiKey),
-        _ => Err("Codex authentication must be oauth or api-key".into()),
+        _ => Err("authentication must be oauth or api-key".into()),
+    }
+}
+
+fn claude_auth_method(raw: &str) -> Result<HarnessAuthMethod, String> {
+    if raw == "setup-token" {
+        Ok(HarnessAuthMethod::SetupToken)
+    } else {
+        auth_method(raw)
+            .map_err(|_| "Claude authentication must be oauth, setup-token or api-key".into())
     }
 }
 

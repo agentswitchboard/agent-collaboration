@@ -192,7 +192,7 @@ where
         };
         let signed_in_as = self
             .cli
-            .probe_auth_status(&home.gemini_dir, source.api_key())
+            .probe_auth_status(&home.probe_home(), source.api_key())
             .await?;
         map_agy_auth_status(signed_in_as.as_deref(), profile)
     }
@@ -234,7 +234,7 @@ impl<C: AntigravityCliPort> HarnessAccountAdapter for AntigravityAccountAdapter<
                     .join(" ");
                 Ok(OnboardingChallenge::LocalCliInstruction {
                     command_hint: format!(
-                        "env {unset} {AGY_FORCE_FILE_TOKEN_STORAGE_ENV}=1 agy login --no-browser --gemini-dir {} --app-data-dir app-data",
+                        "env {unset} {AGY_FORCE_FILE_TOKEN_STORAGE_ENV}=1 agy acp --login --gemini-dir {} --app-data-dir app-data",
                         shell_quote(&home.gemini_dir.to_string_lossy())
                     ),
                 })
@@ -273,7 +273,7 @@ impl<C: AntigravityCliPort> HarnessAccountAdapter for AntigravityAccountAdapter<
         let source = self.credentials(profile).await?;
         Ok(self
             .cli
-            .probe_quota(&home.gemini_dir, source.api_key(), self.clock.now_ms())
+            .probe_quota(&home.probe_home(), source.api_key(), self.clock.now_ms())
             .await?)
     }
 

@@ -15,7 +15,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::collections::BTreeMap;
 use switchboard_account_contracts::{
     AccountHarnessKind, CeremonyId, OnboardingChallenge, OnboardingMethod, SealedHandoffEnvelope,
-    SignedDeviceCodeChallenge,
+    SignedDeviceCodeChallenge, valid_handoff_authorization_uri,
 };
 use workspace_ids::MachineId;
 use zeroize::Zeroizing;
@@ -127,6 +127,7 @@ struct HandoffContext {
     harness: AccountHarnessKind,
     kid: String,
     method: OnboardingMethod,
+    authorization_uri: Option<String>,
     expires_at_ms: i64,
     ek: [u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES],
 }
@@ -142,6 +143,10 @@ impl HandoffContext {
             account_harness_tag(self.harness).as_bytes(),
             self.kid.as_bytes(),
             onboarding_method_tag(self.method).as_bytes(),
+            self.authorization_uri
+                .as_deref()
+                .unwrap_or_default()
+                .as_bytes(),
             &expiry,
             &self.ek,
         ];
@@ -235,12 +240,17 @@ impl<'a> OnboardingEnvelopeOpener<'a> {
             .retain(|_, entry| now_ms < entry.context.expires_at_ms);
         before - self.pending.len()
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the caller supplies the signed ceremony fields and the current time separately"
+    )]
     pub fn begin_ceremony(
         &mut self,
         ceremony_id: CeremonyId,
         machine_id: MachineId,
         harness: AccountHarnessKind,
         method: OnboardingMethod,
+        authorization_uri: Option<String>,
         expires_at_ms: i64,
         now_ms: i64,
     ) -> Result<OnboardingChallenge, CustodyError> {
@@ -257,6 +267,9 @@ impl<'a> OnboardingEnvelopeOpener<'a> {
         if self.pending.len() >= MAX_PENDING_CEREMONIES {
             return Err(CustodyError::CeremonyLimitReached);
         }
+        if !valid_handoff_authorization_uri(method, authorization_uri.as_deref()) {
+            return Err(CustodyError::InvalidAuthorizationUri);
+        }
         let private_key =
             DecapsulationKey::generate(&ML_KEM_768).map_err(|_| CustodyError::Crypto)?;
         let public = private_key
@@ -269,6 +282,7 @@ impl<'a> OnboardingEnvelopeOpener<'a> {
             harness,
             kid: self.identity.kid().to_owned(),
             method,
+            authorization_uri: authorization_uri.clone(),
             expires_at_ms,
             ek: public
                 .as_ref()
@@ -284,6 +298,7 @@ impl<'a> OnboardingEnvelopeOpener<'a> {
             harness,
             kid: context.kid.clone(),
             method,
+            authorization_uri,
             expires_at_ms,
             algorithm: ONBOARDING_ENVELOPE_ALGORITHM.to_owned(),
             ephemeral_ml_kem_768_ek_b64: STANDARD.encode(context.ek.as_slice()),
@@ -356,6 +371,7 @@ pub fn seal_onboarding_secret_for_challenge(
         harness,
         kid,
         method,
+        authorization_uri,
         expires_at_ms,
         algorithm,
         ephemeral_ml_kem_768_ek_b64,
@@ -370,6 +386,9 @@ pub fn seal_onboarding_secret_for_challenge(
     if !(1..=MAX_SAFE_JS_INTEGER).contains(expires_at_ms) {
         return Err(CustodyError::InvalidTimestamp);
     }
+    if !valid_handoff_authorization_uri(*method, authorization_uri.as_deref()) {
+        return Err(CustodyError::InvalidAuthorizationUri);
+    }
     if kid != &signing_kid(machine_public_key) {
         return Err(CustodyError::InvalidSignature);
     }
@@ -382,6 +401,7 @@ pub fn seal_onboarding_secret_for_challenge(
         harness: *harness,
         kid: kid.clone(),
         method: *method,
+        authorization_uri: authorization_uri.clone(),
         expires_at_ms: *expires_at_ms,
         ek: decode_fixed(ephemeral_ml_kem_768_ek_b64)?,
     };

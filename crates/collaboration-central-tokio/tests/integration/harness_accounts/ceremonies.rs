@@ -190,6 +190,7 @@ async fn challenge(f: &Fixture, ceremony: &CeremonyIdWire, device: bool) {
         value["kind"] = json!("sealedMachineHandoff");
         value["algorithm"] = json!(ALGO);
         value["method"] = json!("setupToken");
+        value["authorizationUri"] = Value::Null;
         value["ephemeralMlKem768EkB64"] = json!(STANDARD.encode(vec![4; 1184]));
     }
     let report = ReportMachineOnboardingChallenge {
@@ -202,6 +203,63 @@ async fn challenge(f: &Fixture, ceremony: &CeremonyIdWire, device: bool) {
         ReportMachineOnboardingChallengeReply::Accepted {}
     );
 }
+
+#[tokio::test]
+async fn browser_sign_in_address_is_validated_before_storage_and_returned_verbatim() {
+    let f = Fixture::ready().await;
+    let mut request = begin();
+    let MachineOnboardingOp::Begin { method, .. } = &mut request else {
+        panic!("expected begin");
+    };
+    *method = OnboardingMethodWire::BrowserCodePaste;
+    let ceremony = started(f.onboard(request).await);
+    let report = |uri: Option<&str>| ReportMachineOnboardingChallenge {
+        ceremony_id: ceremony.clone(),
+        challenge: parse(json!({
+            "ceremonyId":ceremony, "machineId":id(2), "harness":"codex",
+            "kid":key(7).kid, "expiresAtMs":NOW+10000,
+            "mlDsa65SignatureB64":STANDARD.encode(vec![8;3309]),
+            "kind":"sealedMachineHandoff", "algorithm":ALGO, "method":"browserCodePaste",
+            "authorizationUri":uri, "ephemeralMlKem768EkB64":STANDARD.encode(vec![4;1184])
+        })),
+    };
+    for invalid in [
+        None,
+        Some("https://example.test/#fragment"),
+        Some("http://example.test/"),
+    ] {
+        assert_eq!(
+            f.machine::<ReportMachineOnboardingChallengeRpc>(report(invalid))
+                .await,
+            ReportMachineOnboardingChallengeReply::Refused {
+                reason: ReportMachineOnboardingChallengeRefusal::InvalidChallenge {}
+            }
+        );
+        assert_eq!(
+            state(f.onboard(status(&ceremony)).await),
+            State::PendingChallenge
+        );
+    }
+    let address = "https://Sign-In.example:443/auth?state=%2f&code_challenge=abc";
+    let valid = report(Some(address));
+    let expected = valid.challenge.clone();
+    assert_eq!(
+        f.machine::<ReportMachineOnboardingChallengeRpc>(valid)
+            .await,
+        ReportMachineOnboardingChallengeReply::Accepted {}
+    );
+    let Answer::Status {
+        state: State::ChallengeReady,
+        challenge,
+        ..
+    } = f.onboard(status(&ceremony)).await
+    else {
+        panic!("expected a challenge");
+    };
+    assert_eq!(challenge.as_deref(), Some(&expected));
+    f.close().await;
+}
+
 async fn settle(f: &Fixture, ceremony: &CeremonyIdWire) {
     let report = SettleMachineOnboardingCeremony {
         ceremony_id: ceremony.clone(),

@@ -18,17 +18,17 @@ use switchboard_credential_custody::HarnessToken;
 
 pub type AntigravityCliFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>;
 
-/// Non-interactive probes accept only the profile's own key or OAuth login.
+/// Non-interactive probes use only the private probe home prepared under the profile lock.
 pub trait AntigravityCliPort: Send + Sync {
     /// `Ok(Some(id))` when signed in through Google OAuth, `Ok(None)` when signed out.
     fn probe_auth_status<'a>(
         &'a self,
-        gemini_dir: &'a Path,
+        probe_home: &'a Path,
         api_key: Option<&'a HarnessToken>,
     ) -> AntigravityCliFuture<'a, Option<String>>;
     fn probe_quota<'a>(
         &'a self,
-        gemini_dir: &'a Path,
+        probe_home: &'a Path,
         api_key: Option<&'a HarnessToken>,
         observed_at_ms: i64,
     ) -> AntigravityCliFuture<'a, ProfileQuotaHealth>;
@@ -84,11 +84,11 @@ impl NativeAntigravityCli {
 
     fn command(
         &self,
-        gemini_dir: &Path,
+        probe_home: &Path,
         api_key: Option<&HarnessToken>,
         arguments: &[&str],
     ) -> Result<tokio::process::Command, Error> {
-        if !gemini_dir.is_absolute() {
+        if !probe_home.is_absolute() {
             return Err(Error::InvalidProfileDirectory {
                 reason: "profile home must be absolute",
             });
@@ -97,9 +97,6 @@ impl NativeAntigravityCli {
             tokio::process::Command::new(self.executable.get().ok_or(Error::CliUnavailable)?);
         command
             .args(arguments)
-            .arg("--gemini-dir")
-            .arg(gemini_dir)
-            .args(["--app-data-dir", "app-data"])
             .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -108,22 +105,23 @@ impl NativeAntigravityCli {
         for (name, value) in self.ambient.iter() {
             command.env(name, value);
         }
+        command
+            .env("HOME", probe_home)
+            .env(AGY_FORCE_FILE_TOKEN_STORAGE_ENV, "1");
         if let Some(key) = api_key {
             command.env(GEMINI_API_KEY_ENV, key.expose_secret());
-        } else {
-            command.env(AGY_FORCE_FILE_TOKEN_STORAGE_ENV, "1");
         }
         Ok(command)
     }
 
     async fn run(
         &self,
-        gemini_dir: &Path,
+        probe_home: &Path,
         api_key: Option<&HarnessToken>,
         arguments: &[&str],
     ) -> Result<Output, Error> {
         let child = self
-            .command(gemini_dir, api_key, arguments)?
+            .command(probe_home, api_key, arguments)?
             .spawn()
             .map_err(|_| Error::CliUnavailable)?;
         // Dropping the future on timeout drops the child, which kills it.
@@ -160,12 +158,12 @@ fn login_status(output: &Output) -> Result<Option<String>, Error> {
 impl AntigravityCliPort for NativeAntigravityCli {
     fn probe_auth_status<'a>(
         &'a self,
-        gemini_dir: &'a Path,
+        probe_home: &'a Path,
         api_key: Option<&'a HarnessToken>,
     ) -> AntigravityCliFuture<'a, Option<String>> {
         Box::pin(async move {
             let output = self
-                .run(gemini_dir, api_key, &["login", "--status"])
+                .run(probe_home, api_key, &["login", "--status"])
                 .await?;
             login_status(&output)
         })
@@ -173,12 +171,12 @@ impl AntigravityCliPort for NativeAntigravityCli {
 
     fn probe_quota<'a>(
         &'a self,
-        gemini_dir: &'a Path,
+        probe_home: &'a Path,
         api_key: Option<&'a HarnessToken>,
         observed_at_ms: i64,
     ) -> AntigravityCliFuture<'a, ProfileQuotaHealth> {
         Box::pin(async move {
-            let output = self.run(gemini_dir, api_key, &["usage", "--json"]).await?;
+            let output = self.run(probe_home, api_key, &["usage", "--json"]).await?;
             if !output.status.success() || output.stdout.is_empty() {
                 return Err(Error::CliUnavailable);
             }

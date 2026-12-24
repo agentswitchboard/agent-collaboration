@@ -1,5 +1,5 @@
 #![deny(clippy::wildcard_enum_match_arm)]
-use super::{Accounts, HarnessAccountCommandError as Error, codex::entropy};
+use super::{Accounts, HarnessAccountCommandError as Error, profiles::entropy};
 use codex_account_adapter::{
     CodexAccountAdapter, CodexHomeManager, CodexRpcTransport, CodexTransportConnector,
     ProfileHomeSpec, UnixSocketCodexConnector, wire::CodexWireNotification,
@@ -22,6 +22,45 @@ fn apply_login_environment(command: &mut Command, spec: &codex_account_adapter::
 }
 
 impl Accounts {
+    fn codex_executable(&self, executable: Option<PathBuf>) -> PathBuf {
+        executable.unwrap_or_else(|| {
+            let managed =
+                CodexPaths::from_codex_home(self.default_home.clone()).managed_executable();
+            if managed.is_file() {
+                managed
+            } else {
+                "codex".into()
+            }
+        })
+    }
+
+    pub(super) async fn login_with_api_key(
+        &self,
+        id: AccountProfileId,
+        executable: Option<PathBuf>,
+    ) -> Result<switchboard_account_contracts::AccountProfile, Error> {
+        let profile = self.profile(id).await?;
+        if profile.auth_method != HarnessAuthMethod::ApiKey {
+            return Err(Error::ApiKeyRequired);
+        }
+        let key = super::credential::read_credential().await?;
+        let homes = CodexHomeManager::for_router_root(
+            &std::path::absolute(&self.root)?,
+            self.default_home.clone(),
+        )?;
+        let executable = self.codex_executable(executable);
+        homes
+            .login_with_api_key(
+                &profile,
+                &executable,
+                key.expose_secret(),
+                self.clock.as_ref(),
+                STARTUP_BUDGET,
+            )
+            .await?;
+        Ok(profile)
+    }
+
     pub(super) async fn login(
         &self,
         id: AccountProfileId,
@@ -43,15 +82,7 @@ impl Accounts {
         })
         .await
         .map_err(|_| Error::PreparationInterrupted)??;
-        let executable = executable.unwrap_or_else(|| {
-            let managed =
-                CodexPaths::from_codex_home(self.default_home.clone()).managed_executable();
-            if managed.is_file() {
-                managed
-            } else {
-                "codex".into()
-            }
-        });
+        let executable = self.codex_executable(executable);
         let connector = UnixSocketCodexConnector::new(self.clock.clone(), DEVICE_CODE_LIFETIME);
         let adapter = CodexAccountAdapter::new(
             homes,

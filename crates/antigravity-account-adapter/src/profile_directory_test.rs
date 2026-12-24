@@ -233,3 +233,52 @@ fn profile_lock_is_exclusive_per_profile_and_refuses_unsafe_files() {
     assert!(homes.acquire_lock(&first).is_err());
     assert!(!root.join("elsewhere.lock").exists());
 }
+
+#[test]
+fn sync_reuses_both_probe_links_without_replacing_profile_state() {
+    let (_dir, root, default_gemini) = private_root();
+    let homes = AntigravityHomeManager::for_router_root(&root, default_gemini).unwrap();
+    let profile = oauth_profile(1, 1);
+    let home = homes.sync_profile(&profile).unwrap();
+    let gemini = home.home.join(".probe-home/.gemini");
+    let cli = home.gemini_dir.join("antigravity-cli");
+    assert_eq!(fs::read_link(&gemini).unwrap(), home.gemini_dir);
+    assert_eq!(fs::read_link(&cli).unwrap(), home.app_data_dir);
+    let inode = |path: &Path| fs::symlink_metadata(path).unwrap().ino();
+    let token = home.app_data_dir.join("antigravity-oauth-token");
+    fs::write(&token, b"private").unwrap();
+    set_mode(&token, 0o600);
+    let before = [inode(&gemini), inode(&cli), inode(&token)];
+    homes.sync_profile(&profile).unwrap();
+    assert_eq!([inode(&gemini), inode(&cli), inode(&token)], before);
+    assert_eq!(fs::read(&token).unwrap(), b"private");
+}
+
+#[test]
+fn occupied_probe_paths_are_refused_and_never_replaced() {
+    for relative in [
+        ".probe-home",
+        ".probe-home/.gemini",
+        "gemini/antigravity-cli",
+    ] {
+        let (dir, root, default_gemini) = private_root();
+        let homes = AntigravityHomeManager::for_router_root(&root, default_gemini).unwrap();
+        let profile = oauth_profile(1, 1);
+        let home = homes.prepare_chain(&profile).unwrap();
+        let path = home.home.join(relative);
+        if relative == ".probe-home/.gemini" {
+            ensure_private_directory(&home.home.join(".probe-home")).unwrap();
+        }
+        let other = dir.path().join("outside");
+        fs::create_dir(&other).unwrap();
+        set_mode(&other, 0o700);
+        symlink(&other, &path).unwrap();
+        assert!(homes.sync_profile(&profile).is_err());
+        assert_eq!(fs::read_link(&path).unwrap(), other);
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"existing").unwrap();
+        assert!(homes.sync_profile(&profile).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"existing");
+    }
+}

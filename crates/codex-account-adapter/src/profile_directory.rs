@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, Metadata},
     io::ErrorKind,
-    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Component, Path, PathBuf},
 };
 use switchboard_account_contracts::{
@@ -221,15 +221,7 @@ impl CodexHomeManager {
         {
             return Err(invalid("unsafe auth file"));
         }
-        Self::check_socket(&spec.socket_path)
-    }
-
-    fn check_socket(path: &Path) -> Result<(), Error> {
-        if let Some(meta) = existing(path)?
-            && (!meta.file_type().is_socket() || meta.nlink() != 1)
-        {
-            return Err(invalid("unsafe socket entry"));
-        }
+        // Codex owns the socket entry and can leave a symlink after exit.
         Ok(())
     }
 

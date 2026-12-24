@@ -140,7 +140,14 @@ async fn explicit_sync_and_worker_launch_refresh_personal_files_without_touching
         "projects":{"/new":{"hasTrustDialogAccepted":true},"/existing":{"hasTrustDialogAccepted":true}}})
     );
     write_json(&user_settings, json!({"enabledPlugins":{"beta":true}}));
-    write_json(&global, json!({"mcpServers":{"new":{"command":"run"}}}));
+    let mut edited = read_json(&local);
+    edited["mcpServers"]["profile-only"] = json!({"command":"local","args":["keep"]});
+    write_json(&local, edited);
+    write_json(
+        &global,
+        json!({"mcpServers":{"tool":{"command":"updated"},"new":{"command":"run"}}}),
+    );
+    let user_before = identity(&global);
     let adapter = fixture.adapter(fixture.custody(), manual_clock(), vec![]);
     let launch = adapter
         .launch_spec(
@@ -158,11 +165,39 @@ async fn explicit_sync_and_worker_launch_refresh_personal_files_without_touching
     );
     assert_eq!(
         read_json(&local)["mcpServers"],
-        json!({"new":{"command":"run"}})
+        json!({
+            "tool":{"command":"updated"},
+            "new":{"command":"run"},
+            "profile-only":{"command":"local","args":["keep"]}
+        })
     );
+    assert_eq!(identity(&global), user_before);
     assert_eq!(read_json(&local)["oauthAccount"], json!({"name":"profile"}));
     for (path, before) in protected {
         assert_eq!(identity(&path), before, "{}", path.display());
+    }
+}
+
+#[test]
+fn malformed_mcp_maps_never_overwrite_the_profile() {
+    let fixture = Fixture::new();
+    let homes = fixture.homes();
+    let profile = personal(1, 1);
+    let local = homes
+        .sync_profile(&profile)
+        .unwrap()
+        .config_dir
+        .join(".claude.json");
+    let global = fixture.base.join(".claude.json");
+    for (source, existing) in [
+        (json!([]), json!({"local":{}})),
+        (json!({"user":{}}), json!([])),
+    ] {
+        write_json(&global, json!({"mcpServers":source}));
+        write_json(&local, json!({"mcpServers":existing,"userID":"private"}));
+        let before = identity(&local);
+        assert!(homes.sync_profile(&profile).is_err());
+        assert_eq!(identity(&local), before);
     }
 }
 

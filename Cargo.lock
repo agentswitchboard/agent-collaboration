@@ -54,6 +54,7 @@ dependencies = [
  "hex",
  "prost",
  "provider-session-machines",
+ "router-clock",
  "serde",
  "serde_json",
  "session-event-model",

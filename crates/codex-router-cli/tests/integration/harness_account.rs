@@ -1,4 +1,6 @@
 #![deny(clippy::wildcard_enum_match_arm)]
+mod credential_commands;
+
 use serde_json::Value;
 use std::{os::unix::fs::PermissionsExt, process::Command};
 use switchboard_account_contracts::{AccountProfileId, AccountProfileStorePort};

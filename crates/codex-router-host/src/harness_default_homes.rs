@@ -1,4 +1,6 @@
 #![deny(clippy::wildcard_enum_match_arm)]
+#[path = "harness_credential_sealing.rs"]
+mod credential_sealing;
 use crate::HarnessAccountsError;
 use codex_account_adapter::CodexHomeManager;
 use router_clock::RuntimeClock;
