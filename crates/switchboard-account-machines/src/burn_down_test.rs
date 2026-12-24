@@ -606,64 +606,62 @@ fn a_timed_window_block_ends_at_its_last_reset_and_no_other_block_does() {
                 .filter_map(|window| window.resets_at_ms)
                 .max()
                 .unwrap();
-            let now = match case.draw(gs::integers::<u8>().max_value(3)) {
-                0 => last - 1,
-                1 => last,
-                2 => last + 1,
-                _ => case.draw(gs::integers::<i64>().min_value(0).max_value(1_100_000)),
-            };
-            let outcome = assess_burn_down(
-                Some(&quota),
-                floor,
-                ProfileLoadSnapshot::default(),
-                &BTreeMap::new(),
-                None,
-                now,
-            );
-            match oracle {
-                ResetOracle::ReleasedAtLastReset => {
-                    assert_eq!(
-                        outcome.is_ok(),
-                        now >= last,
-                        "{label} now {now} last {last}"
-                    );
-                    if let Ok(burn) = outcome {
-                        assert_eq!(burn.tier, CapacityTier::Conserve, "{label}");
-                    }
-                    if now == last {
-                        reach.mark(match label {
-                            "timed limit" => "timed limit at reset",
-                            "pure exhaustion" => "pure exhaustion at reset",
-                            _ => "weekly floor at reset",
-                        });
-                    } else if now == last - 1 {
-                        if label == "weekly floor" {
-                            assert_eq!(outcome, Err(Reason::BelowWeeklyQuotaFloor));
+            // Every history meets both sides of its reset, and one instant anywhere.
+            let anywhere = case.draw(gs::integers::<i64>().min_value(0).max_value(1_100_000));
+            for now in [last - 1, last, last + 1, anywhere] {
+                let outcome = assess_burn_down(
+                    Some(&quota),
+                    floor,
+                    ProfileLoadSnapshot::default(),
+                    &BTreeMap::new(),
+                    None,
+                    now,
+                );
+                match oracle {
+                    ResetOracle::ReleasedAtLastReset => {
+                        assert_eq!(
+                            outcome.is_ok(),
+                            now >= last,
+                            "{label} now {now} last {last}"
+                        );
+                        if let Ok(burn) = outcome {
+                            assert_eq!(burn.tier, CapacityTier::Conserve, "{label}");
                         }
-                        reach.mark(match label {
-                            "timed limit" => "timed limit before reset",
-                            "pure exhaustion" => "pure exhaustion before reset",
-                            _ => "weekly floor before reset",
-                        });
+                        if now == last {
+                            reach.mark(match label {
+                                "timed limit" => "timed limit at reset",
+                                "pure exhaustion" => "pure exhaustion at reset",
+                                _ => "weekly floor at reset",
+                            });
+                        } else if now == last - 1 {
+                            if label == "weekly floor" {
+                                assert_eq!(outcome, Err(Reason::BelowWeeklyQuotaFloor));
+                            }
+                            reach.mark(match label {
+                                "timed limit" => "timed limit before reset",
+                                "pure exhaustion" => "pure exhaustion before reset",
+                                _ => "weekly floor before reset",
+                            });
+                        }
                     }
-                }
-                ResetOracle::AlwaysBlocked => {
-                    assert!(outcome.is_err(), "{label} now {now} last {last}");
-                    if label == "independent refusal" {
-                        assert_eq!(outcome, Err(Reason::OrdinaryUsageDisallowed));
-                        reach.mark(if quota.windows.iter().all(QuotaWindow::exhausted) {
-                            "independent refusal over exhausted windows"
-                        } else {
-                            "independent refusal over open windows"
-                        });
-                    }
-                    if now > last {
-                        reach.mark(match label {
-                            "independent refusal" => "independent refusal after reset",
-                            "account-wide limit" => "account-wide limit after reset",
-                            "spend control" => "spend control after reset",
-                            _ => "undated window after reset",
-                        });
+                    ResetOracle::AlwaysBlocked => {
+                        assert!(outcome.is_err(), "{label} now {now} last {last}");
+                        if label == "independent refusal" {
+                            assert_eq!(outcome, Err(Reason::OrdinaryUsageDisallowed));
+                            reach.mark(if quota.windows.iter().all(QuotaWindow::exhausted) {
+                                "independent refusal over exhausted windows"
+                            } else {
+                                "independent refusal over open windows"
+                            });
+                        }
+                        if now > last {
+                            reach.mark(match label {
+                                "independent refusal" => "independent refusal after reset",
+                                "account-wide limit" => "account-wide limit after reset",
+                                "spend control" => "spend control after reset",
+                                _ => "undated window after reset",
+                            });
+                        }
                     }
                 }
             }

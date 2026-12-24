@@ -356,7 +356,8 @@ fn prepared_sessions_never_dispatch_before_their_worker_confirms() {
         "restore over a starting or live pin refused",
     ]);
     hegel::Hegel::new(|case| history(&case, &mut reach))
-        .settings(hegel::Settings::new().test_cases(300))
+        // The rarest label needs several ordered steps: 300 histories missed one in 4% of runs.
+        .settings(hegel::Settings::new().test_cases(1_500))
         .run();
     reach.assert_all_reached();
 }
