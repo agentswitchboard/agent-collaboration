@@ -2,6 +2,8 @@
 
 mod external_approval_dispatch;
 mod permission_answer_without_person;
+#[cfg(feature = "test-support")]
+pub use permission_answer_without_person::router_mcp_tool_allowance_for_test;
 mod provider_auth_status_update;
 mod provider_client_initialization;
 mod provider_client_operations;

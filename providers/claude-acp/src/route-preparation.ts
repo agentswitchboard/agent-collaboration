@@ -33,49 +33,34 @@ function publicRecord(value: unknown): Record<string, unknown> | undefined {
 
 const workRootLayerSchema = z.object({
   permissions: z.object({ additionalDirectories: z.array(z.string()) }),
-  hooks: z.object({ PreToolUse: z.array(z.unknown()) }),
 });
 type WorkRootLayer = z.infer<typeof workRootLayerSchema>;
 
-/// The Router's work-root layer for this session (D1 R18), from
-/// _meta.codexRouter.workRootSettings; "malformed" when present but
-/// unreadable; "missing" when the Router marked an auto start
-/// (_meta.codexRouter.startMode) and sent no layer: such a session must not
-/// start without its boundary.
-function workRootLayer(
-  metadata: Record<string, unknown>,
-): WorkRootLayer | undefined | "malformed" | "missing" {
+function workRootLayer(metadata: Record<string, unknown>): WorkRootLayer | undefined | "malformed" {
   const router =
     metadata.codexRouter === undefined ? undefined : publicRecord(metadata.codexRouter);
   if (metadata.codexRouter !== undefined && router === undefined) return "malformed";
   if (router?.startMode !== undefined && router.startMode !== "auto") return "malformed";
-  if (router?.workRootSettings === undefined)
-    return router?.startMode === "auto" ? "missing" : undefined;
+  if (router?.workRootSettings === undefined) return undefined;
   const parsed = workRootLayerSchema.safeParse(router.workRootSettings);
   return parsed.success ? parsed.data : "malformed";
 }
 
-/// Adds the Router's work roots and hook on top of the session's settings,
-/// whichever won the vendor's precedence: its directories and PreToolUse
-/// hooks are appended, never replacing the caller's or the owner's own.
 function withWorkRootLayer(
   settings: Record<string, unknown>,
   layer: WorkRootLayer | undefined,
 ): Record<string, unknown> | undefined {
   if (layer === undefined) return settings;
   const permissions = settings.permissions === undefined ? {} : publicRecord(settings.permissions);
-  const hooks = settings.hooks === undefined ? {} : publicRecord(settings.hooks);
-  if (permissions === undefined || hooks === undefined) return undefined;
+  if (permissions === undefined) return undefined;
   const directories = permissions.additionalDirectories ?? [];
-  const preToolUse = hooks.PreToolUse ?? [];
-  if (!Array.isArray(directories) || !Array.isArray(preToolUse)) return undefined;
+  if (!Array.isArray(directories)) return undefined;
   return {
     ...settings,
     permissions: {
       ...permissions,
       additionalDirectories: [...directories, ...layer.permissions.additionalDirectories],
     },
-    hooks: { ...hooks, PreToolUse: [...preToolUse, ...layer.hooks.PreToolUse] },
   };
 }
 
@@ -128,7 +113,6 @@ export function prepareClaudeRoute({
   };
   const layer = workRootLayer(metadata);
   if (layer === "malformed") return { kind: "unsupported", reason: "MalformedMetadata" };
-  if (layer === "missing") return { kind: "unsupported", reason: "MissingWorkRootBoundary" };
   const callerSettings = options.settings == null ? fallback : publicRecord(options.settings);
   const settings =
     callerSettings === undefined ? undefined : withWorkRootLayer(callerSettings, layer);

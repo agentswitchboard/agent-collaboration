@@ -166,12 +166,7 @@ impl ProviderBehavior for ClaudeAcpBehavior {
         ]))
     }
 
-    /// Claude takes the work roots in its per-session settings (D1 R18): as
-    /// additional directories, and with the Router's PreToolUse hook, which
-    /// makes it ask for a write or a shell call outside them. They travel on
-    /// the Router's own channel, which the Router's Claude entry appends to
-    /// whichever settings win the vendor's precedence; Claude merges them with
-    /// the owner's own settings and never replaces those.
+    /// Claude's native auto mode receives session roots through its settings.
     fn session_new_meta(
         &self,
         work_roots: &acp_client_runtime::SessionWorkRoots,
@@ -179,14 +174,6 @@ impl ProviderBehavior for ClaudeAcpBehavior {
         if !work_roots.router_auto {
             return None;
         }
-        // An auto start always says so, so the Router's Claude entry refuses
-        // one that arrives without its work-root layer.
-        let Some(command) = work_roots.ask_outside_command.as_ref() else {
-            return Some(serde_json::Map::from_iter([(
-                "codexRouter".to_owned(),
-                serde_json::json!({"startMode": "auto"}),
-            )]));
-        };
         let directories = work_roots
             .roots
             .iter()
@@ -194,10 +181,6 @@ impl ProviderBehavior for ClaudeAcpBehavior {
             .collect::<Vec<_>>();
         let settings = serde_json::json!({
             "permissions": {"additionalDirectories": directories},
-            "hooks": {"PreToolUse": [{
-                "matcher": ROUTER_HOOK_TOOLS,
-                "hooks": [{"type": "command", "command": command}],
-            }]},
         });
         Some(serde_json::Map::from_iter([(
             "codexRouter".to_owned(),
@@ -205,9 +188,6 @@ impl ProviderBehavior for ClaudeAcpBehavior {
         )]))
     }
 }
-
-/// The tools the Router's work-roots hook checks: every write and the shell.
-const ROUTER_HOOK_TOOLS: &str = "Write|Edit|MultiEdit|NotebookEdit|Bash";
 
 fn classify_commands(
     commands: Vec<ProviderCommand>,

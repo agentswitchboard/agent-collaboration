@@ -337,7 +337,7 @@ async fn parent_grant_enforces_old_host_fencing_and_workspace_equality() {
         other => panic!("expected delegate registration, got {other:?}"),
     };
 
-    // Delegate-of-delegate is refused with ParentIsDelegate.
+    // Mac B creates a depth-two delegate back on Mac A.
     let nested = fixture
         .authorize_parent_remote_create_on(
             &mac_b_conn,
@@ -351,10 +351,117 @@ async fn parent_grant_enforces_old_host_fencing_and_workspace_equality() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        nested,
-        Err(RemoteCreateAuthorizationRefusal::ParentIsDelegate)
+    let nested = nested.expect("depth one may create a delegate");
+    let organization_id = fixture.organization_id().clone();
+    let binding = |machine: &MachineId, enrollment: &EnrollmentId, parent, attachment| {
+        PendingCreateGrantBinding {
+            execution: fleet_identity_protocol::SessionStartExecution::new(
+                "op-1".into(),
+                "auto".into(),
+                fleet_identity_protocol::RemoteSessionAccess::WorkspaceWrite,
+            )
+            .unwrap(),
+            organization_id: organization_id.clone(),
+            target_machine_id: machine.clone(),
+            target_enrollment_id: enrollment.clone(),
+            workspace_id: workspace(WORKSPACE),
+            agent_program: HarnessKind::Claude,
+            authority: CentralCreateGrantAuthority::ParentSession {
+                parent_central_session_id: parent,
+                parent_attachment: attachment,
+            },
+            now: time(2_200),
+            expires_at: time(62_000),
+        }
+    };
+    let grant = SessionCreateGrant::from_bytes(&[0x71; 32]);
+    let _nested_guard = grants.register(
+        &grant,
+        binding(
+            &mac_a,
+            &enr_a,
+            delegate_id.clone(),
+            nested.parent_attachment,
+        ),
     );
+    let reply = fixture
+        .register_with_grants_on(
+            &mac_a_conn,
+            grant_request(
+                "grandchild-on-a",
+                workspace(WORKSPACE),
+                HarnessKind::Claude,
+                SessionKind::Delegate {
+                    parent: delegate_id,
+                },
+                grant,
+                RegisterMode::Initial {},
+            ),
+            2_300,
+            grants.as_ref(),
+        )
+        .await
+        .unwrap();
+    let SessionCallOutcome::Answered(RegisterFleetSessionReply::Registered {
+        central_session_id: grandchild,
+        secret,
+        ..
+    }) = reply
+    else {
+        panic!("expected grandchild registration, got {reply:?}")
+    };
+    assert_eq!(
+        fixture
+            .authorize_parent_remote_create_on(
+                &mac_a_conn,
+                &grandchild,
+                &PresentedSessionSecret::Secret { secret },
+                &mac_b,
+                Some(workspace(WORKSPACE)),
+                2_400
+            )
+            .await
+            .unwrap(),
+        Err(RemoteCreateAuthorizationRefusal::CreatorNotAllowed)
+    );
+
+    // A correctly fenced grant still has to pass the target's own depth check.
+    let invalid = SessionCreateGrant::from_bytes(&[0x72; 32]);
+    let _invalid_guard = grants.register(
+        &invalid,
+        binding(
+            &mac_b,
+            &enr_b,
+            grandchild.clone(),
+            fleet_actor_identity::ParentAttachmentFence {
+                machine_id: mac_a.clone(),
+                enrollment_id: enr_a.clone(),
+                agent_session_id: "grandchild-on-a".parse().unwrap(),
+                attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
+            },
+        ),
+    );
+    assert!(matches!(
+        fixture
+            .register_with_grants_on(
+                &mac_b_conn,
+                grant_request(
+                    "too-deep",
+                    workspace(WORKSPACE),
+                    HarnessKind::Claude,
+                    SessionKind::Delegate { parent: grandchild },
+                    invalid,
+                    RegisterMode::Initial {}
+                ),
+                2_500,
+                grants.as_ref()
+            )
+            .await
+            .unwrap(),
+        SessionCallOutcome::Answered(RegisterFleetSessionReply::Refused {
+            reason: RegisterSessionRefusal::CreatorNotAllowed {}
+        })
+    ));
 
     // Lane 3 old-host fencing: mint a second grant pinned to Parent's attachment, then simulate
     // Parent moving/reattaching to a different agent_session_id (or machine/enrollment) before

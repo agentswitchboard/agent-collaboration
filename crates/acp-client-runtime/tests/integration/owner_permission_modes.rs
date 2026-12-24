@@ -1,5 +1,4 @@
-//! In-folder grants after start and restore, including how they answer ACP permission
-//! requests when the interaction port refuses human approvals (D1 spec R2, R4).
+//! Native mode reporting and managed permission dispatch on start and restore.
 
 #![expect(
     clippy::expect_used,
@@ -23,7 +22,7 @@ use provider_session_machines::{
 };
 use serde_json::{Value, json};
 use session_event_model::{
-    ApprovalRequest, InputId, SessionEvent, SettingApplicationIntent, StopReason,
+    ApprovalRequest, InputId, SessionEvent, SettingApplicationIntent,
     managed_interaction_refusal::ManagedInteractionRefusal,
 };
 use std::path::{Path, PathBuf};
@@ -127,10 +126,6 @@ impl Fixture {
             .expect("fixture reports a mode")
     }
 
-    fn grant(&self, session: &str) -> Option<bool> {
-        self.client.in_folder_router_auto_for_test(session)
-    }
-
     fn mode_requests(&self, session: &str) -> Vec<String> {
         self.receipt()
             .get("modeRequests")
@@ -150,7 +145,7 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn refused_auto_reports_the_mode_without_holding_input_or_granting_allowance() {
+async fn refused_auto_reports_the_mode_without_holding_input() {
     let fixture = Fixture::start(&["reject-mode"]).await;
     let created = fixture.create("auto").await;
     let Err(ExternalProviderRuntimeError::CreatedWithoutSettings {
@@ -165,7 +160,6 @@ async fn refused_auto_reports_the_mode_without_holding_input_or_granting_allowan
     assert_eq!(failed.kind, ProviderSettingKind::Mode);
     assert_eq!(failed.value, "auto");
     assert_eq!(fixture.current_mode(&session), "default");
-    assert_eq!(fixture.grant(&session), Some(false));
     fixture
         .prompt_in_folder_edit(&session)
         .await
@@ -180,7 +174,7 @@ async fn refused_auto_reports_the_mode_without_holding_input_or_granting_allowan
 }
 
 #[tokio::test]
-async fn closed_invalid_start_leaves_no_in_folder_grant() {
+async fn closed_invalid_start_retires_the_route() {
     let closing = Fixture::start(&["advertise-close"]).await;
     let closed = closing.create("yolo").await;
     let closed_session = closing.receipt()["sessions"][0]["sessionId"]
@@ -198,7 +192,7 @@ async fn closed_invalid_start_leaves_no_in_folder_grant() {
         "{closed:?}"
     );
     assert_eq!(closing.receipt()["closes"], json!([closed_session]));
-    assert_eq!(closing.grant(&closed_session), None);
+    assert!(closing.client.settings_catalog(&closed_session).is_none());
     closing.client.shutdown().await;
 
     let control = Fixture::start(&[]).await;
@@ -217,12 +211,12 @@ async fn closed_invalid_start_leaves_no_in_folder_grant() {
         ),
         "{kept:?}"
     );
-    assert!(control.grant(&kept_session).is_some());
+    assert!(control.client.settings_catalog(&kept_session).is_some());
     control.client.shutdown().await;
 }
 
 #[tokio::test]
-async fn a_restored_auto_session_gets_its_folders_and_an_active_grant() {
+async fn a_restored_auto_session_gets_its_folders_and_its_mode() {
     let fixture = Fixture::start(&["advertise-restore", "restored-in-auto"]).await;
     let cases = [
         ("loaded-session", RestoreVia::Load, "session/load"),
@@ -232,7 +226,7 @@ async fn a_restored_auto_session_gets_its_folders_and_an_active_grant() {
         fixture.restore(id, fixture.saved_setup("auto"), via).await;
         assert_eq!(fixture.current_mode(id), "auto");
         assert!(fixture.mode_requests(id).is_empty());
-        assert_eq!(fixture.grant(id), Some(true));
+        assert_eq!(fixture.current_mode(id), "auto");
     }
     let restores = fixture.receipt()["restores"].clone();
     let restores = restores.as_array().expect("restore requests");
@@ -246,14 +240,16 @@ async fn a_restored_auto_session_gets_its_folders_and_an_active_grant() {
 }
 
 #[tokio::test]
-async fn auto_only_allows_in_folder_edits_under_managed_refusal() {
+async fn managed_refusal_applies_inside_and_outside_auto_roots() {
     let fixture = Fixture::start_managed("claude", &[]).await;
     let session = fixture
         .create("auto")
         .await
         .expect("created in Auto")
         .provider_session_id;
-    fixture.assert_managed_allowance(&session).await;
+    fixture
+        .assert_managed_refusal(&session, &fixture.scratch.join("note.txt"))
+        .await;
     let outside = fixture
         .scratch
         .parent()
@@ -278,14 +274,16 @@ async fn default_refuses_in_folder_edits_under_managed_refusal() {
 }
 
 #[tokio::test]
-async fn a_live_mode_update_off_auto_disables_the_in_folder_allowance() {
+async fn a_live_mode_update_preserves_approval_dispatch() {
     let fixture = Fixture::start_managed("claude", &["leave-auto-after-first-edit"]).await;
     let session = fixture
         .create("auto")
         .await
         .expect("created in Auto")
         .provider_session_id;
-    fixture.assert_managed_allowance(&session).await;
+    fixture
+        .assert_managed_refusal(&session, &fixture.scratch.join("note.txt"))
+        .await;
     assert_eq!(fixture.current_mode(&session), "default");
 
     fixture
@@ -301,14 +299,15 @@ async fn only_confirmed_explicit_mode_sets_change_the_runs_auto_request() {
     fixture
         .restore(session, fixture.saved_setup("default"), RestoreVia::Resume)
         .await;
-    assert_eq!(fixture.grant(session), Some(false));
 
     let auto = fixture
         .set_mode(session, "auto")
         .await
         .expect("Auto confirmed");
     assert_eq!(auto.mode.as_deref(), Some("auto"));
-    fixture.assert_managed_allowance(session).await;
+    fixture
+        .assert_managed_refusal(session, &fixture.scratch.join("note.txt"))
+        .await;
 
     let default = fixture
         .set_mode(session, "default")
@@ -340,7 +339,6 @@ async fn refused_and_unconfirmed_explicit_auto_sets_leave_the_prior_request() {
                 Err(ExternalProviderRuntimeError::SettingOutcomeUnknown { .. })
             )),
         }
-        assert_eq!(fixture.grant(session), Some(false), "{behaviour}");
         fixture.client.shutdown().await;
     }
 }
@@ -353,13 +351,10 @@ async fn a_session_the_agent_restores_out_of_auto_is_set_back_to_auto() {
         .restore(id, fixture.saved_setup("auto"), RestoreVia::Resume)
         .await;
     assert_eq!(fixture.mode_requests(id), ["auto"]);
-    assert_eq!(
-        fixture.grant(id),
-        Some(true),
-        "the ready run grants its confirmed Auto mode"
-    );
     assert_eq!(fixture.current_mode(id), "auto");
-    fixture.assert_managed_allowance(id).await;
+    fixture
+        .assert_managed_refusal(id, &fixture.scratch.join("note.txt"))
+        .await;
     fixture.client.shutdown().await;
 }
 
@@ -372,11 +367,6 @@ async fn a_session_recorded_in_default_that_restores_in_auto_ends_in_default() {
         .restore(id, fixture.saved_setup("default"), RestoreVia::Load)
         .await;
     assert_eq!(fixture.mode_requests(id), ["default"]);
-    assert_eq!(
-        fixture.grant(id),
-        Some(false),
-        "the ready run cannot use the old permissive scope"
-    );
     assert_eq!(fixture.current_mode(id), "default");
     fixture
         .assert_managed_refusal(id, &fixture.scratch.join("note.txt"))
@@ -385,7 +375,7 @@ async fn a_session_recorded_in_default_that_restores_in_auto_ends_in_default() {
 }
 
 #[tokio::test]
-async fn a_restore_whose_mode_set_fails_loads_without_a_grant_and_shows_the_mismatch() {
+async fn a_restore_whose_mode_set_fails_shows_the_mismatch() {
     let fixture = Fixture::start_managed("claude", &["advertise-restore", "reject-mode"]).await;
     let id = "resumed-session";
     fixture
@@ -393,7 +383,6 @@ async fn a_restore_whose_mode_set_fails_loads_without_a_grant_and_shows_the_mism
         .await;
     assert_eq!(fixture.mode_requests(id), ["auto"]);
     assert_eq!(fixture.current_mode(id), "default");
-    assert_eq!(fixture.grant(id), Some(false));
     fixture
         .assert_managed_refusal(id, &fixture.scratch.join("note.txt"))
         .await;
@@ -413,7 +402,6 @@ async fn a_refused_stricter_restore_reports_auto_without_granting_it() {
         .await;
     assert_eq!(fixture.mode_requests(id), ["default"]);
     assert_eq!(fixture.current_mode(id), "auto");
-    assert_eq!(fixture.grant(id), Some(false));
     assert_eq!(
         restored
             .observed
@@ -445,11 +433,6 @@ async fn a_refused_default_restore_never_grants_the_agents_auto_fallback() {
     assert_eq!(fixture.mode_requests(id), ["default"]);
     assert_eq!(fixture.current_mode(id), "acceptEdits");
     assert_eq!(
-        fixture.grant(id),
-        Some(false),
-        "the creator did not ask for Router Auto"
-    );
-    assert_eq!(
         restored
             .observed
             .get(&ProviderSettingKind::Mode)
@@ -463,7 +446,7 @@ async fn a_refused_default_restore_never_grants_the_agents_auto_fallback() {
 }
 
 #[tokio::test]
-async fn a_restore_without_a_recorded_setup_grants_nothing() {
+async fn a_restore_without_a_recorded_setup_sends_no_mode_request() {
     let fixture = Fixture::start(&["advertise-restore", "restored-in-auto"]).await;
     let id = "old-session";
     fixture
@@ -476,16 +459,14 @@ async fn a_restore_without_a_recorded_setup_grants_nothing() {
         "{receipt}"
     );
     assert!(fixture.mode_requests(id).is_empty());
-    assert_eq!(fixture.grant(id), None);
     fixture.client.shutdown().await;
 }
 
 #[tokio::test]
-async fn a_restore_without_a_grant_leaves_no_earlier_runs_allowance() {
+async fn a_restore_without_saved_mode_still_dispatches_edits() {
     let fixture = Fixture::start(&["advertise-restore"]).await;
     let created = fixture.create("auto").await.expect("created in Auto");
     let id = created.provider_session_id;
-    assert_eq!(fixture.grant(&id), Some(true));
     fixture
         .client
         .end_session_actor(id.clone())
@@ -505,7 +486,6 @@ async fn a_restore_without_a_grant_leaves_no_earlier_runs_allowance() {
         .await;
 
     assert_eq!(fixture.current_mode(&id), "default");
-    assert_eq!(fixture.grant(&id), None);
     fixture
         .prompt_in_folder_edit(&id)
         .await

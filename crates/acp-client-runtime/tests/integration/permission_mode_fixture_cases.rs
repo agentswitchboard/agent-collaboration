@@ -193,24 +193,6 @@ impl Fixture {
             .clone()
     }
 
-    async fn assert_managed_allowance(&self, session: &str) {
-        let (outcome, cancellation) = self
-            .prompt_tool(session, "edit", &self.scratch.join("note.txt"))
-            .await
-            .expect("the prompt reaches its terminal response");
-        assert_eq!(
-            self.last_permission_reply(session),
-            json!({"outcome":{"outcome":"selected","optionId":"allow"}}),
-            "an eligible grant selects the provider's allow-once option"
-        );
-        assert_eq!(outcome.stop_reason, StopReason::EndTurn);
-        assert_eq!(outcome.permission_refusal_reason, None);
-        assert!(
-            !cancellation.is_cancelled(),
-            "the allowed turn keeps running"
-        );
-    }
-
     async fn assert_managed_refusal(&self, session: &str, path: &Path) {
         let (outcome, cancellation) = self
             .prompt_tool(session, "edit", path)
@@ -220,7 +202,6 @@ impl Fixture {
             self.last_permission_reply(session),
             json!({"outcome":{"outcome":"cancelled"}}),
         );
-        // The denial detail is pinned in `managed_permission_denial`.
         assert_eq!(
             outcome.permission_refusal_reason.as_ref().map(Reason::code),
             Some("approvalsUnavailableOnBuild")

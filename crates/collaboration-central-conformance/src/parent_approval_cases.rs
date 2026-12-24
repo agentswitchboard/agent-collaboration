@@ -54,9 +54,10 @@ pub enum Case {
 
 pub async fn observe_case(fixture: &impl ApprovalLinkFixture, case: Case) -> Result<()> {
     let chain = match case {
-        Case::ThreeLevels | Case::PassToSession | Case::EarlierDestinationStillDecides => {
-            Chain::ThreeLevels
-        }
+        Case::DecideSaved
+        | Case::ThreeLevels
+        | Case::PassToSession
+        | Case::EarlierDestinationStillDecides => Chain::ThreeLevels,
         Case::EndedParentRetainsRequest => Chain::EndedParent,
         Case::DecidePersonRequired => Chain::KeptOption,
         _ => Chain::Direct,
@@ -111,6 +112,16 @@ pub async fn observe_case(fixture: &impl ApprovalLinkFixture, case: Case) -> Res
                 DecideApprovalAsSessionReply::SavedDecision { .. }
             ));
             acknowledge_ending(&mut setup).await?;
+            let rows = fixture.read(central_storage::Statement {
+                sql: "SELECT d.session_id FROM approval_request_destinations d JOIN approval_lifecycle_requests r ON r.approval_row_id=d.approval_row_id WHERE r.request_id=?",
+                args: vec![central_storage::SqlValue::Text(id.to_string())],
+            }).await?.rows;
+            assert_eq!(
+                rows,
+                vec![vec![central_storage::SqlValue::Text(
+                    setup.parent.session_id.to_string()
+                )]]
+            );
             assert_eq!(setup.decide(id, operation, option(1)?).await?, reply);
         }
         Case::DecideAlreadyDecided | Case::PassAlreadyDecided => {

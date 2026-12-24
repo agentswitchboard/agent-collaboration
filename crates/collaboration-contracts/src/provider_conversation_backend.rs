@@ -102,7 +102,6 @@ pub trait ProviderConversationBackend: Send + Sync {
                 target: None,
                 endpoint: Some(request.endpoint),
                 availability: None,
-                permission_denial: None,
             })
         })
     }
@@ -134,7 +133,6 @@ pub trait ProviderConversationBackend: Send + Sync {
                 target: None,
                 endpoint: Some(request.endpoint),
                 availability: None,
-                permission_denial: None,
             })
         })
     }

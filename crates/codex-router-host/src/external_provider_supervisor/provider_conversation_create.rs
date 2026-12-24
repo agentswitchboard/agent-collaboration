@@ -204,26 +204,6 @@ impl ExternalProviderSupervisor {
                 )
                 .await?;
             }
-            // Claude in auto never starts without its work-roots hook (D1 R18).
-            if request
-                .settings
-                .as_ref()
-                .and_then(|settings| settings.mode.as_deref())
-                == Some("auto")
-                && let crate::provider_session_setup::session_work_roots::WorkRootsHook::Unavailable(reason) =
-                    backend.work_roots_for(&binding.endpoint).hook
-            {
-                return Err(failure(
-                    ConversationOperationFailureKind::Unavailable,
-                    ConversationOperationFailureStage::Validation,
-                    ProviderOperationEffect::None,
-                    &format!(
-                        "this agent can't start in auto: the Router's work-roots hook isn't available ({reason}); start it in a named mode, or fix the Host and restart it"
-                    ),
-                    request.operation_id.clone(),
-                    None,
-                ));
-            }
             let family = codex_router_antigravity_pool::ModelFamily::for_model(
                 request.settings.as_ref().and_then(|settings| settings.model.as_deref()),
             );
@@ -360,7 +340,7 @@ impl ExternalProviderSupervisor {
                                 }
                             };
                         let cwd = PathBuf::from(String::from(working_directory.clone()));
-                        let work_roots = crate::provider_session_setup::session_work_roots(&configured_roots, &cwd, scratch_folder.as_deref(), &named_roots, auto);
+                        let work_roots = crate::provider_session_setup::session_work_roots(&configured_roots, &cwd, &named_roots, auto);
                         let resume = crate::provider_operation_settlement::created_session_resume_inputs(requested_settings.mode.clone(), named_work_roots, scratch_folder.as_deref());
                         let owner_door = runtime.owners.clone();
                         let registration = registration.map(|registration| {

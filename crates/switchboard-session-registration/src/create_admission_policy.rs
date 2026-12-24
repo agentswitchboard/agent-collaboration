@@ -35,7 +35,6 @@ pub(crate) fn validation_failure(
         target: None,
         endpoint: None,
         availability: None,
-        permission_denial: None,
     }
 }
 
