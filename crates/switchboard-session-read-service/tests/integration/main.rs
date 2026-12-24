@@ -9,6 +9,7 @@
 mod support;
 mod v22_capture;
 mod v22_cutoff_pins_and_restart;
+mod v22_damaged_queue;
 mod v22_feed_loss;
 mod v22_guarded_hand_over;
 mod v22_page_limits;

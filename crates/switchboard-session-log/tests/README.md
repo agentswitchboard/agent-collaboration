@@ -23,6 +23,13 @@ changes to an item's place. The pinned read and follow cost tests count SQLite
 VM steps at 100 and 5,000 rows. Follow replay is measured separately from
 the baseline.
 
+`schema_upgrade_test.rs` fills three sessions using the three migrations shipped
+in 0.1.254. It compares the saved histories, views, older page, queues, receipts,
+draft, title and approval waits after upgrading and reopening, then checks that
+the upgraded log accepts and returns another item and queued prompt. One
+history reproduces an item moved by 0.1.254 and checks both event versions
+and a subsequent correction at the stored place.
+
 The draft cut's marker and full size were added by their own migration
 (`20261208000000_session_log_draft_cut.sql`), so the kept version 1 log file
 below still opens with its recorded migration checksum.

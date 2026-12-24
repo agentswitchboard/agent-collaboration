@@ -15,6 +15,9 @@ journey belong to other deliverables.
   prompts on ordinary and around pages.
 - `v22_capture`: changes between admission and capture, a damaged live queue beside a
   held position, and the exact byte budget in both directions with 32 waiting prompts.
+- `v22_damaged_queue`: a bad waiting-row reference makes only that session's page
+  unavailable across startup repair. Another session can still page, search and follow.
+  Restoring the reference brings back the first session's item and paused prompt.
 - `v22_pinned_queue`: newest and around pins keep their own waiting prompts across queue
   changes. Expiry and restart end a pin. Revocation and feed loss cut both prepared and
   later replies, including waiting approvals. A different reader cannot reuse the pin.

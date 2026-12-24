@@ -87,8 +87,15 @@ pub struct StoredApprovalWait {
 impl SessionLogStore {
     /// Opens or creates the log at `path` with its forced-write settings and schema.
     pub async fn open(path: &Path) -> Result<Self, SessionLogStoreError> {
+        Self::open_with_migrator(path, &crate::schema::MIGRATOR).await
+    }
+
+    pub(crate) async fn open_with_migrator(
+        path: &Path,
+        migrator: &sqlx::migrate::Migrator,
+    ) -> Result<Self, SessionLogStoreError> {
         Ok(Self {
-            connection: open_writer_connection(path).await?,
+            connection: open_writer_connection(path, migrator).await?,
             codec: SessionLogCodec::production(),
             ids: SessionLogIdMint::new(),
             draft_bounds: DraftBounds::default(),

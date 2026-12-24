@@ -22,8 +22,8 @@ use crate::page_reader::{PageCut, PageOutcome, PageSlice};
 use crate::pin_table::{ConnectionId, PinLookup, PinReservation, PinnedCut};
 use crate::read_authorization::{authorize_search, authorize_session_for};
 use crate::read_core::{
-    AdmittedAuthority, AdmittedSession, AuthorizedEnd, Ended, ReadCore, authorized_ending, refused,
-    serves, store_unavailable, unavailable_reason,
+    AdmittedAuthority, AdmittedSession, AuthorizedEnd, Ended, ReadCore, authorized_ending,
+    failed_store_read, refused, serves, unavailable_reason,
 };
 use crate::search_reader::wire_hits;
 
@@ -270,7 +270,7 @@ impl ReadConnection {
                 address: address.clone(),
                 error: SessionTargetError::ItemTooLarge { needed_bytes },
             },
-            Err(_) => authorized_ending(store_unavailable(address)),
+            Err(error) => authorized_ending(failed_store_read(address, error)),
         };
         let response = self.release(&admitted, response).await;
         keep_pin_if_answered(reservation, &response);
@@ -338,7 +338,7 @@ impl ReadConnection {
                 };
                 (ok(address, position.waiting.to_vec(), body), Some(reserved))
             }
-            Err(_) => (authorized_ending(store_unavailable(address)), None),
+            Err(error) => (authorized_ending(failed_store_read(address, error)), None),
         };
         let response = self.release(admitted, response).await;
         keep_pin_if_answered(reservation, &response);
@@ -382,9 +382,12 @@ impl ReadConnection {
                 )
                 .await
             }
-            Err(_) => {
-                self.release(&admitted, authorized_ending(store_unavailable(address)))
-                    .await
+            Err(error) => {
+                self.release(
+                    &admitted,
+                    authorized_ending(failed_store_read(address, error)),
+                )
+                .await
             }
         }
     }

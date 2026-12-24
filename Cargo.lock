@@ -7044,6 +7044,7 @@ dependencies = [
  "hegeltest",
  "router-clock",
  "serde_json",
+ "sqlx",
  "switchboard-session-calls",
  "switchboard-session-events",
  "switchboard-session-log",
@@ -7054,6 +7055,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tokio-util",
+ "tracing",
  "workspace-ids",
 ]
 

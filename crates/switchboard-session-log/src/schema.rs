@@ -9,7 +9,7 @@ use sqlx::{
 
 use crate::session_log_error::{SessionLogStoreError, UnknownStoredKind};
 
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+pub(crate) static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 /// A19's allowance for waiting on a lock held by another connection, about 250 ms in all
 /// (unmeasured until A12).
@@ -39,6 +39,7 @@ const _: () = assert!(
 /// checkpoint: WAL, `synchronous = FULL`, `fullfsync` and `checkpoint_fullfsync` on.
 pub(crate) async fn open_writer_connection(
     path: &Path,
+    migrator: &sqlx::migrate::Migrator,
 ) -> Result<SqliteConnection, SessionLogStoreError> {
     let options = SqliteConnectOptions::new()
         .filename(path)
@@ -59,7 +60,7 @@ pub(crate) async fn open_writer_connection(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
-    MIGRATOR
+    migrator
         .run_direct(None, &mut *transaction, false)
         .await
         .map_err(SessionLogStoreError::from_migration)?;
@@ -210,3 +211,7 @@ pub(crate) fn decode_kind<T: FromStr<Err = UnknownStoredKind>>(
 #[cfg(test)]
 #[path = "schema_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "schema_upgrade_test.rs"]
+mod upgrade;

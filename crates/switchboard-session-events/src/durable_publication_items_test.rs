@@ -9,12 +9,13 @@ use session_event_model::{
 };
 use switchboard_session_log::{PlaceWindow, SearchReadScope, SessionLogEventPayload};
 use switchboard_session_payloads::{
-    AssistantBody, BoundedText, FirstSeenAtMs, Item, ItemBody, UserBody,
+    AssistantBody, BoundedText, FirstSeenAtMs, Item, ItemBody, ToolAction, ToolCall, ToolKind,
+    ToolState, UserBody,
 };
 
 use super::{
-    Fixture, baseline, durable_numbers, ended, fixture, last_applied, log_key, publisher,
-    saved_numbers, stamp, started,
+    Fixture, baseline, closure::ClosureFixture, durable_numbers, ended, fixture, last_applied,
+    log_key, publisher, review_r2::running_baseline, saved_numbers, stamp, started,
 };
 use crate::{
     DurablePublicationOutcome, RouterUserMessage, SessionLiveChange, TypedItemChange,
@@ -515,6 +516,273 @@ async fn facts_the_log_refuses_by_its_own_rules_reach_no_reader_and_are_never_ap
         "only the accepted start was saved"
     );
     assert_eq!(durable_numbers(&fixture).await, [1]);
+}
+
+fn tool_output(text: &str) -> DraftItemBody {
+    DraftItemBody::Assistant(AssistantBody::ToolCall {
+        call: Box::new(ToolCall {
+            source_name: None,
+            kind: ToolKind::Execute,
+            title: None,
+            action: ToolAction::NotReported,
+            state: ToolState::Completed {
+                output: Some(BoundedText::whole(text)),
+                exit_code: Some(0),
+            },
+            locations: Vec::new(),
+            omitted_locations: None,
+        }),
+    })
+}
+
+async fn only_saved_item(fixture: &ClosureFixture) -> Item {
+    let capture = fixture
+        .writer
+        .capture_position(&fixture.key)
+        .await
+        .expect("capture")
+        .expect("log");
+    let page = fixture
+        .writer
+        .items_as_of(
+            &capture.history_id,
+            capture.cut,
+            PlaceWindow::Newer {
+                after: 0,
+                limit: 10,
+            },
+        )
+        .await
+        .expect("saved page");
+    let [row] = page.as_slice() else {
+        panic!("expected one saved item: {page:?}")
+    };
+    assert_eq!(row.place, row.item.order.get());
+    row.item.clone()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NamedUpdate {
+    CorrectAfterReplay,
+    RepeatAfterReplay,
+    FinishAfterReplay,
+    CorrectAfterRunningRebase,
+}
+
+fn assistant_group(item: &Item) -> &switchboard_session_payloads::GroupPlace {
+    let ItemBody::Assistant { group, .. } = &item.body else {
+        panic!("expected an assistant item")
+    };
+    group
+}
+
+async fn update_named_item(
+    family: ItemFamily,
+    body: fn(&str) -> DraftItemBody,
+    update: NamedUpdate,
+) {
+    let fixture = ClosureFixture::new(265).await;
+    let correlation = named(family, "stable-name");
+    fixture.rebase_and_start("turn-1").await;
+    let mut original = vec![drafted(&correlation, body("before"))];
+    if update != NamedUpdate::FinishAfterReplay {
+        original.push(completed(&correlation));
+    }
+    fixture.commit_applied(3, original).await;
+    let first = only_saved_item(&fixture).await;
+    let mut live = fixture
+        .writer
+        .capture_head_and_subscribe(&fixture.key)
+        .await
+        .expect("join")
+        .expect("log");
+    assert_eq!(live.durable_head, 2);
+    fixture
+        .clock
+        .advance(std::time::Duration::from_millis(10))
+        .expect("later observation");
+
+    if update == NamedUpdate::CorrectAfterRunningRebase {
+        assert_eq!(
+            fixture
+                .publisher
+                .publish_rebase(fixture.stamp(4), running_baseline("turn-1"))
+                .await,
+            DurablePublicationOutcome::Applied
+        );
+    } else {
+        let mut replay = vec![
+            HubPublicationFact::ReplayBoundary,
+            HubPublicationFact::ReplayedItem(TypedItemFact::Drafted {
+                correlation: correlation.clone(),
+                body: body("before"),
+            }),
+        ];
+        if update != NamedUpdate::FinishAfterReplay {
+            replay.push(HubPublicationFact::ReplayedItem(TypedItemFact::Completed {
+                correlation: correlation.clone(),
+            }));
+        }
+        fixture.commit_applied(4, replay).await;
+    }
+    assert_eq!(fixture.read_events().await.len(), 2, "reset did not save");
+    assert_eq!(only_saved_item(&fixture).await, first);
+    let mut facts = vec![drafted(
+        &correlation,
+        body(if update == NamedUpdate::RepeatAfterReplay {
+            "before"
+        } else {
+            "after"
+        }),
+    )];
+    if update == NamedUpdate::FinishAfterReplay {
+        facts.push(completed(&correlation));
+    }
+    if update != NamedUpdate::RepeatAfterReplay {
+        facts.push(finished("turn-1"));
+    }
+    let outcome = fixture
+        .publisher
+        .publish_commit(fixture.stamp(5), facts, 0)
+        .await;
+    assert_eq!(
+        outcome,
+        DurablePublicationOutcome::Applied,
+        "{family:?} {update:?}"
+    );
+
+    // The typed view really did allocate a new position for this same named item.
+    let shown = fixture
+        .hub
+        .typed_items_snapshot_live(&fixture.session)
+        .await
+        .expect("projection");
+    let [projected] = shown.items.as_slice() else {
+        panic!("expected one shown item")
+    };
+    assert_eq!(projected.id, first.id);
+    assert_ne!(projected.order, first.order);
+    assert_ne!(projected.first_seen_at_ms, first.first_seen_at_ms);
+    assert_ne!(assistant_group(projected), assistant_group(&first));
+    if update != NamedUpdate::CorrectAfterRunningRebase {
+        assert_ne!(projected.turn, first.turn);
+    }
+
+    let saved = only_saved_item(&fixture).await;
+    let later = fixture
+        .writer
+        .events_after(&live.history_id, live.durable_head, 10)
+        .await
+        .expect("saved batch");
+    let mut published = Vec::new();
+    while let Ok(change) = live.changes.try_recv() {
+        if let SessionLiveChange::Saved(event) = change {
+            published.push(*event);
+        }
+    }
+    assert_eq!(
+        published, later,
+        "live follow and log agree on every saved event"
+    );
+    if update == NamedUpdate::RepeatAfterReplay {
+        assert!(later.is_empty(), "metadata alone caused a save: {later:?}");
+        assert_eq!(saved, first);
+        return;
+    }
+
+    let [item_event, end] = later.as_slice() else {
+        panic!("expected item and turn end: {later:?}")
+    };
+    assert!(
+        matches!(&end.record.payload, SessionLogEventPayload::TurnEnded { turn_id, .. } if turn_id.as_str() == "turn-1")
+    );
+    let expected = if update == NamedUpdate::FinishAfterReplay {
+        SessionLogEventPayload::ItemFinished {
+            item: saved.clone(),
+        }
+    } else {
+        SessionLogEventPayload::ItemCorrected {
+            item: saved.clone(),
+        }
+    };
+    assert_eq!(item_event.record.payload, expected);
+    assert_eq!(saved.id, first.id);
+    assert_eq!(saved.order, first.order);
+    assert_eq!(saved.turn, first.turn);
+    assert_eq!(saved.first_seen_at_ms, first.first_seen_at_ms);
+    assert_eq!(assistant_group(&saved), assistant_group(&first));
+    let ItemBody::Assistant { body: actual, .. } = &saved.body else {
+        panic!("assistant item")
+    };
+    assert_eq!(DraftItemBody::Assistant(actual.clone()), body("after"));
+}
+
+#[tokio::test]
+async fn reload_correction_keeps_the_named_message_place_and_batch() {
+    update_named_item(
+        ItemFamily::AgentMessage,
+        reply,
+        NamedUpdate::CorrectAfterReplay,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn reload_correction_keeps_the_named_tool_place_and_batch() {
+    update_named_item(
+        ItemFamily::ToolCall,
+        tool_output,
+        NamedUpdate::CorrectAfterReplay,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn replaying_unchanged_named_items_does_not_write_a_correction() {
+    update_named_item(
+        ItemFamily::AgentMessage,
+        reply,
+        NamedUpdate::RepeatAfterReplay,
+    )
+    .await;
+    update_named_item(
+        ItemFamily::ToolCall,
+        tool_output,
+        NamedUpdate::RepeatAfterReplay,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn open_named_items_finish_at_the_first_place_after_replay() {
+    update_named_item(
+        ItemFamily::AgentMessage,
+        reply,
+        NamedUpdate::FinishAfterReplay,
+    )
+    .await;
+    update_named_item(
+        ItemFamily::ToolCall,
+        tool_output,
+        NamedUpdate::FinishAfterReplay,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn completed_named_items_keep_their_place_across_running_projection_replacement() {
+    update_named_item(
+        ItemFamily::AgentMessage,
+        reply,
+        NamedUpdate::CorrectAfterRunningRebase,
+    )
+    .await;
+    update_named_item(
+        ItemFamily::ToolCall,
+        tool_output,
+        NamedUpdate::CorrectAfterRunningRebase,
+    )
+    .await;
 }
 
 #[path = "durable_publication_places_test.rs"]

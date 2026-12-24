@@ -82,7 +82,16 @@ impl SessionLogWriter {
         session: &SessionLogKey,
     ) -> Result<Option<CapturedPosition>, SessionLogReadError> {
         self.check_ready()?;
-        Ok(self.store.lock().await.capture_position(session).await?)
+        let capture = self.store.lock().await.capture_position(session).await;
+        capture.map_err(|error| {
+            tracing::warn!(
+                session_key = session.as_str(),
+                detail = error.safe_log_detail(),
+                reason = ?error.trouble(),
+                "session log capture failed"
+            );
+            SessionLogReadError::from(error)
+        })
     }
 
     /// The items of `history_id` at `cut`, inside `window`.

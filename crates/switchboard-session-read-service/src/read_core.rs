@@ -206,12 +206,11 @@ impl ReadCore {
     ) -> Result<CapturedPosition, Ended> {
         #[cfg(feature = "test-support")]
         drop(self.gate.capture_hold().pass().await);
-        let unavailable = || Ended::authorized(store_unavailable(address), admitted.fence.clone());
         let capture = self
             .writer
             .capture_position(&admitted.entry.log_key)
             .await
-            .map_err(|_| unavailable())?
+            .map_err(|_| Ended::authorized(store_unavailable(address), admitted.fence.clone()))?
             .ok_or(Ended::Refused)?;
         if capture.history_id != admitted.head.history_id {
             return Err(Ended::authorized(
@@ -222,7 +221,12 @@ impl ReadCore {
                 admitted.fence.clone(),
             ));
         }
-        CapturedPosition::try_from(capture).map_err(|_| unavailable())
+        CapturedPosition::try_from(capture).map_err(|error| {
+            Ended::authorized(
+                failed_store_read(address, error.into()),
+                admitted.fence.clone(),
+            )
+        })
     }
 
     /// A call's ending as its reply. An ending after authorization is released through the
@@ -287,7 +291,16 @@ pub(crate) fn unavailable_reason(error: SessionLogReadError) -> UnavailableReaso
     }
 }
 
-pub(crate) fn store_unavailable(address: &SessionReadAddress) -> AuthorizedSessionEnding {
+pub(crate) fn failed_store_read(
+    address: &SessionReadAddress,
+    error: SessionLogReadError,
+) -> AuthorizedSessionEnding {
+    // Log the classified failure only. A decoder's source can contain stored content.
+    tracing::warn!(?address, reason = %error, "session log read failed");
+    store_unavailable(address)
+}
+
+fn store_unavailable(address: &SessionReadAddress) -> AuthorizedSessionEnding {
     AuthorizedSessionEnding::Unavailable {
         address: address.clone(),
         reason: UnavailableReason::StoreUnavailable,

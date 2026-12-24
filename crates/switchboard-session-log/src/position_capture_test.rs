@@ -375,11 +375,13 @@ async fn the_queue_limit_is_checked_after_excluding_the_replaced_history() {
 
 #[tokio::test]
 async fn corrupt_live_queue_or_place_fails_closed_without_changing_receipts() {
+    const WRONG_EVENT: &str = "UPDATE session_waiting_prompts SET queued_event_id = \
+        (SELECT event_id FROM session_events WHERE event_number = 3) WHERE queue_order = 1";
     for damage in [
         "UPDATE session_waiting_prompts SET queue_order = 0 WHERE queue_order = 1",
         "UPDATE session_waiting_prompts SET entry_version = 0 WHERE queue_order = 1",
         "UPDATE session_waiting_prompts SET queue_order = 1 WHERE queue_order = 2",
-        "UPDATE session_waiting_prompts SET queued_event_id = (SELECT event_id FROM session_events WHERE event_number = 3) WHERE queue_order = 1",
+        WRONG_EVENT,
         "UPDATE session_histories SET next_item_place = 0",
     ] {
         let (_folder, mut store, key) = store_with_session("damaged").await;
@@ -409,13 +411,13 @@ async fn corrupt_live_queue_or_place_fails_closed_without_changing_receipts() {
                 .rows_affected(),
             1
         );
-        assert!(
-            matches!(
-                store.capture_position(&key).await,
-                Err(SessionLogStoreError::InvalidRow(_))
-            ),
-            "{damage}"
-        );
+        let Err(error @ SessionLogStoreError::InvalidRow(_)) = store.capture_position(&key).await
+        else {
+            panic!("expected an invalid row after {damage}");
+        };
+        if damage == WRONG_EVENT {
+            assert_eq!(error.safe_log_detail(), "waiting entry's queued event");
+        }
         assert_eq!(
             store
                 .fold_waiting_prompts(&history, 3)

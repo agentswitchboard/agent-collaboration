@@ -2,7 +2,7 @@
 //!
 //! Every lasting fact is a numbered event; the readable view, the search index and the draft
 //! journal are kept in the same file and changed in the same forced save as the events they
-//! follow. Clean start: the schema only ever applies to an empty store.
+//! follow. Opening an existing log applies pending migrations before serving reads.
 
 mod approval_view;
 mod body_blobs;
