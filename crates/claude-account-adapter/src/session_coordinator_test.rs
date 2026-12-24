@@ -281,6 +281,8 @@ struct ScriptedPool {
     harness: AccountHarnessKind,
     requester: PersonId,
     profile: AccountProfile,
+    /// Further profiles the store knows but never selects.
+    others: Vec<AccountProfile>,
     observed: std::sync::Mutex<Vec<Observed>>,
     pinned: std::sync::Mutex<Vec<(SessionRef, AccountProfileId)>>,
     reports: std::sync::Mutex<Vec<Reported>>,
@@ -301,11 +303,18 @@ impl ScriptedPool {
             harness,
             requester: person(1),
             profile,
+            others: Vec::new(),
             observed: std::sync::Mutex::default(),
             pinned: std::sync::Mutex::default(),
             reports: std::sync::Mutex::default(),
             machine: session("machine").machine_id,
         }
+    }
+    fn stored(&self, id: AccountProfileId) -> Option<AccountProfile> {
+        std::iter::once(&self.profile)
+            .chain(&self.others)
+            .find(|profile| profile.profile_id == id)
+            .cloned()
     }
     fn reports(&self) -> Vec<Reported> {
         self.reports.lock().unwrap().clone()
@@ -335,7 +344,7 @@ impl ClaudeSessionPool for ScriptedPool {
         Ok((self.profile.profile_id, ()))
     }
     async fn load_profile(&self, id: AccountProfileId) -> Result<Option<AccountProfile>, Error> {
-        Ok((id == self.profile.profile_id).then(|| self.profile.clone()))
+        Ok(self.stored(id))
     }
     async fn observe_quota(
         &self,
@@ -370,7 +379,7 @@ impl ClaudeQuotaSink for ScriptedPool {
         &self.machine
     }
     async fn load_profile(&self, id: AccountProfileId) -> Result<Option<AccountProfile>, Error> {
-        Ok((id == self.profile.profile_id).then(|| self.profile.clone()))
+        Ok(self.stored(id))
     }
     async fn observe(&self, report: ClaudeQuotaReport<'_>) -> Result<(), Error> {
         assert_eq!(report.kind, QuotaUpdateKind::SparseIncremental);
@@ -555,4 +564,50 @@ async fn pinned_sessions_dispatch_only_on_their_own_live_worker() {
             .admit_pinned_dispatch(&cold, id, worker.epoch)
             .is_err()
     );
+}
+
+/// The last profile of a pool to run out names every session of that pool: also
+/// one on a sibling that ran out earlier. Another person's pool on this machine,
+/// and a session of another machine, stay out.
+#[tokio::test]
+async fn a_rejection_reaches_every_session_of_its_pool_and_none_outside_it() {
+    let (_dir, _clock, coordinator) = coordinator();
+    let (first, second, foreign) = (personal(1, 1), personal(2, 1), personal(3, 2));
+    let mut pool = ScriptedPool::new(AccountHarnessKind::Claude, first.clone());
+    pool.others = vec![second.clone(), foreign.clone()];
+    let mut foreign_pool = ScriptedPool::new(AccountHarnessKind::Claude, foreign.clone());
+    foreign_pool.requester = person(2);
+    let elsewhere = SessionRef {
+        machine_id: String::from(crate::test_fixtures::id(8)).parse().unwrap(),
+        ..session("elsewhere")
+    };
+    let (on_first, on_second) = (session("z-first"), session("a-second"));
+    for (pool, profile, sessions) in [
+        (&pool, &first, vec![on_first.clone(), elsewhere]),
+        (&pool, &second, vec![on_second.clone()]),
+        (&foreign_pool, &foreign, vec![session("foreign")]),
+    ] {
+        let id = profile.profile_id;
+        let worker = coordinator.prepare_worker_launch(pool, id).await.unwrap();
+        coordinator.confirm_startup_launch(&worker).unwrap();
+        for held in sessions {
+            coordinator
+                .pin_created_session(pool, &held, (id, worker.epoch), &())
+                .await
+                .unwrap();
+        }
+    }
+    coordinator
+        .observe_usage_update(
+            &pool,
+            second.profile_id,
+            &on_second,
+            r#"{"_meta":{"_claude/rateLimit":{"status":"rejected","resetsAt":60}}}"#,
+        )
+        .await
+        .unwrap();
+    let [(scope, observed_id, _, affected)] = pool.reports().try_into().unwrap();
+    assert_eq!(observed_id, second.profile_id);
+    assert_eq!(scope.eligibility, second.credential);
+    assert_eq!(affected, [on_second, on_first]);
 }

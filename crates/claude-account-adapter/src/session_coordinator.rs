@@ -8,6 +8,7 @@ use crate::{
 };
 use router_clock::RuntimeClock;
 use std::{
+    collections::BTreeSet,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -396,11 +397,38 @@ where
             .await
     }
 
+    /// The reporter and every active session on this machine whose profile draws on
+    /// `scope`'s credential class, each once, in a stable order.
+    async fn sessions_in_scope<S: ClaudeQuotaSink>(
+        &self,
+        sink: &S,
+        scope: &ExhaustionScope,
+        reporter: &SessionRef,
+    ) -> Result<Vec<SessionRef>, S::Error> {
+        let held = self.lifecycle()?.active_sessions_by_profile();
+        let mut affected = BTreeSet::from([reporter.clone()]);
+        for (id, sessions) in held {
+            let in_scope = sink
+                .load_profile(id)
+                .await?
+                .is_some_and(|p| managed_claude(&p) && p.credential == scope.eligibility);
+            if in_scope {
+                affected.extend(
+                    sessions
+                        .into_iter()
+                        .filter(|session| session.machine_id == scope.machine_id),
+                );
+            }
+        }
+        Ok(affected.into_iter().collect())
+    }
+
     /// One usage report from `reporter`, a session running under `id`. Only a report
     /// that carries a rate-limit status changes the profile's health. Its pool is the
     /// profile's own credential class on this machine; a model-scoped rejection names
     /// that model's limit; and the sessions it reaches are the reporter and every
-    /// other session the profile's worker holds.
+    /// session held under any profile of that pool: the last profile to run out
+    /// exhausts the pool for sessions on the ones that ran out before it.
     pub async fn observe_usage_update<S: ClaudeQuotaSink>(
         &self,
         sink: &S,
@@ -418,15 +446,14 @@ where
             .filter(managed_claude)
             .ok_or(Error::WrongHarness)?;
         let limit_id = rejected_model_limit(&health);
-        let mut affected = self.lifecycle()?.sessions_on(id);
-        affected.insert(reporter.clone());
-        let affected: Vec<SessionRef> = affected.into_iter().collect();
+        let scope = ExhaustionScope {
+            machine_id: sink.machine_id().clone(),
+            harness: AccountHarnessKind::Claude,
+            eligibility: profile.credential,
+        };
+        let affected = self.sessions_in_scope(sink, &scope, reporter).await?;
         sink.observe(ClaudeQuotaReport {
-            scope: ExhaustionScope {
-                machine_id: sink.machine_id().clone(),
-                harness: AccountHarnessKind::Claude,
-                eligibility: profile.credential,
-            },
+            scope,
             profile_id: id,
             health,
             kind: QuotaUpdateKind::SparseIncremental,

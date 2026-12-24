@@ -331,6 +331,14 @@ fn human() -> collaboration_protocol::ProviderIdentity {
 
 /// A real Claude session on the boot worker, created through the collaboration API.
 async fn create_claude_session(boot: &Boot) -> (collaboration_protocol::SessionRef, SessionRef) {
+    create_claude_session_by(boot, human()).await
+}
+
+/// The same create, on behalf of `creator`: a session creator is its parent.
+async fn create_claude_session_by(
+    boot: &Boot,
+    creator: collaboration_protocol::ProviderIdentity,
+) -> (collaboration_protocol::SessionRef, SessionRef) {
     let endpoint = boot
         .client
         .list_endpoints()
@@ -348,7 +356,7 @@ async fn create_claude_session(boot: &Boot) -> (collaboration_protocol::SessionR
             endpoint,
             generation: None,
             working_directory: boot.root.to_str().unwrap().to_owned().try_into().unwrap(),
-            created_by: human(),
+            created_by: creator,
             approver: human(),
             requested_policy: ProviderRequestedPolicy {
                 access: RouterAccess::WriteRestricted,
@@ -519,14 +527,8 @@ fn turns_under(boot: &Boot, profile: &AccountProfile) -> Vec<String> {
         .collect()
 }
 
-/// One prompt through the ordinary collaboration entry, finished once the turn
-/// shows up under the profile expected to run it.
-async fn prompt_and_wait(
-    boot: &Boot,
-    target: &collaboration_protocol::SessionRef,
-    runs_under: &AccountProfile,
-) -> bool {
-    let before = turns_under(boot, runs_under).len();
+/// One prompt through the ordinary collaboration entry.
+async fn prompt_claude(boot: &Boot, target: &collaboration_protocol::SessionRef) {
     crate::provider_conversation_submission::submit_provider_prompt(
         &boot.client,
         collaboration_protocol::ConversationPromptRequest {
@@ -544,6 +546,17 @@ async fn prompt_and_wait(
     )
     .await
     .unwrap();
+}
+
+/// One prompt through the ordinary collaboration entry, finished once the turn
+/// shows up under the profile expected to run it.
+async fn prompt_and_wait(
+    boot: &Boot,
+    target: &collaboration_protocol::SessionRef,
+    runs_under: &AccountProfile,
+) -> bool {
+    let before = turns_under(boot, runs_under).len();
+    prompt_claude(boot, target).await;
     let session = String::from(target.session_id.clone());
     for _ in 0..10_000 {
         let turns = turns_under(boot, runs_under);
@@ -660,5 +673,134 @@ async fn ordinary_creates_fail_over_to_another_profiles_worker_and_return_at_the
         prompt_and_wait(&boot, &three_target, &first).await,
         "the turn never ran under the profile it is pinned to"
     );
+    boot.runtime.shutdown().await.unwrap();
+}
+
+/// One line of the usage agent's `prompts` file.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GivenPrompt {
+    session_id: String,
+    text: String,
+}
+
+/// The prompts a session was given on its profile's own worker, in order.
+fn prompts_to(
+    boot: &Boot,
+    profile: &AccountProfile,
+    target: &collaboration_protocol::SessionRef,
+) -> Vec<String> {
+    let prompts = boot
+        .root
+        .join("accounts/claude")
+        .join(String::from(profile.profile_id))
+        .join("config/prompts");
+    let session = String::from(target.session_id.clone());
+    std::fs::read_to_string(prompts)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str::<GivenPrompt>(line).unwrap())
+        .filter(|given| given.session_id == session)
+        .map(|given| given.text)
+        .collect()
+}
+
+/// The whole live path, nothing called by hand: real workers report rejections over
+/// ACP, the hub and the usage feed carry them to the controller, and the Host's own
+/// notice bridge prompts the delegate's parent, itself a live managed session. The
+/// delegate's profile runs out first, while the parent's still serves; the parent's
+/// running out exhausts the pool, and the parent is told once however often the
+/// delegate is rejected again.
+#[tokio::test]
+async fn live_rejections_prompt_the_delegates_parent_once_when_the_pool_runs_out() {
+    let delegate_profile = claude_profile(3, owner());
+    let mut parent_profile = claude_profile(4, owner());
+    parent_profile.created_at_ms = 2;
+    parent_profile.updated_at_ms = 2;
+    let boot = boot(
+        true,
+        &[delegate_profile.clone(), parent_profile.clone()],
+        Some(owner()),
+        Agent::RejectsUsage,
+    )
+    .await;
+    assert!(boot.available);
+    let accounts = boot.runtime.harness_accounts().unwrap();
+    let controller = accounts.controller();
+    let set_status = async |profile: &AccountProfile, status| {
+        controller
+            .set_admin_status(profile.profile_id, status)
+            .await
+            .unwrap();
+    };
+    set_status(&delegate_profile, ProfileAdminStatus::Disabled).await;
+    let (parent_target, parent) = create_claude_session(&boot).await;
+    set_status(&delegate_profile, ProfileAdminStatus::Enabled).await;
+    set_status(&parent_profile, ProfileAdminStatus::Disabled).await;
+    let (delegate_target, delegate) = create_claude_session_by(
+        &boot,
+        collaboration_protocol::ProviderIdentity::Session(parent_target.clone()),
+    )
+    .await;
+    set_status(&parent_profile, ProfileAdminStatus::Enabled).await;
+    assert_eq!(
+        accounts.pinned_profile_for_test(&parent).await,
+        Some(parent_profile.profile_id)
+    );
+    assert_eq!(
+        accounts.pinned_profile_for_test(&delegate).await,
+        Some(delegate_profile.profile_id)
+    );
+
+    assert!(prompt_and_wait(&boot, &delegate_target, &delegate_profile).await);
+    assert!(wait_until_blocked(accounts, delegate_profile.profile_id).await);
+    assert!(
+        prompts_to(&boot, &parent_profile, &parent_target).is_empty(),
+        "the parent was told while its own profile still served"
+    );
+
+    prompt_claude(&boot, &parent_target).await;
+    let mut told = Vec::new();
+    for _ in 0..10_000 {
+        told = prompts_to(&boot, &parent_profile, &parent_target);
+        if told.len() >= 2 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let [asked, notice]: &[String; 2] = told.as_slice().try_into().unwrap();
+    assert_eq!(asked, "go");
+    assert!(
+        notice.starts_with("All accounts exhausted")
+            && notice.contains(&format!(
+                "earliest_reset_at_ms={}",
+                RATE_LIMIT_RESET_SECONDS * 1000
+            )),
+        "{notice}"
+    );
+
+    // Only the delegate reports against its profile, so an observation stamped with
+    // each new instant proves that repeat went through the feed to the controller.
+    for _ in 0..2 {
+        boot.clock.advance(Duration::from_millis(1)).unwrap();
+        let now_ms = boot.clock.utc_now().timestamp_millis();
+        assert!(prompt_and_wait(&boot, &delegate_target, &delegate_profile).await);
+        let mut observed = false;
+        for _ in 0..10_000 {
+            observed = controller
+                .quota_health(delegate_profile.profile_id)
+                .unwrap()
+                .is_some_and(|health| health.observed_at_ms == now_ms);
+            if observed {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            observed,
+            "a repeated rejection never reached the controller"
+        );
+    }
+    assert_eq!(prompts_to(&boot, &parent_profile, &parent_target), told);
     boot.runtime.shutdown().await.unwrap();
 }

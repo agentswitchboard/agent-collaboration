@@ -10,7 +10,9 @@ import { AcpExchange } from "./acp-exchange.ts";
  *
  * Each worker runs under one profile's `CLAUDE_CONFIG_DIR`: its session ids carry
  * that profile's directory name, and every turn appends its session id to
- * `turns` inside that directory, so a test can see which profile ran each turn.
+ * `turns`, and its session id and prompt text to `prompts` (one JSON line each),
+ * inside that directory, so a test can see which profile ran each turn and what
+ * the session was told.
  */
 export async function runFixture(configuration: unknown): Promise<void> {
   const { resetsAt } = z.object({ resetsAt: z.number().int() }).parse(configuration);
@@ -30,10 +32,20 @@ export async function runFixture(configuration: unknown): Promise<void> {
         modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] },
       });
     } else if (request.method === "session/prompt") {
-      const { sessionId } = z
-        .object({ params: z.object({ sessionId: z.string() }) })
+      const { sessionId, prompt } = z
+        .object({
+          params: z.object({
+            sessionId: z.string(),
+            prompt: z.array(z.object({ text: z.string().optional() })),
+          }),
+        })
         .parse(request).params;
       if (configDirectory !== undefined) {
+        const text = prompt.map((block) => block.text ?? "").join("");
+        appendFileSync(
+          join(configDirectory, "prompts"),
+          `${JSON.stringify({ sessionId, text })}\n`,
+        );
         appendFileSync(join(configDirectory, "turns"), `${sessionId}\n`);
       }
       agent.update(

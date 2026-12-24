@@ -524,19 +524,18 @@ impl ClaudeDoorLifecycleOwner {
             .collect()
     }
 
-    /// Every session this profile's worker holds or is starting, in a stable order.
-    pub fn sessions_on(
-        &self,
-        profile_id: AccountProfileId,
-    ) -> std::collections::BTreeSet<SessionRef> {
-        self.sessions
-            .iter()
-            .filter(|(_, pin)| {
-                matches!(pin, SessionPin::Live { .. } | SessionPin::Starting { .. })
-                    && pin.profile_id() == profile_id
-            })
-            .map(|(session, _)| session.clone())
-            .collect()
+    /// The same sessions, grouped by the profile whose worker holds them.
+    pub fn active_sessions_by_profile(&self) -> BTreeMap<AccountProfileId, Vec<SessionRef>> {
+        let mut held = BTreeMap::<_, Vec<_>>::new();
+        for (session, pin) in &self.sessions {
+            match pin {
+                SessionPin::Live { profile_id, .. } | SessionPin::Starting { profile_id, .. } => {
+                    held.entry(*profile_id).or_default().push(session.clone());
+                }
+                SessionPin::NeedsRestorePinned { .. } => {}
+            }
+        }
+        held
     }
 
     pub fn validate_prompt_dispatch(

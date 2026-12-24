@@ -252,15 +252,17 @@ impl Run {
         self.owner
             .fail_door_start(&self.sessions[index], id, epoch_at(epoch))
             .unwrap();
-        if self.model.door == ModelDoor::Starting(epoch) {
+        let failed = if self.model.door == ModelDoor::Starting(epoch) {
             let until_ms = self.now_ms() + i64::try_from(BACKOFF_MS).unwrap();
             self.model.door = ModelDoor::Unhealthy { epoch, until_ms };
             self.model.fence(epoch);
-            reach.mark("failed start fences its waiters");
+            "failed start fences its waiters"
         } else {
-            reach.mark("failed session keeps a ready door");
-        }
+            "failed session keeps a ready door"
+        };
         self.model.pins[index] = Some(ModelPin::NeedsRestore);
+        self.check();
+        reach.mark(failed);
     }
 
     fn crash(&mut self, reach: &mut ReachTracker) {
@@ -268,12 +270,14 @@ impl Run {
         match self.model.door {
             ModelDoor::Starting(epoch) | ModelDoor::Ready(epoch) => {
                 self.owner.on_door_crashed(id, epoch_at(epoch)).unwrap();
-                if self.model.pins.contains(&Some(ModelPin::Starting(epoch))) {
-                    reach.mark("crash fences a starting session");
-                }
+                let fences_starting = self.model.pins.contains(&Some(ModelPin::Starting(epoch)));
                 let until_ms = self.now_ms() + i64::try_from(BACKOFF_MS).unwrap();
                 self.model.door = ModelDoor::Unhealthy { epoch, until_ms };
                 self.model.fence(epoch);
+                self.check();
+                if fences_starting {
+                    reach.mark("crash fences a starting session");
+                }
             }
             ModelDoor::Stopped | ModelDoor::Unhealthy { .. } => {}
         }
