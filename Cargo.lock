@@ -1245,9 +1245,13 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 name = "codex-account-adapter"
 version = "0.1.254"
 dependencies = [
+ "antigravity-account-adapter",
+ "claude-account-adapter",
  "codex-native-integration",
+ "cursor-account-adapter",
  "fs2",
  "futures-util",
+ "grok-account-adapter",
  "hegeltest",
  "reach-test-support",
  "router-clock",
@@ -1258,6 +1262,7 @@ dependencies = [
  "state-machine-core",
  "switchboard-account-contracts",
  "switchboard-account-machines",
+ "switchboard-credential-custody",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",

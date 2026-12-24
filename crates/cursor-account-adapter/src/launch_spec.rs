@@ -113,6 +113,7 @@ impl CursorLaunchEnvironment {
 #[derive(Debug)]
 pub struct CursorLaunchSpec {
     pub home: CursorProfileHome,
+    pub read_only_skill_roots: Vec<std::path::PathBuf>,
     pub arguments: Vec<String>,
     pub environment: CursorLaunchEnvironment,
     pub mode: LaunchMode,
@@ -173,6 +174,7 @@ impl CursorLaunchSpec {
                 .map_err(|_| Error::UnsafeDirectory)?,
         ];
         Ok(Self {
+            read_only_skill_roots: home.read_only_skill_roots.clone(),
             home,
             arguments,
             environment,

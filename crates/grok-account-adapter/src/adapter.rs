@@ -8,7 +8,7 @@ use switchboard_account_contracts::{
     AccountCredentialCustodyPort, AccountHarnessKind, AccountProfile, AdapterPortError,
     AuthProbeResult, CeremonyId, CredentialClass, DoorEpoch, HarnessAccountAdapter, LaunchMode,
     OnboardingChallenge, OnboardingMethod, PersonId, ProfileQuotaHealth, ProjectionReport,
-    ProjectionState, ProviderPolicyDescriptor,
+    ProviderPolicyDescriptor,
 };
 use switchboard_credential_custody::{
     HarnessToken, HarnessTokenContext, HarnessTokenSealer, HeldVaultCustodyPort,
@@ -231,19 +231,37 @@ impl<C: GrokCliPort, V: AccountCredentialCustodyPort + Send + Sync> HarnessAccou
     }
     async fn project_extensions(
         &self,
-        p: &AccountProfile,
+        profile: &AccountProfile,
         revision: u64,
-        _digest: &str,
+        digest: &str,
     ) -> Result<ProjectionReport, AdapterPortError> {
-        if p.harness != self.harness_kind()
-            || p.home != switchboard_account_contracts::ProfileHomeKind::ManagedIsolated
-        {
-            return Err(AdapterPortError::NotSupported);
-        }
-        Ok(ProjectionReport {
-            state: ProjectionState::Unprojected,
-            revision,
-            observed_digest: None,
+        let homes = self.homes.clone();
+        let profile = profile.clone();
+        let digest = digest.to_owned();
+        tokio::task::spawn_blocking(move || {
+            homes.inspect_workspace_skill_projection(&profile, revision, &digest)
         })
+        .await
+        .map_err(|_| AdapterPortError::Unavailable)?
+    }
+}
+
+impl<C, V> GrokAccountAdapter<C, V> {
+    pub fn apply_workspace_skill_bundle(
+        &self,
+        profile: &AccountProfile,
+        bundle: &switchboard_account_contracts::WorkspaceSkillBundle,
+    ) -> Result<ProjectionReport, AdapterPortError> {
+        self.homes.apply_workspace_skill_bundle(profile, bundle)
+    }
+
+    pub fn inspect_workspace_skill_projection(
+        &self,
+        profile: &AccountProfile,
+        revision: u64,
+        digest: &str,
+    ) -> Result<ProjectionReport, AdapterPortError> {
+        self.homes
+            .inspect_workspace_skill_projection(profile, revision, digest)
     }
 }

@@ -223,6 +223,7 @@ pub(super) const CODEX_ACCOUNT_ADAPTER: (&str, &[&str]) = (
         "state-machine-core",
         ACCOUNT_CONTRACTS.0,
         ACCOUNT_MACHINES.0,
+        CREDENTIAL_CUSTODY.0,
         "vendor-protocol",
         "workspace-ids",
     ],

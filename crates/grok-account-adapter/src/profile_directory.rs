@@ -15,6 +15,7 @@ use switchboard_credential_custody::ensure_private_child;
 pub struct GrokProfileHome {
     pub(crate) profile_id: AccountProfileId,
     root: PathBuf,
+    pub(crate) read_only_skill_roots: Vec<PathBuf>,
     socket: PathBuf,
 }
 impl GrokProfileHome {
@@ -27,6 +28,12 @@ impl GrokProfileHome {
     pub fn xdg_config(&self) -> PathBuf {
         self.root.join("xdg-config")
     }
+    pub fn skills_dir(&self) -> PathBuf {
+        self.root.join("skills")
+    }
+    pub fn skill_roots(&self) -> Vec<PathBuf> {
+        vec![self.skills_dir()]
+    }
     pub fn xdg_data(&self) -> PathBuf {
         self.root.join("xdg-data")
     }
@@ -34,10 +41,57 @@ impl GrokProfileHome {
         self.socket.clone()
     }
 }
+#[derive(Clone)]
 pub struct GrokProfileHomeManager {
     root: PathBuf,
+    ambient_home: PathBuf,
 }
+use switchboard_account_contracts::{ProjectionReport, WorkspaceSkillBundle};
+use switchboard_account_machines::drive_workspace_skill_projection;
+use switchboard_credential_custody::skill_projection;
+
 impl GrokProfileHomeManager {
+    fn projection_root(&self, profile: &AccountProfile) -> Result<PathBuf, AdapterPortError> {
+        if profile.harness != AccountHarnessKind::GrokBuild
+            || profile.home != ProfileHomeKind::ManagedIsolated
+        {
+            return Err(AdapterPortError::NotSupported);
+        }
+        Ok(self
+            .root
+            .join("harness-profiles/grok")
+            .join(String::from(profile.profile_id))
+            .join("skills"))
+    }
+
+    pub fn apply_workspace_skill_bundle(
+        &self,
+        profile: &AccountProfile,
+        bundle: &WorkspaceSkillBundle,
+    ) -> Result<ProjectionReport, AdapterPortError> {
+        let root = self.projection_root(profile)?;
+        drive_workspace_skill_projection(bundle.revision, &bundle.expected_digest, || {
+            skill_projection::apply_to_profile(&root, bundle, || {
+                self.prepare_profile_home(profile).map(drop)
+            })
+        })
+    }
+
+    pub fn inspect_workspace_skill_projection(
+        &self,
+        profile: &AccountProfile,
+        revision: u64,
+        digest: &str,
+    ) -> Result<ProjectionReport, AdapterPortError> {
+        let root = self.projection_root(profile)?;
+        if !skill_projection::valid_skill_digest(digest) {
+            return Err(AdapterPortError::NotSupported);
+        }
+        drive_workspace_skill_projection(revision, digest, || {
+            skill_projection::inspect_workspace_skill_projection(&root, revision, digest)
+        })
+    }
+
     pub(crate) fn router_root(&self) -> &Path {
         &self.root
     }
@@ -60,7 +114,10 @@ impl GrokProfileHomeManager {
         {
             return Err(Error::UnsafeDirectory);
         }
-        Ok(Self { root: canonical })
+        Ok(Self {
+            root: canonical,
+            ambient_home: ambient,
+        })
     }
     fn open_home(&self, p: &AccountProfile) -> Result<(GrokProfileHome, File), Error> {
         if p.harness != AccountHarnessKind::GrokBuild || p.home != ProfileHomeKind::ManagedIsolated
@@ -103,7 +160,7 @@ impl GrokProfileHomeManager {
         for name in ["harness-profiles", "grok", &id] {
             parent = ensure_private_child(&parent, name).map_err(|_| Error::UnsafeDirectory)?;
         }
-        for name in ["xdg-config", "xdg-data"] {
+        for name in ["xdg-config", "xdg-data", "skills"] {
             ensure_private_child(&parent, name).map_err(|_| Error::UnsafeDirectory)?;
         }
         for name in [name.as_str(), &format!("{name}.daemon")] {
@@ -116,14 +173,24 @@ impl GrokProfileHomeManager {
             }
         }
 
-        Ok((
-            GrokProfileHome {
-                root,
-                socket,
-                profile_id: p.profile_id,
-            },
-            parent,
-        ))
+        let mut home = GrokProfileHome {
+            root,
+            socket,
+            profile_id: p.profile_id,
+            read_only_skill_roots: Vec::new(),
+        };
+        home.read_only_skill_roots = skill_projection::resolve_profile_skill_roots(
+            &home.skill_roots(),
+            Some(&self.ambient_home),
+        )
+        .map_err(|_| Error::UnsafeDirectory)?;
+        Ok((home, parent))
+    }
+    pub fn profile_skill_read_only_roots(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<Vec<PathBuf>, Error> {
+        Ok(self.prepare_profile_home(profile)?.read_only_skill_roots)
     }
     pub fn prepare_profile_home(&self, p: &AccountProfile) -> Result<GrokProfileHome, Error> {
         self.open_home(p).map(|(home, _)| home)

@@ -64,6 +64,7 @@ fn refuses_redirected_or_shared_profile_entries() {
         homes.prepare_profile_home(&account),
         Err(Error::InvalidProfileDirectory { .. })
     ));
+    fs::remove_dir(dir.join("skills")).unwrap();
     fs::remove_dir(&dir).unwrap();
     symlink(&root, &dir).unwrap();
     assert!(matches!(

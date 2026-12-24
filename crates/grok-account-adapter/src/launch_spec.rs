@@ -113,6 +113,7 @@ impl GrokLaunchEnvironment {
 #[derive(Debug)]
 pub struct GrokLaunchSpec {
     pub home: GrokProfileHome,
+    pub read_only_skill_roots: Vec<std::path::PathBuf>,
     pub arguments: Vec<String>,
     pub environment: GrokLaunchEnvironment,
     pub mode: LaunchMode,
@@ -173,6 +174,7 @@ impl GrokLaunchSpec {
                 .map_err(|_| Error::UnsafeDirectory)?,
         ];
         Ok(Self {
+            read_only_skill_roots: home.read_only_skill_roots.clone(),
             home,
             arguments,
             environment,

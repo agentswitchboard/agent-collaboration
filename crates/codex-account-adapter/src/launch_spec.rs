@@ -19,6 +19,8 @@ struct LeaseBinding {
 #[derive(Clone, PartialEq, Eq)]
 pub struct CodexLaunchSpec {
     lease: Option<LeaseBinding>,
+    pub read_only_skill_roots: Vec<PathBuf>,
+    bound_skill_roots: Vec<PathBuf>,
     pub executable: PathBuf,
     pub codex_home: PathBuf,
     pub socket_path: PathBuf,
@@ -52,7 +54,13 @@ pub fn build_launch_spec(
     let mut endpoint = OsString::from("unix://");
     endpoint.push(&home.socket_path);
     arguments.extend(["--listen".into(), endpoint]);
+    let roots = match home.kind {
+        switchboard_account_contracts::ProfileHomeKind::ManagedIsolated => vec![home.skills_root()],
+        switchboard_account_contracts::ProfileHomeKind::DefaultHome => Vec::new(),
+    };
     CodexLaunchSpec {
+        read_only_skill_roots: roots.clone(),
+        bound_skill_roots: roots,
         lease: None,
         executable: executable.to_owned(),
         codex_home: home.root_dir.clone(),
@@ -75,6 +83,13 @@ impl std::fmt::Debug for CodexLaunchSpec {
 }
 
 impl CodexLaunchSpec {
+    // ProfileHomeSpec is also constructed by the CLI and carries no ambient home.
+    // Bind the manager's validated list before the spec leaves the adapter.
+    pub(crate) fn bind_skill_roots(&mut self, roots: Vec<PathBuf>) {
+        self.read_only_skill_roots = roots.clone();
+        self.bound_skill_roots = roots;
+    }
+
     pub(crate) fn apply_lease(
         &mut self,
         id: LeaseId,
@@ -155,6 +170,7 @@ impl CodexLaunchSpec {
                 .extend(lease.entries.iter().map(|(k, v)| (k.into(), v.into())));
         }
         self.codex_home == expected.root_dir
+            && self.read_only_skill_roots == self.bound_skill_roots
             && self.socket_path == expected.socket_path
             && self.arguments == base.arguments
             && self.environment == base.environment

@@ -191,3 +191,16 @@ fn ambient_filter_keeps_only_the_allowlist() {
     }
     assert!(!is_stripped_variable("PATH"));
 }
+
+#[test]
+fn restore_comparison_rejects_missing_or_foreign_skill_roots() {
+    let mut launch = spec(vec![]).unwrap();
+    let mut expected = home();
+    let shared = PathBuf::from("/home/user/.agents/skills");
+    expected.skill_roots.push(shared.clone());
+    assert!(!launch.matches_home(&expected));
+    launch.read_only_skill_roots.push(shared);
+    assert!(launch.matches_home(&expected));
+    launch.read_only_skill_roots.push("/sibling/skills".into());
+    assert!(!launch.matches_home(&expected));
+}

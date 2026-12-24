@@ -30,6 +30,8 @@ mod private_directory;
 mod sealed_envelope;
 #[cfg(unix)]
 mod sealed_file;
+#[cfg(unix)]
+pub mod skill_projection;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
 mod typed_sealers;

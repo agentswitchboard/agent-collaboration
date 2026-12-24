@@ -484,12 +484,34 @@ where
         revision: u64,
         digest: &str,
     ) -> Result<ProjectionReport, AdapterPortError> {
-        check_profile(profile)?;
-        let home = self.homes.home_paths(profile)?;
-        Ok(self
-            .cli
-            .project_extensions(&home.home, revision, digest)
-            .await?)
+        let homes = self.homes.clone();
+        let profile = profile.clone();
+        let digest = digest.to_owned();
+        tokio::task::spawn_blocking(move || {
+            homes.inspect_workspace_skill_projection(&profile, revision, &digest)
+        })
+        .await
+        .map_err(|_| AdapterPortError::Unavailable)?
+    }
+}
+
+impl<C, V> AntigravityAccountAdapter<C, V> {
+    pub fn apply_workspace_skill_bundle(
+        &self,
+        profile: &AccountProfile,
+        bundle: &switchboard_account_contracts::WorkspaceSkillBundle,
+    ) -> Result<ProjectionReport, AdapterPortError> {
+        self.homes.apply_workspace_skill_bundle(profile, bundle)
+    }
+
+    pub fn inspect_workspace_skill_projection(
+        &self,
+        profile: &AccountProfile,
+        revision: u64,
+        digest: &str,
+    ) -> Result<ProjectionReport, AdapterPortError> {
+        self.homes
+            .inspect_workspace_skill_projection(profile, revision, digest)
     }
 }
 

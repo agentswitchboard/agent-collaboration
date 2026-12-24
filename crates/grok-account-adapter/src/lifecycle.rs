@@ -200,7 +200,7 @@ impl GrokDoorLifecycleOwner {
             .doors
             .get_mut(&spec.profile_id())
             .ok_or(Error::StaleEpoch)?;
-        if door.home != spec.home {
+        if door.home != spec.home || door.home.read_only_skill_roots != spec.read_only_skill_roots {
             return Err(Error::OutsideScope);
         }
         if !door.state.is_epoch_alive(spec.door_epoch) {

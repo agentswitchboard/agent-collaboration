@@ -184,6 +184,65 @@ impl StateMachine for WorkspaceExtensionProjectionMachine {
     }
 }
 
+/// Drive one target from a fresh disk observation. Each adapter supplies the
+/// effect at its own home. A failed target does not short-circuit its siblings.
+pub fn drive_workspace_skill_projection<E>(
+    revision: u64,
+    expected: &str,
+    perform: impl FnOnce() -> Result<switchboard_account_contracts::ProjectionReport, E>,
+) -> Result<
+    switchboard_account_contracts::ProjectionReport,
+    switchboard_account_contracts::AdapterPortError,
+> {
+    use ExtensionProjection as S;
+    use WorkspaceExtensionProjectionMachine as Machine;
+    use switchboard_account_contracts::{AdapterPortError, ProjectionReport, ProjectionState};
+    let unavailable = AdapterPortError::Unavailable;
+    let (syncing, effects) = Machine::transition(
+        &S::Unprojected,
+        ProjectionEvent::ApplyBundle(revision, expected.to_owned()),
+    )
+    .map_err(|_| unavailable)?;
+    let [ProjectionEffect::WriteBundle { .. }] = effects.as_slice() else {
+        return Err(unavailable);
+    };
+    let event = match perform() {
+        Ok(report) if report.state == ProjectionState::Unprojected => return Ok(report),
+        Ok(report)
+            if report.revision == revision
+                && matches!(
+                    report.state,
+                    ProjectionState::Projected | ProjectionState::DriftDetected
+                ) =>
+        {
+            // Unsafe trees have no hash. An empty observation cannot equal
+            // a validated SHA-512 target and is never exposed as a digest.
+            ProjectionEvent::Observed {
+                revision,
+                digest: report.observed_digest.unwrap_or_default(),
+            }
+        }
+        Ok(_) | Err(_) => ProjectionEvent::Failed { revision },
+    };
+    let (result, _) = Machine::transition(&syncing, event).map_err(|_| unavailable)?;
+    let (state, observed_digest) = match result {
+        S::Projected { digest, .. } => (ProjectionState::Projected, Some(digest)),
+        S::DriftDetected {
+            observed_digest, ..
+        } => (
+            ProjectionState::DriftDetected,
+            (!observed_digest.is_empty()).then_some(observed_digest),
+        ),
+        S::ProjectionFailed { .. } => (ProjectionState::Failed, None),
+        S::Unprojected | S::Syncing { .. } => return Err(unavailable),
+    };
+    Ok(ProjectionReport {
+        revision,
+        state,
+        observed_digest,
+    })
+}
+
 #[cfg(test)]
 #[path = "projection_machine_test.rs"]
 mod tests;

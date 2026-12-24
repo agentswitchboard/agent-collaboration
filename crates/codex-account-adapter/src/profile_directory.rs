@@ -21,6 +21,12 @@ pub struct ProfileHomeSpec {
     pub socket_path: PathBuf,
 }
 
+impl ProfileHomeSpec {
+    pub fn skills_root(&self) -> PathBuf {
+        self.root_dir.join("skills")
+    }
+}
+
 #[derive(Clone)]
 pub struct CodexHomeManager {
     state_root: PathBuf,
@@ -140,7 +146,49 @@ fn probe_host_lock(path: &Path) -> Result<(), Error> {
     }
 }
 
+use switchboard_account_contracts::{ProjectionReport, WorkspaceSkillBundle};
+use switchboard_account_machines::drive_workspace_skill_projection;
+use switchboard_credential_custody::skill_projection;
+
 impl CodexHomeManager {
+    fn projection_root(&self, profile: &AccountProfile) -> Result<PathBuf, AdapterPortError> {
+        if profile.harness != AccountHarnessKind::Codex
+            || profile.home != ProfileHomeKind::ManagedIsolated
+        {
+            return Err(AdapterPortError::NotSupported);
+        }
+        std::path::absolute(self.paths(profile)?.skills_root())
+            .map_err(|_| AdapterPortError::Unavailable)
+    }
+
+    pub fn apply_workspace_skill_bundle(
+        &self,
+        profile: &AccountProfile,
+        bundle: &WorkspaceSkillBundle,
+    ) -> Result<ProjectionReport, AdapterPortError> {
+        let root = self.projection_root(profile)?;
+        drive_workspace_skill_projection(bundle.revision, &bundle.expected_digest, || {
+            skill_projection::apply_to_profile(&root, bundle, || {
+                self.prepare_profile_home(profile).map(drop)
+            })
+        })
+    }
+
+    pub fn inspect_workspace_skill_projection(
+        &self,
+        profile: &AccountProfile,
+        revision: u64,
+        digest: &str,
+    ) -> Result<ProjectionReport, AdapterPortError> {
+        let root = self.projection_root(profile)?;
+        if !skill_projection::valid_skill_digest(digest) {
+            return Err(AdapterPortError::NotSupported);
+        }
+        drive_workspace_skill_projection(revision, digest, || {
+            skill_projection::inspect_workspace_skill_projection(&root, revision, digest)
+        })
+    }
+
     /// The Router owns the parent directory and lock. Account commands only create managed homes.
     pub fn for_router_root(root: &Path, default_home: PathBuf) -> Result<Self, Error> {
         reject_parent_traversal(root)?;
@@ -211,6 +259,7 @@ impl CodexHomeManager {
             self.state_root.join("harness-profiles"),
             self.state_root.join("s"),
             spec.root_dir.clone(),
+            spec.skills_root(),
         ] {
             if create {
                 ensure_directory(&dir)?;
@@ -266,6 +315,28 @@ impl CodexHomeManager {
             Self::check_socket(&spec.socket_path)?;
         }
         Ok(spec)
+    }
+
+    pub fn profile_skill_read_only_roots(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<Vec<PathBuf>, Error> {
+        if profile.home == ProfileHomeKind::DefaultHome {
+            return Err(Error::DefaultHomeProtected);
+        }
+        let home = self.prepare_profile_home(profile)?;
+        self.launch_roots(&home)
+    }
+
+    pub(crate) fn launch_roots(&self, home: &ProfileHomeSpec) -> Result<Vec<PathBuf>, Error> {
+        let root = std::path::absolute(home.skills_root())?;
+        let ambient = self
+            .default_codex_home
+            .parent()
+            .map(std::path::absolute)
+            .transpose()?;
+        skill_projection::resolve_profile_skill_roots(&[root], ambient.as_deref())
+            .map_err(|_| invalid("unsafe skill root"))
     }
 
     pub fn remove_profile_home(&self, profile: &AccountProfile) -> Result<(), Error> {

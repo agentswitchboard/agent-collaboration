@@ -20,6 +20,7 @@ sha2.workspace = true
 state-machine-core.workspace = true
 switchboard-account-contracts.workspace = true
 switchboard-account-machines.workspace = true
+switchboard-credential-custody.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 vendor-protocol.workspace = true
@@ -27,6 +28,11 @@ workspace-ids.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+# Exercise the shared disk contract through all five public home managers.
+antigravity-account-adapter.workspace = true
+claude-account-adapter.workspace = true
+cursor-account-adapter.workspace = true
+grok-account-adapter.workspace = true
 futures-util.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 reach-test-support.workspace = true

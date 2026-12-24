@@ -4,6 +4,7 @@ mod adoption;
 mod home_safety;
 mod native_door;
 mod simulated_door;
+mod skill_projection;
 
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AccountProfileId, CredentialClass, PrincipalSlotId,

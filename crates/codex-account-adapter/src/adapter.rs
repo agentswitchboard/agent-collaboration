@@ -79,6 +79,7 @@ impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
         }
         let home = self.prepare(profile).await?;
         let mut spec = build_launch_spec(&self.executable, &home, epoch, mode, self.remote_control);
+        spec.bind_skill_roots(self.homes.launch_roots(&home)?);
         if matches!(profile.credential, CredentialClass::OrgCommercial { .. }) {
             match self
                 .vault
@@ -273,12 +274,39 @@ impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C
             }
         }
     }
-    fn project_extensions(
+    async fn project_extensions(
         &self,
-        _profile: &AccountProfile,
-        _revision: u64,
-        _digest: &str,
-    ) -> impl Future<Output = Result<ProjectionReport, AdapterPortError>> + Send {
-        std::future::ready(Err(AdapterPortError::NotSupported))
+        profile: &AccountProfile,
+        revision: u64,
+        digest: &str,
+    ) -> Result<ProjectionReport, AdapterPortError> {
+        let homes = self.homes.clone();
+        let profile = profile.clone();
+        let digest = digest.to_owned();
+        tokio::task::spawn_blocking(move || {
+            homes.inspect_workspace_skill_projection(&profile, revision, &digest)
+        })
+        .await
+        .map_err(|_| AdapterPortError::Unavailable)?
+    }
+}
+
+impl<C> CodexAccountAdapter<C> {
+    pub fn apply_workspace_skill_bundle(
+        &self,
+        profile: &AccountProfile,
+        bundle: &switchboard_account_contracts::WorkspaceSkillBundle,
+    ) -> Result<ProjectionReport, AdapterPortError> {
+        self.homes.apply_workspace_skill_bundle(profile, bundle)
+    }
+
+    pub fn inspect_workspace_skill_projection(
+        &self,
+        profile: &AccountProfile,
+        revision: u64,
+        digest: &str,
+    ) -> Result<ProjectionReport, AdapterPortError> {
+        self.homes
+            .inspect_workspace_skill_projection(profile, revision, digest)
     }
 }

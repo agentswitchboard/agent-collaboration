@@ -90,24 +90,52 @@ fn ensure_private_directory(path: &Path) -> Result<(), Error> {
     check_private(&open_directory(path)?)
 }
 
-/// Claude owns the inside of its configuration tree. Only links and foreign
-/// or writable-by-others roots are refused for the read-only skill roots.
-fn ensure_skill_root(path: &Path) -> Result<(), Error> {
-    if existing(path)?.is_none() {
-        ensure_private_directory(path)?;
-    }
-    let meta = open_directory(path)?;
-    if !meta.is_dir() || meta.uid() != effective_uid() || meta.mode() & 0o022 != 0 {
-        return Err(invalid("unsafe skill root"));
-    }
-    Ok(())
-}
-
 fn overlaps(left: &Path, right: &Path) -> bool {
     left.starts_with(right) || right.starts_with(left)
 }
 
+use switchboard_account_contracts::{ProjectionReport, WorkspaceSkillBundle};
+use switchboard_account_machines::drive_workspace_skill_projection;
+use switchboard_credential_custody::skill_projection;
+
 impl ClaudeHomeManager {
+    fn projection_root(&self, profile: &AccountProfile) -> Result<PathBuf, AdapterPortError> {
+        if profile.harness != AccountHarnessKind::Claude
+            || profile.home != ProfileHomeKind::ManagedIsolated
+        {
+            return Err(AdapterPortError::NotSupported);
+        }
+        Ok(self.home_paths(profile)?.config_dir.join(SKILLS))
+    }
+
+    pub fn apply_workspace_skill_bundle(
+        &self,
+        profile: &AccountProfile,
+        bundle: &WorkspaceSkillBundle,
+    ) -> Result<ProjectionReport, AdapterPortError> {
+        let root = self.projection_root(profile)?;
+        drive_workspace_skill_projection(bundle.revision, &bundle.expected_digest, || {
+            skill_projection::apply_to_profile(&root, bundle, || {
+                self.prepare_profile_home(profile).map(drop)
+            })
+        })
+    }
+
+    pub fn inspect_workspace_skill_projection(
+        &self,
+        profile: &AccountProfile,
+        revision: u64,
+        digest: &str,
+    ) -> Result<ProjectionReport, AdapterPortError> {
+        let root = self.projection_root(profile)?;
+        if !skill_projection::valid_skill_digest(digest) {
+            return Err(AdapterPortError::NotSupported);
+        }
+        drive_workspace_skill_projection(revision, digest, || {
+            skill_projection::inspect_workspace_skill_projection(&root, revision, digest)
+        })
+    }
+
     /// `router_root` is the Router's private state root. Claude homes live under
     /// `<router_root>/accounts/claude/<profile_id>/config`.
     pub fn for_router_root(
@@ -196,14 +224,19 @@ impl ClaudeHomeManager {
         &self,
         profile: &AccountProfile,
     ) -> Result<ClaudeProfileHome, Error> {
-        let home = self.prepare_chain(profile)?;
+        let mut home = self.prepare_chain(profile)?;
         for root in &home.skill_roots {
-            ensure_skill_root(root)?;
+            ensure_private_directory(root)?;
         }
+        home.skill_roots = skill_projection::resolve_profile_skill_roots(
+            &home.skill_roots,
+            self.default_claude_home.parent(),
+        )
+        .map_err(|_| invalid("unsafe skill root"))?;
         Ok(home)
     }
 
-    /// The profile's own skill and plugin roots, never a sibling profile's or the default home's.
+    /// List the profile's skill and plugin roots plus the optional ambient skills path.
     pub fn profile_skill_read_only_roots(
         &self,
         profile: &AccountProfile,
