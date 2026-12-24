@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
+    time::Duration,
 };
 
 use codex_router_host::{
@@ -15,7 +16,7 @@ use codex_router_host::{
 use codex_router_secret_store::data_key_custody::KeychainDataKeyCustody;
 use collaboration_central_conformance::signin_fixtures::OWNER;
 use collaboration_protocol::{ProviderIdentity, SessionRef};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ManualClock, RuntimeClock, SystemRuntimeClock, timeout};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde::{Deserialize, Serialize};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -34,7 +35,7 @@ use switchboard_session_calls::{
 use switchboard_session_events::{DRAFT_SAVE_TICK, SESSION_LOG_FILE_NAME};
 use switchboard_ticket_authority::LocalOwnerProofAuthority;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
     sync::{mpsc, watch},
 };
@@ -140,7 +141,11 @@ async fn start_child(
 ) -> CollaborationRuntime {
     let mut launch = ExternalProviderLaunchBinding::claude(
         "node".into(),
-        vec![AGENT.into(), root.join("steps.sock").display().to_string()],
+        vec![
+            AGENT.into(),
+            root.join("steps.sock").display().to_string(),
+            root.join("agent-alive.sock").display().to_string(),
+        ],
     )
     .expect("Claude launch");
     codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
@@ -392,6 +397,7 @@ async fn v34_host_draft_kill_child() {
 async fn kill_after_marker(stack: &V10Stack, refresh: FixtureRefresh, extra: bool) -> Ready {
     let root = stack.work_directory();
     let ready = UnixListener::bind(root.join("ready.sock")).expect("ready socket");
+    let alive = UnixListener::bind(root.join("agent-alive.sock")).expect("agent liveness socket");
     let inputs = ChildInputs {
         machine: stack.machine.clone(),
         extra,
@@ -432,18 +438,38 @@ async fn kill_after_marker(stack: &V10Stack, refresh: FixtureRefresh, extra: boo
         std::fs::File::open(root.join("ready.json")).expect("ready marker"),
     )
     .expect("typed marker");
+    // The marker follows the agent's connect. Only the OS exit watchdog uses
+    // a running clock. Draft capture and recovery remain on the manual clock.
+    let watchdog = SystemRuntimeClock::new();
+    let (mut liveness, _) = timeout(&watchdog, Duration::from_secs(5), alive.accept())
+        .await
+        .expect("agent never connected")
+        .expect("agent connection");
+    let agent = Pid::from_raw(marker.agent_pid).expect("agent pid");
+    test_kill_process(agent).expect("agent is live before the Host is killed");
     let pid = Pid::from_raw(i32::try_from(child.id().expect("child running")).expect("pid"))
         .expect("child pid");
     kill_process(pid, Signal::KILL).expect("SIGKILL fixture Host");
     assert_eq!(child.wait().await.expect("reap Host").signal(), Some(9));
-    let agent = Pid::from_raw(marker.agent_pid).expect("agent pid");
-    for _ in 0..100_000 {
+    let mut byte = [0_u8; 1];
+    let read = timeout(&watchdog, Duration::from_secs(5), liveness.read(&mut byte))
+        .await
+        .expect("agent did not exit on Host EOF")
+        .expect("read liveness socket");
+    assert_eq!(read, 0, "the agent closes the socket without sending bytes");
+    // Descriptor teardown can precede orphan reaping by a scheduler turn.
+    for _ in 0..16 {
         if matches!(test_kill_process(agent), Err(rustix::io::Errno::SRCH)) {
             return marker;
         }
         tokio::task::yield_now().await;
     }
-    panic!("streaming fixture did not exit on Host EOF");
+    assert_eq!(
+        test_kill_process(agent),
+        Err(rustix::io::Errno::SRCH),
+        "agent was not reaped"
+    );
+    marker
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

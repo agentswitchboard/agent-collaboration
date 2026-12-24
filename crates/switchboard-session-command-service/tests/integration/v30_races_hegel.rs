@@ -103,13 +103,13 @@ enum Step {
     PullBack { pick: u8 },
     SendNow { pick: u8 },
     Resume,
-    Withdraw,
+    Withdraw { only_when_waiting: bool },
     OutOfOrder,
 }
 
 fn draw_step(case: &hegel::TestCase) -> Step {
     let pick = |case: &hegel::TestCase| case.draw(gs::integers::<u8>().max_value(15));
-    match case.draw(gs::integers::<u8>().max_value(24)) {
+    match case.draw(gs::integers::<u8>().max_value(29)) {
         0 => Step::Auto,
         1 => Step::SteerRunning,
         2 => Step::SteerStale,
@@ -121,11 +121,18 @@ fn draw_step(case: &hegel::TestCase) -> Step {
         10 => Step::InterruptStale,
         11..=13 | 23 => Step::EndTurn,
         14 => Step::TurnBeginsElsewhere,
-        15 | 24 => Step::Delete { pick: pick(case) },
+        15 | 24 | 29 => Step::Delete { pick: pick(case) },
         16 => Step::PullBack { pick: pick(case) },
         17 => Step::SendNow { pick: pick(case) },
         18 => Step::Resume,
-        19 | 20 => Step::Withdraw,
+        // An early unconditional withdrawal tests admission but prevents this sender
+        // from queuing for the rest of the schedule. Favor the R70 effect check.
+        19 => Step::Withdraw {
+            only_when_waiting: false,
+        },
+        20 | 25..=28 => Step::Withdraw {
+            only_when_waiting: true,
+        },
         21 => Step::OutOfOrder,
         _ => Step::ExplicitStart,
     }
@@ -330,8 +337,17 @@ impl Schedule {
                     self.assert_dispatch(&dispatch, calls_before, reach).await;
                 }
             }
-            Step::Withdraw => {
+            Step::Withdraw { only_when_waiting } => {
                 let withdrawn = person(3);
+                if only_when_waiting
+                    && !self
+                        .model
+                        .queue
+                        .iter()
+                        .any(|entry| entry.sender == withdrawn)
+                {
+                    return;
+                }
                 if !self.model.revoked_senders.contains(&withdrawn) {
                     self.rig.gate.advance_person_revision(&withdrawn, 2);
                     self.model.revoke(&withdrawn);

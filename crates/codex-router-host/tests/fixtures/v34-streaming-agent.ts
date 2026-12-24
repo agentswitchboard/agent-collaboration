@@ -15,6 +15,10 @@ await agent.read("session/prompt");
 function chunk(text: string): void {
   agent.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
 }
+// This connection belongs to the agent, independent of the Host control stream.
+// The parent sees EOF when the OS closes the agent's descriptors on exit.
+const alive = createConnection(requireArgument(3));
+await once(alive, "connect");
 chunk("first-interval ");
 const control = createConnection(requireArgument(2));
 await once(control, "connect");

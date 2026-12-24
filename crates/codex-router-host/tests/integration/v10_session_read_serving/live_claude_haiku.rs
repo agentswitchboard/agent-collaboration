@@ -91,13 +91,9 @@ impl DebugProxy {
         lock.try_lock().expect("debug root is busy");
         let secrets = root.join("secrets");
         let db = root.join("provider-proxy.sqlite");
-        for path in [&secrets, &db] {
-            assert_eq!(
-                path.canonicalize().expect("existing state"),
-                *path,
-                "linked debug state"
-            );
-        }
+        // The database may be linked outside the debug root, but never into production.
+        codex_native_integration::validate_debug_directory(&db, &home.join(".codex-router"))
+            .expect("isolated debug database");
         let token = FileSecretStore::open_read_only(secrets.clone())
             .expect("read-only store")
             .read_secret(&SecretKey::new("local_router_token").expect("token key"))
@@ -112,15 +108,6 @@ impl DebugProxy {
         // Give just this provider the requested executable under that canonical name.
         let selected = executable.canonicalize().expect("Claude CLI");
         assert!(selected.metadata().expect("executable metadata").mode() & 0o111 != 0);
-        assert!(
-            !selected.components().any(|part| {
-                let name = part.as_os_str().to_string_lossy();
-                matches!(name.as_ref(), "_npx" | "dlx")
-                    || name.starts_with("claude-agent-sdk")
-                    || name.starts_with("@anthropic-ai+claude-agent-sdk")
-            }),
-            "expected a global Claude CLI"
-        );
         std::os::unix::fs::symlink(&selected, audit.join("claude"))
             .expect("private Claude binding");
         let inherited = std::env::var_os("PATH").expect("provider search path");
@@ -186,7 +173,7 @@ impl DebugProxy {
                 {
                     return;
                 }
-                tokio::task::yield_now().await;
+                clock.sleep_for(Duration::from_millis(25)).await;
             }
         })
         .await

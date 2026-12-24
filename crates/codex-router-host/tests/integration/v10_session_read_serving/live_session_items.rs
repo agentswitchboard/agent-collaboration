@@ -293,3 +293,279 @@ async fn a_live_turns_items_reach_a_follower_a_page_and_search_under_one_id_each
     );
     stack.stop().await;
 }
+
+fn assistant_reply(item: &switchboard_session_payloads::Item, expected: &str) -> bool {
+    use switchboard_session_payloads::{AssistantBody, ItemBody};
+    matches!(
+        &item.body,
+        ItemBody::Assistant { body: AssistantBody::Message { text }, .. } if text.text() == expected
+    )
+}
+
+async fn next_checked_frame(
+    stream: &mut super::read_client::FollowStream,
+) -> switchboard_session_calls::FollowFrame {
+    let message = stream
+        .next_message()
+        .await
+        .expect("follow read")
+        .expect("follow stays open");
+    assert_eq!(
+        message["method"],
+        "notifications/switchboard/session_follow_frame"
+    );
+    super::live_claude_haiku::checked_follow(&message["params"]["frame"])
+}
+
+/// Read the independent log after both turns settle. The wire skips internal turn,
+/// approval-wait and refill events. Every published record in this fixture is an item.
+async fn detached_items(
+    stack: &V10Stack,
+    history: &workspace_ids::HistoryId,
+    after: u64,
+) -> Vec<(u64, switchboard_session_payloads::Item)> {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    use switchboard_session_log::{SESSION_LOG_FILE_NAME, SessionLogEventPayload as Saved};
+    let path = stack.work_directory().join("c").join(SESSION_LOG_FILE_NAME);
+    let mut db =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(path).read_only(true))
+            .await
+            .expect("read-only log");
+    // Prompt settlement can precede durable publication. Wait here before taking
+    // a single page pin, without joining a follow while detached.
+    let mut turn_end = None;
+    for _ in 0..2_000 {
+        let ends: Vec<i64> = sqlx::query_scalar(
+            "SELECT event_number FROM session_events WHERE history_id = ? \
+             AND event_kind = 'turnEnded' ORDER BY event_number LIMIT 2",
+        )
+        .bind(history.as_str())
+        .fetch_all(&mut db)
+        .await
+        .expect("committed turns");
+        if let [_, second] = ends.as_slice() {
+            turn_end = Some(*second);
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT event_number, body FROM session_events \
+         WHERE history_id = ? AND event_number > ? AND event_number <= ? ORDER BY event_number",
+    )
+    .bind(history.as_str())
+    .bind(i64::try_from(after).expect("position"))
+    .bind(turn_end.expect("second turn durably ended"))
+    .fetch_all(&mut db)
+    .await
+    .expect("saved events");
+    db.close().await.expect("close reader");
+    let mut items = Vec::new();
+    let mut finished_replies = 0;
+    for (number, body) in rows {
+        let payload = serde_json::from_str::<Saved>(&body).expect("saved payload");
+        eprintln!("detached {number} {}", payload.kind());
+        match payload {
+            Saved::ItemFinished { item } => {
+                finished_replies += usize::from(assistant_reply(&item, "after"));
+                items.push((u64::try_from(number).expect("number"), item));
+            }
+            Saved::ItemOpened { item }
+            | Saved::ItemCorrected { item }
+            | Saved::ItemInterrupted { item } => {
+                items.push((u64::try_from(number).expect("number"), item))
+            }
+            Saved::TurnStarted { .. }
+            | Saved::TurnEnded { .. }
+            | Saved::ApprovalWaitOpened { .. }
+            | Saved::ApprovalWaitClosed { .. }
+            | Saved::Refilled { .. } => {}
+            other => panic!("unexpected fixture event {other:?}"),
+        }
+    }
+    // A completed tool may still have its final record after the reply.
+    assert_eq!(finished_replies, 1, "exactly one finished second reply");
+    items
+}
+
+#[tokio::test]
+async fn reattaching_at_the_last_saved_position_resumes_without_repeat_or_loss() {
+    use switchboard_session_calls::{FollowFrame, SessionPosition};
+    use switchboard_session_payloads::{AssistantBody, ItemBody, SessionEventPayload};
+    let mut stack = V10Stack::start_live().await;
+    let ticket = ticket_credential(&stack.owner_ticket().await);
+    stack.inspect_when_ready(&ticket).await;
+    let target = create_live_session(&stack, "019f0000-0000-7000-8000-00000000f031").await;
+    let address = stack.address_of(&String::from(target.session_id.clone()));
+    let registered = async || {
+        stack
+            .central
+            .host
+            .list_registered_sessions_for_test(&stack.central.organization_id)
+            .await
+            .expect("registered sessions")
+            .len()
+    };
+    let session_count = registered().await;
+    let follow = |start| {
+        serde_json::to_value(FollowRequest {
+            address: address.clone(),
+            start,
+            max_bytes: limit(1 << 20),
+            read_version: ReadContractVersion::FIRST,
+        })
+        .expect("follow request")
+    };
+
+    prompt(
+        &stack,
+        &target,
+        "019f0000-0000-7000-8000-00000000f032",
+        "the earlier exchange",
+    )
+    .await;
+    let mut stream = stack
+        .reader
+        .open_follow(&follow(FollowStart::BaselineAsOf { as_of: None }), &ticket)
+        .await
+        .expect("first follow");
+    let FollowFrame::Baseline {
+        history_id,
+        as_of,
+        items,
+        ..
+    } = next_checked_frame(&mut stream).await
+    else {
+        panic!("missing first baseline")
+    };
+    let mut earlier: BTreeMap<_, _> = items
+        .into_iter()
+        .map(|item| (item.id.clone(), item))
+        .collect();
+    let mut last_event = as_of;
+    while !earlier
+        .values()
+        .any(|item| assistant_reply(item, "beforeafter"))
+    {
+        match next_checked_frame(&mut stream).await {
+            FollowFrame::Event {
+                position:
+                    SessionPosition::SavedHistory {
+                        history_id: current,
+                        event,
+                    },
+                record,
+                ..
+            } => {
+                assert_eq!(current, history_id);
+                assert!(event > last_event);
+                last_event = event;
+                if let SessionEventPayload::Item { item } = record.payload {
+                    earlier.insert(item.id.clone(), *item);
+                }
+            }
+            FollowFrame::OpenText { .. } | FollowFrame::TextAddition { .. } => {}
+            other => panic!("unexpected first follow frame {other:?}"),
+        }
+    }
+    drop(stream);
+
+    prompt(
+        &stack,
+        &target,
+        "019f0000-0000-7000-8000-00000000f033",
+        TOOL_TURN_PROMPT,
+    )
+    .await;
+    let saved = detached_items(&stack, &history_id, last_event.get()).await;
+    let page_request = serde_json::to_value(PageRequest {
+        address: address.clone(),
+        selector: PageSelector::Newest,
+        limit: limit(64),
+        max_bytes: limit(1 << 20),
+        read_version: ReadContractVersion::FIRST,
+    })
+    .expect("page request");
+    let answer = stack
+        .reader
+        .call("session_read_page", &page_request, Some(&ticket))
+        .await
+        .expect("page while detached");
+    let page = super::live_claude_haiku::checked_page(answer.structured());
+    assert_eq!(page.history_id, history_id);
+    let later: Vec<_> = page
+        .items
+        .iter()
+        .filter(|item| !earlier.contains_key(&item.id))
+        .collect();
+    assert!(later.iter().any(|item| assistant_reply(item, "before")));
+    assert!(later.iter().any(|item| matches!(
+        item.body,
+        ItemBody::Assistant {
+            body: AssistantBody::ToolCall { .. },
+            ..
+        }
+    )));
+    assert!(later.iter().any(|item| assistant_reply(item, "after")));
+
+    for start in [
+        FollowStart::AfterPosition {
+            position: SessionPosition::SavedHistory {
+                history_id: history_id.clone(),
+                event: last_event,
+            },
+        },
+        FollowStart::AfterPage {
+            history_id: history_id.clone(),
+            as_of: last_event,
+        },
+    ] {
+        let mut resumed = stack
+            .reader
+            .open_follow(&follow(start.clone()), &ticket)
+            .await
+            .expect("reattach");
+        let mut previous = last_event;
+        let mut replayed = BTreeMap::new();
+        let mut numbers = Vec::new();
+        for (expected_number, expected_item) in &saved {
+            let FollowFrame::Event {
+                position:
+                    SessionPosition::SavedHistory {
+                        history_id: current,
+                        event,
+                    },
+                record,
+                ..
+            } = next_checked_frame(&mut resumed).await
+            else {
+                panic!("expected a saved event without a new baseline");
+            };
+            assert_eq!(current, history_id);
+            assert!(event > previous && event <= page.as_of);
+            assert_eq!(event.get(), *expected_number);
+            let SessionEventPayload::Item { item } = record.payload else {
+                panic!("expected a saved item")
+            };
+            assert!(!earlier.contains_key(&item.id), "first exchange repeated");
+            assert_eq!(item.as_ref(), expected_item);
+            replayed.insert(item.id.clone(), *item);
+            numbers.push(event.get());
+            previous = event;
+        }
+        assert_eq!(replayed.len(), later.len());
+        for item in &later {
+            assert_eq!(replayed.get(&item.id), Some(*item), "final body and place");
+        }
+        eprintln!(
+            "V10 resume {start:?}: event numbers {numbers:?}, {} final items",
+            later.len()
+        );
+    }
+    assert_eq!(
+        registered().await,
+        session_count,
+        "reads created no session"
+    );
+    stack.stop().await;
+}
