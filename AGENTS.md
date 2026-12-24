@@ -332,3 +332,25 @@ agents kept designing and building against it.
   check that says it can be removed.
 - Fork an upstream dependency, or pin a fork of one, only with the owner's
   explicit approval.
+
+## P0 / P1 Hotfix Fast-Track
+
+- **Classify first:** **P0** = broken Router/Central/Sign-in/approval/delegate
+  loop or active fleet quota/token bleed; **P1** = urgent broken live command,
+  UI, or tool path without fleet-wide bleed.
+- **Stop bleeding on P0:** Pause non-hotfix feature Leads immediately; never run
+  feature stacks on top of a broken Router and never spin 1–2 min polling loops.
+- **Find & reproduce from ground truth first:** Inspect live runtime state
+  (`~/.codex-router/agent-communication/provider-operations.sqlite`,
+  `agent-collaboration approval list` / `approval read`, `codex-router quota`,
+  `codex-router host status`, and the owning `file:line`) and capture a
+  1-command reproduction before editing code.
+- **Surgical hotfix path (target `< 45 min` for P0):** Use a concise 1-page
+  hotfix brief (root cause, exact touched files, 1-command live repro, rollback)
+  instead of greenfield design/feasibility docs while preserving cross-lineage
+  proof (Implementer → Verifier running the exact failing live repro +
+  independent diff Reviewer).
+- **Drained rollout:** Cap P0 Router drain waits at 5 minutes (cancel stalled
+  workers at a safe read-only boundary), coordinate with Station Chiefs and
+  [RELEASE.md](RELEASE.md), and prove the live repro passes on the upgraded
+  runtime.
