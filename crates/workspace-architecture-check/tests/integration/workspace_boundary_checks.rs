@@ -45,6 +45,26 @@ fn reachable<'a>(graph: &'a NonDevDependencyGraph, source: &'a str) -> BTreeSet<
 pub(in super::super) fn check_boundaries(
     graph: &NonDevDependencyGraph,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    for (owner, _) in [
+        SESSION_EVENTS,
+        SESSION_READ_SERVICE,
+        SESSION_COMMAND_SERVICE,
+    ] {
+        let Some(source) = graph.workspace_id(owner) else {
+            continue;
+        };
+        for id in reachable(graph, source) {
+            let name = graph.names.get(id).ok_or("dependency name absent")?;
+            if [SESSION_STORE.0, SESSION_STORE_CONTRACTS.0].contains(&name.as_str()) {
+                return Err(format!("DEL-10: {owner} reaches {name}").into());
+            }
+        }
+        if owner == SESSION_EVENTS.0 {
+            for id in graph.dev_edges.get(source).into_iter().flatten() {
+                check_events_dev_edge(graph.names.get(id).ok_or("dependency name absent")?)?;
+            }
+        }
+    }
     for name in [
         "collaboration-central-core",
         "collaboration-central-cloudflare",
@@ -166,6 +186,21 @@ pub(in super::super) fn check_boundaries(
             "fleet-admin",
         ],
     )?;
+    for (name, allowed) in [GROK_ACCOUNT_ADAPTER, CURSOR_ACCOUNT_ADAPTER] {
+        check_closed_workspace_edges(graph, name, allowed)?;
+    }
+    for (name, _) in ACCOUNT_LAYERS {
+        if let Some(root) = graph.workspace_id(name)
+            && reachable(graph, root).iter().any(|id| {
+                graph
+                    .names
+                    .get(*id)
+                    .is_some_and(|s| s == "codex-router-proxy")
+            })
+        {
+            return Err(format!("{name} reaches codex-router-proxy").into());
+        }
+    }
     for name in PROXY_CRATES {
         let Some(source) = graph.workspace_id(name) else {
             continue;
@@ -258,6 +293,9 @@ pub(in super::super) fn check_declared_session_owner_edges(
         for dependency in &package.dependencies {
             let kind = dependency.kind.unwrap_or(DependencyKind::Normal);
             if kind == DependencyKind::Dev && !is_harness_layer(owner) {
+                if owner == SESSION_EVENTS.0 {
+                    check_events_dev_edge(&dependency.name)?;
+                }
                 continue;
             }
             if let Some(path) = dependency.path.as_deref()
@@ -370,6 +408,13 @@ fn check_resolved_session_read_dev_edges(
             };
             check_closed_workspace_edge(owner, target, DependencyKind::Dev, allowed)?;
         }
+    }
+    Ok(())
+}
+
+fn check_events_dev_edge(name: &str) -> Result<(), Box<dyn std::error::Error>> {
+    if [SESSION_STORE.0, SESSION_STORE_CONTRACTS.0].contains(&name) {
+        check_closed_workspace_edge(SESSION_EVENTS.0, name, DependencyKind::Dev, &[])?;
     }
     Ok(())
 }

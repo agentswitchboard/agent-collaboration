@@ -2,13 +2,11 @@
 //! its create built it, with the binding's roots as configured now, and
 //! nothing for a record written before the resume inputs were kept.
 
+use super::session_work_roots::ProviderWorkRoots;
 use super::{BindingSessionSetup, restore_setup};
-use crate::provider_session_setup::session_work_roots::{
-    AskOutsideHook, ProviderWorkRoots, WorkRootsHook,
-};
 use collaboration_protocol::ProviderWorkingDirectory;
 use provider_session_machines::harness_lifecycle::SessionWorkRoots;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use switchboard_session_store_contracts::ProviderSessionResumeInputs;
 
 fn folder(path: &Path) -> ProviderWorkingDirectory {
@@ -18,11 +16,6 @@ fn folder(path: &Path) -> ProviderWorkingDirectory {
 fn configured(root: &Path) -> ProviderWorkRoots {
     ProviderWorkRoots {
         roots: vec![root.join("configured")],
-        read_only_roots: vec![root.join("home/.claude/plugins")],
-        hook: WorkRootsHook::Ready(AskOutsideHook {
-            node: PathBuf::from("/usr/local/bin/node"),
-            hook: root.join("hooks/router-work-roots-hook.ts"),
-        }),
     }
 }
 
@@ -47,9 +40,6 @@ fn a_record_from_before_the_resume_inputs_rebuilds_nothing() {
     assert_eq!(setup.scratch_folder, None);
 }
 
-/// Oracle: D1 R18, a session in auto works in the configured roots, its
-/// project's tmp/ and the roots its creator named, and Claude's hook asks
-/// outside every folder it works in, its scratch folder included.
 #[test]
 fn an_auto_record_rebuilds_the_configured_and_named_roots_with_its_scratch_folder() {
     // Arrange
@@ -74,28 +64,22 @@ fn an_auto_record_rebuilds_the_configured_and_named_roots_with_its_scratch_folde
         vec![
             root.path().join("configured"),
             root.path().join("tmp"),
-            named.clone()
+            named
         ]
     );
-    let plugins = root.path().join("home/.claude/plugins");
-    assert_eq!(setup.work_roots.read_only_roots, vec![plugins.clone()]);
-    let command = setup
-        .work_roots
-        .ask_outside_command
-        .expect("Claude's hook command");
-    for inside in [&scratch, &named, &root.path().join("configured")] {
-        assert!(
-            command.contains(&inside.display().to_string()),
-            "{command} names {}",
-            inside.display()
-        );
-    }
-    // The read-only roots are the hook's second argument, never a work root.
-    assert!(
-        command.ends_with(&format!("'[\"{}\"]'", plugins.display())),
-        "{command} ends with the read-only roots"
+}
+
+#[test]
+fn only_auto_includes_project_tmp_without_configured_roots() {
+    let cwd = Path::new("/project");
+    let configured = ProviderWorkRoots::default();
+    let auto = super::session_work_roots(&configured, cwd, &[], true);
+    assert_eq!(auto.roots, vec![cwd.join("tmp")]);
+    assert!(auto.router_auto);
+    assert_eq!(
+        super::session_work_roots(&configured, cwd, &[cwd.join("named")], false),
+        SessionWorkRoots::default()
     );
-    assert!(!setup.work_roots.roots.contains(&plugins));
 }
 
 /// Oracle: D1 R18, "a named mode keeps only its own folders": a record whose

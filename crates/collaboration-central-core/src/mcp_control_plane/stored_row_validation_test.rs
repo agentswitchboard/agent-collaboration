@@ -245,3 +245,81 @@ async fn a_grant_whose_subject_is_not_its_kinds_id_reads_as_corrupt() {
         assert!(is_corrupt(&run(&world, QUINN, read()).await), "{damaged:?}");
     }
 }
+
+#[tokio::test]
+async fn only_session_approvals_require_a_positive_attachment_generation() {
+    for session in [true, false] {
+        let world = org_world().await;
+        let caller = if session {
+            world.session_caller()
+        } else {
+            world.person_caller(ALICE, W)
+        };
+        let call = pending(
+            &world
+                .plane()
+                .evaluate_and_start(&caller, "linear__create_issue", json!({}), None, at(1))
+                .await
+                .unwrap()
+                .reply,
+        );
+        let read = || super::tool_approval_rows::read_tool_approval(&world.store, &call.approval);
+        let saved = read().await.unwrap().unwrap();
+        assert_eq!(saved.revisions.attachment_generation, session.then_some(1));
+        let invalid = if session {
+            &[
+                "json_remove(admission_revisions_json,'$.attachmentGeneration')",
+                "json_set(admission_revisions_json,'$.attachmentGeneration',0)",
+                "json_set(admission_revisions_json,'$.attachmentGeneration',-1)",
+            ][..]
+        } else {
+            &["json_set(admission_revisions_json,'$.attachmentGeneration',1)"][..]
+        };
+        for expression in invalid {
+            world
+                .store
+                .seed(&format!(
+                    "UPDATE mcp_tool_approval_details SET admission_revisions_json={expression}"
+                ))
+                .await;
+            assert_eq!(
+                read().await,
+                Err(fleet_runtime_ports::workspace_decode_error::corrupt(
+                    "mcp_tool_approval_details.admission_revisions_json"
+                ))
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_zero_live_attachment_generation_is_corrupt_before_dispatch() {
+    let world = org_world().await;
+    world
+        .store
+        .seed("UPDATE actor_machine_sessions SET attachment_generation=0")
+        .await;
+    let result = world
+        .plane()
+        .evaluate_and_start(
+            &world.session_caller(),
+            "linear__list",
+            json!({}),
+            None,
+            at(1),
+        )
+        .await;
+    assert_eq!(
+        result,
+        Err(fleet_runtime_ports::workspace_decode_error::corrupt(
+            "actor_machine_sessions.attachment_generation"
+        ))
+    );
+    assert_eq!(
+        world
+            .store
+            .count("SELECT count(*) FROM mcp_operations")
+            .await,
+        0
+    );
+}

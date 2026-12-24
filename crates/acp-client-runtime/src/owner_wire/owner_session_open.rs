@@ -67,7 +67,6 @@ pub struct OwnerOpenedSession {
     pub(crate) behavior: Arc<dyn ProviderBehavior>,
     pub(crate) buffer: Arc<ProjectionBuffer>,
     pub(crate) projection: Option<ProviderItemProjection>,
-    pub(crate) in_folder: Option<crate::in_folder_allowance::InFolderGrant>,
     pub(crate) provisional_permission:
         Option<crate::provisional_permission_routes::ProvisionalPermissionRoute>,
     #[cfg(any(test, feature = "test-observation"))]
@@ -96,7 +95,6 @@ impl OwnerOpenedSession {
         sdk: &ActiveSession<'_, Agent>,
         route: Option<OpenedSessionRoute>,
         config: &OwnerOpenConfiguration,
-        in_folder: Option<crate::in_folder_allowance::InFolderGrant>,
         auth_status: session_event_model::ProviderAuthStatus,
     ) -> Self {
         let response = sdk.response();
@@ -117,7 +115,6 @@ impl OwnerOpenedSession {
             behavior: Arc::clone(&config.behavior),
             buffer: Arc::default(),
             projection: None,
-            in_folder,
             provisional_permission: None,
             #[cfg(any(test, feature = "test-observation"))]
             observed_tool_calls: config.observed_tool_calls.clone(),
@@ -129,26 +126,6 @@ impl OwnerOpenedSession {
     #[must_use]
     pub fn provider_id(&self) -> String {
         self.provider_id.to_string()
-    }
-
-    pub fn register_in_folder_scope(
-        &mut self,
-        wire: &crate::owner_wire::OwnerAcpWire,
-        run: crate::acp_transport::TransportRun,
-    ) {
-        if let Some(grant) = self.in_folder.take() {
-            wire.register_folders(run, grant);
-        }
-    }
-
-    pub(crate) fn register_in_folder_opening(
-        &mut self,
-        wire: &crate::owner_wire::OwnerAcpWire,
-        route: &switchboard_harness_shared_mechanics::opening::LifecycleRoute,
-    ) {
-        if let Some(grant) = self.in_folder.take() {
-            wire.register_opening_folders(route, grant);
-        }
     }
 }
 
@@ -221,7 +198,6 @@ impl OpenFrame {
                 #[cfg(feature = "test-observation")]
                 let created_handoff_fault = self.created_handoff_fault;
                 let folders = crate::session_start_folders::session_start_folders(
-                    &setup.cwd,
                     setup.scratch_folder.as_deref(),
                     &setup.work_roots,
                     config.behavior.as_ref(),
@@ -248,7 +224,6 @@ impl OpenFrame {
                                 &sdk,
                                 Some(OpenedSessionRoute::Created(activate)),
                                 &config,
-                                folders.in_folder,
                                 auth_status,
                             );
                             if !respond
@@ -307,7 +282,6 @@ impl OpenFrame {
                 setup,
             } => {
                 let folders = crate::session_start_folders::session_start_folders(
-                    &setup.cwd,
                     setup.scratch_folder.as_deref(),
                     &setup.work_roots,
                     config.behavior.as_ref(),
@@ -359,13 +333,7 @@ impl OpenFrame {
                         }
                     })?;
                     let auth_status = config.auth_status.read().await.clone();
-                    let mut opened = OwnerOpenedSession::new(
-                        &sdk,
-                        None,
-                        &config,
-                        folders.in_folder,
-                        auth_status,
-                    );
+                    let mut opened = OwnerOpenedSession::new(&sdk, None, &config, auth_status);
                     opened.route = Some(OpenedSessionRoute::Restored {
                         sdk: Box::new(sdk),
                         updates,

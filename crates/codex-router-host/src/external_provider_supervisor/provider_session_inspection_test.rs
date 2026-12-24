@@ -2,7 +2,7 @@ use super::existing_folders_once;
 use std::path::PathBuf;
 
 /// Oracle: design 2.3 with Verifier finding 2, inspect names the folders the
-/// in-folder grant and the agent actually use: a root missing on this
+/// provider receives. a root missing on this
 /// computer and a root that is a file are left out, a symlink and the folder
 /// it names are reported once, canonical, and order is kept. The wrong build
 /// lists the configured strings as written.

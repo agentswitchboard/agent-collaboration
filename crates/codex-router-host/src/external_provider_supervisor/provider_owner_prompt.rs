@@ -570,9 +570,7 @@ pub(super) fn retained_prompt(
     }
 }
 
-/// A prompt whose permission request the Router refused: the refusal, then
-/// why the in-folder allowance did not allow the request, cut to fit a
-/// failure message, with the full detail alongside.
+/// Maps prompt settlement and permission refusals to operation failures.
 #[path = "prompt_failure_mapping.rs"]
 mod prompt_failure_mapping;
 use prompt_failure_mapping::{

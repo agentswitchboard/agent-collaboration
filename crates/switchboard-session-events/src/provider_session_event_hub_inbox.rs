@@ -443,6 +443,7 @@ impl HubInboxTask {
             u64::try_from(self.hub.clock.utc_now().timestamp_millis()).unwrap_or(0);
         let result = apply_publication(history, &mut state, entry.publication, observed_at_ms);
         self.hub.tell_title_change(&self.session, history);
+        self.hub.tell_usage(&self.session, history);
         let _reader_gone = entry.reply.send(result);
         self.inbox.inner.capacity_returned.send_replace(());
         if !state.pending.is_empty() {

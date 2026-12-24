@@ -31,7 +31,9 @@ async fn real_mixed_failure_after_take_settles_taken_unknown_never_taken_unsent_
     let fixture = StoreFixture::new().await;
     let target = fixture.record_session("mixed-kept-ledger").await;
     let registry = SessionOwnerRegistry::new(
-        fixture.store.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
         fixture.clock.clone(),
         NonZeroUsize::MIN,
         NonZeroUsize::MIN,

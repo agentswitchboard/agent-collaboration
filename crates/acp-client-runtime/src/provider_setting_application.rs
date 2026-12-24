@@ -511,29 +511,3 @@ async fn send_setting_request(
         }),
     }
 }
-
-pub(crate) fn current_mode_grants_auto(
-    settings: &provider_session_machines::session_owner::AcceptedRunSettings,
-    auto: crate::AutoPermissionMode,
-) -> bool {
-    if !settings.router_auto_requested {
-        return false;
-    }
-    let catalog = &settings.catalogue;
-    let Ok(crate::PermissionModePlan::Set {
-        mode,
-        accepted_fallback,
-        ..
-    }) = crate::plan_permission_mode(
-        crate::RequestedPermissionMode::Auto,
-        &catalog.advertised_values(ProviderSettingKind::Mode),
-        auto,
-    )
-    else {
-        return false;
-    };
-    catalog
-        .effective_settings()
-        .mode
-        .is_some_and(|actual| actual == mode || accepted_fallback.as_ref() == Some(&actual))
-}

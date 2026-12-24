@@ -250,7 +250,7 @@ async fn check_local_close(
         .await
         .expect("close published");
     let target = ProviderIdentity::session_to_board(&setup.target).unwrap();
-    assert_eq!(setup.hub.state(target).await.unwrap(), state);
+    assert_eq!(setup.hub.live_state(&target).await.unwrap(), state);
     check_reopened_operation(
         setup,
         operation,
@@ -363,7 +363,7 @@ async fn scripted_late_cancel_answer_after_normal_turn_end_never_shows_interrupt
     )
     .await;
     let target = ProviderIdentity::session_to_board(&setup.target).unwrap();
-    let replay = setup.hub.attach(target).await.unwrap();
+    let replay = setup.hub.attach_loaded_live(&target).await.unwrap();
     let endings: Vec<_> = replay
         .snapshot
         .iter()
@@ -485,7 +485,10 @@ async fn scripted_received_only_prompt_never_shows_started_applied_closed_or_int
 
     let replay = replay_after_stream_marker(&setup.hub, &board, &events, input.generation).await;
     assert_eq!(replay.epoch, original_epoch);
-    assert_eq!(setup.hub.state(board).await.unwrap(), SessionState::Idle);
+    assert_eq!(
+        setup.hub.live_state(&board).await.unwrap(),
+        SessionState::Idle
+    );
     assert_eq!(owner.snapshots().borrow().turn, SessionTurn::Idle);
     assert!(replay.snapshot.iter().all(|entry| !matches!(
         entry.event,
@@ -515,7 +518,7 @@ async fn scripted_running_without_turn_id_shows_running_without_inventing_a_turn
     assert_unattributed_running(&snapshot);
     assert_eq!(snapshot.activity(), ProviderSessionActivity::Running);
     assert_eq!(
-        setup.hub.state(board.clone()).await.unwrap(),
+        setup.hub.live_state(&board).await.unwrap(),
         SessionState::Running
     );
     assert_eq!(
@@ -543,7 +546,10 @@ async fn scripted_running_without_turn_id_shows_running_without_inventing_a_turn
 
     send_activity(&events, run, ObservedRunActivity::Idle).await;
     replay_after_stream_marker(&setup.hub, &board, &events, run).await;
-    assert_eq!(setup.hub.state(board).await.unwrap(), SessionState::Idle);
+    assert_eq!(
+        setup.hub.live_state(&board).await.unwrap(),
+        SessionState::Idle
+    );
     assert!(!owner.snapshots().borrow().unattributed_running);
     setup.door.shutdown().await;
 }

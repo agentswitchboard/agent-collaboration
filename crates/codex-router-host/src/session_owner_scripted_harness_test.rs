@@ -56,8 +56,8 @@ async fn scripted_create_adopts_the_same_binding_through_the_production_door() {
     let fixture = StoreFixture::new().await;
     let endpoint = fixture.binding.endpoint.clone();
     let hub = Arc::new(ProviderSessionEventHub::new(
-        fixture.store.clone(),
         fixture.clock.clone(),
+        crate::provider_test_support::registration_scope(fixture.store.clone()),
     ));
     let mut journal = None;
     let door = Arc::new(SessionOwnerDoor::new(
@@ -68,7 +68,9 @@ async fn scripted_create_adopts_the_same_binding_through_the_production_door() {
             script
         },
         fixture.clock.clone(),
-        fixture.store.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
         hub.clone(),
         CancellationToken::new(),
         Default::default(),
@@ -141,7 +143,9 @@ async fn scripted_create_adopts_the_same_binding_through_the_production_door() {
     ));
     let board = ProviderIdentity::session_to_board(&target).expect("board session identity");
     assert_eq!(
-        hub.state(board).await.expect("created session in the hub"),
+        hub.live_state(&board)
+            .await
+            .expect("created session in the hub"),
         SessionState::Idle
     );
     door.shutdown().await;
@@ -189,7 +193,7 @@ async fn scripted_restore_replays_history_before_activation_through_the_producti
     }
 
     let mut attachment = hub
-        .attach(board.clone())
+        .attach_loaded_live(board)
         .await
         .expect("attach to scripted history");
     let mut observed = Vec::new();
@@ -213,13 +217,18 @@ async fn scripted_restore_replays_history_before_activation_through_the_producti
             Observed::Item(LIVE_TEXT.into()),
         ],
     );
-    let skills = hub
-        .skill_view(
-            board.clone(),
-            fixture.path.parent().expect("session cwd").to_owned(),
-        )
-        .await
-        .expect("attach to scripted skill view");
+    let skills = collaboration_service::JoinedSessionEventHub::new(
+        hub.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
+    )
+    .skill_view(
+        board.clone(),
+        fixture.path.parent().expect("session cwd").to_owned(),
+    )
+    .await
+    .expect("attach to scripted skill view");
     assert!(matches!(skills.snapshot, SkillView::Available { .. }));
 
     let close = record_operation(fixture, target, ProviderOperationKind::ConversationClose).await;
@@ -264,9 +273,7 @@ async fn scripted_restore_replays_history_before_activation_through_the_producti
         .await
         .expect("published closed state");
     assert_eq!(
-        hub.state(board.clone())
-            .await
-            .expect("closed hub projection"),
+        hub.live_state(board).await.expect("closed hub projection"),
         SessionState::Closed
     );
 
@@ -305,7 +312,7 @@ async fn scripted_interrupted_replay_keeps_the_owner_unloaded() {
     ));
     let attachment = test
         .hub
-        .attach(test.board.clone())
+        .attach_loaded_live(&test.board)
         .await
         .expect("attach to the saved session");
     assert!(
@@ -372,13 +379,15 @@ impl ScriptedRestore {
         let (lane, lane_task) = SessionStoreLane::new(
             address.incarnation,
             target.clone(),
-            fixture.store.clone(),
+            std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                fixture.store.clone(),
+            )),
             fixture.clock.clone(),
         );
         tasks.spawn(lane_task.run_tracked(stop.clone(), tasks.clone()));
         let hub = Arc::new(ProviderSessionEventHub::new(
-            fixture.store.clone(),
             fixture.clock.clone(),
+            crate::provider_test_support::registration_scope(fixture.store.clone()),
         ));
         let (inbox, inbox_task) = hub.owner_inbox(board.clone(), inbox_capacity);
         inbox

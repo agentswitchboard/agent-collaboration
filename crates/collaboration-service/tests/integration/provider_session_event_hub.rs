@@ -47,17 +47,21 @@ fn session() -> TestResult<SessionRef> {
     }))?)
 }
 
-async fn hub(capacity: usize) -> TestResult<(tempfile::TempDir, ProviderSessionEventHub)> {
+async fn hub(
+    capacity: usize,
+) -> TestResult<(
+    tempfile::TempDir,
+    Arc<ProviderSessionEventHub>,
+    Arc<collaboration_service::JoinedSessionEventHub>,
+)> {
     let root = tempfile::tempdir()?;
     let store = ProviderOperationStore::open(&root.path().join("operations.sqlite")).await?;
-    Ok((
-        root,
-        ProviderSessionEventHub::with_capacity(
-            Arc::new(Mutex::new(store)),
-            Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
-            capacity,
-        ),
-    ))
+    let (live, joined) = collaboration_service::provider_hub_fixture(
+        Arc::new(Mutex::new(store)),
+        Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        capacity,
+    );
+    Ok((root, live, joined))
 }
 
 fn user_item(item_id: &str) -> SessionEvent {
@@ -82,12 +86,12 @@ fn updated_item(item_id: &str, text: String) -> SessionEvent {
 
 #[tokio::test]
 async fn cumulative_updates_retain_one_latest_item_and_order_for_two_observers() -> TestResult {
-    let (_root, hub) = hub(1_024).await?;
+    let (_root, hub, joined) = hub(1_024).await?;
     let target = session()?;
     hub.publish(target.clone(), updated_item("message", String::new()))
         .await?;
-    let mut first = hub.attach(target.clone()).await?;
-    let mut second = hub.attach(target.clone()).await?;
+    let mut first = joined.attach(target.clone()).await?;
+    let mut second = joined.attach(target.clone()).await?;
     let mut text = String::new();
     for _ in 0..1_000 {
         text.push('x');
@@ -100,8 +104,8 @@ async fn cumulative_updates_retain_one_latest_item_and_order_for_two_observers()
             receive_hub_event(&mut second.receiver).await?
         );
     }
-    let first_late = hub.attach(target.clone()).await?;
-    let second_late = hub.attach(target).await?;
+    let first_late = joined.attach(target.clone()).await?;
+    let second_late = joined.attach(target).await?;
     ensure_eq!(first_late.snapshot, second_late.snapshot);
     ensure_eq!(first_late.snapshot.len(), 1);
     ensure_eq!(first_late.snapshot[0].sequence, 1_001);
@@ -120,7 +124,7 @@ async fn cumulative_updates_retain_one_latest_item_and_order_for_two_observers()
         },
     )
     .await?;
-    let completed = hub.attach(session()?).await?;
+    let completed = joined.attach(session()?).await?;
     ensure_eq!(completed.snapshot.len(), 2);
     ensure_eq!(completed.snapshot[0].sequence, 1_001);
     ensure_eq!(completed.snapshot[1].sequence, 1_002);
@@ -133,7 +137,7 @@ async fn cumulative_updates_retain_one_latest_item_and_order_for_two_observers()
 
 #[tokio::test]
 async fn unloaded_session_evacuates_accumulated_history() -> TestResult {
-    let (_root, hub) = hub(8).await?;
+    let (_root, hub, joined) = hub(8).await?;
     let target = session()?;
     hub.publish(target.clone(), user_item("before-close"))
         .await?;
@@ -144,17 +148,17 @@ async fn unloaded_session_evacuates_accumulated_history() -> TestResult {
         },
     )
     .await?;
-    ensure!(hub.attach(target).await?.snapshot.is_empty());
+    ensure!(joined.attach(target).await?.snapshot.is_empty());
     Ok(())
 }
 
 #[tokio::test]
 async fn closed_session_evacuates_history_and_remains_closed() -> TestResult {
-    let (_root, hub) = hub(8).await?;
+    let (_root, hub, joined) = hub(8).await?;
     let target = session()?;
     hub.publish(target.clone(), user_item("before-close"))
         .await?;
-    let mut attached = hub.attach(target.clone()).await?;
+    let mut attached = joined.attach(target.clone()).await?;
     hub.publish(
         target.clone(),
         SessionEvent::StateChanged {
@@ -162,8 +166,8 @@ async fn closed_session_evacuates_history_and_remains_closed() -> TestResult {
         },
     )
     .await?;
-    ensure_eq!(hub.state(target.clone()).await?, SessionState::Closed);
-    ensure!(hub.attach(target).await?.snapshot.is_empty());
+    ensure_eq!(joined.state(target.clone()).await?, SessionState::Closed);
+    ensure!(joined.attach(target).await?.snapshot.is_empty());
     ensure_eq!(
         receive_hub_event(&mut attached.receiver).await?.event,
         SessionEvent::StateChanged {
@@ -179,7 +183,7 @@ async fn closed_session_evacuates_history_and_remains_closed() -> TestResult {
 
 #[tokio::test]
 async fn projection_rejection_resyncs_only_that_session() -> TestResult {
-    let (_root, hub) = hub(8).await?;
+    let (_root, hub, joined) = hub(8).await?;
     let affected = session()?;
     let other: SessionRef = serde_json::from_value(serde_json::json!({
         "endpoint":{"serviceId":"0ff962c5-7fa3-4c18-a5ca-1bbe8db09e89","endpointId":"claude-local"},
@@ -199,7 +203,7 @@ async fn projection_rejection_resyncs_only_that_session() -> TestResult {
         },
     )
     .await?;
-    let mut stale = hub.attach(affected.clone()).await?;
+    let mut stale = joined.attach(affected.clone()).await?;
     let invalid = hub
         .publish(
             affected.clone(),
@@ -216,23 +220,26 @@ async fn projection_rejection_resyncs_only_that_session() -> TestResult {
         receive_hub_event(&mut stale.receiver).await,
         Err(HubReceiveError::ResyncRequired)
     );
-    ensure_eq!(hub.state(affected.clone()).await?, SessionState::Unloaded);
-    ensure!(hub.attach(affected).await?.snapshot.is_empty());
+    ensure_eq!(
+        joined.state(affected.clone()).await?,
+        SessionState::Unloaded
+    );
+    ensure!(joined.attach(affected).await?.snapshot.is_empty());
     let published = hub
         .publish(other.clone(), user_item("other-session"))
         .await?;
-    ensure_eq!(hub.attach(other).await?.snapshot, vec![published]);
+    ensure_eq!(joined.attach(other).await?.snapshot, vec![published]);
     Ok(())
 }
 
 // R24-R25: two subscribers receive the same ordered live events.
 #[tokio::test]
 async fn subscribers_receive_identical_sequences() -> TestResult {
-    let (_root, hub) = hub(8).await?;
+    let (_root, hub, joined) = hub(8).await?;
     let target = session()?;
     hub.publish(target.clone(), user_item("one")).await?;
-    let mut first = hub.attach(target.clone()).await?;
-    let mut second = hub.attach(target.clone()).await?;
+    let mut first = joined.attach(target.clone()).await?;
+    let mut second = joined.attach(target.clone()).await?;
     ensure_eq!(first.snapshot, second.snapshot);
     hub.publish(target, user_item("two")).await?;
     ensure_eq!(
@@ -245,11 +252,11 @@ async fn subscribers_receive_identical_sequences() -> TestResult {
 // R25: the snapshot/subscription handoff cannot lose or duplicate an event.
 #[tokio::test]
 async fn attach_mid_turn_has_no_gap_or_duplicate() -> TestResult {
-    let (_root, hub) = hub(8).await?;
+    let (_root, hub, joined) = hub(8).await?;
     let target = session()?;
     hub.publish(target.clone(), user_item("first")).await?;
     let (attached, published) = tokio::join!(
-        hub.attach(target.clone()),
+        joined.attach(target.clone()),
         hub.publish(target, user_item("second"))
     );
     let attached = attached?;
@@ -270,10 +277,10 @@ async fn attach_mid_turn_has_no_gap_or_duplicate() -> TestResult {
 // R24: a lagging subscriber must reattach from a snapshot.
 #[tokio::test]
 async fn lagging_subscriber_gets_resync_required() -> TestResult {
-    let (_root, hub) = hub(2).await?;
+    let (_root, hub, joined) = hub(2).await?;
     let target = session()?;
     hub.publish(target.clone(), user_item("initial")).await?;
-    let mut attached = hub.attach(target.clone()).await?;
+    let mut attached = joined.attach(target.clone()).await?;
     for item_id in ["one", "two", "three"] {
         hub.publish(target.clone(), user_item(item_id)).await?;
     }
@@ -287,19 +294,19 @@ async fn lagging_subscriber_gets_resync_required() -> TestResult {
 // R26: events accepted from distinct front doors keep one arrival sequence.
 #[tokio::test]
 async fn front_door_inputs_keep_arrival_order() -> TestResult {
-    let (_root, hub) = hub(8).await?;
+    let (_root, hub, joined) = hub(8).await?;
     let target = session()?;
     let first = hub.publish(target.clone(), user_item("cli-input")).await?;
     let second = hub.publish(target.clone(), user_item("mcp-input")).await?;
     ensure!(first.sequence < second.sequence);
-    let attached = hub.attach(target).await?;
+    let attached = joined.attach(target).await?;
     ensure_eq!(attached.snapshot, vec![first, second]);
     Ok(())
 }
 
 #[tokio::test]
 async fn unobservable_steer_end_returns_the_live_session_to_idle() -> TestResult {
-    let (_root, hub) = hub(8).await?;
+    let (_root, hub, joined) = hub(8).await?;
     let target = session()?;
     hub.publish(
         target.clone(),
@@ -319,14 +326,14 @@ async fn unobservable_steer_end_returns_the_live_session_to_idle() -> TestResult
         },
     )
     .await?;
-    ensure_eq!(hub.state(target).await?, SessionState::Idle);
+    ensure_eq!(joined.state(target).await?, SessionState::Idle);
     Ok(())
 }
 
 // R25: pending approval and question requests remain visible on later attach.
 #[tokio::test]
 async fn late_attach_replays_pending_approval_and_question() -> TestResult {
-    let (_root, hub) = hub(8).await?;
+    let (_root, hub, joined) = hub(8).await?;
     let target = session()?;
     let interactions: [PendingInteraction; 2] = [
         serde_json::from_value(serde_json::json!({
@@ -351,7 +358,7 @@ async fn late_attach_replays_pending_approval_and_question() -> TestResult {
         )
         .await?;
     }
-    let attached = hub.attach(target.clone()).await?;
+    let attached = joined.attach(target.clone()).await?;
     ensure_eq!(attached.snapshot.len(), 2);
     let approval = serde_json::to_value(&attached.snapshot[0].event)?;
     let question = serde_json::to_value(&attached.snapshot[1].event)?;
@@ -369,7 +376,7 @@ async fn late_attach_replays_pending_approval_and_question() -> TestResult {
         "Count"
     );
     ensure!(matches!(
-        hub.state(target).await?,
+        joined.state(target).await?,
         SessionState::RequiresAction { pending } if pending.iter().count() == 2
     ));
     Ok(())
@@ -398,11 +405,12 @@ async fn sessions_use_durable_inventory_with_live_state_overlay() -> TestResult 
             resume: Default::default(),
         })
         .await?;
-    let hub = Arc::new(ProviderSessionEventHub::new(
+    let (hub, joined) = collaboration_service::provider_hub_fixture(
         Arc::new(Mutex::new(store)),
         Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
-    ));
-    let cold = hub.sessions(target.endpoint.clone()).await?;
+        256,
+    );
+    let cold = joined.sessions(target.endpoint.clone()).await?;
     ensure_eq!(cold.len(), 1);
     ensure_eq!(cold[0].updated_at_seconds, 3);
     ensure_eq!(
@@ -414,9 +422,9 @@ async fn sessions_use_durable_inventory_with_live_state_overlay() -> TestResult 
     ensure_eq!(cold[0].state, SessionState::Unloaded);
     ensure_eq!(cold[0].preview, "");
     ensure!(cold[0].name.is_none() && cold[0].model.is_none() && cold[0].mode.is_none());
-    let mut cold_attachment = hub.attach(target.clone()).await?;
+    let mut cold_attachment = joined.attach(target.clone()).await?;
     ensure!(cold_attachment.snapshot.is_empty());
-    ensure_eq!(hub.state(target.clone()).await?, SessionState::Unloaded);
+    ensure_eq!(joined.state(target.clone()).await?, SessionState::Unloaded);
 
     hub.publish(
         target.clone(),
@@ -433,7 +441,7 @@ async fn sessions_use_durable_inventory_with_live_state_overlay() -> TestResult 
         },
     )
     .await?;
-    let created = hub.sessions(target.endpoint.clone()).await?;
+    let created = joined.sessions(target.endpoint.clone()).await?;
     ensure_eq!(created[0].model.as_deref(), Some("model-a"));
     ensure_eq!(created[0].mode.as_deref(), Some("default"));
     let current_settings = SessionSettings {
@@ -452,7 +460,7 @@ async fn sessions_use_durable_inventory_with_live_state_overlay() -> TestResult 
         },
     )
     .await?;
-    let updated = hub.sessions(target.endpoint.clone()).await?;
+    let updated = joined.sessions(target.endpoint.clone()).await?;
     ensure_eq!(updated[0].model.as_deref(), Some("model-b"));
     ensure_eq!(updated[0].mode.as_deref(), Some("ask"));
 
@@ -473,7 +481,7 @@ async fn sessions_use_durable_inventory_with_live_state_overlay() -> TestResult 
         );
     }
     ensure_eq!(observed, vec![1, 2, 3]);
-    let live = hub.sessions(target.endpoint.clone()).await?;
+    let live = joined.sessions(target.endpoint.clone()).await?;
     ensure_eq!(live[0].state, SessionState::Running);
     ensure_eq!(
         live[0].approver,
@@ -483,16 +491,18 @@ async fn sessions_use_durable_inventory_with_live_state_overlay() -> TestResult 
     );
     let resume = ResumePublicationFixture::start(&hub, &target).await?;
     resume.resume(Some(current_settings)).await?;
-    let resumed = hub.sessions(target.endpoint.clone()).await?;
+    let resumed = joined.sessions(target.endpoint.clone()).await?;
     ensure_eq!(resumed[0].model.as_deref(), Some("model-b"));
     ensure_eq!(resumed[0].mode.as_deref(), Some("ask"));
     resume.stop().await?;
+    drop(joined);
     drop(hub);
     let restarted_store =
         ProviderOperationStore::open(&root.path().join("operations.sqlite")).await?;
-    let restarted_hub = ProviderSessionEventHub::new(
+    let (_, restarted_hub) = collaboration_service::provider_hub_fixture(
         Arc::new(Mutex::new(restarted_store)),
         Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        256,
     );
     let restarted = restarted_hub
         .sessions(live[0].session.endpoint.clone())
@@ -508,20 +518,20 @@ include!("inventory_approver_recovery_cases.rs");
 
 #[tokio::test]
 async fn resume_without_replay_invalidates_old_history_and_subscribers() -> TestResult {
-    let (_root, hub) = hub(8).await?;
-    let hub = Arc::new(hub);
+    let (_root, hub, joined) = hub(8).await?;
+
     let target = session()?;
     let resume = ResumePublicationFixture::start(&hub, &target).await?;
     hub.publish(target.clone(), user_item("old-message"))
         .await?;
-    let mut stale = hub.attach(target.clone()).await?;
+    let mut stale = joined.attach(target.clone()).await?;
 
     resume.resume(None).await?;
     ensure_eq!(
         receive_hub_event(&mut stale.receiver).await,
         Err(HubReceiveError::ResyncRequired)
     );
-    let current = hub.attach(target.clone()).await?;
+    let current = joined.attach(target.clone()).await?;
     ensure_eq!(current.epoch, stale.epoch + 1);
     ensure_eq!(
         current.snapshot,
@@ -532,7 +542,7 @@ async fn resume_without_replay_invalidates_old_history_and_subscribers() -> Test
             },
         }]
     );
-    ensure_eq!(hub.state(target).await?, SessionState::Idle);
+    ensure_eq!(joined.state(target).await?, SessionState::Idle);
     resume.stop().await?;
     Ok(())
 }

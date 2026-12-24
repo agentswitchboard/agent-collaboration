@@ -11,6 +11,7 @@ use central_storage::{Statement, StoreFailure};
 use fleet_contracts::WorkspaceDirectory;
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::CentralStore;
+use fleet_runtime_ports::workspace_decode_error::corrupt;
 use fleet_signin::authorization_floor_store::{read_organization_floor, read_person_floor};
 use fleet_signin::person_proof::{OrganizationFloorState, PersonFloorState};
 use fleet_workspace_directory::CentralWorkspaceDirectory;
@@ -61,6 +62,7 @@ pub(crate) struct CallerStanding {
     pub subject: PolicySubject,
     /// The caller's own live fence: membership or allowance generation.
     pub generation: i64,
+    pub attachment_generation: Option<i64>,
     /// The person behind the call and their live Sign-in pins; `None` for a bot.
     pub requester: Option<Requester>,
 }
@@ -131,16 +133,24 @@ pub(crate) async fn read_caller_standing(
             Ok(Some(CallerStanding {
                 subject: PolicySubject::Person(person_id.clone()),
                 generation,
+                attachment_generation: None,
                 requester: Some(requester),
             }))
         }
         McpCallerIdentity::MachineSession {
             central_session_id,
             machine_id,
-            ..
+            router_run_id,
         } => {
-            machine_session_standing(host, organization, caller, central_session_id, machine_id)
-                .await
+            machine_session_standing(
+                host,
+                organization,
+                caller,
+                central_session_id,
+                machine_id,
+                router_run_id.as_ref(),
+            )
+            .await
         }
         McpCallerIdentity::WorkspaceBot { bot_id } => {
             let rows = host
@@ -155,11 +165,47 @@ pub(crate) async fn read_caller_standing(
             Ok(active.unwrap_or(false).then(|| CallerStanding {
                 subject: PolicySubject::WorkspaceBot(bot_id.clone()),
                 generation: 1,
+                attachment_generation: None,
                 requester: None,
             }))
         }
     }
 }
+
+// Pin the identity lookups to their primary keys. Otherwise SQLite can start
+// with a machine's active enrollment and use the enrollment index instead.
+// Both the initial read and the commit guard bind the claimed run to the
+// session's current enrollment. A caller without a run claim omits this clause.
+macro_rules! live_router_run {
+    () => {
+        " AND EXISTS (SELECT 1 FROM approval_router_runs r
+         INDEXED BY sqlite_autoindex_approval_router_runs_1
+         WHERE r.router_run_id=? AND r.organization_id=?
+         AND r.machine_id=s.current_machine_id AND r.enrollment_id=s.current_enrollment_id
+         AND r.retired_at IS NULL)"
+    };
+}
+pub(super) use live_router_run;
+
+// The enrolled owner is the person behind this session's call.
+macro_rules! standing_sql {
+    ($run:expr) => {
+        concat!(
+            "SELECT a.allowance_generation, s.attachment_generation, e.approved_by_person_id
+             FROM actor_machine_sessions s INDEXED BY sqlite_autoindex_actor_machine_sessions_1
+             JOIN login_machine_allowances a
+               ON a.machine_id=s.current_machine_id AND a.workspace_id=s.workspace_id
+             JOIN login_machine_approvals e INDEXED BY sqlite_autoindex_login_machine_approvals_1
+               ON e.approval_id=s.current_enrollment_id
+              AND e.machine_id=s.current_machine_id AND e.state='enrolled'
+             WHERE s.central_session_id=? AND s.current_machine_id=? AND s.workspace_id=?
+               AND s.session_state='active' AND a.state='active'",
+            $run
+        )
+    };
+}
+#[cfg(test)]
+pub(super) use standing_sql;
 
 /// The live machine-session fence: the session is active in this workspace
 /// on this machine, and the machine's allowance into the workspace stands.
@@ -169,34 +215,41 @@ async fn machine_session_standing(
     caller: &VerifiedMcpCaller,
     session: &CentralSessionId,
     machine: &MachineId,
+    run: Option<&workspace_ids::RouterRunId>,
 ) -> Result<Option<CallerStanding>, StoreFailure> {
-    // The machine's enrolled owner, under the session's own standing
-    // enrollment, is the person behind a session's call.
-    let rows = host
-        .read(Statement {
-            sql: "SELECT a.allowance_generation,e.approved_by_person_id FROM actor_machine_sessions s JOIN login_machine_allowances a ON a.machine_id=s.current_machine_id AND a.workspace_id=s.workspace_id JOIN login_machine_approvals e ON e.approval_id=s.current_enrollment_id AND e.machine_id=s.current_machine_id AND e.state='enrolled' WHERE s.central_session_id=? AND s.current_machine_id=? AND s.workspace_id=? AND s.session_state='active' AND a.state='active'",
-            args: vec![
-                text_value(session),
-                text_value(machine),
-                text_value(&caller.workspace),
-            ],
-        })
-        .await?;
-    let Some((generation, owner)) = decode_one(&rows, "actor_machine_sessions", |row| {
-        Ok((
-            row.counter("allowance_generation")?,
-            row.parsed::<PersonId>("approved_by_person_id")?,
-        ))
-    })?
+    let mut args = vec![
+        text_value(session),
+        text_value(machine),
+        text_value(&caller.workspace),
+    ];
+    let sql = if let Some(run) = run {
+        args.extend([text_value(run), text_value(organization.as_str())]);
+        standing_sql!(live_router_run!())
+    } else {
+        standing_sql!("")
+    };
+    let rows = host.read(Statement { sql, args }).await?;
+    let Some((generation, attachment_generation, owner)) =
+        decode_one(&rows, "actor_machine_sessions", |row| {
+            Ok((
+                row.counter("allowance_generation")?,
+                row.counter("attachment_generation")?,
+                row.parsed::<PersonId>("approved_by_person_id")?,
+            ))
+        })?
     else {
         return Ok(None);
     };
+    if attachment_generation == 0 {
+        return Err(corrupt("actor_machine_sessions.attachment_generation"));
+    }
     let Some(requester) = person_requester(host, organization, &owner).await? else {
         return Ok(None);
     };
     Ok(Some(CallerStanding {
         subject: PolicySubject::Machine(machine.clone()),
         generation,
+        attachment_generation: Some(attachment_generation),
         requester: Some(requester),
     }))
 }

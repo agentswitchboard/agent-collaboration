@@ -506,8 +506,8 @@ fn map_auth_refusal(refusal: RemoteCreateAuthorizationRefusal) -> CreateRemoteSe
         RemoteCreateAuthorizationRefusal::ParentNotActive => {
             CreateRemoteSessionRefusal::ParentNotActive {}
         }
-        RemoteCreateAuthorizationRefusal::ParentIsDelegate => {
-            CreateRemoteSessionRefusal::ParentIsDelegate {}
+        RemoteCreateAuthorizationRefusal::CreatorNotAllowed => {
+            CreateRemoteSessionRefusal::CreatorNotAllowed {}
         }
         RemoteCreateAuthorizationRefusal::WorkspaceNotFound => {
             CreateRemoteSessionRefusal::WorkspaceNotFound {}

@@ -46,6 +46,7 @@ impl CollaborationRuntime {
         for cache_warm in std::mem::take(&mut self.provider_cache_warms) {
             cache_warm.shutdown().await;
         }
+        self.harness_accounts.take();
         if let Some(system) = self.message_system.take() {
             let report = system.close().await;
             if report != switchboard_message_system::CloseReport::Closed {

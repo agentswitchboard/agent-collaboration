@@ -161,11 +161,11 @@ pub(crate) async fn ensure_provider_session_loaded(
         }
         ProviderSessionLoadability::Unavailable { reason } => return unavailable(reason),
     }
-    let _lease = match supervisor
-        .fence_dispatch(target, &collaboration_protocol::OperationId::generate())
+    let (_lease, claude_load) = match supervisor
+        .fence_load(target, &collaboration_protocol::OperationId::generate())
         .await
     {
-        Ok(lease) => lease,
+        Ok(admitted) => admitted,
         Err(failure) => return unavailable(String::from(failure.message)),
     };
     let Ok(owner) = supervisor.session_owner_for(target) else {
@@ -176,7 +176,15 @@ pub(crate) async fn ensure_provider_session_loaded(
         .await
     {
         Ok(settled) => match settled.reply {
-            SessionOwnerReply::RestoreFinished(result) => owner_restore_outcome(result),
+            SessionOwnerReply::RestoreFinished(result) => {
+                use provider_session_machines::session_owner::RestoreDisposition;
+                if matches!(result.disposition, RestoreDisposition::Restored { .. })
+                    && let Some(Err(error)) = claude_load.map(|load| load.confirm())
+                {
+                    return unavailable(error.to_string());
+                }
+                owner_restore_outcome(result)
+            }
             _ => unavailable("provider session owner returned another result"),
         },
         Err(error) => unavailable(error.to_string()),

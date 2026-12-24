@@ -96,7 +96,7 @@ async fn reservation_indexed_under_reconciles_store_guard_commits_after_reconcil
         .expect("indexed reservation")
         .0;
     assert!(reservation.is_reserving());
-    assert!(host.inner.store.try_lock().is_err());
+    assert!(host.inner.fixture_store.try_lock().is_err());
 
     allow_write.send(()).expect("admission may try the store");
     inspect_row
@@ -141,7 +141,7 @@ async fn reconcile_reservation_wait_expires_without_touching_the_pending_admissi
         .expect("later admission");
     let mut commit = host
         .inner
-        .store
+        .fixture_store
         .lock()
         .await
         .pause_next_write_before_commit_for_test();

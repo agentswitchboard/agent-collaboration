@@ -15,6 +15,11 @@ Runtime replacement cases hold a real status probe across an app-server schema
 change and require one Unavailable terminal for each cancelled operator request.
 Library unit tests remain colocated with their implementations.
 
+`provider_injected_session_inspect` creates an ACP session in the isolated
+fixture and reloads it with bearer authentication enabled. The provider calls
+the injected endpoints itself. The test checks native reads, stored rows,
+cross-endpoint refusals and the retired path.
+
 The D1 send roots drive a real Host through the real client and API with ACP
 fixtures whose receipts record every frame the agent read:
 `provider_send_behaviour` (one send behaviour: cannot steer, an explicit queue
@@ -26,7 +31,7 @@ unknown earlier outcomes refusing a send), `provider_queued_api_lifecycle` (the
 line's bound, refusals, close interrupting a turn, cancel (by the queue and,
 in `conversation_cancel_door`, by conversation cancel), provider stop,
 retention, in `permission_refusal` a queued and an unqueued permission
-refusal and the `permissionDenial` and message that say why, and in
+refusal and its message, and in
 `restart_stages` the clean-shutdown and hard-stop restart stages, the latter
 through a relaunched child), `provider_acp_busy_prompt` (the Router's ACP socket
 steering, queueing and not-sent answers), `provider_cache_warm` (Claude's
@@ -109,8 +114,10 @@ an externally provisioned `SWITCHBOARD_MCP_BEARER_TOKEN`; run it as
 one `ManualClock`. Its pieces are a native Tokio Central (`MachineLinkFixture`), one
 enrolled Mac's real `MessageSystem` and SQLite outbox, and the served
 collaboration API. It calls them through `CollaborationClient`, the CLI's
-library, on `/mcp/workspace`, and once as raw MCP. Its journeys:
+library, on `/mcp/workspace`, and over raw MCP. Its journeys:
 
+- session and workspace inventories, coordination isolation and the retired
+  `/mcp` path on one listener (`three_endpoint_inventory_case`);
 - every board, work-trail and inbox tool answering with Central's result;
 - the area, project, deliverable and issue writes applied by Central and read
   back: an update that keeps an omitted description, a project close refused
@@ -137,6 +144,25 @@ library, on `/mcp/workspace`, and once as raw MCP. Its journeys:
   followed post kept in both scopes;
 - a post that ends unsent after 15 minutes;
 - a post Central refuses.
+
+The DEL-04 journey in `del04_cli_mcp_parity_case` runs on the served Unix
+socket by default. It checks a refused post before joining, a successful
+post after joining, both inbox scopes, and work log filters and supersession.
+Its compiled CLI variant and the three DEL-05 cases are ignored by default.
+`del05_board_writes_cli_mcp_parity_case` covers area, project, deliverable and
+issue writes. `del05_role_dependency_cli_mcp_parity_case` checks transfers and
+dependency edges. `del05_backlog_reference_cli_mcp_parity_case` checks closure,
+item references and external links. Each compares CLI and raw MCP results on
+the same socket and checks Central's SQLite rows.
+
+Run all four compiled cases from the repository root. On a development Mac,
+sign the CLI before running the tests.
+
+```sh
+CCACHE_DISABLE=1 CCACHE_DIR="$PWD/target/ccache" cargo gc build -p agent-collaboration --bin agent-collaboration
+scripts/cargo_debug_signing_runner.sh --sign-only target/debug/agent-collaboration
+AGENT_COLLABORATION_BINARY="$PWD/target/debug/agent-collaboration" CCACHE_DISABLE=1 CCACHE_DIR="$PWD/target/ccache" cargo gc nextest run --locked --profile ci -p codex-router-host --features runtime-test-support --test integration --run-ignored only --no-tests=fail -E 'test(del04_compiled_cli_and_served_mcp_parity_against_real_central) | test(del05_board_writes_compiled_cli_and_mcp_parity_against_real_central) | test(del05_role_dependency_compiled_cli_and_mcp_parity_against_real_central) | test(del05_backlog_reference_compiled_cli_and_mcp_parity_against_real_central)'
+```
 
 `joined_wake_stack` (debug builds) drives the S4a wake lifecycle end-to-end on
 one `ManualClock` across real Tokio Central (`MachineLinkFixture`), real
@@ -359,3 +385,7 @@ at explicit barriers to check hook installation, caller drop, early child exit
 and wake progress after reauthentication.
 
 The `d136_admission` case requires a signed `CODEX_ROUTER_BINARY`. It observes the pending line before fixture owner approval, token issuance and same-chat recovery against a real enrolled test Mac and Tokio Central. `router_launch_faces` exercises the inherited channel for ACP and app-server clients.
+
+The integration target covers opt-in harness account startup, durable session pins, warm admission, restore fences and scoped exhaustion delivery.
+
+`harness_accounts::claude_accounts` drives Claude profiles through the real account store and controller: a runtime rate-limit rejection parsed from the `_claude/rateLimit` payload exhausts a profile, a pinned session stays on its exhausted profile while a new session fails over to the sibling Claude profile (never to a healthy Codex profile), all-exhausted reports its reset from the manual clock, a prepared launch cannot dispatch until its worker confirms, a worker crash fences prompts until a pinned and confirmed restore after backoff, a cold Host restores the durable pin and refuses to re-select, another person is refused on create and restore, and the Host registry dispatches Codex and Claude while refusing other harnesses. `harness_accounts::claude_startup` starts real Host provider startup with a recording stand-in agent (run `pnpm --dir verification install --frozen-lockfile` first): with accounts on, the boot Claude worker runs only under the enrolled owner's managed profile, in a cleared environment with its isolated `CLAUDE_CONFIG_DIR` and no proxy pair, and its door turns ready only after the worker initialized (unhealthy with backoff when it fails); a missing, wrong-person or ownerless profile leaves Claude unavailable without launching a child; with accounts off the legacy environment is untouched. `harness_accounts::claude_session_life` follows ordinary managed sessions through that same stand-in: a create past an exhausted profile reports its failover and counts as active load until its ordinary close; a session whose only worker is killed is refused prompts until an ordinary load restores it on a fresh worker of the same profile, with the endpoint available throughout; a disabled or retired profile serves its pinned session neither live nor after a Host restart; and a closed delegate's parent hears nothing of a later exhaustion. `harness_accounts::claude_usage_notice` checks who one exhaustion reaches across profiles. `harness_accounts::claude_provider_binding` refuses a Claude profile on a `codex-local` session and a Codex profile on a `claude-local` session, refuses a cross-provider pin at the pin port and ignores one written another way, and shows a failed Claude door start backing its profile out of selection through the Host registry until the crash backoff ends. `harness_accounts::claude_launch_environment` applies a launch specification (cleared allowlisted environment, isolated `CLAUDE_CONFIG_DIR`, no loopback proxy pair, `--bare` refused) and re-runs this binary (`ambient_launch_child`, selected from `module_path!`) with ambient Anthropic canaries to show they reach a child under the old policy and never under the applied one.

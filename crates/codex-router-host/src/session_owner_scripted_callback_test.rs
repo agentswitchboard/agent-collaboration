@@ -45,7 +45,7 @@ async fn inline_callback_ingress_distinguishes_admitted_ended_and_unavailable() 
         let heard = observe_texts(
             setup
                 .hub
-                .attach(board.clone())
+                .attach_loaded_live(&board)
                 .await
                 .expect("attached history"),
         );
@@ -90,7 +90,7 @@ async fn inline_callback_ingress_distinguishes_admitted_ended_and_unavailable() 
         let heard = observe_texts(
             setup
                 .hub
-                .attach(board.clone())
+                .attach_loaded_live(&board)
                 .await
                 .expect("retained callbacks"),
         );

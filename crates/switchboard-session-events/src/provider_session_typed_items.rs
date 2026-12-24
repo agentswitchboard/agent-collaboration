@@ -154,6 +154,11 @@ pub(super) struct TypedItemView {
 }
 
 impl TypedItemView {
+    #[cfg(feature = "test-support")]
+    pub(super) fn subscriber_count(&self) -> usize {
+        self.shown.subscriber_count()
+    }
+
     pub(super) fn new(subscriber_capacity: usize) -> Self {
         Self {
             named_ids: HashMap::new(),

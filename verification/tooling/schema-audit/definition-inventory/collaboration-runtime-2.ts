@@ -15,20 +15,20 @@ export const rows: InventoryRow[] = [
     fixedBy: "D1",
   },
   {
-    file: "crates/switchboard-session-events/src/provider_session_event_hub.rs",
-    line: 543,
+    file: "crates/collaboration-service/src/joined_session_event_hub.rs",
+    line: 227,
     owner: "router-vocabulary",
     kind: "session-ref-conversion",
     defines:
-      "to_stored_session (:543) and to_stored_endpoint (:555): board to protocol SessionRef; stored approver ProviderIdentity to board Identity (:499-503)",
+      "to_stored_session and to_stored_endpoint convert board addresses to protocol values. The joined summary converts the saved approver to a board identity.",
     usedBy: [{ part: "N5" }],
     duplicateGroup: "session-ref-conversion",
     disposition: "duplicate",
     fixedBy: "D2",
   },
   {
-    file: "crates/switchboard-session-events/src/provider_session_event_hub.rs",
-    line: 570,
+    file: "crates/collaboration-service/src/joined_session_event_hub.rs",
+    line: 254,
     owner: "router-vocabulary",
     kind: "session-ref-conversion",
     defines: "from_stored_session: protocol to board SessionRef",
@@ -39,7 +39,7 @@ export const rows: InventoryRow[] = [
   },
   {
     file: "crates/switchboard-session-events/src/provider_session_event_hub.rs",
-    line: 120,
+    line: 139,
     owner: "router-vocabulary",
     kind: "method-table",
     defines:

@@ -1,0 +1,27 @@
+{
+  "source": {
+    "repository": "agentswitchboard/switchboard",
+    "commit": "ac426ed6741824289de6c4bc584bb713474a13a6",
+    "generator": "setupFleetCli with synthetic Node host, mintPortalCaller, mintConnectGrant and GET /api/auth/jwks"
+  },
+  "issuer": "http://127.0.0.1:60406",
+  "organization_id": "01b8dac5-b400-7696-bcf2-d08cca970c0c",
+  "workspace_id": "01940000-0000-7000-8000-000000000002",
+  "person_id": "01b8dac5-b400-7a84-b143-274cc2909f33",
+  "now_seconds": 1893456000,
+  "expires_at": 1893456300,
+  "jwks": {
+    "keys": [
+      {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "kid": "01b8dac5-b400-79c7-8016-dde19c3f6c7f",
+        "x": "vugunNcKb3FIeHRH8Abt0pxTmpjnRwwi7HdE_f8e-Yk",
+        "alg": "EdDSA"
+      }
+    ]
+  },
+  "portal_caller_token": "eyJ0eXAiOiJhdCtqd3QiLCJhbGciOiJFZERTQSIsImtpZCI6IjAxYjhkYWM1LWI0MDAtNzljNy04MDE2LWRkZTE5YzNmNmM3ZiJ9.eyJpc3MiOiJodHRwOi8vMTI3LjAuMC4xOjYwNDA2IiwiaWF0IjoxODkzNDU2MDAwLCJleHAiOjE4OTM0NTYzMDAsImp0aSI6IjAxYjhkYWM1LWI0MDAtNzhlMi04OGM4LTEzMmExZmQ0MjIxYyIsIm9yZ2FuaXphdGlvbl9pZCI6IjAxYjhkYWM1LWI0MDAtNzY5Ni1iY2YyLWQwOGNjYTk3MGMwYyIsImF1ZCI6InN3aXRjaGJvYXJkLW1jcC1wb3J0YWwiLCJ0b2tlbl9wcm9maWxlIjoibWNwLXBvcnRhbC1jYWxsZXIiLCJzdWIiOiJwZXJzb246MDFiOGRhYzUtYjQwMC03YTg0LWIxNDMtMjc0Y2MyOTA5ZjMzIiwid29ya3NwYWNlX2lkIjoiMDE5NDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwiY2FsbGVyIjp7ImtpbmQiOiJwZXJzb24iLCJwZXJzb25faWQiOiIwMWI4ZGFjNS1iNDAwLTdhODQtYjE0My0yNzRjYzI5MDlmMzMifX0.3vZXwBOvgXblk24e695Llr9q7K0MXjIiAL3UbM3lIZ1RuQ_Fz33H3zCciu_vPSCGfx0CcnnUWNHssp1YaB7RCA",
+  "connect_grant_token": "eyJ0eXAiOiJhdCtqd3QiLCJhbGciOiJFZERTQSIsImtpZCI6IjAxYjhkYWM1LWI0MDAtNzljNy04MDE2LWRkZTE5YzNmNmM3ZiJ9.eyJpc3MiOiJodHRwOi8vMTI3LjAuMC4xOjYwNDA2IiwiaWF0IjoxODkzNDU2MDAwLCJleHAiOjE4OTM0NTYwNjAsImp0aSI6IjAxYjhkYWM1LWI0MDAtNzk4Mi1hZmIzLTBhMTliYWFmM2U0OCIsIm9yZ2FuaXphdGlvbl9pZCI6IjAxYjhkYWM1LWI0MDAtNzY5Ni1iY2YyLWQwOGNjYTk3MGMwYyIsImF1ZCI6InN3aXRjaGJvYXJkLW1jcC1jb25uZWN0IiwidG9rZW5fcHJvZmlsZSI6Im1jcC1jb25uZWN0LWdyYW50Iiwic3ViIjoiMDFiOGRhYzUtYjQwMC03YTg0LWIxNDMtMjc0Y2MyOTA5ZjMzIiwic2lkIjoiMDFiOGRhYzUtYjQwMC03NjUxLTllZWYtNDhjYzVhZDcyN2JmIiwid29ya3NwYWNlX2lkIjoiMDE5NDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIn0.AcL7HnqXtIMnZyh0IieZCDU8SxL9QJK5NovqOKFF7xUuEj9pYsIWF3DE00GptrxVNek81Ldhqz0CN2CKIgl0CA",
+  "sealed_capability_token": "pcv2.c3ludGhldGlj"
+}

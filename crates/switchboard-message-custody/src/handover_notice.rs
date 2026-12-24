@@ -29,6 +29,10 @@ pub trait ManagedNoticeRun: Send {
 }
 
 pub trait ManagedNoticePort: Send + Sync {
+    fn fallback_nudge(&self) -> Option<&dyn crate::fallback_nudge::FallbackNudgePort> {
+        None
+    }
+
     fn ready<'a>(
         &'a self,
         target: &'a SessionRef,

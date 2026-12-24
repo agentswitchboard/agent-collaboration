@@ -476,7 +476,7 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
             if binding.central_session_id.as_str() == delegate_central_id
     ));
 
-    // Case 2c: Delegate-of-delegate on Mac B trying to create on Mac A -> ParentIsDelegate refusal!
+    // Case 2c: B creates a child on A. A cannot create a third level on B.
     let delegate_creator = AuthenticatedSessionCreator::from_authenticated_caller(
         &McpAuthenticatedCaller::Session(delegate_ref.clone()),
     )
@@ -519,10 +519,69 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
             Duration::from_secs(15),
         )
         .await;
-    let err = nested.expect_err("delegate must not create another delegate");
-    assert!(
-        String::from(err.message).contains("delegate"),
-        "expected delegate refusal message"
+    let collaboration_protocol::ConversationCreateOutcome::Created {
+        target: nested_ref, ..
+    } = nested.expect("depth two created")
+    else {
+        panic!("expected a created session on A")
+    };
+    assert_eq!(nested_ref.endpoint, stack.mac_a.endpoint);
+    let nested_proof = parent_approval_support::parent_proof(&stack, &nested_ref).await;
+    assert_nested_approvals(
+        &stack,
+        &nested_proof.central_session_id,
+        (&parent_ref, &parent_central_id, &parent_bearer),
+        delegate_agent_session,
+        delegate_central_id,
+        &delegate_token,
+    )
+    .await;
+    let nested_creator = AuthenticatedSessionCreator::from_authenticated_caller(
+        &McpAuthenticatedCaller::Session(nested_ref.clone()),
+    )
+    .unwrap();
+    let too_deep = stack
+        .mac_a
+        .supervisor
+        .create_remote_from_authenticated_session(
+            ConversationCreateRequest {
+                operation_id: OperationId::try_from(
+                    "019a0000-0000-7000-8000-000000002104".to_owned(),
+                )
+                .unwrap(),
+                endpoint: EndpointRef {
+                    service_id: stack.mac_b.endpoint.service_id.clone(),
+                    endpoint_id: stack.mac_b.endpoint.endpoint_id.clone(),
+                },
+                generation: None,
+                working_directory: ProviderWorkingDirectory::try_from(
+                    stack.mac_b.root.path().to_string_lossy().into_owned(),
+                )
+                .unwrap(),
+                created_by: ProviderIdentity::Session(nested_ref.clone()),
+                approver: ProviderIdentity::Session(nested_ref),
+                requested_policy: ProviderRequestedPolicy {
+                    access: RouterAccess::WorkspaceWrite,
+                },
+                settings: Some(ProviderRequestedSettings {
+                    mode: Some("acceptEdits".to_owned()),
+                    model: None,
+                    effort: None,
+                    fast: None,
+                }),
+                work_roots: Vec::new(),
+                target_machine_id: Some(stack.mac_b.machine_id.to_string()),
+                full_access_approval_id: None,
+            },
+            nested_creator,
+            None,
+            Duration::from_secs(15),
+        )
+        .await;
+    let err = too_deep.expect_err("depth three must be refused");
+    assert_eq!(
+        err.kind,
+        collaboration_protocol::ConversationOperationFailureKind::CreatorNotAllowed
     );
 
     // Case 2d: Communication permission cannot override a delegate's workspace.
@@ -636,4 +695,78 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
     ));
 
     stack.close().await;
+}
+
+async fn assert_nested_approvals(
+    stack: &TwoMacRemoteCreateStack,
+    requester: &workspace_ids::CentralSessionId,
+    (root, root_id, root_bearer): (&SessionRef, &workspace_ids::CentralSessionId, &str),
+    parent_session: &str,
+    parent_id: &str,
+    parent_bearer: &str,
+) {
+    use parent_approval_probes::destinations;
+    use parent_approval_support::{coordination, coordination_at, request_state, text};
+    let root_prompts = stack.mac_a.prompt_tap();
+    let parent_prompts = stack.mac_b.prompt_tap();
+    let first = vec![text("parent_session"), text(parent_id)];
+    let second = vec![text("parent_session"), text(root_id.as_str())];
+    for (ordinal, direct) in [(0xb1, true), (0xb2, false)] {
+        let id = parent_notice_wire_cases::raise_on_mac_a(stack, requester, ordinal).await;
+        let prompt = parent_prompts.next().await;
+        assert_eq!(prompt.session_id, parent_session);
+        assert!(prompt.text.contains(id.as_str()));
+        prompt.release().await;
+        assert_eq!(destinations(stack, &id).await, vec![first.clone()]);
+        if direct {
+            let answer = coordination_at(
+                stack.mac_b.mcp_addr,
+                Some(parent_bearer),
+                "approval_decide",
+                json!({"requestId": id, "answer":{"kind":"approval","optionId":1}}),
+            )
+            .await;
+            assert_eq!(answer.returned()["kind"], "savedDecision", "{answer:?}");
+            let state = request_state(stack, &id).await;
+            assert_eq!(
+                state.first().and_then(|row| row.first()),
+                Some(&text("ended"))
+            );
+            assert_eq!(destinations(stack, &id).await, vec![first.clone()]);
+            assert!(root_prompts.none_waiting().await);
+        } else {
+            let pass = coordination_at(
+                stack.mac_b.mcp_addr,
+                Some(parent_bearer),
+                "approval_pass_on",
+                json!({"requestId":id}),
+            )
+            .await;
+            assert_eq!(pass.returned()["kind"], "passedOn", "{pass:?}");
+            let prompt = root_prompts.next().await;
+            assert_eq!(prompt.session_id, String::from(root.session_id.clone()));
+            assert!(prompt.text.contains(id.as_str()));
+            prompt.release().await;
+            assert_eq!(
+                destinations(stack, &id).await,
+                vec![first.clone(), second.clone()]
+            );
+            let people = coordination(
+                stack,
+                Some(root_bearer),
+                "approval_pass_on",
+                json!({"requestId":id}),
+            )
+            .await;
+            assert_eq!(people.returned()["kind"], "passedOn", "{people:?}");
+            assert_eq!(
+                destinations(stack, &id).await,
+                vec![
+                    first.clone(),
+                    second.clone(),
+                    vec![text("people"), text("")]
+                ]
+            );
+        }
+    }
 }

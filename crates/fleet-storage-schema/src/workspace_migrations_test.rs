@@ -1,7 +1,7 @@
 use super::{central_migrator, kek_ledger_migrator};
 
 /// A non-test-support build returns `migrations/central` unchanged, so that
-/// directory must hold exactly 0001–0037. test-support appends only the probe
+/// directory must hold exactly 0001–0038. test-support appends only the probe
 /// fixture after it, so no probe migration can ship.
 #[test]
 fn production_history_matches_the_approved_catalog_and_test_support_appends_the_probe() {
@@ -14,7 +14,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
             .iter()
             .map(|(version, _)| *version)
             .collect::<Vec<_>>(),
-        (1..=37).collect::<Vec<_>>(),
+        (1..=38).collect::<Vec<_>>(),
         "{production:?}"
     );
     assert_eq!(production[0].1, "workspace requests");
@@ -65,6 +65,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
     assert_eq!(production[34].1, "workspace drain isolation");
     assert_eq!(production[35].1, "mail and machine lookup indexes");
     assert_eq!(production[36].1, "ticket genesis key provenance");
+    assert_eq!(production[37].1, "mcp connect grant redemptions");
     assert!(
         production
             .iter()
@@ -82,7 +83,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         production
             .iter()
             .cloned()
-            .chain([(38, "engine probe fixture".to_owned())])
+            .chain([(39, "engine probe fixture".to_owned())])
             .collect::<Vec<_>>()
     );
     #[cfg(not(feature = "test-support"))]
@@ -128,7 +129,7 @@ async fn workspace_activity_on_empty_and_populated_workspaces() {
     let migrations = super::workspace_migrator();
     assert_eq!(
         migrations.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3]
+        [1, 2, 3, 4]
     );
     let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
     migrations.run(&mut db).await.unwrap();
@@ -420,6 +421,101 @@ async fn cancellation_and_drain_seek_indexed_rows() {
             .starts_with("SEARCH workspace_changes USING INDEX changes_position (position>?)")),
         "{details:?}"
     );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn connect_grant_receipts_seek_by_jti_and_prune_a_bounded_expiry_prefix() {
+    let mut central = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    central_migrator().run(&mut central).await.unwrap();
+    for (query, seeks) in [
+        (
+            "EXPLAIN QUERY PLAN SELECT 1 FROM mcp_connect_grant_redemptions WHERE jti = ?",
+            &[
+                "SEARCH mcp_connect_grant_redemptions USING COVERING INDEX sqlite_autoindex_mcp_connect_grant_redemptions_1 (jti=?)",
+            ][..],
+        ),
+        (
+            "EXPLAIN QUERY PLAN DELETE FROM mcp_connect_grant_redemptions WHERE rowid IN (SELECT rowid FROM mcp_connect_grant_redemptions WHERE expires_at <= ? ORDER BY expires_at ASC LIMIT 64)",
+            &[
+                "SEARCH mcp_connect_grant_redemptions USING INTEGER PRIMARY KEY (rowid=?)",
+                "SEARCH mcp_connect_grant_redemptions USING COVERING INDEX mcp_connect_grant_redemptions_expiry (expires_at<?)",
+            ][..],
+        ),
+    ] {
+        let details = sqlx::query(query)
+            .fetch_all(&mut central)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>();
+        eprintln!("{details:?}");
+        for seek in seeks {
+            assert!(
+                details.iter().any(|line| line == seek),
+                "{seek}: {details:?}"
+            );
+        }
+        // The expiry index already yields oldest-first, so LIMIT 64 stops the walk.
+        assert!(
+            !details
+                .iter()
+                .any(|line| line.starts_with("SCAN ") || line.contains("TEMP B-TREE")),
+            "{details:?}"
+        );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn prune_floor_and_request_log_prune_seek_indexed_rows() {
+    let mut central = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    central_migrator().run(&mut central).await.unwrap();
+    let watermark = "SEARCH mcp_connect_grant_prune_watermark USING INDEX sqlite_autoindex_mcp_connect_grant_prune_watermark_2 (singleton_slot=?)";
+    for (query, seeks) in [
+        (
+            "EXPLAIN QUERY PLAN SELECT pruned_through FROM mcp_connect_grant_prune_watermark WHERE singleton_slot = 'org'",
+            vec![watermark],
+        ),
+        (
+            "EXPLAIN QUERY PLAN INSERT INTO mcp_connect_grant_redemptions(jti,person_id,operation_id,ceremony_id,expires_at,redeemed_at) SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM mcp_connect_grant_prune_watermark WHERE singleton_slot = 'org' AND pruned_through >= ?) ON CONFLICT(jti) DO NOTHING",
+            vec![watermark],
+        ),
+        (
+            concat!(
+                "EXPLAIN QUERY PLAN ",
+                include_str!("../../fleet-request-log/src/queries/prune_central_requests.sql")
+            ),
+            vec![
+                "SEARCH runtime_request_log USING INTEGER PRIMARY KEY (rowid=?)",
+                "SEARCH runtime_request_log USING COVERING INDEX request_log_age (created_at<?)",
+            ],
+        ),
+    ] {
+        let details = sqlx::query(query)
+            .fetch_all(&mut central)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>();
+        eprintln!("{details:?}");
+        for seek in seeks {
+            assert!(
+                details.iter().any(|line| line == seek),
+                "{seek}: {details:?}"
+            );
+        }
+        // The guarded insert reads one literal row; no table is scanned or sorted.
+        assert!(
+            !details.iter().any(
+                |line| (line.starts_with("SCAN ") && line != "SCAN CONSTANT ROW")
+                    || line.contains("TEMP B-TREE")
+            ),
+            "{details:?}"
+        );
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

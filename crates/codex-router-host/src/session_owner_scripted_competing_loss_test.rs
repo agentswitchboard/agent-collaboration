@@ -177,7 +177,7 @@ async fn competing_harness_loss_reports_settle_once_and_drain_pending_neutral_po
         .expect("publish the running turn before loss");
     let before_loss = setup
         .hub
-        .attach(target.clone())
+        .attach_loaded_live(&target)
         .await
         .expect("attach before loss");
 
@@ -229,13 +229,13 @@ async fn competing_harness_loss_reports_settle_once_and_drain_pending_neutral_po
         .expect("publish the one loss");
     let history = setup
         .hub
-        .attach(target.clone())
+        .attach_loaded_live(&target)
         .await
         .expect("retained session");
     assert_eq!(
         setup
             .hub
-            .state(target)
+            .live_state(&target)
             .await
             .expect("retained session state"),
         SessionState::Unloaded

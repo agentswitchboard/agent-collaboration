@@ -179,6 +179,44 @@ pub(crate) fn resolve_admission<'env>(
     })
 }
 
+fn rex_binding_request(
+    arguments: &SessionAdmitArguments,
+    resolved: &ResolvedAdmission,
+    context: &crate::CliContext,
+) -> Option<OperatorRequest> {
+    let present = |name: &str| context.env_var(name).filter(|s| !s.trim().is_empty());
+    if arguments.session_id.is_some()
+        || present(SWITCHBOARD_SESSION_VARIABLE).is_some()
+        || !HARNESS_VARIABLES.iter().any(|(key, harness)| {
+            *harness == resolved.harness && present(key) == Some(resolved.session_id.as_str())
+        })
+    {
+        return None;
+    }
+    Some(OperatorRequest::BindRexSurface {
+        session_id: resolved.session_id.clone(),
+        harness: resolved.harness.clone(),
+        rex_server: present("REX_SERVER")?.to_owned(),
+        rex_block: present("REX_BLOCK")?.to_owned(),
+    })
+}
+
+async fn bind_after_admission(
+    socket: &std::path::Path,
+    request: Option<OperatorRequest>,
+    clock: &dyn router_clock::RuntimeClock,
+) -> Option<bool> {
+    let request = request?;
+    Some(
+        request_operator_terminal(socket, request.clone(), clock, ADMIT_REQUEST_DEADLINE)
+            .await
+            .is_ok_and(|reply| {
+                reply.request() == &request
+                    && reply.classification() == TerminalClassification::Succeeded
+            }),
+    )
+}
+
 /// Runs one `codex-router session` command. The clock made here is the one
 /// clock `--wait` reads between approval checks.
 pub(crate) async fn run_session_command<W: std::io::Write>(
@@ -292,6 +330,7 @@ pub(crate) async fn run_session_admit<W: std::io::Write>(
     stdout: &mut W,
 ) -> Result<(), crate::CliError> {
     let resolved = resolve_admission(&arguments, |name| context.env_var(name))?;
+    let rex_request = rex_binding_request(&arguments, &resolved, context);
     let router_root = crate::router_root_or_default(arguments.router_root.clone())?;
     let paths = HostCoordinationPaths::for_router_root(&router_root);
     let socket = paths.operator_socket();
@@ -348,6 +387,7 @@ pub(crate) async fn run_session_admit<W: std::io::Write>(
             write_admission(
                 stdout,
                 &admitted,
+                bind_after_admission(socket, rex_request, clock).await,
                 arguments.json,
                 selection.choice.workspace_source,
             )
@@ -409,8 +449,14 @@ pub(crate) async fn run_session_admit<W: std::io::Write>(
     selection.choice.workspace_source = WorkspaceSource::Approval;
     match admit_over_socket(socket, &resolved, &selection, Some(approval_id)).await? {
         AdmitAnswer::Admitted(admitted) => {
-            write_admission(stdout, &admitted, arguments.json, WorkspaceSource::Approval)
-                .map_err(SessionCommandError::Output)?;
+            write_admission(
+                stdout,
+                &admitted,
+                bind_after_admission(socket, rex_request, clock).await,
+                arguments.json,
+                WorkspaceSource::Approval,
+            )
+            .map_err(SessionCommandError::Output)?;
             Ok(())
         }
         // An approved id never raises another approval.
@@ -423,6 +469,8 @@ pub(crate) async fn run_session_admit<W: std::io::Write>(
 struct AdmissionReport<'a, Summary> {
     #[serde(flatten)]
     summary: &'a Summary,
+    #[serde(rename = "rex_bound", skip_serializing_if = "Option::is_none")]
+    rex_bound: Option<bool>,
     workspace_source: WorkspaceSource,
     #[serde(skip_serializing_if = "Option::is_none")]
     approval_url: Option<&'a str>,
@@ -445,6 +493,7 @@ fn write_pending_admission<W: std::io::Write>(
             &mut *stdout,
             &AdmissionReport {
                 summary: pending,
+                rex_bound: None,
                 workspace_source: source,
                 approval_url: approval_url.ok(),
                 approval_url_warning: approval_url.err().map(ToString::to_string),
@@ -486,6 +535,7 @@ fn write_pending_admission<W: std::io::Write>(
 fn write_admission<W: std::io::Write>(
     stdout: &mut W,
     admitted: &AdmittedSessionSummary,
+    rex_bound: Option<bool>,
     json: bool,
     source: WorkspaceSource,
 ) -> std::io::Result<()> {
@@ -494,12 +544,16 @@ fn write_admission<W: std::io::Write>(
             &mut *stdout,
             &AdmissionReport {
                 summary: admitted,
+                rex_bound,
                 workspace_source: source,
                 approval_url: None,
                 approval_url_warning: None,
             },
         )?;
         return writeln!(stdout);
+    }
+    if let Some(bound) = rex_bound {
+        writeln!(stdout, "rex_bound: {bound}")?;
     }
     if admitted.already_admitted {
         writeln!(

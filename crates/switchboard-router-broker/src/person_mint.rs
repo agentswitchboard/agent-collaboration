@@ -5,18 +5,19 @@ use crate::{
         BrokerUpgradeAttemptOutcome as Previous, MintBearerResponse as Response,
         MintRefusalReason as Reason,
     },
-    rate_limiter::AcceptRateLimiter,
+    rate_limiter::{AcceptRateLimiter, Limits},
 };
 use central_person_link_client::{
     FleetCredentialError, GatewayUpgrade, PersonLinkClient, PersonLinkError,
 };
 use router_clock::{ClockInstant, RuntimeClock};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     future::Future,
     io,
     pin::Pin,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
@@ -32,23 +33,30 @@ impl PersonMintPort for PersonLinkClient {
         Box::pin(async move {
             self.mint_tui_gateway_upgrade(machine, deadline)
                 .await
-                .map_err(|error| match error {
-                    PersonLinkError::Credential(
-                        FleetCredentialError::Missing
-                        | FleetCredentialError::SignInAgain(_)
-                        | FleetCredentialError::InvalidStoredCredential,
-                    ) => Reason::LoginRequired,
-                    PersonLinkError::MintRefused(status) if status.as_u16() == 401 => {
-                        Reason::LoginRequired
-                    }
-                    _ => Reason::ProviderUnavailable,
-                })
+                .map_err(mint_refusal)
         })
     }
 }
 
+fn mint_refusal(error: PersonLinkError) -> Reason {
+    match error {
+        PersonLinkError::Credential(
+            FleetCredentialError::Missing
+            | FleetCredentialError::SignInAgain(_)
+            | FleetCredentialError::InvalidStoredCredential,
+        ) => Reason::LoginRequired,
+        PersonLinkError::MintRefused(status) if status.as_u16() == 401 => Reason::LoginRequired,
+        PersonLinkError::MintRefused(status) if status.as_u16() == 429 => Reason::RateLimited,
+        _ => Reason::ProviderUnavailable,
+    }
+}
+
+const MAX_TRACKED_MINT_TARGETS: usize = 64;
+const UPSTREAM_COOLDOWN_MS: u64 = 10_000;
+
 struct MintState {
-    gateway: AcceptRateLimiter,
+    per_target: BTreeMap<Uuid, AcceptRateLimiter>,
+    upstream_cooldown_until: Option<ClockInstant>,
     aggregate: AcceptRateLimiter,
     spent: VecDeque<Uuid>,
 }
@@ -56,6 +64,7 @@ pub struct PersonMintService {
     provider: Option<Arc<dyn PersonMintPort>>,
     organization: Uuid,
     person: Uuid,
+    clock: Arc<dyn RuntimeClock>,
     state: Mutex<MintState>,
 }
 
@@ -91,8 +100,27 @@ impl PersonMintService {
                 .ok()
                 .filter(|target| target.matches_enrollment(&organization.to_string(), &deployment))
                 .and_then(|target| {
-                    let home = switchboard_local_peer_auth::current_user_home().ok()?;
-                    let store = Arc::new(LoginKeychainCredential::for_target(&target, &home));
+                    #[cfg(debug_assertions)]
+                    use central_person_link_client::FleetCredentialStore;
+                    #[cfg(all(target_os = "macos", debug_assertions))]
+                    let store: Arc<dyn FleetCredentialStore> = {
+                        use crate::debug_file_credential::{
+                            DebugCredentialLookup, DebugFileFleetCredentialStore,
+                        };
+                        match DebugFileFleetCredentialStore::try_for_isolated_root(root) {
+                            DebugCredentialLookup::Ready(store) => Arc::new(store),
+                            DebugCredentialLookup::Rejected => return None,
+                            DebugCredentialLookup::Absent => {
+                                let home = switchboard_local_peer_auth::current_user_home().ok()?;
+                                Arc::new(LoginKeychainCredential::for_target(&target, &home))
+                            }
+                        }
+                    };
+                    #[cfg(all(target_os = "macos", not(debug_assertions)))]
+                    let store = {
+                        let home = switchboard_local_peer_auth::current_user_home().ok()?;
+                        Arc::new(LoginKeychainCredential::for_target(&target, &home))
+                    };
                     let client = PersonLinkClient::new(target, store, clock.clone()).ok()?;
                     Some(Arc::new(client) as Arc<dyn PersonMintPort>)
                 })
@@ -115,32 +143,69 @@ impl PersonMintService {
             provider,
             organization,
             person,
+            clock: clock.clone(),
             state: Mutex::new(MintState {
-                gateway: AcceptRateLimiter::mint_bucket(clock.clone()),
-                aggregate: AcceptRateLimiter::mint_bucket(clock),
+                per_target: BTreeMap::new(),
+                upstream_cooldown_until: None,
+                aggregate: AcceptRateLimiter::new(clock, Limits::MINT_AGGREGATE),
                 spent: VecDeque::new(),
             }),
         }
     }
-    fn charge(&self) -> Result<(), Response> {
+    fn charge(&self, machine: Uuid) -> Result<(), Response> {
         let mut state = self
             .state
             .lock()
             .map_err(|_| refused(Reason::ProviderUnavailable, None))?;
-        if !state.gateway.admit() {
-            return Err(refused(
-                Reason::RateLimited,
-                Some(state.gateway.retry_after_ms()),
+        let now = self.clock.monotonic_now();
+        let limited = |ms| refused(Reason::RateLimited, Some(ms));
+        if let Some(until) = state.upstream_cooldown_until
+            && now < until
+        {
+            let remaining = until.saturating_duration_since(now);
+            return Err(limited(
+                u64::try_from(remaining.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX),
             ));
         }
-        if !state.aggregate.admit() {
-            return Err(refused(
-                Reason::RateLimited,
-                Some(state.aggregate.retry_after_ms()),
-            ));
+        // A new target has a full bucket. Do not allocate or evict until both
+        // checks succeed under the same lock.
+        if let Some(bucket) = state.per_target.get_mut(&machine) {
+            bucket.can_admit().map_err(limited)?;
         }
+        state.aggregate.can_admit().map_err(limited)?;
+        if state.per_target.len() >= MAX_TRACKED_MINT_TARGETS
+            && !state.per_target.contains_key(&machine)
+            && let Some((&oldest, _)) = state
+                .per_target
+                .iter()
+                .min_by_key(|(_, bucket)| bucket.last_activity())
+        {
+            state.per_target.remove(&oldest);
+        }
+        state
+            .per_target
+            .entry(machine)
+            .or_insert_with(|| AcceptRateLimiter::new(self.clock.clone(), Limits::MINT_PER_TARGET))
+            .commit_debit();
+        state.aggregate.commit_debit();
         Ok(())
     }
+
+    fn upstream_refusal(&self, reason: Reason) -> Response {
+        if reason != Reason::RateLimited {
+            return refused(reason, None);
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return refused(Reason::ProviderUnavailable, None);
+        };
+        state.upstream_cooldown_until = Some(
+            self.clock
+                .monotonic_now()
+                .after(Duration::from_millis(UPSTREAM_COOLDOWN_MS)),
+        );
+        refused(reason, Some(UPSTREAM_COOLDOWN_MS))
+    }
+
     async fn prepare(
         &self,
         machine: Uuid,
@@ -151,7 +216,7 @@ impl PersonMintService {
             .to_string()
             .parse()
             .map_err(|_| refused(Reason::TargetMismatch, None))?;
-        self.charge()?;
+        self.charge(machine)?;
         let provider = self
             .provider
             .as_ref()
@@ -165,7 +230,7 @@ impl PersonMintService {
             | Previous::UpgradeRefused { .. } => provider
                 .mint_fresh(&target, deadline)
                 .await
-                .map_err(|reason| refused(reason, None))?,
+                .map_err(|reason| self.upstream_refusal(reason))?,
         };
         if grant.target_machine_id != machine
             || grant.organization_id != self.organization

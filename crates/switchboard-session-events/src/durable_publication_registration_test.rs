@@ -17,11 +17,7 @@ use switchboard_session_log::{
 use switchboard_session_payloads::{
     AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder,
 };
-use switchboard_session_store::ProviderOperationStore;
-use switchboard_session_store_contracts::{
-    ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderSessionBinding,
-    ProviderSessionRecord,
-};
+
 use tokio_util::sync::CancellationToken;
 use workspace_ids::WorkspaceId;
 
@@ -45,52 +41,6 @@ fn session_json() -> serde_json::Value {
         "endpoint": {"serviceId": SERVICE_ID, "endpointId": "claude-local"},
         "sessionId": SESSION_ID,
     })
-}
-
-/// Records the session's launch and Central's registration in the provider store, as the
-/// Host does when Central registers a session.
-async fn register(store: &mut ProviderOperationStore, root: &std::path::Path) {
-    let target: collaboration_protocol::SessionRef =
-        serde_json::from_value(session_json()).expect("stored target");
-    let owner: collaboration_protocol::ProviderIdentity =
-        serde_json::from_value(serde_json::json!({"humanId":"owner"})).expect("owner");
-    let attachment: ProviderRegistrationAttachment = serde_json::from_value(serde_json::json!({
-        "machine_id":"019abcde-f001-7a23-8b45-6789abcdef25",
-        "organization_id":"019abcde-f001-7a23-8b45-6789abcdef26",
-        "enrollment_id":"019abcde-f001-7a23-8b45-6789abcdef27",
-        "workspace_id": REGISTERED_WORKSPACE
-    }))
-    .expect("attachment");
-    let launch: ProviderRegistrationLaunch = serde_json::from_value(serde_json::json!({
-        "agent_program":"claude", "session_kind":{"kind":"ordinary"},
-        "creator":{"kind":"router_operator"}
-    }))
-    .expect("launch");
-    let record = ProviderSessionRecord {
-        antigravity_account_id: None,
-        target,
-        working_directory: root.display().to_string().try_into().expect("cwd"),
-        requested_policy: collaboration_protocol::ProviderRequestedPolicy {
-            access: collaboration_protocol::RouterAccess::WriteRestricted,
-        },
-        created_by: owner.clone(),
-        approver: owner,
-        updated_at_ms: 10,
-        resume: Default::default(),
-    };
-    store
-        .record_provider_launch(&record, &attachment, &launch)
-        .await
-        .expect("launch");
-    let binding = ProviderSessionBinding::new(
-        "019abcde-f001-7a23-8b45-6789abcdef29"
-            .parse()
-            .expect("Central id"),
-    );
-    store
-        .save_provider_registration(&record.target, &attachment, &binding, 11)
-        .await
-        .expect("registered row");
 }
 
 fn reply(turn: &str, text: &str) -> Item {
@@ -129,6 +79,7 @@ async fn header_and_events(path: &std::path::Path, key: &str) -> (Option<String>
         .fetch_one(&mut reader)
         .await
         .expect("the events");
+    reader.close().await.expect("close header reader");
     (workspace.flatten(), events)
 }
 
@@ -170,7 +121,7 @@ async fn scoped_hits(
     (counts[0], counts[1])
 }
 
-/// A real provider store, session log (held just after the first commit following arming),
+/// A controlled registration lookup, real session log (held just after the first commit following arming),
 /// hub, owner inbox and publisher for one session.
 struct Fixture {
     root: tempfile::TempDir,
@@ -184,8 +135,8 @@ struct Fixture {
     stop: CancellationToken,
     /// The one injected clock.
     clock: Arc<router_clock::ManualClock>,
-    /// The hub's provider store; holding its lock holds every registration lookup.
-    provider_store: Arc<tokio::sync::Mutex<ProviderOperationStore>>,
+    /// Holding this gate blocks the next registration lookup.
+    registration_lookup: Arc<crate::registration_scope_test::GateableRegistrationScopeLookup>,
 }
 
 impl Fixture {
@@ -194,16 +145,18 @@ impl Fixture {
         let path = root
             .path()
             .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
-        let mut provider_store =
-            ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-                .await
-                .expect("operations store");
-        if registered {
-            register(&mut provider_store, root.path()).await;
-        }
+        let registration_lookup = Arc::new(if registered {
+            crate::registration_scope_test::GateableRegistrationScopeLookup::registered(
+                SESSION_ID,
+                "019abcde-f001-7a23-8b45-6789abcdef29",
+                REGISTERED_WORKSPACE,
+            )
+        } else {
+            Default::default()
+        });
         let manual_clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
         let clock: Arc<dyn RuntimeClock> = manual_clock.clone();
-        let provider_store = Arc::new(tokio::sync::Mutex::new(provider_store));
+
         let gate: Arc<Mutex<Option<CommitGate>>> = Arc::default();
         let probe_gate = Arc::clone(&gate);
         let log_store = SessionLogStore::open(&path)
@@ -223,7 +176,7 @@ impl Fixture {
         let stop = CancellationToken::new();
         let writer_task = tokio::spawn(writer_task.run(stop.clone()));
         let hub = Arc::new(
-            ProviderSessionEventHub::new(Arc::clone(&provider_store), clock)
+            ProviderSessionEventHub::new(clock, registration_lookup.clone())
                 .with_session_log(Arc::clone(&writer)),
         );
         let session: message_board::SessionRef =
@@ -247,7 +200,7 @@ impl Fixture {
             gate,
             stop,
             clock: manual_clock,
-            provider_store,
+            registration_lookup,
         }
     }
 
@@ -375,6 +328,12 @@ async fn a_fresh_publishers_first_lasting_save_binds_a_registration_already_on_d
     let at_its_commit = header_and_events(&fixture.path, &key).await;
     // The crash: the publication dies before its reply and its fallback, and the writer stops.
     first_save.abort();
+    assert!(
+        first_save
+            .await
+            .expect_err("publisher was cancelled")
+            .is_cancelled()
+    );
     release.send(()).expect("release the writer");
     fixture.stop.cancel();
     let Fixture {
@@ -387,7 +346,11 @@ async fn a_fresh_publishers_first_lasting_save_binds_a_registration_already_on_d
         ..
     } = fixture;
     writer_task.await.expect("writer stopped");
-    drop((publisher, hub, writer));
+    drop((publisher, hub));
+    writer
+        .close_when_last()
+        .await
+        .expect("close the crashed run log");
     // A new process: the log reopened, its startup repair run, and nothing else.
     let clock: Arc<dyn RuntimeClock> =
         Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
@@ -487,8 +450,8 @@ async fn a_save_waiting_on_its_registration_lookup_holds_new_turns_past_the_budg
         .await;
     let before = fixture.recording();
 
-    // The lookup cannot read the provider store while its lock is held.
-    let held_lookup = fixture.provider_store.lock().await;
+    // Hold the lookup before it can return a scope.
+    let held_lookup = fixture.registration_lookup.hold_lookup().await;
     let save = tokio::spawn(fixture.publisher.publish_commit(
         fixture.stamp(2),
         vec![started("turn-1")],
@@ -538,7 +501,7 @@ async fn a_save_cancelled_before_it_reaches_the_writer_leaves_no_work_behind() {
         .publisher
         .publish_rebase(fixture.stamp(1), baseline())
         .await;
-    let held_lookup = fixture.provider_store.lock().await;
+    let held_lookup = fixture.registration_lookup.hold_lookup().await;
     let save = tokio::spawn(fixture.publisher.publish_commit(
         fixture.stamp(2),
         vec![started("turn-1")],

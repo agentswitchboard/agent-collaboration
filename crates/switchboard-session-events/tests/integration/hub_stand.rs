@@ -19,7 +19,7 @@ use switchboard_session_events::{
         HubPublicationStamp, HubSessionInbox,
     },
 };
-use switchboard_session_store::ProviderOperationStore;
+
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -36,12 +36,10 @@ pub(crate) struct HubStand {
 impl HubStand {
     pub(crate) async fn start() -> Self {
         let root = tempfile::tempdir().expect("temporary store");
-        let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-            .await
-            .expect("open real store");
+
         let hub = Arc::new(ProviderSessionEventHub::new(
-            Arc::new(tokio::sync::Mutex::new(store)),
             Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+            Arc::new(StubRegistrationScopeLookup),
         ));
         let session: SessionRef = serde_json::from_value(serde_json::json!({
             "endpoint": {"serviceId": Uuid::now_v7(), "endpointId": "claude-local"},
@@ -113,7 +111,7 @@ impl HubStand {
 
     pub(crate) async fn typed(&self) -> TypedItemsSnapshot {
         self.hub
-            .typed_items_snapshot(self.session.clone())
+            .typed_items_snapshot_live(&self.session)
             .await
             .expect("typed snapshot")
     }
@@ -141,4 +139,22 @@ pub(crate) fn handle(family: ItemFamily, handle: u64) -> ItemCorrelation {
 
 pub(crate) fn drafted(correlation: ItemCorrelation, body: DraftItemBody) -> HubPublicationFact {
     HubPublicationFact::Item(TypedItemFact::Drafted { correlation, body })
+}
+
+#[derive(Default)]
+struct StubRegistrationScopeLookup;
+impl switchboard_session_events::SessionRegistrationScopeLookup for StubRegistrationScopeLookup {
+    fn lookup_registered_scope<'a>(
+        &'a self,
+        _: &'a workspace_ids::SessionId,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Option<(workspace_ids::CentralSessionId, workspace_ids::WorkspaceId)>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async { None })
+    }
 }

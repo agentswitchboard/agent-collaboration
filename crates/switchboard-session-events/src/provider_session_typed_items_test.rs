@@ -1,6 +1,5 @@
 use std::{num::NonZeroUsize, sync::Arc};
 
-use collaboration_contracts::SessionEventHub;
 use message_board::SessionRef;
 use session_event_model::{
     DraftItemBody, ItemCorrelation, ItemFamily, SessionEvent, SessionItem, SessionItemKind,
@@ -10,7 +9,7 @@ use switchboard_session_payloads::{
     AssistantBody, BoundedText, Item, ItemBody, ItemOrder, PlanEntry, PlanEntryState, SessionBody,
     ToolAction, ToolCall, ToolKind, ToolState,
 };
-use switchboard_session_store::ProviderOperationStore;
+
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -106,25 +105,6 @@ struct HubStand {
     stop: CancellationToken,
 }
 
-/// A real operation store under a fresh folder, and a hub over it holding no session yet.
-async fn hub_over_store() -> (
-    tempfile::TempDir,
-    Arc<tokio::sync::Mutex<ProviderOperationStore>>,
-    Arc<ProviderSessionEventHub>,
-) {
-    let root = tempfile::tempdir().expect("temporary store");
-    let store = Arc::new(tokio::sync::Mutex::new(
-        ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-            .await
-            .expect("open real store"),
-    ));
-    let hub = Arc::new(ProviderSessionEventHub::new(
-        Arc::clone(&store),
-        Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
-    ));
-    (root, store, hub)
-}
-
 fn new_session() -> SessionRef {
     serde_json::from_value(serde_json::json!({
         "endpoint": {"serviceId": Uuid::now_v7(), "endpointId": "claude-local"},
@@ -135,7 +115,11 @@ fn new_session() -> SessionRef {
 
 impl HubStand {
     async fn start() -> Self {
-        let (root, _store, hub) = hub_over_store().await;
+        let root = tempfile::tempdir().unwrap();
+        let hub = Arc::new(ProviderSessionEventHub::new(
+            Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+            Arc::new(crate::registration_scope_test::StubRegistrationScopeLookup),
+        ));
         Self::start_on(root, hub, new_session()).await
     }
 
@@ -225,13 +209,13 @@ async fn a_tool_call_that_finishes_late_keeps_its_first_place() {
     let message = named(ItemFamily::AgentMessage, "msg-1");
     let mut changes = stand
         .hub
-        .subscribe_typed_items(stand.session.clone())
+        .subscribe_typed_items_live(&stand.session)
         .await
         .expect("subscribe")
         .receiver;
     let attach_before = stand
         .hub
-        .attach(stand.session.clone())
+        .attach_loaded_live(&stand.session)
         .await
         .expect("attach");
 
@@ -266,7 +250,7 @@ async fn a_tool_call_that_finishes_late_keeps_its_first_place() {
     // Assert: the typed view lists the tool call first, no sort applied by the test.
     let snapshot = stand
         .hub
-        .typed_items_snapshot(stand.session.clone())
+        .typed_items_snapshot_live(&stand.session)
         .await
         .expect("snapshot");
     assert_eq!(snapshot.items.len(), 2);
@@ -321,7 +305,7 @@ async fn a_tool_call_that_finishes_late_keeps_its_first_place() {
     // event now follows the message, exactly as before this view existed.
     let attach_after = stand
         .hub
-        .attach(stand.session.clone())
+        .attach_loaded_live(&stand.session)
         .await
         .expect("attach");
     let sequences = attach_after
@@ -369,7 +353,7 @@ async fn a_tool_only_turn_has_its_group() {
     // Assert
     let snapshot = stand
         .hub
-        .typed_items_snapshot(stand.session.clone())
+        .typed_items_snapshot_live(&stand.session)
         .await
         .expect("snapshot");
     let [only] = snapshot.items.as_slice() else {

@@ -76,7 +76,7 @@ async fn restore_admission_deadline_settles_an_unacknowledged_commit_without_dis
 
     let mut commit = host
         .inner
-        .store
+        .fixture_store
         .lock()
         .await
         .pause_next_admission_after_commit_for_test();
@@ -131,7 +131,7 @@ async fn late_restore_admission_stays_known_unsent_if_its_terminal_write_fails()
     let host = rig.open_host("restored-in-auto").await;
     let operation = OperationId::generate();
     let mut commit = {
-        let mut store = host.inner.store.lock().await;
+        let mut store = host.inner.fixture_store.lock().await;
         store.fail_next_terminal_write_of(&operation);
         store.pause_next_admission_after_commit_for_test()
     };
@@ -227,7 +227,7 @@ async fn restore_never_enters_the_owner_after_its_dispatch_mark_expires() {
     mark_waiting.await.expect("dispatch mark is waiting");
     let mut commit = host
         .inner
-        .store
+        .fixture_store
         .lock()
         .await
         .pause_next_admission_after_commit_for_test();
@@ -302,7 +302,7 @@ async fn a_failed_or_expired_restore_dispatch_mark_never_enters_the_owner() {
             Some(pause_dispatch_mark(&host))
         } else {
             host.inner
-                .store
+                .fixture_store
                 .lock()
                 .await
                 .fail_next_dispatch_mark_of(&operation);
@@ -454,6 +454,7 @@ async fn restore_refusal_with_terminal_held(fail_terminal: bool) {
         operation.clone(),
         record,
         provider_session_machines::session_lifecycle_machine::RestoreVia::Load,
+        None,
     )
     .await;
     let ProviderOperationCompletion::Failure(refusal) = &completion else {
@@ -463,7 +464,7 @@ async fn restore_refusal_with_terminal_held(fail_terminal: bool) {
     assert_eq!(refusal.effect, ProviderOperationEffect::None);
     let expected = refusal.clone();
 
-    let mut held = host.inner.store.lock().await;
+    let mut held = host.inner.fixture_store.lock().await;
     let residue_pause = fail_terminal.then(|| {
         held.fail_next_terminal_write_of(&operation);
         host.inner
@@ -504,7 +505,7 @@ async fn restore_refusal_with_terminal_held(fail_terminal: bool) {
             () = &mut finish => panic!("late writer settled before the inspection was held"),
         }
         assert!(
-            host.inner.store.try_lock().is_err(),
+            host.inner.fixture_store.try_lock().is_err(),
             "the inspection owns the store"
         );
         assert!(live.holds_custody());
@@ -528,7 +529,7 @@ async fn restore_refusal_with_terminal_held(fail_terminal: bool) {
             "the second inspection must obey cleanup cancellation"
         );
         assert!(!live.holds_custody());
-        assert!(host.inner.store.try_lock().is_ok());
+        assert!(host.inner.fixture_store.try_lock().is_ok());
         assert!(release_residue.is_closed());
         drop(finish);
         assert!(host.inner.operation_tasks.is_empty());

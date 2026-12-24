@@ -18,7 +18,7 @@ use switchboard_session_log::{
     SessionLogEventPayload, SessionLogFaultPoint, SessionLogKey, SessionLogStore,
 };
 use switchboard_session_payloads::{AssistantBody, BoundedText};
-use switchboard_session_store::ProviderOperationStore;
+
 use tokio_util::sync::CancellationToken;
 
 use super::{baseline, ended, fixed_v7, fixture, log_key, publisher, stamp, started};
@@ -120,14 +120,11 @@ async fn wait_gate_entered(entered: std::sync::mpsc::Receiver<()>) {
 /// still open, closes it before `TurnEnded`, and leaves SQLite and live parts closed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b1_batch_behind_failed_save_waits_for_rollback_and_closes_open_reply() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-        .await
-        .expect("operations store");
     let clock: Arc<dyn RuntimeClock> =
         Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
     let gate: Arc<Mutex<Option<FaultGate>>> = Arc::new(Mutex::new(None));
     let probe_gate = Arc::clone(&gate);
+    let root = tempfile::tempdir().expect("session log directory");
     let log_store = SessionLogStore::open(
         &root
             .path()
@@ -149,8 +146,11 @@ async fn b1_batch_behind_failed_save_waits_for_rollback_and_closes_open_reply() 
     let stop = CancellationToken::new();
     tokio::spawn(writer_task.run(stop.clone()));
     let hub = Arc::new(
-        ProviderSessionEventHub::new(Arc::new(tokio::sync::Mutex::new(store)), clock)
-            .with_session_log(Arc::clone(&writer)),
+        ProviderSessionEventHub::new(
+            clock,
+            Arc::new(crate::registration_scope_test::StubRegistrationScopeLookup),
+        )
+        .with_session_log(Arc::clone(&writer)),
     );
     let session: SessionRef = serde_json::from_value(serde_json::json!({
         "endpoint": {"serviceId": fixed_v7(1), "endpointId": "claude-local"},

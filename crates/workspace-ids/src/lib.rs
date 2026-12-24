@@ -171,6 +171,7 @@ workspace_identifiers!(
     ThreadMemberId,
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     PostId,
+    PostAddresseeId,
     WorkLogEntryId,
     WorkLogTagId,
     BacklogItemId,

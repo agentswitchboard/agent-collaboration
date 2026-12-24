@@ -32,6 +32,11 @@ export const sqlitePreparationTargets: readonly SqlitePreparationTarget[] = [
     databaseFilename: "credentials-schema.sqlite",
   },
   {
+    packageName: "switchboard-account-store",
+    migrationSources: ["crates/switchboard-account-store/migrations"],
+    databaseFilename: "harness-accounts-schema.sqlite",
+  },
+  {
     packageName: "switchboard-session-store",
     migrationSources: ["crates/switchboard-session-store/migrations"],
     databaseFilename: "provider-operation-schema.sqlite",

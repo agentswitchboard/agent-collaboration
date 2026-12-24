@@ -7,6 +7,8 @@ description: Use when verifying a declared debug Codex Router or central runtime
 
 Drive an isolated debug Router and its real owning Host, preserving normal Codex home. Reusable TypeScript drivers live in `verification/observations/`, grouped by journey: `central/`, `tailnet/`, `runtime/`, `providers/acp/`, `providers/claude/`, `callbacks/`, `configuration/` and `harness/`. Common observation contracts live in `shared/`; tests and original baseline assets stay with their journey. Native fixtures and checkers stay with their permanent tests. Run from the repository root.
 
+Apply every matching row in [VERIFICATION.md](../../../VERIFICATION.md). For SQLite changes, include the [query-cost receipt](references/sqlite-query-cost.md) with the affected journey.
+
 Pick the journey from the [Journeys](#journeys) table below, load its linked reference and return what that reference names. A journey marked draft or unavailable stays so until driven at a declared head: a missing selector or driver is a setup gap, never permission to run an older or retired route.
 
 No recipe authorizes a staging request, deploy, login or provider input on its own. Run results and history belong in the task evidence, not in this skill, and no successful journey is rerun merely to refresh it.
@@ -41,6 +43,8 @@ It checks recorded PID/UID/birth/group/executable, binary hash, health version a
 
 | Journey | Driver and deciding evidence |
 | --- | --- |
+| SQLite query-cost goalpost (EXPLAIN QUERY PLAN + two-size scaling) | [SQLite query-cost](references/sqlite-query-cost.md) requires raw plans and measured work for the full call at 100 and 5,000 rows. |
+| Codex account smoke (DEL-HA-1 V5) | [Codex account smoke](references/codex-account-smoke.md) checks a signed, isolated app-server, typed account reads, epoch revocation and production invariants. Tier 5A passed on `codex-cli 0.179.0`. Tier 5B remains open and requires a separately authorized signed-in profile. |
 | Antigravity multi-account ACP (lasting draft; live qualification pending) | [Antigravity multi-account](references/antigravity-multi-account.md): permanent Rust/Host/CLI gates and a manual signed-debug native journey for cold selection, two durable account pins, Neon Low success, pinned upstream 429, both-session restart restore and reauth lock custody. Fake profiles, native FD survival and real Router turns retain separate proof boundaries. |
 | Schema audit (lasting; draft, real-target composition pending) | [Schema audit](references/schema-audit.md): complete live Claude ACP/MCP captures and local N10/N8 fake-server captures feed `check_recording` and the schema-audit report. Managed Codex has a settled `no live wire coverage` gap; no live tee plan is built. Qualification, reply pairing, capabilities, per-message counts and pre-write privacy decide the other coverage. Driver delivery and a frozen target remain prerequisites. |
 | D1 auto mode (draft; real-provider qualification pending) | [D1 auto mode](references/d1-auto-mode.md): `verification/observations/providers/auto-mode/capture.ts` captures one isolated prompt or metadata snapshot on a declared debug target. The journey checks independent effective mode, scratch effects and isolation, system-temp approvals, allow/deny/cancel/timeout outcomes, and options consistency. Capture success alone is no D1 verdict; live accounts/root allocation and a declared D1 build are required. |

@@ -2,7 +2,7 @@
 use super::test_support::ScriptedSessionBackend;
 use super::*;
 use session_event_model::{SessionItem, SessionItemKind, SessionSettings};
-use switchboard_session_events::ProviderSessionEventHub;
+
 use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::Mutex;
@@ -61,14 +61,15 @@ async fn latest_observed_activity_moves_ahead_of_newer_stored_sessions_with_cons
             .await?;
     }
     let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let hub = Arc::new(ProviderSessionEventHub::new(store.clone(), clock.clone()));
+    let (hub, joined) =
+        collaboration_service::provider_hub_fixture(store.clone(), clock.clone(), 256);
     // Merely attaching must not invent activity for B.
-    let _attachment = hub.attach(second.clone()).await?;
+    let _attachment = joined.attach(second.clone()).await?;
     let context = Arc::new(RouterSessionAppServerContext::new(
         backend.endpoint.clone(),
         ScriptedSessionBackend::actor()?,
         backend.clone(),
-        hub.clone(),
+        joined,
         test_support::model_catalog(tokio::sync::watch::channel(Vec::new()).1),
     ));
     let before = list(context.clone(), Value::Null).await?;
@@ -130,7 +131,7 @@ async fn latest_observed_activity_moves_ahead_of_newer_stored_sessions_with_cons
     );
 
     // A fresh hub has no observations and falls back to the original record times.
-    let reopened = Arc::new(ProviderSessionEventHub::new(store, clock));
+    let (_, reopened) = collaboration_service::provider_hub_fixture(store, clock, 256);
     let reopened_context = Arc::new(RouterSessionAppServerContext::new(
         backend.endpoint.clone(),
         ScriptedSessionBackend::actor()?,

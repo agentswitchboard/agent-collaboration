@@ -12,3 +12,4 @@ WHERE destination.organization_id = ?1
   -- selected so its decode fails corrupt (D120).
   AND (provenance.approval_row_id IS NULL
        OR provenance.workspace_id IN (SELECT value FROM json_each(?3)))
+  AND (?4 = '' OR requests.machine_id = ?4)

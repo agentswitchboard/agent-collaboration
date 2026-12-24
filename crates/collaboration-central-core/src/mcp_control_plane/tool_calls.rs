@@ -124,6 +124,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
                 personal_owner_active,
             },
             standing.generation,
+            standing.attachment_generation,
         );
         let pinned_hosts = account
             .map(|account| account.view.pinned_hosts)
@@ -303,7 +304,10 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             created_at: now,
         };
         match assessed.verdict.clone() {
-            PolicyVerdict::Allow { .. } => self.arm_allowed(operation, &assessed, now).await,
+            PolicyVerdict::Allow { revisions } => {
+                self.arm_allowed(caller, &revisions, operation, &assessed, now)
+                    .await
+            }
             PolicyVerdict::Ask {
                 revisions,
                 required_approver,
@@ -394,6 +398,8 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
 
     async fn arm_allowed(
         &self,
+        caller: &VerifiedMcpCaller,
+        revisions: &AdmissionRevisions,
         operation: OperationRow,
         assessed: &Assessed,
         now: Timestamp,
@@ -414,19 +420,29 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             status,
             ..operation
         };
-        let mut statements = vec![plan_insert_operation(&armed, now)?];
-        statements.extend(self.operation_due(&armed, now)?);
-        statements.push(self.audit(
-            &armed,
-            McpAuditActorKind::Caller,
-            None,
-            &assessed.attachment,
-            McpAuditOutcome::Armed,
-            now,
-        )?);
-        if self.commit(statements, true).await? == Committed::Raced {
+        let writes = vec![plan_insert_operation(&armed, now)?];
+        if self
+            .commit_arming(
+                caller,
+                revisions,
+                (&assessed.connector, &assessed.attachment),
+                &armed,
+                writes,
+                now,
+            )
+            .await?
+            == Committed::Raced
+        {
+            let existing =
+                read_operation_by_key(self.host, &armed.authority, &armed.principal, &armed.item)
+                    .await?;
+            let reason = if existing.is_some() {
+                McpPortalRefusal::OperationConflict
+            } else {
+                McpPortalRefusal::StaleAdmission
+            };
             return Ok(StartedToolCall {
-                reply: refused(McpPortalRefusal::OperationConflict),
+                reply: refused(reason),
                 raised: None,
             });
         }

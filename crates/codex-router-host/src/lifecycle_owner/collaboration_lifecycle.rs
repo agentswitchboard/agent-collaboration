@@ -19,6 +19,7 @@ pub(super) struct CollaborationLifecycle {
     remote_access: Option<crate::RemoteAccess>,
     router_proxy_endpoint: std::net::SocketAddr,
     external_provider_startups: Vec<crate::ExternalProviderStartup>,
+    harness_accounts_v2: bool,
     provider_operation_retention_days: Option<std::num::NonZeroU32>,
     remote_control_server_name: Option<RemoteControlServerName>,
     router_executable_check: std::sync::Arc<dyn collaboration_mcp::RouterExecutableCheck>,
@@ -43,8 +44,9 @@ impl CollaborationLifecycle {
         let preparation_started_at = clock.monotonic_now();
         let router_secret_root = config.coordination_paths().router_secret_root();
         let external_provider_startups =
-            crate::claude_provider_launch_environment::configure_claude_provider_launches(
+            crate::claude_provider_launch_environment::provider_launches_for_accounts_mode(
                 config.external_provider_startups().to_vec(),
+                config.harness_accounts_v2(),
                 config.router_endpoint(),
                 router_secret_root.as_deref(),
             )
@@ -87,6 +89,7 @@ impl CollaborationLifecycle {
             remote_access: config.remote_access(),
             router_proxy_endpoint: config.router_endpoint(),
             external_provider_startups,
+            harness_accounts_v2: config.harness_accounts_v2(),
             provider_operation_retention_days: config.provider_operation_retention_days(),
             remote_control_server_name,
             router_executable_check,
@@ -178,6 +181,7 @@ impl CollaborationLifecycle {
                     },
                     router_proxy_endpoint: self.router_proxy_endpoint,
                     remote_access: self.remote_access,
+                    harness_accounts_v2: self.harness_accounts_v2,
                     provider_operation_retention_days: self.provider_operation_retention_days,
                 },
                 self.external_provider_startups.clone(),
@@ -230,6 +234,12 @@ impl CollaborationLifecycle {
         self.runtime
             .as_ref()
             .and_then(CollaborationRuntime::interactive_session_admission)
+    }
+
+    pub(super) fn rex_binding(&self) -> Option<crate::rex_composition::RexHostBinding> {
+        self.runtime
+            .as_ref()
+            .and_then(|runtime| runtime.rex_binding.clone())
     }
 
     pub(super) fn message_system_status(&self) -> Option<crate::MessageSystemObservation> {

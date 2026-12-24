@@ -43,3 +43,11 @@ fn session_record(
         resume: ProviderSessionResumeInputs::default(),
     })
 }
+
+#[test]
+fn grok_is_local_but_unknown_endpoints_are_rejected() {
+    let grok = session_record("grok-local", "local").unwrap();
+    let unknown = session_record("unknown-local", "local").unwrap();
+    assert_eq!(grok.validate(), Ok(()));
+    assert_eq!(unknown.validate_common(), Err(InvalidRecord));
+}

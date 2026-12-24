@@ -9,7 +9,7 @@ use collaboration_protocol::{
 };
 use collaboration_service::ApplicationFixture;
 use serde_json::json;
-use switchboard_session_events::ProviderSessionEventHub;
+
 use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::Mutex;
@@ -120,7 +120,8 @@ async fn provider_inventory_control_reads_durable_rows_with_hub_state() {
         .await
         .expect("record older session");
     let clock = Arc::new(router_clock::SystemRuntimeClock::new());
-    let hub = Arc::new(ProviderSessionEventHub::new(store.clone(), clock.clone()));
+    let (hub, joined) =
+        collaboration_service::provider_hub_fixture(store.clone(), clock.clone(), 256);
     let description: EndpointDescription = serde_json::from_value(json!({
         "endpoint":target.endpoint,"label":"Claude fixture",
         "availability":{"state":"available","observedAt":"2026-09-26T00:00:00Z"},
@@ -153,7 +154,7 @@ async fn provider_inventory_control_reads_durable_rows_with_hub_state() {
         .expect("endpoint")
         .with_clock(clock)
         .with_provider_operation_store(store)
-        .with_provider_session_hub(hub.clone())
+        .with_live_provider_hub(hub.clone(), joined)
         .with_claude_code_sessions(Arc::new(ClaudeCodeSessionRegistry::new(registry_directory)));
     let second_identity = identity.clone();
     let served = served_api::ServedApi::start(identity).expect("socket");

@@ -1,6 +1,5 @@
 use std::{sync::Arc, time::Duration};
 
-use collaboration_contracts::SessionEventHub as _;
 use collaboration_protocol::{
     ConversationBindingIdentity, OperationId, ProviderKind, ProviderOperationKind,
     ProviderRequestedPolicy, ProviderWorkingDirectory, RouterAccess, SessionId,
@@ -153,7 +152,7 @@ async fn latest_hub_model(
     board_session: message_board::SessionRef,
 ) -> Option<String> {
     let attachment = hub
-        .attach(board_session)
+        .attach_loaded_live(&board_session)
         .await
         .expect("independent hub attachment");
     attachment

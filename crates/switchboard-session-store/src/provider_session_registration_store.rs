@@ -326,14 +326,22 @@ impl ProviderOperationStore {
         let approver = encode_json(&record.approver)?;
         let resume = StoredResumeInputs::encode(&record.resume)?;
         let attachment = encode_json(attachment)?;
+        let parent = match &launch.creator {
+            switchboard_session_store_contracts::ProviderRegistrationCreator::Session {
+                central_session_id,
+            } => Some(central_session_id.as_str()),
+            switchboard_session_store_contracts::ProviderRegistrationCreator::RouterOperator => {
+                None
+            }
+        };
         let launch = encode_json(launch)?;
         let inserted = sqlx::query!(
             "INSERT INTO provider_session_records (
                 target_service_id,target_endpoint_id,target_session_id,
                 working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
                 requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
-                registration_phase,registration_attachment_json,registration_launch_json
-             ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'launched',?,?
+                registration_phase,registration_attachment_json,registration_launch_json,parent_central_session_id
+             ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'launched',?,?,?
              WHERE NOT EXISTS (
                 SELECT 1 FROM provider_session_records WHERE target_session_id=?
              )",
@@ -351,6 +359,7 @@ impl ProviderOperationStore {
             record.antigravity_account_id.map(|id| id.to_string()),
             attachment,
             launch,
+            parent,
             agent_session_id,
         )
         .execute_as_transaction(self)

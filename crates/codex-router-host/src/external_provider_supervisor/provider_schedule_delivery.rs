@@ -5,8 +5,7 @@
 use super::super::ExternalProviderSupervisor;
 use collaboration_protocol::{SessionId, SessionRef};
 use std::sync::Arc;
-use switchboard_session_store::ProviderOperationStore;
-use tokio::sync::Mutex;
+use switchboard_session_store_contracts::SessionStore;
 
 impl ExternalProviderSupervisor {
     pub(crate) fn schedule_targets(
@@ -28,7 +27,7 @@ impl ExternalProviderSupervisor {
         self.schedule_targets(session_id).collect()
     }
 
-    pub(crate) fn schedule_store(&self) -> &Arc<Mutex<ProviderOperationStore>> {
+    pub(crate) fn schedule_store(&self) -> &Arc<dyn SessionStore> {
         &self.inner.store
     }
 

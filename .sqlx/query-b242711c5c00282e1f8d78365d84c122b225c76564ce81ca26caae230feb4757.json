@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO quota_run_rate_observations\n                    (id, profile_id, window_minutes, reset_at_ms, remaining_bps,\n                     observed_at_ms, created_at, updated_at)\n                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "b242711c5c00282e1f8d78365d84c122b225c76564ce81ca26caae230feb4757"
+}

@@ -35,10 +35,12 @@ impl ProviderSessionRecord {
                 == Some(ManagedEndpoint::Provider(ProviderKind::Antigravity))
     }
 
-    pub fn validate_common(&self) -> Result<ManagedEndpoint, SessionStoreError> {
+    pub fn validate_common(&self) -> Result<(), SessionStoreError> {
         let endpoint_id = String::from(self.target.endpoint.endpoint_id.clone());
-        let endpoint =
-            ManagedEndpoint::parse(&endpoint_id).ok_or(SessionStoreError::InvalidRecord)?;
+        // Grok has a local account door but no ACP registration.
+        if endpoint_id != "grok-local" && ManagedEndpoint::parse(&endpoint_id).is_none() {
+            return Err(SessionStoreError::InvalidRecord);
+        }
         if self
             .antigravity_account_id
             .is_some_and(|pin| !crate::provider_operation_record::valid_pin(pin))
@@ -52,12 +54,13 @@ impl ProviderSessionRecord {
         {
             return Err(SessionStoreError::InvalidRecord);
         }
-        Ok(endpoint)
+        Ok(())
     }
 
     pub fn validate(&self) -> Result<(), SessionStoreError> {
-        let endpoint = self.validate_common()?;
-        let needs_account_pin = endpoint == ManagedEndpoint::Provider(ProviderKind::Antigravity);
+        self.validate_common()?;
+        let needs_account_pin = String::from(self.target.endpoint.endpoint_id.clone())
+            == ProviderKind::Antigravity.canonical_endpoint_id();
         if needs_account_pin != self.antigravity_account_id.is_some() {
             return Err(SessionStoreError::InvalidRecord);
         }

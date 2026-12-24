@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM runtime_request_log WHERE rowid IN (SELECT rowid FROM runtime_request_log WHERE created_at<=? ORDER BY created_at ASC LIMIT 64)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "78704fd20bf6a19f2e6ab620e8fb2c6c8e99930085e38daa7916c59fb7d990da"
+}

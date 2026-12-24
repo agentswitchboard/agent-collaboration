@@ -12,7 +12,7 @@ use crate::{
     host_request_policy::HostRequestPayloads,
     session_owner_lifecycle_reports::{OwnerHarnessPayloads, SessionHarnessBinding},
 };
-use collaboration_contracts::{HubEvent, SessionEventAttachment, SessionEventHub};
+use collaboration_contracts::{HubEvent, SessionEventAttachment};
 use provider_session_machines::{
     SessionGeneration,
     harness_lifecycle::{
@@ -848,7 +848,10 @@ pub(super) async fn replay_after_stream_marker(
     events: &SessionLifecyclePort,
     run: SessionGeneration,
 ) -> SessionEventAttachment {
-    let mut attachment = hub.attach(board.clone()).await.expect("watch the live hub");
+    let mut attachment = hub
+        .attach_loaded_live(board)
+        .await
+        .expect("watch the live hub");
     let marker = Uuid::now_v7().to_string();
     events
         .send(SessionLifecycleFact::StreamFlush {
@@ -876,7 +879,7 @@ pub(super) async fn replay_after_stream_marker(
             _ => {}
         }
     }
-    hub.attach(board.clone())
+    hub.attach_loaded_live(board)
         .await
         .expect("read the hub after the stream marker")
 }

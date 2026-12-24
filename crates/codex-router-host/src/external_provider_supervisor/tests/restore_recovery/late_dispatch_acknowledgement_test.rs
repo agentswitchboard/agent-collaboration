@@ -19,7 +19,7 @@ async fn late_dispatch_acknowledgement_returns_known_unsent_before_releasing_the
     };
     let mut commit = host
         .inner
-        .store
+        .fixture_store
         .lock()
         .await
         .pause_next_admission_after_commit_for_test();
@@ -42,6 +42,7 @@ async fn late_dispatch_acknowledgement_returns_known_unsent_before_releasing_the
             operation.clone(),
             record,
             provider_session_machines::session_lifecycle_machine::RestoreVia::Load,
+            None,
         ),
     );
     tokio::pin!(handoff);

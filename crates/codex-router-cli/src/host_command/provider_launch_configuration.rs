@@ -7,10 +7,18 @@ use codex_router_host::{
 use collaboration_protocol::ProviderKind;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 pub(super) fn configured_provider_startups(
     router_root: &Path,
     explicit_launches: &[ExternalProviderLaunchBinding],
 ) -> Result<Vec<ExternalProviderStartup>, HostCommandError> {
+    configured_provider_inputs(router_root, explicit_launches).map(|(startups, _)| startups)
+}
+
+pub(super) fn configured_provider_inputs(
+    router_root: &Path,
+    explicit_launches: &[ExternalProviderLaunchBinding],
+) -> Result<(Vec<ExternalProviderStartup>, bool), HostCommandError> {
     let configuration = load_or_create_provider_settings(router_root);
     match configuration {
         Ok(configuration) => {
@@ -20,24 +28,19 @@ pub(super) fn configured_provider_startups(
                 .map(PathBuf::from)
                 .unwrap_or_default();
             let work_roots = configuration.work_roots(&home, &std::env::temp_dir());
-            // The agents' installed skill folders under this Host's home,
-            // read without asking and never written.
-            let read_only_roots = codex_router_host::agent_skill_read_only_roots(&home);
             let mut startups = vec![
                 configured_provider(
                     ProviderKind::ClaudeCode,
                     configuration.claude(),
                     explicit_launches,
                 )?
-                .with_work_roots(&work_roots)
-                .with_read_only_roots(&read_only_roots),
+                .with_work_roots(&work_roots),
                 configured_provider(
                     ProviderKind::Cursor,
                     configuration.cursor(),
                     explicit_launches,
                 )?
-                .with_work_roots(&work_roots)
-                .with_read_only_roots(&read_only_roots),
+                .with_work_roots(&work_roots),
             ];
             // Antigravity is opt-in: its settings entry or its explicit flag
             // starts it; neither means no Antigravity endpoint at all.
@@ -47,13 +50,9 @@ pub(super) fn configured_provider_startups(
                 if let ExternalProviderStartup::Launch(binding) = &mut startup {
                     binding.antigravity_root = Some(router_root.to_path_buf());
                 }
-                startups.push(
-                    startup
-                        .with_work_roots(&work_roots)
-                        .with_read_only_roots(&read_only_roots),
-                );
+                startups.push(startup.with_work_roots(&work_roots));
             }
-            Ok(startups)
+            Ok((startups, configuration.harness_accounts_v2()))
         }
         Err(error) => {
             let reason = error.to_string();
@@ -73,7 +72,7 @@ pub(super) fn configured_provider_startups(
             {
                 startups.push(unavailable(ProviderKind::Antigravity, reason, fix)?);
             }
-            Ok(startups)
+            Ok((startups, false))
         }
     }
 }

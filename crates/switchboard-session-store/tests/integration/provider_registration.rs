@@ -592,3 +592,111 @@ async fn a_session_is_found_by_its_provider_session_id_alone() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Assertions check registration phase and read-scope boundaries."
+)]
+async fn delegate_parent_and_central_target_follow_registration_visibility() -> TestResult {
+    use switchboard_session_store::StoredDelegateParent;
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("provider.sqlite");
+    let mut store = ProviderOperationStore::open(&path).await?;
+    let attachment = attachment()?;
+    let child = record("codex-local", "child")?;
+    let binding = ProviderSessionBinding::new(CENTRAL_ID.parse()?);
+    let parent =
+        "019abcde-f001-7a23-8b45-6789abcdef29".parse::<workspace_ids::CentralSessionId>()?;
+    let mut launch = launch(StoredHarness::Codex);
+    launch.creator = ProviderRegistrationCreator::Session {
+        central_session_id: parent.clone(),
+    };
+    assert_eq!(store.delegate_parent(&child.target).await?, None);
+    store
+        .record_provider_launch(&child, &attachment, &launch)
+        .await?;
+    assert_eq!(store.delegate_parent(&child.target).await?, None);
+    store
+        .save_provider_registration(&child.target, &attachment, &binding, 11)
+        .await?;
+    store.close().await?;
+    let mut store = ProviderOperationStore::open(&path).await?;
+    let machine = &attachment.machine_id;
+    assert_eq!(
+        store
+            .session_target_by_central_id(&binding.central_session_id, machine)
+            .await?,
+        Some(child.target.clone())
+    );
+    assert_eq!(
+        store.session_target_by_central_id(&parent, machine).await?,
+        None
+    );
+    assert_eq!(
+        store
+            .session_target_by_central_id(&binding.central_session_id, &SERVICE_ID.parse()?)
+            .await?,
+        None
+    );
+    assert_eq!(
+        store.delegate_parent(&child.target).await?,
+        Some(StoredDelegateParent::RemoteCentralSession(parent))
+    );
+    store.restrict_registered_reads(|_, _| false);
+    assert_eq!(
+        store
+            .session_target_by_central_id(&binding.central_session_id, machine)
+            .await?,
+        None
+    );
+    assert_eq!(store.delegate_parent(&child.target).await?, None);
+    store.restrict_registered_reads(|_, _| true);
+    let mut db =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path)).await?;
+    sqlx::query("UPDATE provider_session_records SET parent_central_session_id='invalid'")
+        .execute(&mut db)
+        .await?;
+    assert!(matches!(
+        store.delegate_parent(&child.target).await,
+        Err(ProviderOperationStoreError::InvalidRecord)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Assertions check typed creator resolution."
+)]
+async fn local_parent_must_share_service_and_human_text_never_changes_identity() -> TestResult {
+    use switchboard_session_store::StoredDelegateParent;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("sessions.sqlite");
+    let mut store = ProviderOperationStore::open(&path).await?;
+    let mut child = record("codex-local", "delegate")?;
+    child.created_by = ProviderIdentity::try_human(format!("central-parent:{CENTRAL_ID}"))?;
+    store.record_session(&child).await?;
+    assert!(matches!(
+        store.delegate_parent(&child.target).await?,
+        Some(StoredDelegateParent::Human { .. })
+    ));
+    let mut parent = record("claude-local", "parent")?.target;
+    child.created_by = ProviderIdentity::Session(parent.clone());
+    child.target.session_id = "second-child".to_owned().try_into()?;
+    store.record_session(&child).await?;
+    assert_eq!(
+        store.delegate_parent(&child.target).await?,
+        Some(StoredDelegateParent::LocalSession(parent.clone()))
+    );
+    parent.endpoint.service_id = CENTRAL_ID.to_owned().try_into()?;
+    let mut db =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path)).await?;
+    sqlx::query("UPDATE provider_session_records SET created_by_json=? WHERE target_session_id='second-child'")
+        .bind(serde_json::to_string(&ProviderIdentity::Session(parent))?).execute(&mut db).await?;
+    assert!(matches!(
+        store.delegate_parent(&child.target).await,
+        Err(ProviderOperationStoreError::InvalidRecord)
+    ));
+    Ok(())
+}

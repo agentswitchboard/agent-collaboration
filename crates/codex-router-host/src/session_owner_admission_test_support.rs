@@ -103,6 +103,7 @@ impl AdmissionFixture {
             .await
             .expect("fixture credentials");
         supervisor.require_central_start_authority(
+            fixture.store.clone(),
             messages.central_calls(),
             KeychainDataKeyCustody::with_keychain(
                 secrets,

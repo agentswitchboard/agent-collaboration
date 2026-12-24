@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM quota_run_rate_observations\n             WHERE id IN (\n                 SELECT id FROM quota_run_rate_observations\n                 WHERE observed_at_ms < ?\n                 ORDER BY observed_at_ms ASC, id ASC\n                 LIMIT ?\n             )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "06b12d34ef31e8ff95e5664a44ba36200ed36ae66bba108cb40cc658b907265c"
+}

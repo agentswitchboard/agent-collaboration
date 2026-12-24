@@ -929,3 +929,38 @@ fn fleet_signin_can_use_the_runtime_but_cannot_reach_core_or_host_adapters() {
         }
     }
 }
+
+#[test]
+fn events_cannot_declare_store_dev_dependencies_even_if_unresolved() {
+    for name in [
+        "switchboard-session-store",
+        "switchboard-session-store-contracts",
+        "sqlx",
+    ] {
+        let mut metadata = fixture_metadata("session-events", "session-store", vec![]);
+        metadata.resolve.nodes.clear();
+        let events = metadata
+            .packages
+            .iter_mut()
+            .find(|package| package.id == "session-events")
+            .unwrap();
+        events.dependencies.push(ManifestDependency {
+            name: name.to_owned(),
+            rename: Some("fixture".into()),
+            kind: Some(DependencyKind::Dev),
+            path: None,
+            source: None,
+            features: Vec::new(),
+            uses_default_features: true,
+        });
+        let result = workspace_boundaries::check_declared_session_owner_edges(&metadata);
+        if name == "sqlx" {
+            result.unwrap();
+        } else {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                format!("BD1: forbidden Dev dependency switchboard-session-events -> {name}")
+            );
+        }
+    }
+}

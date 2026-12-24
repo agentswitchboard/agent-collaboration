@@ -6,7 +6,7 @@
 //! 3. `S3`: A replacing rebase while a turn is running carries `active_turn_id`, so a brand-new
 //!    draft opened after the rebase is interrupted at its exact ID/place on `TurnEnded(Lost)`.
 //! 4. `R48`: Coalesced `LogRefused` replay preserves each commit's original publication timestamp
-//!    with zero uncounted gap while blocked on history/store locks.
+//!    with zero uncounted gap while blocked on history locks or a registration lookup.
 
 use std::{
     num::NonZeroUsize,
@@ -24,7 +24,7 @@ use switchboard_session_log::{
     SessionLogEventPayload, SessionLogFaultPoint, SessionLogKey, SessionLogStore, TurnEndOutcome,
 };
 use switchboard_session_payloads::{AssistantBody, ItemBody};
-use switchboard_session_store::ProviderOperationStore;
+
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -47,7 +47,7 @@ type FaultGate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
 pub(super) struct ClosureFixture {
     _root: tempfile::TempDir,
     pub(super) clock: Arc<ManualClock>,
-    pub(super) store: Arc<tokio::sync::Mutex<ProviderOperationStore>>,
+    pub(super) scope_lookup: Arc<crate::registration_scope_test::GateableRegistrationScopeLookup>,
     pub(super) hub: Arc<ProviderSessionEventHub>,
     pub(super) session: SessionRef,
     pub(super) inbox: HubSessionInbox,
@@ -72,9 +72,7 @@ impl ClosureFixture {
 
     async fn build(seed: u64, isolate_writer: bool) -> Self {
         let root = tempfile::tempdir().expect("tempdir");
-        let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-            .await
-            .expect("operations store");
+
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
         let runtime_clock: Arc<dyn RuntimeClock> = Arc::clone(&clock) as Arc<dyn RuntimeClock>;
         let group_begun_count = Arc::new(AtomicUsize::new(0));
@@ -118,9 +116,10 @@ impl ClosureFixture {
             tokio::spawn(writer_task.run(stop.clone()));
             None
         };
-        let store = Arc::new(tokio::sync::Mutex::new(store));
+        let scope_lookup =
+            Arc::new(crate::registration_scope_test::GateableRegistrationScopeLookup::default());
         let hub = Arc::new(
-            ProviderSessionEventHub::new(Arc::clone(&store), runtime_clock)
+            ProviderSessionEventHub::new(runtime_clock, scope_lookup.clone())
                 .with_session_log(Arc::clone(&writer)),
         );
         let session: SessionRef = serde_json::from_value(serde_json::json!({
@@ -138,7 +137,7 @@ impl ClosureFixture {
         Self {
             _root: root,
             clock,
-            store,
+            scope_lookup,
             hub,
             session,
             inbox,

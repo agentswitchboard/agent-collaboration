@@ -122,7 +122,7 @@ async fn prompt_in_folder_edit(
 /// Oracle: D1 verification V6 steps 1, 4, 5, 6 and 7 — a lost auto answer is
 /// "created without settings" with outcome unknown; prompts are refused and
 /// never reach the agent; accepting is refused; a confirmed auto set releases
-/// the hold, and the next in-folder edit runs without an approval.
+/// the hold, and the next edit reaches approval dispatch.
 #[tokio::test]
 async fn lost_auto_answer_is_unconfirmed_held_and_has_no_allowance() {
     let root = tempfile::tempdir().expect("fixture root");
@@ -232,7 +232,7 @@ async fn lost_auto_answer_is_unconfirmed_held_and_has_no_allowance() {
     );
     assert_eq!(
         approvals.asked.load(Ordering::SeqCst),
-        0,
-        "the in-folder edit ran without an approval"
+        1,
+        "the released edit must reach approval dispatch"
     );
 }

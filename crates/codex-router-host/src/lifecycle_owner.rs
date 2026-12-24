@@ -560,6 +560,7 @@ impl HostRuntime {
                         router_executable_observer: std::sync::Arc::clone(&router_executable_observer),
                         local_owner_proofs: &local_owner_proofs,
                         clock: Arc::clone(&host_clock) as Arc<dyn router_clock::RuntimeClock>,
+                        rex_binding:collaboration.as_ref().and_then(|owner|owner.rex_binding()),
                         interactive_admission: collaboration.as_ref().and_then(|owner| owner.interactive_session_admission()),
                         connection_tasks: &mut connection_tasks,
                     }).await;

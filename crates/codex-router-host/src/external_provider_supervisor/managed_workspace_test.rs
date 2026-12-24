@@ -292,7 +292,12 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
     assert_central_workspace(workspace_store, &parent_binding, &original, None).await;
 
     let board_parent = ProviderIdentity::session_to_board(&parent).unwrap();
-    let hub = &host.supervisor.inner.owner_hub;
+    let hub = collaboration_service::JoinedSessionEventHub::new(
+        host.supervisor.inner.owner_hub.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            host.store.clone(),
+        )),
+    );
     let mut attachment = hub.attach(board_parent.clone()).await.unwrap();
     let mut owner_state = host
         .supervisor

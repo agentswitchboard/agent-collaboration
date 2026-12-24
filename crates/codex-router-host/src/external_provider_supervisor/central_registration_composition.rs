@@ -81,6 +81,7 @@ impl ExternalProviderSupervisor {
     /// Host composition calls this before serving its provider entry points.
     pub(crate) fn require_central_start_authority(
         &self,
+        store: Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
         calls: switchboard_message_system::CentralWorkPort,
         custody: codex_router_secret_store::data_key_custody::KeychainDataKeyCustody,
         credentials: Arc<tokio::sync::Mutex<switchboard_credentials_store::CredentialsStore>>,
@@ -91,7 +92,7 @@ impl ExternalProviderSupervisor {
             ProviderSessionRegistration::new(
                 calls,
                 custody,
-                self.inner.store.clone(),
+                store,
                 credentials,
                 self.inner.clock.clone(),
                 workspace,
@@ -143,6 +144,7 @@ impl ExternalProviderSupervisor {
                                 binding.owners.retire_approval_binding(&target);
                                 binding.owners.retire_centrally_settled(&target).await;
                             }
+                            inner.on_session_closed(&target);
                         }
                     }
                 },

@@ -7,6 +7,7 @@ use collaboration_protocol::{
     ProviderOperationKind, ProviderOperationStage, ProviderReconciliationState,
     ProviderWorkingDirectory, SessionId, SessionRef,
 };
+pub use delegate_parent::StoredDelegateParent;
 use serde::Serialize;
 use switchboard_session_store_contracts::{
     ProviderSessionRecord, ProviderSessionResumeInputs, decode_pin,
@@ -404,6 +405,9 @@ impl ProviderOperationStore {
 fn encode_json(value: &impl Serialize) -> Result<String, ProviderOperationStoreError> {
     serde_json::to_string(value).map_err(|_| ProviderOperationStoreError::InvalidRecord)
 }
+
+#[path = "delegate_parent.rs"]
+mod delegate_parent;
 
 #[path = "provider_session_registration_store.rs"]
 mod managed_registration;

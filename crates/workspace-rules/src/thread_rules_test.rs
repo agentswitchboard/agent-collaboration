@@ -574,3 +574,144 @@ fn thread_steps_with_posts_are_atomic_and_deterministic(case: hegel::TestCase) {
         central_storage::SqlValue::Text(raw)
     );
 }
+
+#[test]
+fn address_index_uses_one_id_per_distinct_target_in_first_seen_order() {
+    let area = crate::fixtures::area();
+    let mut first_post = crate::fixtures::first_post(31, 32);
+    first_post.addressees = [8, 8, 3]
+        .map(|n| workspace_model::Addressee::Actor {
+            actor_identity_id: id(n),
+        })
+        .to_vec();
+    let command = ThreadCommand::CreateThread {
+        thread_id: id(8),
+        member_id: id(9),
+        area_id: id(4),
+        title: crate::fixtures::name("T"),
+        first_post,
+    };
+    let create = |ids: &[workspace_model::PostAddresseeId]| {
+        change_thread(
+            &context(),
+            &command,
+            ThreadReads {
+                area: Some(&area),
+                post_addressee_ids: ids,
+                ..Default::default()
+            },
+        )
+    };
+    assert_eq!(
+        create(&[id(41)]).unwrap_err(),
+        RefusalReason::InvalidInput {
+            field: "postAddresseeIds".into()
+        }
+    );
+    let plan = create(&[id(41), id(42)]).unwrap();
+    let rows = plan
+        .batch
+        .statements
+        .iter()
+        .filter(|row| {
+            row.statement
+                .sql
+                .starts_with("INSERT INTO workspace_post_addressees")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 2);
+    for (row, (key, actor)) in rows.iter().zip([(41, 8), (42, 3)]) {
+        use crate::statement_plans::text;
+        assert_eq!(
+            row.statement.args[..5],
+            [
+                text(id::<workspace_model::PostAddresseeId>(key)),
+                text(id::<workspace_model::PostId>(31)),
+                text("actor"),
+                text(id::<workspace_model::ActorIdentityId>(actor)),
+                text("")
+            ]
+        );
+    }
+}
+
+#[test]
+fn replies_index_the_role_itself_even_when_both_roles_have_one_holder() {
+    use crate::statement_plans::text;
+    use workspace_model::{
+        Addressee, AssignmentState, DeliverableRole, DeliverableRoleAssignment, ProjectRole,
+        ProjectRoleAssignment,
+    };
+    let context = context();
+    let thread = thread();
+    let participant = member(context.actor.clone(), MemberRole::Participant);
+    let advisor = ProjectRoleAssignment {
+        project_role_id: id(10),
+        project_id: id(5),
+        role: ProjectRole::Advisor,
+        holder: id(6),
+        granted_at: context.now,
+        state: AssignmentState::Active,
+    };
+    let reviewer = DeliverableRoleAssignment {
+        deliverable_role_id: id(11),
+        deliverable_id: id(7),
+        role: DeliverableRole::Reviewer,
+        holder: id(6),
+        granted_at: context.now,
+        state: AssignmentState::Active,
+    };
+    let project = Addressee::ProjectRole {
+        project_id: id(5),
+        role: ProjectRole::Advisor,
+    };
+    let deliverable = Addressee::DeliverableRole {
+        deliverable_id: id(7),
+        role: DeliverableRole::Reviewer,
+    };
+    let command = ThreadCommand::ThreadPost {
+        post_id: id(30),
+        thread_id: id(8),
+        body: PostText::try_from("message".to_owned()).unwrap(),
+        addressees: vec![project.clone(), deliverable, project],
+    };
+    let plan = change_thread(
+        &context,
+        &command,
+        ThreadReads {
+            thread: Some(&thread),
+            caller_member: Some(&participant),
+            project_roles: &[advisor],
+            deliverable_roles: &[reviewer],
+            post_addressee_ids: &[id(41), id(42), id(43)],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let targets: Vec<_> = plan
+        .batch
+        .statements
+        .iter()
+        .filter(|row| {
+            row.statement
+                .sql
+                .starts_with("INSERT INTO workspace_post_addressees")
+        })
+        .map(|row| &row.statement.args[2..5])
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            [
+                text("projectRole"),
+                text(id::<workspace_model::ProjectId>(5)),
+                text("advisor")
+            ],
+            [
+                text("deliverableRole"),
+                text(id::<workspace_model::DeliverableId>(7)),
+                text("reviewer")
+            ]
+        ]
+    );
+}

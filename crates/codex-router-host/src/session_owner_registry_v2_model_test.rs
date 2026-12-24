@@ -37,7 +37,9 @@ fn fixture_id(sequence: u64) -> Uuid {
 fn fixture_registry(fixture: &StoreFixture) -> SessionOwnerRegistry {
     let capacity = NonZeroUsize::new(8).expect("owner capacity");
     SessionOwnerRegistry::new(
-        fixture.store.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
         fixture.clock.clone(),
         capacity,
         capacity,

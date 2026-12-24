@@ -28,7 +28,10 @@ pub enum ProviderOperationStoreError {
 impl From<ProviderOperationStoreError> for SessionStoreError {
     fn from(error: ProviderOperationStoreError) -> Self {
         match error {
-            ProviderOperationStoreError::Database(_) => Self::CommitOutcomeUnknown,
+            ProviderOperationStoreError::Database(error) => {
+                tracing::error!(%error, "session store database operation failed");
+                Self::CommitOutcomeUnknown
+            }
             ProviderOperationStoreError::InvalidIdentity => Self::InvalidIdentity,
             ProviderOperationStoreError::InvalidRecord => Self::InvalidRecord,
             ProviderOperationStoreError::NotFound => Self::NotFound,

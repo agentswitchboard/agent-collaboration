@@ -144,7 +144,7 @@ async fn a_streamed_reply_reaches_the_log_and_live_readers_under_the_views_own_i
     }
     let shown = fixture
         .hub
-        .typed_items_snapshot(fixture.session.clone())
+        .typed_items_snapshot_live(&fixture.session)
         .await
         .expect("typed items");
     let head = fixture
@@ -249,7 +249,7 @@ async fn a_replayed_item_is_shown_and_never_saved_again() {
         .await;
     let shown = fixture
         .hub
-        .typed_items_snapshot(fixture.session.clone())
+        .typed_items_snapshot_live(&fixture.session)
         .await
         .expect("typed items");
 
@@ -284,7 +284,7 @@ async fn the_routers_user_messages_and_their_echoes_are_never_saved_by_the_publi
     // Placed first, echoed after.
     fixture
         .hub
-        .place_router_user_message(&fixture.session, router_message("prompt-1", "first"))
+        .place_router_user_message_live(&fixture.session, router_message("prompt-1", "first"))
         .await
         .expect("placed");
     let late_echo = named(ItemFamily::UserMessage, "echo-1");
@@ -306,7 +306,7 @@ async fn the_routers_user_messages_and_their_echoes_are_never_saved_by_the_publi
         .await;
     let adopted = fixture
         .hub
-        .place_router_user_message(&fixture.session, router_message("prompt-2", "second"))
+        .place_router_user_message_live(&fixture.session, router_message("prompt-2", "second"))
         .await
         .expect("adopted");
     // What the command owner saves for the adopted message (prompt_delivery, R71).
@@ -373,7 +373,7 @@ async fn an_item_of_a_batch_the_log_did_not_save_is_never_shown() {
         .await;
     let mut typed = fixture
         .hub
-        .subscribe_typed_items(fixture.session.clone())
+        .subscribe_typed_items_live(&fixture.session)
         .await
         .expect("subscribe");
 
@@ -387,7 +387,7 @@ async fn an_item_of_a_batch_the_log_did_not_save_is_never_shown() {
         .await;
     let shown_after_refusal = fixture
         .hub
-        .typed_items_snapshot(fixture.session.clone())
+        .typed_items_snapshot_live(&fixture.session)
         .await
         .expect("typed items");
     // Then the log cannot save at all.
@@ -404,7 +404,7 @@ async fn an_item_of_a_batch_the_log_did_not_save_is_never_shown() {
         .await;
     let shown_after_failure = fixture
         .hub
-        .typed_items_snapshot(fixture.session.clone())
+        .typed_items_snapshot_live(&fixture.session)
         .await
         .expect("typed items");
     let mut seen: Vec<TypedItemChange> = Vec::new();
@@ -443,7 +443,6 @@ fn emitted(
 
 #[tokio::test]
 async fn facts_the_log_refuses_by_its_own_rules_reach_no_reader_and_are_never_applied() {
-    use collaboration_contracts::SessionEventHub as _;
     let fixture = fixture(8).await;
     let publisher = publisher(&fixture);
     publisher
@@ -451,7 +450,7 @@ async fn facts_the_log_refuses_by_its_own_rules_reach_no_reader_and_are_never_ap
         .await;
     let mut subscriber = fixture
         .hub
-        .attach(fixture.session.clone())
+        .attach_loaded_live(&fixture.session)
         .await
         .expect("attach")
         .receiver;
@@ -469,7 +468,7 @@ async fn facts_the_log_refuses_by_its_own_rules_reach_no_reader_and_are_never_ap
         .await;
     let mut subscriber = fixture
         .hub
-        .attach(fixture.session.clone())
+        .attach_loaded_live(&fixture.session)
         .await
         .expect("attach again")
         .receiver;

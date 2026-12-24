@@ -591,7 +591,7 @@ async fn legacy_mode_is_selected_before_prompt_when_no_mode_config_exists() {
 }
 
 #[tokio::test]
-async fn legacy_set_mode_auto_without_readback_grants_in_folder_approval() {
+async fn legacy_set_mode_auto_without_readback_dispatches_permission_requests() {
     let root = tempfile::tempdir().expect("fixture root");
     let base = root.path().canonicalize().expect("canonical fixture root");
     let project = base.join("project");
@@ -640,7 +640,7 @@ async fn legacy_set_mode_auto_without_readback_grants_in_folder_approval() {
             None,
         )
         .await
-        .expect("prompt completes after its in-folder tool gets permission");
+        .expect("prompt completes after the port cancels its tool request");
     assert_eq!(result.permission_refusal_reason, None);
     client.shutdown().await;
 }
@@ -685,7 +685,7 @@ async fn serve_legacy_auto_approval(mut peer: ScriptedPeer, path: PathBuf) {
     assert_eq!(
         peer.read().await,
         json!({"jsonrpc":"2.0", "id":401, "result":{
-            "outcome":{"outcome":"selected", "optionId":"allow"}
+            "outcome":{"outcome":"cancelled"}
         }})
     );
     peer.send(json!({"jsonrpc":"2.0", "id":prompt.get("id"), "result":{"stopReason":"end_turn"}}))

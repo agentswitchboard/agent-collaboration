@@ -212,7 +212,7 @@ where
         )
     }
 
-    pub(crate) async fn ordinary_parent(
+    pub(crate) async fn direct_parent(
         &mut self,
         child: &CentralSessionId,
         parent: &CentralSessionId,
@@ -231,7 +231,9 @@ where
             SessionState::Active(session)
             | SessionState::Detached { session, .. }
             | SessionState::Ended { session, .. }
-                if matches!(session.launch.kind, SessionKind::Ordinary {}) =>
+                if child != parent
+                    && !matches!(&session.launch.kind,
+                    SessionKind::Delegate { parent: grandparent } if grandparent == child || grandparent == parent) =>
             {
                 Ok(Some((
                     session.attachment.machine_id,

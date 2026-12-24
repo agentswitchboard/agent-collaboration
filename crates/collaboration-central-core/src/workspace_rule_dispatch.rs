@@ -7,6 +7,7 @@ use workspace_model as m;
 
 pub(crate) struct ResolvedOperation {
     pub command: m::WorkspaceCommand,
+    pub post_addressee_ids: Vec<m::PostAddresseeId>,
     pub tag_ids: Vec<m::WorkLogTagId>,
     pub read_mark_id: m::ReadMarkId,
 }
@@ -439,7 +440,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 return Err(corrupt("operation dispatch"));
             }
         };
+        let post_addressee_ids = match op {
+            Op::CreateThread { addressees, .. } | Op::ThreadPost { addressees, .. } => addressees
+                .iter()
+                .map(|_| self.execution.mint())
+                .collect::<Result<_, _>>()?,
+            _ => Vec::new(),
+        };
         Ok(Ok(ResolvedOperation {
+            post_addressee_ids,
             command,
             tag_ids: tags,
             read_mark_id: self.execution.mint()?,

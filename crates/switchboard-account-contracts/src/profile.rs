@@ -1,0 +1,169 @@
+use serde::{Deserialize, Serialize};
+use uuid::{Uuid, Variant};
+pub use workspace_ids::PersonId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("expected an RFC UUIDv7")]
+pub struct InvalidUuidV7;
+
+macro_rules! account_ids {
+    ($($name:ident),+) => {$(
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(Uuid);
+
+        impl $name {
+            /// The caller supplies its clock sample and ten fresh random bytes, never token data.
+            #[must_use]
+            pub fn new_v7(unix_ms: u64, entropy: [u8; 10]) -> Self {
+                Self(uuid::Builder::from_unix_timestamp_millis(unix_ms, &entropy).into_uuid())
+            }
+
+            pub fn from_uuid(id: Uuid) -> Result<Self, InvalidUuidV7> {
+                if id.get_version_num() != 7 || id.get_variant() != Variant::RFC4122 {
+                    return Err(InvalidUuidV7);
+                }
+                Ok(Self(id))
+            }
+
+            pub fn as_uuid(self) -> Uuid { self.0 }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = InvalidUuidV7;
+            fn try_from(raw: String) -> Result<Self, Self::Error> {
+                let id = Uuid::parse_str(&raw).map_err(|_| InvalidUuidV7)?;
+                if id.hyphenated().to_string() != raw { return Err(InvalidUuidV7); }
+                Self::from_uuid(id)
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(id: $name) -> String { id.0.to_string() }
+        }
+    )+};
+}
+
+account_ids!(
+    AccountProfileId,
+    CeremonyId,
+    PrincipalSlotId,
+    LeaseId,
+    AccountRouterHookEventId,
+    ExhaustionEpisodeId,
+    ReservationId,
+    ObservationId
+);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DoorEpoch(u64);
+
+impl DoorEpoch {
+    pub const MAX: Self = Self(u64::MAX);
+    pub const fn initial() -> Self {
+        Self(0)
+    }
+    pub fn next(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self)
+    }
+    pub fn value(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ProfileLabel(String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("profile label must contain 1 to 128 characters without control characters")]
+pub struct InvalidProfileLabel;
+
+impl TryFrom<String> for ProfileLabel {
+    type Error = InvalidProfileLabel;
+    fn try_from(raw: String) -> Result<Self, Self::Error> {
+        let label = raw.trim();
+        if label.is_empty() || label.chars().count() > 128 || raw.chars().any(char::is_control) {
+            return Err(InvalidProfileLabel);
+        }
+        Ok(Self(label.to_owned()))
+    }
+}
+
+impl ProfileLabel {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum AccountHarnessKind {
+    Codex,
+    Claude,
+    Antigravity,
+    GrokBuild,
+    Cursor,
+}
+
+impl AccountHarnessKind {
+    pub const fn canonical_endpoint_id(self) -> &'static str {
+        match self {
+            Self::Codex => "codex-local",
+            Self::Claude => "claude-local",
+            Self::Antigravity => "antigravity-local",
+            Self::GrokBuild => "grok-local",
+            Self::Cursor => "cursor-local",
+        }
+    }
+
+    /// The harness whose sessions a Router endpoint holds, by its canonical id.
+    pub fn from_canonical_endpoint_id(endpoint_id: &str) -> Option<Self> {
+        [
+            Self::Codex,
+            Self::Claude,
+            Self::Antigravity,
+            Self::GrokBuild,
+            Self::Cursor,
+        ]
+        .into_iter()
+        .find(|kind| kind.canonical_endpoint_id() == endpoint_id)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum CredentialClass {
+    Personal {
+        owner_person_id: PersonId,
+    },
+    OrgCommercial {
+        organization_id: String,
+        workspace_id: workspace_ids::WorkspaceId,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProfileAdminStatus {
+    Enabled,
+    Disabled,
+    Draining,
+    Retired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountProfile {
+    pub profile_id: AccountProfileId,
+    pub label: ProfileLabel,
+    pub harness: AccountHarnessKind,
+    pub home: crate::ProfileHomeKind,
+    pub credential: CredentialClass,
+    pub admin_status: ProfileAdminStatus,
+    pub weekly_quota_floor_bps: Option<crate::WeeklyQuotaFloorBps>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub principal_slot_id: Option<PrincipalSlotId>,
+}
+
+#[cfg(test)]
+#[path = "profile_test.rs"]
+mod tests;

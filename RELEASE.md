@@ -232,7 +232,8 @@ Apply this gate to Central releases and [§5b client cutovers](#5b-tui--client-c
 3. **Hosted staging journey (`draft`).** Drive Developer-ID-signed
    `agentstudio-daemon`, `agentstudio-gateway` (`staged=none`) and `agstui`
    against live staging Central and Sign-in over real `wss://` TLS. Observe
-   successful ML-DSA-65 manifest verification, a real `mint.sock` bearer mint,
+   the broker accepting each peer's Developer ID signature and sealed
+   `Info.plist` minimum version, a real `mint.sock` bearer mint,
    the `/ws/cli` handshake with `rxbytes > 0` and `txbytes > 0` within
    `CONNECT_LIMIT`, successful `IssueMachineCapabilityTicket`, a
    `gateway.sock` bind at `0600`, a live session read in `agstui` and clean

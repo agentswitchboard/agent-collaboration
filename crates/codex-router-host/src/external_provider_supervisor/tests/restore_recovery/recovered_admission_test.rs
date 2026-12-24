@@ -127,6 +127,12 @@ async fn recovered_prompt_failure(taken: bool, recovery_first: bool) {
         assert_eq!(refusal.kind, ConversationOperationFailureKind::Busy);
         assert!(String::from(refusal.message).contains(operation.as_str()));
         let target = ProviderIdentity::session_to_board(&rig.target).expect("hub target");
+        let reopened_hub = collaboration_service::JoinedSessionEventHub::new(
+            reopened_hub,
+            Arc::new(switchboard_session_store::SharedSessionStore::new(
+                reopened.inner.fixture_store.clone(),
+            )),
+        );
         let history = reopened_hub
             .attach(target.clone())
             .await
@@ -262,7 +268,10 @@ async fn assert_replay_has_no_input(
     input: &session_event_model::InputId,
 ) {
     let target = ProviderIdentity::session_to_board(&rig.target).expect("hub target");
-    let replay = hub.attach(target).await.expect("restored session replay");
+    let replay = hub
+        .attach_loaded_live(&target)
+        .await
+        .expect("restored session replay");
     assert_ne!(replay.epoch, 0, "load published a new replay epoch");
     assert!(
         replay.snapshot.iter().all(|observed| {

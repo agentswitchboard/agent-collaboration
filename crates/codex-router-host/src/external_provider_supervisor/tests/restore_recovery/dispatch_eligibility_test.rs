@@ -191,7 +191,7 @@ async fn a_lost_host_mark_receipt_transfers_its_durable_blocker_before_release()
     rig.assert_loads(&host).await;
     let operation = OperationId::generate();
     host.inner
-        .store
+        .fixture_store
         .lock()
         .await
         .fail_next_dispatch_mark_receipt_of(&operation);
@@ -273,7 +273,7 @@ async fn a_queued_first_mark_has_eligibility_before_its_receipt() {
     }
     let mut commit = host
         .inner
-        .store
+        .fixture_store
         .lock()
         .await
         .pause_next_admission_after_commit_for_test();
@@ -444,7 +444,7 @@ async fn a_failed_late_cleanup_keeps_the_committed_wide_mark_blocking_after_rele
     parked
         .await
         .expect("the head initially waits for a live holder");
-    let mut store = host.inner.store.lock().await;
+    let mut store = host.inner.fixture_store.lock().await;
     store.fail_next_terminal_write_of(&operation);
     let mut commit = store.pause_next_admission_after_commit_for_test();
     drop(store);

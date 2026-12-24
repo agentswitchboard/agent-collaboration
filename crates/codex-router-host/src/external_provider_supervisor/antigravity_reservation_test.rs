@@ -106,7 +106,7 @@ async fn dispatch_persistence_error_releases_selected_account() {
     let host = &rig.supervisor;
     let id = OperationId::generate();
     host.inner
-        .store
+        .fixture_store
         .lock()
         .await
         .fail_next_dispatch_mark_of(&id);

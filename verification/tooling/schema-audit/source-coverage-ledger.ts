@@ -110,7 +110,11 @@ export const LEDGER_RELOCATIONS = new Map<string, readonly string[]>([
   ],
   [
     "crates/collaboration-runtime/src/provider_session_event_hub.rs",
-    ["crates/switchboard-session-events/src/provider_session_event_hub.rs"],
+    [
+      "crates/switchboard-session-events/src/provider_session_event_hub.rs",
+      "crates/switchboard-session-events/src/provider_session_live_reads.rs",
+      "crates/collaboration-service/src/joined_session_event_hub.rs",
+    ],
   ],
   [
     "crates/collaboration-runtime/src/provider_session_inventory_metadata.rs",

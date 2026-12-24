@@ -184,8 +184,12 @@ impl MacNode {
                 .unwrap(),
         ));
         let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-            store.clone(),
             clock.clone(),
+            std::sync::Arc::new(collaboration_service::StoreRegistrationScopeLookup::new(
+                std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                    store.clone(),
+                )),
+            )),
         ));
         let tcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mcp_addr = tcp_listener.local_addr().unwrap();
@@ -259,6 +263,7 @@ impl MacNode {
         ));
         let _installed = notice_credentials.set(credentials.clone());
         supervisor.require_central_start_authority_for_test(
+            store.clone(),
             mac.system.central_calls(),
             custody.clone(),
             credentials.clone(),

@@ -159,7 +159,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::SubscribeTicketAuthority(_)
             | PersonFrame::Board { .. }
             | PersonFrame::McpPerson { .. }
-            | PersonFrame::ProtocolViolation => PersonLinkReply::ProtocolViolation,
+            | PersonFrame::ProtocolViolation { .. } => PersonLinkReply::ProtocolViolation {
+                reason: central_person_link::UNSUPPORTED_PERSON_FRAME,
+            },
         };
         Ok(reply)
     }

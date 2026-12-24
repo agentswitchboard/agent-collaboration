@@ -609,7 +609,7 @@ fn store_error(error: &SessionStoreWaitError) -> EffectOutcome {
     match error {
         SessionStoreWaitError::Elapsed
         | SessionStoreWaitError::Store(
-            switchboard_session_store::ProviderOperationStoreError::Database(_),
+            switchboard_session_store_contracts::SessionStoreError::CommitOutcomeUnknown,
         ) => EffectOutcome::Unknown,
         SessionStoreWaitError::Stopped
         | SessionStoreWaitError::EarlierOutcomeUnknown { .. }

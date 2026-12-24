@@ -41,8 +41,13 @@ async fn checked_success_stamps_the_target_and_terminal_at_separate_clock_reads(
     };
     let stop_reason = ProviderPromptStopReason::EndTurn;
 
+    use switchboard_session_store_contracts::SessionStore as _;
+    let shared = switchboard_session_store::SharedSessionStore::new(std::sync::Arc::new(
+        tokio::sync::Mutex::new(store),
+    ));
+    let mut store = shared.lock().await;
     persist_provider_success(
-        &mut store,
+        store.as_mut(),
         &operation,
         Some(&target),
         None,

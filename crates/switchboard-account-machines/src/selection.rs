@@ -1,0 +1,293 @@
+use crate::{BurnDown, QuotaRunRateEstimate, WeightedDeficitSelector, assess_burn_down};
+use std::collections::BTreeMap;
+use switchboard_account_contracts::{
+    AccountHarnessKind, AccountProfileId, CredentialClass, PersonId, ProfileAdminStatus,
+    ProfileExhaustionBreakdown, ProfileIneligibilityReason as Reason, ProfileLabel,
+    ProfileLoadSnapshot, ProfileQuotaHealth, WeeklyQuotaFloorBps, WindowExhaustionSummary,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrincipalHealth {
+    Authenticated,
+    PrincipalMismatch,
+    SignedOut,
+    ReauthRequired,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectionCandidate {
+    pub profile_id: AccountProfileId,
+    pub harness: AccountHarnessKind,
+    pub label: ProfileLabel,
+    pub weekly_quota_floor_bps: Option<WeeklyQuotaFloorBps>,
+    pub load_snapshot: ProfileLoadSnapshot,
+    pub run_rate: BTreeMap<u32, QuotaRunRateEstimate>,
+    pub credential: CredentialClass,
+    pub admin_status: ProfileAdminStatus,
+    pub principal: PrincipalHealth,
+    pub runtime_alive: bool,
+    pub cooldown_until_ms: Option<i64>,
+    /// The first read failed. A provider with no telemetry leaves this false.
+    pub quota_unavailable: bool,
+    pub quota: Option<ProfileQuotaHealth>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SelectionError {
+    #[error("no healthy profile")]
+    NoHealthyProfile {
+        per_profile_reasons: BTreeMap<AccountProfileId, Reason>,
+        per_profile_breakdowns: Vec<ProfileExhaustionBreakdown>,
+        earliest_reset_at_ms: Option<i64>,
+        time_until_earliest_reset_ms: Option<i64>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("pinned profile is unavailable: {reason:?}")]
+pub struct PinnedProfileError {
+    pub profile_id: AccountProfileId,
+    pub reason: Reason,
+}
+
+pub fn acquire_pinned_profile(
+    candidate: &SelectionCandidate,
+    requester_person_id: PersonId,
+) -> Result<AccountProfileId, PinnedProfileError> {
+    check_pin(candidate, &requester_person_id)
+}
+
+fn check_pin(
+    candidate: &SelectionCandidate,
+    requester_person_id: &PersonId,
+) -> Result<AccountProfileId, PinnedProfileError> {
+    let profile_id = candidate.profile_id;
+    let refuse = |reason| PinnedProfileError { profile_id, reason };
+    if let CredentialClass::Personal { owner_person_id } = &candidate.credential
+        && owner_person_id != requester_person_id
+    {
+        return Err(refuse(Reason::PersonalCrossPersonForbidden));
+    }
+    check_runtime(candidate)
+}
+
+fn check_runtime(candidate: &SelectionCandidate) -> Result<AccountProfileId, PinnedProfileError> {
+    let profile_id = candidate.profile_id;
+    let refuse = |reason| PinnedProfileError { profile_id, reason };
+    match candidate.admin_status {
+        ProfileAdminStatus::Disabled => return Err(refuse(Reason::Disabled)),
+        ProfileAdminStatus::Retired => return Err(refuse(Reason::Retired)),
+        ProfileAdminStatus::Enabled | ProfileAdminStatus::Draining => {}
+    }
+    match candidate.principal {
+        PrincipalHealth::PrincipalMismatch => return Err(refuse(Reason::PrincipalMismatch)),
+        PrincipalHealth::SignedOut => return Err(refuse(Reason::SignedOut)),
+        PrincipalHealth::ReauthRequired => return Err(refuse(Reason::ReauthRequired)),
+        PrincipalHealth::Unavailable => return Err(refuse(Reason::AuthUnavailable)),
+        PrincipalHealth::Authenticated => {}
+    }
+    if !candidate.runtime_alive {
+        return Err(refuse(Reason::RuntimeUnhealthy));
+    }
+    Ok(profile_id)
+}
+
+pub(crate) fn summary_block(quota: &ProfileQuotaHealth) -> Option<Reason> {
+    // Health is provider telemetry, judged at the instant it was observed. The
+    // profile floor and the current time apply during selection.
+    crate::burn_down::uses_credit_reserve(quota, None, quota.observed_at_ms).err()
+}
+
+pub fn quota_capacity(
+    candidate: &SelectionCandidate,
+    now_ms: i64,
+    limit_id: Option<&str>,
+) -> Result<BurnDown, Reason> {
+    assess_burn_down(
+        candidate.quota.as_ref(),
+        candidate.weekly_quota_floor_bps,
+        candidate.load_snapshot,
+        &candidate.run_rate,
+        limit_id,
+        now_ms,
+    )
+}
+
+pub fn evaluate_candidate(
+    requested_harness: AccountHarnessKind,
+    candidate: &SelectionCandidate,
+    requester: &PersonId,
+    now_ms: i64,
+    limit_id: Option<&str>,
+) -> Result<BurnDown, Reason> {
+    if candidate.harness != requested_harness {
+        return Err(Reason::HarnessMismatch);
+    }
+    match candidate.admin_status {
+        ProfileAdminStatus::Disabled => return Err(Reason::Disabled),
+        ProfileAdminStatus::Draining => return Err(Reason::Draining),
+        ProfileAdminStatus::Retired => return Err(Reason::Retired),
+        ProfileAdminStatus::Enabled => {}
+    }
+    check_pin(candidate, requester).map_err(|e| e.reason)?;
+    check_capacity(candidate, now_ms, limit_id)
+}
+
+/// A warm turn uses an existing session's durable pin, never a new caller's authority.
+pub fn evaluate_pinned_warm(
+    candidate: &SelectionCandidate,
+    now_ms: i64,
+    limit_id: Option<&str>,
+) -> Result<BurnDown, Reason> {
+    if candidate.admin_status == ProfileAdminStatus::Draining {
+        return Err(Reason::Draining);
+    }
+    check_runtime(candidate).map_err(|error| error.reason)?;
+    check_capacity(candidate, now_ms, limit_id)
+}
+
+fn check_capacity(
+    candidate: &SelectionCandidate,
+    now_ms: i64,
+    limit_id: Option<&str>,
+) -> Result<BurnDown, Reason> {
+    if candidate
+        .cooldown_until_ms
+        .is_some_and(|until| until > now_ms)
+    {
+        return Err(Reason::CooldownActive);
+    }
+    if candidate.quota_unavailable {
+        return Err(Reason::QuotaUnavailable);
+    }
+    quota_capacity(candidate, now_ms, limit_id)
+}
+
+pub fn time_left(reset: Option<i64>, now_ms: i64) -> Option<i64> {
+    reset.map(|at| at.saturating_sub(now_ms).max(0))
+}
+
+impl SelectionCandidate {
+    pub fn earliest_reset(&self, limit_id: Option<&str>) -> Option<i64> {
+        let quota = self.quota.as_ref()?;
+        quota
+            .windows
+            .iter()
+            .filter_map(|w| w.resets_at_ms)
+            .chain(quota.reset_at_ms)
+            .chain(
+                limit_id
+                    .and_then(|id| quota.buckets.get(id))
+                    .and_then(|b| b.resets_at_ms),
+            )
+            .min()
+    }
+    fn breakdown(&self, reason: Reason, now_ms: i64) -> ProfileExhaustionBreakdown {
+        let windows = self
+            .quota
+            .iter()
+            .flat_map(|q| &q.windows)
+            .map(|w| WindowExhaustionSummary {
+                kind: w.kind,
+                window_minutes: w.window_minutes,
+                remaining_bps: w.remaining_basis_points(),
+                remaining_percent: u8::try_from(w.remaining_basis_points() / 100).unwrap_or(100),
+                resets_at_ms: w.resets_at_ms,
+                time_until_reset_ms: time_left(w.resets_at_ms, now_ms),
+            })
+            .collect();
+        ProfileExhaustionBreakdown {
+            profile_id: self.profile_id,
+            label: self.label.clone(),
+            credential: self.credential.clone(),
+            reason,
+            windows,
+            load: self.load_snapshot,
+        }
+    }
+}
+
+pub fn select_for_new_session(
+    requested_harness: AccountHarnessKind,
+    candidates: &[SelectionCandidate],
+    requester_person_id: PersonId,
+    now_ms: i64,
+    limit_id: Option<&str>,
+    selector: &mut WeightedDeficitSelector,
+) -> Result<AccountProfileId, SelectionError> {
+    let mut eligible = BTreeMap::new();
+    let mut per_profile_reasons = BTreeMap::new();
+    for c in candidates {
+        match evaluate_candidate(requested_harness, c, &requester_person_id, now_ms, limit_id) {
+            Ok(capacity) => {
+                eligible
+                    .entry(capacity.tier)
+                    .or_insert_with(BTreeMap::new)
+                    .insert(c.profile_id, capacity.weight);
+            }
+            Err(reason) => {
+                per_profile_reasons.insert(c.profile_id, reason);
+            }
+        }
+    }
+    if let Some(id) = eligible
+        .values()
+        .next()
+        .and_then(|pool| selector.select(pool))
+    {
+        return Ok(id);
+    }
+    Err(SelectionError::exhausted(
+        requested_harness,
+        candidates,
+        per_profile_reasons,
+        now_ms,
+        limit_id,
+    ))
+}
+
+impl SelectionError {
+    pub fn exhausted(
+        requested_harness: AccountHarnessKind,
+        candidates: &[SelectionCandidate],
+        per_profile_reasons: BTreeMap<AccountProfileId, Reason>,
+        now_ms: i64,
+        limit_id: Option<&str>,
+    ) -> Self {
+        let earliest_reset_at_ms = candidates
+            .iter()
+            .filter(|c| c.harness == requested_harness)
+            .filter(|c| {
+                !matches!(
+                    per_profile_reasons.get(&c.profile_id),
+                    Some(
+                        Reason::HarnessMismatch
+                            | Reason::PersonalCrossPersonForbidden
+                            | Reason::Disabled
+                            | Reason::Retired
+                    )
+                )
+            })
+            .filter_map(|c| c.earliest_reset(limit_id))
+            .min();
+        let per_profile_breakdowns = candidates
+            .iter()
+            .filter_map(|c| {
+                per_profile_reasons
+                    .get(&c.profile_id)
+                    .map(|reason| c.breakdown(*reason, now_ms))
+            })
+            .collect();
+        Self::NoHealthyProfile {
+            per_profile_reasons,
+            per_profile_breakdowns,
+            earliest_reset_at_ms,
+            time_until_earliest_reset_ms: time_left(earliest_reset_at_ms, now_ms),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "selection_test.rs"]
+mod tests;

@@ -3,6 +3,7 @@
 use super::{ClapHostCommand, HostAction};
 
 const START_ONLY_HOST_FLAGS: &[&str] = &[
+    "--harness-accounts-v2",
     "--owner-human-id",
     "--port",
     "--mcp-bind",
@@ -45,6 +46,7 @@ pub(super) fn reject_start_only_flags_for_action(
 ) -> Result<(), String> {
     let flags: Vec<&str> = [
         ("--owner-human-id", parsed.owner_human_id.is_some()),
+        ("--harness-accounts-v2", parsed.harness_accounts_v2),
         ("--port", parsed.port.is_some()),
         ("--mcp-bind", parsed.mcp_bind.is_some()),
         ("--remote-access", parsed.remote_access.is_some()),

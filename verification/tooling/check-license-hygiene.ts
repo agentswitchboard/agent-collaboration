@@ -16,7 +16,6 @@ I have read and agree to the [Contributor License Agreement](/CLA.md). I underst
      Keeping it intact constitutes your agreement. -->`;
 
 const template = ".github/PULL_REQUEST_TEMPLATE.md";
-const rubric = ".agents/skills/review-codex-router/references/di-and-pq-cryptography.md";
 const requiredFiles = [
   "CLA.md",
   template,
@@ -27,7 +26,6 @@ const requiredFiles = [
   "scripts/one-off/package.json",
   "scripts/verification/tui/package.json",
   "verification/package.json",
-  rubric,
 ];
 const optionalLicenses = ["LICENSE", "LICENSE-APACHE", "LICENSE-MIT"];
 const deferredLicense = "FSL-1.1-ALv2";
@@ -115,11 +113,6 @@ function checkNotices(repoRoot: string, source: string): string[] {
 
 export function checkLicenseFile(repoRoot: string, path: string, source: string): string[] {
   if (path.endsWith("/package.json")) return checkManifest(source);
-  if (path === rubric)
-    return /cdhash_manifest\.rs.*debt pending/i.test(source.replace(/\s+/g, " "))
-      ? ["obsolete manifest signing debt"]
-      : [];
-
   const findings: string[] = [];
   if (source.includes(deferredLicense)) findings.push("premature license stamp");
   if (path === "CLA.md") findings.push(...checkAgreement(source));

@@ -83,14 +83,6 @@ impl OwnerAcpWire {
             .then(|| self.register_reader(route.run))
     }
 
-    pub(crate) fn register_opening_folders(
-        &self,
-        route: &LifecycleRoute,
-        grant: crate::in_folder_allowance::InFolderGrant,
-    ) {
-        self.transport.install_lifecycle_folders(route, grant);
-    }
-
     pub(crate) fn reopen_opening_route(
         &self,
         route: &LifecycleRoute,

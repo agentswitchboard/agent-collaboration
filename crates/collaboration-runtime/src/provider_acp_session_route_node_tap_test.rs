@@ -13,8 +13,8 @@ use codex_router_test_support::node_taps::{
 };
 use collaboration_contracts::{
     CommandFailure, CommandFuture, CreateSessionCommand, PromptSessionCommand, QueueInputCommand,
-    QueuedSessionInput, SessionCommandPort, SessionEventHub, SessionSteerOutcome,
-    SessionTargetCommand, SessionTurnHandle, SetSessionSettingCommand, SteerSessionCommand,
+    QueuedSessionInput, SessionCommandPort, SessionSteerOutcome, SessionTargetCommand,
+    SessionTurnHandle, SetSessionSettingCommand, SteerSessionCommand,
 };
 use message_board::{Identity, SessionRef};
 use serde_json::{Value, json};
@@ -173,10 +173,11 @@ impl RouteHarness {
             .await
             .expect("inventory");
         let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-        let hub = Arc::new(ProviderSessionEventHub::new(
+        let (hub, joined) = collaboration_service::provider_hub_fixture(
             Arc::new(AsyncMutex::new(store)),
             clock.clone(),
-        ));
+            256,
+        );
         for event in [
             SessionEvent::CapabilitiesChanged {
                 capabilities: CapabilityReport::default(),
@@ -199,7 +200,7 @@ impl RouteHarness {
         let route = ProviderAcpSessionRoute::new(
             session.endpoint.clone(),
             Arc::clone(&commands) as Arc<dyn SessionCommandPort>,
-            Arc::clone(&hub) as Arc<dyn SessionEventHub>,
+            joined,
             clock,
         );
         tokio::spawn(Box::new(route).run(

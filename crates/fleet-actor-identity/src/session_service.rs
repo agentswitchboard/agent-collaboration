@@ -116,7 +116,7 @@ where
             SessionKind::Delegate { parent } => {
                 let (machine_id, enrollment_id) = self
                     .repository
-                    .ordinary_parent(session, &parent)
+                    .direct_parent(session, &parent)
                     .await?
                     .ok_or_else(|| corrupt("actor_delegates.parent_session_id"))?;
                 Ok(SessionAvailability::Live(LiveSessionFacts::Delegate {

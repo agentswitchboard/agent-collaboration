@@ -3,7 +3,9 @@
 //! SQL on the admission revision tuple and the caller's live standing (the
 //! session-liveness fence), so a replay, a lost race, a revoked session or a
 //! moved revision arms nothing. Settling lives in `tool_settlement`.
-use super::caller_standing::{McpCallerIdentity, VerifiedMcpCaller, read_caller_standing};
+use super::caller_standing::{
+    McpCallerIdentity, VerifiedMcpCaller, live_router_run, read_caller_standing,
+};
 use super::catalog_rows::ConnectorRow;
 use super::control_plane::{Committed, McpControlPlane, plan_due_entry};
 use super::intent_digest::CanonicalIntent;
@@ -12,7 +14,7 @@ use super::policy_evaluator::{AdmissionRevisions, PolicyVerdict};
 use super::sql_columns::{integer_value, text_value};
 use super::tool_approval_rows::{ToolApprovalRow, read_tool_approval};
 use super::tool_approval_writes::plan_tool_approval_change;
-use super::workspace_policy_rows::read_attachment;
+use super::workspace_policy_rows::{AttachmentRow, read_attachment};
 use central_link_protocol::mcp_control_plane_rpc::{
     ArmedDispatch, McpCallerProvenance, McpPortalRefusal, McpPortalReply,
 };
@@ -35,6 +37,28 @@ use workspace_rules::mcp_tool_approval_machine::{
     McpToolApprovalEvent, McpToolApprovalMachine, McpToolApprovalOutcomeError,
     McpToolApprovalRefusal, McpToolApprovalStatus,
 };
+
+macro_rules! session_guard {
+    ($run:expr) => {
+        concat!(
+            "UPDATE login_machine_allowances SET updated_at=updated_at
+             WHERE machine_id=? AND workspace_id=? AND state='active' AND allowance_generation=?
+               AND EXISTS (
+                 SELECT 1 FROM actor_machine_sessions s
+                 INDEXED BY sqlite_autoindex_actor_machine_sessions_1
+                 JOIN login_machine_approvals e
+                 INDEXED BY sqlite_autoindex_login_machine_approvals_1
+                   ON e.approval_id=s.current_enrollment_id
+                  AND e.machine_id=s.current_machine_id AND e.state='enrolled'
+                 WHERE s.central_session_id=? AND s.current_machine_id=? AND s.workspace_id=?
+                   AND s.session_state='active' AND s.attachment_generation=?",
+            $run,
+            ")"
+        )
+    };
+}
+#[cfg(test)]
+pub(super) use session_guard;
 
 fn refused(reason: McpPortalRefusal) -> McpPortalReply {
     McpPortalReply::Refused { reason }
@@ -291,14 +315,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             status: armed_status,
             ..operation.clone()
         };
-        let mut statements = Vec::new();
-        statements.extend(self.admission_guards(
-            &caller,
-            &approval.revisions,
-            &assessed.connector,
-            &operation,
-        )?);
-        statements.extend(plan_tool_approval_change(&consumed, now)?);
+        let mut statements = Vec::from(plan_tool_approval_change(&consumed, now)?);
         statements.push(plan_operation_change(&operation, &armed.status, None, now)?);
         statements.extend(plan_due_entry(
             DueKind::McpToolApproval,
@@ -306,16 +323,17 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             None,
             now,
         )?);
-        statements.extend(self.operation_due(&armed, now)?);
-        statements.push(self.audit(
-            &armed,
-            McpAuditActorKind::System,
-            None,
-            &assessed.attachment,
-            McpAuditOutcome::Armed,
-            now,
-        )?);
-        match self.commit(statements, true).await? {
+        match self
+            .commit_arming(
+                &caller,
+                &approval.revisions,
+                (&assessed.connector, &assessed.attachment),
+                &armed,
+                statements,
+                now,
+            )
+            .await?
+        {
             Committed::Applied => Ok(McpPortalReply::Armed {
                 dispatch: Box::new(armed_dispatch(
                     self.organization,
@@ -333,6 +351,29 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
                 _ => refused(McpPortalRefusal::StaleAdmission),
             }),
         }
+    }
+
+    /// Both direct and approved dispatches commit the same admission checks,
+    /// operation writes, due projection and audit in one transaction.
+    pub(super) async fn commit_arming(
+        &self,
+        caller: &VerifiedMcpCaller,
+        revisions: &AdmissionRevisions,
+        (connector, attachment): (&ConnectorRow, &AttachmentRow),
+        armed: &OperationRow,
+        writes: Vec<GuardedStatement>,
+        now: Timestamp,
+    ) -> Result<Committed, StoreFailure> {
+        let mut statements = self.admission_guards(caller, revisions, connector, armed)?;
+        statements.extend(writes);
+        statements.extend(self.operation_due(armed, now)?);
+        let actor = if armed.approval.is_some() {
+            McpAuditActorKind::System
+        } else {
+            McpAuditActorKind::Caller
+        };
+        statements.push(self.audit(armed, actor, None, attachment, McpAuditOutcome::Armed, now)?);
+        self.commit(statements, true).await
     }
 
     /// No-op guards that fail the arming batch unless every admission
@@ -375,7 +416,9 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         }
         guards.push(match &caller.identity {
             McpCallerIdentity::Person { person_id } => exact(
-                "UPDATE workspace_members SET updated_at=updated_at WHERE workspace_id=? AND person_id=? AND state='active' AND membership_generation=?",
+                "UPDATE workspace_members SET updated_at=updated_at
+                 WHERE workspace_id=? AND person_id=? AND state='active'
+                   AND membership_generation=?",
                 vec![
                     text_value(&caller.workspace),
                     text_value(person_id),
@@ -385,20 +428,32 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             McpCallerIdentity::MachineSession {
                 central_session_id,
                 machine_id,
-                ..
-            } => exact(
-                "UPDATE login_machine_allowances SET updated_at=updated_at WHERE machine_id=? AND workspace_id=? AND state='active' AND allowance_generation=? AND EXISTS (SELECT 1 FROM actor_machine_sessions WHERE central_session_id=? AND current_machine_id=? AND workspace_id=? AND session_state='active')",
-                vec![
+                router_run_id,
+            } => {
+                let generation = revisions
+                    .attachment_generation
+                    .filter(|generation| *generation >= 1)
+                    .ok_or_else(|| corrupt("admission_revisions.attachment_generation"))?;
+                let mut args = vec![
                     text_value(machine_id),
                     text_value(&caller.workspace),
                     integer_value(revisions.membership_generation, "allowance_generation")?,
                     text_value(central_session_id),
                     text_value(machine_id),
                     text_value(&caller.workspace),
-                ],
-            ),
+                    integer_value(generation, "attachment_generation")?,
+                ];
+                let sql = if let Some(run) = router_run_id {
+                    args.extend([text_value(run), text_value(self.organization.as_str())]);
+                    session_guard!(live_router_run!())
+                } else {
+                    session_guard!("")
+                };
+                exact(sql, args)
+            }
             McpCallerIdentity::WorkspaceBot { bot_id } => exact(
-                "UPDATE actor_workspace_bots SET updated_at=updated_at WHERE bot_id=? AND workspace_id=? AND bot_state='active'",
+                "UPDATE actor_workspace_bots SET updated_at=updated_at
+                 WHERE bot_id=? AND workspace_id=? AND bot_state='active'",
                 vec![text_value(bot_id), text_value(&caller.workspace)],
             ),
         });

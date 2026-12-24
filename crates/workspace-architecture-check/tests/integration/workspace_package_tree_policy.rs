@@ -1,8 +1,11 @@
 //! Package-scoped native and Wasm checks for backend and runtime dependencies.
 use super::{
-    CENTRAL_WORKER, FLEET_ACCESS, FLEET_DIRECTORY, FLEET_ENGINE, FLEET_MAIL, FLEET_NOTICES,
-    FLEET_PURE_CRATES, FLEET_SCHEDULES, FLEET_TIMER_POLICY, FLEET_WAKES, LENT_TRANSACTION,
-    PURE_CRATES, REQUEST_LOG, SESSION_READ_CRATES, TIMER_CRATES, WORKSPACE_SERVICE, is_effectful,
+    ACCOUNT_CONTRACTS, ACCOUNT_CONTROLLER, ACCOUNT_MACHINES, ACCOUNT_STORE, CENTRAL_WORKER,
+    CLAUDE_ACCOUNT_ADAPTER, CREDENTIAL_CUSTODY, CURSOR_ACCOUNT_ADAPTER, FLEET_ACCESS,
+    FLEET_DIRECTORY, FLEET_ENGINE, FLEET_MAIL, FLEET_NOTICES, FLEET_PURE_CRATES, FLEET_SCHEDULES,
+    FLEET_TIMER_POLICY, FLEET_WAKES, GROK_ACCOUNT_ADAPTER, LENT_TRANSACTION, PURE_CRATES,
+    REQUEST_LOG, SESSION_EVENTS, SESSION_READ_CRATES, SESSION_STORE, SESSION_STORE_CONTRACTS,
+    TIMER_CRATES, WORKSPACE_SERVICE, is_effectful,
 };
 use std::{collections::BTreeSet, path::Path, process::Command};
 
@@ -33,6 +36,12 @@ pub(in crate::crate_layers) fn check_workspace_package_trees(
         .chain(SESSION_READ_CRATES)
         .map(|(package_name, _)| package_name)
         .chain([
+            SESSION_EVENTS.0,
+            ACCOUNT_CONTROLLER.0,
+            CREDENTIAL_CUSTODY.0,
+            CLAUDE_ACCOUNT_ADAPTER.0,
+            GROK_ACCOUNT_ADAPTER.0,
+            CURSOR_ACCOUNT_ADAPTER.0,
             LENT_TRANSACTION,
             FLEET_ACCESS,
             FLEET_ENGINE,
@@ -71,9 +80,10 @@ pub(super) fn check_package_targets(
             | FLEET_WAKES
             | FLEET_SCHEDULES
             | FLEET_TIMER_POLICY
-    ) || FLEET_PURE_CRATES
-        .iter()
-        .any(|(dependency_name, _)| *dependency_name == package_name)
+    ) || [ACCOUNT_CONTRACTS.0, ACCOUNT_MACHINES.0].contains(&package_name)
+        || FLEET_PURE_CRATES
+            .iter()
+            .any(|(dependency_name, _)| *dependency_name == package_name)
         || SESSION_READ_CRATES
             .iter()
             .any(|(name, _)| *name == package_name)
@@ -100,7 +110,11 @@ pub(super) fn check_package_tree(
         "-p",
         package_name,
         "-e",
-        "normal,build",
+        if package_name == SESSION_EVENTS.0 {
+            "normal,build,dev"
+        } else {
+            "normal,build"
+        },
         "--prefix",
         "none",
         "--format",
@@ -145,6 +159,16 @@ pub(super) fn check_package_tree_output(
     allowed_support_packages: &[&str],
     package_name: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if [
+        SESSION_EVENTS.0,
+        CREDENTIAL_CUSTODY.0,
+        CLAUDE_ACCOUNT_ADAPTER.0,
+    ]
+    .contains(&package_name)
+        && dependency_tree.split_whitespace().next() != Some(package_name)
+    {
+        return Err(format!("missing {package_name} dependency tree root").into());
+    }
     let private_read_root = SESSION_READ_CRATES
         .iter()
         .any(|(name, _)| *name == package_name);
@@ -154,8 +178,77 @@ pub(super) fn check_package_tree_output(
         let Some(dependency_name) = package_identity.split_whitespace().next() else {
             continue;
         };
+        if package_name == SESSION_EVENTS.0 {
+            if [SESSION_STORE.0, SESSION_STORE_CONTRACTS.0].contains(&dependency_name) {
+                return Err(
+                    format!("{package_name} reaches forbidden package {dependency_name}").into(),
+                );
+            }
+            continue;
+        }
+        if [GROK_ACCOUNT_ADAPTER.0, CURSOR_ACCOUNT_ADAPTER.0].contains(&package_name) {
+            let features = parse_cargo_tree_features(enabled_features);
+            if dependency_name.starts_with("codex-router-")
+                || dependency_name == "acp-provider-adapters"
+                || (dependency_name != package_name
+                    && dependency_name.ends_with("-account-adapter"))
+                || (dependency_name == CREDENTIAL_CUSTODY.0
+                    && (features.contains("keychain-test-guard")
+                        || features.contains("test-support")))
+            {
+                return Err(format!(
+                    "{package_name} reaches forbidden dependency or feature {package_line}"
+                )
+                .into());
+            }
+            continue;
+        }
+        if package_name == CREDENTIAL_CUSTODY.0 {
+            let features = parse_cargo_tree_features(enabled_features);
+            if matches!(
+                dependency_name,
+                "codex-router-secret-store" | "codex-router-proxy" | "ring" | "sha2" | "tokio"
+            ) || dependency_name.starts_with("sqlx")
+                || features.contains("keychain-test-guard")
+                || features.contains("test-support")
+            {
+                return Err(
+                    format!("forbidden custody dependency or features: {package_line}").into(),
+                );
+            }
+            continue;
+        }
+        if package_name == CLAUDE_ACCOUNT_ADAPTER.0 {
+            check_claude_adapter_line(package_line, dependency_name, enabled_features)?;
+            continue;
+        }
         if private_read_root {
             check_session_read_tree_features(package_name, dependency_name, enabled_features)?;
+        }
+        if [
+            ACCOUNT_CONTRACTS.0,
+            ACCOUNT_MACHINES.0,
+            ACCOUNT_CONTROLLER.0,
+        ]
+        .contains(&package_name)
+            && (matches!(dependency_name, "fleet-identity-protocol" | "message-board")
+                || dependency_name == ACCOUNT_STORE.0
+                || matches!(
+                    dependency_name,
+                    "switchboard-session-store" | "sqlx" | "collaboration-protocol"
+                )
+                || dependency_name.starts_with("sqlx-")
+                || dependency_name.starts_with("codex-router-")
+                || dependency_name.contains("harness")
+                || dependency_name.ends_with("-adapter")
+                || dependency_name.ends_with("-adapters"))
+        {
+            return Err(format!("BD1: {package_name} reaches {dependency_name}").into());
+        }
+        // The controller composes RuntimeClock, whose native implementation uses Tokio.
+        // Only the two portable account crates have the pure and Wasm obligations.
+        if package_name == ACCOUNT_CONTROLLER.0 {
+            continue;
         }
         if package_name == LENT_TRANSACTION {
             if dependency_name.starts_with("sqlx-") && dependency_name != "sqlx-core" {
@@ -202,6 +295,38 @@ pub(super) fn check_package_tree_output(
             .into());
         }
         return Err(format!("BD2: pure rules transitively reach {dependency_name}").into());
+    }
+    Ok(())
+}
+
+fn check_claude_adapter_line(
+    package_line: &str,
+    dependency_name: &str,
+    enabled_features: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let features = parse_cargo_tree_features(enabled_features);
+    if matches!(
+        dependency_name,
+        "codex-router-proxy"
+            | "codex-router-secret-store"
+            | "codex-router-host"
+            | "claude-sdk-harness"
+            | "acp-client-runtime"
+            | "acp-provider-adapters"
+            | "codex-account-adapter"
+            | "fleet-identity-protocol"
+            | "message-board"
+            | "ring"
+            | "sha2"
+    ) || dependency_name == ACCOUNT_STORE.0
+        || dependency_name == ACCOUNT_CONTROLLER.0
+        || dependency_name.starts_with("sqlx")
+        || features.contains("keychain-test-guard")
+        || features.contains("test-support")
+    {
+        return Err(
+            format!("forbidden Claude adapter dependency or features: {package_line}").into(),
+        );
     }
     Ok(())
 }

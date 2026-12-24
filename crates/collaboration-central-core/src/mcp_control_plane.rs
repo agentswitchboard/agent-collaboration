@@ -7,6 +7,9 @@
 //! transaction. No upstream secret is ever stored here (D4).
 mod caller_standing;
 mod catalog_rows;
+mod connect_grant_redemption;
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub mod connect_grant_scenario;
 mod control_plane;
 mod due_sweeps;
 mod governance_attachments;
@@ -49,6 +52,8 @@ mod call_eligibility_test;
 mod call_fixtures;
 #[cfg(test)]
 mod catalog_revision_test;
+#[cfg(test)]
+mod connect_grant_redemption_test;
 #[cfg(test)]
 mod due_sweeps_test;
 #[cfg(test)]

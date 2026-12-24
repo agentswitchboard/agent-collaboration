@@ -25,7 +25,7 @@ type PersistedResult = (
 impl SupervisorInner {
     pub(super) async fn settle_late_dispatch_mark(
         &self,
-        store: &mut switchboard_session_store::ProviderOperationStore,
+        store: &mut dyn switchboard_session_store_contracts::SessionStoreGuard,
         operation: &OperationId,
         failure: &ConversationOperationFailure,
         live: &LiveOperation,
@@ -50,7 +50,7 @@ impl SupervisorInner {
 
     pub(super) async fn preserve_operation_residue(
         &self,
-        store: &mut switchboard_session_store::ProviderOperationStore,
+        store: &mut dyn switchboard_session_store_contracts::SessionStoreGuard,
         operation: &OperationId,
         live: &LiveOperation,
     ) {
@@ -65,13 +65,13 @@ impl SupervisorInner {
 
     async fn write_terminal_failure(
         &self,
-        store: &mut switchboard_session_store::ProviderOperationStore,
+        store: &mut dyn switchboard_session_store_contracts::SessionStoreGuard,
         operation: &OperationId,
         failure: &ConversationOperationFailure,
         reconciliation: ProviderReconciliationState,
     ) -> Result<
         switchboard_session_store_contracts::ProviderOperationRecord,
-        switchboard_session_store::ProviderOperationStoreError,
+        switchboard_session_store_contracts::SessionStoreError,
     > {
         let row = store
             .record_terminal(
@@ -163,7 +163,7 @@ impl SupervisorInner {
                 };
                 let mut store = self.store.lock().await;
                 match crate::provider_operation_settlement::persist_provider_success(
-                    &mut store,
+                    store.as_mut(),
                     &operation_id,
                     target.as_ref(),
                     session_record.as_deref(),
@@ -181,7 +181,7 @@ impl SupervisorInner {
                         (Ok(settlement), Retention::Settled)
                     }
                     Err(_) => {
-                        let durable = durable_stage(&mut store, &operation_id).await;
+                        let durable = durable_stage(store.as_mut(), &operation_id).await;
                         (
                             Err(applied_unsaved(operation_id.clone(), target, durable)),
                             Retention::PersistenceFailed,
@@ -237,7 +237,7 @@ impl SupervisorInner {
                                 let preserve = async {
                                     let mut store = self.store.lock().await;
                                     self.preserve_operation_residue(
-                                        &mut store,
+                                        store.as_mut(),
                                         &operation_id,
                                         &live,
                                     )
@@ -267,7 +267,7 @@ impl SupervisorInner {
                     .await
                     .is_err()
                 {
-                    let durable = durable_stage(&mut store, &operation_id).await;
+                    let durable = durable_stage(store.as_mut(), &operation_id).await;
                     (
                         Err(applied_unsaved(
                             operation_id.clone(),
@@ -390,17 +390,22 @@ impl SupervisorInner {
             false
         };
         if target_record_failed {
-            let durable = durable_stage(&mut store, operation_id).await;
+            let durable = durable_stage(store.as_mut(), operation_id).await;
             (
                 Err(applied_unsaved(operation_id.clone(), target, durable)),
                 Retention::PersistenceFailed,
             )
         } else if self
-            .write_terminal_failure(&mut store, operation_id, &operation_failure, reconciliation)
+            .write_terminal_failure(
+                store.as_mut(),
+                operation_id,
+                &operation_failure,
+                reconciliation,
+            )
             .await
             .is_err()
         {
-            let durable = durable_stage(&mut store, operation_id).await;
+            let durable = durable_stage(store.as_mut(), operation_id).await;
             (
                 Err(failure_unsaved(operation_failure, durable)),
                 Retention::PersistenceFailed,
@@ -414,7 +419,7 @@ impl SupervisorInner {
 /// The durable stage an operation's row still has after a failed write;
 /// none when the row can't be read either.
 async fn durable_stage(
-    store: &mut switchboard_session_store::ProviderOperationStore,
+    store: &mut dyn switchboard_session_store_contracts::SessionStoreGuard,
     operation_id: &OperationId,
 ) -> Option<ProviderOperationStage> {
     store

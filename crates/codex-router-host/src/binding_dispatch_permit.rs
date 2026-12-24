@@ -16,8 +16,8 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
-use switchboard_session_store::ProviderOperationStoreError;
 use switchboard_session_store_contracts::ProviderOperationRecord;
+use switchboard_session_store_contracts::SessionStoreError;
 use tokio::sync::{OnceCell, watch};
 use uuid::Uuid;
 
@@ -91,7 +91,7 @@ impl BindingUncertainty {
         &self,
         operation: &OperationId,
         target: Option<SessionRef>,
-        observed: Result<Option<ProviderOperationRecord>, ProviderOperationStoreError>,
+        observed: Result<Option<ProviderOperationRecord>, SessionStoreError>,
     ) {
         match observed {
             Ok(Some(row)) => self.refresh_durable_row(&row, None),

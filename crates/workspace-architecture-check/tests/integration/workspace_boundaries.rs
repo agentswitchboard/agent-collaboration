@@ -13,7 +13,8 @@ use workspace_package_tree_policy::{
 };
 
 use super::session_owner_layers::{
-    SESSION_EVENTS, SESSION_READ_SERVICE, SESSION_REGISTRATION, SESSION_STORE,
+    SESSION_COMMAND_SERVICE, SESSION_EVENTS, SESSION_READ_SERVICE, SESSION_REGISTRATION,
+    SESSION_STORE, SESSION_STORE_CONTRACTS,
 };
 
 #[path = "link_reachability.rs"]
@@ -198,8 +199,83 @@ const APPROVAL_HOLDER: (&str, &[&str]) = (
     ],
 );
 
-const PURE_CRATES: [(&str, &[&str]); 12] = [
+const MANAGED_ACCOUNT_EDGES: &[&str] = &[
+    "router-clock",
+    "state-machine-core",
+    ACCOUNT_CONTRACTS.0,
+    ACCOUNT_MACHINES.0,
+    CREDENTIAL_CUSTODY.0,
+    "workspace-ids",
+];
+pub(super) const GROK_ACCOUNT_ADAPTER: (&str, &[&str]) =
+    ("grok-account-adapter", MANAGED_ACCOUNT_EDGES);
+pub(super) const CURSOR_ACCOUNT_ADAPTER: (&str, &[&str]) =
+    ("cursor-account-adapter", MANAGED_ACCOUNT_EDGES);
+
+#[cfg(test)]
+#[path = "grok_cursor_account_boundaries.rs"]
+mod grok_cursor_account_boundaries;
+
+pub(super) const CODEX_ACCOUNT_ADAPTER: (&str, &[&str]) = (
+    "codex-account-adapter",
+    &[
+        "codex-native-integration",
+        "router-clock",
+        "state-machine-core",
+        ACCOUNT_CONTRACTS.0,
+        ACCOUNT_MACHINES.0,
+        "vendor-protocol",
+        "workspace-ids",
+    ],
+);
+
+/// Claude homes, setup-token custody and door fences; it reaches no proxy, Host or SDK harness.
+pub(super) const CLAUDE_ACCOUNT_ADAPTER: (&str, &[&str]) = (
+    "claude-account-adapter",
+    &[
+        "router-clock",
+        "state-machine-core",
+        ACCOUNT_CONTRACTS.0,
+        ACCOUNT_MACHINES.0,
+        CREDENTIAL_CUSTODY.0,
+        "workspace-ids",
+    ],
+);
+
+pub(super) const ACCOUNT_CONTRACTS: (&str, &[&str]) =
+    ("switchboard-account-contracts", &["workspace-ids"]);
+pub(super) const ACCOUNT_MACHINES: (&str, &[&str]) = (
+    "switchboard-account-machines",
+    &["state-machine-core", ACCOUNT_CONTRACTS.0, "workspace-ids"],
+);
+
+pub(super) const CREDENTIAL_CUSTODY: (&str, &[&str]) = (
+    "switchboard-credential-custody",
+    &[ACCOUNT_CONTRACTS.0, "workspace-ids"],
+);
+
+pub(super) const ACCOUNT_STORE: (&str, &[&str]) = (
+    "switchboard-account-store",
+    &[
+        "sqlite-storage-maintenance",
+        ACCOUNT_CONTRACTS.0,
+        "workspace-ids",
+    ],
+);
+pub(super) const ACCOUNT_CONTROLLER: (&str, &[&str]) = (
+    "switchboard-account-controller",
+    &[
+        "router-clock",
+        ACCOUNT_CONTRACTS.0,
+        ACCOUNT_MACHINES.0,
+        "workspace-ids",
+    ],
+);
+
+const PURE_CRATES: [(&str, &[&str]); 14] = [
     super::session_owner_layers::SESSION_STORE_CONTRACTS,
+    ACCOUNT_CONTRACTS,
+    ACCOUNT_MACHINES,
     ("workspace-ids", &[]),
     (
         "workspace-model",
@@ -267,6 +343,175 @@ pub(super) use checks::{
     check_boundaries, check_declared_session_owner_edges, check_declared_session_read_edges,
     check_harness_layers, is_effectful,
 };
+
+const ACCOUNT_LAYERS: [(&str, &[&str]); 9] = [
+    GROK_ACCOUNT_ADAPTER,
+    CURSOR_ACCOUNT_ADAPTER,
+    CREDENTIAL_CUSTODY,
+    ACCOUNT_CONTRACTS,
+    ACCOUNT_MACHINES,
+    ACCOUNT_STORE,
+    ACCOUNT_CONTROLLER,
+    CODEX_ACCOUNT_ADAPTER,
+    CLAUDE_ACCOUNT_ADAPTER,
+];
+
+#[test]
+fn custody_normal_and_build_trees_exclude_drivers_and_legacy_crypto() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let package = CREDENTIAL_CUSTODY.0;
+    for target in ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] {
+        check_package_tree(&root, package, Some(target)).unwrap();
+    }
+    for forbidden in [
+        "codex-router-proxy",
+        "codex-router-secret-store",
+        "ring",
+        "sha2",
+        "tokio",
+        "sqlx",
+        "sqlx-core",
+    ] {
+        let tree = format!("{package} v1\tdefault\t\nintermediate v2\t\t\n{forbidden} v3\t\t");
+        let error = check_package_tree_output(&tree, &[], package).unwrap_err();
+        assert!(error.to_string().contains(forbidden), "{error}");
+    }
+    for feature in ["keychain-test-guard", "test-support"] {
+        let tree = format!("{package} v1\tdefault,{feature}\t (*)");
+        let error = check_package_tree_output(&tree, &[], package).unwrap_err();
+        assert!(error.to_string().contains(feature), "{error}");
+    }
+}
+
+#[test]
+fn shipping_trees_exclude_custody_test_features() {
+    for package in ["codex-router-cli", "agent-collaboration"] {
+        for target in ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] {
+            let tree = production_tree(package, target);
+            // The Host composes custody, so the check below inspects a real custody node.
+            if package == "codex-router-cli" {
+                assert!(
+                    tree.lines()
+                        .any(|line| line.starts_with(&format!("{} v", CREDENTIAL_CUSTODY.0))),
+                    "{package} {target} must contain {}",
+                    CREDENTIAL_CUSTODY.0
+                );
+            }
+            for line in tree.lines() {
+                let name = line.split_whitespace().next().unwrap();
+                let features = line.split('|').nth(1).unwrap();
+                assert!(
+                    !features
+                        .split(',')
+                        .any(|f| matches!(f, "test-support" | "keychain-test-guard"))
+                        && !name.ends_with("-test-support"),
+                    "{package} {target}: {line}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn production_tree(package: &str, target: &str) -> String {
+    let output = std::process::Command::new(env!("CARGO"))
+        .args([
+            "tree",
+            "--locked",
+            "--offline",
+            "-p",
+            package,
+            "--target",
+            target,
+            "-e",
+            "normal,build",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}|{f}|",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let tree = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(tree.split_whitespace().next(), Some(package));
+    tree
+}
+
+#[test]
+fn account_layers_never_reach_the_proxy() {
+    for (root, _) in ACCOUNT_LAYERS {
+        for kind in [DependencyKind::Normal, DependencyKind::Build] {
+            let err = check_boundaries(&graph(&[(root, "codex-router-proxy", kind)])).unwrap_err();
+            assert!(err.to_string().contains("codex-router-proxy"), "{err}");
+        }
+    }
+}
+
+#[test]
+fn account_layers_reject_drivers_and_adapters_even_through_another_package() {
+    for (root, _) in [ACCOUNT_CONTRACTS, ACCOUNT_MACHINES] {
+        for forbidden in [
+            "fleet-identity-protocol",
+            "message-board",
+            "sqlx",
+            "tokio",
+            "codex-router-proxy",
+            "codex-router-host",
+            "codex-account-adapter",
+            "claude-account-adapter",
+            "sixth-account-adapter",
+            "acp-provider-adapters",
+            "switchboard-harness-contracts",
+        ] {
+            for kind in [DependencyKind::Normal, DependencyKind::Build] {
+                let violation = check_boundaries(&graph(&[(root, forbidden, kind)])).unwrap_err();
+                assert!(violation.to_string().contains(forbidden), "{violation}");
+            }
+            let tree = format!("{root} v1\nintermediate v1\n{forbidden} v1");
+            let violation = check_package_tree_output(&tree, &[], root).unwrap_err();
+            assert!(violation.to_string().contains(forbidden), "{violation}");
+        }
+    }
+}
+
+#[test]
+fn account_controller_accepts_clock_but_rejects_transitive_storage_and_adapters() {
+    let root = ACCOUNT_CONTROLLER.0;
+    for kind in [DependencyKind::Normal, DependencyKind::Build] {
+        let error = graph(&[(root, CODEX_ACCOUNT_ADAPTER.0, kind)])
+            .check_policy()
+            .unwrap_err();
+        assert_eq!(error.destination_name, CODEX_ACCOUNT_ADAPTER.0);
+    }
+    let clock = "router-clock v1\ntokio v1\nruntime-primitives v1";
+    check_package_tree_output(clock, &[], root).unwrap();
+    for forbidden in [
+        "sqlx",
+        "sqlx-core",
+        "sqlx-sqlite",
+        ACCOUNT_STORE.0,
+        "switchboard-session-store",
+        "codex-router-host",
+        "message-board",
+        "fleet-identity-protocol",
+        CODEX_ACCOUNT_ADAPTER.0,
+        "sixth-account-adapter",
+        "switchboard-harness-contracts",
+    ] {
+        let tree = format!("{root} v1\n{clock}\n{forbidden} v1");
+        assert!(
+            check_package_tree_output(&tree, &[], root)
+                .unwrap_err()
+                .to_string()
+                .contains(forbidden)
+        );
+    }
+}
 
 #[test]
 fn pure_package_tree_rejects_effectful_transitive_dependencies() {
@@ -578,6 +823,10 @@ fn proxy_boundary_rejects_direct_and_transitive_normal_and_build_edges() {
 }
 
 #[cfg(test)]
+#[path = "claude_account_boundaries.rs"]
+mod claude_account_boundaries;
+
+#[cfg(test)]
 #[path = "approval_holder_dependency_test.rs"]
 mod approval_holder_dependency_tests;
 
@@ -588,3 +837,59 @@ mod session_read_dependency_tests;
 #[cfg(test)]
 #[path = "session_read_policy.rs"]
 mod session_read_policy;
+
+#[test]
+fn event_readers_cannot_reach_either_store_through_a_normal_or_build_dependency() {
+    for (owner, _) in [
+        SESSION_EVENTS,
+        SESSION_READ_SERVICE,
+        SESSION_COMMAND_SERVICE,
+    ] {
+        for store in [SESSION_STORE.0, SESSION_STORE_CONTRACTS.0] {
+            for kind in [DependencyKind::Normal, DependencyKind::Build] {
+                for edges in [
+                    vec![(owner, store, kind)],
+                    vec![
+                        (owner, "neutral-crate", kind),
+                        ("neutral-crate", store, DependencyKind::Normal),
+                    ],
+                ] {
+                    let violation = check_boundaries(&graph(&edges)).unwrap_err();
+                    assert_eq!(
+                        violation.to_string(),
+                        format!("DEL-10: {owner} reaches {store}")
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn events_dev_edges_refuse_storage_but_allow_log_inspection() {
+    for store in [SESSION_STORE.0, SESSION_STORE_CONTRACTS.0] {
+        let violation = check_boundaries(&graph(&[(SESSION_EVENTS.0, store, DependencyKind::Dev)]))
+            .unwrap_err();
+        assert_eq!(
+            violation.to_string(),
+            format!(
+                "BD1: forbidden Dev dependency {} -> {store}",
+                SESSION_EVENTS.0
+            )
+        );
+    }
+    check_boundaries(&graph(&[(SESSION_EVENTS.0, "sqlx", DependencyKind::Dev)])).unwrap();
+}
+
+#[test]
+fn event_package_tree_requires_its_root_and_rejects_store_even_below_test_support() {
+    let check = |tree: &str| check_package_tree_output(tree, &[], SESSION_EVENTS.0);
+    assert!(check("").is_err());
+    assert!(check("sqlx v1\nswitchboard-session-events v1").is_err());
+    let clean = "switchboard-session-events v1\t\t\ncodex-router-test-support v1\t\t\nsqlx v1\t\t\nswitchboard-session-store-other v1";
+    check(clean).unwrap();
+    for name in [SESSION_STORE.0, SESSION_STORE_CONTRACTS.0] {
+        let error = check(&format!("{clean}\n{name} v1\t\t (*)")).unwrap_err();
+        assert!(error.to_string().contains(name));
+    }
+}

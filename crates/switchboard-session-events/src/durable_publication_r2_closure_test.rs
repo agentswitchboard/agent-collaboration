@@ -41,7 +41,7 @@ pub(super) fn running_baseline(turn_id: &str) -> HubPublicationBaseline {
 pub(super) async fn assistant_texts(fixture: &ClosureFixture) -> Vec<String> {
     fixture
         .hub
-        .typed_items_snapshot(fixture.session.clone())
+        .typed_items_snapshot_live(&fixture.session)
         .await
         .expect("snapshot")
         .items
@@ -461,7 +461,7 @@ async fn f5_superseded_owner_held_at_lookup_or_rollback_never_corrupts_replaceme
     // turn. If the old `TurnEnded` were not fenced, it would clear `current_turn` to `None`.
     let fx1 = ClosureFixture::new(270).await;
     fx1.rebase_and_start("turn-1").await;
-    let held_store = fx1.store.lock().await;
+    let held_lookup = fx1.scope_lookup.hold_lookup().await;
     let old_end = tokio::spawn(fx1.publisher.publish_commit(
         fx1.stamp(3),
         vec![ended("turn-1")],
@@ -487,7 +487,7 @@ async fn f5_superseded_owner_held_at_lookup_or_rollback_never_corrupts_replaceme
         vec![drafted(&m_new, reply("replacement"))],
         0,
     ));
-    drop(held_store);
+    drop(held_lookup);
 
     assert_eq!(
         old_end.await.expect("old end"),

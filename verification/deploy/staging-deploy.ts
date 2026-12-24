@@ -5,10 +5,15 @@ import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { command, fingerprint } from "../machines/owned-process.ts";
-import { decode } from "../exact-json.ts";
+import { decode, decodeAuthoredJson, encode } from "../exact-json.ts";
 import type { Target } from "../declaration.ts";
 import type { Receipt } from "../receipt.ts";
 import { capturedCauseSchema } from "./error-cause.ts";
+import {
+  assertCompleteCloudflarePage,
+  guardStagingMutation,
+  IncompleteListingError,
+} from "./cloudflare-listing-guard.ts";
 
 const inventorySchema = z.object({
   complete: z.literal(true),
@@ -17,7 +22,45 @@ const inventorySchema = z.object({
   versions: z.array(z.unknown()),
   activeWeights: z.array(z.unknown()),
   rawNamespaces: z.array(z.unknown()),
+  existingNames: z.array(z.string()).optional(),
+  rawCloudflarePages: z.array(z.unknown()).optional(),
 });
+export interface StagingDeployMutationGuard {
+  readonly approvedAccountId: string;
+  readonly approvedAccountName?: string;
+  readonly fetchAccounts: () => Promise<readonly { readonly id: string; readonly name?: string }[]>;
+  readonly neverTouchNames: readonly string[];
+  readonly candidateNames: readonly string[];
+}
+const unpaddedName = z
+  .string()
+  .min(1)
+  .refine((value): boolean => value === value.trim());
+const resourceNames = z.array(unpaddedName);
+const mutationGuardSchema = z.object({
+  approvedAccountId: unpaddedName,
+  approvedAccountName: unpaddedName.optional(),
+  fetchAccounts: z.custom<StagingDeployMutationGuard["fetchAccounts"]>(
+    (value): boolean => typeof value === "function",
+  ),
+  neverTouchNames: resourceNames,
+  candidateNames: resourceNames,
+});
+
+function assertValidMutationGuard(guard: unknown): StagingDeployMutationGuard {
+  const parsed = mutationGuardSchema.safeParse(guard);
+  if (!parsed.success) throw new IncompleteListingError("malformedEnvelope");
+  const { approvedAccountName, approvedAccountId, fetchAccounts, neverTouchNames, candidateNames } =
+    parsed.data;
+  return Object.freeze({
+    approvedAccountId,
+    ...(approvedAccountName === undefined ? {} : { approvedAccountName }),
+    fetchAccounts,
+    neverTouchNames: Object.freeze(neverTouchNames),
+    candidateNames: Object.freeze(candidateNames),
+  });
+}
+
 type Inventory = z.infer<typeof inventorySchema>;
 export type DeployOutcome =
   | { readonly kind: "captureIncomplete"; readonly inventory: Inventory }
@@ -28,11 +71,14 @@ export class StagingDeploy {
   readonly declaration: Extract<Target, { kind: "staging" }>["deploy"];
   readonly receipt: Receipt;
   readonly productPin: string;
+  private readonly mutationGuard: StagingDeployMutationGuard;
   constructor(
     declaration: Extract<Target, { kind: "staging" }>["deploy"],
     receipt: Receipt,
     productPin: string,
+    mutationGuard: StagingDeployMutationGuard,
   ) {
+    this.mutationGuard = assertValidMutationGuard(mutationGuard);
     this.declaration = declaration;
     this.receipt = receipt;
     this.productPin = productPin;
@@ -44,11 +90,19 @@ export class StagingDeploy {
       { timeoutSeconds: 60, cwd: this.declaration.cwd },
     );
     if (result.exit !== 0) throw new Error("deployment inventory unavailable");
-    const inventory = inventorySchema.parse(decode(result.stdout));
+    const { rawCloudflarePages, ...inventory } = inventorySchema.parse(decode(result.stdout));
+    // Only the page guard needs numeric counters. Keep exact integers in reconciliation
+    // snapshots and discard the potentially sensitive envelopes before saving.
+    for (const page of rawCloudflarePages ?? []) {
+      assertCompleteCloudflarePage(decodeAuthoredJson(encode(page)), z.unknown(), {
+        requireResultInfo: true,
+      });
+    }
     if (inventory.productPin !== this.productPin) throw new Error("inventory pin differs");
     return inventory;
   }
   async run(): Promise<DeployOutcome> {
+    const guard = assertValidMutationGuard(this.mutationGuard);
     if (
       (await fingerprint(this.declaration.executable.path)) !==
         this.declaration.executable.sha256 ||
@@ -58,6 +112,19 @@ export class StagingDeploy {
     const invocation = randomUUID();
     const before = await this.inventory();
     await this.receipt.save(`deployment-${invocation}-before.json`, before);
+    if (before.existingNames === undefined) throw new IncompleteListingError("malformedEnvelope");
+    const accountsListing = await guard.fetchAccounts().catch((error: unknown): never => {
+      if (error instanceof IncompleteListingError) throw error;
+      throw new IncompleteListingError("httpError");
+    });
+    return guardStagingMutation({
+      ...guard,
+      accountsListing,
+      existingNames: before.existingNames,
+      onMutate: (): Promise<DeployOutcome> => this.deployAndReconcile(invocation, before),
+    });
+  }
+  private async deployAndReconcile(invocation: string, before: Inventory): Promise<DeployOutcome> {
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       const preload = fileURLToPath(new URL("./capture-cause.ts", import.meta.url));
       const environment = {

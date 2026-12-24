@@ -213,7 +213,7 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
     let supervisor = Arc::new(
         ExternalProviderSupervisor::new(
             vec![provider.into_binding(binding.clone())],
-            store,
+            store.clone(),
             clock.clone(),
         )
         .expect("supervisor"),
@@ -268,6 +268,7 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
             .expect("credentials store"),
     ));
     supervisor.require_central_start_authority(
+        store.clone(),
         mac.system.central_calls(),
         KeychainDataKeyCustody::with_keychain(
             enrolled.root().join("secrets"),

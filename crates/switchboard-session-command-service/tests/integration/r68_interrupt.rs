@@ -5,6 +5,7 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
+use switchboard_session_calls::{AppendStagePieceRequest, RequestStatusResponse};
 use switchboard_session_calls::{
     BeginStageRequest, CommandEnding, CommandResponse, FinalizeStageRequest, PromptSettings,
     ReadContractVersion, RequestStatusOutcome, StageResponse, StagedVerb,
@@ -17,7 +18,7 @@ use switchboard_session_payloads::{
     ItemOrder,
 };
 use switchboard_session_ports::SessionCommandPort;
-use workspace_ids::CentralSessionId;
+use workspace_ids::{CentralSessionId, PersonId, RequestId};
 
 use crate::support::command_rig::{
     Rig, auto, driver, interrupt, person, session_key, turn, workspace,
@@ -153,32 +154,7 @@ async fn a_stop_retires_an_open_stage_whose_later_finalize_starts_no_turn() {
     let session = rig.add_session("staged-stop", Some(&workspace(1))).await;
     let named = turn("turn-staged");
     rig.agent.begin_turn(named.clone());
-    let body = "a long paste";
-    let begun = rig
-        .service
-        .begin_stage(
-            &sender,
-            BeginStageRequest {
-                address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
-                request_id: rig.new_request_id(),
-                display_alias: None,
-                sender_sequence: None,
-                expires_at_ms: rig.now_ms() + 60_000,
-                verb: StagedVerb::Auto,
-                settings: PromptSettings::unchanged(),
-                encoded_len: NonZeroU64::new(u64::try_from(body.len()).expect("length"))
-                    .expect("length"),
-                sha256_hex: sha256_hex(body.as_bytes()),
-                media_type: "text/plain".to_owned(),
-                name: "paste.txt".to_owned(),
-                is_text: true,
-            },
-        )
-        .await;
-    let StageResponse::Staging { stage_id, .. } = begun else {
-        panic!("expected staging, got {begun:?}");
-    };
+    let (stage_id, _) = open_stage(&rig, &sender, &session, rig.new_request_id()).await;
     rig.ending(
         &sender,
         rig.command(&session, &rig.new_request_id(), interrupt(&named)),
@@ -211,6 +187,148 @@ async fn a_stop_retires_an_open_stage_whose_later_finalize_starts_no_turn() {
     );
 }
 
+async fn open_stage(
+    rig: &Rig,
+    sender: &switchboard_session_ports::VerifiedReadPrincipal,
+    session: &crate::support::command_rig::TestSession,
+    request_id: RequestId,
+) -> (switchboard_session_payloads::StageId, &'static str) {
+    let body = "a long paste";
+    let begun = rig
+        .service
+        .begin_stage(
+            sender,
+            BeginStageRequest {
+                address: session.address.clone(),
+                read_version: ReadContractVersion::FIRST,
+                request_id,
+                display_alias: None,
+                sender_sequence: None,
+                expires_at_ms: rig.now_ms() + 60_000,
+                verb: StagedVerb::Auto,
+                settings: PromptSettings::unchanged(),
+                encoded_len: NonZeroU64::new(u64::try_from(body.len()).expect("length"))
+                    .expect("length"),
+                sha256_hex: sha256_hex(body.as_bytes()),
+                media_type: "text/plain".to_owned(),
+                name: "paste.txt".to_owned(),
+                is_text: true,
+            },
+        )
+        .await;
+    let StageResponse::Staging { stage_id, .. } = begun else {
+        panic!("expected staging, got {begun:?}");
+    };
+    (stage_id, body)
+}
+
+#[tokio::test]
+async fn another_driver_cannot_retire_an_open_upload() {
+    check_open_upload(
+        person(1),
+        person(2),
+        crate::support::command_rig::request_id(1),
+    )
+    .await;
+}
+
+async fn check_open_upload(owner: PersonId, other: PersonId, request: RequestId) {
+    let rig = Rig::open().await;
+    let sender = driver(owner, &workspace(1));
+    let stranger = driver(other, &workspace(1));
+    let session = rig.add_session("private-upload", Some(&workspace(1))).await;
+    let (stage_id, body) = open_stage(&rig, &sender, &session, request.clone()).await;
+    let appended = rig
+        .service
+        .append_stage_piece(
+            &sender,
+            AppendStagePieceRequest {
+                address: session.address.clone(),
+                read_version: ReadContractVersion::FIRST,
+                stage_id: stage_id.clone(),
+                offset: 0,
+                piece: body.to_owned(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(appended, StageResponse::Staging { .. }),
+        "{appended:?}"
+    );
+
+    let status = rig.status(&stranger, &session, &request).await;
+
+    assert_eq!(status, RequestStatusResponse::Refused);
+    assert!(
+        rig.writer
+            .request_events(&session.key, request.as_str())
+            .await
+            .expect("events")
+            .is_empty()
+    );
+    let finalized = rig
+        .service
+        .finalize_stage(
+            &sender,
+            FinalizeStageRequest {
+                address: session.address.clone(),
+                read_version: ReadContractVersion::FIRST,
+                stage_id,
+            },
+        )
+        .await;
+    assert!(
+        matches!(
+            finalized,
+            CommandResponse::Answered {
+                ending: CommandEnding::Started { .. },
+                ..
+            }
+        ),
+        "{finalized:?}"
+    );
+}
+
+fn distinct_drivers_and_request(case: &hegel::TestCase) -> (PersonId, PersonId, RequestId) {
+    // Draw all variable bits of UUIDv7, preserving only its version and variant.
+    let draw_id = || {
+        let high = case.draw(hegel::generators::integers::<u64>());
+        let low = case.draw(hegel::generators::integers::<u64>());
+        format!(
+            "{:08x}-{:04x}-7{:03x}-{:04x}-{:012x}",
+            high >> 32,
+            (high >> 16) & 0xffff,
+            high & 0xfff,
+            0x8000 | ((low >> 48) & 0x3fff),
+            low & 0xffff_ffff_ffff
+        )
+    };
+    let owner: PersonId = draw_id().parse().expect("owner");
+    let other: PersonId = draw_id().parse().expect("other driver");
+    case.assume(owner != other);
+    (owner, other, draw_id().parse().expect("request"))
+}
+
+#[hegel::test(test_cases = 64)]
+fn only_the_sender_can_query_an_unrecorded_stop(case: hegel::TestCase) {
+    let (owner, other, request) = distinct_drivers_and_request(&case);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(check_unrecorded_stop(owner, other, request));
+}
+
+#[hegel::test(test_cases = 64)]
+fn foreign_status_keeps_the_upload_finalizable(case: hegel::TestCase) {
+    let (owner, other, request) = distinct_drivers_and_request(&case);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(check_open_upload(owner, other, request));
+}
+
 /// A reply too large for a store capped at its current size.
 fn oversized_reply() -> SessionLogEventPayload {
     SessionLogEventPayload::ItemFinished {
@@ -234,6 +352,15 @@ fn oversized_reply() -> SessionLogEventPayload {
 
 #[tokio::test]
 async fn while_the_disk_cannot_write_a_stop_is_sent_once_unrecorded_and_never_repeated() {
+    check_unrecorded_stop(
+        person(1),
+        person(2),
+        crate::support::command_rig::request_id(1),
+    )
+    .await;
+}
+
+async fn check_unrecorded_stop(owner: PersonId, other: PersonId, stop_id: RequestId) {
     let folder = Arc::new(tempfile::tempdir().expect("folder"));
     let mut store = SessionLogStore::open(&folder.path().join("session-log.sqlite"))
         .await
@@ -258,7 +385,8 @@ async fn while_the_disk_cannot_write_a_stop_is_sent_once_unrecorded_and_never_re
     store.cap_file_pages(1).await.expect("cap the file");
     let rig = Rig::open_on_store(Arc::clone(&folder), store).await;
     let session = rig.adopt_session("disk-full").await;
-    let sender = driver(person(1), &workspace(1));
+    let sender = driver(owner, &workspace(1));
+    let stranger = driver(other, &workspace(1));
     let running = turn("turn-disk");
     rig.agent.begin_turn(running.clone());
     let full = rig
@@ -279,10 +407,13 @@ async fn while_the_disk_cannot_write_a_stop_is_sent_once_unrecorded_and_never_re
         rig.writer.recording_health(&key),
         RecordingHealth::Behind(RecordingBehindReason::Full)
     );
-    let stop_id = rig.new_request_id();
     let stop_request = rig.command(&session, &stop_id, interrupt(&running));
 
     let stopped = rig.ending(&sender, stop_request.clone()).await;
+    assert_eq!(
+        rig.status(&stranger, &session, &stop_id).await,
+        RequestStatusResponse::Refused
+    );
     let status = rig.outcome(&sender, &session, &stop_id).await;
     let repeated = rig.ending(&sender, stop_request).await;
     rig.agent.end_turn();

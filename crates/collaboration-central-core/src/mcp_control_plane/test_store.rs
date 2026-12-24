@@ -145,6 +145,32 @@ impl SqliteCentral {
             .unwrap()
     }
 
+    /// SQLite VM instructions spent by every read and batch `call` issues,
+    /// for query-cost proofs. Seeding done before the call is not counted.
+    pub(super) async fn vm_steps<T>(&self, call: impl Future<Output = T>) -> (usize, T) {
+        let steps = std::sync::Arc::new(AtomicUsize::new(0));
+        let meter = steps.clone();
+        self.connection
+            .lock()
+            .await
+            .lock_handle()
+            .await
+            .unwrap()
+            .set_progress_handler(1, move || {
+                meter.fetch_add(1, Ordering::Relaxed);
+                true
+            });
+        let outcome = call.await;
+        self.connection
+            .lock()
+            .await
+            .lock_handle()
+            .await
+            .unwrap()
+            .remove_progress_handler();
+        (steps.load(Ordering::Relaxed), outcome)
+    }
+
     pub(super) fn fail_next_before_commit(&self) {
         self.fail_before_commit.store(true, Ordering::SeqCst);
     }

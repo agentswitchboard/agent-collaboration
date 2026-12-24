@@ -44,6 +44,8 @@ pub struct CommandInputs {
 /// The command owner and the tasks that serve it. It holds the provider supervisor, hub and
 /// store through its adapter, so the Host stops it before it releases them.
 pub struct SessionCommandRuntime {
+    #[cfg(test)]
+    pub(super) watches: switchboard_session_command_service::TurnEndWatches,
     service: SessionCommandService,
     tasks: TaskTracker,
     stop: CancellationToken,
@@ -70,11 +72,21 @@ impl SessionCommandRuntime {
 pub fn compose_session_commands(inputs: CommandInputs) -> SessionCommandRuntime {
     let (turn_ends, turn_end_requests) = turn_end_channel();
     // The hub's typed items carry the agent's output a placed prompt is seen at (R62).
-    let turn_end_requests = turn_end_requests.with_agent_output(Arc::clone(&inputs.providers.hub));
+    let store = Arc::new(switchboard_session_store::SharedSessionStore::new(
+        inputs.providers.store.clone(),
+    ));
+    let hub = Arc::new(collaboration_service::JoinedSessionEventHub::new(
+        inputs.providers.hub,
+        store.clone(),
+    ));
+    let turn_end_requests = turn_end_requests.with_agent_output(hub.clone());
+    #[cfg(test)]
+    let watches = turn_ends.clone();
     let adapter = Arc::new(HostSessionCommandAdapter {
         supervisor: inputs.providers.supervisor,
-        hub: inputs.providers.hub,
-        store: inputs.providers.store,
+        hub,
+        store,
+        restore_store: inputs.providers.store,
         ownership: inputs.providers.delivery.ownership_check(),
         local_owner: inputs.local_owner,
         turn_ends,
@@ -97,6 +109,8 @@ pub fn compose_session_commands(inputs: CommandInputs) -> SessionCommandRuntime 
     tasks.spawn(service.clone().run_stage_sweeper(stop.clone()));
     tasks.spawn(turn_end_requests.run(service.clone(), inputs.writer, stop.clone(), tasks.clone()));
     SessionCommandRuntime {
+        #[cfg(test)]
+        watches,
         service,
         tasks,
         stop,

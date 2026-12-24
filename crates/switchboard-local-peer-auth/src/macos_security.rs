@@ -1,4 +1,4 @@
-use super::{Check, PeerAuthError::Rejected, PeerPolicy, VerifiedPeer};
+use super::{Check, PeerAuthError::Rejected, PeerPolicy, ReleaseVersion, VerifiedPeer};
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::ptr::{null, null_mut};
 type Ref = *const std::ffi::c_void;
@@ -12,7 +12,9 @@ unsafe extern "C" {
     static kSecCodeInfoFlags: Ref;
     fn SecRequirementCreateWithString(text: Ref, flags: u32, out: Output) -> i32;
     static kSecCodeInfoUnique: Ref;
+    static kSecCodeInfoEntitlements: Ref;
     static kSecCodeInfoEntitlementsDict: Ref;
+    static kSecCodeInfoPList: Ref;
     fn SecCodeCopyGuestWithAttributes(host: Ref, attrs: Ref, flags: u32, out: Output) -> i32;
     fn SecCodeCheckValidityWithErrors(code: Ref, flags: u32, req: Ref, error: Output) -> i32;
     fn SecStaticCodeCreateWithPath(url: Ref, flags: u32, out: Output) -> i32;
@@ -32,6 +34,10 @@ unsafe extern "C" {
     fn CFNumberGetValue(n: Ref, kind: isize, out: *mut i64) -> u8;
     fn CFDataGetLength(d: Ref) -> isize;
     fn CFDataGetBytePtr(d: Ref) -> *const Hash;
+    fn CFGetTypeID(value: Ref) -> usize;
+    fn CFDictionaryGetTypeID() -> usize;
+    fn CFStringGetTypeID() -> usize;
+    fn CFStringGetCString(s: Ref, buf: *mut std::ffi::c_char, n: isize, enc: u32) -> u8;
 }
 struct Owned(Ref);
 impl Drop for Owned {
@@ -54,12 +60,33 @@ fn copied(call: impl FnOnce(Output) -> i32) -> Check<Owned> {
 fn require(valid: bool) -> Check<()> {
     valid.then_some(()).ok_or(Rejected)
 }
+const UTF8: u32 = 0x0800_0100;
 fn string(text: &str) -> Check<Owned> {
     #[expect(unsafe_code, reason = "copies UTF-8 slice")]
     unsafe {
         let key = std::ffi::CString::new(text).map_err(|_| Rejected)?;
-        owned(CFStringCreateWithCString(null(), key.as_ptr(), 0x08000100))
+        owned(CFStringCreateWithCString(null(), key.as_ptr(), UTF8))
     }
+}
+/// Reads `CFBundleShortVersionString` from the signing dictionary's
+/// `kSecCodeInfoPList`, which the signature's Info.plist slot seals.
+fn sealed_bundle_version(info: &Owned) -> Check<ReleaseVersion> {
+    let mut text = [0u8; 64];
+    #[expect(unsafe_code, reason = "CF values borrowed from info; text copied")]
+    unsafe {
+        let plist = CFDictionaryGetValue(info.0, kSecCodeInfoPList);
+        require(!plist.is_null() && CFGetTypeID(plist) == CFDictionaryGetTypeID())?;
+        let key = string("CFBundleShortVersionString")?;
+        let raw = CFDictionaryGetValue(plist, key.0);
+        require(!raw.is_null() && CFGetTypeID(raw) == CFStringGetTypeID())?;
+        let (buf, n) = (text.as_mut_ptr().cast(), text.len().cast_signed());
+        require(CFStringGetCString(raw, buf, n, UTF8) != 0)?;
+    }
+    let text = std::ffi::CStr::from_bytes_until_nul(&text).map_err(|_| Rejected)?;
+    text.to_str()
+        .map_err(|_| Rejected)?
+        .parse()
+        .map_err(|_| Rejected)
 }
 fn requirement(id: &str, team: &str) -> Check<Owned> {
     let valid_id = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
@@ -81,7 +108,7 @@ pub fn verify_file(path: &[u8], rule: &PeerPolicy<'_>) -> Check<Hash> {
         let url = owned(CFURLCreateFromFileSystemRepresentation(null(), bytes, n, 0))?;
         let code = copied(|out| SecStaticCodeCreateWithPath(url.0, 0, out))?;
         let req = requirement(rule.identifier, rule.team_id)?;
-        require(SecStaticCodeCheckValidity(code.0, 0, req.0) == 0)?;
+        require(SecStaticCodeCheckValidity(code.0, CHECK_ALL_ARCHITECTURES, req.0) == 0)?;
         signing_identity(&code, false, rule)
     }
 }
@@ -108,11 +135,25 @@ pub fn verify_connected_peer(fd: BorrowedFd<'_>, rule: &PeerPolicy<'_>) -> Check
         Ok(VerifiedPeer { euid, ruid, cdhash })
     }
 }
+const CHECK_ALL_ARCHITECTURES: u32 = 1;
+const CS_VALID: i64 = 0x1;
+const CS_ADHOC: i64 = 0x2;
+const CS_GET_TASK_ALLOW: i64 = 0x4;
+const CS_INVALID_ALLOWED: i64 = 0x20;
+const CS_RUNTIME: i64 = 0x10000;
+const CS_LINKER_SIGNED: i64 = 0x20000;
+const CS_DEBUGGED: i64 = 0x10000000;
+
+const FORBIDDEN_SIG: i64 = CS_ADHOC | CS_LINKER_SIGNED;
+const FORBIDDEN_STATUS: i64 = FORBIDDEN_SIG | CS_GET_TASK_ALLOW | CS_INVALID_ALLOWED | CS_DEBUGGED;
+// Keep runtime-only peers usable until both signing pipelines ship hard and kill.
+const REQUIRED_HARDENED: i64 = CS_RUNTIME;
 fn flags_allowed(signature: i64, status: Option<i64>, hardened: bool) -> bool {
-    let runtime = |word: i64| !hardened || word & 0x10000 != 0;
-    signature & 2 == 0
-        && runtime(signature)
-        && status.is_none_or(|s| s & (1 | 2 | 0x20 | 0x10000000) == 1 && runtime(s))
+    let hardened_ok = |word: i64| !hardened || word & REQUIRED_HARDENED == REQUIRED_HARDENED;
+    signature & FORBIDDEN_SIG == 0
+        && hardened_ok(signature)
+        && status
+            .is_none_or(|s| s & CS_VALID == CS_VALID && s & FORBIDDEN_STATUS == 0 && hardened_ok(s))
 }
 fn signing_identity(code: &Owned, live: bool, rule: &PeerPolicy<'_>) -> Check<Hash> {
     let options = if live { 2 | 8 } else { 2 };
@@ -130,8 +171,12 @@ fn signing_identity(code: &Owned, live: bool, rule: &PeerPolicy<'_>) -> Check<Ha
         let status = live.then(|| number(kSecCodeInfoStatus)).transpose()?;
         require(flags_allowed(sig, status, rule.require_hardened_runtime))?;
         let ent = get(kSecCodeInfoEntitlementsDict);
-        if !ent.is_null() {
+        if ent.is_null() {
+            let raw = get(kSecCodeInfoEntitlements);
+            require(raw.is_null() || CFDataGetLength(raw) == 0)?;
+        } else {
             let mut remaining = CFDictionaryGetCount(ent);
+            require(remaining >= 0)?;
             if !rule.require_empty_entitlements {
                 for (i, key) in rule.allowed_entitlements.iter().enumerate() {
                     if !rule.allowed_entitlements.iter().take(i).any(|k| k == key)
@@ -148,9 +193,15 @@ fn signing_identity(code: &Owned, live: bool, rule: &PeerPolicy<'_>) -> Check<Ha
         let hash = *CFDataGetBytePtr(digest).as_ref().ok_or(Rejected)?;
         let pins = rule.allowed_cdhashes;
         require(pins.is_none_or(|set| set.contains(&hash)))?;
+        if let Some(min) = rule.min_version {
+            require(sealed_bundle_version(&info)? >= min)?;
+        }
         Ok(hash)
     }
 }
+#[cfg(test)]
+#[path = "sealed_bundle_version_test.rs"]
+mod sealed_bundle_version_tests;
 #[cfg(test)]
 #[path = "macos_security_test.rs"]
 mod tests;

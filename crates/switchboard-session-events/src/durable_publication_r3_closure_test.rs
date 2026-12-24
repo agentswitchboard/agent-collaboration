@@ -75,7 +75,7 @@ async fn g2_rollback_restores_awaited_router_echoes_in_original_order() {
 
     let placed_cat = fixture
         .hub
-        .place_router_user_message(
+        .place_router_user_message_live(
             &fixture.session,
             router_prompt("019f0000-0000-7000-8000-00000000c001", "turn-1", "cat"),
         )
@@ -83,7 +83,7 @@ async fn g2_rollback_restores_awaited_router_echoes_in_original_order() {
         .expect("place cat");
     let placed_car = fixture
         .hub
-        .place_router_user_message(
+        .place_router_user_message_live(
             &fixture.session,
             router_prompt("019f0000-0000-7000-8000-00000000c002", "turn-1", "car"),
         )
@@ -123,7 +123,7 @@ async fn g2_rollback_restores_awaited_router_echoes_in_original_order() {
     assert_eq!(
         fixture
             .hub
-            .typed_item_correlation(fixture.session.clone(), &placed_cat.id)
+            .typed_item_correlation_live(&fixture.session, &placed_cat.id)
             .await
             .expect("cat correlation"),
         Some(corr_cat),
@@ -132,7 +132,7 @@ async fn g2_rollback_restores_awaited_router_echoes_in_original_order() {
     assert_eq!(
         fixture
             .hub
-            .typed_item_correlation(fixture.session.clone(), &placed_car.id)
+            .typed_item_correlation_live(&fixture.session, &placed_car.id)
             .await
             .expect("car correlation"),
         Some(corr_car),
@@ -156,7 +156,7 @@ async fn g3_running_rebase_retains_pending_router_echo_while_idle_rebase_clears_
     let prompt_hello = router_prompt("019f0000-0000-7000-8000-00000000c101", "turn-1", "hello");
     let placed = fixture
         .hub
-        .place_router_user_message(&fixture.session, prompt_hello.clone())
+        .place_router_user_message_live(&fixture.session, prompt_hello.clone())
         .await
         .expect("place hello");
     let placed_item = Item {
@@ -227,7 +227,7 @@ async fn g3_running_rebase_retains_pending_router_echo_while_idle_rebase_clears_
     assert_eq!(
         fixture
             .hub
-            .typed_item_correlation(fixture.session.clone(), &placed.id)
+            .typed_item_correlation_live(&fixture.session, &placed.id)
             .await
             .expect("hello correlation"),
         Some(corr_hello),
@@ -280,7 +280,7 @@ async fn g3_running_rebase_retains_pending_router_echo_while_idle_rebase_clears_
     );
     let placed_bye = fixture
         .hub
-        .place_router_user_message(
+        .place_router_user_message_live(
             &fixture.session,
             router_prompt("019f0000-0000-7000-8000-00000000c102", "turn-2", "bye"),
         )
@@ -317,7 +317,7 @@ async fn g3_running_rebase_retains_pending_router_echo_while_idle_rebase_clears_
     assert_eq!(
         fixture
             .hub
-            .typed_item_correlation(fixture.session.clone(), &placed_bye.id)
+            .typed_item_correlation_live(&fixture.session, &placed_bye.id)
             .await
             .expect("cleared bye correlation"),
         None,

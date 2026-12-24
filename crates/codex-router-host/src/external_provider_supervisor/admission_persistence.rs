@@ -49,7 +49,7 @@ impl ExternalProviderSupervisor {
         };
         let eligible = || clock.monotonic_now() < deadline && !reply.is_closed();
         match store
-            .admit_with_target(operation, target, None, live.account, eligible)
+            .admit_with_target(operation, target, None, live.account, Box::new(eligible))
             .await
         {
             Ok(Some(ProviderOperationAdmissionResult::Admitted(record))) => {

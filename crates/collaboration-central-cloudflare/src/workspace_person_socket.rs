@@ -158,12 +158,10 @@ impl CentralObject {
                     .open(runtime, socket, sync_id, scope)
                     .await
             }
-            Ok(PersonLinkReply::ProtocolViolation) => self.pending_mac_calls.close(
-                &self.state,
-                socket,
-                1008,
-                Some("unsupported person frame"),
-            ),
+            Ok(PersonLinkReply::ProtocolViolation { reason }) => {
+                self.pending_mac_calls
+                    .close(&self.state, socket, 1008, Some(reason))
+            }
             Err(_) => {
                 self.pending_mac_calls
                     .close(&self.state, socket, 1011, Some("central unavailable"))

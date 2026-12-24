@@ -31,6 +31,7 @@ pub(super) async fn restore(
     operation: OperationId,
     record: Box<ProviderSessionRecord>,
     via: RestoreVia,
+    claude_load: Option<super::claude_managed_doors::ClaudeLoad>,
 ) -> ProviderOperationCompletion {
     let target = record.target.clone();
     let policy = record.requested_policy.clone();
@@ -83,6 +84,19 @@ pub(super) async fn restore(
         tracing::info!(?answer.attempt, "{warning}");
     }
     let result = match answer.disposition {
+        // Unconfirmed on every other path, the ticket gives the session's place back.
+        RestoreDisposition::Restored { .. }
+            if let Some(Err(error)) = claude_load.map(|load| load.confirm()) =>
+        {
+            Err(failure(
+                ConversationOperationFailureKind::Unavailable,
+                ConversationOperationFailureStage::Settlement,
+                ProviderOperationEffect::Applied,
+                &error.to_string(),
+                operation,
+                Some(target.clone()),
+            ))
+        }
         RestoreDisposition::Restored { .. } => {
             let read_confirmed = |kind| {
                 answer
@@ -405,6 +419,7 @@ pub(super) async fn close(
                     .pool
                     .retire_session(&String::from(target.session_id.clone()));
             }
+            supervisor.inner.on_session_closed(&target);
             Ok(ConversationOperationSettlement::Closed {
                 target: target.clone(),
                 router_closed: outcome == CloseOutcome::RouterOnly,

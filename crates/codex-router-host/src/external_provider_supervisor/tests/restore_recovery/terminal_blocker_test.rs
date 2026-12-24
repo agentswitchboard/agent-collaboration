@@ -10,7 +10,7 @@ async fn a_known_unsent_lane_terminal_releases_its_receipt_fault_blocker() {
     rig.assert_loads(&host).await;
     let faulted = OperationId::generate();
     host.inner
-        .store
+        .fixture_store
         .lock()
         .await
         .fail_next_dispatch_mark_receipt_of(&faulted);

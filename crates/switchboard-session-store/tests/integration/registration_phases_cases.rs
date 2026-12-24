@@ -250,3 +250,97 @@ async fn codex_launch_round_trips_as_registered_without_an_account_pin() -> Test
     );
     Ok(())
 }
+
+#[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "A different winning pin or a silently accepted corrupt row is a test failure."
+)]
+async fn central_and_provider_pins_share_one_winner_across_reopen() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("provider-operations.sqlite");
+    let mut left = ProviderOperationStore::open(&path).await?;
+    let record = record("claude-local", "provider-key")?;
+    let attachment = attachment()?;
+    let binding = ProviderSessionBinding::new(CENTRAL_ID.parse()?);
+    let address = workspace_ids::SessionRef {
+        machine_id: attachment.machine_id.clone(),
+        session_id: binding.central_session_id.as_str().parse()?,
+    };
+    let central = uuid::Uuid::parse_str(address.session_id.as_str())?;
+    let first = uuid::Builder::from_unix_timestamp_millis(1, &[1; 10]).into_uuid();
+    let second = uuid::Builder::from_unix_timestamp_millis(2, &[2; 10]).into_uuid();
+    let target = &record.target;
+    assert!(matches!(
+        left.pin_account_profile_if_absent(target, first).await,
+        Err(ProviderOperationStoreError::NotFound)
+    ));
+    left.record_provider_launch(&record, &attachment, &launch(StoredHarness::Claude))
+        .await?;
+    left.save_provider_registration(target, &attachment, &binding, 20)
+        .await?;
+    assert_eq!(left.account_profile_pin(target).await?, None);
+    assert_eq!(
+        left.account_profile_pin_by_central_session(central).await?,
+        None
+    );
+    let mut right = ProviderOperationStore::open(&path).await?;
+    let (provider_result, central_result) = tokio::join!(
+        left.pin_account_profile_if_absent(target, first),
+        right.pin_account_profile_by_central_session_if_absent(central, second)
+    );
+    let winner = provider_result?;
+    assert!([first, second].contains(&winner));
+    assert_eq!(central_result?, winner);
+    assert_eq!(
+        right.pin_account_profile_if_absent(target, second).await?,
+        winner
+    );
+    assert_eq!(
+        left.pin_account_profile_by_central_session_if_absent(central, first)
+            .await?,
+        winner
+    );
+    left.close().await?;
+    right.close().await?;
+    let mut reopened = ProviderOperationStore::open(&path).await?;
+    assert_eq!(reopened.account_profile_pin(target).await?, Some(winner));
+    assert_eq!(
+        reopened
+            .account_profile_pin_by_central_session(central)
+            .await?,
+        Some(winner)
+    );
+    for bad in [uuid::Uuid::nil(), uuid::Uuid::from_u128(7 << 76)] {
+        assert!(matches!(
+            reopened.pin_account_profile_if_absent(target, bad).await,
+            Err(ProviderOperationStoreError::InvalidRecord)
+        ));
+        assert!(matches!(
+            reopened
+                .pin_account_profile_by_central_session_if_absent(central, bad)
+                .await,
+            Err(ProviderOperationStoreError::InvalidRecord)
+        ));
+        assert!(
+            reopened
+                .account_profile_pin_by_central_session(bad)
+                .await
+                .is_err()
+        );
+    }
+    let mut raw =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path)).await?;
+    sqlx::query("UPDATE provider_session_records SET account_profile_id='00000000-0000-0000-0000-000000000000'").execute(&mut raw).await?;
+    assert!(matches!(
+        reopened.account_profile_pin(target).await,
+        Err(ProviderOperationStoreError::InvalidRecord)
+    ));
+    assert!(matches!(
+        reopened
+            .pin_account_profile_by_central_session_if_absent(central, second)
+            .await,
+        Err(ProviderOperationStoreError::InvalidRecord)
+    ));
+    Ok(())
+}

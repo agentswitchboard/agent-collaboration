@@ -1,9 +1,10 @@
-use super::{ExternalProviderSupervisor, Mutex, ProviderOperationStore};
+use super::{ExternalProviderSupervisor, Mutex};
 use collaboration_contracts::{HubEvent, SessionEventHub};
 use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess};
 use router_clock::ManualClock;
 use session_event_model::{SessionEvent, SessionState};
 use std::sync::Arc;
+use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::ProviderSessionRecord;
 
 #[tokio::test]
@@ -78,10 +79,15 @@ async fn fallback_hub_uses_the_injected_time_for_activity() {
         .publish(board.clone(), event.clone())
         .await
         .expect("publish");
-    let sessions = hub
-        .sessions(board.endpoint.clone())
-        .await
-        .expect("sessions");
+    let sessions = collaboration_service::JoinedSessionEventHub::new(
+        supervisor.inner.owner_hub.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            supervisor.inner.fixture_store.clone(),
+        )),
+    )
+    .sessions(board.endpoint.clone())
+    .await
+    .expect("sessions");
 
     assert_eq!(receipt, HubEvent { sequence: 1, event });
     assert_eq!(sessions.len(), 1);

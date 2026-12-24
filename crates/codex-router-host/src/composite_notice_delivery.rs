@@ -13,6 +13,7 @@ use switchboard_message_custody::handover_notice::{
 /// answers anything but `NotOpen` owns the answer, so a later harness is never asked
 /// about a session an earlier one runs, even while that session is busy.
 pub(crate) struct CompositeManagedNoticePort {
+    fallback: Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
     /// Present only when the Host supervises managed providers.
     managed_acp: Option<Arc<dyn ManagedNoticePort>>,
     codex_app_server: Arc<dyn ManagedNoticePort>,
@@ -20,12 +21,20 @@ pub(crate) struct CompositeManagedNoticePort {
 }
 
 impl CompositeManagedNoticePort {
+    pub(crate) fn with_fallback(
+        mut self,
+        fallback: Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
+    ) -> Self {
+        self.fallback = fallback;
+        self
+    }
     pub(crate) fn new(
         managed_acp: Option<Arc<dyn ManagedNoticePort>>,
         codex_app_server: Arc<dyn ManagedNoticePort>,
         claude_peer: Arc<dyn ManagedNoticePort>,
     ) -> Self {
         Self {
+            fallback: None,
             managed_acp,
             codex_app_server,
             claude_peer,
@@ -34,6 +43,11 @@ impl CompositeManagedNoticePort {
 }
 
 impl ManagedNoticePort for CompositeManagedNoticePort {
+    fn fallback_nudge(
+        &self,
+    ) -> Option<&dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort> {
+        self.fallback.as_deref()
+    }
     fn ready<'a>(
         &'a self,
         target: &'a MailSessionRef,

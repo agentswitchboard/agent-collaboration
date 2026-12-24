@@ -454,17 +454,6 @@ export const rows: InventoryRow[] = [
     fixedBy: "D2",
   },
   {
-    file: `${R}in_folder_allowance.rs`,
-    line: 173,
-    owner: "acp",
-    kind: "content-parser",
-    defines:
-      "covers: reads ToolCallUpdate kind (read, edit, delete, move need locations inside the folders; execute reads rawInput.command and allows a fixed file-utility list) and allow_once picks the single allow_once option (152-169) for the in-folder auto reply",
-    usedBy: [{ part: "N6" }],
-    duplicateGroup: null,
-    disposition: "boundary-encoding",
-  },
-  {
     file: `${R}provider_acp_error_mapping.rs`,
     line: 78,
     owner: "acp",

@@ -1,7 +1,4 @@
-//! The real Claude and Cursor behaviours drive the ACP runtime against a
-//! scripted agent: which mode a new session gets (R3, R5), which folder it is
-//! granted (R4), and which permission requests the Router answers itself
-//! instead of asking (R4, R6).
+//! Claude and Cursor native mode selection, directories and explicit approval dispatch.
 
 #![expect(
     clippy::expect_used,
@@ -22,12 +19,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
-mod cursor_request_shapes;
-
 include!("permission_admission_fixture_cases.rs");
 
 /// Oracle: D1 spec R2 row "Doesn't offer auto, offers acceptEdits" — actual
-/// acceptEdits, reason autoNotOffered, allowance on.
+/// acceptEdits, reason autoNotOffered.
 #[tokio::test]
 async fn claude_offering_only_accept_edits_reports_auto_not_offered() {
     let fixture = Fixture::start(
@@ -56,7 +51,10 @@ async fn claude_offering_only_accept_edits_reports_auto_not_offered() {
             Some(PermissionModeReason::AutoNotOffered)
         )
     );
-    assert_eq!(approvals_asked, 0, "the in-folder edit ran without asking");
+    assert_eq!(
+        approvals_asked, 1,
+        "the harness request reaches approval dispatch"
+    );
     assert_eq!(
         fixture.receipt()["modeRequests"],
         json!([{"sessionId":"fixture-session-1","value":"acceptEdits"}])
@@ -64,8 +62,7 @@ async fn claude_offering_only_accept_edits_reports_auto_not_offered() {
 }
 
 /// Oracle: D1 spec R2 row "Offers neither" and R4 — the starting mode stays,
-/// reason autoNotOffered, and with no confirmed auto realization the
-/// in-folder allowance is off, so an in-folder edit becomes an approval.
+/// reason autoNotOffered. An explicit request still reaches the approval port.
 #[tokio::test]
 async fn claude_offering_neither_keeps_its_mode_with_no_allowance() {
     let fixture = Fixture::start(
@@ -116,8 +113,6 @@ async fn an_agent_that_lands_auto_on_its_fallback_is_reported_from_its_own_answe
         .create(Some(&own), Some("auto"))
         .await
         .expect("created");
-    // R2 "Confirms acceptEdits instead": the accepted fallback turns the
-    // in-folder allowance on, so this edit runs without an approval.
     fixture
         .ask("fixture-session-1", &in_folder_edit(&own))
         .await;
@@ -131,7 +126,10 @@ async fn an_agent_that_lands_auto_on_its_fallback_is_reported_from_its_own_answe
             Some(PermissionModeReason::AgentFellBack)
         )
     );
-    assert_eq!(approvals_asked, 0, "the in-folder edit ran without asking");
+    assert_eq!(
+        approvals_asked, 1,
+        "the harness request reaches approval dispatch"
+    );
     assert_eq!(
         fixture.receipt()["modeRequests"],
         json!([{"sessionId":"fixture-session-1","value":"auto"}])
@@ -151,7 +149,7 @@ async fn bogus_and_foreign_mode_names_are_refused_with_the_accepted_list() {
         ),
         (
             "cursor",
-            Arc::new(CursorAcpBehavior) as Arc<dyn ProviderBehavior>,
+            Arc::new(CursorAcpBehavior),
             "acceptEdits",
             vec!["auto", "agent", "plan", "ask"],
         ),
@@ -244,67 +242,72 @@ async fn each_session_is_granted_only_its_own_scratch_folder() {
     );
 }
 
-/// Oracle: R4/Q3 and R6 — inside the session's own folders the Router allows
-/// once without asking; anything else, including another session's folder,
-/// reaches the approval path and the agent gets that approval's answer.
 #[tokio::test]
-async fn in_folder_actions_are_allowed_and_everything_else_becomes_an_approval() {
-    let fixture = Fixture::start(
-        "cursor",
-        "no-directories",
-        Arc::new(CursorAcpBehavior),
-        ApprovalPortOutcome::Selected {
-            option_id: "reject".to_owned(),
-            note: None,
-        },
-        &[],
-    )
-    .await;
-    let own = fixture.scratch("session-a");
-    let other = fixture.scratch("session-ab");
-    fixture
-        .create(Some(&own), Some("auto"))
-        .await
-        .expect("first");
-    fixture
-        .create(Some(&other), Some("auto"))
-        .await
-        .expect("second");
-    let edit = |path: &Path| json!({"kind":"edit","locations":[{"path":path}]});
-    let shell = |command: String| json!({"kind":"execute","rawInput":{"command":command}});
-    let cases = [
-        (edit(&own.join("note.txt")), false),
-        (edit(&fixture.project.join("src/lib.rs")), false),
-        (shell(format!("rm {}/note.txt", own.display())), false),
-        (edit(&other.join("note.txt")), true),
-        (edit(Path::new("/tmp/d1-outside")), true),
-        (shell("touch /tmp/d1-outside".to_owned()), true),
-    ];
-    let mut expected_asked = 0;
-    let mut expected_answers = Vec::new();
-    for (tool_call, asks) in &cases {
-        fixture.ask("fixture-session-1", tool_call).await;
-        if *asks {
-            expected_asked += 1;
+async fn native_auto_dispatches_all_harness_requests_even_inside_work_roots() {
+    for (profile, behavior) in [
+        ("claude", claude()),
+        (
+            "cursor",
+            Arc::new(CursorAcpBehavior) as Arc<dyn ProviderBehavior>,
+        ),
+    ] {
+        let fixture = Fixture::start(
+            profile,
+            "grants-directories",
+            behavior,
+            ApprovalPortOutcome::Selected {
+                option_id: "reject".to_owned(),
+                note: None,
+            },
+            &[],
+        )
+        .await;
+        let own = fixture.scratch("session-a");
+        let other = fixture.scratch("session-ab");
+        fixture
+            .create(Some(&own), Some("auto"))
+            .await
+            .expect("first");
+        fixture
+            .create(Some(&other), Some("auto"))
+            .await
+            .expect("second");
+        let edit = |path: &Path| json!({"kind":"edit","locations":[{"path":path}]});
+        let shell = |command: String| json!({"kind":"execute","rawInput":{"command":command}});
+        let cases = [
+            json!({"kind":"read","locations":[{"path":own.join("note.txt")}]}),
+            edit(&own.join("note.txt")),
+            json!({"kind":"edit","title":"Write","rawInput":{"file_path":own.join("note.txt"),"content":"hello"}}),
+            edit(&fixture.project.join("src/lib.rs")),
+            shell(format!("rm {}/note.txt", own.display())),
+            edit(&other.join("note.txt")),
+            edit(Path::new("/tmp/d1-outside")),
+            shell("touch /tmp/d1-outside".to_owned()),
+        ];
+        let mut expected_answers = Vec::new();
+        for (index, tool_call) in cases.iter().enumerate() {
+            fixture.ask("fixture-session-1", tool_call).await;
+            assert_eq!(
+                fixture.approvals_asked(),
+                index + 1,
+                "{profile}: {tool_call}"
+            );
+            let option = "reject";
+            expected_answers.push(json!({
+                "sessionId":"fixture-session-1",
+                "answer":{"outcome":{"outcome":"selected","optionId":option}},
+            }));
         }
-        assert_eq!(fixture.approvals_asked(), expected_asked, "{tool_call}");
-        let option = if *asks { "reject" } else { "allow" };
-        expected_answers.push(json!({
-            "sessionId":"fixture-session-1",
-            "answer":{"outcome":{"outcome":"selected","optionId":option}},
-        }));
+        fixture.client.shutdown().await;
+        assert_eq!(
+            fixture.receipt()["permissionAnswers"],
+            json!(expected_answers)
+        );
     }
-    fixture.client.shutdown().await;
-    assert_eq!(
-        fixture.receipt()["permissionAnswers"],
-        json!(expected_answers)
-    );
 }
 
-/// Oracle: R4/Q3 — the allowance belongs to auto mode; a session started in
-/// one of the agent's own modes asks for everything.
 #[tokio::test]
-async fn a_session_in_a_named_mode_has_no_in_folder_allowance() {
+async fn named_mode_dispatches_edits() {
     let fixture = Fixture::start(
         "cursor",
         "no-directories",
@@ -332,11 +335,8 @@ async fn a_session_in_a_named_mode_has_no_in_folder_allowance() {
     );
 }
 
-/// Oracle: R4/Q3 — the in-folder allowance follows the session's current mode:
-/// a confirmed change from auto to a named mode makes in-folder actions ask, and
-/// a change back to auto allows them again with the same folders.
 #[tokio::test]
-async fn the_in_folder_allowance_follows_a_confirmed_mode_change() {
+async fn mode_changes_preserve_approval_dispatch() {
     let fixture = Fixture::start(
         "cursor",
         "no-directories",
@@ -361,25 +361,23 @@ async fn the_in_folder_allowance_follows_a_confirmed_mode_change() {
         expected_model: None,
     };
 
-    // Act: auto allows; after a change to `ask` the same edit asks.
     fixture.ask("fixture-session-1", &edit).await;
-    assert_eq!(fixture.approvals_asked(), 0);
+    assert_eq!(fixture.approvals_asked(), 1);
     fixture
         .client
         .set_setting("fixture-session-1".to_owned(), change("ask"))
         .await
         .expect("changed to ask");
     fixture.ask("fixture-session-1", &edit).await;
-    assert_eq!(fixture.approvals_asked(), 1);
+    assert_eq!(fixture.approvals_asked(), 2);
 
-    // Act: back to Router auto, the edit is allowed again.
     fixture
         .client
         .set_setting("fixture-session-1".to_owned(), change("auto"))
         .await
         .expect("changed back to auto");
     fixture.ask("fixture-session-1", &edit).await;
-    assert_eq!(fixture.approvals_asked(), 1);
+    assert_eq!(fixture.approvals_asked(), 3);
     fixture.client.shutdown().await;
     let answers: Vec<Value> = fixture.receipt()["permissionAnswers"]
         .as_array()
@@ -387,15 +385,12 @@ async fn the_in_folder_allowance_follows_a_confirmed_mode_change() {
         .iter()
         .map(|answer| answer["answer"]["outcome"]["optionId"].clone())
         .collect();
-    assert_eq!(
-        answers,
-        vec![json!("allow"), json!("reject"), json!("allow")]
-    );
+    assert_eq!(answers, vec![json!("reject"); 3]);
 }
 
 /// Oracle: as above, from a named mode at start to Router auto.
 #[tokio::test]
-async fn a_session_started_in_a_named_mode_gains_the_allowance_on_a_change_to_auto() {
+async fn a_session_started_in_a_named_mode_still_dispatches_after_changing_to_auto() {
     let fixture = Fixture::start(
         "cursor",
         "no-directories",
@@ -426,11 +421,11 @@ async fn a_session_started_in_a_named_mode_gains_the_allowance_on_a_change_to_au
         .await
         .expect("changed to auto");
     fixture.ask("fixture-session-1", &edit).await;
-    assert_eq!(fixture.approvals_asked(), 1);
+    assert_eq!(fixture.approvals_asked(), 2);
     fixture.client.shutdown().await;
     assert_eq!(
         fixture.receipt()["permissionAnswers"][1]["answer"],
-        json!({"outcome":{"outcome":"selected","optionId":"allow"}})
+        json!({"outcome":{"outcome":"cancelled"}})
     );
 }
 

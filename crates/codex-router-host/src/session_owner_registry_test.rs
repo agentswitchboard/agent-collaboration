@@ -73,7 +73,9 @@ async fn adoption_is_insert_if_absent_for_the_exact_provisional_owner() {
     let fixture = StoreFixture::new().await;
     let target = fixture.record_session("adopted").await;
     let registry = SessionOwnerRegistry::new(
-        fixture.store,
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store,
+        )),
         fixture.clock,
         NonZeroUsize::MIN,
         NonZeroUsize::MIN,
@@ -417,7 +419,9 @@ async fn owner_dies_after_accepting_mark(steer: bool) {
     let fixture = StoreFixture::new().await;
     let target = fixture.record_session("handover").await;
     let registry = SessionOwnerRegistry::new(
-        fixture.store.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
         fixture.clock.clone(),
         NonZeroUsize::new(4).expect("test mailbox capacity"),
         NonZeroUsize::new(4).expect("test completion capacity"),
@@ -620,7 +624,9 @@ async fn check_recovered_mark_and_caller(answer: RecoveryAnswer, unsent: bool) {
     let fixture = StoreFixture::new().await;
     let target = fixture.record_session("evidence-handover").await;
     let registry = SessionOwnerRegistry::new(
-        fixture.store.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
         fixture.clock.clone(),
         NonZeroUsize::MIN,
         NonZeroUsize::MIN,

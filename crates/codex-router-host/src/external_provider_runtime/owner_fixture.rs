@@ -59,7 +59,14 @@ impl ExternalProviderRuntime {
                         endpoint,
                         ..binding
                     };
-                    (None, hub.store_for_fixture(), hub.clone(), binding)
+                    (
+                        None,
+                        self.fixture_store
+                            .clone()
+                            .ok_or_else(|| fixture_error("missing fixture session store"))?,
+                        hub.clone(),
+                        binding,
+                    )
                 } else {
                     let directory = tempfile::tempdir().map_err(fixture_error)?;
                     let store = Arc::new(Mutex::new(
@@ -68,8 +75,8 @@ impl ExternalProviderRuntime {
                             .map_err(fixture_error)?,
                     ));
                     let hub = Arc::new(ProviderSessionEventHub::new(
-                        store.clone(),
                         self.client.runtime_clock(),
+                        crate::provider_test_support::registration_scope(store.clone()),
                     ));
                     (Some(directory), store, hub, binding)
                 };

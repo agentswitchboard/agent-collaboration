@@ -72,9 +72,9 @@ async fn fresh_remote_mint_after_503_is_single_use_and_charged_even_when_duplica
     assert!(
         matches!(request(&service,id(88),&clock).await,Response::Minted{target_machine_id,..} if target_machine_id==id(88))
     );
-    for _ in 1..10 {
+    for _ in 1..3 {
         assert!(matches!(
-            request(&service, id(89), &clock).await,
+            request(&service, id(88), &clock).await,
             Response::Refused {
                 reason: Reason::AlreadySpent,
                 ..
@@ -85,11 +85,11 @@ async fn fresh_remote_mint_after_503_is_single_use_and_charged_even_when_duplica
         request(&service, id(88), &clock).await,
         Response::Refused {
             reason: Reason::RateLimited,
-            retry_after_ms: Some(500),
+            retry_after_ms: Some(5000),
             ..
         }
     ));
-    clock.advance(Duration::from_millis(500)).unwrap();
+    clock.advance(Duration::from_millis(5000)).unwrap();
     assert!(matches!(
         request(&service, id(88), &clock).await,
         Response::Refused {
@@ -138,5 +138,240 @@ async fn a_failed_first_write_spends_the_jti_and_upstream_refusals_stay_distinct
         assert!(
             matches!(request(&service,id(4),&clock).await,Response::Refused{reason,..} if reason==expected)
         );
+    }
+}
+
+fn limited(result: Result<(), Response>, expected_ms: u64) {
+    assert!(matches!(result, Err(Response::Refused {
+        reason: Reason::RateLimited, retry_after_ms: Some(ms), ..
+    }) if ms == expected_ms));
+}
+
+#[test]
+fn rejected_mints_neither_spend_the_other_bucket_nor_allocate_targets() {
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let service = PersonMintService::new(None, id(2), id(1), clock.clone());
+    for _ in 0..3 {
+        assert!(service.charge(id(10)).is_ok());
+    }
+    limited(service.charge(id(10)), 5000);
+    for _ in 0..3 {
+        assert!(service.charge(id(11)).is_ok());
+    }
+    limited(service.charge(id(12)), 2000);
+    assert_eq!(service.state.lock().unwrap().per_target.len(), 2);
+    clock.advance(Duration::from_millis(1999)).unwrap();
+    limited(service.charge(id(12)), 1);
+    clock.advance(Duration::from_millis(1)).unwrap();
+    assert!(service.charge(id(12)).is_ok());
+    for _ in 0..4 {
+        limited(service.charge(id(12)), 2000);
+    }
+    clock.advance(Duration::from_secs(2)).unwrap();
+    assert!(service.charge(id(12)).is_ok());
+    clock.advance(Duration::from_secs(1)).unwrap();
+    limited(service.charge(id(10)), 1000);
+}
+
+#[test]
+fn only_admissions_evict_the_least_recently_charged_of_64_targets() {
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let service = PersonMintService::new(None, id(2), id(1), clock.clone());
+    for n in 0..100 {
+        if n >= 6 {
+            let before = service
+                .state
+                .lock()
+                .unwrap()
+                .per_target
+                .keys()
+                .copied()
+                .collect::<Vec<_>>();
+            limited(service.charge(id(n)), 2000);
+            assert_eq!(
+                service
+                    .state
+                    .lock()
+                    .unwrap()
+                    .per_target
+                    .keys()
+                    .copied()
+                    .collect::<Vec<_>>(),
+                before
+            );
+            clock.advance(Duration::from_secs(2)).unwrap();
+        }
+        assert!(service.charge(id(n)).is_ok());
+        let state = service.state.lock().unwrap();
+        assert!(state.per_target.len() <= 64);
+        assert!(state.per_target.contains_key(&id(n)));
+    }
+    let state = service.state.lock().unwrap();
+    assert_eq!(
+        state.per_target.keys().copied().collect::<Vec<_>>(),
+        (36..100).map(id).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn upstream_rate_limit_cools_down_all_targets_for_ten_seconds() {
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let refusal = mint_refusal(PersonLinkError::MintRefused(
+        axum::http::StatusCode::TOO_MANY_REQUESTS,
+    ));
+    assert_eq!(refusal, Reason::RateLimited);
+    let service = PersonMintService::new(
+        Some(Arc::new(Provider(Err(refusal)))),
+        id(2),
+        id(1),
+        clock.clone(),
+    );
+    assert!(matches!(
+        request(&service, id(88), &clock).await,
+        Response::Refused {
+            reason: Reason::RateLimited,
+            retry_after_ms: Some(10_000),
+            ..
+        }
+    ));
+    clock.advance(Duration::from_millis(9999)).unwrap();
+    assert!(matches!(
+        request(&service, id(89), &clock).await,
+        Response::Refused {
+            reason: Reason::RateLimited,
+            retry_after_ms: Some(1),
+            ..
+        }
+    ));
+    assert!(
+        !service
+            .state
+            .lock()
+            .unwrap()
+            .per_target
+            .contains_key(&id(89))
+    );
+    clock.advance(Duration::from_millis(1)).unwrap();
+    assert!(service.charge(id(89)).is_ok());
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+mod debug_enrollment {
+    use super::*;
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+        path::Path,
+    };
+
+    const ISSUER: &str = "https://signin.example.invalid";
+    const CREDENTIAL: &str = "debug-fleet-credential.json";
+
+    fn enrolled_root() -> io::Result<tempfile::TempDir> {
+        switchboard_outbound_tls::install_post_quantum_tls_provider().map_err(io::Error::other)?;
+        let root = tempfile::tempdir()?;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+        let target = serde_json::json!({
+            "issuer": ISSUER,
+            "organizationId": id(2),
+            "centralAdminAudience": "https://central.example.invalid/admin",
+            "centralPublicOrigin": "https://central.example.invalid",
+            "ownerFleetCliClientId": "fixture-client",
+        });
+        fs::write(root.path().join("central-target.json"), target.to_string())?;
+        let marker = serde_json::json!({"state": "loginRequired", "refresh_attempt": id(4)});
+        let path = root.path().join(CREDENTIAL);
+        fs::write(&path, marker.to_string())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        Ok(root)
+    }
+
+    fn enroll(root: &Path, clock: &Arc<ManualClock>) -> PersonMintService {
+        PersonMintService::for_enrollment(root, id(2), id(1), ISSUER.into(), clock.clone())
+    }
+
+    #[tokio::test]
+    async fn insecure_file_disables_mint_instead_of_using_keychain() -> io::Result<()> {
+        let root = enrolled_root()?;
+        let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let path = root.path().join(CREDENTIAL);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+        let service = enroll(root.path(), &clock);
+        if service.provider.is_some() {
+            return Err(io::Error::other("0644 credential enabled a mint provider"));
+        }
+        if !matches!(
+            request(&service, id(88), &clock).await,
+            Response::Refused {
+                reason: Reason::LoginRequired,
+                ..
+            }
+        ) {
+            return Err(io::Error::other(
+                "rejected credential did not require login",
+            ));
+        }
+
+        let original = root.path().join("original");
+        fs::rename(&path, &original)?;
+        fs::set_permissions(&original, fs::Permissions::from_mode(0o600))?;
+        symlink(original, path)?;
+        if enroll(root.path(), &clock).provider.is_some() {
+            return Err(io::Error::other("symlink enabled a mint provider"));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mint_reads_the_isolated_login_marker_and_locks_in_its_root() -> io::Result<()> {
+        let root = enrolled_root()?;
+        let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let lock = root.path().join("debug-central-login.lock");
+        let service = enroll(root.path(), &clock);
+        if service.provider.is_none() || lock.try_exists()? {
+            return Err(io::Error::other(
+                "expected an idle provider before first mint",
+            ));
+        }
+        if !matches!(
+            request(&service, id(88), &clock).await,
+            Response::Refused {
+                reason: Reason::LoginRequired,
+                ..
+            }
+        ) || !lock.is_file()
+        {
+            return Err(io::Error::other(
+                "mint did not lock and reject the isolated login marker",
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_absence_in_a_private_root_keeps_the_keychain_provider() -> io::Result<()> {
+        let root = enrolled_root()?;
+        let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        fs::remove_file(root.path().join(CREDENTIAL))?;
+        // Constructing the provider does not load its Keychain item.
+        if enroll(root.path(), &clock).provider.is_none() {
+            return Err(io::Error::other("missing file disabled normal enrollment"));
+        }
+        let forbidden = root.path().join(".CODEX-ROUTER");
+        fs::create_dir(&forbidden)?;
+        fs::set_permissions(&forbidden, fs::Permissions::from_mode(0o700))?;
+        fs::copy(
+            root.path().join("central-target.json"),
+            forbidden.join("central-target.json"),
+        )?;
+        fs::write(forbidden.join(CREDENTIAL), b"{}")?;
+        fs::set_permissions(
+            forbidden.join(CREDENTIAL),
+            fs::Permissions::from_mode(0o600),
+        )?;
+        if enroll(&forbidden, &clock).provider.is_some() {
+            return Err(io::Error::other("forbidden root enabled a provider"));
+        }
+        Ok(())
     }
 }

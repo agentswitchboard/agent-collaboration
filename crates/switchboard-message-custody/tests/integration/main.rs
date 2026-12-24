@@ -10,6 +10,10 @@ mod concurrent_inbox;
 mod custody_shutdown;
 mod custody_status;
 mod custody_task;
+mod direct_message_sigkill;
+mod direct_message_v4_cases;
+#[cfg(test)]
+mod fallback_nudge;
 mod faulted_overlay;
 mod faulted_recovery;
 mod faulty_outbox;

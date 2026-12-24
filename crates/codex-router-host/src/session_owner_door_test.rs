@@ -3,7 +3,7 @@ use crate::{
     ExternalProviderRuntime, external_provider_runtime::acp_scripted_fixture::launch_fixture_agent,
     session_store_lane::tests::StoreFixture,
 };
-use collaboration_contracts::SessionEventHub;
+
 use collaboration_protocol::{ConversationBindingIdentity, OperationId, ProviderOperationKind};
 use provider_session_machines::{
     session_lifecycle_machine::{CloseAttempt, RestoreVia, SessionLifecycle},
@@ -71,8 +71,8 @@ async fn owner_door_uses_the_real_acp_connection_for_restore_prompt_and_close() 
         collaboration_protocol::ProviderIdentity::session_to_board(&target)
             .expect("board identity");
     let hub = Arc::new(ProviderSessionEventHub::new(
-        fixture.store.clone(),
         fixture.clock.clone(),
+        crate::provider_test_support::registration_scope(fixture.store.clone()),
     ));
     let wire_receipt = fixture.path.with_file_name("owner-wire.json");
     let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
@@ -168,7 +168,7 @@ async fn owner_door_uses_the_real_acp_connection_for_restore_prompt_and_close() 
         .await
         .expect("confirmed terminal projection");
     assert_eq!(
-        hub.state(board).await.expect("hub projection"),
+        hub.live_state(&board).await.expect("hub projection"),
         SessionState::Closed
     );
     let recorded: serde_json::Value =
@@ -503,8 +503,8 @@ impl LiveDoorFixture {
         let board =
             collaboration_protocol::ProviderIdentity::session_to_board(&target).expect("board");
         let hub = Arc::new(ProviderSessionEventHub::new(
-            store.store.clone(),
             store.clock.clone(),
+            crate::provider_test_support::registration_scope(store.store.clone()),
         ));
         use crate::external_provider_runtime::acp_scripted_fixture::AcpFixtureScript;
         use serde_json::json;

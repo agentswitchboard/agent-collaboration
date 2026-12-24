@@ -4,7 +4,6 @@ use super::{
     AcpRoute, AcpTransport, LifecycleRoute, OrderedOutput, TransportRefusal, TransportRun,
     writer_refusal,
 };
-use crate::in_folder_allowance::InFolderGrant;
 use provider_session_machines::session_lifecycle_machine::CloseAttempt;
 use switchboard_harness_shared_mechanics::opening::OpeningOffer;
 use switchboard_harness_shared_mechanics::run_ledger::ReadmitOutcome;
@@ -27,15 +26,6 @@ impl<Frame> AcpTransport<Frame> {
                 .routes
                 .get(&route.run)
                 .is_some_and(|current| current.names(route))
-    }
-
-    pub(crate) fn install_lifecycle_folders(&self, route: &LifecycleRoute, folders: InFolderGrant) {
-        if let Some(current) = self.state().routes.get_mut(&route.run)
-            && !route.is_removed()
-            && current.names(route)
-        {
-            current.folders = Some(folders);
-        }
     }
 
     pub(crate) fn install_lifecycle_route(

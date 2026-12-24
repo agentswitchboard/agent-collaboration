@@ -266,14 +266,15 @@ stored_code! {
 }
 
 impl ToolRuleMode {
-    /// How strict a mode is: `deny > ask > allow`. The reserved `AutoDecide`
-    /// escalates to a human ask in v2, so it ranks as `ask`.
+    /// `deny > ask > auto_decide > allow`. A mandatory human decision always
+    /// takes precedence, even though v1 also sends automatic decisions to a human.
     #[must_use]
     pub const fn strictness(self) -> u8 {
         match self {
             Self::Allow => 0,
-            Self::Ask | Self::AutoDecide => 1,
-            Self::Deny => 2,
+            Self::AutoDecide => 1,
+            Self::Ask => 2,
+            Self::Deny => 3,
         }
     }
 

@@ -6,7 +6,7 @@ use session_event_model::{
     InputId, SessionEvent, SessionState, SkillView, TurnLostReason, TurnOutcome,
 };
 use switchboard_session_log::{SessionLogEventPayload, SessionLogKey};
-use switchboard_session_store::ProviderOperationStore;
+
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -39,14 +39,12 @@ fn fixed_v7(seconds: u64) -> Uuid {
 
 async fn fixture(capacity: usize) -> Fixture {
     let root = tempfile::tempdir().expect("temporary store");
-    let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-        .await
-        .expect("operations store");
+
     let clock: Arc<dyn RuntimeClock> =
         Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
     let hub = Arc::new(ProviderSessionEventHub::new(
-        Arc::new(tokio::sync::Mutex::new(store)),
         Arc::clone(&clock),
+        Arc::new(crate::registration_scope_test::StubRegistrationScopeLookup),
     ));
     let (writer, writer_task) = SessionLogWriter::open(
         &root

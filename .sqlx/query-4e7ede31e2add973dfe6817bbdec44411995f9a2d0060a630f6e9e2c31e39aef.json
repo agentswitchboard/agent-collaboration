@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT account_profile_id FROM provider_session_records\n                 WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
+  "describe": {
+    "columns": [
+      {
+        "name": "account_profile_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "account_profile_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "4e7ede31e2add973dfe6817bbdec44411995f9a2d0060a630f6e9e2c31e39aef"
+}

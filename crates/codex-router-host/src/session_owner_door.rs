@@ -27,8 +27,8 @@ use std::{
     },
 };
 use switchboard_session_events::ProviderSessionEventHub;
-use switchboard_session_store::ProviderOperationStore;
-use tokio::sync::Mutex as AsyncMutex;
+use switchboard_session_store_contracts::SessionStore;
+
 use tokio::sync::{oneshot, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
@@ -51,6 +51,7 @@ pub enum OwnerDoorError {
 type SnapshotObservers = Arc<Mutex<Vec<(u64, Arc<dyn SessionOwnerSnapshotObserver>)>>>;
 
 pub struct SessionOwnerDoor {
+    store: Arc<dyn SessionStore>,
     registry: Arc<SessionOwnerRegistry>,
     clock: Arc<dyn RuntimeClock>,
     hub: Arc<ProviderSessionEventHub>,
@@ -115,7 +116,7 @@ impl SessionOwnerDoor {
         >,
         build_provider: impl FnOnce(TaskTracker) -> Arc<SessionHarnessProvider>,
         clock: Arc<dyn RuntimeClock>,
-        store: Arc<AsyncMutex<ProviderOperationStore>>,
+        store: Arc<dyn SessionStore>,
         hub: Arc<ProviderSessionEventHub>,
         retired: CancellationToken,
         #[cfg(any(test, feature = "test-support"))] preparation_fixture: Arc<
@@ -126,6 +127,7 @@ impl SessionOwnerDoor {
         let tasks = TaskTracker::new();
         let provider = build_provider(tasks.clone());
         Self {
+            store: store.clone(),
             registry: Arc::new(SessionOwnerRegistry::new(
                 store,
                 clock.clone(),
@@ -395,8 +397,20 @@ impl SessionOwnerDoor {
         {
             let _reported = owner.report_event(OwnerEvent::RunLost(generation));
         }
-        if let Ok(session) = collaboration_protocol::ProviderIdentity::session_to_board(target) {
-            let _retired = self.hub.retire_ended_managed_attachment(&session).await;
+        let registration = self
+            .store
+            .lock()
+            .await
+            .provider_registration_state(target)
+            .await;
+        if matches!(
+            registration,
+            Ok(Some(
+                switchboard_session_store_contracts::ProviderRegistrationState::Ended { .. }
+            ))
+        ) && let Ok(session) = collaboration_protocol::ProviderIdentity::session_to_board(target)
+        {
+            let _retired = self.hub.retire_attachment_history(&session).await;
         }
     }
 
@@ -514,3 +528,7 @@ mod recovery;
 #[cfg(test)]
 #[path = "session_owner_panic_and_non_input_recovery_test.rs"]
 mod panic_recovery;
+
+#[cfg(test)]
+#[path = "session_owner_door_retire_test.rs"]
+mod retirement_tests;

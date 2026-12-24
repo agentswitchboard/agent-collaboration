@@ -31,6 +31,7 @@ pub enum RouterSettingsSection {
     Providers,
     Ports,
     Sessions,
+    RexFallback,
 }
 
 impl RouterSettingsSection {
@@ -39,6 +40,7 @@ impl RouterSettingsSection {
             Self::Providers => "providers",
             Self::Ports => "ports",
             Self::Sessions => "sessions",
+            Self::RexFallback => "rex_fallback",
         }
     }
 }
@@ -245,9 +247,9 @@ fn parse_section<T: DeserializeOwned>(
                 "member \"{name}\" appears more than once"
             )));
         }
-        if !["providers", "ports", "sessions"].contains(&name) {
+        if !["providers", "ports", "sessions", "rex_fallback"].contains(&name) {
             return Err(malformed(format!(
-                "unknown member \"{name}\" (expected \"providers\", \"ports\", or \"sessions\")"
+                "unknown member \"{name}\" (expected \"providers\", \"ports\", \"sessions\", or \"rex_fallback\")"
             )));
         }
     }

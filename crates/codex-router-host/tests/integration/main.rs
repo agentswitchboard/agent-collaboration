@@ -13,6 +13,7 @@ mod external_provider_recovery;
 mod external_provider_supervisor;
 mod fixed_mcp_bind;
 mod global_harness_selection;
+mod harness_accounts;
 #[path = "../support/host_replacement_cleanup.rs"]
 mod host_replacement_cleanup;
 mod host_replacement_failures;
@@ -59,6 +60,7 @@ mod provider_face_composition;
 #[path = "../support/provider_fixture_launch.rs"]
 mod provider_fixture_launch;
 mod provider_full_access_refusal;
+mod provider_injected_session_inspect;
 mod provider_native_models;
 mod provider_native_skills;
 mod provider_pending_hub_races;

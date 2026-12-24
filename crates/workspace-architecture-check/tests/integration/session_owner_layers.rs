@@ -29,9 +29,6 @@ pub(super) const SESSION_EVENTS: (&str, &[&str]) = (
         // The writer turns owner turn facts into the log's typed turn ids, and the typed item
         // view stamps the read contract's item (session-stream/DEL-12).
         "switchboard-session-payloads",
-        "switchboard-session-store",
-        // Removed alongside switchboard-session-store in DEL-10 Slice 2
-        SESSION_STORE_CONTRACTS.0,
         // Central's registration binds the session log's workspace (D43).
         "workspace-ids",
     ],

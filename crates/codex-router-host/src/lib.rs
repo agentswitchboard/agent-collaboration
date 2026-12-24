@@ -20,6 +20,7 @@ mod claude_peer_notice_delivery;
 mod claude_provider_launch_environment;
 mod codex_app_server_notice_delivery;
 mod codex_conversation_recording_composition;
+mod composite_approval_notice_delivery;
 mod composite_notice_delivery;
 mod composite_wake_delivery;
 #[cfg(test)]
@@ -29,6 +30,7 @@ mod host_push_delivery;
 mod managed_owner_test_support;
 #[cfg(test)]
 mod push_delivery_test_support;
+mod rex_composition;
 pub use claude_code_peer_delivery_route::ClaudeCodePeerDeliveryRoute;
 mod codex_update_preparation;
 mod interactive_session_bearers;
@@ -50,7 +52,6 @@ mod provider_session_scratch;
 mod provider_session_setup;
 #[cfg(any(test, feature = "test-support"))]
 pub mod provider_test_support;
-mod provider_work_roots;
 pub mod session_close_evidence;
 mod session_command_adapter;
 pub mod session_owner_calls;
@@ -89,8 +90,6 @@ mod external_provider_approval_context;
 mod provider_acp_session_loading;
 /// The command that carries an agent without HTTP MCP to the Router's MCP endpoints.
 pub use acp_client_runtime::McpStdioBridge;
-/// The agent skill folders a session in auto may read but never write (D1 R18).
-pub use acp_provider_adapters::agent_skill_read_only_roots;
 /// The Claude ACP adapter release this Router qualifies, and a read-only look at
 /// the installed one, for `codex-router doctor`.
 pub use acp_provider_adapters::{
@@ -283,3 +282,27 @@ mod debug_readiness_timing;
 pub use debug_readiness_timing::record as record_debug_readiness_timing;
 
 mod provider_schedule_delivery;
+
+mod session_account_pin_store;
+pub use session_account_pin_store::ProviderSessionAccountPinStore;
+
+mod account_exhaustion_notice_bridge;
+pub use account_exhaustion_notice_bridge::{
+    AccountExhaustionNoticeBridge, MessageUnitExhaustionDelivery,
+};
+mod claude_account_startup;
+mod claude_managed_workers;
+mod harness_accounts_claude;
+mod harness_accounts_composition;
+mod harness_accounts_cursor;
+mod harness_accounts_grok;
+pub(crate) use harness_accounts_cursor::apply_cursor_launch_spec;
+mod harness_warm_account_pin_gate;
+pub use harness_accounts_claude::apply_claude_launch_spec;
+pub use harness_accounts_composition::{
+    HarnessAccountsError, HarnessAccountsRuntime, HarnessCliPaths, HostAccountAdapterRegistry,
+    HostAccountAdapters,
+};
+
+#[cfg(feature = "runtime-test-support")]
+pub use provider_cache_warm::WarmAccountPinGate;

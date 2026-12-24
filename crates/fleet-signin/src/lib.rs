@@ -23,7 +23,11 @@ mod issuer_key_cache;
 mod issuer_key_resolution;
 mod issuer_signature_verifier;
 pub mod machine_token;
+pub mod mcp_connect_grant_token;
 pub mod mcp_portal_token;
+#[cfg(test)]
+mod mcp_token_fixtures;
+mod mcp_token_wire;
 pub mod organization_authority;
 
 #[cfg(feature = "test-support")]

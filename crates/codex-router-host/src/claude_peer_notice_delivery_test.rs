@@ -209,3 +209,43 @@ async fn registry_answers_decide_whether_the_terminal_owns_the_wake() {
     );
     assert!(writer.writes().is_empty());
 }
+
+#[tokio::test]
+async fn rex_live_unsupported_falls_through_all_three_lanes_only_when_enabled() {
+    use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
+    let registry = PeerRegistry::live_unsupported();
+    let terminals = registry.terminals(RecordingPeerWriter::written(), manual_clock());
+    let target = mail_target(MACHINE);
+    assert_eq!(
+        terminals.approval(&target, "id", false).await,
+        Answer::Failed
+    );
+    assert_eq!(
+        terminals.approval(&target, "id", true).await,
+        Answer::NotHere
+    );
+    assert_eq!(
+        deferral(
+            ClaudePeerNoticeAdapter::new(terminals.clone())
+                .with_rex(true)
+                .ready(&target)
+                .await
+        ),
+        NoticeDeferred::NotOpen
+    );
+    let wake = ClaudePeerWakeAdapter::new(terminals, "Build Mac".to_owned().try_into().unwrap())
+        .with_rex(true);
+    assert_eq!(
+        wake.offer_wake(&wake_request(MessageDelivery::Auto, false))
+            .await,
+        WakeTierOutcome::NotMine
+    );
+    let ambiguous = PeerRegistry::ambiguous();
+    assert_eq!(
+        ambiguous
+            .terminals(RecordingPeerWriter::written(), manual_clock())
+            .approval(&target, "id", true)
+            .await,
+        Answer::Failed
+    );
+}

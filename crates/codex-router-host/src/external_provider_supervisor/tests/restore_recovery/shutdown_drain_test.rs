@@ -122,7 +122,7 @@ async fn shutdown_deadline_releases_a_late_dispatch_writer_with_no_acknowledgeme
         .expect("dispatch mark waits before taking the store");
     let mut commit = host
         .inner
-        .store
+        .fixture_store
         .lock()
         .await
         .pause_next_admission_after_commit_for_test();
@@ -146,7 +146,7 @@ async fn shutdown_deadline_releases_a_late_dispatch_writer_with_no_acknowledgeme
     assert_eq!(refusal.effect, ProviderOperationEffect::None);
     assert_eq!(refusal.stage, ConversationOperationFailureStage::Dispatch);
     assert!(
-        host.inner.store.try_lock().is_err(),
+        host.inner.fixture_store.try_lock().is_err(),
         "the late writer holds the store"
     );
     crate::provider_test_support::fixture_runtime_for(&host, &rig.target.endpoint)
@@ -166,7 +166,7 @@ async fn shutdown_deadline_releases_a_late_dispatch_writer_with_no_acknowledgeme
     host.inner.operation_tasks.wait().await;
     let mut store = host
         .inner
-        .store
+        .fixture_store
         .try_lock()
         .expect("late writer dropped the store");
     let row = store

@@ -12,7 +12,7 @@ use crate::{
     provider_operation_settlement::ProviderOperationCompletion,
 };
 use router_clock::ClockInstant;
-use switchboard_session_store::ProviderOperationStoreError;
+use switchboard_session_store_contracts::SessionStoreError;
 
 pub(super) fn mark_receipt_is_timely(observed: ClockInstant, deadline: ClockInstant) -> bool {
     observed < deadline
@@ -88,7 +88,12 @@ impl ExternalProviderSupervisor {
                 } {
                     Ok(mut store) => {
                         self.inner
-                            .settle_late_dispatch_mark(&mut store, &operation_id, &failure, &live)
+                            .settle_late_dispatch_mark(
+                                store.as_mut(),
+                                &operation_id,
+                                &failure,
+                                &live,
+                            )
                             .await
                     }
                     Err(_) => CustodyEnd::NoWrite,
@@ -113,7 +118,7 @@ impl ExternalProviderSupervisor {
         live: &LiveOperation,
         deadline: ClockInstant,
     ) -> Result<
-        tokio::sync::MutexGuard<'store, super::ProviderOperationStore>,
+        Box<dyn switchboard_session_store_contracts::SessionStoreGuard + Send + 'store>,
         ConversationOperationFailure,
     > {
         let clock = self.inner.clock.as_ref();
@@ -152,18 +157,20 @@ impl ExternalProviderSupervisor {
             return Err(elapsed());
         }
         let marked = store
-            .mark_may_have_dispatched_if(operation, self.inner.now_ms(), || {
-                clock.monotonic_now() < deadline
-            })
+            .mark_may_have_dispatched_if(
+                operation,
+                self.inner.now_ms(),
+                Box::new(|| clock.monotonic_now() < deadline),
+            )
             .await;
         let mark = match marked {
             Ok(mark) => mark,
             Err(error) => {
-                if matches!(error, ProviderOperationStoreError::Database(_)) {
+                if matches!(error, SessionStoreError::CommitOutcomeUnknown) {
                     // The transaction can have committed without a receipt.
                     // Transfer its blocker while this writer still owns the guard.
                     self.inner
-                        .preserve_operation_residue(&mut store, operation, live)
+                        .preserve_operation_residue(store.as_mut(), operation, live)
                         .await;
                 }
                 tracing::warn!(operation = operation.as_str(), %error, "could not mark provider dispatch");

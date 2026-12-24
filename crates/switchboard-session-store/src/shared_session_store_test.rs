@@ -307,3 +307,44 @@ async fn registration_scope_survives_reopen_and_read_visibility_is_enforced() ->
     assert_eq!(reader.lookup_registered_scope(&id).await?, expected);
     Ok(())
 }
+
+#[tokio::test]
+async fn grok_local_survives_scoped_reads_without_an_acp_registration() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+        .await
+        .unwrap();
+    let _scope = store.restrict_registered_reads(|_, _| false);
+    let shared = SharedSessionStore::new(Arc::new(Mutex::new(store)));
+    let mut record = managed_session_record().unwrap();
+    record.target.endpoint.endpoint_id = "grok-local".to_owned().try_into().unwrap();
+
+    shared.lock().await.record_session(&record).await.unwrap();
+
+    assert_eq!(
+        shared.session_record(&record.target).await.unwrap(),
+        Some(record.clone())
+    );
+    assert_eq!(
+        shared.list_sessions(&record.target.endpoint).await.unwrap(),
+        vec![record.clone()]
+    );
+    assert!(
+        !shared
+            .managed_session_read_denied(&record.target)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        shared
+            .provider_registration_state(&record.target)
+            .await
+            .unwrap(),
+        Some(ProviderRegistrationState::Legacy)
+    );
+    record.target.endpoint.endpoint_id = "unknown-local".to_owned().try_into().unwrap();
+    assert_eq!(
+        shared.lock().await.record_session(&record).await,
+        Err(SessionStoreError::InvalidRecord)
+    );
+}

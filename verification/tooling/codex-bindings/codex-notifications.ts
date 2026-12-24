@@ -9,6 +9,9 @@ export const selectedNotifications = [
   "item/started",
   "item/completed",
   "item/agentMessage/delta",
+  "account/updated",
+  "account/rateLimits/updated",
+  "account/login/completed",
 ];
 
 const notificationUnion = z.object({ oneOf: z.array(z.unknown()) });
@@ -81,6 +84,9 @@ export function groupNotificationItems(
     if (method === undefined) {
       declarations.push(item);
       continue;
+    }
+    if (notifications.some((other) => other.name === item.name)) {
+      throw new Error(`duplicate generated Rust type ${item.name}`);
     }
     notifications.push({
       ...item,

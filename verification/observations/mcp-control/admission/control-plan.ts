@@ -50,7 +50,6 @@ const sessionControlCases = z.enum([
   "cancelRestart",
   "cancelQueued",
   "refusedSteer",
-  "inFolderAllowance",
   "hostAdmissionSmoke",
   "liveQueue",
   "liveSteer",
@@ -146,8 +145,6 @@ export const controlPlanSchema = z.strictObject({
       cursorCancelLoad: z.enum(["firstPrompt", "afterPrimer"]).optional(),
       primedCancelGuidance: z.literal(true).optional(),
       restoreReapply: z.enum(["named", "auto", "unconfirmed"]).optional(),
-      allowanceJourney: z.enum(["autoSeed", "autoReopen", "autoProbe", "default"]).optional(),
-      observeRestoredDelete: z.literal(true).optional(),
       restart: z
         .discriminatedUnion("phase", [
           z.strictObject({ phase: z.literal("seed"), record: absolutePath }),
@@ -186,7 +183,6 @@ const CASE_EFFECTS: Readonly<
   cancelRestart: { sessions: 1, prompts: 2 },
   cancelQueued: { sessions: 1, prompts: 2 },
   refusedSteer: { sessions: 1, prompts: 2 },
-  inFolderAllowance: { sessions: 1, prompts: 2 },
   hostAdmissionSmoke: { sessions: 2, prompts: 4 },
   liveQueue: { sessions: 1, prompts: 3 },
   liveSteer: { sessions: 1, prompts: 2 },
@@ -409,9 +405,7 @@ function checkSessionControlDeclaration(plan: ControlPlan): void {
     (control.restart !== undefined) !==
     (selected[0] === "savedModeRestart" ||
       selected[0] === "cancelRestart" ||
-      selected[0] === "hostAdmissionSmoke" ||
-      control.allowanceJourney === "autoSeed" ||
-      control.allowanceJourney === "autoReopen")
+      selected[0] === "hostAdmissionSmoke")
   )
     throw new Error("only the restart cases declare seed and reopen lifetimes");
   if (selected[0] === "hostAdmissionSmoke") checkHostAdmissionSmoke(plan, control);
@@ -419,13 +413,6 @@ function checkSessionControlDeclaration(plan: ControlPlan): void {
     throw new Error("only the unanswered-close case declares a metadata-only seed");
   checkCursorCancelDeclaration(plan, selected[0], control.cursorCancelLoad);
   checkReapplyDeclaration(plan, selected[0], control.restoreReapply);
-  checkAllowanceDeclaration(plan, selected[0], control.allowanceJourney);
-  if (
-    control.observeRestoredDelete &&
-    (plan.endpointId !== "cursor-local" ||
-      (control.allowanceJourney !== "autoSeed" && control.allowanceJourney !== "autoReopen"))
-  )
-    throw new Error("the restored delete requires the two Cursor allowance lifetimes");
   if (
     control.primedCancelGuidance &&
     (selected[0] !== "unconfirmedCancel" ||
@@ -516,27 +503,6 @@ function checkHostAdmissionSmoke(
     throw new Error("the admission smoke requires the private Claude Plan route");
 }
 
-function checkAllowanceDeclaration(
-  plan: ControlPlan,
-  selected: ControlCase | undefined,
-  variant: NonNullable<ControlPlan["sessionControl"]>["allowanceJourney"],
-): void {
-  if ((variant !== undefined) !== (selected === "inFolderAllowance"))
-    throw new Error("the private allowance journey needs its declared phase");
-  if (variant === undefined) return;
-  const expected = variant === "default" ? "default" : "auto";
-  if (
-    plan.peer.kind !== "provider" ||
-    plan.host.kind !== "automationDebugHost" ||
-    plan.sessionControl?.savedMode !== expected ||
-    (variant === "autoSeed" && plan.sessionControl.restart?.phase !== "seed") ||
-    (variant === "autoReopen" && plan.sessionControl.restart?.phase !== "reopen")
-  )
-    throw new Error(
-      "the allowance probe needs the declared real provider, mode and private Host lifetime",
-    );
-}
-
 function checkReapplyDeclaration(
   plan: ControlPlan,
   selected: ControlCase | undefined,
@@ -602,15 +568,6 @@ function checkActor(plan: ControlPlan): void {
 function casePromptBudget(plan: ControlPlan, name: ControlCase): number {
   if (name === "hostAdmissionSmoke" && plan.sessionControl?.restart?.phase === "reopen") return 1;
   if (name === "liveQueue" && plan.endpointId === "cursor-local") return 2;
-  if (
-    name === "inFolderAllowance" &&
-    plan.sessionControl?.observeRestoredDelete &&
-    plan.sessionControl.allowanceJourney === "autoSeed"
-  )
-    return 1;
-  if (name === "inFolderAllowance" && plan.sessionControl?.allowanceJourney === "autoProbe")
-    return 3;
-  if (name === "inFolderAllowance" && plan.sessionControl?.allowanceJourney === "default") return 1;
   if (name === "unansweredClose" && plan.sessionControl?.closePrimer === false) return 1;
   if (name === "unconfirmedCancel") {
     const variant = plan.sessionControl?.cursorCancelLoad;

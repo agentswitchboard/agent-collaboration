@@ -31,6 +31,15 @@ keychain-test-support = [
 workspace = true
 
 [dependencies]
+codex-account-adapter.workspace = true
+claude-account-adapter.workspace = true
+grok-account-adapter.workspace = true
+cursor-account-adapter.workspace = true
+switchboard-account-contracts.workspace = true
+switchboard-account-controller.workspace = true
+switchboard-account-store.workspace = true
+switchboard-credential-custody.workspace = true
+getrandom.workspace = true
 switchboard-router-broker.workspace = true
 switchboard-machine-core-store.workspace = true
 codex-router-antigravity-pool.workspace = true
@@ -49,6 +58,7 @@ switchboard-session-events.workspace = true
 switchboard-session-store.workspace = true
 switchboard-session-store-contracts.workspace = true
 switchboard-message-custody.workspace = true
+switchboard-rex-delivery.workspace = true
 switchboard-message-system.workspace = true
 switchboard-session-registration.workspace = true
 switchboard-session-read-service.workspace = true
@@ -93,6 +103,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+switchboard-credential-custody = { workspace = true, features = ["keychain-test-guard"] }
+switchboard-rex-delivery = { workspace = true, features = ["test-support"] }
 reach-test-support.workspace = true
 codex-router-antigravity-pool = { workspace = true, features = ["test-support"] }
 central-engine-test-support.workspace = true

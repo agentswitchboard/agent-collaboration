@@ -434,8 +434,12 @@ async fn permanent_queued_load_failure_is_inspectable_and_does_not_stop_fifo() {
         launch,
         Arc::new(acp_provider_adapters::StandardAcpBehavior),
         Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-            store.clone(),
             clock.clone(),
+            std::sync::Arc::new(collaboration_service::StoreRegistrationScopeLookup::new(
+                std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                    store.clone(),
+                )),
+            )),
         )),
         endpoint,
         clock.clone(),

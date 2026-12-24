@@ -134,7 +134,7 @@ impl TitleCentral {
         store: Arc<Mutex<ProviderOperationStore>>,
     ) -> Arc<ExternalProviderSupervisor> {
         let supervisor = Arc::new(
-            ExternalProviderSupervisor::new(Vec::new(), store, self.clock.clone()).unwrap(),
+            ExternalProviderSupervisor::new(Vec::new(), store.clone(), self.clock.clone()).unwrap(),
         );
         let credentials = Arc::new(Mutex::new(
             switchboard_credentials_store::CredentialsStore::open_in_directory(self.root())
@@ -142,6 +142,7 @@ impl TitleCentral {
                 .unwrap(),
         ));
         supervisor.require_central_start_authority(
+            store.clone(),
             self.mac.system.central_calls(),
             KeychainDataKeyCustody::with_keychain(
                 self.root().join("secrets"),

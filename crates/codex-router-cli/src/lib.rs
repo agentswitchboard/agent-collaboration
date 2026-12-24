@@ -33,6 +33,8 @@ pub mod enrollment_command;
 mod enrollment_process;
 #[cfg(unix)]
 mod enrollment_status;
+mod harness_account_command;
+pub use harness_account_command::HarnessAccountCommandError;
 mod host_command;
 mod live;
 mod mcp_stdio_bridge_command;
@@ -173,6 +175,7 @@ pub async fn run_async() -> i32 {
         .await;
     }
     let uses_async_dispatch = matches!(&parsed_command, Ok(CliCommand::Quota(_)))
+        || matches!(&parsed_command, Ok(CliCommand::HarnessAccount(_)))
         || matches!(&parsed_command, Ok(CliCommand::Host(_)))
         || matches!(&parsed_command, Ok(CliCommand::Doctor(_)))
         || matches!(&parsed_command, Ok(CliCommand::Session(_)));
@@ -287,6 +290,16 @@ where
     E: std::io::Write,
 {
     match CliCommand::parse(args.clone())? {
+        CliCommand::HarnessAccount(command) => {
+            Box::pin(harness_account_command::run_harness_account_command(
+                command,
+                context,
+                stdout,
+                std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
+            ))
+            .await
+            .map_err(CliError::HarnessAccount)
+        }
         CliCommand::Quota(command) => {
             quota::run_quota_command(
                 stdout,
@@ -576,6 +589,11 @@ where
         CliCommand::Account(command) => account::run_account_command(stdout, command)?,
         CliCommand::Quota(_) => return Err(QuotaCommandError::AsyncDispatchRequired.into()),
         CliCommand::Live(command) => live::run_live_command(stdout, command)?,
+        CliCommand::HarnessAccount(_) => {
+            return Err(CliError::HarnessAccount(
+                HarnessAccountCommandError::AsyncDispatchRequired,
+            ));
+        }
         CliCommand::Host(_) | CliCommand::Session(_) => {
             return Err(CliError::HostRequiresAsyncDispatch);
         }

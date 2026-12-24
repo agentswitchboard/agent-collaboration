@@ -22,9 +22,7 @@ pub(super) fn resume(
         backend
             .require_registered_target(deadline, &request.operation_id, &target)
             .await?;
-        let lease = backend
-            .fence_dispatch(&target, &request.operation_id)
-            .await?;
+        let (lease, claude_load) = backend.fence_load(&target, &request.operation_id).await?;
         let (binding, runtime) = backend.runtime_binding(
             &target.endpoint,
             &request.operation_id,
@@ -84,6 +82,7 @@ pub(super) fn resume(
                         operation_id,
                         record,
                         provider_session_machines::session_lifecycle_machine::RestoreVia::Resume,
+                        claude_load,
                     )
                     .await
                 });

@@ -158,13 +158,23 @@ impl RouterRun {
         writer.run_startup_recovery().await.unwrap();
         let writer_stop = CancellationToken::new();
         let writer_task = tokio::spawn(task.run(writer_stop.clone()));
+        let shared = Arc::new(switchboard_session_store::SharedSessionStore::new(
+            store.clone(),
+        ));
+        let hub = Arc::new(ProviderSessionEventHub::new(
+            clock.clone(),
+            Arc::new(collaboration_service::StoreRegistrationScopeLookup::new(
+                shared.clone(),
+            )),
+        ));
         let adapter = Arc::new(HostSessionCommandAdapter {
             supervisor: Arc::clone(&supervisor),
-            hub: Arc::new(ProviderSessionEventHub::new(
-                Arc::clone(store),
-                Arc::clone(&clock),
+            hub: Arc::new(collaboration_service::JoinedSessionEventHub::new(
+                hub,
+                shared.clone(),
             )),
-            store: Arc::clone(store),
+            store: shared,
+            restore_store: Arc::clone(store),
             ownership: Arc::new(NoLiveOwner),
             local_owner: ProviderIdentity::try_human("title-fixture-owner".to_owned()).unwrap(),
             turn_ends: turn_end_channel().0,

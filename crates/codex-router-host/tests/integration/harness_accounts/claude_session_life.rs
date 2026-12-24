@@ -1,0 +1,333 @@
+//! A managed Claude session from its ordinary create to its ordinary close, across
+//! failover, a worker crash and a Host restart: the load it holds, where it may run,
+//! and who hears about it when the accounts run out.
+#![deny(clippy::wildcard_enum_match_arm)]
+use super::claude_startup::*;
+use super::*;
+use collaboration_protocol::{
+    ConversationCloseRequest, ConversationLoadRequest, EndpointAvailability, OperationId,
+};
+use router_clock::RuntimeClock;
+
+type Target = collaboration_protocol::SessionRef;
+
+/// Two profiles of one owner; the first is the one the boot worker runs under.
+fn pair() -> (AccountProfile, AccountProfile) {
+    let first = claude_profile(3, owner());
+    let mut second = claude_profile(4, owner());
+    second.created_at_ms = 2;
+    second.updated_at_ms = 2;
+    (first, second)
+}
+
+fn active(boot: &Boot, profile: &AccountProfile) -> u32 {
+    let accounts = boot.runtime.harness_accounts().unwrap();
+    let load = accounts.controller().load_snapshot_for(profile.profile_id);
+    load.unwrap().active_sessions
+}
+
+async fn set_status(boot: &Boot, profile: &AccountProfile, status: ProfileAdminStatus) {
+    let accounts = boot.runtime.harness_accounts().unwrap();
+    accounts
+        .controller()
+        .set_admin_status(profile.profile_id, status)
+        .await
+        .unwrap();
+}
+
+/// Create on `profile` by closing `other` while the create selects.
+async fn create_on(
+    boot: &Boot,
+    profile: &AccountProfile,
+    other: &AccountProfile,
+    creator: ProviderIdentity,
+) -> (Target, SessionRef) {
+    set_status(boot, other, ProfileAdminStatus::Disabled).await;
+    let created = create_claude_session_by(boot, creator).await;
+    set_status(boot, other, ProfileAdminStatus::Enabled).await;
+    let accounts = boot.runtime.harness_accounts().unwrap();
+    assert_eq!(
+        accounts.pinned_profile_for_test(&created.1).await,
+        Some(profile.profile_id)
+    );
+    created
+}
+
+/// The process ids of every worker ever started under `profile`.
+fn starts(boot: &Boot, profile: &AccountProfile) -> Vec<String> {
+    let starts = boot
+        .root
+        .join("accounts/claude")
+        .join(String::from(profile.profile_id))
+        .join("config/starts");
+    std::fs::read_to_string(starts)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+async fn load(boot: &Boot, target: &Target) -> Result<(), String> {
+    let loaded = crate::provider_conversation_submission::submit_provider_load(
+        &boot.client,
+        ConversationLoadRequest {
+            operation_id: OperationId::generate(),
+            target: target.clone(),
+            generation: None,
+            working_directory: boot.root.to_str().unwrap().to_owned().try_into().unwrap(),
+            requested_by: human(),
+            approver: human(),
+            requested_policy: ProviderRequestedPolicy {
+                access: RouterAccess::WriteRestricted,
+            },
+        },
+    )
+    .await;
+    loaded.map(|_| ()).map_err(|error| format!("{error:?}"))
+}
+
+async fn close(boot: &Boot, target: &Target) {
+    let operation_id = OperationId::generate();
+    boot.client
+        .close_provider_conversation(ConversationCloseRequest {
+            operation_id: operation_id.clone(),
+            target: target.clone(),
+            generation: None,
+            requested_by: human(),
+            approver: human(),
+        })
+        .await
+        .unwrap();
+}
+
+/// Poll the Host through its own API until `reached`.
+async fn until(boot: &Boot, reached: impl Fn() -> bool) -> bool {
+    for _ in 0..2_000 {
+        if reached() {
+            return true;
+        }
+        boot.client.list_endpoints().await.unwrap();
+    }
+    false
+}
+
+/// What the Host logs while the returned guard lives.
+fn captured_log() -> (
+    tracing::subscriber::DefaultGuard,
+    Arc<std::sync::Mutex<Vec<u8>>>,
+) {
+    #[derive(Clone)]
+    struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let mut log = self
+                .0
+                .lock()
+                .map_err(|_| std::io::Error::other("poisoned"))?;
+            log.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let capture = Capture(log.clone());
+    let guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(move || capture.clone())
+            .finish(),
+    );
+    (guard, log)
+}
+fn logged(log: &std::sync::Mutex<Vec<u8>>, message: &str) -> Vec<String> {
+    String::from_utf8_lossy(&log.lock().unwrap())
+        .lines()
+        .filter(|line| line.contains(message))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A create that moves past an exhausted profile reports the failover, and the
+/// session counts as active on its own profile from create to close.
+#[tokio::test]
+async fn an_ordinary_session_is_active_load_from_its_create_to_its_close() {
+    let (_logging, log) = captured_log();
+    let (first, second) = pair();
+    let boot = boot(
+        true,
+        &[first.clone(), second.clone()],
+        Some(owner()),
+        Agent::RejectsUsage,
+    )
+    .await;
+    let accounts = boot.runtime.harness_accounts().unwrap();
+    let (one, _) = create_on(&boot, &first, &second, human()).await;
+    assert_eq!((active(&boot, &first), active(&boot, &second)), (1, 0));
+    assert!(prompt_and_wait(&boot, &one, &first).await);
+    assert!(wait_until_blocked(accounts, first.profile_id).await);
+    assert!(logged(&log, "account failover").is_empty());
+
+    let (two, session) = create_claude_session(&boot).await;
+    assert_eq!(
+        accounts.pinned_profile_for_test(&session).await,
+        Some(second.profile_id)
+    );
+    let failovers = logged(&log, "account failover");
+    let [failover]: &[String; 1] = failovers.as_slice().try_into().unwrap();
+    for id in [first.profile_id, second.profile_id] {
+        assert!(failover.contains(&String::from(id)), "{failover}");
+    }
+    assert_eq!((active(&boot, &first), active(&boot, &second)), (1, 1));
+    // The five-minute history forgets; a live session does not.
+    boot.clock.advance(Duration::from_secs(600)).unwrap();
+    assert_eq!((active(&boot, &first), active(&boot, &second)), (1, 1));
+
+    close(&boot, &two).await;
+    assert!(until(&boot, || active(&boot, &second) == 0).await);
+    assert_eq!(active(&boot, &first), 1);
+    boot.runtime.shutdown().await.unwrap();
+}
+
+/// The endpoint's only worker is killed. Its session is refused prompts until an
+/// ordinary load brings it back on a fresh worker of the same profile.
+#[tokio::test]
+async fn an_ordinary_load_restores_a_session_its_crashed_worker_lost() {
+    let profile = claude_profile(3, owner());
+    let boot = boot(
+        true,
+        std::slice::from_ref(&profile),
+        Some(owner()),
+        Agent::RejectsUsage,
+    )
+    .await;
+    let accounts = boot.runtime.harness_accounts().unwrap();
+    let (target, session) = create_claude_session(&boot).await;
+    assert_eq!(active(&boot, &profile), 1);
+    let [pid] = starts(&boot, &profile).try_into().unwrap();
+    let killed = std::process::Command::new("/bin/kill")
+        .args(["-KILL", &pid])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let crashed = || {
+        matches!(
+            accounts.claude_door_state(profile.profile_id).unwrap(),
+            Some(claude_account_adapter::RuntimeState::Unhealthy { .. })
+        )
+    };
+    assert!(until(&boot, crashed).await, "the crash was never noticed");
+    assert_eq!(active(&boot, &profile), 0);
+    // One dead worker does not take the endpoint with it.
+    let endpoints = boot.client.list_endpoints().await.unwrap().endpoints;
+    let endpoint = endpoints
+        .into_iter()
+        .find(|endpoint| endpoint.endpoint == target.endpoint)
+        .unwrap();
+    assert!(matches!(
+        endpoint.availability,
+        EndpointAvailability::Available { .. }
+    ));
+    assert!(!try_prompt(&boot, &target).await);
+    boot.clock.advance(Duration::from_secs(1)).unwrap();
+    assert!(!try_prompt(&boot, &target).await, "only a load restores it");
+    assert_eq!(starts(&boot, &profile).len(), 1);
+
+    load(&boot, &target).await.unwrap();
+    assert_eq!(starts(&boot, &profile).len(), 2);
+    assert_eq!(active(&boot, &profile), 1);
+    assert_eq!(
+        accounts.pinned_profile_for_test(&session).await,
+        Some(profile.profile_id)
+    );
+    assert!(turns_under(&boot, &profile).is_empty());
+    assert!(prompt_and_wait(&boot, &target, &profile).await);
+    boot.runtime.shutdown().await.unwrap();
+}
+
+/// An administrator closing a profile stops its live session, and after a Host
+/// restart neither a prompt nor a load reaches it or starts its worker. Reopened,
+/// the session loads where it was pinned.
+#[tokio::test]
+async fn a_closed_profile_serves_its_pinned_session_neither_live_nor_after_a_restart() {
+    for closed in [ProfileAdminStatus::Disabled, ProfileAdminStatus::Retired] {
+        let (first, second) = pair();
+        let both = [first.clone(), second.clone()];
+        let live = boot(true, &both, Some(owner()), Agent::RejectsUsage).await;
+        let (target, _) = create_on(&live, &first, &second, human()).await;
+        set_status(&live, &first, closed).await;
+        assert!(!try_prompt(&live, &target).await, "{closed:?}");
+        assert!(load(&live, &target).await.is_err(), "{closed:?}");
+        assert!(turns_under(&live, &first).is_empty());
+        let home = live.stop().await;
+
+        // The next run boots on the other profile: the first is still closed.
+        let cold = boot_in(home, true, &[], Some(owner()), Agent::RejectsUsage).await;
+        assert!(cold.available);
+        assert_eq!(starts(&cold, &second).len(), 1);
+        assert!(!try_prompt(&cold, &target).await, "{closed:?}");
+        let refused = load(&cold, &target).await.unwrap_err();
+        assert!(refused.contains(&format!("{closed:?}")), "{refused}");
+        assert_eq!(starts(&cold, &first).len(), 1, "{closed:?}");
+        assert_eq!(active(&cold, &first), 0);
+        assert!(turns_under(&cold, &first).is_empty());
+
+        set_status(&cold, &first, ProfileAdminStatus::Enabled).await;
+        assert!(!try_prompt(&cold, &target).await, "not loaded yet");
+        load(&cold, &target).await.unwrap();
+        assert_eq!(active(&cold, &first), 1);
+        assert!(prompt_and_wait(&cold, &target, &first).await);
+        cold.runtime.shutdown().await.unwrap();
+    }
+}
+
+/// A closed delegate is no longer anyone's concern when the accounts later run out:
+/// only the parent of the one still working is told.
+#[tokio::test]
+async fn a_closed_delegates_parent_hears_nothing_of_a_later_exhaustion() {
+    let (_logging, log) = captured_log();
+    let (first, second) = pair();
+    let boot = boot(
+        true,
+        &[first.clone(), second.clone()],
+        Some(owner()),
+        Agent::RejectsUsage,
+    )
+    .await;
+    let accounts = boot.runtime.harness_accounts().unwrap();
+    let (parent_one, _) = create_on(&boot, &second, &first, human()).await;
+    let (parent_two, _) = create_on(&boot, &second, &first, human()).await;
+    let by = |parent: &Target| ProviderIdentity::Session(parent.clone());
+    let (closed, _) = create_on(&boot, &first, &second, by(&parent_one)).await;
+    let (working, _) = create_on(&boot, &second, &first, by(&parent_two)).await;
+    assert_eq!((active(&boot, &first), active(&boot, &second)), (1, 3));
+    close(&boot, &closed).await;
+    assert!(until(&boot, || active(&boot, &first) == 0).await);
+
+    let (other, _) = create_on(&boot, &first, &second, human()).await;
+    assert!(prompt_and_wait(&boot, &other, &first).await);
+    assert!(wait_until_blocked(accounts, first.profile_id).await);
+    assert!(prompt_and_wait(&boot, &working, &second).await);
+    let told = || prompts_to(&boot, &second, &parent_two);
+    assert!(until(&boot, || !told().is_empty()).await);
+
+    // Rejected again in the same episode, the report still reaches the controller.
+    boot.clock.advance(Duration::from_millis(1)).unwrap();
+    let now_ms = boot.clock.utc_now().timestamp_millis();
+    assert!(prompt_and_wait(&boot, &working, &second).await);
+    let observed = || {
+        let health = accounts.controller().quota_health(second.profile_id);
+        health.unwrap().is_some_and(|h| h.observed_at_ms == now_ms)
+    };
+    assert!(until(&boot, observed).await);
+
+    let [notice] = told().try_into().unwrap();
+    assert!(notice.contains("earliest_reset_at_ms=201000"), "{notice}");
+    assert!(prompts_to(&boot, &second, &parent_one).is_empty());
+    // The two parents, the working delegate and the human's session: not the closed one.
+    let [exhausted] = logged(&log, "account pool exhausted").try_into().unwrap();
+    assert!(exhausted.contains("affected_sessions=4"), "{exhausted}");
+    boot.runtime.shutdown().await.unwrap();
+}

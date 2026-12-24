@@ -349,3 +349,32 @@ fn a_relative_extra_work_root_is_refused_naming_the_field() {
     assert!(error.contains("\"extraWorkRoots\""), "{error}");
     assert!(error.contains("scratch/x"), "{error}");
 }
+
+#[test]
+fn harness_accounts_v2_defaults_are_absent_and_opt_in_is_explicit() {
+    let mut section = serde_json::to_value(ProviderConfigurationEntries::default()).unwrap();
+    assert!(section.get("harnessAccountsV2").is_none());
+    assert!(!ProviderConfigurationEntries::default().harness_accounts_v2());
+    section["harnessAccountsV2"] = serde_json::json!(true);
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        router_settings_path(root.path()),
+        serde_json::json!({"providers":section}).to_string(),
+    )
+    .unwrap();
+    assert!(
+        load_or_create_provider_settings(root.path())
+            .unwrap()
+            .harness_accounts_v2()
+    );
+    let config = crate::HostConfig::new(crate::HostConfigInputs {
+        coordination_paths: crate::HostCoordinationPaths::for_router_root(root.path()),
+        router_endpoint: "127.0.0.1:0".parse().unwrap(),
+        mcp_bind: "127.0.0.1:0".parse().unwrap(),
+        app_server_socket: root.path().join("socket"),
+        managed_executable: "codex".into(),
+        deadlines: crate::HostDeadlines::production(),
+    });
+    assert!(!config.harness_accounts_v2());
+    assert!(config.with_harness_accounts_v2(true).harness_accounts_v2());
+}

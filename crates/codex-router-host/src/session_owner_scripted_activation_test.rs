@@ -38,7 +38,7 @@ async fn refused_activation_settles_restore_without_publishing_live_and_can_retr
             .expect("the initial rebase applied");
         let history = setup
             .hub
-            .attach(board.clone())
+            .attach_loaded_live(&board)
             .await
             .expect("baseline history after initial rebase");
         release.send(()).expect("allow the exact activation");
@@ -87,7 +87,7 @@ async fn refused_activation_settles_restore_without_publishing_live_and_can_retr
     assert_eq!(
         setup
             .hub
-            .state(board)
+            .live_state(&board)
             .await
             .expect("projection after refusal"),
         SessionState::Unloaded

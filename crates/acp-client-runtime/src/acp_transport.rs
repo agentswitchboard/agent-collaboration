@@ -6,9 +6,7 @@ pub(crate) use restore_registration::RestoreSelection;
 
 use crate::callback_router::ToolClaims;
 pub use crate::callback_router::{CallbackKind, CallbackResolution};
-use crate::in_folder_allowance::{InFolderGrant, InFolderPermission};
 pub use crate::transport_run::TransportRun;
-use agent_client_protocol::schema::v1::PermissionOptionId;
 use provider_session_machines::{
     SessionGeneration,
     session_lifecycle_machine::CloseAttempt,
@@ -19,7 +17,6 @@ use provider_session_machines::{
     session_turn_machine::TurnId,
     tool_ownership::{ToolObservation, ToolOwnershipEffect},
 };
-use session_event_model::{PermissionDenialDetail, PermissionDenialReason};
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroUsize,
@@ -111,7 +108,6 @@ pub struct OrderedOutput<Frame> {
 }
 
 struct AcpRoute {
-    folders: Option<InFolderGrant>,
     settings: Option<AcceptedRunSettings>,
     lifecycle: Option<LifecycleRoute>,
     restore_registration: Option<OpeningInstance>,
@@ -120,7 +116,6 @@ struct AcpRoute {
 impl AcpRoute {
     fn new(lifecycle: Option<LifecycleRoute>) -> Self {
         Self {
-            folders: None,
             settings: None,
             lifecycle,
             restore_registration: None,
@@ -267,12 +262,6 @@ impl<Frame> AcpTransport<Frame> {
         Some((run, state.ledger.current_turn(run)?))
     }
 
-    pub(crate) fn install_folders(&self, run: TransportRun, folders: InFolderGrant) {
-        if let Some(route) = self.state().routes.get_mut(&run) {
-            route.folders = Some(folders);
-        }
-    }
-
     pub(crate) fn accept_settings(&self, run: TransportRun, settings: AcceptedRunSettings) {
         if let Some(route) = self.state().routes.get_mut(&run) {
             route.settings = Some(settings);
@@ -286,58 +275,6 @@ impl<Frame> AcpTransport<Frame> {
         let state = self.state();
         let settings = state.routes.get(&run)?.settings.as_ref()?;
         Some(settings.catalogue.as_ref().clone())
-    }
-
-    pub(crate) fn select_in_folder_permission(
-        &self,
-        session: &str,
-        tool: &str,
-        (run, turn): (TransportRun, TurnId),
-        permission: Result<InFolderPermission, PermissionDenialDetail>,
-        auto: crate::AutoPermissionMode,
-    ) -> Result<PermissionOptionId, PermissionDenialDetail> {
-        let state = self.state();
-        let route = state.routes.get(&run);
-        let grant = route
-            .filter(|_| {
-                state.ledger.check_takes_requests(run).is_ok()
-                    && state.route_for_session(session) == Some(run)
-                    && state.ledger.current_turn(run) == Some(turn)
-                    && state
-                        .claims
-                        .allows_explicit_tool_request(session, run, tool, Some(turn))
-            })
-            .filter(|route| {
-                route.settings.as_ref().is_some_and(|settings| {
-                    crate::provider_setting_application::current_mode_grants_auto(settings, auto)
-                })
-            })
-            .and_then(|route| route.folders.as_ref());
-        match (grant, permission) {
-            (Some(grant), Ok(permission)) => grant.select(permission),
-            (Some(grant), Err(denial)) => Err(grant.refuse(denial)),
-            (None, Ok(permission)) => {
-                Err(permission.denial(PermissionDenialReason::NoInFolderGrant))
-            }
-            (None, Err(denial)) => Err(denial.with_reason(PermissionDenialReason::NoInFolderGrant)),
-        }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn router_auto_grant_for_test(
-        &self,
-        run: TransportRun,
-        auto: crate::AutoPermissionMode,
-    ) -> Option<bool> {
-        let state = self.state();
-        let route = state.routes.get(&run)?;
-        route.folders.as_ref()?;
-        Some(
-            crate::provider_setting_application::current_mode_grants_auto(
-                route.settings.as_ref()?,
-                auto,
-            ),
-        )
     }
 
     pub fn apply_membership(&self, incarnation: OwnerIncarnation, change: TurnMembership) {

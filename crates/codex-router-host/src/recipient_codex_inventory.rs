@@ -1,15 +1,10 @@
 //! Read-only custody evidence for exact Codex thread IDs.
 
 use codex_acp_adapter::CodexSessionPresence;
-use codex_native_integration::{
-    NativeOperation, NativeProtocolConnection, StoredThreadCatalog, StoredThreadCursor,
-    StoredThreadProvider, StoredThreadQuery, StoredThreadRoot, StoredThreadSort,
-    StoredThreadSource,
-};
+use codex_native_integration::{NativeOperation, NativeProtocolConnection, StoredThreadCatalog};
 use collaboration_runtime::{NativeAdmission, NativeGenerationGate, UnmaterializedThreadHolder};
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::Row;
 use std::{path::PathBuf, sync::Arc};
 use switchboard_message_custody::recipient_sessions::{
     InventoryRead, SessionId, SessionInventory, SessionInventoryAnswer,
@@ -116,10 +111,11 @@ impl CodexSessionInventory {
             Ok(true) => {}
             Err(_) => return ThreadObservation::Incomplete,
         }
-        let Ok(catalog) = StoredThreadCatalog::open(&self.codex_home).await else {
+        let Ok(catalog) = StoredThreadCatalog::open_for_recipient_lookup(&self.codex_home).await
+        else {
             return ThreadObservation::Incomplete;
         };
-        let found = contains_stored_thread(&catalog, session_id.as_str()).await;
+        let found = catalog.contains_active_thread(session_id.as_str()).await;
         catalog.close().await;
         match found {
             Ok(true) => ThreadObservation::Found,
@@ -176,35 +172,6 @@ async fn lookup_loaded(session_id: &SessionId, admission: &NativeAdmission) -> T
     }
 }
 
-async fn contains_stored_thread(
-    catalog: &StoredThreadCatalog,
-    session_id: &str,
-) -> Result<bool, sqlx::Error> {
-    const PAGE_SIZE: usize = 100;
-    let mut query = StoredThreadQuery {
-        root: StoredThreadRoot::Any,
-        provider: StoredThreadProvider::Any,
-        source: StoredThreadSource::All,
-        sort: StoredThreadSort::Created,
-        page_size: PAGE_SIZE,
-        cursor: None,
-        query: None,
-    };
-    loop {
-        let rows = catalog.read_page(&query).await?;
-        for row in &rows {
-            if row.try_get::<String, _>("id")? == session_id {
-                return Ok(true);
-            }
-        }
-        if rows.len() < PAGE_SIZE {
-            return Ok(false);
-        }
-        if let Some(last) = rows.last() {
-            query.cursor = Some(StoredThreadCursor {
-                sort_value: last.try_get("created_at_ms")?,
-                session_id: last.try_get("id")?,
-            });
-        }
-    }
-}
+#[cfg(test)]
+#[path = "recipient_codex_inventory_test.rs"]
+mod tests;

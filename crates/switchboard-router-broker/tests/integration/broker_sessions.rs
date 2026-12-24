@@ -27,7 +27,6 @@ use switchboard_router_broker::{
         PeerDirectoryBrokerEvent as Event, RegistrationProof, RegistrationReply, read_control,
         read_feed, read_secret_frame, write_control,
     },
-    cdhash_manifest::decode_hex,
     daemon_peer_registry::DaemonPeerRegistry,
     person_mint::{MintFuture, PersonMintPort, PersonMintService},
     session_binding::SessionBindingHub,
@@ -55,6 +54,14 @@ pub(super) fn private_root() -> TempDir {
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
     root
 }
+/// Decodes the challenge nonce independently of the broker's encoder.
+fn decode_nonce(hex: &str) -> [u8; 32] {
+    assert!(hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    let byte = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+    let bytes: Vec<u8> = hex.as_bytes().chunks(2).map(byte).collect();
+    bytes.try_into().unwrap()
+}
+
 fn machine() -> Uuid {
     MACHINE.parse().unwrap()
 }
@@ -221,7 +228,7 @@ impl Pair {
         else {
             panic!()
         };
-        let nonce = decode_hex::<32>(&nonce_hex).unwrap();
+        let nonce = decode_nonce(&nonce_hex);
         let message = [
             b"switchboard-daemon-peer-pop-v1\0".as_slice(),
             machine().as_bytes(),
@@ -525,16 +532,28 @@ async fn live_mint_listener_sheds_excess_connections_and_bursts() {
         target_machine_id: machine(),
         previous: BrokerUpgradeAttemptOutcome::Initial {},
     };
-    for _ in 0..10 {
+    for index in 0..8 {
         let mut stream = UnixStream::connect(&path).await.unwrap();
         write_control(&mut stream, &ask).await.unwrap();
-        assert!(matches!(
-            read_secret_frame(&mut stream).await.unwrap(),
-            MintBearerResponse::Refused {
-                reason: MintRefusalReason::ProviderUnavailable,
-                ..
-            }
-        ));
+        let MintBearerResponse::Refused {
+            reason,
+            retry_after_ms,
+            ..
+        } = read_secret_frame(&mut stream).await.unwrap()
+        else {
+            panic!("unavailable provider returned a bearer");
+        };
+        if index < 3 {
+            assert_eq!(
+                (reason, retry_after_ms),
+                (MintRefusalReason::ProviderUnavailable, None)
+            );
+        } else {
+            assert_eq!(
+                (reason, retry_after_ms),
+                (MintRefusalReason::RateLimited, Some(5000))
+            );
+        }
         assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
     }
     let mut excess = UnixStream::connect(&path).await.unwrap();

@@ -4,23 +4,13 @@ error[E0277]: the trait bound `ModelListResponse: CodexRequest` is not satisfied
 4 |     let _method = <ModelListResponse as CodexRequest>::METHOD;
   |                    ^^^^^^^^^^^^^^^^^ the trait `CodexRequest` is not implemented for `ModelListResponse`
   |
-help: the following other types implement trait `CodexRequest`
- --> src/codex/generated/pair_model_list.rs
-  |
-  | impl super::CodexRequest for ModelListParams {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ModelListParams`
-  |
- ::: src/codex/generated/pair_thread_read.rs
-  |
-  | impl super::CodexRequest for ThreadReadParams {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ThreadReadParams`
-  |
- ::: src/codex/generated/pair_thread_resume.rs
-  |
-  | impl super::CodexRequest for ThreadResumeParams {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ThreadResumeParams`
-  |
- ::: src/codex/generated/pair_turn_start.rs
-  |
-  | impl super::CodexRequest for TurnStartParams {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `TurnStartParams`
+  = help: the following other types implement trait `CodexRequest`:
+            CancelLoginAccountParams
+            GetAccountParams
+            LoginAccountParams
+            LogoutAccountParams
+            ModelListParams
+            NullableGetAccountRateLimitsParams
+            ThreadReadParams
+            ThreadResumeParams
+            TurnStartParams

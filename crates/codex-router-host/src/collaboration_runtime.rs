@@ -35,6 +35,7 @@ pub(crate) struct HostCollaborationInputs {
     pub antigravity_conversations_directory: Option<PathBuf>,
     pub router_proxy_endpoint: SocketAddr,
     pub remote_access: Option<crate::RemoteAccess>,
+    pub harness_accounts_v2: bool,
     pub provider_operation_retention_days: Option<std::num::NonZeroU32>,
 }
 
@@ -75,9 +76,6 @@ pub struct ExternalProviderLaunchBinding {
     /// absolute. Empty means sessions get no work roots beyond their own
     /// folders.
     pub work_roots: Vec<PathBuf>,
-    /// The agents' skill folders its auto sessions may read without asking
-    /// and never write. Empty means none.
-    pub read_only_roots: Vec<PathBuf>,
     /// The command that carries this agent to the Router's MCP endpoints
     /// over stdio, used only when its hello advertises no HTTP MCP (D84).
     pub mcp_stdio_bridge: Option<acp_client_runtime::McpStdioBridge>,
@@ -101,13 +99,6 @@ impl ExternalProviderLaunchBinding {
     #[must_use]
     pub fn with_work_roots(mut self, work_roots: Vec<PathBuf>) -> Self {
         self.work_roots = work_roots;
-        self
-    }
-
-    /// The folders sessions this binding starts in auto may read but never write.
-    #[must_use]
-    pub fn with_read_only_roots(mut self, read_only_roots: Vec<PathBuf>) -> Self {
-        self.read_only_roots = read_only_roots;
         self
     }
 
@@ -154,7 +145,6 @@ impl ExternalProviderLaunchBinding {
             },
             cache_warm: None,
             work_roots: Vec::new(),
-            read_only_roots: Vec::new(),
             mcp_stdio_bridge: None,
         })
     }
@@ -187,6 +177,8 @@ pub enum CollaborationFailure {
     TailnetExposure(#[source] io::Error),
 }
 pub struct CollaborationRuntime {
+    harness_accounts: Option<std::sync::Arc<crate::HarnessAccountsRuntime>>,
+    pub(crate) rex_binding: Option<crate::rex_composition::RexHostBinding>,
     clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
     message_system: Option<switchboard_message_system::MessageSystem>,
     owner_human_id: Option<message_board::HumanId>,
@@ -194,7 +186,7 @@ pub struct CollaborationRuntime {
     provider_store: Option<
         std::sync::Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
     >,
-    #[cfg(feature = "runtime-test-support")]
+    #[cfg(any(test, feature = "runtime-test-support"))]
     provider_test_hub: Option<std::sync::Weak<switchboard_session_events::ProviderSessionEventHub>>,
     external_provider_supervisor: Option<std::sync::Arc<crate::ExternalProviderSupervisor>>,
     mcp_tokens: std::sync::Arc<collaboration_service::SessionMcpTokenRegistry>,
@@ -235,6 +227,9 @@ pub struct CollaborationRuntime {
 }
 
 impl CollaborationRuntime {
+    pub fn harness_accounts(&self) -> Option<&crate::HarnessAccountsRuntime> {
+        self.harness_accounts.as_deref()
+    }
     /// The central message custody entry when this Host owns Router roots.
     pub fn message_front(&self) -> Option<switchboard_message_system::MessageFront> {
         self.message_system.as_ref().map(|system| system.front())
@@ -262,7 +257,16 @@ impl CollaborationRuntime {
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
             .ok_or(SessionEventHubError::Unavailable)?;
-        hub.attach(session).await
+        let store = self
+            .provider_store
+            .clone()
+            .ok_or(collaboration_contracts::SessionEventHubError::Unavailable)?;
+        collaboration_service::JoinedSessionEventHub::new(
+            hub,
+            std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(store)),
+        )
+        .attach(session)
+        .await
     }
 
     /// Test support: waits until this Host's session log has answered every save handed to it
@@ -298,7 +302,16 @@ impl CollaborationRuntime {
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
             .ok_or(collaboration_contracts::SessionEventHubError::Unavailable)?;
-        hub.subscribe_typed_items(session).await
+        let store = self
+            .provider_store
+            .clone()
+            .ok_or(collaboration_contracts::SessionEventHubError::Unavailable)?;
+        collaboration_service::JoinedSessionEventHub::new(
+            hub,
+            std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(store)),
+        )
+        .subscribe_typed_items(session)
+        .await
     }
 
     /// The command owner the session command tools call (`session-stream/DEL-15`), when this
@@ -364,6 +377,8 @@ mod message_system_test_start;
 pub use message_system_test_start::{
     MessageSystemTestStart, TEST_TAILSCALE_HTTPS_PORT, TestTailscaleExposure,
 };
+#[path = "collaboration_runtime/account_startup.rs"]
+mod account_startup;
 #[path = "collaboration_runtime/native_backend.rs"]
 mod native_backend;
 #[path = "collaboration_runtime/provider_session_faces.rs"]

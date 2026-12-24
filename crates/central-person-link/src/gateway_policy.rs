@@ -10,6 +10,8 @@ pub(super) fn gateway_permits(connection: &PersonSocketAttachment, request: &Cen
     match request {
         CentralCall::IssueMachineCapabilityTicket(req) => &req.body.machine_id == pin,
         CentralCall::CreateSession(req) => &req.body.target_machine_id == pin,
+        // These calls carry no machine selector. person_session_reads and
+        // ApprovalWorkspaceScope apply the socket pin before pagination or lookup.
         CentralCall::ListPersonSessions(_)
         | CentralCall::ListPersonApprovals(_)
         | CentralCall::ReadPersonApproval(_)

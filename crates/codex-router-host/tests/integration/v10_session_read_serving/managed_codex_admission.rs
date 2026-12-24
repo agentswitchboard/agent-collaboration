@@ -51,10 +51,13 @@ use crate::joined_remote_create_stack::fixture::{RegistrationHold, WireTap};
 const INTERACTIVE_LEAD: &str = "019f0000-0000-7000-8000-000000006a01";
 const FIRST_MANAGED_CHAT: &str = "019f0000-0000-7000-8000-000000006b01";
 const SECOND_MANAGED_CHAT: &str = "019f0000-0000-7000-8000-000000006b02";
+const DEPTH_TWO_MANAGED_CHAT: &str = "019f0000-0000-7000-8000-000000006b03";
 const MANAGED_LEAD: &str = "019f0000-0000-7000-8000-000000006a02";
 const CREATE_REFUSED: &str = "019f0000-0000-7000-8000-000000006c01";
 const CREATE_FIRST: &str = "019f0000-0000-7000-8000-000000006c02";
 const CREATE_SECOND: &str = "019f0000-0000-7000-8000-000000006c03";
+const CREATE_DEPTH_TWO: &str = "019f0000-0000-7000-8000-000000006c05";
+const CREATE_DEPTH_THREE_REFUSED: &str = "019f0000-0000-7000-8000-000000006c06";
 const CALL_BUDGET: Duration = Duration::from_secs(15);
 
 struct ManagedCodexStack {
@@ -355,15 +358,44 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
         .await;
     let managed_access =
         CollaborationAccess::api_with_bearer_token(&stack.service, first_token.clone());
-    let denied = ConversationClient::connect(&managed_access, &target.endpoint)
+    let created = ConversationClient::connect(&managed_access, &target.endpoint)
         .await
         .expect("delegate client")
         .create(
-            create_input(
-                &target,
-                &stack.workspace,
-                "019f0000-0000-7000-8000-000000006c05",
-            ),
+            create_input(&target, &stack.workspace, CREATE_DEPTH_TWO),
+            CALL_BUDGET,
+        )
+        .await
+        .expect("the first delegate may create a depth-two session");
+    let ConversationCreateOutcome::Created {
+        target: depth_two, ..
+    } = created
+    else {
+        panic!("the depth-two create did not settle as created");
+    };
+    assert_eq!(
+        String::from(depth_two.session_id.clone()),
+        DEPTH_TWO_MANAGED_CHAT
+    );
+    stack.assert_registered(&depth_two).await;
+    let depth_two_token = managed
+        .read(DEPTH_TWO_MANAGED_CHAT)
+        .expect("safe depth-two managed file")
+        .expect("depth-two managed bearer");
+    assert!(
+        depth_two_token.as_str() != first_token.as_str(),
+        "the depth-two session shared its parent's Hop 1 bearer"
+    );
+    stack
+        .assert_workspace_call(DEPTH_TWO_MANAGED_CHAT, depth_two_token.as_str())
+        .await;
+    let depth_two_access =
+        CollaborationAccess::api_with_bearer_token(&stack.service, depth_two_token);
+    let denied = ConversationClient::connect(&depth_two_access, &depth_two.endpoint)
+        .await
+        .expect("depth-two delegate client")
+        .create(
+            create_input(&depth_two, &stack.workspace, CREATE_DEPTH_THREE_REFUSED),
             CALL_BUDGET,
         )
         .await;
@@ -422,7 +454,7 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
             .iter()
             .filter(|frame| frame["method"] == "thread/start")
             .count(),
-        2
+        3
     );
     assert_eq!(
         requests
@@ -439,6 +471,12 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
         managed
             .read(FIRST_MANAGED_CHAT)
             .expect("managed file after boot")
+            .is_none()
+    );
+    assert!(
+        managed
+            .read(DEPTH_TWO_MANAGED_CHAT)
+            .expect("depth-two managed file after boot")
             .is_none()
     );
     assert!(

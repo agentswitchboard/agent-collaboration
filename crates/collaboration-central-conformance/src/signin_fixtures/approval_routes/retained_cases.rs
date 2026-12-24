@@ -164,24 +164,31 @@ async fn visibility_shape(
 ) -> ConformanceResult<()> {
     let hidden = seed(host, 10, AnswerClass::Once, InitialApproval::Hidden).await?;
     let missing = id(11);
-    // The third argument is the caller's approver workspaces (`initiative/D123`).
     let scope = text(json!([APPROVAL_FIXTURE_WORKSPACE]));
-    let hidden_plan = host
-        .read_with_args(
+    let plan_for = |request: &str, machine_pin| {
+        host.read_with_args(
             VISIBILITY_PLAN,
-            vec![text(ORGANIZATION), text(&hidden), scope.clone()],
+            vec![
+                text(ORGANIZATION),
+                text(request),
+                scope.clone(),
+                machine_pin,
+            ],
         )
-        .await?;
-    let missing_plan = host
-        .read_with_args(
-            VISIBILITY_PLAN,
-            vec![text(ORGANIZATION), text(&missing), scope],
-        )
-        .await?;
+    };
+    let hidden_plan = plan_for(&hidden, text("")).await?;
+    let missing_plan = plan_for(&missing, text("")).await?;
     require(
         hidden_plan == missing_plan,
         &json!({"expected":"plan identical for an absent destination"}),
     )?;
+    for request in [&hidden, &missing] {
+        let pinned_plan = plan_for(request, text(id(99))).await?;
+        require(
+            pinned_plan == hidden_plan,
+            &json!({"expected":"machine pin preserves the destination point search"}),
+        )?;
+    }
     let detail = |row: &[SqlValue]| match row {
         [_, _, _, SqlValue::Text(detail)] => Ok(detail.clone()),
         _ => Err(format!("expected plan detail, got {row:?}")),

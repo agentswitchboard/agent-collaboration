@@ -1,7 +1,16 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 69] = [
+const LAYER_POLICY: [(&str, &[&str]); 79] = [
+    workspace_boundaries::GROK_ACCOUNT_ADAPTER,
+    workspace_boundaries::CURSOR_ACCOUNT_ADAPTER,
+    workspace_boundaries::CREDENTIAL_CUSTODY,
+    workspace_boundaries::CODEX_ACCOUNT_ADAPTER,
+    workspace_boundaries::CLAUDE_ACCOUNT_ADAPTER,
+    workspace_boundaries::ACCOUNT_CONTRACTS,
+    workspace_boundaries::ACCOUNT_MACHINES,
+    workspace_boundaries::ACCOUNT_STORE,
+    workspace_boundaries::ACCOUNT_CONTROLLER,
     ("switchboard-local-peer-auth", &[]),
     (
         "switchboard-router-broker",
@@ -452,6 +461,9 @@ const LAYER_POLICY: [(&str, &[&str]); 69] = [
     (
         "collaboration-service",
         &[
+            session_owner_layers::SESSION_EVENTS.0,
+            "workspace-ids",
+            "switchboard-session-payloads",
             session_owner_layers::SESSION_STORE_CONTRACTS.0,
             "central-tool-port",
             "switchboard-coordination-ports",
@@ -526,9 +538,27 @@ const LAYER_POLICY: [(&str, &[&str]); 69] = [
         &["switchboard-session-payloads"],
     ),
     (
+        "switchboard-rex-delivery",
+        &[
+            "router-clock",
+            "switchboard-message-custody",
+            "workspace-ids",
+        ],
+    ),
+    (
         "codex-router-host",
         &[
             session_owner_layers::SESSION_STORE_CONTRACTS.0,
+            "switchboard-account-contracts",
+            "switchboard-account-store",
+            "switchboard-account-controller",
+            "codex-account-adapter",
+            // The Host wires the Claude, Grok and Cursor adapters and composes their custody.
+            "claude-account-adapter",
+            "grok-account-adapter",
+            "cursor-account-adapter",
+            "switchboard-credential-custody",
+            "switchboard-rex-delivery",
             "switchboard-router-broker",
             "switchboard-machine-core-store",
             "switchboard-approval-custody",
@@ -557,6 +587,10 @@ const LAYER_POLICY: [(&str, &[&str]); 69] = [
     (
         "codex-router-cli",
         &[
+            "switchboard-account-contracts",
+            "switchboard-account-store",
+            "switchboard-account-controller",
+            "codex-account-adapter",
             // The enroll and enrollment-status commands compose the machine identity and the enrollment store.
             "switchboard-credentials-store",
             // The enroll and enrollment-status commands compose the machine identity and the enrollment store.

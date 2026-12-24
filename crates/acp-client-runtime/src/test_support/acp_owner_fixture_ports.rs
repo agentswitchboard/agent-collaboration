@@ -101,14 +101,13 @@ impl<P: AcpRequestPayloads> FixturePorts<P> {
         &mut self,
         address: OwnerAddress,
         generation: SessionGeneration,
-        mut opened: OwnerOpenedSession,
+        opened: OwnerOpenedSession,
         completions: &OwnerCompletionPort,
     ) -> Result<(), ActivationRefusal> {
         let run = Self::transport_run(address, generation);
         if !self.wire.activate_route(run) {
             return Err(ActivationRefusal::RouteUnavailable);
         }
-        opened.register_in_folder_scope(&self.wire, run);
         {
             let mut shared = lock(&self.shared);
             shared.capabilities = opened.capabilities().clone();

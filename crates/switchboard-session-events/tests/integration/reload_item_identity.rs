@@ -97,7 +97,7 @@ async fn a_reload_keeps_agent_named_ids_and_renames_the_rest() {
     // The agent's tool-call id is kept beside the Router's id for the approval.
     let kept = stand
         .hub
-        .typed_item_correlation(stand.session.clone(), &after_ids[2])
+        .typed_item_correlation_live(&stand.session, &after_ids[2])
         .await
         .expect("correlation");
     assert_eq!(kept, Some(named(ItemFamily::ToolCall, "call-7")));
@@ -115,7 +115,7 @@ async fn completion_reaches_only_its_own_family() {
     stand.commit(load_activation()).await;
     let attachment = stand
         .hub
-        .subscribe_typed_items(stand.session.clone())
+        .subscribe_typed_items_live(&stand.session)
         .await
         .expect("subscribe");
     let tool_id = attachment.snapshot.items[2].id.clone();

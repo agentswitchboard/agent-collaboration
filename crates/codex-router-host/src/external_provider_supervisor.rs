@@ -1,6 +1,9 @@
 //! Host-owned admission and settlement for external ACP provider operations.
 
 mod account_doors;
+mod claude_create_settlement;
+mod claude_managed_doors;
+pub(crate) use claude_managed_doors::{ClaudeManagedBoot, ClaudeWorkerStarter};
 mod binding_reconciliation;
 mod harness_connection;
 pub(crate) use harness_connection::{AccountDoorStarter, ProfileLaunch, StartedAccountDoor};
@@ -33,9 +36,11 @@ pub(crate) mod retention_fixture;
 #[cfg(test)]
 mod retention_signals_test;
 pub use provider_notice_delivery::ManagedAcpNoticeAdapter;
-pub(crate) use provider_notice_delivery::provider_approval_notice_delivery::NoticeCredentials;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_notice_delivery::provider_approval_notice_delivery::NoticeDeliveryPauses;
+pub(crate) use provider_notice_delivery::provider_approval_notice_delivery::{
+    NoticeCredentials, single_notice_prompt,
+};
 pub(crate) use provider_owner_delivery::ExactTurnSteer;
 mod provider_owner_operations;
 mod provider_owner_prompt;
@@ -105,10 +110,10 @@ use std::{
     sync::{Arc, Mutex as StdMutex},
     time::Duration,
 };
-use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::ProviderOperationAdmission;
 use switchboard_session_store_contracts::ProviderOperationAdmissionResult;
 use switchboard_session_store_contracts::ProviderOperationRecord;
+use switchboard_session_store_contracts::SessionStore;
 use switchboard_session_store_contracts::conversation_operation_snapshot as snapshot_from_record;
 use tokio::sync::Mutex;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -123,7 +128,9 @@ pub struct ExternalProviderSupervisor {
 
 struct SupervisorInner {
     endpoints: HashMap<EndpointRef, account_doors::EndpointEntry>,
-    store: Arc<Mutex<ProviderOperationStore>>,
+    store: Arc<dyn SessionStore>,
+    #[cfg(test)]
+    fixture_store: Arc<Mutex<switchboard_session_store::ProviderOperationStore>>,
     clock: Arc<dyn router_clock::RuntimeClock>,
     central_start_admission:
         Arc<std::sync::OnceLock<switchboard_session_registration::ProviderSessionRegistration>>,
@@ -185,6 +192,8 @@ struct AdmissionTestPause {
 
 struct RuntimeBinding {
     profile: Option<ProfileLaunch>,
+    /// The boot worker of an endpoint whose Claude sessions run under accounts.
+    claude: Option<ClaudeManagedBoot>,
     identity: ProviderBindingIdentity,
     connection: Arc<dyn HarnessConnection>,
     retirement: CancellationToken,
@@ -472,7 +481,6 @@ pub(crate) fn failure(
         target,
         endpoint: None,
         availability: None,
-        permission_denial: None,
     }
 }
 

@@ -2,6 +2,7 @@ use std::{ffi::OsString, io::Write, path::PathBuf};
 
 use clap::{Args, Parser, Subcommand};
 use collaboration_client::{
+    ClientError,
     central_tool_port::MessageCallerRefusal,
     switchboard_coordination_ports::message_tools::{
         MessageInboxArguments, MessageSendArguments, MessageSendOutcome, MessageStatusArguments,
@@ -167,24 +168,69 @@ pub fn run_message_command(arguments: Vec<OsString>) -> i32 {
         return report_transport(args.json);
     };
     runtime.block_on(async {
-        let Ok(client) = crate::caller_token::connect_as_caller(&directory).await else {
-            return report_transport(args.json);
+        let client = match crate::caller_token::connect_as_caller(&directory).await {
+            Ok(client) => client,
+            Err(error) => return report_client_error(&error, args.json),
         };
         match command {
             PreparedMessageCommand::Send(input) => match client.message_send(input).await {
                 Ok(result) => report_send(result, args.json, 3),
-                Err(_) => report_transport(args.json),
+                Err(error) => report_client_error(&error, args.json),
             },
             PreparedMessageCommand::Status(input) => match client.message_status(input).await {
                 Ok(result) => report_status(result, args.json),
-                Err(_) => report_transport(args.json),
+                Err(error) => report_client_error(&error, args.json),
             },
             PreparedMessageCommand::Inbox(input) => match client.message_inbox(input).await {
                 Ok(result) => report(&result, args.json, 3, || message_inbox_text(&result)),
-                Err(_) => report_transport(args.json),
+                Err(error) => report_client_error(&error, args.json),
             },
         }
     })
+}
+
+fn format_client_error_diagnostic(error: &ClientError) -> String {
+    use crate::permission_diagnostic_reporting::{human_diagnostic_text, human_overload_text};
+
+    if let Some(diagnostic) = error.permission_diagnostic() {
+        return human_diagnostic_text(&diagnostic);
+    }
+    let unavailable = MessageToolRefusal::TransportUnavailable;
+    match error {
+        ClientError::Timeout => {
+            format!("{error}. Check `agent-collaboration message status` before retrying a send.")
+        }
+        // Neither server-provided overload copy nor nested I/O text is trusted output.
+        ClientError::Overloaded { .. } => human_overload_text(&error.to_string()),
+        ClientError::Transport(source) => format!(
+            "{unavailable} (collaboration API transport failed: {})",
+            source.kind()
+        ),
+        ClientError::Discovery { stage, source } => format!(
+            "{unavailable} (collaboration API discovery failed at {stage}: {})",
+            source.kind()
+        ),
+        ClientError::Protocol(detail) => format!("{unavailable} ({detail})"),
+        ClientError::Rejected { .. }
+        | ClientError::UnsupportedCapability(_)
+        | ClientError::InvalidRequest(_) => format!("{unavailable} ({error})"),
+    }
+}
+
+fn report_client_error(error: &ClientError, json: bool) -> i32 {
+    let diagnostic = format_client_error_diagnostic(error);
+    if json {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "agent-collaboration message: {diagnostic}"
+        );
+    }
+    report(
+        &MessageToolResult::<MessageSendOutcome>::Refused(MessageToolRefusal::TransportUnavailable),
+        json,
+        3,
+        || diagnostic,
+    )
 }
 
 fn report_transport(machine_output: bool) -> i32 {
@@ -223,3 +269,7 @@ fn report<Value: serde::Serialize>(
         MessageToolResult::Refused(_) => failure_exit,
     }
 }
+
+#[cfg(test)]
+#[path = "message_commands_test.rs"]
+mod tests;

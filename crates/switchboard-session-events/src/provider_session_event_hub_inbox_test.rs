@@ -1,19 +1,10 @@
 use super::*;
-use collaboration_contracts::SessionEventHub;
-use switchboard_session_store::ProviderOperationStore;
 
-async fn hub() -> (tempfile::TempDir, Arc<ProviderSessionEventHub>) {
-    let root = tempfile::tempdir().expect("temporary store");
-    let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-        .await
-        .expect("open real store");
-    (
-        root,
-        Arc::new(ProviderSessionEventHub::new(
-            Arc::new(tokio::sync::Mutex::new(store)),
-            Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
-        )),
-    )
+fn hub() -> Arc<ProviderSessionEventHub> {
+    Arc::new(ProviderSessionEventHub::new(
+        Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        Arc::new(crate::registration_scope_test::StubRegistrationScopeLookup),
+    ))
 }
 
 fn session() -> SessionRef {
@@ -98,13 +89,13 @@ async fn applied(inbox: &HubSessionInbox, batch: HubPublication) -> HubPublicati
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn offer_during_apply_preserves_batch_order_and_history() {
-    let (_root, hub) = hub().await;
+    let hub = hub();
     let session = session();
     let incarnation = Uuid::now_v7();
     let (inbox, stop, worker) = start(&hub, &session, NonZeroUsize::MIN, incarnation);
     applied(&inbox, rebase(incarnation, 1, SessionState::Idle)).await;
     let initial = hub
-        .attach(session.clone())
+        .attach_loaded_live(&session)
         .await
         .expect("initial attachment");
 
@@ -139,7 +130,7 @@ async fn offer_during_apply_preserves_batch_order_and_history() {
         Ok(stamp(incarnation, 3))
     );
     let history = hub
-        .attach(session)
+        .attach_loaded_live(&session)
         .await
         .expect("history after both commits");
     assert_eq!(
@@ -170,7 +161,7 @@ async fn offer_during_apply_preserves_batch_order_and_history() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_previous_turn_terminal_is_retained_without_ending_the_active_turn() {
-    let (_root, hub) = hub().await;
+    let hub = hub();
     let session = session();
     let incarnation = Uuid::now_v7();
     let (inbox, stop, task) = start(&hub, &session, NonZeroUsize::MIN, incarnation);
@@ -203,8 +194,11 @@ async fn a_previous_turn_terminal_is_retained_without_ending_the_active_turn() {
         },
     )
     .await;
-    let state = hub.state(session.clone()).await.expect("current state");
-    let retained = hub.attach(session.clone()).await.expect("terminal history");
+    let state = hub.live_state(&session).await.expect("current state");
+    let retained = hub
+        .attach_loaded_live(&session)
+        .await
+        .expect("terminal history");
     assert!(retained.snapshot.iter().any(|event| matches!(&event.event, SessionEvent::TurnEnded { turn_id, outcome } if turn_id == &previous && outcome == &ended)));
     assert_eq!(
         state,
@@ -224,7 +218,7 @@ async fn a_previous_turn_terminal_is_retained_without_ending_the_active_turn() {
     )
     .await;
     assert_eq!(
-        hub.state(session)
+        hub.live_state(&session)
             .await
             .expect("current terminal now applies"),
         SessionState::Idle
@@ -235,7 +229,7 @@ async fn a_previous_turn_terminal_is_retained_without_ending_the_active_turn() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_refused_terminal_batch_leaves_a_gap_until_rebase_and_other_sessions_keep_applying() {
-    let (_root, hub) = hub().await;
+    let hub = hub();
     let (session_a, session_b) = (session(), session());
     let (incarnation_a, incarnation_b) = (Uuid::now_v7(), Uuid::now_v7());
     let (a, stop_a, task_a) = start(&hub, &session_a, NonZeroUsize::MIN, incarnation_a);
@@ -243,7 +237,7 @@ async fn a_refused_terminal_batch_leaves_a_gap_until_rebase_and_other_sessions_k
     applied(&a, rebase(incarnation_a, 1, SessionState::Idle)).await;
     applied(&b, rebase(incarnation_b, 1, SessionState::Idle)).await;
     let mut observed = hub
-        .attach(session_a.clone())
+        .attach_loaded_live(&session_a)
         .await
         .expect("initial attachment");
     let mut available = a.capacity_returned();
@@ -290,7 +284,7 @@ async fn a_refused_terminal_batch_leaves_a_gap_until_rebase_and_other_sessions_k
         Err(HubPublicationRefusal::OutOfSequence)
     );
     assert_eq!(
-        hub.state(session_a.clone())
+        hub.live_state(&session_a)
             .await
             .expect("current projection"),
         SessionState::Idle
@@ -309,7 +303,10 @@ async fn a_refused_terminal_batch_leaves_a_gap_until_rebase_and_other_sessions_k
             .event,
         SessionEvent::ResyncRequired { .. }
     ));
-    let updated = hub.attach(session_a).await.expect("attach after rebase");
+    let updated = hub
+        .attach_loaded_live(&session_a)
+        .await
+        .expect("attach after rebase");
     assert!(updated.epoch > observed.epoch);
     assert_eq!(
         updated
@@ -329,12 +326,15 @@ async fn a_refused_terminal_batch_leaves_a_gap_until_rebase_and_other_sessions_k
 
 #[tokio::test(flavor = "current_thread")]
 async fn replaced_owner_loses_unapplied_batches_and_new_owner_must_start_with_rebase() {
-    let (_root, hub) = hub().await;
+    let hub = hub();
     let session = session();
     let (old, new) = (Uuid::now_v7(), Uuid::now_v7());
     let (inbox, stop, task) = start(&hub, &session, NonZeroUsize::MIN, old);
     applied(&inbox, rebase(old, 1, SessionState::Idle)).await;
-    let mut attached = hub.attach(session.clone()).await.expect("initial attach");
+    let mut attached = hub
+        .attach_loaded_live(&session)
+        .await
+        .expect("initial attach");
     let held = hub.hold_history_for_test(session.clone()).await;
     let old_batch = inbox
         .try_offer(commit(old, 2, &[SessionState::Closed]))
@@ -380,7 +380,7 @@ async fn replaced_owner_loses_unapplied_batches_and_new_owner_must_start_with_re
         "whose pending close must never be published after replacement"
     );
     assert_eq!(
-        hub.state(session).await.expect("new projection"),
+        hub.live_state(&session).await.expect("new projection"),
         SessionState::Running
     );
     stop.cancel();
@@ -389,12 +389,12 @@ async fn replaced_owner_loses_unapplied_batches_and_new_owner_must_start_with_re
 
 #[tokio::test(flavor = "current_thread")]
 async fn projection_refusal_does_not_publish_a_valid_prefix() {
-    let (_root, hub) = hub().await;
+    let hub = hub();
     let session = session();
     let incarnation = Uuid::now_v7();
     let (inbox, stop, task) = start(&hub, &session, NonZeroUsize::MIN, incarnation);
     applied(&inbox, rebase(incarnation, 1, SessionState::Idle)).await;
-    let mut attached = hub.attach(session.clone()).await.expect("subscribe");
+    let mut attached = hub.attach_loaded_live(&session).await.expect("subscribe");
     let refused = inbox
         .try_offer(HubPublication::Commit {
             stamp: stamp(incarnation, 2),
@@ -415,7 +415,7 @@ async fn projection_refusal_does_not_publish_a_valid_prefix() {
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
     ));
     assert_eq!(
-        hub.state(session).await.expect("old projection"),
+        hub.live_state(&session).await.expect("old projection"),
         SessionState::Idle
     );
     stop.cancel();
