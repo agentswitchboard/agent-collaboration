@@ -229,6 +229,8 @@ async fn buffer_exact_restore(
                 via,
                 setup,
                 requested_mode: None,
+                requested_model: None,
+                requested_effort: None,
             },
             Box::new(Reply(reply)),
             Arc::new(AcceptEvents),

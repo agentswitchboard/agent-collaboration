@@ -27,6 +27,10 @@ impl SessionOwnerState {
             OwnerDeadline::ReadSetup(run) => self.waiting_for_restore(*run, RestoreWait::Setup),
             OwnerDeadline::RestoreWire(run) => self.waiting_for_restore(*run, RestoreWait::Wire),
             OwnerDeadline::RestoreMode(run) => self.waiting_for_restore(*run, RestoreWait::Mode),
+            OwnerDeadline::RestoreModel(run) => self.waiting_for_restore(*run, RestoreWait::Model),
+            OwnerDeadline::RestoreEffort(run) => {
+                self.waiting_for_restore(*run, RestoreWait::Effort)
+            }
             OwnerDeadline::RestoreFastOff(run) => {
                 self.waiting_for_restore(*run, RestoreWait::FastOff)
             }
@@ -210,6 +214,8 @@ impl OwnerTransition {
                 RestoreWait::Setup => (OwnerDeadline::ReadSetup(run), LOCAL_BUDGET),
                 RestoreWait::Wire => (OwnerDeadline::RestoreWire(run), WIRE_BUDGET),
                 RestoreWait::Mode => (OwnerDeadline::RestoreMode(run), WIRE_BUDGET),
+                RestoreWait::Model => (OwnerDeadline::RestoreModel(run), WIRE_BUDGET),
+                RestoreWait::Effort => (OwnerDeadline::RestoreEffort(run), WIRE_BUDGET),
                 RestoreWait::FastOff => (OwnerDeadline::RestoreFastOff(run), WIRE_BUDGET),
                 RestoreWait::Preparation => (OwnerDeadline::HostPrepare(run), LOCAL_BUDGET),
             },
@@ -243,6 +249,8 @@ impl OwnerTransition {
             OwnerDeadline::ReadSetup(run) => self.restore_deadline(run, RestoreWait::Setup),
             OwnerDeadline::RestoreWire(run) => self.restore_deadline(run, RestoreWait::Wire),
             OwnerDeadline::RestoreMode(run) => self.restore_deadline(run, RestoreWait::Mode),
+            OwnerDeadline::RestoreModel(run) => self.restore_deadline(run, RestoreWait::Model),
+            OwnerDeadline::RestoreEffort(run) => self.restore_deadline(run, RestoreWait::Effort),
             OwnerDeadline::RestoreFastOff(run) => self.restore_deadline(run, RestoreWait::FastOff),
             OwnerDeadline::HostPrepare(run) => self.restore_deadline(run, RestoreWait::Preparation),
             OwnerDeadline::Close(run) => self.close_deadline(run),

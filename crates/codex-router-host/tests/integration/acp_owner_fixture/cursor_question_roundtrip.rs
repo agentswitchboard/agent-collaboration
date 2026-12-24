@@ -140,7 +140,7 @@ async fn cursor_question_preserves_choice_ids_and_answer_shape() {
         },
         port.clone(),
         Arc::new(NoopEventSink),
-        std::sync::Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+        std::sync::Arc::new(acp_provider_adapters::CursorAcpBehavior),
     )
     .await
     .expect("fixture initializes");

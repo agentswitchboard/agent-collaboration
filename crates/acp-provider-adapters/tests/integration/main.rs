@@ -9,3 +9,7 @@ mod claude_launch_contract;
 mod claude_producer_decoder;
 mod model_reasoning_node_tap;
 mod owned_contract_checks_real_owners;
+
+mod approval_bridge_wire;
+
+mod connection_auth_status;

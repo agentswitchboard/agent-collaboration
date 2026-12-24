@@ -51,7 +51,33 @@ async fn antigravity_steer_joins_the_running_turn_despite_the_early_end_turn() {
     host.release("release");
     let first = host.response(3).await;
     let second = host.response(4).await;
-    let turns = HubTurns::from_observed(&host.hub_events().await);
+    let history = host.hub_events().await;
+    let turns = HubTurns::from_observed(&history);
+    let mut finished_tool = false;
+    let mut answer_after_tool = false;
+    for record in &history {
+        let event: SessionEvent =
+            serde_json::from_value(record["event"].clone()).expect("hub event");
+        if let SessionEvent::ItemStarted { item } | SessionEvent::ItemUpdated { item } = event {
+            match item.kind {
+                session_event_model::SessionItemKind::ToolCall {
+                    status: session_event_model::ToolCallStatus::Completed,
+                    ..
+                } => finished_tool = true,
+                session_event_model::SessionItemKind::AgentMessage
+                    if item.text.as_deref()
+                        == Some("[original]\nfirst\n[/original]\n[steer]\nsecond\n[/steer]") =>
+                {
+                    answer_after_tool = finished_tool
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        answer_after_tool,
+        "missing complete ordered answer after tool completion: {history:?}"
+    );
     let steer_prompts = agent_frames(&host.receipt, "session/prompt", Some(SECOND));
     let extension_steers = agent_frames(&host.receipt, "_session/steering", None);
     let cancels = agent_frames(&host.receipt, "session/cancel", None);

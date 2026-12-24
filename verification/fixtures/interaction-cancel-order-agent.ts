@@ -9,7 +9,7 @@ await agent.initialize("interaction-order-fixture");
 await agent.newSession();
 if (expired) await agent.newSession("independent-session");
 const prompt = await agent.read("session/prompt");
-if (kind === "question" || kind === "plan")
+if (kind === "question" || kind === "permission")
   agent.update({
     sessionUpdate: "tool_call",
     toolCallId: "interaction-tool",
@@ -22,7 +22,7 @@ const method =
     ? "elicitation/create"
     : kind === "question"
       ? "cursor/ask_question"
-      : "cursor/create_plan";
+      : "session/request_permission";
 const params =
   kind === "form"
     ? {
@@ -38,11 +38,9 @@ const params =
           questions: [{ id: "choice", prompt: "Proceed?", options: [{ id: "yes", label: "Yes" }] }],
         }
       : {
-          toolCallId: "interaction-tool",
-          name: "Plan",
-          overview: "Overview",
-          plan: "# Plan",
-          todos: [{ id: "one", content: "Step", status: "pending" }],
+          sessionId: "fixture-session",
+          toolCall: { toolCallId: "interaction-tool", title: "Confirm", kind: "other" },
+          options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
         };
 agent.send({ jsonrpc: "2.0", id: "interaction", method, params });
 if (expired) {

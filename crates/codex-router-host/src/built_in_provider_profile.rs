@@ -40,7 +40,9 @@ pub(crate) const fn built_in_provider_profile(provider: ProviderKind) -> BuiltIn
             command_flags: ("--claude-acp-executable", "--claude-acp-arguments"),
             generation_ordinal: 1,
             model_picker: acp_client_runtime::ProviderModelPicker::Standard,
-            persistence_target: acp_client_runtime::ProviderPersistenceTarget::ClaudeSettingsRule,
+            persistence_target: acp_client_runtime::ProviderPersistenceTarget::Disclosed(
+                acp_provider_adapters::CLAUDE_PERSISTENCE_DISCLOSURE,
+            ),
             install_fix: "install claude-agent-acp or set the Claude executable in the settings.jsonc providers section or --claude-acp-executable",
             // Claude's run-everything is its bypassPermissions mode, refused at create.
             full_access_flag: None,
@@ -51,8 +53,10 @@ pub(crate) const fn built_in_provider_profile(provider: ProviderKind) -> BuiltIn
             default_executable: "agent",
             command_flags: ("--cursor-acp-executable", "--cursor-acp-arguments"),
             generation_ordinal: 2,
-            model_picker: acp_client_runtime::ProviderModelPicker::CursorParameterized,
-            persistence_target: acp_client_runtime::ProviderPersistenceTarget::CursorAllowlist,
+            model_picker: acp_client_runtime::ProviderModelPicker::Parameterized,
+            persistence_target: acp_client_runtime::ProviderPersistenceTarget::Disclosed(
+                acp_provider_adapters::CURSOR_PERSISTENCE_DISCLOSURE,
+            ),
             install_fix: "install Cursor agent or set the Cursor executable in the settings.jsonc providers section or --cursor-acp-executable",
             full_access_flag: None,
         },

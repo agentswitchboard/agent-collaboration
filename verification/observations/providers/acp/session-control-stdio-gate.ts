@@ -400,8 +400,8 @@ function relay(directory: string, executable: string, arguments_: string[]): voi
       },
     });
   };
-  const fail = (error: Error | null): void => {
-    if (error === null) return;
+  const fail = (error: Error | null | undefined): void => {
+    if (error == null) return;
     process.stderr.write("ACP gate relay failed: " + error.name + "\n");
     process.exitCode = 1;
     agent.kill();

@@ -239,6 +239,8 @@ async fn run_sequence(steps: Vec<u8>) {
                         session: HarnessSessionId("unrelated".into()),
                         via: RestoreVia::Load,
                         requested_mode: None,
+                        requested_model: None,
+                        requested_effort: None,
                     },
                     Box::new(Reply(reply)),
                     Arc::new(AcceptEvents),

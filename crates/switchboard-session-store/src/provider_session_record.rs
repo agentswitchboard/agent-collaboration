@@ -13,8 +13,10 @@ use switchboard_session_store_contracts::{
     ProviderSessionRecord, ProviderSessionResumeInputs, decode_pin,
 };
 
-/// The three resume inputs as their stored column values.
+/// The resume inputs as their stored column values.
 struct StoredResumeInputs {
+    requested_model: Option<String>,
+    requested_effort: Option<String>,
     requested_mode: Option<String>,
     work_roots_json: Option<String>,
     scratch_folder: Option<String>,
@@ -31,6 +33,8 @@ impl StoredResumeInputs {
             .transpose()
             .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
         Ok(StoredResumeInputs {
+            requested_model: resume.requested_model.clone(),
+            requested_effort: resume.requested_effort.clone(),
             requested_mode: resume.requested_mode.clone(),
             work_roots_json,
             scratch_folder: resume
@@ -58,6 +62,8 @@ impl StoredResumeInputs {
             })
             .transpose()?;
         Ok(ProviderSessionResumeInputs {
+            requested_model: self.requested_model,
+            requested_effort: self.requested_effort,
             requested_mode: self.requested_mode,
             work_roots,
             scratch_folder,
@@ -138,8 +144,8 @@ impl ProviderOperationStore {
             "INSERT INTO provider_session_records (
                 target_service_id,target_endpoint_id,target_session_id,
                 working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                requested_mode,work_roots_json,scratch_folder,antigravity_account_id
-            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?
+                requested_model,requested_effort,requested_mode,work_roots_json,scratch_folder,antigravity_account_id
+            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?
             WHERE NOT EXISTS (
                 SELECT 1 FROM provider_session_records
                 WHERE target_session_id=? AND registration_phase IS NOT NULL
@@ -151,6 +157,8 @@ impl ProviderOperationStore {
                 requested_policy_json=excluded.requested_policy_json,
                 approver_json=excluded.approver_json,
                 updated_at_ms=excluded.updated_at_ms,
+                requested_model=CASE WHEN excluded.requested_model IS NOT NULL THEN excluded.requested_model ELSE provider_session_records.requested_model END,
+                requested_effort=CASE WHEN excluded.requested_model IS NOT NULL OR excluded.requested_effort IS NOT NULL THEN excluded.requested_effort ELSE provider_session_records.requested_effort END,
                 requested_mode=COALESCE(excluded.requested_mode,provider_session_records.requested_mode),
                 work_roots_json=COALESCE(excluded.work_roots_json,provider_session_records.work_roots_json),
                 scratch_folder=COALESCE(excluded.scratch_folder,provider_session_records.scratch_folder),
@@ -164,6 +172,8 @@ impl ProviderOperationStore {
             created_by_json,
             approver_json,
             record.updated_at_ms,
+            resume.requested_model,
+            resume.requested_effort,
             resume.requested_mode,
             resume.work_roots_json,
             resume.scratch_folder,
@@ -199,8 +209,8 @@ impl ProviderOperationStore {
             "INSERT INTO provider_session_records (
                 target_service_id,target_endpoint_id,target_session_id,
                 working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                requested_mode,work_roots_json,scratch_folder,antigravity_account_id
-            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?
+                requested_model,requested_effort,requested_mode,work_roots_json,scratch_folder,antigravity_account_id
+            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?
             WHERE NOT EXISTS (
                 SELECT 1 FROM provider_session_records
                 WHERE target_session_id=? AND registration_phase IS NOT NULL
@@ -210,6 +220,8 @@ impl ProviderOperationStore {
                 requested_policy_json=excluded.requested_policy_json,
                 approver_json=excluded.approver_json,
                 updated_at_ms=excluded.updated_at_ms,
+                requested_model=CASE WHEN excluded.requested_model IS NOT NULL THEN excluded.requested_model ELSE provider_session_records.requested_model END,
+                requested_effort=CASE WHEN excluded.requested_model IS NOT NULL OR excluded.requested_effort IS NOT NULL THEN excluded.requested_effort ELSE provider_session_records.requested_effort END,
                 requested_mode=COALESCE(excluded.requested_mode,provider_session_records.requested_mode),
                 work_roots_json=COALESCE(excluded.work_roots_json,provider_session_records.work_roots_json),
                 scratch_folder=COALESCE(excluded.scratch_folder,provider_session_records.scratch_folder),
@@ -223,6 +235,8 @@ impl ProviderOperationStore {
             created_by_json,
             approver_json,
             record.updated_at_ms,
+            resume.requested_model,
+            resume.requested_effort,
             resume.requested_mode,
             resume.work_roots_json,
             resume.scratch_folder,
@@ -269,6 +283,53 @@ impl ProviderOperationStore {
         Ok(())
     }
 
+    pub async fn record_session_choice(
+        &mut self,
+        target: &SessionRef,
+        choice: switchboard_session_store_contracts::ConfirmedSessionChoice,
+        updated_at_ms: i64,
+    ) -> Result<(), ProviderOperationStoreError> {
+        let target_service_id = String::from(target.endpoint.service_id.clone());
+        let target_endpoint_id = String::from(target.endpoint.endpoint_id.clone());
+        let target_session_id = String::from(target.session_id.clone());
+        let updated = match choice {
+            switchboard_session_store_contracts::ConfirmedSessionChoice::Model(value) => {
+                sqlx::query!(
+                    "UPDATE provider_session_records
+             SET requested_model=?, requested_effort=NULL, updated_at_ms=MAX(updated_at_ms,?)
+             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?
+               AND (registration_phase IS NULL OR registration_phase='registered')",
+                    value,
+                    updated_at_ms,
+                    target_service_id,
+                    target_endpoint_id,
+                    target_session_id,
+                )
+                .execute_as_transaction(self)
+                .await?
+            }
+            switchboard_session_store_contracts::ConfirmedSessionChoice::Effort(value) => {
+                sqlx::query!(
+                    "UPDATE provider_session_records
+             SET requested_effort=?, updated_at_ms=MAX(updated_at_ms,?)
+             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?
+               AND (registration_phase IS NULL OR registration_phase='registered')",
+                    value,
+                    updated_at_ms,
+                    target_service_id,
+                    target_endpoint_id,
+                    target_session_id,
+                )
+                .execute_as_transaction(self)
+                .await?
+            }
+        };
+        if updated.rows_affected() != 1 {
+            return Err(ProviderOperationStoreError::NotFound);
+        }
+        Ok(())
+    }
+
     pub async fn session_record(
         &mut self,
         target: &SessionRef,
@@ -278,7 +339,7 @@ impl ProviderOperationStore {
         let target_session_id = String::from(target.session_id.clone());
         let row = sqlx::query!(
             "SELECT working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                    requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
+                    requested_model,requested_effort,requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
                     registration_phase,registration_attachment_json,registration_launch_json,
                     central_session_id,central_settlement_json
              FROM provider_session_records
@@ -319,6 +380,8 @@ impl ProviderOperationStore {
                 approver,
                 updated_at_ms: row.updated_at_ms,
                 resume: StoredResumeInputs {
+                    requested_model: row.requested_model,
+                    requested_effort: row.requested_effort,
                     requested_mode: row.requested_mode,
                     work_roots_json: row.work_roots_json,
                     scratch_folder: row.scratch_folder,
@@ -342,7 +405,7 @@ impl ProviderOperationStore {
         let rows = sqlx::query!(
             "SELECT target_session_id,working_directory,requested_policy_json,
                     created_by_json,approver_json,updated_at_ms,
-                    requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
+                    requested_model,requested_effort,requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
                     registration_phase,registration_attachment_json,registration_launch_json,
                     central_session_id,central_settlement_json
              FROM provider_session_records
@@ -384,6 +447,8 @@ impl ProviderOperationStore {
                     .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
                 updated_at_ms: row.updated_at_ms,
                 resume: StoredResumeInputs {
+                    requested_model: row.requested_model,
+                    requested_effort: row.requested_effort,
                     requested_mode: row.requested_mode,
                     work_roots_json: row.work_roots_json,
                     scratch_folder: row.scratch_folder,
@@ -411,3 +476,7 @@ mod delegate_parent;
 
 #[path = "provider_session_registration_store.rs"]
 mod managed_registration;
+
+#[cfg(test)]
+#[path = "provider_session_record_test.rs"]
+mod tests;

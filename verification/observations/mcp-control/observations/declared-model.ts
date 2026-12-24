@@ -5,9 +5,13 @@ import { sameSession, sessionRefSchema, type SessionRef } from "./observation-mo
 export const declaredProviderSelectionSchema = z.strictObject({
   model: z.string().trim().min(1),
   selectOnCreate: z.boolean(),
+  // True when the Router must bring the selection back on every restore: the driver reads it then
+  // and never sets it. False when the launch pins it, and only the pre-prompt check reads it.
   selectOnRestore: z.boolean(),
   requiredOptions: z.record(z.string().min(1), z.string()),
   advertisedLabel: z.string().min(1).optional(),
+  // Sent on create beside the model, and required in every readback from then on.
+  effort: z.string().min(1).optional(),
 });
 export type DeclaredProviderSelection = z.infer<typeof declaredProviderSelectionSchema>;
 
@@ -49,6 +53,18 @@ export function requireSelectedModel(
     const selectedChoice = models[0]?.choices?.filter((choice) => choice.value === selected.value);
     if (selectedChoice?.length !== 1 || selectedChoice[0]?.label !== selection.advertisedLabel)
       throw new Error("the selected model does not advertise the exact declared label");
+  }
+  if (selection.effort !== undefined) {
+    // The Router publishes its own setting kind here; the agent's ACP category is thought_level.
+    const efforts = inspected.settingsCatalog.configOptions.filter(
+      (option) => option.category === "effort",
+    );
+    const effort = efforts.length === 1 ? efforts[0]?.currentValue : undefined;
+    if (effort?.kind !== "select") throw new Error("model inspect has no unique selected effort");
+    if (effort.value !== selection.effort)
+      throw new Error(
+        `current effort ${effort.value} differs from declared effort ${selection.effort}`,
+      );
   }
   for (const [optionId, expectedValue] of Object.entries(selection.requiredOptions)) {
     const matching = inspected.settingsCatalog.configOptions.filter(

@@ -478,7 +478,9 @@ pub(super) async fn connect(policy: Arc<Policy>) -> (Arc<Client>, Peer) {
             agent,
             policy.clone(),
             Arc::new(DiscardingSink),
-            Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+            Arc::new(acp_client_runtime::test_behavior::WithQuestions(
+                acp_provider_adapters::CursorAcpBehavior,
+            )),
             Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
         )
         .await

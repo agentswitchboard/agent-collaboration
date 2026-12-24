@@ -188,7 +188,7 @@ pub enum SessionWireResult {
         run: RunAttempt<LoadAttempt>,
         failure: RestoreFailure,
     },
-    RestoreMode {
+    RestoreSelection {
         run: RunAttempt<LoadAttempt>,
         setting: OwnerSetting,
         outcome: RestoreModeOutcome,
@@ -275,6 +275,8 @@ pub(in crate::session_owner) enum RestoreWait {
     Setup,
     Wire,
     Mode,
+    Model,
+    Effort,
     FastOff,
     Preparation,
 }
@@ -327,7 +329,7 @@ pub enum SessionWireRequest {
         run: RunAttempt<LoadAttempt>,
         via: RestoreVia,
     },
-    RestoreMode {
+    RestoreSelection {
         run: RunAttempt<LoadAttempt>,
         setting: OwnerSetting,
         value: SettingValueId,
@@ -629,6 +631,14 @@ pub(in crate::session_owner) enum PendingRestore {
         via: RestoreVia,
     },
     Mode {
+        run: RunAttempt<LoadAttempt>,
+        via: RestoreVia,
+    },
+    Model {
+        run: RunAttempt<LoadAttempt>,
+        via: RestoreVia,
+    },
+    Effort {
         run: RunAttempt<LoadAttempt>,
         via: RestoreVia,
     },

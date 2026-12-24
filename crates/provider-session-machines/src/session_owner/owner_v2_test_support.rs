@@ -37,6 +37,7 @@ pub(super) fn restore_on_wire(
                 catalogue: Arc::default(),
                 router_auto_requested: false,
                 mode,
+                choices: Default::default(),
                 fast_on: None,
             }),
         }),
@@ -132,6 +133,7 @@ pub(super) fn send_setting(
     let key = exact_offer(
         &effects,
         &AuthorizedWork::Setting {
+            origin: crate::session_owner::SettingOrigin::Caller,
             input_id: input.input,
             setting,
             value: value.clone(),

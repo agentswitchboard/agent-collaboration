@@ -191,7 +191,7 @@ pub enum SettingFact {
         restore: RunAttempt<LoadAttempt>,
         setting: OwnerSetting,
     },
-    Mode {
+    Selection {
         restore: RunAttempt<LoadAttempt>,
         setting: OwnerSetting,
         outcome: RestoreModeOutcome,

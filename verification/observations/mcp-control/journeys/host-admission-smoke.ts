@@ -9,7 +9,7 @@ import {
   closeSession,
   createSession,
   createSessionReceipt,
-  restoreDeclaredModel,
+  requireModelAfterRestore,
   verifyCreatedSessionRoles,
   type CaseInputs,
   type CaseResult,
@@ -395,7 +395,7 @@ export async function hostAdmissionSmokeCase(inputs: CaseInputs): Promise<CaseRe
   )
     throw new Error("the new Host did not start with the same saved Session unloaded");
   await reattach(inputs, "smoke-reopen-load", target);
-  await restoreDeclaredModel(inputs, target, "smoke-reopen");
+  await requireModelAfterRestore(inputs, target, "smoke-reopen");
   await completePrompt(inputs, "smoke-reopen-first", target);
   requireTerminalRows(inputs, target, "smoke-reopen-terminal-rows");
   return observed(

@@ -54,6 +54,7 @@ impl SessionOwnerPorts for RoutePreparationPorts {
                         catalogue: Default::default(),
                         router_auto_requested: false,
                         mode: RestoredMode::Observed,
+                        choices: Default::default(),
                         fast_on: None,
                     }),
                 }))

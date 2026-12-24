@@ -270,7 +270,7 @@ fn assert_setting_reply(
     reply: SettingFact,
 ) {
     match reply {
-        SettingFact::Mode {
+        SettingFact::Selection {
             restore,
             setting,
             outcome,
@@ -441,6 +441,8 @@ fn take_open(
                         RestoreVia::Resume
                     },
                     requested_mode: None,
+                    requested_model: None,
+                    requested_effort: None,
                 },
             )
         }

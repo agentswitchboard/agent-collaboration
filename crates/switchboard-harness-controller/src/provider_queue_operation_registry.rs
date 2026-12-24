@@ -256,14 +256,12 @@ impl ProviderQueueOperationRegistry {
         }
     }
 
-    test_visible! {
-        pub(crate) fn clear(&self, operation_id: &OperationId) {
-            self.operations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(operation_id);
-            self.changed.notify_waiters();
-        }
+    pub(crate) fn clear(&self, operation_id: &OperationId) {
+        self.operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(operation_id);
+        self.changed.notify_waiters();
     }
 
     /// The reason a session's queued input was not sent, once it wasn't.

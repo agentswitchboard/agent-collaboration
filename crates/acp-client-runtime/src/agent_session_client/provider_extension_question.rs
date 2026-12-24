@@ -1,149 +1,36 @@
-//! Turn Cursor's blocking ask_question extension into a canonical Question.
-
-use std::{collections::BTreeMap, sync::Arc};
-
-use agent_client_protocol::{Agent, ConnectionTo, Dispatch, Error, HandleDispatchFrom, Handled};
-use serde::Deserialize;
-use serde_json::{Value, json};
-use session_event_model::{
-    ChoiceOption, QuestionAnswerValue, QuestionField, QuestionFields, QuestionRequest,
-    QuestionResponse,
-};
-
+//! Route a declared question extension through the active turn and its approval barrier.
 use super::OwnerApprovalBindings;
 use crate::{AcpRequestPayloads, AcpRequestPolicy, owner_callback_routing::OwnerCallbackRouting};
+use agent_client_protocol::{Agent, ConnectionTo, Dispatch, Error, HandleDispatchFrom, Handled};
+use session_event_model::QuestionResponse;
+use std::sync::Arc;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CursorAskQuestion {
-    tool_call_id: String,
-    title: Option<String>,
-    questions: Vec<CursorQuestion>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CursorQuestion {
-    id: String,
-    prompt: String,
-    options: Vec<CursorChoice>,
-    #[serde(default)]
-    allow_multiple: bool,
-}
-
-#[derive(Deserialize)]
-struct CursorChoice {
-    id: String,
-    label: String,
-}
-
-pub(super) struct ProviderCursorQuestionHandler<P: AcpRequestPayloads> {
+pub(super) struct ProviderExtensionQuestionHandler<P: AcpRequestPayloads> {
+    extension: Arc<dyn crate::ProviderBehavior>,
     tool_registry: Arc<OwnerCallbackRouting>,
     approval_bindings: OwnerApprovalBindings<P>,
     request_policy: Arc<AcpRequestPolicy<P>>,
     callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
 }
 
-impl<P: AcpRequestPayloads> ProviderCursorQuestionHandler<P> {
+impl<P: AcpRequestPayloads> ProviderExtensionQuestionHandler<P> {
     pub(super) fn new(
+        extension: Arc<dyn crate::ProviderBehavior>,
         tool_registry: Arc<OwnerCallbackRouting>,
         approval_bindings: OwnerApprovalBindings<P>,
         request_policy: Arc<AcpRequestPolicy<P>>,
         callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
     ) -> Self {
         Self {
+            extension,
             tool_registry,
             approval_bindings,
             request_policy,
             callback_claims,
         }
     }
-
-    fn request_from_cursor(
-        session_id: &str,
-        response_id: &impl serde::Serialize,
-        cursor: CursorAskQuestion,
-    ) -> Result<QuestionRequest, Error> {
-        let fields = cursor
-            .questions
-            .into_iter()
-            .map(|question| {
-                let options = question
-                    .options
-                    .into_iter()
-                    .map(|option| ChoiceOption {
-                        option_id: option.id,
-                        label: option.label,
-                    })
-                    .collect();
-                if question.allow_multiple {
-                    QuestionField::MultiChoice {
-                        field_id: question.id,
-                        label: question.prompt,
-                        description: None,
-                        required: true,
-                        options,
-                        min: None,
-                        max: None,
-                    }
-                } else {
-                    QuestionField::SingleChoice {
-                        field_id: question.id,
-                        label: question.prompt,
-                        description: None,
-                        required: true,
-                        options,
-                    }
-                }
-            })
-            .collect();
-        let fields = QuestionFields::new(fields).map_err(|_| Error::invalid_params())?;
-        let request_id = serde_json::to_string(&(session_id, response_id))
-            .map_err(|_| Error::internal_error())?;
-        let _tool_call_id = cursor.tool_call_id;
-        Ok(QuestionRequest {
-            request_id,
-            prompt: cursor
-                .title
-                .unwrap_or_else(|| "Answer questions".to_owned()),
-            fields,
-        })
-    }
 }
-
-fn cursor_answer(response: QuestionResponse, field_order: &[String]) -> Value {
-    match response {
-        QuestionResponse::Answered { content } if content.is_empty() => {
-            json!({"outcome":{"outcome":"skipped"}})
-        }
-        QuestionResponse::Answered { content } => {
-            let answers = answers_in_field_order(content, field_order);
-            json!({"outcome":{"outcome":"answered","answers":answers}})
-        }
-        QuestionResponse::Declined => json!({"outcome":{"outcome":"skipped"}}),
-        QuestionResponse::Cancelled => json!({"outcome":{"outcome":"cancelled"}}),
-    }
-}
-
-fn answers_in_field_order(
-    mut content: BTreeMap<String, QuestionAnswerValue>,
-    field_order: &[String],
-) -> Vec<Value> {
-    field_order
-        .iter()
-        .filter_map(|field_id| {
-            let QuestionAnswerValue::SelectedOptions {
-                selected_option_ids,
-            } = content.remove(field_id)?
-            else {
-                return None;
-            };
-            Some(json!({"questionId":field_id,"selectedOptionIds":selected_option_ids}))
-        })
-        .collect()
-}
-
-impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestionHandler<P> {
+impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderExtensionQuestionHandler<P> {
     async fn handle_dispatch_from(
         &mut self,
         message: Dispatch,
@@ -155,30 +42,36 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
                 retry: false,
             });
         };
-        if request.method() != "cursor/ask_question" {
+        let Some(extension) = self
+            .extension
+            .question_extension()
+            .filter(|ext| ext.method() == request.method())
+        else {
             return Ok(Handled::No {
                 message: Dispatch::Request(request, responder),
                 retry: false,
             });
-        }
+        };
         if responder.cancellation().is_cancelled() {
             self.callback_claims
                 .retire_or_suppress_withdrawn(responder.id());
             drop(responder);
             return Ok(Handled::Yes);
         }
-        let cursor = match serde_json::from_value::<CursorAskQuestion>(request.params().clone()) {
-            Ok(cursor) => cursor,
-            Err(_) => {
-                responder.respond_with_error(Error::invalid_params())?;
-                return Ok(Handled::Yes);
-            }
+        let Some(crate::ExtensionQuestion {
+            tool_call_id,
+            request: canonical,
+            encoder,
+        }) = extension.decode_request(request.params())
+        else {
+            responder.respond_with_error(Error::invalid_params())?;
+            return Ok(Handled::Yes);
         };
         let Some(crate::owner_callback_routing::ToolCallOwner {
             session_id,
             run,
             turn,
-        }) = self.tool_registry.resolve_session(&cursor.tool_call_id)
+        }) = self.tool_registry.resolve_session(&tool_call_id)
         else {
             if responder.cancellation().is_cancelled() {
                 self.callback_claims
@@ -186,8 +79,8 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
                 drop(responder);
                 return Ok(Handled::Yes);
             }
-            tracing::warn!("unresolved Cursor question request");
-            responder.respond(json!({"outcome":{"outcome":"cancelled"}}))?;
+            tracing::warn!("unresolved extension question request");
+            responder.respond(encoder.encode(QuestionResponse::Cancelled))?;
             return Ok(Handled::Yes);
         };
         let context = self
@@ -212,22 +105,20 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
             return Ok(Handled::Yes);
         }
         let Some(context) = context else {
-            tracing::warn!("Cursor question has no active Turn context");
-            responder.respond(json!({"outcome":{"outcome":"cancelled"}}))?;
+            tracing::warn!("extension question has no active Turn context");
+            responder.respond(encoder.encode(QuestionResponse::Cancelled))?;
             return Ok(Handled::Yes);
         };
-        let Some(response_guard) = context.track_response(
-            "cursor/ask_question",
-            responder.id(),
-            responder.cancellation(),
-        ) else {
+        let Some(response_guard) =
+            context.track_response(extension.method(), responder.id(), responder.cancellation())
+        else {
             if responder.cancellation().is_cancelled() {
                 self.callback_claims
                     .retire_or_suppress_withdrawn(responder.id());
                 drop(responder);
                 return Ok(Handled::Yes);
             }
-            responder.respond(json!({"outcome":{"outcome":"cancelled"}}))?;
+            responder.respond(encoder.encode(QuestionResponse::Cancelled))?;
             return Ok(Handled::Yes);
         };
         let port = Arc::clone(&self.request_policy);
@@ -235,11 +126,8 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
         let (responder, response_guard) = if let Some(custody_scope) =
             self.approval_bindings.approval_custody()
             && let Some(admitted_turn) = context.turn
-            && let Ok(wire) = serde_json::from_value::<crate::approval_bridge::CursorAskQuestionWire>(
-                request.params().clone(),
-            )
-            && let Ok((offer, table)) =
-                crate::approval_bridge::translate_cursor_question_request(&wire)
+            && let Some(content) = canonical.as_ref()
+            && let Ok((offer, table)) = crate::approval_bridge::translate_question_request(content)
         {
             let sdk_id = responder.id().clone();
             let is_batch = self.callback_claims.is_batch_request(&sdk_id);
@@ -250,14 +138,18 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
                     generation: context.generation,
                     turn: admitted_turn,
                     tool_call: switchboard_approval_ports::ApprovalToolCallId::from_agent(
-                        &wire.tool_call_id,
+                        &tool_call_id,
                     ),
                     sdk_id,
                     callback_claims: Arc::clone(&self.callback_claims),
                     is_batch,
                 },
                 offer,
-                crate::approval_bridge::PendingAgentResponder::CursorQuestion { responder, table },
+                crate::approval_bridge::PendingAgentResponder::ExtensionQuestion {
+                    responder,
+                    table,
+                    encoder: Arc::clone(&encoder),
+                },
                 response_guard,
                 request_cancellation.clone(),
                 &connection,
@@ -266,13 +158,13 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
                 Err(returned) => match *returned {
                     crate::approval_bridge::AdmitTranslatedAskError::TurnCancelled {
                         responder:
-                            crate::approval_bridge::PendingAgentResponder::CursorQuestion {
+                            crate::approval_bridge::PendingAgentResponder::ExtensionQuestion {
                                 responder,
                                 ..
                             },
                         response_guard,
                     } => {
-                        let result = responder.respond(json!({"outcome":{"outcome":"cancelled"}}));
+                        let result = responder.respond(encoder.encode(QuestionResponse::Cancelled));
                         drop(response_guard);
                         result?;
                         return Ok(Handled::Yes);
@@ -282,7 +174,7 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
                     }
                     crate::approval_bridge::AdmitTranslatedAskError::Unbound {
                         responder:
-                            crate::approval_bridge::PendingAgentResponder::CursorQuestion {
+                            crate::approval_bridge::PendingAgentResponder::ExtensionQuestion {
                                 responder,
                                 ..
                             },
@@ -298,11 +190,10 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
             let claims = Arc::clone(&self.callback_claims);
             self.approval_bindings
                 .spawn_callback(&connection, async move {
-                    let declined = json!({"outcome":{"outcome":"cancelled"}});
-                    let response = refusal.acp_question();
+                    let declined = encoder.encode(QuestionResponse::Cancelled);
                     let (open, queued) = response_guard.commit(|disposition| match disposition {
                         crate::approval_response_barrier::ResponseCommitDisposition::Open => {
-                            (true, responder.respond(response))
+                            (true, responder.respond(declined))
                         }
                         crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => {
                             (false, responder.respond(declined))
@@ -321,10 +212,16 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
                 })?;
             return Ok(Handled::Yes);
         }
-        let canonical = match Self::request_from_cursor(&session_id, responder.id(), cursor) {
-            Ok(canonical) => canonical,
-            Err(error) => {
-                let declined = json!({"outcome":{"outcome":"cancelled"}});
+        let canonical = match canonical {
+            Some(content) => session_event_model::QuestionRequest {
+                request_id: serde_json::to_string(&(&session_id, responder.id()))
+                    .map_err(|_| Error::internal_error())?,
+                prompt: content.prompt,
+                fields: content.fields,
+            },
+            None => {
+                let error = Error::invalid_params();
+                let declined = encoder.encode(QuestionResponse::Cancelled);
                 response_guard.commit(|disposition| match disposition {
                     crate::approval_response_barrier::ResponseCommitDisposition::Open => {
                         responder.respond_with_error(error)
@@ -342,25 +239,15 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
                 return Ok(Handled::Yes);
             }
         };
-        let field_order = canonical
-            .fields
-            .iter()
-            .map(|field| match field {
-                QuestionField::Text { field_id, .. }
-                | QuestionField::Number { field_id, .. }
-                | QuestionField::Boolean { field_id, .. }
-                | QuestionField::SingleChoice { field_id, .. }
-                | QuestionField::MultiChoice { field_id, .. } => field_id.clone(),
-            })
-            .collect::<Vec<_>>();
+
         let claims = Arc::clone(&self.callback_claims);
         self.approval_bindings
             .spawn_callback(&connection, async move {
                 let response = context
                     .decide_question(port.as_ref(), canonical, request_cancellation)
                     .await;
-                let response = cursor_answer(response, &field_order);
-                let declined = cursor_answer(QuestionResponse::Cancelled, &field_order);
+                let response = encoder.encode(response);
+                let declined = encoder.encode(QuestionResponse::Cancelled);
                 response_guard.commit(|disposition| match disposition {
                     crate::approval_response_barrier::ResponseCommitDisposition::Open => {
                         responder.respond(response)
@@ -379,10 +266,29 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
     }
 
     fn describe_chain(&self) -> impl std::fmt::Debug {
-        "ProviderCursorQuestionHandler"
+        "ProviderExtensionQuestionHandler"
     }
 }
 
-#[cfg(test)]
-#[path = "provider_cursor_question_test.rs"]
-mod tests;
+// The SDK builder fixes the handler chain's type at compile time.
+pub(super) struct OptionalQuestionHandler<P: AcpRequestPayloads>(
+    pub(super) Option<ProviderExtensionQuestionHandler<P>>,
+);
+impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for OptionalQuestionHandler<P> {
+    async fn handle_dispatch_from(
+        &mut self,
+        message: Dispatch,
+        connection: ConnectionTo<Agent>,
+    ) -> Result<Handled<Dispatch>, Error> {
+        match &mut self.0 {
+            Some(handler) => handler.handle_dispatch_from(message, connection).await,
+            None => Ok(Handled::No {
+                message,
+                retry: false,
+            }),
+        }
+    }
+    fn describe_chain(&self) -> impl std::fmt::Debug {
+        self.0.as_ref().map(|_| "ProviderExtensionQuestionHandler")
+    }
+}

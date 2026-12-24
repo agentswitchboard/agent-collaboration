@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createFixtureDirectory } from "../../../test-support/fixture-directory.ts";
 import {
   SessionControlStdioGate,
@@ -237,6 +238,30 @@ test("Node preload holds only the selected real stdout frame and leaves the impo
       [1],
     );
   }
+});
+
+/** Runs the relay as Route A does, with an agent of its own and no input. */
+function relayWithoutInput(context: TestContext, agent: readonly string[]) {
+  const directory = createFixtureDirectory("session-control-relay");
+  context.after(() => rmdirSync(directory));
+  const gate = fileURLToPath(new URL("session-control-stdio-gate.ts", import.meta.url));
+  return spawnSync(process.execPath, [gate, directory, "--", ...agent], {
+    encoding: "utf8",
+    input: "",
+    timeout: 20_000,
+  });
+}
+
+test("when the relay's input ends normally it exits with the agent's own code", (context) => {
+  const ended = relayWithoutInput(context, ["/bin/sh", "-c", "cat; exit 3"]);
+  assert.deepEqual([ended.status, ended.stderr], [3, ""]);
+});
+
+test("when the agent cannot start the relay reports it and exits 1", (context) => {
+  const failed = relayWithoutInput(context, ["/nonexistent/acp-agent"]);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /^ACP gate relay failed: Error$/m);
+  assert.doesNotMatch(failed.stderr, /TypeError/);
 });
 
 test("a restore hold withholds the exact reply and target replay while the other session completes", () => {

@@ -196,7 +196,7 @@ export const rows: InventoryRow[] = [
     owner: "router-vocabulary",
     kind: "json-in-string",
     defines:
-      "requested_policy, created_by and approver stored as JSON text columns and decoded with their typed values (:92-94, :306-311): local storage encoding, not a message between parts",
+      "Resume inputs include nullable requested_model and requested_effort. requested_policy, created_by and approver stored as JSON text columns and decoded with their typed values (:92-94, :306-311): local storage encoding, not a message between parts",
     usedBy: [{ crate: "switchboard-session-store" }],
     duplicateGroup: null,
     disposition: "boundary-encoding",

@@ -64,7 +64,9 @@ fn launch(executable: &Path) -> ExternalProviderLaunch {
         executable: executable.into(),
         arguments: vec![],
         environment: vec![("ROUTER_NONSECRET_FIXTURE".into(), "preserve".into())],
-        persistence_target: ProviderPersistenceTarget::ClaudeSettingsRule,
+        persistence_target: ProviderPersistenceTarget::Disclosed(
+            acp_provider_adapters::CLAUDE_PERSISTENCE_DISCLOSURE,
+        ),
     }
 }
 

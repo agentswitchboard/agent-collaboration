@@ -33,7 +33,7 @@ export const section: LedgerSection = {
     {
       file: "crates/switchboard-session-store/src/provider_session_record.rs",
       disposition: { kind: "converts", owners: ["router-vocabulary"] },
-      note: "The SQLite store encodes and decodes the policy, creator and approver as JSON columns and reconstructs the session reference.",
+      note: "The SQLite store encodes and decodes the policy, creator and approver as JSON columns and reconstructs the session reference. requested_model and requested_effort are nullable text, replaced together on a model change.",
     },
   ],
   sendSites: [],

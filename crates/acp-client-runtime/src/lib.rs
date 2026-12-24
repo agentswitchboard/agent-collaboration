@@ -78,7 +78,6 @@ mod provider_behavior;
 mod provider_callback_claims;
 mod provider_capability_report;
 mod provider_client_contract;
-mod provider_cursor_plan_items;
 mod provider_frame_observation;
 mod provider_item_drafts;
 mod provider_item_projection;

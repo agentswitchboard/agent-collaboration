@@ -117,6 +117,7 @@ pub enum AuthorizedWork {
     },
     Cancel(OwnerInput),
     Setting {
+        origin: SettingOrigin,
         input_id: InputId,
         setting: OwnerSetting,
         value: SettingValueId,
@@ -441,6 +442,8 @@ pub enum OwnerDeadline {
     ReadSetup(RunAttempt<LoadAttempt>),
     RestoreWire(RunAttempt<LoadAttempt>),
     RestoreMode(RunAttempt<LoadAttempt>),
+    RestoreModel(RunAttempt<LoadAttempt>),
+    RestoreEffort(RunAttempt<LoadAttempt>),
     RestoreFastOff(RunAttempt<LoadAttempt>),
     HostPrepare(RunAttempt<LoadAttempt>),
     DispatchMark { input: OwnerInput },
@@ -579,4 +582,10 @@ pub struct CloseRequest {
 pub struct TerminalWriteId {
     pub incarnation: OwnerIncarnation,
     pub sequence: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingOrigin {
+    Caller,
+    KeepFastOffAfterModel,
 }

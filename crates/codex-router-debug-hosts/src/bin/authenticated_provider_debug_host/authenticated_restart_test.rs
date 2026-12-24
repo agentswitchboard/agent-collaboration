@@ -177,7 +177,7 @@ async fn authenticated_create_and_child_load_survive_central_and_host_restart() 
             ],
         },
         run,
-        proxy: None,
+        launch: crate::launch_options::ProviderLaunch::Cursor,
     };
     let clock: Arc<dyn RuntimeClock> = Arc::new(router_clock::ManualClock::new(
         "2030-03-17T17:48:55Z".parse()?,

@@ -2,7 +2,7 @@
 import { newOperationId } from "../transport/journey-requests.ts";
 import {
   createSession,
-  restoreDeclaredModel,
+  requireModelAfterRestore,
   type CaseInputs,
   type CaseResult,
 } from "./journey-cases.ts";
@@ -79,7 +79,7 @@ export async function unansweredCloseCase(inputs: CaseInputs): Promise<CaseResul
       target,
       "local retirement followed by explicit missing-session guidance: " + reopen.message,
     );
-  await restoreDeclaredModel(inputs, target, "close-restored");
+  await requireModelAfterRestore(inputs, target, "close-restored");
   await completePrompt(inputs, "close-after-reopen", target);
   return observed(
     NAME,

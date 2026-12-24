@@ -22,6 +22,7 @@ import { z } from "zod";
 import { declaredProviderSelectionSchema } from "../observations/declared-model.ts";
 import { decode } from "../../../exact-json.ts";
 import { hostMcpPublicationSchema } from "../../shared/evidence-models.ts";
+import { concurrentSteerAgentProblem } from "./concurrent-steer-agent-declaration.ts";
 import {
   preparedContextBinding,
   readKeptRecord,
@@ -66,6 +67,10 @@ const sessionControlCases = z.enum([
   "liveSteer",
   "liveOtherSession",
   "liveQueueClose",
+  "settingsReload",
+  "concurrentSteer",
+  "idleSteer",
+  "routerMcpReach",
 ]);
 export const controlCaseSchema = z.enum([
   "lifecycle",
@@ -202,6 +207,11 @@ const CASE_EFFECTS: Readonly<
   liveSteer: { sessions: 1, prompts: 2 },
   liveOtherSession: { sessions: 2, prompts: 2 },
   liveQueueClose: { sessions: 1, prompts: 2 },
+  settingsReload: { sessions: 1, prompts: 1 }, // Each lifetime is admitted separately.
+  concurrentSteer: { sessions: 1, prompts: 2 },
+  // The refused steer sends nothing. Reserve it, because a wrong build could send it.
+  idleSteer: { sessions: 1, prompts: 1 },
+  routerMcpReach: { sessions: 1, prompts: 1 },
 };
 const CONTINUATION_CASE = { retain: "continuationRetain", reload: "continuationReload" } as const;
 const OWNER_LOOKUP_COMMAND = "/usr/bin/id"; // collaboration-client owner_identity_resolution.rs:8
@@ -432,10 +442,13 @@ function checkSessionControlDeclaration(plan: ControlPlan): void {
     (control.restart !== undefined) !==
     (selected[0] === "savedModeRestart" ||
       selected[0] === "cancelRestart" ||
+      selected[0] === "settingsReload" ||
       selected[0] === "hostAdmissionSmoke")
   )
     throw new Error("only the restart cases declare seed and reopen lifetimes");
   if (selected[0] === "hostAdmissionSmoke") checkHostAdmissionSmoke(plan, control);
+  const undeclared = concurrentSteerAgentProblem(plan);
+  if (undeclared !== null) throw new Error(undeclared);
   if (control.closePrimer === false && selected[0] !== "unansweredClose")
     throw new Error("only the unanswered-close case declares a metadata-only seed");
   checkCursorCancelDeclaration(plan, selected[0], control.cursorCancelLoad);
@@ -539,7 +552,7 @@ export const authenticatedContextSchema = z
     workspace: absolutePath,
     routerRoot: absolutePath,
     parentSessionId: z.literal("route-a-parent"),
-    parentEndpointId: z.enum(["claude-local", "cursor-local"]),
+    parentEndpointId: z.enum(["claude-local", "cursor-local", "antigravity-local"]),
     sessionBearerTokenPath: absolutePath,
   })
   .refine(
@@ -689,7 +702,8 @@ function checkEffectsAndTime(plan: ControlPlan, now: Date): void {
     (total, name) => ({
       sessions:
         total.sessions +
-        (name === "hostAdmissionSmoke" && plan.sessionControl?.restart?.phase === "reopen"
+        ((name === "hostAdmissionSmoke" || name === "settingsReload") &&
+        plan.sessionControl?.restart?.phase === "reopen"
           ? 0
           : CASE_EFFECTS[name].sessions),
       prompts:

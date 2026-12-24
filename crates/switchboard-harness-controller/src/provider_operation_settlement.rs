@@ -181,11 +181,15 @@ test_visible! {
 /// the scratch folder the Router made for it.
 pub(crate) fn created_session_resume_inputs(
     requested_mode: Option<String>,
+    requested_model: Option<String>,
+    requested_effort: Option<String>,
     named_work_roots: Vec<ProviderWorkingDirectory>,
     scratch_folder: Option<&std::path::Path>,
 ) -> ProviderSessionResumeInputs {
     ProviderSessionResumeInputs {
         requested_mode,
+        requested_model,
+        requested_effort,
         work_roots: Some(named_work_roots),
         scratch_folder: scratch_folder
             .and_then(std::path::Path::to_str)

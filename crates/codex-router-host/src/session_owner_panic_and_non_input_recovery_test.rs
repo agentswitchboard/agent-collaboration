@@ -388,7 +388,17 @@ async fn preserved_setting(definite: bool, repeat: bool) {
         if !definite {
             script = setter(script).respond("change", catalogue("new"));
         }
-        prompt_script(load_script(script))
+        let mut restored = load_script(script);
+        if !definite {
+            restored = restored
+                .expect_request(
+                    "reapply-model",
+                    "session/set_config_option",
+                    json!({"sessionId":"recovery","configId":"model","value":"new"}),
+                )
+                .respond("reapply-model", catalogue("new"));
+        }
+        prompt_script(restored)
     })
     .await;
     let mut owner = rig.restore().await;
@@ -445,6 +455,16 @@ async fn preserved_setting(definite: bool, repeat: bool) {
     close_during_panic(&owner).await;
     let next = rig.restore().await;
     assert!(next.snapshots().borrow().unresolved_settings.is_empty());
+    if !definite {
+        use provider_session_machines::session_owner::ObservedSetting;
+        let snapshot = next.snapshots().borrow().clone();
+        let model = &snapshot.settings[&Kind::Model];
+        assert_eq!(
+            model.value,
+            ObservedSetting::Confirmed(SettingValueId("new".into()))
+        );
+        assert_eq!(model.cause, None);
+    }
     assert!(matches!(
         rig.prompt(&next).await,
         Reply::PromptCompleted { .. }

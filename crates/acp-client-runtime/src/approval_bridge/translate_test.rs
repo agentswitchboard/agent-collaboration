@@ -7,7 +7,7 @@ use agent_client_protocol::schema::v1::{
 };
 use approval_request_protocol::{
     DecidedBy, HolderEnding, OfferedOptionId, OptionEffect, OptionLifetime, ProviderCancellation,
-    QuestionAnswer, QuestionAnswerValue, QuestionField, QuestionFieldAnswer, QuestionFieldId,
+    QuestionAnswer,
 };
 use serde_json::json;
 use switchboard_approval_ports::{
@@ -16,8 +16,7 @@ use switchboard_approval_ports::{
 };
 
 use super::{
-    CursorAskQuestionWire, ReplyTranslationFault, encode_cursor_question_reply, encode_form_reply,
-    encode_permission_reply, translate_cursor_question_request, translate_form_request,
+    ReplyTranslationFault, encode_form_reply, encode_permission_reply, translate_form_request,
     translate_permission_request,
 };
 
@@ -145,137 +144,6 @@ fn permission_translation_preserves_order_and_marks_always_options_unverified() 
     )
     .expect_err("unknown ordinal must fault");
     assert_eq!(fault, ReplyTranslationFault::UnknownOptionOrdinal);
-}
-
-#[test]
-fn cursor_question_translation_and_reply_roundtrip_strictly_in_order() {
-    let wire: CursorAskQuestionWire = serde_json::from_value(json!({
-        "toolCallId": "tool-q1",
-        "title": "Pick deployment",
-        "questions": [
-            {
-                "id": "env",
-                "prompt": "Target environment?",
-                "options": [
-                    {"id": "dev", "label": "Dev"},
-                    {"id": "staging", "label": "Staging"}
-                ],
-                "allowMultiple": false
-            },
-            {
-                "id": "regions",
-                "prompt": "Regions?",
-                "options": [
-                    {"id": "us", "label": "US"},
-                    {"id": "eu", "label": "EU"}
-                ],
-                "allowMultiple": true
-            }
-        ]
-    }))
-    .expect("wire");
-
-    let (offer, table) = translate_cursor_question_request(&wire).expect("translatable");
-    let ProviderAskOffer::ProviderQuestion { offer } = offer else {
-        panic!("expected ProviderQuestion");
-    };
-    assert_eq!(offer.prompt.as_str(), "Pick deployment");
-    assert_eq!(offer.fields.as_slice().len(), 2);
-    assert!(matches!(
-        offer.fields.as_slice()[0],
-        QuestionField::SingleChoice { required: true, .. }
-    ));
-    assert!(matches!(
-        offer.fields.as_slice()[1],
-        QuestionField::MultiChoice { required: true, .. }
-    ));
-
-    // Answers supplied out of order are written back in exact question order!
-    let answered = encode_cursor_question_reply(
-        &table,
-        ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
-            ending: HolderEnding::Decided {
-                answer: QuestionAnswer::Answered {
-                    fields: vec![
-                        QuestionFieldAnswer {
-                            field_id: QuestionFieldId::new(2).expect("f2"),
-                            value: QuestionAnswerValue::SelectedOptions {
-                                selected_option_ids: vec![
-                                    OfferedOptionId::new(2).expect("eu"),
-                                    OfferedOptionId::new(1).expect("us"),
-                                ],
-                            },
-                        },
-                        QuestionFieldAnswer {
-                            field_id: QuestionFieldId::new(1).expect("f1"),
-                            value: QuestionAnswerValue::SelectedOptions {
-                                selected_option_ids: vec![
-                                    OfferedOptionId::new(2).expect("staging"),
-                                ],
-                            },
-                        },
-                    ],
-                },
-                by: test_decider(),
-            },
-        }),
-    )
-    .expect("answered");
-    assert_eq!(
-        answered,
-        json!({
-            "outcome": {
-                "outcome": "answered",
-                "answers": [
-                    {"questionId": "env", "selectedOptionIds": ["staging"]},
-                    {"questionId": "regions", "selectedOptionIds": ["eu", "us"]}
-                ]
-            }
-        })
-    );
-
-    // Declined -> skipped; Cancelled -> cancelled.
-    assert_eq!(
-        encode_cursor_question_reply(
-            &table,
-            ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
-                ending: HolderEnding::Decided {
-                    answer: QuestionAnswer::Declined {},
-                    by: test_decider(),
-                },
-            }),
-        )
-        .expect("declined"),
-        json!({"outcome": {"outcome": "skipped"}})
-    );
-    assert_eq!(
-        encode_cursor_question_reply(
-            &table,
-            ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom)
-        )
-        .expect("cancelled"),
-        json!({"outcome": {"outcome": "cancelled"}})
-    );
-
-    // Missing required question is a hard fault, never a fallback.
-    let missing = encode_cursor_question_reply(
-        &table,
-        ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
-            ending: HolderEnding::Decided {
-                answer: QuestionAnswer::Answered {
-                    fields: vec![QuestionFieldAnswer {
-                        field_id: QuestionFieldId::new(1).expect("f1"),
-                        value: QuestionAnswerValue::SelectedOptions {
-                            selected_option_ids: vec![OfferedOptionId::new(1).expect("dev")],
-                        },
-                    }],
-                },
-                by: test_decider(),
-            },
-        }),
-    )
-    .expect_err("missing field must fault");
-    assert_eq!(missing, ReplyTranslationFault::MissingRequiredField);
 }
 
 #[test]

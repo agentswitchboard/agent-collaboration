@@ -191,7 +191,13 @@ impl ExternalProviderSupervisor {
                             };
                         let cwd = PathBuf::from(String::from(working_directory.clone()));
                         let work_roots = crate::provider_session_setup::session_work_roots(&configured_roots, &cwd, &named_roots, auto);
-                        let resume = crate::provider_operation_settlement::created_session_resume_inputs(requested_settings.mode.clone(), named_work_roots, scratch_folder.as_deref());
+                        let resume = crate::provider_operation_settlement::created_session_resume_inputs(
+                            requested_settings.mode.clone(),
+                            requested_settings.model.clone(),
+                            requested_settings.effort.clone(),
+                            named_work_roots,
+                            scratch_folder.as_deref(),
+                        );
                         let owner_door = runtime.owners.clone();
                         let registration = registration.map(|registration| {
                             let (cwd, policy, creator, approver, resume) = (working_directory.clone(), requested_policy.clone(), created_by.clone(), approver.clone(), resume.clone());

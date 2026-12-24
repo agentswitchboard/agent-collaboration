@@ -550,6 +550,7 @@ fn t5_late_restore_mode_correlation_releases_only_its_own_fence() {
                     application,
                     value: SettingValueId("auto".into()),
                 },
+                choices: Default::default(),
                 fast_on: None,
             }),
         }),
@@ -557,7 +558,9 @@ fn t5_late_restore_mode_correlation_releases_only_its_own_fence() {
     let setting = effects
         .iter()
         .find_map(|effect| match effect {
-            OwnerEffect::Wire(SessionWireRequest::RestoreMode { setting, .. }) => Some(*setting),
+            OwnerEffect::Wire(SessionWireRequest::RestoreSelection { setting, .. }) => {
+                Some(*setting)
+            }
             _ => None,
         })
         .expect("mode write correlation");
@@ -579,15 +582,15 @@ fn t5_late_restore_mode_correlation_releases_only_its_own_fence() {
         generation: next.generation,
         ..first
     };
-    assert_late(
-        &state,
-        OwnerEvent::Wire(SessionWireResult::RestoreMode {
-            run: wrong_run,
+    let late_reply = |run| {
+        OwnerEvent::Wire(SessionWireResult::RestoreSelection {
+            run,
             setting,
             outcome: RestoreModeOutcome::Confirmed(SettingValueId("auto".into())),
             catalogue: Some(late_catalogue.clone()),
-        }),
-    );
+        })
+    };
+    assert_late(&state, late_reply(wrong_run));
     assert_eq!(
         state
             .ports
@@ -595,15 +598,7 @@ fn t5_late_restore_mode_correlation_releases_only_its_own_fence() {
             .get(&ProviderSettingKind::Mode),
         Some(&(first, setting))
     );
-    let released = apply(
-        &mut state,
-        OwnerEvent::Wire(SessionWireResult::RestoreMode {
-            run: first,
-            setting,
-            outcome: RestoreModeOutcome::Confirmed(SettingValueId("auto".into())),
-            catalogue: Some(late_catalogue),
-        }),
-    );
+    let released = apply(&mut state, late_reply(first));
     assert!(released.is_empty());
     assert_eq!(state.snapshot(), current);
     assert_eq!(state.ports.settings_catalogue, current_catalogue);
@@ -699,6 +694,7 @@ fn time_out_restore_fast_off(
                 catalogue: fast_catalogue(true),
                 router_auto_requested: false,
                 mode: RestoredMode::Observed,
+                choices: Default::default(),
                 fast_on: Some(SettingApplication(uuid(2))),
             }),
         }),

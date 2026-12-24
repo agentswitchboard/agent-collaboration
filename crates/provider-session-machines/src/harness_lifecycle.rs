@@ -73,12 +73,12 @@ pub fn owner_event_for_restore_setting(fact: SettingFact) -> OwnerEvent {
         SettingFact::NotSent { restore, setting } => {
             owner_event_for_unsent_restore_setting(restore, setting)
         }
-        SettingFact::Mode {
+        SettingFact::Selection {
             restore: run,
             setting,
             outcome,
             catalogue: record,
-        } => OwnerEvent::Wire(SessionWireResult::RestoreMode {
+        } => OwnerEvent::Wire(SessionWireResult::RestoreSelection {
             run,
             setting,
             outcome,
@@ -117,7 +117,7 @@ pub fn owner_event_for_unsent_restore_setting(
             },
         })
     } else {
-        OwnerEvent::Wire(SessionWireResult::RestoreMode {
+        OwnerEvent::Wire(SessionWireResult::RestoreSelection {
             run,
             setting,
             outcome: RestoreModeOutcome::Unconfirmed,

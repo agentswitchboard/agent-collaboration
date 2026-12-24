@@ -14,6 +14,10 @@ use std::collections::{HashMap, HashSet};
 pub struct CursorAcpBehavior;
 
 impl ProviderBehavior for CursorAcpBehavior {
+    fn question_extension(&self) -> Option<&dyn acp_client_runtime::ProviderQuestionExtension> {
+        Some(self)
+    }
+
     fn restore_invalid_params_means_session_not_found(
         &self,
         requested_session_id: &str,

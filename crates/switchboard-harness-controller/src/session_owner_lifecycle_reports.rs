@@ -28,11 +28,9 @@ pub type SessionHarnessProvider = dyn HarnessProvider<OwnerHarnessPayloads>;
 #[cfg(any(test, feature = "test-support"))]
 type HarnessLossHold = Box<dyn Fn() -> Option<tokio::sync::oneshot::Receiver<()>> + Send + Sync>;
 
-test_visible! {
-    pub(crate) struct BoundSessionHarness {
-        pub binding: SessionHarnessBinding,
-        pub observations: Arc<SessionOwnerLifecycleReports>,
-    }
+pub(crate) struct BoundSessionHarness {
+    pub binding: SessionHarnessBinding,
+    pub observations: Arc<SessionOwnerLifecycleReports>,
 }
 
 test_visible! {
@@ -46,13 +44,11 @@ test_visible! {
     }
 }
 
-test_visible! {
-    #[derive(Clone, Copy)]
-    pub(crate) enum LifecycleObservationScope {
-        Creating,
-        Restoring(RunAttempt<LoadAttempt>),
-        Activated(SessionGeneration),
-    }
+#[derive(Clone, Copy)]
+pub(crate) enum LifecycleObservationScope {
+    Creating,
+    Restoring(RunAttempt<LoadAttempt>),
+    Activated(SessionGeneration),
 }
 
 impl SessionOwnerLifecycleReports {
@@ -77,7 +73,7 @@ impl SessionOwnerLifecycleReports {
         self
     }
 
-    pub fn observed_at(
+    pub(crate) fn observed_at(
         self: &Arc<Self>,
         scope: LifecycleObservationScope,
         retired: CancellationToken,

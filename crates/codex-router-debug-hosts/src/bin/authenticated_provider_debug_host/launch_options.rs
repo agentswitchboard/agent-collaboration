@@ -19,7 +19,7 @@ pub(super) struct Arguments {
     port: Option<u16>,
     #[arg(long, requires = "claude_acp_executable")]
     proxy_root: Option<PathBuf>,
-    #[arg(long,requires_all=["router_binary","proxy_root"],conflicts_with="cursor_acp_executable",required_unless_present="cursor_acp_executable")]
+    #[arg(long,requires_all=["router_binary","proxy_root"],conflicts_with_all=["cursor_acp_executable","antigravity_acp_executable"],required_unless_present_any=["cursor_acp_executable","antigravity_acp_executable"])]
     claude_acp_executable: Option<PathBuf>,
     #[arg(long, allow_hyphen_values = true, requires = "claude_acp_executable")]
     claude_acp_arguments: Vec<String>,
@@ -27,6 +27,10 @@ pub(super) struct Arguments {
     cursor_acp_executable: Option<PathBuf>,
     #[arg(long, allow_hyphen_values = true, requires = "cursor_acp_executable")]
     cursor_acp_arguments: Vec<String>,
+    #[arg(long,requires="antigravity_profile_home", conflicts_with_all=["cursor_acp_executable","cursor_acp_arguments","claude_acp_executable","claude_acp_arguments","proxy_root","router_binary","port"])]
+    antigravity_acp_executable: Option<PathBuf>,
+    #[arg(long,requires="antigravity_acp_executable",conflicts_with_all=["cursor_acp_executable","claude_acp_executable"])]
+    antigravity_profile_home: Option<PathBuf>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LaunchMode {
@@ -45,18 +49,36 @@ pub(super) struct ClaudeProxy {
     pub port: u16,
     pub claude: PathBuf,
 }
+pub(super) enum ProviderLaunch {
+    Claude(ClaudeProxy),
+    Cursor,
+    Antigravity { profile_home: PathBuf },
+}
 pub(super) struct LaunchOptions {
     pub run: PathBuf,
     pub mode: LaunchMode,
     pub provider: ProviderCommand,
-    pub proxy: Option<ClaudeProxy>,
+    pub launch: ProviderLaunch,
 }
 impl LaunchOptions {
     pub fn harness(&self) -> &'static str {
-        if self.proxy.is_some() {
-            "claude"
+        match self.launch {
+            ProviderLaunch::Claude(_) => "claude",
+            ProviderLaunch::Cursor => "cursor",
+            ProviderLaunch::Antigravity { .. } => "antigravity",
+        }
+    }
+    pub fn antigravity_home(&self) -> Option<&Path> {
+        match &self.launch {
+            ProviderLaunch::Antigravity { profile_home } => Some(profile_home),
+            ProviderLaunch::Claude(_) | ProviderLaunch::Cursor => None,
+        }
+    }
+    pub fn proxy(&self) -> Option<&ClaudeProxy> {
+        if let ProviderLaunch::Claude(proxy) = &self.launch {
+            Some(proxy)
         } else {
-            "cursor"
+            None
         }
     }
     pub fn router_root(&self) -> PathBuf {
@@ -81,8 +103,12 @@ impl Arguments {
             return Err("run directory must be directly beneath /tmp".into());
         }
         let run = tmp.join(path.file_name().ok_or("missing run name")?);
-        let (provider, proxy) = match (self.claude_acp_executable, self.cursor_acp_executable) {
-            (Some(adapter), None) => {
+        let (provider, launch) = match (
+            self.claude_acp_executable,
+            self.cursor_acp_executable,
+            self.antigravity_acp_executable,
+        ) {
+            (Some(adapter), None, None) => {
                 let port = self.port.ok_or("missing port")?;
                 if matches!(port, 0 | 8787 | 8788 | 19741..=19743 | 43127) {
                     return Err("protected port".into());
@@ -105,7 +131,7 @@ impl Arguments {
                         executable: executable(adapter)?,
                         arguments: self.claude_acp_arguments,
                     },
-                    Some(ClaudeProxy {
+                    ProviderLaunch::Claude(ClaudeProxy {
                         port,
                         root,
                         binary: executable(self.router_binary.ok_or("missing router")?)?,
@@ -113,20 +139,44 @@ impl Arguments {
                     }),
                 )
             }
-            (None, Some(cursor)) => (
+            (None, Some(cursor), None) => (
                 ProviderCommand {
                     executable: executable(cursor)?,
                     arguments: self.cursor_acp_arguments,
                 },
-                None,
+                ProviderLaunch::Cursor,
             ),
+            (None, None, Some(agent)) => {
+                (
+                    ProviderCommand {
+                        executable: executable(agent)?,
+                        arguments: Vec::new(),
+                    },
+                    ProviderLaunch::Antigravity {
+                        profile_home: {
+                            let profile = self
+                                .antigravity_profile_home
+                                .ok_or("missing profile home")?;
+                            if !profile.is_absolute()
+                                || profile.starts_with(home.join(".codex-router"))
+                                || profile.starts_with(&run)
+                            {
+                                return Err("Antigravity profile must be absolute and outside production and run directories".into());
+                            }
+                            super::host_context::private_directory(&profile)?;
+                            codex_router_state::antigravity_accounts::AntigravityProfileHome::parse(&profile)?;
+                            profile
+                        },
+                    },
+                )
+            }
             _ => return Err("choose exactly one provider".into()),
         };
         Ok(LaunchOptions {
             mode,
             run,
             provider,
-            proxy,
+            launch,
         })
     }
 }

@@ -134,7 +134,9 @@ async fn run_permission_fixture(mode: &str) -> (Arc<CaptureInteractionPort>, ser
                 receipt.to_string_lossy().into_owned(),
             ],
             environment: Vec::new(),
-            persistence_target: ProviderPersistenceTarget::CursorAllowlist,
+            persistence_target: ProviderPersistenceTarget::Disclosed(
+                acp_provider_adapters::CURSOR_PERSISTENCE_DISCLOSURE,
+            ),
         },
         Arc::clone(&port),
         Arc::new(NoopEventSink),

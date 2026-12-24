@@ -67,16 +67,20 @@ async fn closed_session_with_sink(
     ScriptedLineAgent,
     String,
 ) {
+    closed_session_with_port(clock, behavior, sink, Arc::new(NoInteraction)).await
+}
+
+async fn closed_session_with_port<P: acp_client_runtime::InteractionPort>(
+    clock: Arc<dyn RuntimeClock>,
+    behavior: Arc<dyn ProviderBehavior>,
+    sink: Arc<dyn acp_client_runtime::SessionEventSink>,
+    port: Arc<P>,
+) -> (Arc<AgentSessionClient<P>>, ScriptedLineAgent, String) {
     let (client_end, agent_end) = tokio::io::duplex(64 * 1024);
     let (agent, agent_task) = ScriptedLineAgent::start(agent_end);
     let client = Arc::new(
         AgentSessionClient::initialize_in_process(
-            client_end,
-            agent_task,
-            Arc::new(NoInteraction),
-            sink,
-            behavior,
-            clock,
+            client_end, agent_task, port, sink, behavior, clock,
         )
         .await
         .expect("the connection initializes"),
@@ -384,7 +388,10 @@ async fn a_silent_restore_setter_allows_input_and_a_same_session_reload() {
     client.shutdown().await;
 }
 
-async fn prompt_restored_session(client: &AgentSessionClient<NoInteraction>, session: &str) {
+async fn prompt_restored_session<P: acp_client_runtime::InteractionPort<Context = ()>>(
+    client: &AgentSessionClient<P>,
+    session: &str,
+) {
     let prompt = ProviderTurnInput::Prompt(session_event_model::ProviderSubmission::plain(vec![
         session_event_model::PromptContent::text("continue once".to_owned()).expect("prompt text"),
     ]));
@@ -507,15 +514,46 @@ async fn retired_restore_keeps_the_wire_reply_and_fences_its_replay_from_the_suc
     client.shutdown().await;
 }
 
+#[derive(Default)]
+struct RetryQuestions(std::sync::Mutex<Vec<String>>);
+
+impl acp_client_runtime::InteractionPort for RetryQuestions {
+    type Context = ();
+    type OperationId = u64;
+
+    fn operation_id(_: &()) -> u64 {
+        1
+    }
+
+    fn binding_retirement(_: &()) -> CancellationToken {
+        CancellationToken::new()
+    }
+
+    fn request_question(
+        &self,
+        _: (),
+        request: session_event_model::QuestionRequest,
+        _: acp_client_runtime::FixtureCancellation,
+        _: acp_client_runtime::FixtureCancellation,
+    ) -> acp_client_runtime::InteractionFuture<'_, session_event_model::QuestionResponse> {
+        self.0.lock().expect("question log").push(request.prompt);
+        Box::pin(async { session_event_model::QuestionResponse::Cancelled })
+    }
+}
+
 #[tokio::test]
 async fn an_unanswered_load_retires_its_queue_and_allows_a_same_session_retry() {
     for method in ["session/load", "session/resume"] {
         let clock = restore_clock();
         let observations = Arc::new(RestoreObservations::default());
-        let (client, agent, session) = closed_session_with_sink(
+        let questions = Arc::new(RetryQuestions::default());
+        let (client, agent, session) = closed_session_with_port(
             clock.clone(),
-            Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+            Arc::new(acp_client_runtime::test_behavior::WithQuestions(
+                acp_provider_adapters::CursorAcpBehavior,
+            )),
             observations.clone(),
+            questions.clone(),
         )
         .await;
         let independent = client
@@ -590,7 +628,21 @@ async fn an_unanswered_load_retires_its_queue_and_allows_a_same_session_retry() 
             () = agent.wait_for_held_prompt() => {},
             () = &mut retry_input => panic!("the retry input ended before the callback barrier"),
         }
+        // Both questions get a cancelled reply. Only the current tool may reach the person.
+        agent.announce_replay_tool(&session, "retry-tool").await;
+        let control = agent.request_callback("retry-question", "cursor/ask_question", json!({
+            "toolCallId":"retry-tool","title":"retry question",
+            "questions":[{"id":"pick","prompt":"retry question","options":[{"id":"one","label":"One"}]}],
+        })).await;
+        assert_eq!(
+            control.get("result"),
+            Some(&json!({"outcome":{"outcome":"cancelled"}}))
+        );
         agent.send_stale_tool_callbacks("expired-tool").await;
+        assert_eq!(
+            questions.0.lock().expect("question log").as_slice(),
+            ["retry question"]
+        );
         agent.release_held_prompt().await;
         retry_input.await;
         agent.release_load_answers();
@@ -672,8 +724,8 @@ async fn a_lost_session_nudges_a_new_session_without_starting_one() {
     }
 }
 
-async fn restore_without_mode(
-    client: &AgentSessionClient<NoInteraction>,
+async fn restore_without_mode<P: acp_client_runtime::InteractionPort>(
+    client: &AgentSessionClient<P>,
     session: &str,
     method: &str,
 ) -> Result<RestoreResult, ExternalProviderRuntimeError> {

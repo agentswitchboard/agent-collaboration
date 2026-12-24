@@ -8,12 +8,9 @@ use std::{
     path::{Path, PathBuf},
 };
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    any(test, feature = "test-support"),
-    expect(
-        clippy::large_enum_variant,
-        reason = "One launch descriptor per configured provider exists only during startup; fixture_principal pushes Launch over the variant threshold under test/test-support"
-    )
+#[expect(
+    clippy::large_enum_variant,
+    reason = "One launch descriptor per configured provider exists only during startup, so its size costs nothing"
 )]
 pub enum ExternalProviderStartup {
     Launch(ExternalProviderLaunchBinding),

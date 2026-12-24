@@ -1,4 +1,4 @@
-//! Cursor create_plan is a blocking Approval with a preceding plan Item.
+//! Cursor create_plan is not offered and must never enter approval custody.
 
 use std::{
     path::PathBuf,
@@ -12,8 +12,7 @@ use acp_client_runtime::{
     SessionEventSink,
 };
 use session_event_model::{
-    ApprovalRequest, ApprovalSubject, OptionsOrigin, QuestionRequest, QuestionResponse,
-    SessionEvent, SessionItemKind,
+    ApprovalRequest, QuestionRequest, QuestionResponse, SessionEvent, SessionItemKind,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -134,7 +133,7 @@ async fn run_plan_case(
     answer: ApprovalPortOutcome,
 ) -> (
     serde_json::Value,
-    ApprovalRequest,
+    Option<ApprovalRequest>,
     Vec<&'static str>,
     Vec<(String, session_event_model::SessionItem)>,
 ) {
@@ -192,75 +191,16 @@ async fn run_plan_case(
     client.shutdown().await;
     let response =
         serde_json::from_slice(&std::fs::read(receipt).expect("receipt")).expect("response JSON");
-    let request = port
-        .captured
-        .lock()
-        .expect("approval capture")
-        .clone()
-        .expect("approval routed");
+    let request = port.captured.lock().expect("approval capture").clone();
     let order = order.lock().expect("order").clone();
     let items = sink.items.lock().expect("items").clone();
     (response, request, order, items)
 }
 
-/// Oracle: a plan is visible before the Approver decides; Router-authored
-/// option IDs and the plan Item link are explicit in the request.
 #[tokio::test]
-async fn create_plan_accepts_after_publishing_plan_item() {
-    let (response, request, order, items) = run_plan_case(ApprovalPortOutcome::Selected {
-        option_id: "plan.accept".to_owned(),
-        note: None,
-    })
-    .await;
-    assert_eq!(
-        response["result"],
-        serde_json::json!({"outcome":"accepted"})
-    );
-    assert_eq!(order, ["planItem", "approval"]);
-    assert_eq!(request.title, "Migration plan");
-    assert_eq!(request.options_origin, OptionsOrigin::RouterSynthesized);
-    assert_eq!(
-        request
-            .options
-            .iter()
-            .map(|option| option.option_id.as_str())
-            .collect::<Vec<_>>(),
-        ["plan.accept", "plan.reject"]
-    );
-    assert!(
-        matches!(request.subject, Some(ApprovalSubject::Plan { tool_call_id, plan_item_id })
-        if tool_call_id == "plan-tool" && plan_item_id == items[0].1.item_id)
-    );
-    assert_eq!(items[0].0, "fixture-session");
-    let text = items[0].1.text.as_deref().expect("plan text");
-    for expected in [
-        "Migration plan",
-        "Move clients safely",
-        "Ship in slices.",
-        "Build client",
-    ] {
-        assert!(text.contains(expected), "missing {expected}: {text}");
-    }
-}
-
-#[tokio::test]
-async fn create_plan_rejects_with_approver_note() {
-    let (response, _, _, _) = run_plan_case(ApprovalPortOutcome::Selected {
-        option_id: "plan.reject".to_owned(),
-        note: Some("Revise the rollout".to_owned()),
-    })
-    .await;
-    assert_eq!(
-        response["result"],
-        serde_json::json!({"outcome":"rejected","reason":"Revise the rollout"})
-    );
-}
-
-#[tokio::test]
-async fn create_plan_cancels_when_turn_is_cancelled() {
-    let (response, _, _, _) = run_plan_case(ApprovalPortOutcome::Cancelled).await;
-    assert_eq!(
-        response["result"],
-        serde_json::json!({"outcome":"cancelled"})
-    );
+async fn retired_plan_is_not_offered_or_published() {
+    let (reply, request, order, items) = run_plan_case(ApprovalPortOutcome::Cancelled).await;
+    assert_eq!(reply["id"], "create-plan");
+    assert_eq!(reply["error"]["code"], -32601);
+    assert!(request.is_none() && order.is_empty() && items.is_empty());
 }

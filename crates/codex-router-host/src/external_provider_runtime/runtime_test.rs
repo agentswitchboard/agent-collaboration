@@ -256,15 +256,10 @@ fn named_mcp_tool_call_fixture(
 
 fn approval_context(operation_id: &str) -> ExternalProviderApprovalContext {
     let service_id = "0ff962c5-7fa3-4c18-a5ca-1bbe8db09e89";
-    ExternalProviderApprovalContext {
-            owner_scope: None,
-        requester: serde_json::from_value(serde_json::json!({"endpoint":{"serviceId":service_id,"endpointId":"cursor-local"},"sessionId":"requester"})).expect("requester"),
-        approver: serde_json::from_value(serde_json::json!({"endpoint":{"serviceId":service_id,"endpointId":"codex-local"},"sessionId":"approver"})).expect("approver"),
-        target: serde_json::from_value(serde_json::json!({"endpoint":{"serviceId":service_id,"endpointId":"cursor-local"},"sessionId":"fixture-session"})).expect("target"),
-        operation_id: operation_id.to_owned().try_into().expect("operation ID"),
-        binding_generation: serde_json::from_value(serde_json::json!({"serviceEpoch":service_id,"generation":1})).expect("generation"),
-        binding_retirement: CancellationToken::new(),
-    }
+    ExternalProviderApprovalContext::for_test(        serde_json::from_value(serde_json::json!({"endpoint":{"serviceId":service_id,"endpointId":"codex-local"},"sessionId":"approver"})).expect("approver"),
+        serde_json::from_value(serde_json::json!({"endpoint":{"serviceId":service_id,"endpointId":"cursor-local"},"sessionId":"fixture-session"})).expect("target"),
+        operation_id.to_owned().try_into().expect("operation ID"),
+        CancellationToken::new(),)
 }
 
 #[test]

@@ -3,7 +3,11 @@ import { AcpExchange } from "./acp-exchange.ts";
 
 const receipt = requireArgument(2);
 const agent = new AcpExchange();
-await agent.initialize("question-fixture");
+await agent.initialize("question-fixture", {
+  authMethods: [{ id: "cursor_login", name: "Cursor" }],
+});
+agent.respond(await agent.read("authenticate"), {});
+agent.respond(await agent.read("cursor/list_available_models"), { models: [] });
 await agent.newSession();
 const prompt = await agent.read("session/prompt");
 agent.update({

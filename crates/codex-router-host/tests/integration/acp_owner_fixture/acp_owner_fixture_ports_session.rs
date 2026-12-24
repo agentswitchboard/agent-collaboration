@@ -62,7 +62,7 @@ impl<P: AcpRequestPayloads> SessionOwnerPorts for FixturePorts<P> {
             OwnerEffect::Wire(SessionWireRequest::Restore { run, via }) => {
                 self.restore(address, run, via, completions)
             }
-            OwnerEffect::Wire(SessionWireRequest::RestoreMode {
+            OwnerEffect::Wire(SessionWireRequest::RestoreSelection {
                 run,
                 setting,
                 value,

@@ -42,32 +42,6 @@ impl ManagedInteractionRefusal {
         }
     }
 
-    /// Requests owned by the managed ACP refusal path. The connection guard
-    /// claims these before any handler can answer or attach them to a prompt.
-    #[must_use]
-    pub fn owns_acp_callback(method: &str) -> bool {
-        match method {
-            "session/request_permission"
-            | "cursor/ask_question"
-            | "elicitation/create"
-            | "cursor/create_plan" => true,
-            // Cursor activities have a separate acknowledgement handler.
-            "cursor/update_todos" => false,
-            // The managed client advertises none of these capabilities.
-            "fs/read_text_file"
-            | "fs/write_text_file"
-            | "terminal/create"
-            | "terminal/output"
-            | "terminal/release"
-            | "terminal/wait_for_exit"
-            | "terminal/kill"
-            | "mcp/connect"
-            | "mcp/message"
-            | "mcp/disconnect" => false,
-            _ => false, // Other extensions reach method-not-found.
-        }
-    }
-
     #[must_use]
     pub fn codex_command(self) -> Value {
         json!({"decision":"cancel"})
@@ -99,18 +73,8 @@ impl ManagedInteractionRefusal {
     }
 
     #[must_use]
-    pub fn acp_question(self) -> Value {
-        json!({"outcome":{"outcome":"cancelled"}})
-    }
-
-    #[must_use]
     pub fn acp_form(self) -> Value {
         json!({"action":"cancel"})
-    }
-
-    #[must_use]
-    pub fn acp_cursor_plan(self) -> Value {
-        json!({"outcome":"cancelled"})
     }
 }
 

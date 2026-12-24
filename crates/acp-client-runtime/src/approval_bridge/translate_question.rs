@@ -1,216 +1,244 @@
-//! Lossless translation for Cursor `cursor/ask_question` asks and replies.
-
-use std::collections::{BTreeMap, BTreeSet};
-
+//! Map a provider question to custody ordinals and map the answer back to its original IDs.
+use super::{ReplyTranslationFault as Fault, translate_form::build_choice_options};
+use crate::QuestionContent;
 use approval_request_protocol::{
-    ChoiceOption, ChoiceOptions, Description, HolderEnding, Label, MAX_OFFERED_OPTIONS,
-    MAX_QUESTION_FIELDS, MultiChoiceSelection, OfferedOptionId, QuestionAnswer,
-    QuestionAnswerValue, QuestionField, QuestionFieldId, QuestionFields, QuestionOffer,
+    Description, HolderEnding, Label, MAX_QUESTION_FIELDS, MultiChoiceSelection, QuestionAnswer,
+    QuestionAnswerValue as Answer, QuestionField as Field, QuestionFieldId, QuestionFields,
+    QuestionOffer,
 };
-use serde::Deserialize;
-use serde_json::{Value, json};
+use session_event_model::{QuestionAnswerValue, QuestionField, QuestionResponse};
+use std::collections::{BTreeMap, BTreeSet};
 use switchboard_approval_ports::{
     ProviderAskEnding, ProviderAskOffer, ReplyKind, UncarriableAsk, UncarriableShape,
 };
 
-use super::ReplyTranslationFault;
+pub struct QuestionReplyTable(Vec<(QuestionFieldId, QuestionField)>);
 
-/// Wire parameters of Cursor's `cursor/ask_question` request.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CursorAskQuestionWire {
-    pub tool_call_id: String,
-    pub title: Option<String>,
-    pub questions: Vec<CursorQuestionWire>,
+fn unsupported() -> UncarriableAsk {
+    UncarriableAsk::InvalidOffer(UncarriableShape::UnsupportedShape)
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CursorQuestionWire {
-    pub id: String,
-    pub prompt: String,
-    pub options: Vec<CursorChoiceWire>,
-    #[serde(default)]
-    pub allow_multiple: bool,
+fn limit(value: Option<usize>) -> Result<Option<u8>, UncarriableAsk> {
+    value
+        .map(u8::try_from)
+        .transpose()
+        .map_err(|_| UncarriableAsk::InvalidOffer(UncarriableShape::ConstrainedField))
 }
 
-#[derive(Clone, Debug, Deserialize)]
-pub struct CursorChoiceWire {
-    pub id: String,
-    pub label: String,
-}
-
-/// Per-wait ordered mapping from protocol ordinals back to Cursor question and option IDs.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CursorQuestionReplyTable {
-    questions: Vec<CursorQuestionMapping>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct CursorQuestionMapping {
-    field_id: QuestionFieldId,
-    question_id: String,
-    allow_multiple: bool,
-    option_ids: Vec<String>,
-}
-
-/// Translates Cursor's `cursor/ask_question` payload losslessly into `ProviderAskOffer::ProviderQuestion`.
-pub fn translate_cursor_question_request(
-    cursor: &CursorAskQuestionWire,
-) -> Result<(ProviderAskOffer, CursorQuestionReplyTable), UncarriableAsk> {
-    let invalid = || UncarriableAsk::InvalidOffer(UncarriableShape::UnsupportedShape);
-    if cursor.questions.is_empty() || cursor.questions.len() > MAX_QUESTION_FIELDS {
-        return Err(invalid());
-    }
-
-    let prompt = Description::new(
-        cursor
-            .title
-            .clone()
-            .unwrap_or_else(|| "Answer questions".to_owned()),
-    )
-    .map_err(|_| invalid())?;
-
-    let mut seen_questions = BTreeSet::new();
-    let mut fields = Vec::with_capacity(cursor.questions.len());
-    let mut mappings = Vec::with_capacity(cursor.questions.len());
-
-    for (q_idx, question) in cursor.questions.iter().enumerate() {
-        if question.id.is_empty()
-            || !seen_questions.insert(question.id.as_str())
-            || question.options.is_empty()
-            || question.options.len() > MAX_OFFERED_OPTIONS
-        {
-            return Err(invalid());
+pub fn translate_question_request(
+    content: &QuestionContent,
+) -> Result<(ProviderAskOffer, QuestionReplyTable), UncarriableAsk> {
+    let prompt = Description::new(content.prompt.clone()).map_err(|_| unsupported())?;
+    let mut seen = BTreeSet::new();
+    let mut fields = Vec::new();
+    let mut table = Vec::new();
+    for (index, source) in content.fields.iter().enumerate() {
+        if index >= MAX_QUESTION_FIELDS {
+            return Err(unsupported());
         }
-        let field_id = u8::try_from(q_idx + 1)
+        let field_id = u8::try_from(index + 1)
             .ok()
-            .and_then(|value| QuestionFieldId::new(value).ok())
-            .ok_or_else(invalid)?;
-        let label = Label::new(question.prompt.clone()).map_err(|_| invalid())?;
-
-        let mut seen_options = BTreeSet::new();
-        let mut choice_options = Vec::with_capacity(question.options.len());
-        let mut option_ids = Vec::with_capacity(question.options.len());
-        for (opt_idx, option) in question.options.iter().enumerate() {
-            if option.id.is_empty() || !seen_options.insert(option.id.as_str()) {
-                return Err(invalid());
-            }
-            let option_id = u8::try_from(opt_idx + 1)
-                .ok()
-                .and_then(|value| OfferedOptionId::new(value).ok())
-                .ok_or_else(invalid)?;
-            let option_label = Label::new(option.label.clone()).map_err(|_| invalid())?;
-            choice_options.push(ChoiceOption {
-                option_id,
-                label: option_label,
-            });
-            option_ids.push(option.id.clone());
-        }
-        let options = ChoiceOptions::new(choice_options).map_err(|_| invalid())?;
-        let field = if question.allow_multiple {
-            let selection =
-                MultiChoiceSelection::new(options, None, None).map_err(|_| invalid())?;
-            QuestionField::MultiChoice {
-                field_id: field_id.clone(),
+            .and_then(|n| QuestionFieldId::new(n).ok())
+            .ok_or_else(unsupported)?;
+        let (id, label, description, required) = match source {
+            QuestionField::Text {
+                field_id,
                 label,
-                description: None,
-                required: true,
-                selection,
+                description,
+                required,
             }
-        } else {
-            QuestionField::SingleChoice {
-                field_id: field_id.clone(),
+            | QuestionField::Boolean {
+                field_id,
                 label,
-                description: None,
-                required: true,
-                options,
+                description,
+                required,
+            }
+            | QuestionField::SingleChoice {
+                field_id,
+                label,
+                description,
+                required,
+                ..
+            }
+            | QuestionField::MultiChoice {
+                field_id,
+                label,
+                description,
+                required,
+                ..
+            } => (field_id, label, description, *required),
+            QuestionField::Number { .. } => {
+                return Err(UncarriableAsk::InvalidOffer(UncarriableShape::NumberField));
             }
         };
-        fields.push(field);
-        mappings.push(CursorQuestionMapping {
-            field_id,
-            question_id: question.id.clone(),
-            allow_multiple: question.allow_multiple,
-            option_ids,
+        if id.is_empty() || !seen.insert(id) {
+            return Err(unsupported());
+        }
+        let label = Label::new(label.clone()).map_err(|_| unsupported())?;
+        let description = description
+            .clone()
+            .map(Description::new)
+            .transpose()
+            .map_err(|_| unsupported())?;
+        table.push((field_id.clone(), source.clone()));
+        fields.push(match source {
+            QuestionField::Text { .. } => Field::Text {
+                field_id,
+                label,
+                description,
+                required,
+            },
+            QuestionField::Boolean { .. } => Field::Boolean {
+                field_id,
+                label,
+                description,
+                required,
+            },
+            QuestionField::SingleChoice { options, .. } => {
+                let (options, _) = build_choice_options(
+                    options
+                        .iter()
+                        .map(|o| (o.option_id.as_str(), o.label.as_str())),
+                )?;
+                Field::SingleChoice {
+                    field_id,
+                    label,
+                    description,
+                    required,
+                    options,
+                }
+            }
+            QuestionField::MultiChoice {
+                options, min, max, ..
+            } => {
+                let (options, _) = build_choice_options(
+                    options
+                        .iter()
+                        .map(|o| (o.option_id.as_str(), o.label.as_str())),
+                )?;
+                let selection = MultiChoiceSelection::new(options, limit(*min)?, limit(*max)?)
+                    .map_err(|_| {
+                        UncarriableAsk::InvalidOffer(UncarriableShape::ConstrainedField)
+                    })?;
+                Field::MultiChoice {
+                    field_id,
+                    label,
+                    description,
+                    required,
+                    selection,
+                }
+            }
+            QuestionField::Number { .. } => {
+                return Err(UncarriableAsk::InvalidOffer(UncarriableShape::NumberField));
+            }
         });
     }
-
-    let fields = QuestionFields::new(fields).map_err(|_| invalid())?;
+    let fields = QuestionFields::new(fields).map_err(|_| unsupported())?;
     Ok((
         ProviderAskOffer::ProviderQuestion {
             offer: QuestionOffer { prompt, fields },
         },
-        CursorQuestionReplyTable {
-            questions: mappings,
-        },
+        QuestionReplyTable(table),
     ))
 }
 
-/// Encodes a started custody reply back into Cursor's exact JSON response.
-/// Any missing or unknown question/option ID is a hard fault, never a fallback.
-pub fn encode_cursor_question_reply(
-    table: &CursorQuestionReplyTable,
+fn map_answer(field: &QuestionField, answer: Answer) -> Result<QuestionAnswerValue, Fault> {
+    match (field, answer) {
+        (QuestionField::Text { .. }, Answer::Text { value }) => {
+            Ok(QuestionAnswerValue::Text(value))
+        }
+        (QuestionField::Boolean { .. }, Answer::Boolean { value }) => {
+            Ok(QuestionAnswerValue::Boolean(value))
+        }
+        (
+            QuestionField::SingleChoice { options, .. }
+            | QuestionField::MultiChoice { options, .. },
+            Answer::SelectedOptions {
+                selected_option_ids,
+            },
+        ) => {
+            let count = selected_option_ids.len();
+            if matches!(field, QuestionField::SingleChoice { .. }) && count != 1
+                || matches!(field,QuestionField::MultiChoice{min,max,..} if min.is_some_and(|v|count<v)||max.is_some_and(|v|count>v))
+            {
+                return Err(Fault::InvalidFieldValue);
+            }
+            let selected_option_ids = selected_option_ids
+                .into_iter()
+                .map(|id| {
+                    usize::from(id.get())
+                        .checked_sub(1)
+                        .and_then(|i| options.get(i))
+                        .map(|opt| opt.option_id.clone())
+                        .ok_or(Fault::UnknownOptionOrdinal)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(QuestionAnswerValue::SelectedOptions {
+                selected_option_ids,
+            })
+        }
+        _ => Err(Fault::InvalidFieldValue),
+    }
+}
+
+pub fn translate_question_reply(
+    table: &QuestionReplyTable,
     reply: ReplyKind,
-) -> Result<Value, ReplyTranslationFault> {
-    match reply {
+) -> Result<QuestionResponse, Fault> {
+    let fields = match reply {
         ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion { ending }) => match ending {
             HolderEnding::Decided {
                 answer: QuestionAnswer::Answered { fields },
                 ..
-            } => {
-                let mut by_field = BTreeMap::new();
-                for entry in fields {
-                    if by_field.insert(entry.field_id, entry.value).is_some() {
-                        return Err(ReplyTranslationFault::DuplicateFieldOrdinal);
-                    }
-                }
-                let mut answers = Vec::with_capacity(table.questions.len());
-                for question in &table.questions {
-                    let Some(value) = by_field.remove(&question.field_id) else {
-                        return Err(ReplyTranslationFault::MissingRequiredField);
-                    };
-                    let QuestionAnswerValue::SelectedOptions {
-                        selected_option_ids,
-                    } = value
-                    else {
-                        return Err(ReplyTranslationFault::InvalidFieldValue);
-                    };
-                    if !question.allow_multiple && selected_option_ids.len() != 1 {
-                        return Err(ReplyTranslationFault::InvalidFieldValue);
-                    }
-                    let mut mapped_ids = Vec::with_capacity(selected_option_ids.len());
-                    for option_id in selected_option_ids {
-                        let idx = usize::from(option_id.get())
-                            .checked_sub(1)
-                            .ok_or(ReplyTranslationFault::UnknownOptionOrdinal)?;
-                        let agent_opt = question
-                            .option_ids
-                            .get(idx)
-                            .ok_or(ReplyTranslationFault::UnknownOptionOrdinal)?;
-                        mapped_ids.push(agent_opt.clone());
-                    }
-                    answers.push(json!({
-                        "questionId": question.question_id,
-                        "selectedOptionIds": mapped_ids,
-                    }));
-                }
-                if !by_field.is_empty() {
-                    return Err(ReplyTranslationFault::UnknownFieldOrdinal);
-                }
-                Ok(json!({"outcome": {"outcome": "answered", "answers": answers}}))
-            }
+            } => fields,
             HolderEnding::Decided {
                 answer: QuestionAnswer::Declined {},
                 ..
-            } => Ok(json!({"outcome": {"outcome": "skipped"}})),
+            } => return Ok(QuestionResponse::Declined),
             HolderEnding::Cancelled { .. } | HolderEnding::TimedOut {} => {
-                Ok(json!({"outcome": {"outcome": "cancelled"}}))
+                return Ok(QuestionResponse::Cancelled);
             }
         },
+        ReplyKind::LocalRefusal(_) => return Ok(QuestionResponse::Cancelled),
         ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval { .. }) => {
-            Err(ReplyTranslationFault::WrongEndingKind)
+            return Err(Fault::WrongEndingKind);
         }
-        ReplyKind::LocalRefusal(_) => Ok(json!({"outcome": {"outcome": "cancelled"}})),
+    };
+    let mut by_field = BTreeMap::new();
+    for entry in fields {
+        if by_field.insert(entry.field_id, entry.value).is_some() {
+            return Err(Fault::DuplicateFieldOrdinal);
+        }
     }
+    let mut content = BTreeMap::new();
+    for (ordinal, field) in &table.0 {
+        let (id, required) = match field {
+            QuestionField::Text {
+                field_id, required, ..
+            }
+            | QuestionField::Boolean {
+                field_id, required, ..
+            }
+            | QuestionField::SingleChoice {
+                field_id, required, ..
+            }
+            | QuestionField::MultiChoice {
+                field_id, required, ..
+            } => (field_id, *required),
+            QuestionField::Number { .. } => return Err(Fault::InvalidFieldValue),
+        };
+        if let Some(value) = by_field.remove(ordinal) {
+            content.insert(id.clone(), map_answer(field, value)?);
+        } else if required {
+            return Err(Fault::MissingRequiredField);
+        }
+    }
+    if !by_field.is_empty() {
+        return Err(Fault::UnknownFieldOrdinal);
+    }
+    Ok(QuestionResponse::Answered { content })
 }
+
+#[cfg(test)]
+#[path = "translate_question_test.rs"]
+mod tests;

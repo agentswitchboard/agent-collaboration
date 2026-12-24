@@ -62,7 +62,7 @@ async fn scripted_unknown_setting_never_reports_applied_and_holds_prompts() {
         kind: ProviderSettingKind::Mode,
     };
     let id = InputId::generate();
-    owner.expect_confirmed_mode(setting, "plan".into());
+    owner.expect_confirmed_setting(setting, "plan".into());
     let result = owner
         .settle(
             operation,

@@ -275,6 +275,13 @@ pub async fn open_scripted_wire<P: AcpRequestPayloads>(
     policy: Arc<dyn RequestPolicy<P>>,
     clock: Arc<ManualClock>,
 ) -> (AgentSessionClient<P>, ScriptedPeer) {
+    open_wire_with_behavior(policy, clock, Arc::new(TestProviderBehavior)).await
+}
+pub async fn open_wire_with_behavior<P: AcpRequestPayloads>(
+    policy: Arc<dyn RequestPolicy<P>>,
+    clock: Arc<ManualClock>,
+    behavior: Arc<dyn crate::ProviderBehavior>,
+) -> (AgentSessionClient<P>, ScriptedPeer) {
     let (client_stream, agent_stream) = tokio::io::duplex(64 * 1024);
     let mut peer = ScriptedPeer::new(agent_stream);
     let init = AgentSessionClient::initialize_in_process(
@@ -282,7 +289,7 @@ pub async fn open_scripted_wire<P: AcpRequestPayloads>(
         tokio::spawn(std::future::pending()),
         policy,
         Arc::new(NoopSink),
-        Arc::new(TestProviderBehavior),
+        behavior,
         clock,
     );
     let (client, ()) = tokio::join!(init, peer.answer_initialize());
@@ -309,6 +316,11 @@ pub fn deterministic_turn_id(seq: u64) -> TurnId {
 }
 
 pub async fn setup_connected_client() -> ConnectedWireFixture {
+    setup_with_behavior(Arc::new(TestProviderBehavior)).await
+}
+pub async fn setup_with_behavior(
+    behavior: Arc<dyn crate::ProviderBehavior>,
+) -> ConnectedWireFixture {
     let clock = Arc::new(ManualClock::new(
         "2026-12-03T12:00:00Z".parse().expect("utc"),
     ));
@@ -332,7 +344,7 @@ pub async fn setup_connected_client() -> ConnectedWireFixture {
     let policy: Arc<dyn RequestPolicy<WirePayloads>> = Arc::new(ManagedRefusalPolicy {
         managed_cancel_calls: Arc::clone(&managed_cancel_calls),
     });
-    let (client, peer) = open_scripted_wire(policy, clock).await;
+    let (client, peer) = open_wire_with_behavior(policy, clock, behavior).await;
     client.attach_approval_custody(attachment);
 
     let turn = deterministic_turn_id(1);

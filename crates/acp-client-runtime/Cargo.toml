@@ -14,7 +14,7 @@ harness-work-observation = ["dep:sha2", "switchboard-harness-shared-mechanics/ha
 test-observation = ["switchboard-harness-contracts/test-support"]
 # Scenario tests use the owner fixture, in-process transport, and named-point hook.
 # Enabled only by dev-dependencies.
-test-support = ["harness-work-observation"]
+test-support = ["harness-work-observation", "router-clock/test-support"]
 
 [dependencies]
 approval-request-protocol.workspace = true

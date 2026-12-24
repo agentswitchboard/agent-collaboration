@@ -1,4 +1,4 @@
-//! Translation for Claude and Cursor `session/request_permission` asks: the
+//! Translation for ACP `session/request_permission` asks: the
 //! options are carried losslessly, and the display text is bounded to its fields.
 
 use std::collections::BTreeSet;
@@ -44,8 +44,7 @@ pub fn translate_permission_request(
         return Err(invalid());
     }
 
-    // An agent may name a whole shell command in its title (claude-agent-acp
-    // does), so display text is clipped to its field's maximum rather than
+    // An agent may name a whole shell command in its title, so display text is clipped to its field's maximum rather than
     // refusing an ordinary long command; the description carries the command
     // up to its own, larger, maximum.
     let reviewed = reviewed_approval_fields_untruncated(&request.tool_call);

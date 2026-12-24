@@ -447,6 +447,8 @@ pub struct RestoreOpening {
     pub via: RestoreVia,
     pub setup: OpenSetup,
     pub requested_mode: Option<String>,
+    pub requested_model: Option<String>,
+    pub requested_effort: Option<String>,
 }
 
 pub struct OpenCreateRequest {

@@ -87,3 +87,21 @@ async fn checked_success_stamps_the_target_and_terminal_at_separate_clock_reads(
         "exact persisted terminal row"
     );
 }
+
+#[test]
+fn create_resume_inputs_preserve_only_named_choices() {
+    for model in [Some("gemini-4-neon".to_owned()), None] {
+        for effort in [Some("low".to_owned()), None] {
+            let saved = super::created_session_resume_inputs(
+                Some("auto".into()),
+                model.clone(),
+                effort.clone(),
+                vec![],
+                None,
+            );
+            assert_eq!(saved.requested_model, model);
+            assert_eq!(saved.requested_effort, effort);
+            assert_eq!(saved.requested_mode.as_deref(), Some("auto"));
+        }
+    }
+}

@@ -56,6 +56,8 @@ struct SpecModel {
     // separately and must not overwrite a carried observation (F1).
     observed: BTreeMap<Kind, &'static str>,
     reported: BTreeMap<Kind, &'static str>,
+    saved_model: Option<&'static str>,
+    saved_effort: Option<&'static str>,
     seeded: BTreeSet<Kind>,
     keep_fast_off: bool,
     seed_count: usize,
@@ -84,9 +86,9 @@ impl SpecModel {
             Step::Restore { fault: None, .. } => {
                 self.live = true;
                 self.reported = BTreeMap::from([
-                    (Kind::Model, "old"),
+                    (Kind::Model, self.saved_model.unwrap_or("old")),
                     (Kind::Mode, "ask"),
-                    (Kind::Effort, "low"),
+                    (Kind::Effort, self.saved_effort.unwrap_or("low")),
                     (Kind::Fast, if self.keep_fast_off { "off" } else { "on" }),
                 ]);
             }
@@ -116,9 +118,17 @@ impl SpecModel {
                 self.holds.remove(&kind);
                 let (_, value) = request(kind);
                 self.reported.insert(kind, value);
-                if kind == Kind::Fast {
-                    self.keep_fast_off = true;
-                    self.observed.insert(kind, value);
+                match kind {
+                    Kind::Model => {
+                        self.saved_model = Some(value);
+                        self.saved_effort = None;
+                    }
+                    Kind::Effort => self.saved_effort = Some(value),
+                    Kind::Fast => {
+                        self.keep_fast_off = true;
+                        self.observed.insert(kind, value);
+                    }
+                    Kind::Mode => {}
                 }
                 // A confirmed catalogue reports all three select values.
                 for key in [Kind::Mode, Kind::Model, Kind::Effort] {
@@ -251,9 +261,25 @@ fn provider_dialogue(mut script: AcpFixtureScript, steps: &[Step]) -> AcpFixture
                         if model.keep_fast_off { "false" } else { "true" },
                     ),
                 ]);
-                script
+                let mut restored = script
                     .expect_request("load", "session/load", json!({"sessionId":"recovery"}))
-                    .respond("load", peer_catalogue(&values))
+                    .respond("load", peer_catalogue(&values));
+                for (kind, saved) in [
+                    (Kind::Model, model.saved_model),
+                    (Kind::Effort, model.saved_effort),
+                ] {
+                    if let Some(value) = saved {
+                        values.insert(kind, value);
+                        restored = restored
+                            .expect_request(
+                                "reapply",
+                                "session/set_config_option",
+                                json!({"sessionId":"recovery","configId":kind.as_str(),"value":value}),
+                            )
+                            .respond("reapply", peer_catalogue(&values));
+                    }
+                }
+                restored
             }
             Step::Set(_, PanicUnsent) => script,
             Step::Set(kind, outcome) => {
@@ -389,6 +415,27 @@ async fn exercise(steps: &[Step], reach: &Mutex<ReachTracker>) {
         match step {
             Step::Restore { followers, fault } => {
                 restore_with_followers(&rig, &old, followers, fault).await;
+                if fault.is_none() {
+                    use provider_session_machines::session_owner::ObservedSetting;
+                    let snapshot = old.snapshots().borrow().clone();
+                    let restored = snapshot.last_restore.expect("successful restore evidence");
+                    for (kind, saved, label) in [
+                        (Kind::Model, model.saved_model, "saved_model_reapplied"),
+                        (Kind::Effort, model.saved_effort, "saved_effort_reapplied"),
+                    ] {
+                        if let Some(value) = saved {
+                            let evidence = &restored.observed[&kind];
+                            assert_eq!(
+                                evidence.value,
+                                ObservedSetting::Confirmed(SettingValueId(value.into())),
+                                "after {:?}",
+                                &steps[..=index]
+                            );
+                            assert_eq!(evidence.cause, None);
+                            labels.push(label);
+                        }
+                    }
+                }
                 if followers > 0 && fault.is_some() {
                     labels.push("restore_and_dependent_retired_unknown");
                 }
@@ -542,6 +589,8 @@ fn generated_controller_recovery_histories() {
         "hold_cleared_not_resurrected_after_second_panic",
         "close_outcome_unknown",
         "restore_and_dependent_retired_unknown",
+        "saved_model_reapplied",
+        "saved_effort_reapplied",
         "cancel_taken_owner_stopped",
         "stale_late_event_ignored",
         "simultaneous_multi_kind_holds",

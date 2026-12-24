@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { textField } from "../exact-json.ts";
+import { field, textField } from "../exact-json.ts";
 import { requireArgument } from "./acp-stdio.ts";
 import { AcpExchange } from "./acp-exchange.ts";
 const scenario = requireArgument(2);
@@ -8,7 +8,8 @@ await agent.initialize(scenario === "single" ? "single-todo-fixture" : "todo-fix
 async function requireResponse(id: string, result: unknown): Promise<void> {
   const response = await agent.read();
   assert.equal(response.id, id);
-  assert.deepEqual(response.result, result);
+  if (id === "question-unknown") assert.deepEqual(response.result, result);
+  else assert.equal(field(response, "error", "code"), -32601n);
 }
 if (scenario === "late") {
   // Turn one announces a tool call and ends. A late continuation arrives
@@ -57,6 +58,15 @@ if (scenario === "late") {
     },
   });
   await requireResponse("todo", {});
+  agent.send({
+    jsonrpc: "2.0",
+    method: "cursor/update_todos",
+    params: {
+      toolCallId: "unobserved",
+      todos: [{ id: "one", content: "Fallback task", status: "pending" }],
+      merge: false,
+    },
+  });
   agent.endTurn(prompt);
 } else {
   for (const session of ["first", "second"]) await agent.newSession(session);

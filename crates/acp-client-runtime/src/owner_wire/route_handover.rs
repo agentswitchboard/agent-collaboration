@@ -58,7 +58,7 @@ pub(super) fn restore_setting_frame(
                 completion,
             }
         }
-        _ => SettingCorrelation::RestoreMode {
+        _ => SettingCorrelation::RestoreSelection {
             run,
             setting,
             completion,

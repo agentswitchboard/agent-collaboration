@@ -43,7 +43,7 @@ use tokio_util::sync::CancellationToken;
 use crate::acp_owner_fixture::acp_wire_capture::{
     AgentSide, CapturedFrame, HELD_TURN_SETUP, frames_of, read_capture, record_frames,
 };
-use acp_client_runtime::approval_bridge_support::{deterministic_turn_id, open_scripted_wire};
+use acp_client_runtime::approval_bridge_support::{deterministic_turn_id, open_wire_with_behavior};
 
 const PERMISSION_FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -316,7 +316,9 @@ fn permission_fixture_launch(mode: &str, receipt: &Path) -> ExternalProviderLaun
             receipt.to_string_lossy().into_owned(),
         ],
         environment: Vec::new(),
-        persistence_target: ProviderPersistenceTarget::CursorAllowlist,
+        persistence_target: ProviderPersistenceTarget::Disclosed(
+            acp_provider_adapters::CURSOR_PERSISTENCE_DISCLOSURE,
+        ),
     }
 }
 
@@ -457,7 +459,14 @@ fn cursor_callback_request(id: u64) -> Value {
 async fn ambiguous_two_owner_callback_refuses_without_invoking_policy() {
     let policy = Arc::new(CountingPolicy::default());
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let (client, mut peer) = open_scripted_wire::<BrokerPayloads>(policy.clone(), clock).await;
+    let (client, mut peer) = open_wire_with_behavior::<BrokerPayloads>(
+        policy.clone(),
+        clock,
+        Arc::new(acp_client_runtime::test_behavior::WithQuestions(
+            acp_provider_adapters::CursorAcpBehavior,
+        )),
+    )
+    .await;
     let _first_lease = install_callback_turn(&client, "first-session", 1);
     let _second_lease = install_callback_turn(&client, "second-session", 2);
     peer.send(callback_tool_announcement("first-session")).await;
@@ -492,7 +501,14 @@ async fn same_request_id_under_different_method_invokes_policy_once_each_and_dro
         ..CountingPolicy::default()
     });
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let (client, mut peer) = open_scripted_wire::<BrokerPayloads>(policy.clone(), clock).await;
+    let (client, mut peer) = open_wire_with_behavior::<BrokerPayloads>(
+        policy.clone(),
+        clock,
+        Arc::new(acp_client_runtime::test_behavior::WithQuestions(
+            acp_provider_adapters::CursorAcpBehavior,
+        )),
+    )
+    .await;
     let session = "batch-session";
     let _lease = install_callback_turn(&client, session, 1);
     peer.send(callback_tool_announcement(session)).await;

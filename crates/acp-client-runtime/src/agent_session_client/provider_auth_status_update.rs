@@ -1,16 +1,16 @@
-//! Capture the connection-scoped Claude auth update without private fields.
+//! Capture the connection-scoped auth update without private fields.
 
 use std::sync::Arc;
 
 use agent_client_protocol::{Agent, ConnectionTo, Dispatch, Error, HandleDispatchFrom, Handled};
 use provider_session_machines::harness_lifecycle::CallbackAdmission;
 use session_event_model::ProviderAuthStatus;
-use session_event_model::session_profile_codec::decode_connection_auth_status;
 use tokio::sync::RwLock;
 
 use crate::{SessionEventSink, owner_wire::OwnerAcpWire};
 
 pub(super) struct ProviderAuthStatusHandler {
+    behavior: Arc<dyn crate::ProviderBehavior>,
     auth_status: Arc<RwLock<ProviderAuthStatus>>,
     wire: Arc<OwnerAcpWire>,
     event_sink: Arc<dyn SessionEventSink>,
@@ -18,11 +18,13 @@ pub(super) struct ProviderAuthStatusHandler {
 
 impl ProviderAuthStatusHandler {
     pub(super) fn new(
+        behavior: Arc<dyn crate::ProviderBehavior>,
         auth_status: Arc<RwLock<ProviderAuthStatus>>,
         wire: Arc<OwnerAcpWire>,
         event_sink: Arc<dyn SessionEventSink>,
     ) -> Self {
         Self {
+            behavior,
             auth_status,
             wire,
             event_sink,
@@ -42,18 +44,14 @@ impl HandleDispatchFrom<Agent> for ProviderAuthStatusHandler {
                 retry: false,
             });
         };
-        if notification.method() != "_auth/status_update" {
+        let Some(status) = self
+            .behavior
+            .decode_connection_auth_status(notification.method(), notification.params())
+        else {
             return Ok(Handled::No {
                 message: Dispatch::Notification(notification),
                 retry: false,
             });
-        }
-        let status = match decode_connection_auth_status(notification.params().clone()) {
-            Ok(status) => status,
-            Err(_) => {
-                tracing::warn!("malformed provider auth status update");
-                return Ok(Handled::Yes);
-            }
         };
         *self.auth_status.write().await = status.clone();
         // Connection-wide: the agent's auth status belongs to the connection,

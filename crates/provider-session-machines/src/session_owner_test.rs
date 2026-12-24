@@ -134,6 +134,7 @@ fn restore_reply(run: RunAttempt<LoadAttempt>) -> OwnerEvent {
             catalogue: Arc::default(),
             router_auto_requested: false,
             mode: RestoredMode::Observed,
+            choices: Default::default(),
             fast_on: None,
         }),
     })
@@ -580,3 +581,6 @@ fn setting_authorized(
     );
     key
 }
+
+#[path = "session_owner/restore_choices_test.rs"]
+mod restore_choices;

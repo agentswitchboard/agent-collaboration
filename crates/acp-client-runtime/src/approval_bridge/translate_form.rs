@@ -251,7 +251,7 @@ pub fn translate_form_request(
     ))
 }
 
-fn build_choice_options<'a>(
+pub(super) fn build_choice_options<'a>(
     entries: impl Iterator<Item = (&'a str, &'a str)>,
 ) -> Result<(ChoiceOptions, Vec<String>), UncarriableAsk> {
     let invalid = || UncarriableAsk::InvalidOffer(UncarriableShape::UnsupportedShape);

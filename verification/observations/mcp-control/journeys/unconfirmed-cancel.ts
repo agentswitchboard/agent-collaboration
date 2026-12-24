@@ -8,7 +8,7 @@ import * as requests from "../transport/journey-requests.ts";
 import {
   baseline,
   createSession,
-  restoreDeclaredModel,
+  requireModelAfterRestore,
   type CaseInputs,
   type CaseResult,
 } from "./journey-cases.ts";
@@ -128,7 +128,7 @@ export async function cancelRestartCase(inputs: CaseInputs): Promise<CaseResult>
   )
     throw new Error("the unloaded probe reached the provider");
   await reattach(inputs, "cancel-restart-load", target);
-  await restoreDeclaredModel(inputs, target, "cancel-restart-load");
+  await requireModelAfterRestore(inputs, target, "cancel-restart-load");
   await completePrompt(inputs, "cancel-restart-first-loaded-input", target);
   await requireOperation(
     inputs,
@@ -207,7 +207,7 @@ async function verifySameLifetimeHold(inputs: CaseInputs, target: SessionRef, fo
   }
   if (variant === "firstPrompt")
     throw new Error("the first cancelled prompt unexpectedly left a reloadable Cursor Session");
-  await restoreDeclaredModel(inputs, target, "cancel-restore-after-reconcile");
+  await requireModelAfterRestore(inputs, target, "cancel-restore-after-reconcile");
   await completePrompt(inputs, "cancel-prompt-after-reconcile", target);
   return "uncertainty blocked a new prompt until explicit reconciliation; the original effect stayed unknown";
 }

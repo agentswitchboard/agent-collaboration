@@ -2,7 +2,9 @@
 
 This is a source-backed adaptation of the same driver, not a new native Question feature. No Cursor runtime/auth/model/tool/callback execution has been performed by this verifier. The commissioning Lead owns the declared Cursor machine's launch and execution, including reconciliation of existing owner-reported proof before any fresh input. Do not start another requester, remote session or login from this recipe alone.
 
-The real connection chain registers `ProviderCursorQuestionHandler` in `provider_connection_task.rs`. Its `provider_cursor_question.rs` accepts `cursor/ask_question`, resolves the actual toolCallId and active Turn context, maps real field/option IDs into canonical Questions and sends the real answer back. Approval uses existing ACP `session/request_permission` through `external_approval_dispatch.rs` and the same Host typed broker. It must actually offer an allow-once choice for the exact harmless marker. Source support is not proof that a selected model/mode exposes the needed tools or emits permissions.
+The real connection chain registers `ProviderExtensionQuestionHandler` in `provider_connection_task.rs`. It accepts the one question method the provider's behavior declares, which for Cursor is `cursor/ask_question`, and resolves the actual toolCallId and active Turn context. `crates/acp-provider-adapters/src/cursor_question_extension.rs` maps real field/option IDs into canonical Questions and encodes the real answer. Approval uses existing ACP `session/request_permission` through `external_approval_dispatch.rs` and the same Host typed broker. It must actually offer an allow-once choice for the exact harmless marker. Source support is not proof that a selected model/mode exposes the needed tools or emits permissions.
+
+`cursor/create_plan` and `cursor/update_todos` are not offered (D83). Each is answered with JSON-RPC error `-32601` and creates no approval, plan item or to-do. Treat an accepted one as a regression.
 
 ## Prepare the actual machine
 

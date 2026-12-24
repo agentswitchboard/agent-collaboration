@@ -566,13 +566,14 @@ fn t4_unoffered_saved_mode_still_commits_with_not_offered_delta() {
                 mode: RestoredMode::NotOffered {
                     current: Some(SettingValueId("default".into())),
                 },
+                choices: Default::default(),
                 fast_on: None,
             }),
         }),
     );
     assert!(!prepare.iter().any(|effect| matches!(
         effect,
-        OwnerEffect::Wire(SessionWireRequest::RestoreMode { .. })
+        OwnerEffect::Wire(SessionWireRequest::RestoreSelection { .. })
     )));
     assert_usable_with_mode_delta(&mut state, run, "default", ObservationCause::NotOffered);
 }
@@ -595,6 +596,7 @@ fn report_restore_mode(
                     application,
                     value: SettingValueId("auto".into()),
                 },
+                choices: Default::default(),
                 fast_on: None,
             }),
         }),
@@ -602,13 +604,15 @@ fn report_restore_mode(
     let setting = authorized
         .into_iter()
         .find_map(|effect| match effect {
-            OwnerEffect::Wire(SessionWireRequest::RestoreMode { setting, .. }) => Some(setting),
+            OwnerEffect::Wire(SessionWireRequest::RestoreSelection { setting, .. }) => {
+                Some(setting)
+            }
             _ => None,
         })
         .expect("exact setting application");
     apply(
         state,
-        OwnerEvent::Wire(SessionWireResult::RestoreMode {
+        OwnerEvent::Wire(SessionWireResult::RestoreSelection {
             run,
             setting,
             outcome: observation,

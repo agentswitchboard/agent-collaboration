@@ -365,3 +365,6 @@ async fn set_returns_unavailable_when_owner_hub_wait_expires_and_later_readback_
         .await
         .expect("supervisor shutdown");
 }
+
+#[path = "saved_choices_test.rs"]
+mod saved_choices;

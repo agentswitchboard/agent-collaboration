@@ -510,10 +510,10 @@ fn setting_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
         },
         kind: ProviderSettingKind::Mode,
     };
-    assert!(effects.iter().any(|effect| matches!(effect, OwnerEffect::Wire(SessionWireRequest::RestoreMode { run: exact, setting: offered, value, .. }) if *exact == run && *offered == setting && value == &mode)));
+    assert!(effects.iter().any(|effect| matches!(effect, OwnerEffect::Wire(SessionWireRequest::RestoreSelection { run: exact, setting: offered, value, .. }) if *exact == run && *offered == setting && value == &mode)));
     let (resolution, mode_evidence, restore_label) = if confirmed {
         (
-            OwnerEvent::Wire(SessionWireResult::RestoreMode {
+            OwnerEvent::Wire(SessionWireResult::RestoreSelection {
                 run,
                 setting,
                 outcome: RestoreModeOutcome::Confirmed(mode.clone()),

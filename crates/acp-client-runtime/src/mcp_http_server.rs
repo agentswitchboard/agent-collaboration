@@ -60,8 +60,8 @@ impl McpHttpServer {
         self
     }
 
-    /// Codex accepts plain ACP stdio entries and never receives the bearer itself.
-    pub fn codex_stdio(
+    /// Gives the agent a plain ACP stdio entry without exposing the bearer token.
+    pub fn stdio_bridge(
         &self,
         bridge: &McpStdioBridge,
         token_file: &std::path::Path,

@@ -49,6 +49,7 @@ name = "acp-provider-adapters"
 version = "0.1.254"
 dependencies = [
  "acp-client-runtime",
+ "approval-request-protocol",
  "chrono",
  "codex-router-test-support",
  "hex",
@@ -58,6 +59,7 @@ dependencies = [
  "serde_json",
  "session-event-model",
  "sqlx",
+ "switchboard-approval-ports",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -1462,6 +1464,7 @@ name = "codex-router-debug-hosts"
 version = "0.1.254"
 dependencies = [
  "acp-client-runtime",
+ "acp-provider-adapters",
  "axum",
  "central-link-protocol",
  "central-storage",

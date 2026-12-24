@@ -51,6 +51,8 @@ pub(super) fn restore_request(generation: SessionGeneration) -> RestoreOpening {
         via: RestoreVia::Resume,
         setup: setup(),
         requested_mode: None,
+        requested_model: None,
+        requested_effort: None,
     }
 }
 

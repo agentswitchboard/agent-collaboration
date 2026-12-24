@@ -8,6 +8,8 @@ Shipped replacements own the new approval path: approvals DEL-12 (Mac approval c
 
 For current source inspection, ACP forms enter `ProviderFormElicitationHandler` in `crates/acp-client-runtime/src/agent_session_client/provider_form_elicitation.rs`. Permission requests enter `crates/acp-client-runtime/src/agent_session_client/external_approval_dispatch.rs`. Both can hand translated asks to the bound custody scope in `crates/acp-client-runtime/src/approval_bridge/attachment.rs`. This is not evidence that the old broker, decision route or owning-Host reopen survives. The historical Claude adapter added an optional `question_0_custom` field next to the single-choice field; answering an offered option could omit it.
 
+Cursor's `cursor/ask_question` enters `ProviderExtensionQuestionHandler` in `crates/acp-client-runtime/src/agent_session_client/provider_extension_question.rs`. `cursor/create_plan` and `cursor/update_todos` are not offered (D83). Each is answered with JSON-RPC error `-32601` and creates no approval, plan item or to-do. Treat an accepted one as a regression.
+
 The historical broker ordering was Question response before persistence and Approval persistence before response. See [R4 and R7 of the interaction SQLite specification](../../../../docs/specs/2026-10-04-interaction-sqlite/specification.md) for that oracle. A public acknowledgement or terminal SQLite row alone does not prove callback consumption. Do not infer the old ordering or the governing actor/target ruling from today's custody code.
 
 ## Bind a real Approver

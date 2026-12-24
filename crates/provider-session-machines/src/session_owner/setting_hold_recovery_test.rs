@@ -105,6 +105,7 @@ fn unknown_fast_hold_overlaps_restore_fast_off_until_explicit_change() {
                 catalogue: Arc::default(),
                 router_auto_requested: false,
                 mode: RestoredMode::Observed,
+                choices: Default::default(),
                 fast_on: Some(SettingApplication(uuid(3))),
             }),
         }),
@@ -200,7 +201,7 @@ fn companion_fast_change_is_visible_even_without_its_own_caller() {
     let generation = restore_live(&mut state, 1).generation;
     assert_refusal(&state, keep, SessionOwnerRefusal::GenerationChanged);
     let value = SettingValueId("second".into());
-    let (_, change) = v2_test_support::send_setting(&mut state, input(generation, 2), &value);
+    let (model, change) = v2_test_support::send_setting(&mut state, input(generation, 2), &value);
     let fast = SettingApplication(uuid(3));
     let effects = apply(
         &mut state,
@@ -217,7 +218,19 @@ fn companion_fast_change_is_visible_even_without_its_own_caller() {
             })),
         }),
     );
-    assert!(effects.iter().any(|effect| matches!(effect, OwnerEffect::Authorize {work:AuthorizedWork::Setting{setting,..},..} if setting.kind == ProviderSettingKind::Fast && setting.change.attempt == fast)));
+    assert!(effects.iter().any(|effect| matches!(effect,
+        OwnerEffect::Store(SessionStoreRequest::RecordConfirmedSetting{setting,value})
+        if *setting==model && value.0=="second")));
+    let effects = apply(
+        &mut state,
+        OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
+            setting: model,
+            outcome: EffectOutcome::Applied,
+        }),
+    );
+    assert!(effects.iter().any(|effect|matches!(effect,
+        OwnerEffect::Authorize {work:AuthorizedWork::Setting{setting,origin:SettingOrigin::KeepFastOffAfterModel,..},..}
+        if setting.kind == ProviderSettingKind::Fast && setting.change.attempt == fast)));
     let snapshot = state.snapshot();
     assert!(snapshot.unresolved_settings.is_empty());
     assert_eq!(

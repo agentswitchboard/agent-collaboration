@@ -1,4 +1,5 @@
-// Isolated authenticated Route A Host. Only Claude needs the shared debug proxy.
+// Isolated authenticated Route A Host. Only Claude needs the shared debug proxy. What is
+// Antigravity's own is in route-a-antigravity.ts.
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync } from "node:fs";
@@ -29,7 +30,17 @@ import {
 import { newOperationId } from "./transport/journey-requests.ts";
 import { sessionRefSchema } from "./observations/observation-models.ts";
 import { PROTECTED_PORTS, StreamingMcpClient } from "./transport/streaming-mcp-client.ts";
+import {
+  antigravityHostArguments,
+  antigravityJourneyProblem,
+  antigravityJourneySchemas,
+  antigravityPlanSchema,
+  antigravityPromptBudget,
+  antigravitySelection,
+  checkAntigravityLaunch,
+} from "./route-a-antigravity.ts";
 
+const GATE = join(import.meta.dirname, "../providers/acp/session-control-stdio-gate.ts");
 const pathSchema = z.string().refine(isAbsolute, "absolute path required");
 const commitSchema = z.string().regex(/^[a-f0-9]{40}$/);
 const artifactSchema = z.looseObject({
@@ -45,7 +56,7 @@ const manifestSchema = z.looseObject({
     "authenticated-provider-debug-host": artifactSchema,
   }),
 });
-const routePlanSchema = z.strictObject({
+export const routePlanSchema = z.strictObject({
   repository: pathSchema,
   sourceHead: commitSchema,
   proxyBaseline: commitSchema,
@@ -74,6 +85,7 @@ const routePlanSchema = z.strictObject({
       mode: z.enum(["ask", "plan", "agent"]).default("plan"),
     })
     .optional(),
+  antigravity: antigravityPlanSchema.optional(),
   deadline: z.iso.datetime(),
   journey: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("preflight") }),
@@ -102,14 +114,23 @@ const routePlanSchema = z.strictObject({
     z.strictObject({
       kind: z.enum(["liveQueue", "liveSteer", "liveOtherSession", "liveQueueClose"]),
     }),
+    ...antigravityJourneySchemas,
   ]),
 });
 type RoutePlan = z.infer<typeof routePlanSchema>;
 
-function isReopen(plan: RoutePlan): boolean {
+function providerKind(
+  plan: Pick<RoutePlan, "cursor" | "antigravity">,
+): "claude" | "cursor" | "antigravity" {
+  if (plan.antigravity !== undefined) return "antigravity";
+  return plan.cursor === undefined ? "claude" : "cursor";
+}
+
+function isReopen(plan: Pick<RoutePlan, "journey">): boolean {
   return (
     plan.journey.kind === "savedModeReopen" ||
     plan.journey.kind === "cancelRestartReopen" ||
+    plan.journey.kind === "settingsReloadReopen" ||
     plan.journey.kind === "hostAdmissionReopen"
   );
 }
@@ -186,7 +207,16 @@ function prepare(plan: RoutePlan) {
   return { router, host, provider, shared, before, evidence };
 }
 
-function prepareProvider(plan: RoutePlan) {
+export function prepareProvider(plan: RoutePlan) {
+  if (plan.cursor !== undefined && plan.antigravity !== undefined)
+    throw new Error("declare one provider");
+  const undriven = antigravityJourneyProblem(plan.journey.kind, plan.antigravity !== undefined);
+  if (undriven !== null) throw new Error(undriven);
+  if (plan.antigravity !== undefined)
+    return {
+      kind: "antigravity" as const,
+      launch: checkAntigravityLaunch(plan.antigravity, plan.runDirectory, GATE, isReopen(plan)),
+    };
   if (
     (plan.journey.kind === "refusedSteer" && plan.cursor === undefined) ||
     (plan.journey.kind === "cancelQueued" && plan.cursor !== undefined)
@@ -309,7 +339,10 @@ const transientHealthErrors = new Set([
 ]);
 
 export async function ready(
-  plan: Pick<RoutePlan, "runDirectory" | "deadline" | "cursor" | "port" | "version">,
+  plan: Pick<
+    RoutePlan,
+    "runDirectory" | "deadline" | "cursor" | "antigravity" | "port" | "version"
+  >,
   child: ChildProcess,
   known: Map<number, ProcessIdentity>,
   stopped: AbortSignal,
@@ -335,7 +368,7 @@ export async function ready(
         PROTECTED_PORTS.has(Number(endpoint.port))
       )
         throw new Error("Host published an unexpected MCP endpoint");
-      if (plan.cursor !== undefined) return publication;
+      if (providerKind(plan) !== "claude") return publication;
       if (plan.port === undefined) throw new Error("Claude requires the debug proxy port");
       try {
         await healthCheck({ port: plan.port, expected_version: plan.version });
@@ -356,10 +389,12 @@ function restartIntent(
 ): NonNullable<ControlPlan["sessionControl"]>["restart"] {
   return plan.journey.kind === "savedModeSeed" ||
     plan.journey.kind === "cancelRestartSeed" ||
+    plan.journey.kind === "settingsReloadSeed" ||
     plan.journey.kind === "hostAdmissionSeed"
     ? { phase: "seed", record: join(evidence, "seed.json") }
     : plan.journey.kind === "savedModeReopen" ||
         plan.journey.kind === "cancelRestartReopen" ||
+        plan.journey.kind === "settingsReloadReopen" ||
         plan.journey.kind === "hostAdmissionReopen"
       ? {
           phase: "reopen",
@@ -382,12 +417,16 @@ function routeCase(
     case "hostAdmissionSeed":
     case "hostAdmissionReopen":
       return "hostAdmissionSmoke";
+    case "settingsReloadSeed":
+    case "settingsReloadReopen":
+      return "settingsReload";
     default:
       return journey.kind;
   }
 }
 
 function routePromptBudget(plan: RoutePlan): number {
+  if (plan.antigravity !== undefined) return antigravityPromptBudget(plan.journey.kind);
   if (plan.journey.kind === "hostAdmissionSeed") return 4;
   if (plan.journey.kind === "hostAdmissionReopen") return 1;
   if (plan.journey.kind === "liveQueue") return plan.cursor === undefined ? 3 : 2;
@@ -431,19 +470,22 @@ function makeControlPlan(
     serviceDirectory: binding.serviceDirectory,
     expectedServiceId: publication.serviceId,
     expectedServiceEpoch: publication.serviceEpoch,
-    endpointId: plan.cursor === undefined ? "claude-local" : "cursor-local",
+    endpointId: `${providerKind(plan)}-local`,
     workingDirectory: binding.workspace,
     actor,
     approver: actor,
     wrongRoleRequester: null,
     peer: {
       kind: "provider",
-      selection: {
-        ...(plan.cursor?.selection ?? { model: "haiku", advertisedLabel: "Haiku 5.5" }),
-        selectOnCreate: true,
-        selectOnRestore: true,
-        requiredOptions: {},
-      },
+      selection:
+        plan.antigravity === undefined
+          ? {
+              ...(plan.cursor?.selection ?? { model: "haiku", advertisedLabel: "Haiku 5.5" }),
+              selectOnCreate: true,
+              selectOnRestore: true,
+              requiredOptions: {},
+            }
+          : antigravitySelection(plan.antigravity),
     },
     cases: [caseName],
     promptText: "Reply with READY. Do not use tools.",
@@ -461,7 +503,7 @@ function makeControlPlan(
           ? "auto"
           : restoreReapply === "unconfirmed"
             ? "default"
-            : (plan.cursor?.mode ?? "plan"),
+            : (plan.antigravity?.mode ?? plan.cursor?.mode ?? "plan"),
       ...(restoreReapply === undefined ? {} : { restoreReapply }),
       ...(cursorCancelLoad === undefined ? {} : { cursorCancelLoad }),
       ...(primedCancelGuidance ? { primedCancelGuidance: true } : {}),
@@ -519,43 +561,44 @@ async function requireAuthentication(
     throw new Error("bearerless create failed the authentication control");
 }
 
-async function cursorCatalog(
+async function providerCatalog(
   client: StreamingMcpClient,
   evidence: string,
   publication: z.infer<typeof publicationSchema>,
   binding: z.infer<typeof preparedHostSchema>,
-  mode: string,
+  provider: { readonly kind: "cursor" | "antigravity"; readonly mode: string },
 ): Promise<void> {
+  const endpointId = `${provider.kind}-local`;
   const actor = parentActor(publication, binding).session;
   const created = await client.callTool(
     "conversation_create",
     {
       operationId: newOperationId(),
-      endpoint: { serviceId: publication.serviceId, endpointId: "cursor-local" },
+      endpoint: { serviceId: publication.serviceId, endpointId },
       workingDirectory: binding.workspace,
       access: "write-restricted",
       createdBy: actor,
       approver: actor,
-      mode,
+      mode: provider.mode,
       timeoutSeconds: 45,
     },
     { timeoutMs: 55_000 },
   );
-  saveRecord(join(evidence, "cursor-create.json"), created);
-  if (created.kind !== "answered") throw new Error("Cursor metadata-only session failed");
+  saveRecord(join(evidence, `${provider.kind}-create.json`), created);
+  if (created.kind !== "answered") throw new Error("the metadata-only session failed");
   const { target } = z.object({ target: sessionRefSchema }).parse(created.value);
   if (
     target.endpoint.serviceId !== publication.serviceId ||
-    target.endpoint.endpointId !== "cursor-local"
+    target.endpoint.endpointId !== endpointId
   )
-    throw new Error("Cursor metadata returned an unexpected SessionRef");
+    throw new Error("the metadata-only create returned an unexpected SessionRef");
   const inspected = await client.callTool(
     "provider_session_inspect",
     { target },
     { timeoutMs: 5000 },
   );
-  saveRecord(join(evidence, "cursor-catalog.json"), inspected);
-  if (inspected.kind !== "answered") throw new Error("Cursor metadata-only inspect failed");
+  saveRecord(join(evidence, `${provider.kind}-catalog.json`), inspected);
+  if (inspected.kind !== "answered") throw new Error("the metadata-only inspect failed");
 }
 
 async function runControl(plan: ControlPlan, evidence: string, signal: AbortSignal): Promise<void> {
@@ -574,7 +617,6 @@ async function runControl(plan: ControlPlan, evidence: string, signal: AbortSign
 
 function prepareLaunch(plan: RoutePlan, prepared: ReturnType<typeof prepare>, capture: string) {
   const { shared } = prepared;
-  const gate = join(import.meta.dirname, "../providers/acp/session-control-stdio-gate.ts");
   const { provider } = prepared;
   const command = [
     prepared.host.path,
@@ -601,12 +643,14 @@ function prepareLaunch(plan: RoutePlan, prepared: ReturnType<typeof prepare>, ca
     environment["CODEX_ROUTER_SESSION_CONTROL_CLAUDE_LIBRARY"] = pathToFileURL(
       provider.library,
     ).href;
-    environment["NODE_OPTIONS"] = "--import=" + pathToFileURL(gate).href;
+    environment["NODE_OPTIONS"] = "--import=" + pathToFileURL(GATE).href;
+  } else if (provider.kind === "antigravity") {
+    command.push(...antigravityHostArguments(provider.launch, capture));
   } else {
     command.push("--cursor-acp-executable", process.execPath);
     environment["CODEX_ROUTER_SESSION_CONTROL_GATE"] = capture;
     for (const argument of [
-      gate,
+      GATE,
       cursorCaptureArgument(plan),
       "--",
       provider.executable,
@@ -623,7 +667,7 @@ function prepareLaunch(plan: RoutePlan, prepared: ReturnType<typeof prepare>, ca
   }
   delete environment["CODEX_ROUTER_HOST_INHERITED_LOCK"];
   delete environment["CLAUDE_AGENT_LOGS"];
-  recordLaunch(plan, prepared, command, gate);
+  recordLaunch(plan, prepared, command);
   return { command, environment };
 }
 
@@ -670,8 +714,12 @@ async function drive(
     saveRecord(join(evidence, "endpoints.json"), endpoints);
     if (endpoints.kind !== "answered" || !existsSync(join(capture, "wire.jsonl")))
       throw new Error("the declared provider route has no ACP capture");
-    if (plan.journey.kind === "preflight" && plan.cursor !== undefined)
-      await cursorCatalog(client, evidence, publication, binding, plan.cursor.mode);
+    const cataloged = plan.antigravity ?? plan.cursor;
+    if (plan.journey.kind === "preflight" && provider.kind !== "claude" && cataloged !== undefined)
+      await providerCatalog(client, evidence, publication, binding, {
+        kind: provider.kind,
+        mode: cataloged.mode,
+      });
     if (plan.journey.kind !== "preflight")
       await runControl(
         makeControlPlan(plan, prepared, capture, publication, binding),
@@ -687,7 +735,6 @@ function recordLaunch(
   plan: RoutePlan,
   prepared: ReturnType<typeof prepare>,
   command: string[],
-  gate: string,
 ): void {
   saveRecord(join(prepared.evidence, "launch.json"), {
     argv: command,
@@ -695,7 +742,10 @@ function recordLaunch(
     host: prepared.host,
     router: prepared.router,
     provider: prepared.provider.kind,
-    gateSha256: sha256(gate),
+    ...(prepared.provider.kind === "antigravity"
+      ? { agent: prepared.provider.launch.agent, agentKind: prepared.provider.launch.agentKind }
+      : {}),
+    gateSha256: sha256(GATE),
   });
 }
 

@@ -300,6 +300,8 @@ async fn resume_inputs_survive_a_reopen_and_a_later_settlement_that_writes_none(
         root.path(),
         &target,
         ProviderSessionResumeInputs {
+            requested_model: None,
+            requested_effort: None,
             requested_mode: Some("auto".to_owned()),
             work_roots: Some(vec![ProviderWorkingDirectory::try_from(
                 named_root.display().to_string(),

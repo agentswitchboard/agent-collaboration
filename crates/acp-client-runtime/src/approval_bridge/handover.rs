@@ -24,8 +24,8 @@ use switchboard_approval_ports::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    CursorQuestionReplyTable, FormReplyTable, PermissionReplyTable, ReplyTranslationFault,
-    encode_cursor_question_reply, encode_form_reply, encode_permission_reply,
+    FormReplyTable, PermissionReplyTable, ReplyTranslationFault, encode_form_reply,
+    encode_permission_reply,
 };
 use crate::{
     approval_response_barrier::PermissionResponseGuard,
@@ -38,9 +38,10 @@ pub enum PendingAgentResponder {
         responder: Responder<RequestPermissionResponse>,
         table: PermissionReplyTable,
     },
-    CursorQuestion {
+    ExtensionQuestion {
         responder: Responder<Value>,
-        table: CursorQuestionReplyTable,
+        table: super::QuestionReplyTable,
+        encoder: Arc<dyn crate::QuestionReplyEncoder>,
     },
     Form {
         responder: Responder<Value>,
@@ -58,12 +59,21 @@ impl PendingAgentResponder {
                 Ok(wire) => Ok(responder.respond(wire)),
                 Err(fault) => Err(Box::new((Self::Permission { responder, table }, fault))),
             },
-            Self::CursorQuestion { responder, table } => {
-                match encode_cursor_question_reply(&table, reply) {
-                    Ok(wire) => Ok(responder.respond(wire)),
-                    Err(fault) => Err(Box::new((Self::CursorQuestion { responder, table }, fault))),
-                }
-            }
+            Self::ExtensionQuestion {
+                responder,
+                table,
+                encoder,
+            } => match super::translate_question_reply(&table, reply) {
+                Ok(answer) => Ok(responder.respond(encoder.encode(answer))),
+                Err(fault) => Err(Box::new((
+                    Self::ExtensionQuestion {
+                        responder,
+                        table,
+                        encoder,
+                    },
+                    fault,
+                ))),
+            },
             Self::Form { responder, table } => match encode_form_reply(&table, reply) {
                 Ok(wire) => Ok(responder.respond(wire)),
                 Err(fault) => Err(Box::new((Self::Form { responder, table }, fault))),

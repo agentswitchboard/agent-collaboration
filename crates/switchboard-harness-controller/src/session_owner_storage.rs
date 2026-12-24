@@ -37,7 +37,7 @@ pub struct SessionOwnerStorage {
     setup_reads: Arc<Mutex<HashMap<LoadAttempt, Box<ProviderSessionRecord>>>>,
     explicit_setups: Arc<Mutex<HashMap<LoadAttempt, Box<ProviderSessionRecord>>>>,
     delivery_restores: Arc<Mutex<HashSet<LoadAttempt>>>,
-    explicit_modes: Arc<Mutex<HashMap<SettingApplication, String>>>,
+    requested_settings: Arc<Mutex<HashMap<SettingApplication, String>>>,
     parked_dispatches: Arc<Mutex<HashMap<uuid::Uuid, CancellationToken>>>,
 }
 
@@ -64,7 +64,7 @@ impl SessionOwnerStorage {
             setup_reads: Arc::default(),
             explicit_setups: Arc::default(),
             delivery_restores: Arc::default(),
-            explicit_modes: Arc::default(),
+            requested_settings: Arc::default(),
             parked_dispatches: Arc::default(),
         }
     }
@@ -126,14 +126,14 @@ impl SessionOwnerStorage {
         lock(&self.delivery_restores).insert(attempt);
     }
 
-    pub(crate) fn expect_confirmed_mode(&self, setting: OwnerSetting, asked: String) {
-        if setting.kind == ProviderSettingKind::Mode {
-            lock(&self.explicit_modes).insert(setting.change.attempt, asked);
+    pub(crate) fn expect_confirmed_setting(&self, setting: OwnerSetting, asked: String) {
+        if setting.kind != ProviderSettingKind::Fast {
+            lock(&self.requested_settings).insert(setting.change.attempt, asked);
         }
     }
 
     pub(crate) fn forget_setting(&self, setting: OwnerSetting) {
-        lock(&self.explicit_modes).remove(&setting.change.attempt);
+        lock(&self.requested_settings).remove(&setting.change.attempt);
     }
 
     pub(crate) fn defer_queued_admission(
@@ -302,13 +302,24 @@ impl SessionOwnerStorage {
                 )
             }
             SessionStoreRequest::RecordConfirmedSetting { setting, value } => {
-                let asked = lock(&self.explicit_modes).remove(&setting.change.attempt);
-                if setting.kind == ProviderSettingKind::Mode
-                    && asked.as_deref() == Some(value.0.as_str())
+                let asked = lock(&self.requested_settings).remove(&setting.change.attempt);
+                use switchboard_session_store_contracts::ConfirmedSessionChoice;
+                let write = match setting.kind {
+                    ProviderSettingKind::Mode => Some(SessionStoreWrite::SaveMode(value.0.clone())),
+                    ProviderSettingKind::Model => Some(SessionStoreWrite::SaveChoice(
+                        ConfirmedSessionChoice::Model(value.0.clone()),
+                    )),
+                    ProviderSettingKind::Effort => Some(SessionStoreWrite::SaveChoice(
+                        ConfirmedSessionChoice::Effort(value.0.clone()),
+                    )),
+                    ProviderSettingKind::Fast => None,
+                };
+                if asked.as_deref() == Some(value.0.as_str())
+                    && let Some(write) = write
                 {
                     self.report(
                         address,
-                        || self.lane.offer(owner, SessionStoreWrite::SaveMode(value.0)),
+                        || self.lane.offer(owner, write),
                         completions,
                         move |receipt| SessionStoreResult::ConfirmedSetting {
                             setting,

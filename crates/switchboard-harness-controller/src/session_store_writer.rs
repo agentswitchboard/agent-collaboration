@@ -270,6 +270,12 @@ impl SessionStoreLaneWriter {
                 store.settle_session_operation(&operation, &record).await?;
                 Ok(SessionStoreSettlement::Activated)
             }
+            SessionStoreWrite::SaveChoice(choice) => {
+                store
+                    .record_session_choice(&self.target, choice, offered_at_ms)
+                    .await?;
+                Ok(SessionStoreSettlement::ChoiceSaved)
+            }
             SessionStoreWrite::SaveMode(requested) => {
                 store
                     .record_session_mode(&self.target, &requested, offered_at_ms)

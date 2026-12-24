@@ -319,7 +319,7 @@ impl ExternalProviderRuntime {
         };
         let operation = fixture
             .admit(
-                context.operation_id.clone(),
+                context.operation_id().clone(),
                 ProviderOperationKind::ConversationPrompt,
                 Some(&target),
             )
@@ -338,7 +338,7 @@ impl ExternalProviderRuntime {
             input: InputId::generate(),
             turn: TurnId(Uuid::now_v7()),
         };
-        let operation_id = context.operation_id.clone();
+        let operation_id = context.operation_id().clone();
         owner.remember_approval(input.input.clone(), context);
         let receipt = owner
             .start_delivery(
@@ -435,7 +435,7 @@ impl ExternalProviderRuntime {
         let value = SettingValueId(request.value.clone());
         let command = match request.intent {
             session_event_model::SettingApplicationIntent::ExplicitChange => {
-                owner.expect_confirmed_mode(setting, request.value.clone());
+                owner.expect_confirmed_setting(setting, request.value.clone());
                 SessionOwnerCommand::Set {
                     input,
                     setting,

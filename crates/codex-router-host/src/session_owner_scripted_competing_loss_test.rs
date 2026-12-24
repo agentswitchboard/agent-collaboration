@@ -1,10 +1,7 @@
 //! A pending policy decision across concurrent owner, work, and reader loss.
 
 use super::*;
-use crate::{
-    external_provider_approval_context::OwnerApprovalScope,
-    host_request_policy::HostRequestPayloads,
-};
+use crate::host_request_policy::HostRequestPayloads;
 use provider_session_machines::session_owner::{
     ApprovalContext, ApprovalPortOutcome, Decision, ExactScope, RequestCancellation,
     RequestCancellationSignal, RequestFuture, RequestPolicy, StopRequestsCause,
@@ -39,7 +36,10 @@ impl RequestPolicy<HostRequestPayloads> for HeldPolicy {
             assert!(!cancellation.turn.is_cancelled());
             assert!(!cancellation.request.is_cancelled());
             self.0
-                .send(RequestWitness::Pending(turn, context.context.operation_id))
+                .send(RequestWitness::Pending(
+                    turn,
+                    context.context.operation_id().clone(),
+                ))
                 .expect("observe a policy request suspended on its cancellation signal");
             cancellation.turn.cancelled().await;
             assert!(
@@ -63,21 +63,18 @@ impl RequestPolicy<HostRequestPayloads> for HeldPolicy {
     }
 
     fn operation_id(&self, context: &ExternalProviderApprovalContext) -> OperationId {
-        context.operation_id.clone()
+        context.operation_id().clone()
     }
 
     fn binding_retirement(
         &self,
         context: &ExternalProviderApprovalContext,
     ) -> Arc<dyn RequestCancellationSignal> {
-        Arc::new(PolicySignal(context.binding_retirement.clone()))
+        Arc::new(PolicySignal(context.binding_retirement().clone()))
     }
 
     fn bind_owner_scope(&self, context: &mut ExternalProviderApprovalContext, turn: ExactTurn) {
-        context.owner_scope = Some(OwnerApprovalScope {
-            run: turn.run.generation,
-            turn: turn.turn,
-        });
+        context.bind_owner_scope(turn.run.generation, turn.turn);
     }
 
     fn managed_refusal(&self) -> Option<ManagedInteractionRefusal> {
@@ -100,7 +97,10 @@ impl RequestPolicy<HostRequestPayloads> for HeldPolicy {
         Box::pin(async move {
             assert_eq!(cause, StopRequestsCause::TurnCancelled);
             self.0
-                .send(RequestWitness::Stopped(turn, context.operation_id))
+                .send(RequestWitness::Stopped(
+                    turn,
+                    context.operation_id().clone(),
+                ))
                 .expect("observe request stop");
         })
     }

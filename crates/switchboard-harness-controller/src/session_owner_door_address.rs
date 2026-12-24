@@ -347,12 +347,12 @@ impl SessionOwnerAddress {
     }
 
     test_visible! {
-        pub(crate) fn expect_confirmed_mode(
+        pub(crate) fn expect_confirmed_setting(
             &self,
             setting: provider_session_machines::session_owner::OwnerSetting,
             asked: String,
         ) {
-            self.storage.expect_confirmed_mode(setting, asked);
+            self.storage.expect_confirmed_setting(setting, asked);
         }
     }
 

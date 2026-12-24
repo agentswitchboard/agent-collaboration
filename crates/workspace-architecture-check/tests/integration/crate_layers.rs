@@ -969,3 +969,6 @@ fn events_cannot_declare_store_dev_dependencies_even_if_unresolved() {
         }
     }
 }
+
+#[path = "acp_harness_neutrality.rs"]
+mod acp_harness_neutrality;

@@ -52,7 +52,7 @@ impl Mailbox {
             if self.owner.ports.restore_setting_fences.get(&kind) != Some(&(run, setting)) {
                 assert!(
                     matches!(event, OwnerEvent::ConnectionLost)
-                        || matches!(event, OwnerEvent::Wire(SessionWireResult::RestoreMode { run: reply_run, setting: reply_setting, .. })
+                        || matches!(event, OwnerEvent::Wire(SessionWireResult::RestoreSelection { run: reply_run, setting: reply_setting, .. })
                         | OwnerEvent::Prepare(RestorePreparation::FastOff { run: reply_run, setting: reply_setting, .. })
                         if reply_run == run && reply_setting == setting),
                     "I8 a restore setting lost its fence before exact correlation or connection loss"
@@ -106,6 +106,7 @@ impl Mailbox {
                             application: SettingApplication(run.attempt.0),
                             value: SettingValueId("auto".into()),
                         },
+                        choices: Default::default(),
                         fast_on: None,
                     }),
                 }),
@@ -114,9 +115,9 @@ impl Mailbox {
                     failure: RestoreFailure::Disconnected,
                 }),
             ]),
-            OwnerEffect::Wire(SessionWireRequest::RestoreMode { run, setting, .. }) => self
+            OwnerEffect::Wire(SessionWireRequest::RestoreSelection { run, setting, .. }) => self
                 .arrivals
-                .push(OwnerEvent::Wire(SessionWireResult::RestoreMode {
+                .push(OwnerEvent::Wire(SessionWireResult::RestoreSelection {
                     run,
                     setting,
                     outcome: RestoreModeOutcome::Confirmed(SettingValueId("auto".into())),
@@ -364,6 +365,8 @@ fn pending(
             PendingRestore::Setup { run, .. } => OwnerDeadline::ReadSetup(run),
             PendingRestore::Wire { run, .. } => OwnerDeadline::RestoreWire(run),
             PendingRestore::Mode { run, .. } => OwnerDeadline::RestoreMode(run),
+            PendingRestore::Model { run, .. } => OwnerDeadline::RestoreModel(run),
+            PendingRestore::Effort { run, .. } => OwnerDeadline::RestoreEffort(run),
             PendingRestore::FastOff { run, .. } => OwnerDeadline::RestoreFastOff(run),
             PendingRestore::Preparing { run, .. } | PendingRestore::Activating { run, .. } => {
                 OwnerDeadline::HostPrepare(run)

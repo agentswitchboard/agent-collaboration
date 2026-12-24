@@ -468,11 +468,9 @@ impl ExternalProviderSupervisor {
                     input.input.clone(),
                     crate::ExternalProviderApprovalContext {
                         owner_scope: None,
-                        requester: request.requested_by,
                         approver: request.approver,
                         target: target.clone(),
                         operation_id: operation.clone(),
-                        binding_generation: binding.generation.clone(),
                         binding_retirement: runtime.retirement.clone(),
                     },
                 );

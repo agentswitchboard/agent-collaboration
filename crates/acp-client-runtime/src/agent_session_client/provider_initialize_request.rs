@@ -19,7 +19,7 @@ pub(super) async fn initialize_provider_connection(
         ("auth".to_owned(), json!({"terminal": false})),
         ("elicitation".to_owned(), json!({"form": {}})),
     ]);
-    if model_picker == crate::ProviderModelPicker::CursorParameterized {
+    if model_picker == crate::ProviderModelPicker::Parameterized {
         capabilities.insert(
             "_meta".to_owned(),
             json!({"parameterizedModelPicker": true}),

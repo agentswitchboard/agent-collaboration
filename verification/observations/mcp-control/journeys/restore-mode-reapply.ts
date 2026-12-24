@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { SessionRef } from "../observations/observation-models.ts";
 import type { WireEntry } from "../../providers/acp/session-control-stdio-gate.ts";
-import { restoreDeclaredModel, type CaseInputs, type CaseResult } from "./journey-cases.ts";
+import { requireModelAfterRestore, type CaseInputs, type CaseResult } from "./journey-cases.ts";
 import { record } from "./journey-steps.ts";
 import {
   completePrompt,
@@ -89,7 +89,7 @@ export async function exerciseRestoreReapply(
     if (projected !== null) unlinkSync(path);
   }
   await requireReappliedMode(inputs, target, result, saved);
-  await restoreDeclaredModel(inputs, target, "reapply-model");
+  await requireModelAfterRestore(inputs, target, "reapply-model");
   if (variant === "named") {
     await completePrompt(inputs, "reapply-prompt", target);
     if (JSON.stringify(saved) !== JSON.stringify(inputs.store.savedSetup(target)))
