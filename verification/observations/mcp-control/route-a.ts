@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { canonicalPath } from "../../filesystem-paths.ts";
-import { healthCheck } from "../runtime/runtime-configuration.ts";
+import { healthCheck, HealthUnavailable } from "../runtime/runtime-configuration.ts";
 import {
   launchRuntimeChild,
   processExit,
@@ -301,12 +301,19 @@ function sharedSnapshot(root: string) {
   };
 }
 
-async function ready(
-  plan: RoutePlan,
+// healthCheck also wraps JSON decoding failures. Retry only startup unavailability.
+const transientHealthErrors = new Set([
+  "fetch failed",
+  "The operation was aborted due to timeout",
+  "health HTTP status 503",
+]);
+
+export async function ready(
+  plan: Pick<RoutePlan, "runDirectory" | "deadline" | "cursor" | "port" | "version">,
   child: ChildProcess,
   known: Map<number, ProcessIdentity>,
   stopped: AbortSignal,
-) {
+): Promise<z.infer<typeof publicationSchema>> {
   const path = join(plan.runDirectory, "agent-communication/service.json");
   const until =
     runtimeClock.monotonicNow() + Math.min(45_000, Date.parse(plan.deadline) - Date.now());
@@ -328,9 +335,15 @@ async function ready(
         PROTECTED_PORTS.has(Number(endpoint.port))
       )
         throw new Error("Host published an unexpected MCP endpoint");
-      if (plan.cursor === undefined && plan.port !== undefined)
+      if (plan.cursor !== undefined) return publication;
+      if (plan.port === undefined) throw new Error("Claude requires the debug proxy port");
+      try {
         await healthCheck({ port: plan.port, expected_version: plan.version });
-      return publication;
+        return publication;
+      } catch (error) {
+        if (!(error instanceof HealthUnavailable) || !transientHealthErrors.has(error.message))
+          throw error;
+      }
     }
     await runtimeClock.delay(150);
   }
@@ -601,6 +614,7 @@ function prepareLaunch(plan: RoutePlan, prepared: ReturnType<typeof prepare>, ca
       "--disable-project-configs",
       "--workspace",
       join(plan.runDirectory, "agent-workspace"),
+      "--trust",
       "acp",
     ])
       command.push("--cursor-acp-arguments", argument);
