@@ -26,6 +26,13 @@ use crate::{
     },
 };
 
+pub(crate) const HEAD_SQL: &str = "SELECT headers.session_log_id, headers.current_history_id, histories.newest_event_number, \
+            headers.workspace_id, headers.central_session_id, histories.start_may_be_missing, \
+            histories.next_item_place \
+     FROM session_headers AS headers \
+     JOIN session_histories AS histories ON histories.history_id = headers.current_history_id \
+     WHERE headers.session_key = ?";
+
 /// The log file's single writer connection and everything that reads through it.
 pub struct SessionLogStore {
     pub(crate) connection: SqliteConnection,
@@ -42,6 +49,7 @@ pub struct SessionLogHead {
     pub session_log_id: String,
     pub history_id: SessionLogHistoryId,
     pub newest_event_number: u64,
+    pub last_item_place: u64,
     pub workspace_id: Option<WorkspaceId>,
     pub central_session_id: Option<CentralSessionId>,
     pub start_may_be_missing: bool,
@@ -219,22 +227,23 @@ impl SessionLogStore {
         &mut self,
         session_key: &SessionLogKey,
     ) -> Result<Option<SessionLogHead>, SessionLogStoreError> {
-        let row = sqlx::query(
-            "SELECT headers.session_log_id, headers.current_history_id, histories.newest_event_number, \
-                    headers.workspace_id, headers.central_session_id, histories.start_may_be_missing \
-             FROM session_headers AS headers \
-             JOIN session_histories AS histories ON histories.history_id = headers.current_history_id \
-             WHERE headers.session_key = ?",
-        )
-        .bind(session_key.as_str())
-        .fetch_optional(&mut self.connection)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+        let row = sqlx::query(HEAD_SQL)
+            .bind(session_key.as_str())
+            .fetch_optional(&mut self.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
         row.map(|row| {
             Ok(SessionLogHead {
                 session_log_id: row.get(0),
                 history_id: SessionLogHistoryId::from_stored(row.get(1))?,
                 newest_event_number: stored_count(row.get(2), "newest_event_number")?,
+                last_item_place: stored_count(
+                    row.try_get("next_item_place")
+                        .map_err(|_| SessionLogStoreError::InvalidRow("next_item_place"))?,
+                    "next_item_place",
+                )?
+                .checked_sub(1)
+                .ok_or(SessionLogStoreError::InvalidRow("next_item_place"))?,
                 workspace_id: row
                     .get::<Option<String>, _>(3)
                     .map(WorkspaceId::try_from)
@@ -442,15 +451,23 @@ impl SessionLogStore {
         search_index::search(&mut self.connection, query, scope, limit).await
     }
 
-    /// The items of `history_id` as of saved event `as_of`, inside `window` (R52).
+    /// Recover an older follow baseline's exact bound from the fixed places in its prefix.
+    pub async fn baseline_item_cut(
+        &mut self,
+        history_id: &SessionLogHistoryId,
+        event_number: u64,
+    ) -> Result<crate::ItemCut, SessionLogStoreError> {
+        pinned_reads::baseline_item_cut(&mut self.connection, history_id, event_number).await
+    }
+
+    /// The items of `history_id` at `cut`, inside `window` (R52).
     pub async fn items_as_of(
         &mut self,
         history_id: &SessionLogHistoryId,
-        as_of: u64,
+        cut: crate::ItemCut,
         window: PlaceWindow,
     ) -> Result<Vec<ItemAsOf>, SessionLogStoreError> {
-        pinned_reads::items_as_of(&mut self.connection, &self.codec, history_id, as_of, window)
-            .await
+        pinned_reads::items_as_of(&mut self.connection, &self.codec, history_id, cut, window).await
     }
 
     /// One item of `history_id` as of saved event `as_of`.

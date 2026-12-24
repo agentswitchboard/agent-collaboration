@@ -1,7 +1,7 @@
 //! Replay the durable prefix before draining the live queue captured at the join.
 use super::{FollowRun, FrameBody, StreamEnding, event_frame};
 use switchboard_session_calls::{StartAgainReason, UnavailableReason};
-use switchboard_session_log::PlaceWindow;
+use switchboard_session_log::{ItemCut, PlaceWindow};
 
 impl FollowRun {
     pub(super) async fn next_body(&mut self) -> FrameBody {
@@ -27,11 +27,24 @@ impl FollowRun {
     }
 
     async fn baseline(&mut self, as_of: u64) -> FrameBody {
+        let cut = if as_of == self.replay_through {
+            ItemCut {
+                event_number: as_of,
+                last_item_place: self.last_item_place,
+            }
+        } else {
+            let Ok(cut) = self.writer.baseline_item_cut(&self.history_id, as_of).await else {
+                return FrameBody::End(StreamEnding::Unavailable(
+                    UnavailableReason::StoreUnavailable,
+                ));
+            };
+            cut
+        };
         match self
             .writer
             .items_as_of(
                 &self.history_id,
-                as_of,
+                cut,
                 PlaceWindow::Newer {
                     after: 0,
                     limit: u32::MAX,

@@ -24,13 +24,6 @@ use crate::{
     },
 };
 
-const APPEND_CONTEXT: &str = "SELECT next_item_place, \
-    EXISTS (SELECT 1 FROM session_events WHERE event_id = ?) AS duplicate \
-    FROM session_histories WHERE history_id = ?";
-const INSERT_EVENT: &str = "INSERT INTO session_events (event_id, history_id, event_number, format_version, encoding, \
-             request_id, event_kind, item_id, turn_id, body, created_at, updated_at, max_item_place) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-
 /// The agent's ids and the Router run beside an event's Router ids.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionLogEventContext {
@@ -108,6 +101,8 @@ pub enum SessionLogEventRefusal {
     ItemNotOpen,
     #[error("the item has not finished, so it cannot be corrected")]
     ItemNotFinished,
+    #[error("the item's saved place cannot change")]
+    ItemPlaceChanged,
     #[error("the approval wait was already opened")]
     WaitAlreadyOpened,
     #[error("the approval wait is not open")]
@@ -343,45 +338,37 @@ impl MemberWriter<'_> {
         if let Err(refusal) = self.check_preconditions(history_id, event).await? {
             return Ok(Err(refusal));
         }
-        let context = sqlx::query(APPEND_CONTEXT)
-            .bind(event.event_id.as_str())
-            .bind(history_id)
-            .fetch_one(&mut *self.connection)
-            .await
-            .map_err(SessionLogStoreError::from_sqlx)?;
-        if context.get::<bool, _>("duplicate") {
+        let exists: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM session_events WHERE event_id = ?")
+                .bind(event.event_id.as_str())
+                .fetch_optional(&mut *self.connection)
+                .await
+                .map_err(SessionLogStoreError::from_sqlx)?;
+        if exists.is_some() {
             return Ok(Err(SessionLogEventRefusal::DuplicateEventId));
         }
-        // The projection still describes the preceding event, including earlier writes
-        // in this group. A correction or a non-item event must keep its upper bound.
-        let prior = stored_count(context.get("next_item_place"), "next_item_place")?
-            .checked_sub(1)
-            .ok_or(SessionLogStoreError::InvalidRow("next_item_place"))?;
-        let incoming = event.payload.item().map_or(0, |item| item.order.get());
-        let max_item_place = i64::try_from(prior.max(incoming))
-            .map_err(|_| SessionLogStoreError::InvalidRow("max_item_place"))?;
         let encoded =
             SessionLogCodec::encode(&event.payload).map_err(SessionLogStoreError::Decode)?;
-        sqlx::query(INSERT_EVENT)
-            .bind(event.event_id.as_str())
-            .bind(history_id)
-            .bind(
-                i64::try_from(number)
-                    .map_err(|_| SessionLogStoreError::InvalidRow("event_number"))?,
-            )
-            .bind(i64::from(encoded.format_version))
-            .bind(encoded.encoding)
-            .bind(&event.request_id)
-            .bind(encoded.event_kind)
-            .bind(event.payload.item_id().map(|id| id.as_str()))
-            .bind(event.payload.turn_id().map(|id| id.as_str()))
-            .bind(&encoded.body)
-            .bind(self.at_ms)
-            .bind(self.at_ms)
-            .bind(max_item_place)
-            .execute(&mut *self.connection)
-            .await
-            .map_err(SessionLogStoreError::from_sqlx)?;
+        sqlx::query(
+            "INSERT INTO session_events (event_id, history_id, event_number, format_version, encoding, \
+             request_id, event_kind, item_id, turn_id, body, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(event.event_id.as_str())
+        .bind(history_id)
+        .bind(i64::try_from(number).map_err(|_| SessionLogStoreError::InvalidRow("event_number"))?)
+        .bind(i64::from(encoded.format_version))
+        .bind(encoded.encoding)
+        .bind(&event.request_id)
+        .bind(encoded.event_kind)
+        .bind(event.payload.item_id().map(|id| id.as_str()))
+        .bind(event.payload.turn_id().map(|id| id.as_str()))
+        .bind(&encoded.body)
+        .bind(self.at_ms)
+        .bind(self.at_ms)
+        .execute(&mut *self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
         self.hit(SessionLogFaultPoint::EventInserted);
         self.apply_projections(history_id, number, event).await?;
         Ok(Ok(()))
@@ -393,6 +380,13 @@ impl MemberWriter<'_> {
         event: &NewSessionLogEvent,
     ) -> Result<Result<(), SessionLogEventRefusal>, SessionLogStoreError> {
         use SessionLogEventPayload as Payload;
+        let same_place = |item: &Item, place| {
+            if item.order.get() == place {
+                Ok(())
+            } else {
+                Err(SessionLogEventRefusal::ItemPlaceChanged)
+            }
+        };
         Ok(match &event.payload {
             Payload::TurnStarted { turn_id } => {
                 match self.turn_state(history_id, turn_id.as_str()).await? {
@@ -408,25 +402,39 @@ impl MemberWriter<'_> {
                     }
                 }
             }
-            Payload::ItemOpened { item } => match self.item_state(history_id, item).await? {
-                None => Ok(()),
-                Some(_) => Err(SessionLogEventRefusal::ItemAlreadyOpen),
-            },
-            Payload::ItemFinished { item } => match self.item_state(history_id, item).await? {
-                None | Some(ItemState::Open) => Ok(()),
-                Some(ItemState::Finished | ItemState::Interrupted) => {
-                    Err(SessionLogEventRefusal::ItemNotOpen)
+            Payload::ItemOpened { item } => {
+                match self.item_state_and_place(history_id, item).await? {
+                    None => Ok(()),
+                    Some((ItemState::Open | ItemState::Finished | ItemState::Interrupted, _)) => {
+                        Err(SessionLogEventRefusal::ItemAlreadyOpen)
+                    }
                 }
-            },
-            Payload::ItemInterrupted { item } => match self.item_state(history_id, item).await? {
-                Some(ItemState::Open) => Ok(()),
-                Some(ItemState::Finished | ItemState::Interrupted) | None => {
-                    Err(SessionLogEventRefusal::ItemNotOpen)
+            }
+            Payload::ItemFinished { item } => {
+                match self.item_state_and_place(history_id, item).await? {
+                    None => Ok(()),
+                    Some((ItemState::Open, place)) => same_place(item, place),
+                    Some((ItemState::Finished | ItemState::Interrupted, _)) => {
+                        Err(SessionLogEventRefusal::ItemNotOpen)
+                    }
                 }
-            },
-            Payload::ItemCorrected { item } => match self.item_state(history_id, item).await? {
-                Some(ItemState::Finished | ItemState::Interrupted) => Ok(()),
-                Some(ItemState::Open) | None => Err(SessionLogEventRefusal::ItemNotFinished),
+            }
+            Payload::ItemInterrupted { item } => {
+                match self.item_state_and_place(history_id, item).await? {
+                    Some((ItemState::Open, place)) => same_place(item, place),
+                    Some((ItemState::Finished | ItemState::Interrupted, _)) | None => {
+                        Err(SessionLogEventRefusal::ItemNotOpen)
+                    }
+                }
+            }
+            Payload::ItemCorrected { item } => match self
+                .item_state_and_place(history_id, item)
+                .await?
+            {
+                Some((ItemState::Finished | ItemState::Interrupted, place)) => {
+                    same_place(item, place)
+                }
+                Some((ItemState::Open, _)) | None => Err(SessionLogEventRefusal::ItemNotFinished),
             },
             Payload::ApprovalWaitOpened { private_ref, .. } => {
                 if event.context.router_run_id.is_none() {
@@ -689,20 +697,26 @@ impl MemberWriter<'_> {
         state.as_deref().map(decode_kind).transpose()
     }
 
-    async fn item_state(
+    async fn item_state_and_place(
         &mut self,
         history_id: &str,
         item: &Item,
-    ) -> Result<Option<ItemState>, SessionLogStoreError> {
-        let state: Option<String> = sqlx::query_scalar(
-            "SELECT item_state FROM session_items WHERE history_id = ? AND item_id = ?",
+    ) -> Result<Option<(ItemState, u64)>, SessionLogStoreError> {
+        let row = sqlx::query(
+            "SELECT item_state, place FROM session_items WHERE history_id = ? AND item_id = ?",
         )
         .bind(history_id)
         .bind(item.id.as_str())
         .fetch_optional(&mut *self.connection)
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
-        state.as_deref().map(decode_kind).transpose()
+        row.map(|row| {
+            Ok((
+                decode_kind(row.get("item_state"))?,
+                stored_count(row.get("place"), "place")?,
+            ))
+        })
+        .transpose()
     }
 
     async fn wait_state(

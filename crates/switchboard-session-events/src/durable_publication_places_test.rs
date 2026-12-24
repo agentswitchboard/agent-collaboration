@@ -50,7 +50,10 @@ async fn a_sessions_first_item_takes_the_logs_first_place_and_a_baseline_shows_i
         .writer
         .items_as_of(
             &head.history_id,
-            head.newest_event_number,
+            switchboard_session_log::ItemCut {
+                event_number: head.newest_event_number,
+                last_item_place: head.last_item_place,
+            },
             PlaceWindow::Newer {
                 after: 0,
                 limit: 10,

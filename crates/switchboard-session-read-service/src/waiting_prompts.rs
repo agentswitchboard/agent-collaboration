@@ -4,8 +4,7 @@
 use std::num::NonZeroU32;
 
 use switchboard_session_calls::{WaitingPromptState, WaitingPromptSummary};
-use switchboard_session_events::{SessionLogReadError, SessionLogWriter};
-use switchboard_session_log::{AdmittedPart, SessionLogHistoryId, WaitingEntry, WaitingState};
+use switchboard_session_log::{AdmittedPart, SessionLogStoreError, WaitingEntry, WaitingState};
 use switchboard_session_payloads::BoundedText;
 
 /// The most bytes of a waiting prompt's text a reply carries as its preview.
@@ -13,25 +12,13 @@ const PREVIEW_MAX_BYTES: usize = 256;
 /// Bound the alias on read so a queued prompt cannot exhaust a page's entire budget.
 const DISPLAY_ALIAS_MAX_BYTES: usize = 256;
 
-/// The waiting prompts of `history_id` as of saved event `as_of`.
-pub(crate) async fn waiting_at(
-    writer: &SessionLogWriter,
-    history_id: &SessionLogHistoryId,
-    as_of: u64,
-) -> Result<Vec<WaitingPromptSummary>, SessionLogReadError> {
-    Ok(writer
-        .waiting_prompts_as_of(history_id, as_of)
-        .await?
-        .iter()
-        .filter_map(summary)
-        .collect())
-}
-
-fn summary(entry: &WaitingEntry) -> Option<WaitingPromptSummary> {
-    Some(WaitingPromptSummary {
+pub(crate) fn summary(entry: &WaitingEntry) -> Result<WaitingPromptSummary, SessionLogStoreError> {
+    Ok(WaitingPromptSummary {
         request_id: entry.request_id.clone(),
-        version: NonZeroU32::new(entry.version)?,
-        order: NonZeroU32::new(entry.order)?,
+        version: NonZeroU32::new(entry.version)
+            .ok_or(SessionLogStoreError::InvalidRow("entry_version"))?,
+        order: NonZeroU32::new(entry.order)
+            .ok_or(SessionLogStoreError::InvalidRow("queue_order"))?,
         state: match entry.state {
             WaitingState::Queued => WaitingPromptState::Queued,
             WaitingState::Paused => WaitingPromptState::Paused,

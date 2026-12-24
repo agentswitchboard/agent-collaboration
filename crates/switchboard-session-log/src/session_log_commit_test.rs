@@ -284,125 +284,165 @@ async fn the_view_rebuilt_from_the_log_matches_the_kept_view() {
 }
 
 #[tokio::test]
-async fn appending_an_event_seeks_its_history_and_checks_one_event_id() {
-    use sqlx::Row;
-    let (_folder, mut store, key) = store_with_session("plan").await;
-    let head = store.head(&key).await.expect("head").expect("session");
-    let id = crate::SessionLogEventId::mint(store.ids(), AT_MS);
-    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "EXPLAIN QUERY PLAN {}",
-        super::APPEND_CONTEXT
-    )))
-    .bind(id.as_str())
-    .bind(head.history_id.as_str())
-    .fetch_all(&mut store.connection)
-    .await
-    .expect("context plan");
-    let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
-    eprintln!("append context: {details:?}");
-    assert!(details.iter().all(|line| !line.starts_with("SCAN ")));
-    assert!(
-        details
-            .iter()
-            .any(|line| line.starts_with("SEARCH session_histories ")
-                && line.contains("history_id=?"))
-    );
-    assert!(
-        details
-            .iter()
-            .any(|line| line.starts_with("SEARCH session_events ") && line.contains("event_id=?"))
-    );
-
-    let insert = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "EXPLAIN QUERY PLAN {}",
-        super::INSERT_EVENT
-    )))
-    .bind(id.as_str())
-    .bind(head.history_id.as_str())
-    .bind(1_i64)
-    .bind(1_i64)
-    .bind("json")
-    .bind("")
-    .bind("itemOpened")
-    .bind("reply")
-    .bind("turn-1")
-    .bind("{}")
-    .bind(AT_MS)
-    .bind(AT_MS)
-    .bind(42_i64)
-    .fetch_all(&mut store.connection)
-    .await
-    .expect("insert plan");
-    let details: Vec<String> = insert.iter().map(|row| row.get("detail")).collect();
-    eprintln!("insert: {details:?}");
-    assert!(details.iter().all(|line| !line.starts_with("SCAN ")));
+async fn moving_a_saved_item_is_refused_before_any_write() {
+    let (_folder, mut store, key) = store_with_session("fixed").await;
+    let original = assistant_message("one", 42, "saved");
+    let moved = assistant_message("one", 7, "moved");
+    for (valid, invalid) in [
+        (
+            Some(SessionLogEventPayload::ItemOpened {
+                item: original.clone(),
+            }),
+            SessionLogEventPayload::ItemFinished {
+                item: moved.clone(),
+            },
+        ),
+        (
+            None,
+            SessionLogEventPayload::ItemInterrupted {
+                item: moved.clone(),
+            },
+        ),
+        (
+            Some(SessionLogEventPayload::ItemFinished { item: original }),
+            SessionLogEventPayload::ItemCorrected { item: moved },
+        ),
+    ] {
+        if let Some(payload) = valid {
+            assert!(matches!(
+                commit(&mut store, &key, vec![payload]).await,
+                SessionLogMemberOutcome::EventsSaved { .. }
+            ));
+        }
+        let head = store.head(&key).await.expect("head").expect("session");
+        assert_eq!(
+            commit(
+                &mut store,
+                &key,
+                vec![SessionLogEventPayload::ItemOpened {
+                    item: assistant_message("one", 9, "duplicate"),
+                }]
+            )
+            .await,
+            SessionLogMemberOutcome::EventsRefused(SessionLogEventRefusal::ItemAlreadyOpen)
+        );
+        let view = store.view(&head.history_id).await.expect("view");
+        let events = store
+            .events_after(&head.history_id, 0, 10)
+            .await
+            .expect("events");
+        assert_eq!(
+            commit(
+                &mut store,
+                &key,
+                vec![
+                    SessionLogEventPayload::ItemFinished {
+                        item: assistant_message("sibling", 43, "must roll back"),
+                    },
+                    invalid
+                ]
+            )
+            .await,
+            SessionLogMemberOutcome::EventsRefused(SessionLogEventRefusal::ItemPlaceChanged)
+        );
+        assert_eq!(store.head(&key).await.expect("head").as_ref(), Some(&head));
+        assert_eq!(store.view(&head.history_id).await.expect("view"), view);
+        assert_eq!(
+            store
+                .events_after(&head.history_id, 0, 10)
+                .await
+                .expect("events"),
+            events
+        );
+    }
 }
 
 #[tokio::test]
-async fn each_event_records_the_highest_place_so_far_even_when_items_arrive_out_of_order() {
+async fn captures_keep_the_highest_place_even_when_items_arrive_out_of_order() {
     let (_folder, mut store, key) = store_with_session("places").await;
-    let started = SessionLogEventPayload::TurnStarted {
-        turn_id: "turn-1".parse().expect("turn"),
-    };
-    let outcome = commit(
-        &mut store,
-        &key,
-        vec![
-            started,
-            SessionLogEventPayload::ItemFinished {
-                item: assistant_message("later", 42, "high"),
-            },
-            SessionLogEventPayload::ItemFinished {
-                item: assistant_message("earlier", 7, "low"),
-            },
-            SessionLogEventPayload::ItemCorrected {
-                item: assistant_message("earlier", 7, "edited"),
-            },
-            SessionLogEventPayload::TurnInterrupted {
-                turn_id: "turn-1".parse().expect("turn"),
-            },
-        ],
-    )
-    .await;
-    assert!(matches!(
-        outcome,
-        SessionLogMemberOutcome::EventsSaved { .. }
-    ));
+    let mut cuts = vec![
+        store
+            .capture_position(&key)
+            .await
+            .expect("capture")
+            .expect("log")
+            .cut,
+    ];
+    for payload in [
+        SessionLogEventPayload::TurnStarted {
+            turn_id: "turn-1".parse().expect("turn"),
+        },
+        SessionLogEventPayload::ItemFinished {
+            item: assistant_message("later", 42, "high"),
+        },
+        SessionLogEventPayload::ItemFinished {
+            item: assistant_message("earlier", 7, "low"),
+        },
+        SessionLogEventPayload::ItemCorrected {
+            item: assistant_message("earlier", 7, "edited"),
+        },
+        SessionLogEventPayload::TurnInterrupted {
+            turn_id: "turn-1".parse().expect("turn"),
+        },
+    ] {
+        assert!(matches!(
+            commit(&mut store, &key, vec![payload]).await,
+            SessionLogMemberOutcome::EventsSaved { .. }
+        ));
+        cuts.push(
+            store
+                .capture_position(&key)
+                .await
+                .expect("capture")
+                .expect("log")
+                .cut,
+        );
+    }
+    assert_eq!(
+        cuts.iter()
+            .map(|cut| cut.last_item_place)
+            .collect::<Vec<_>>(),
+        [0, 0, 42, 42, 42, 42]
+    );
     let history = store
         .head(&key)
         .await
         .expect("head")
-        .expect("session")
+        .expect("log")
         .history_id;
-    let places: Vec<i64> = sqlx::query_scalar(
-        "SELECT max_item_place FROM session_events WHERE history_id = ? ORDER BY event_number",
-    )
-    .bind(history.as_str())
-    .fetch_all(&mut store.connection)
-    .await
-    .expect("places");
-    assert_eq!(places, [0, 42, 42, 42, 42]);
+    for cut in &cuts {
+        assert_eq!(
+            store
+                .baseline_item_cut(&history, cut.event_number)
+                .await
+                .expect("baseline"),
+            *cut
+        );
+    }
     let newest = crate::PlaceWindow::Older {
         before: None,
         limit: 64,
     };
-    for pin in [0, 1] {
+    for pin in cuts.iter().take(2) {
         assert!(
             store
-                .items_as_of(&history, pin, newest)
+                .items_as_of(&history, *pin, newest)
                 .await
                 .expect("before items")
                 .is_empty()
         );
     }
-    let page = store.items_as_of(&history, 2, newest).await.expect("pin");
+    let page = store
+        .items_as_of(&history, cuts[2], newest)
+        .await
+        .expect("pin");
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].item, assistant_message("later", 42, "high"));
     assert!(
         store
             .items_as_of(
                 &history,
-                5,
+                cuts[5],
                 crate::PlaceWindow::Older {
                     before: Some(0),
                     limit: 64

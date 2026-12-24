@@ -157,7 +157,10 @@ async fn a_streamed_reply_reaches_the_log_and_live_readers_under_the_views_own_i
         .writer
         .items_as_of(
             &head.history_id,
-            head.newest_event_number,
+            switchboard_session_log::ItemCut {
+                event_number: head.newest_event_number,
+                last_item_place: head.last_item_place,
+            },
             PlaceWindow::Older {
                 before: None,
                 limit: 10,

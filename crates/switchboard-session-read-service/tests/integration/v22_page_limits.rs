@@ -1,13 +1,18 @@
 //! R52, R53, R72. Measure the page a reader receives, including its envelope.
 use switchboard_session_calls::{
     PageBody, PageEdge, PageRequest, PageResponse, PageSelector, ReadContractVersion, SearchHitRef,
-    SessionCallResponse, SessionReadEnding, SessionTargetError,
+    SessionCallResponse, SessionReadEnding, SessionTargetError, WaitingPromptState,
+};
+use switchboard_session_log::{
+    CommandEvent, QueuePauseReason, SessionLogEventPayload, WaitingState,
 };
 use switchboard_session_ports::SessionReadPort;
 use switchboard_session_read_service::{ReadConnection, ReadLimits};
 
 use crate::support::{Rig, TestSession, body_of, finished, limit, newest_page, owner, reply};
-use crate::v29_receipts_to_readers::{QUEUED, queued_prompt};
+use crate::v22_pages_against_live_writer::older_page_reply;
+use crate::v22_pinned_queue::first_entry;
+use crate::v29_receipts_to_readers::{QUEUED, queued_prompt, queued_prompt_at};
 
 #[tokio::test]
 async fn the_sixty_fifth_pin_is_refused_until_a_connection_drops() {
@@ -16,9 +21,41 @@ async fn the_sixty_fifth_pin_is_refused_until_a_connection_drops() {
     let reader = owner();
     let mut holders: Vec<_> = (0..8).map(|_| rig.connect()).collect();
     let ninth = rig.connect();
+    rig.save_command(&session, QUEUED, vec![queued_prompt()])
+        .await;
+    // Give every pin a distinct version, then change the live queue once more.
+    let mut pins = Vec::new();
     for connection in &holders {
         for _ in 0..8 {
-            body_of(newest_page(connection, &reader, &session, 1).await);
+            let SessionCallResponse::Ok {
+                body,
+                waiting_prompts,
+                ..
+            } = newest_page(connection, &reader, &session, 1).await
+            else {
+                panic!("pin within the limit was refused")
+            };
+            let version = u32::try_from(pins.len() + 1).expect("version");
+            let (state, command) = if version.is_multiple_of(2) {
+                (WaitingPromptState::Paused, CommandEvent::QueueResumed)
+            } else {
+                (
+                    WaitingPromptState::Queued,
+                    CommandEvent::QueuePaused {
+                        reason: QueuePauseReason::UserInterrupt,
+                    },
+                )
+            };
+            let expected = [first_entry(version, state)];
+            assert_eq!(waiting_prompts, expected);
+            assert_eq!(body.as_of.get(), u64::from(version));
+            pins.push((connection, body, expected));
+            rig.save_command(
+                &session,
+                QUEUED,
+                vec![SessionLogEventPayload::Command { command }],
+            )
+            .await;
         }
     }
     assert_eq!(
@@ -27,6 +64,19 @@ async fn the_sixty_fifth_pin_is_refused_until_a_connection_drops() {
             ending: SessionReadEnding::Refused
         }
     );
+    assert_eq!(pins.len(), 64);
+    for (connection, pin, expected) in pins {
+        let SessionCallResponse::Ok {
+            body,
+            waiting_prompts,
+            ..
+        } = older_page_reply(connection, &reader, &session, &pin).await
+        else {
+            panic!("a held pin must still answer at capacity")
+        };
+        assert_eq!(body, pin);
+        assert_eq!(waiting_prompts, expected);
+    }
     drop(holders.pop());
     for _ in 0..8 {
         body_of(newest_page(&ninth, &reader, &session, 1).await);
@@ -266,10 +316,6 @@ async fn server_byte_cap_includes_the_queued_prompt_when_the_caller_allows_more(
 
 #[tokio::test]
 async fn oversized_waiting_aliases_leave_newest_and_around_pages_readable() {
-    use switchboard_session_log::{
-        CommandEvent, ReceiptAction, SessionLogEventPayload, WaitingState,
-    };
-
     let rig = Rig::open().await;
     let session = rig.add_session("aliases", None, true).await;
     rig.save(&session, finished("item-1", 1, "answer")).await;
@@ -285,25 +331,7 @@ async fn oversized_waiting_aliases_leave_newest_and_around_pages_readable() {
             WaitingState::Paused,
         ),
     ] {
-        let mut payload = queued_prompt();
-        let SessionLogEventPayload::Command {
-            command:
-                CommandEvent::Queued {
-                    receipt,
-                    queue_order,
-                    state: queued_state,
-                    ..
-                },
-        } = &mut payload
-        else {
-            panic!("expected queued receipt")
-        };
-        let ReceiptAction::Prompt { prompt } = &mut receipt.action else {
-            panic!("expected prompt")
-        };
-        *queue_order = order;
-        *queued_state = state;
-        prompt.display_alias = Some(alias.clone());
+        let payload = queued_prompt_at(order, "run the tests next", alias, state);
         rig.save_command(&session, id, vec![payload]).await;
     }
 
@@ -329,15 +357,7 @@ async fn oversized_waiting_aliases_leave_newest_and_around_pages_readable() {
     }
     let stored = rig
         .writer
-        .waiting_prompts_as_of(
-            &rig.writer
-                .head(&session.key)
-                .await
-                .expect("head")
-                .expect("session")
-                .history_id,
-            3,
-        )
+        .waiting_prompts(&session.key)
         .await
         .expect("saved prompts");
     assert_eq!(stored.len(), 2);

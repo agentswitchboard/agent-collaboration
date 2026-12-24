@@ -8,17 +8,17 @@
 //! and that text rebuilds exactly the body the finish saves.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
-use router_clock::{RuntimeClock, SystemRuntimeClock, timeout};
 use serde_json::Value;
 use switchboard_session_calls::{
-    FollowRequest, FollowStart, PageRequest, PageSelector, ReadContractVersion, SearchRequest,
-    SearchSelector,
+    FollowFrame, FollowRequest, FollowStart, IssuedPosition, PageRequest, PageSelector,
+    ReadContractVersion, SearchRequest, SearchSelector, SessionPosition,
 };
+use switchboard_session_payloads::{Item, ItemId, SessionEventPayload};
+use workspace_ids::HistoryId;
 
 use super::live_session::{create_live_session, prompt};
-use super::read_client::ticket_credential;
+use super::read_client::{FollowStream, ticket_credential};
 use super::stack::V10Stack;
 
 /// The agent's lifecycle profile answers this prompt with a message, a finished tool call and
@@ -296,7 +296,7 @@ async fn a_live_turns_items_reach_a_follower_a_page_and_search_under_one_id_each
     stack.stop().await;
 }
 
-fn assistant_reply(item: &switchboard_session_payloads::Item, expected: &str) -> bool {
+fn assistant_reply(item: &Item, expected: &str) -> bool {
     use switchboard_session_payloads::{AssistantBody, ItemBody};
     matches!(
         &item.body,
@@ -304,9 +304,7 @@ fn assistant_reply(item: &switchboard_session_payloads::Item, expected: &str) ->
     )
 }
 
-async fn next_checked_frame(
-    stream: &mut super::read_client::FollowStream,
-) -> switchboard_session_calls::FollowFrame {
+async fn next_checked_frame(stream: &mut FollowStream) -> FollowFrame {
     let message = stream
         .next_message()
         .await
@@ -319,13 +317,51 @@ async fn next_checked_frame(
     super::live_claude_haiku::checked_follow(&message["params"]["frame"])
 }
 
-/// Read the independent log after both turns settle. The wire skips internal turn,
+/// The first frame must be a new saved item. Live text may follow its opening.
+/// Every plain turn has the same reply, so also reject all previously seen items.
+async fn follow_through_plain_reply(
+    stream: &mut FollowStream,
+    history: &HistoryId,
+    after: IssuedPosition,
+    known: &BTreeMap<ItemId, Item>,
+) -> IssuedPosition {
+    let mut previous = after;
+    loop {
+        match next_checked_frame(stream).await {
+            FollowFrame::Event {
+                position: SessionPosition::SavedHistory { history_id, event },
+                record,
+                ..
+            } => {
+                assert_eq!(&history_id, history);
+                assert!(event > previous, "repeated or out-of-order event {event:?}");
+                previous = event;
+                let SessionEventPayload::Item { item } = record.payload else {
+                    panic!("expected a saved item")
+                };
+                assert!(!known.contains_key(&item.id), "old item replayed");
+                if assistant_reply(&item, "beforeafter") {
+                    return event;
+                }
+            }
+            FollowFrame::OpenText { item_id, .. } | FollowFrame::TextAddition { item_id, .. }
+                if previous > after =>
+            {
+                assert!(!known.contains_key(&item_id), "old text replayed");
+            }
+            other => panic!("expected a new saved item or its live text, got {other:?}"),
+        }
+    }
+}
+
+/// Read the independent log through the third reply. The wire skips internal turn,
 /// approval-wait and refill events. Every published record in this fixture is an item.
 async fn detached_items(
     stack: &V10Stack,
-    history: &workspace_ids::HistoryId,
-    after: u64,
-) -> Vec<(u64, switchboard_session_payloads::Item)> {
+    history: &HistoryId,
+    after: IssuedPosition,
+    through: IssuedPosition,
+) -> Vec<(u64, Item)> {
     use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
     use switchboard_session_log::{SESSION_LOG_FILE_NAME, SessionLogEventPayload as Saved};
     let path = stack.work_directory().join("c").join(SESSION_LOG_FILE_NAME);
@@ -333,46 +369,30 @@ async fn detached_items(
         SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(path).read_only(true))
             .await
             .expect("read-only log");
-    // Prompt settlement can precede durable publication. Wait here before taking
-    // a single page pin, without joining a follow while detached.
-    let watchdog = SystemRuntimeClock::new();
-    let turn_end = timeout(&watchdog, Duration::from_secs(10), async {
-        loop {
-            let ends: Vec<i64> = sqlx::query_scalar(
-                "SELECT event_number FROM session_events WHERE history_id = ? \
-                 AND event_kind = 'turnEnded' ORDER BY event_number LIMIT 2",
-            )
-            .bind(history.as_str())
-            .fetch_all(&mut db)
-            .await
-            .expect("committed turns");
-            if let [_, second] = ends.as_slice() {
-                return *second;
-            }
-            watchdog.sleep_for(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("second turn durably ended");
     let rows: Vec<(i64, String)> = sqlx::query_as(
         "SELECT event_number, body FROM session_events \
          WHERE history_id = ? AND event_number > ? AND event_number <= ? ORDER BY event_number",
     )
     .bind(history.as_str())
-    .bind(i64::try_from(after).expect("position"))
-    .bind(turn_end)
+    .bind(i64::try_from(after.get()).expect("position"))
+    .bind(i64::try_from(through.get()).expect("third reply"))
     .fetch_all(&mut db)
     .await
     .expect("saved events");
     db.close().await.expect("close reader");
     let mut items = Vec::new();
-    let mut finished_replies = 0;
+    let mut second_replies = 0;
+    let mut third_replies = 0;
     for (number, body) in rows {
         let payload = serde_json::from_str::<Saved>(&body).expect("saved payload");
         eprintln!("detached {number} {}", payload.kind());
         match payload {
             Saved::ItemFinished { item } => {
-                finished_replies += usize::from(assistant_reply(&item, "after"));
+                second_replies += usize::from(assistant_reply(&item, "after"));
+                if assistant_reply(&item, "beforeafter") {
+                    third_replies += 1;
+                    assert_eq!(u64::try_from(number).expect("third reply"), through.get());
+                }
                 items.push((u64::try_from(number).expect("number"), item));
             }
             Saved::ItemOpened { item }
@@ -388,15 +408,14 @@ async fn detached_items(
             other => panic!("unexpected fixture event {other:?}"),
         }
     }
-    // A completed tool may still have its final record after the reply.
-    assert_eq!(finished_replies, 1, "exactly one finished second reply");
+    assert_eq!(second_replies, 1, "exactly one finished second reply");
+    assert_eq!(third_replies, 1, "exactly one finished third reply");
     items
 }
 
 #[tokio::test]
 async fn reattaching_at_the_last_saved_position_resumes_without_repeat_or_loss() {
-    use switchboard_session_calls::{FollowFrame, SessionPosition};
-    use switchboard_session_payloads::{AssistantBody, ItemBody, SessionEventPayload};
+    use switchboard_session_payloads::{AssistantBody, ItemBody};
     let mut stack = V10Stack::start_live().await;
     let ticket = ticket_credential(&stack.owner_ticket().await);
     stack.inspect_when_ready(&ticket).await;
@@ -482,7 +501,29 @@ async fn reattaching_at_the_last_saved_position_resumes_without_repeat_or_loss()
         TOOL_TURN_PROMPT,
     )
     .await;
-    let saved = detached_items(&stack, &history_id, last_event.get()).await;
+    prompt(
+        &stack,
+        &target,
+        "019f0000-0000-7000-8000-00000000f034",
+        "the third exchange",
+    )
+    .await;
+    // Prompt settlement can precede publication. The third reply follows every
+    // second-turn save, including a tool finish that may trail the second reply.
+    let after_position = FollowStart::AfterPosition {
+        position: SessionPosition::SavedHistory {
+            history_id: history_id.clone(),
+            event: last_event,
+        },
+    };
+    let mut signal = stack
+        .reader
+        .open_follow(&follow(after_position.clone()), &ticket)
+        .await
+        .expect("wait for the third reply");
+    let third = follow_through_plain_reply(&mut signal, &history_id, last_event, &earlier).await;
+    drop(signal);
+    let saved = detached_items(&stack, &history_id, last_event, third).await;
     let page_request = serde_json::to_value(PageRequest {
         address: address.clone(),
         selector: PageSelector::Newest,
@@ -498,6 +539,7 @@ async fn reattaching_at_the_last_saved_position_resumes_without_repeat_or_loss()
         .expect("page while detached");
     let page = super::live_claude_haiku::checked_page(answer.structured());
     assert_eq!(page.history_id, history_id);
+    assert!(page.as_of >= third);
     let later: Vec<_> = page
         .items
         .iter()
@@ -512,14 +554,18 @@ async fn reattaching_at_the_last_saved_position_resumes_without_repeat_or_loss()
         }
     )));
     assert!(later.iter().any(|item| assistant_reply(item, "after")));
+    assert_eq!(
+        later
+            .iter()
+            .filter(|item| assistant_reply(item, "beforeafter"))
+            .count(),
+        1,
+        "the detached page includes the third reply once"
+    );
 
+    let mut streams = Vec::new();
     for start in [
-        FollowStart::AfterPosition {
-            position: SessionPosition::SavedHistory {
-                history_id: history_id.clone(),
-                event: last_event,
-            },
-        },
+        after_position,
         FollowStart::AfterPage {
             history_id: history_id.clone(),
             as_of: last_event,
@@ -566,7 +612,28 @@ async fn reattaching_at_the_last_saved_position_resumes_without_repeat_or_loss()
             "V10 resume {start:?}: event numbers {numbers:?}, {} final items",
             later.len()
         );
+        streams.push(resumed);
     }
+    // Keep both follows open past the last expected replay record, so a trailing
+    // duplicate or a second baseline fails at the transition to live delivery.
+    let mut known = earlier;
+    for (_, item) in saved {
+        known.insert(item.id.clone(), item);
+    }
+    prompt(
+        &stack,
+        &target,
+        "019f0000-0000-7000-8000-00000000f035",
+        "the fourth exchange",
+    )
+    .await;
+    let mut fourth_replies = Vec::new();
+    for mut stream in streams {
+        let fourth = follow_through_plain_reply(&mut stream, &history_id, page.as_of, &known).await;
+        fourth_replies.push(fourth);
+    }
+    assert!(matches!(fourth_replies.as_slice(), [by_position, by_page] if by_position == by_page));
+    eprintln!("V10 live fourth reply at {fourth_replies:?}");
     assert_eq!(
         registered().await,
         session_count,

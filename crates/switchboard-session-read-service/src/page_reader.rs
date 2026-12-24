@@ -9,21 +9,20 @@ use std::num::NonZeroU32;
 
 use switchboard_session_calls::{
     HitMatch, PageBody, PageEdge, PageResponse, SearchHitRef, SessionCallResponse,
-    WaitingPromptSummary,
 };
 use switchboard_session_events::{SessionLogReadError, SessionLogWriter};
-use switchboard_session_log::{ItemAsOf, PlaceWindow, SessionLogHistoryId};
+use switchboard_session_log::{ItemAsOf, PlaceWindow};
 use switchboard_session_payloads::ItemOrder;
 use workspace_ids::{HistoryId, PinId, SessionReadAddress};
+
+use crate::captured_position::CapturedPosition;
 
 /// The pinned cut a page reads.
 pub(crate) struct PageCut<'cut> {
     pub(crate) address: &'cut SessionReadAddress,
-    pub(crate) waiting_prompts: &'cut [WaitingPromptSummary],
+    pub(crate) position: &'cut CapturedPosition,
     pub(crate) pin_id: &'cut PinId,
-    pub(crate) history_id: &'cut SessionLogHistoryId,
     pub(crate) wire_history: &'cut HistoryId,
-    pub(crate) as_of: u64,
     pub(crate) limit: NonZeroU32,
     pub(crate) max_bytes: NonZeroU32,
 }
@@ -47,7 +46,7 @@ impl PageCut<'_> {
         PageBody {
             pin_id: self.pin_id.clone(),
             history_id: self.wire_history.clone(),
-            as_of: self.as_of.into(),
+            as_of: self.position.cut.event_number.into(),
             items: items.iter().map(|read| read.item.clone()).collect(),
             older,
             newer,
@@ -59,7 +58,7 @@ impl PageCut<'_> {
     fn reply_bytes(&self, body: &PageBody) -> usize {
         let reply: PageResponse = SessionCallResponse::Ok {
             address: self.address.clone(),
-            waiting_prompts: self.waiting_prompts.to_vec(),
+            waiting_prompts: self.position.waiting.to_vec(),
             body: body.clone(),
         };
         serde_json::to_vec(&reply).map_or(usize::MAX, |encoded| encoded.len())
@@ -86,7 +85,7 @@ impl PageCut<'_> {
         window: PlaceWindow,
     ) -> Result<bool, SessionLogReadError> {
         Ok(!writer
-            .items_as_of(self.history_id, self.as_of, window)
+            .items_as_of(&self.position.history_id, self.position.cut, window)
             .await?
             .is_empty())
     }
@@ -114,7 +113,7 @@ impl PageCut<'_> {
         };
         // Candidates in reading direction: newest first going older, oldest first going newer.
         let candidates = writer
-            .items_as_of(self.history_id, self.as_of, window)
+            .items_as_of(&self.position.history_id, self.position.cut, window)
             .await?;
         if candidates.is_empty() {
             let empty = self.body(&[], PageEdge::Exhausted, PageEdge::Exhausted);
@@ -188,7 +187,11 @@ impl PageCut<'_> {
         target: &SearchHitRef,
     ) -> Result<Option<PageOutcome>, SessionLogReadError> {
         let Some(hit) = writer
-            .item_as_of(self.history_id, target.item_id.as_str(), self.as_of)
+            .item_as_of(
+                &self.position.history_id,
+                target.item_id.as_str(),
+                self.position.cut.event_number,
+            )
             .await?
         else {
             return Ok(None);
@@ -201,8 +204,8 @@ impl PageCut<'_> {
         let limit = self.fetch_limit();
         let older = writer
             .items_as_of(
-                self.history_id,
-                self.as_of,
+                &self.position.history_id,
+                self.position.cut,
                 PlaceWindow::Older {
                     before: Some(hit.place),
                     limit,
@@ -211,8 +214,8 @@ impl PageCut<'_> {
             .await?;
         let newer = writer
             .items_as_of(
-                self.history_id,
-                self.as_of,
+                &self.position.history_id,
+                self.position.cut,
                 PlaceWindow::Newer {
                     after: hit.place,
                     limit,

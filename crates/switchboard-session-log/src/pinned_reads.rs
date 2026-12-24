@@ -38,8 +38,20 @@ pub struct HistoryStanding {
     pub replaced: bool,
 }
 
-const MAX_PLACE_AT_PIN: &str = "SELECT max_item_place FROM session_events \
-    WHERE history_id = ? AND event_number <= ? ORDER BY event_number DESC LIMIT 1";
+/// Limit the walk by place, but select item versions by event number.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ItemCut {
+    pub event_number: u64,
+    /// Highest saved place at capture, also an upper bound for older follow baselines.
+    pub last_item_place: u64,
+}
+
+/// A history's head and current waiting list, read together between saves.
+pub struct CapturedPosition {
+    pub history_id: SessionLogHistoryId,
+    pub cut: ItemCut,
+    pub waiting: Vec<crate::WaitingEntry>,
+}
 
 struct PageStatement {
     sql: String,
@@ -95,32 +107,47 @@ fn item_statement() -> String {
     )
 }
 
-/// The items of `history_id` as of event `as_of`, inside `window`. An item first saved after
-/// `as_of` is absent; an item corrected after `as_of` reads with its body at `as_of`.
+// Start with the event prefix. Starting with items in descending place order would
+// walk every later item before reaching the baseline. Only item events assign places.
+pub(crate) const BASELINE_PLACE_SQL: &str = "SELECT COALESCE(MAX(items.place), 0) FROM session_events AS events \
+     CROSS JOIN session_items AS items ON items.history_id = events.history_id \
+       AND items.item_id = events.item_id \
+     WHERE events.history_id = ? AND events.event_number <= ? \
+       AND events.event_kind IN ('itemOpened', 'itemFinished', 'itemCorrected', 'itemInterrupted')";
+
+pub(crate) async fn baseline_item_cut(
+    connection: &mut SqliteConnection,
+    history_id: &SessionLogHistoryId,
+    event_number: u64,
+) -> Result<ItemCut, SessionLogStoreError> {
+    let place: i64 = sqlx::query_scalar(BASELINE_PLACE_SQL)
+        .bind(history_id.as_str())
+        .bind(stored_number(event_number))
+        .fetch_one(connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+    Ok(ItemCut {
+        event_number,
+        last_item_place: stored_count(place, "place")?,
+    })
+}
+
+/// Only versions saved by the requested event are visible, even with a later place bound.
 pub(crate) async fn items_as_of(
     connection: &mut SqliteConnection,
     codec: &SessionLogCodec,
     history_id: &SessionLogHistoryId,
-    as_of: u64,
+    cut: ItemCut,
     window: PlaceWindow,
 ) -> Result<Vec<ItemAsOf>, SessionLogStoreError> {
-    let max_place: Option<i64> = sqlx::query_scalar(MAX_PLACE_AT_PIN)
-        .bind(history_id.as_str())
-        .bind(stored_number(as_of))
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
-    let Some(max_place) = max_place else {
-        return Ok(Vec::new());
-    };
-    let Some(page) = page_statement(window, stored_count(max_place, "max_item_place")?) else {
+    let Some(page) = page_statement(window, cut.last_item_place) else {
         return Ok(Vec::new());
     };
     let rows = sqlx::query(sqlx::AssertSqlSafe(page.sql))
         .bind(history_id.as_str())
         .bind(page.after)
         .bind(page.through)
-        .bind(stored_number(as_of))
+        .bind(stored_number(cut.event_number))
         .bind(i64::from(page.limit))
         .fetch_all(&mut *connection)
         .await

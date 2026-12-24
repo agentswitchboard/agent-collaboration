@@ -105,6 +105,8 @@ pub struct SessionLiveCut {
     pub history_id: SessionLogHistoryId,
     /// The newest saved event at the join. Saved events after it arrive on `changes`.
     pub durable_head: u64,
+    /// Even a deferred baseline stops walking at the last place saved by the join.
+    pub last_item_place: u64,
     /// Each open part's whole text at the join. Additions after it arrive on `changes`.
     pub open_parts: Vec<OpenPartText>,
     pub changes: broadcast::Receiver<SessionLiveChange>,
@@ -530,6 +532,7 @@ impl SessionLogWriter {
         let cut = SessionLiveCut {
             history_id: head.history_id,
             durable_head: head.newest_event_number,
+            last_item_place: head.last_item_place,
             open_parts: live.snapshot(),
             changes: live.sender.subscribe(),
         };

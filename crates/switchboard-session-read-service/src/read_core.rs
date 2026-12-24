@@ -19,6 +19,7 @@ use switchboard_session_log::{SessionLogHead, SessionLogIdMint};
 use switchboard_session_ports::VerifiedReadPrincipal;
 use workspace_ids::{HistoryId, MachineId, RouterRunId, SessionReadAddress};
 
+use crate::captured_position::CapturedPosition;
 use crate::pin_table::{ConnectionId, PinTable};
 use crate::read_authorization::authorize_session;
 use crate::read_limits::ReadLimits;
@@ -195,6 +196,33 @@ impl ReadCore {
             fence,
             wire_history,
         })
+    }
+
+    /// Admission establishes authority, but its head may already be stale.
+    pub(crate) async fn capture_position(
+        &self,
+        admitted: &AdmittedSession,
+        address: &SessionReadAddress,
+    ) -> Result<CapturedPosition, Ended> {
+        #[cfg(feature = "test-support")]
+        drop(self.gate.capture_hold().pass().await);
+        let unavailable = || Ended::authorized(store_unavailable(address), admitted.fence.clone());
+        let capture = self
+            .writer
+            .capture_position(&admitted.entry.log_key)
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or(Ended::Refused)?;
+        if capture.history_id != admitted.head.history_id {
+            return Err(Ended::authorized(
+                AuthorizedSessionEnding::StartAgain {
+                    address: address.clone(),
+                    reason: StartAgainReason::HistoryReplaced,
+                },
+                admitted.fence.clone(),
+            ));
+        }
+        CapturedPosition::try_from(capture).map_err(|_| unavailable())
     }
 
     /// A call's ending as its reply. An ending after authorization is released through the

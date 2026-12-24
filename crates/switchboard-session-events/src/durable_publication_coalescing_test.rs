@@ -308,7 +308,10 @@ async fn coalesced_b1_refusal_rolls_back_atomically_and_replays_individually() {
         .writer
         .items_as_of(
             &head.history_id,
-            head.newest_event_number,
+            switchboard_session_log::ItemCut {
+                event_number: head.newest_event_number,
+                last_item_place: head.last_item_place,
+            },
             PlaceWindow::Older {
                 before: None,
                 limit: 10,

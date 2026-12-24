@@ -6,6 +6,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 
+#[path = "session_log_capture_test.rs"]
+mod position_capture;
+
 fn session_input(name: &str) -> SessionLogSessionInput {
     SessionLogSessionInput {
         session_key: SessionLogKey::new(name),

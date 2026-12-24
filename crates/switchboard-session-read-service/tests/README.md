@@ -11,7 +11,13 @@ programmed by `support.rs`. No network and no daemon: HTTP serving and the live 
 journey belong to other deliverables.
 
 - `v22_page_limits`: Router-wide pin exhaustion and release, whole-item continuation in both
-  directions, and byte limits including waiting prompts on ordinary and around pages.
+  directions, distinct queue versions on all 64 pins, and byte limits including waiting
+  prompts on ordinary and around pages.
+- `v22_capture`: changes between admission and capture, a damaged live queue beside a
+  held position, and the exact byte budget in both directions with 32 waiting prompts.
+- `v22_pinned_queue`: newest and around pins keep their own waiting prompts across queue
+  changes. Expiry and restart end a pin. Revocation and feed loss cut both prepared and
+  later replies, including waiting approvals. A different reader cannot reuse the pin.
 - `v22_pages_against_live_writer`: a Hegel schedule of saves, corrections, live drafts, pins,
   rereads, follows, saves racing a join, fresh baselines, resumes from an applied position,
   draft-vs-final finishes, history replacements and restarts, checked against an independent

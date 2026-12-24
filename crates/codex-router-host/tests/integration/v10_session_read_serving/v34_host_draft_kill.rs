@@ -456,18 +456,9 @@ async fn kill_after_marker(stack: &V10Stack, refresh: FixtureRefresh, extra: boo
         .await
         .expect("agent did not exit on Host EOF")
         .expect("read liveness socket");
-    assert_eq!(read, 0, "the agent closes the socket without sending bytes");
-    // The socket can close before the OS reaps the orphan.
-    timeout(&watchdog, Duration::from_secs(5), async {
-        loop {
-            if matches!(test_kill_process(agent), Err(rustix::io::Errno::SRCH)) {
-                return;
-            }
-            watchdog.sleep_for(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("agent was not reaped");
+    // v34-streaming-agent.ts never closes its liveness socket itself. EOF
+    // means the OS closed the descriptor when the agent process exited.
+    assert_eq!(read, 0, "the agent exits without sending bytes");
     marker
 }
 

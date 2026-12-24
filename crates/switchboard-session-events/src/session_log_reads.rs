@@ -3,8 +3,8 @@
 //! connection, between forced saves.
 
 use switchboard_session_log::{
-    HistoryStanding, ItemAsOf, PlaceWindow, SearchHit, SearchReadScope, SessionLogHead,
-    SessionLogHistoryId, SessionLogKey, StoredSessionLogEvent,
+    CapturedPosition, HistoryStanding, ItemAsOf, ItemCut, PlaceWindow, SearchHit, SearchReadScope,
+    SessionLogHead, SessionLogHistoryId, SessionLogKey, StoredSessionLogEvent,
 };
 
 use super::{SessionLogDurableCut, SessionLogReadError, SessionLogWriter};
@@ -75,11 +75,36 @@ impl SessionLogWriter {
             .await?)
     }
 
-    /// The items of `history_id` as of saved event `as_of`, inside `window`.
+    /// Every save holds this lock through commit, so the event number, last item place
+    /// and waiting queue describe the same moment.
+    pub async fn capture_position(
+        &self,
+        session: &SessionLogKey,
+    ) -> Result<Option<CapturedPosition>, SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self.store.lock().await.capture_position(session).await?)
+    }
+
+    /// Only a follow with a baseline older than its join needs a historical place bound.
+    pub async fn baseline_item_cut(
+        &self,
+        history_id: &SessionLogHistoryId,
+        event_number: u64,
+    ) -> Result<ItemCut, SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self
+            .store
+            .lock()
+            .await
+            .baseline_item_cut(history_id, event_number)
+            .await?)
+    }
+
+    /// The items of `history_id` at `cut`, inside `window`.
     pub async fn items_as_of(
         &self,
         history_id: &SessionLogHistoryId,
-        as_of: u64,
+        cut: ItemCut,
         window: PlaceWindow,
     ) -> Result<Vec<ItemAsOf>, SessionLogReadError> {
         self.check_ready()?;
@@ -87,7 +112,7 @@ impl SessionLogWriter {
             .store
             .lock()
             .await
-            .items_as_of(history_id, as_of, window)
+            .items_as_of(history_id, cut, window)
             .await?)
     }
 

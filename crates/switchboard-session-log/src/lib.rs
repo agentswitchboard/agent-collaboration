@@ -13,6 +13,8 @@ mod draft_cut;
 mod draft_journal;
 mod event_codec;
 mod pinned_reads;
+#[cfg(test)]
+mod position_capture_test;
 mod restart_recovery;
 mod schema;
 mod search_index;
@@ -26,7 +28,6 @@ mod session_log_test_support;
 mod session_rows;
 mod session_title_store;
 mod waiting_list;
-mod waiting_snapshots;
 
 pub use approval_view::{
     ApprovalView, ApprovalViewEntry, CentralApprovalList, CentralApprovalState, merge_approval_view,
@@ -46,7 +47,7 @@ pub use event_codec::{
     SessionLogCodec, SessionLogDecodeError, SessionLogEventPayload, SessionLogEventRecord,
     TurnEndOutcome, WaitCloseState,
 };
-pub use pinned_reads::{HistoryStanding, ItemAsOf, PlaceWindow};
+pub use pinned_reads::{CapturedPosition, HistoryStanding, ItemAsOf, ItemCut, PlaceWindow};
 pub use restart_recovery::{SessionLogRepairReport, with_saved_text};
 pub use schema::{
     BUSY_ATTEMPTS_WITHIN_A19, DraftEncoding, DraftLayout, DraftPart, ItemState, SearchSpeaker,
@@ -69,8 +70,7 @@ pub use session_log_store::{
 };
 pub use session_rows::{FIRST_ITEM_PLACE, SessionLogSessionInput, SessionRegistrationBinding};
 pub use session_title_store::{SESSION_TITLE_MAX_BYTES, StoredTitle, validate_session_title};
-pub use waiting_list::{WaitingEntry, WaitingList};
-pub use waiting_snapshots::MAX_WAITING_ENTRIES;
+pub use waiting_list::{MAX_WAITING_ENTRIES, WaitingEntry, WaitingList};
 
 /// The log's file name under the Router's state folder, beside `provider_operations.sqlite`.
 pub const SESSION_LOG_FILE_NAME: &str = "session-log.sqlite";

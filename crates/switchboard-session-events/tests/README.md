@@ -22,6 +22,10 @@ unconfirmed save, which is replaced whole (its original size and kept text
 checked in SQLite), never appended to. They run with the crate's default
 features.
 
+The writer capture tests race two readers against queue and item saves.
+A fixed ordering puts a capture ahead of a claim on the store lock. A
+separate control shows how two independent reads can straddle that claim.
+
 ## `integration` (`tests/integration/main.rs`)
 
 A real hub, its real store and its owner inbox worker through the public API

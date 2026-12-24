@@ -48,7 +48,6 @@ async fn an_empty_store_opens_with_every_table_and_forced_writes() {
             "session_titles",
             "session_turns",
             "session_waiting_prompts",
-            "session_waiting_snapshots",
         ]
     );
 }

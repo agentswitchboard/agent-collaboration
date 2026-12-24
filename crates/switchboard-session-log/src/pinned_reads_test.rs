@@ -1,6 +1,11 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
 use crate::{
-    HistoryStanding, PlaceWindow, SessionLogEventPayload, SessionLogGroupMember, SessionLogKey,
-    SessionLogSessionInput, SessionLogStore,
+    HistoryStanding, ItemCut, PlaceWindow, SessionLogEventPayload, SessionLogGroupMember,
+    SessionLogKey, SessionLogSessionInput, SessionLogStore,
     session_log_test_support::{AT_MS, assistant_message, event, store_with_session, user_message},
 };
 
@@ -81,18 +86,22 @@ async fn a_read_as_of_n_shows_each_items_body_at_n_and_hides_items_saved_after_n
         },
     )
     .await;
-    let history = store
-        .head(&key)
-        .await
-        .expect("head")
-        .expect("session")
-        .history_id;
+    let head = store.head(&key).await.expect("head").expect("session");
+    let history = head.history_id;
+    // All three reads use the same join bound. Only the event number selects the version.
+    let cut = |event_number| ItemCut {
+        event_number,
+        last_item_place: head.last_item_place,
+    };
     let all = PlaceWindow::Older {
         before: None,
         limit: 10,
     };
 
-    let at_three = store.items_as_of(&history, 3, all).await.expect("read");
+    let at_three = store
+        .items_as_of(&history, cut(3), all)
+        .await
+        .expect("read");
     assert_eq!(
         texts(&at_three),
         vec![
@@ -101,12 +110,18 @@ async fn a_read_as_of_n_shows_each_items_body_at_n_and_hides_items_saved_after_n
         ],
         "as of 3 the reply reads finished, the correction and the later item are absent"
     );
-    let at_two = store.items_as_of(&history, 2, all).await.expect("read");
+    let at_two = store
+        .items_as_of(&history, cut(2), all)
+        .await
+        .expect("read");
     assert_eq!(
         texts(&at_two),
         vec![(2, 2, String::new()), (1, 1, "question".to_owned())]
     );
-    let at_five = store.items_as_of(&history, 5, all).await.expect("read");
+    let at_five = store
+        .items_as_of(&history, cut(5), all)
+        .await
+        .expect("read");
     assert_eq!(
         texts(&at_five),
         vec![
@@ -117,14 +132,14 @@ async fn a_read_as_of_n_shows_each_items_body_at_n_and_hides_items_saved_after_n
     );
 
     let newer = store
-        .items_as_of(&history, 5, PlaceWindow::Newer { after: 1, limit: 1 })
+        .items_as_of(&history, cut(5), PlaceWindow::Newer { after: 1, limit: 1 })
         .await
         .expect("read");
     assert_eq!(texts(&newer), vec![(2, 4, "corrected answer".to_owned())]);
     let older = store
         .items_as_of(
             &history,
-            5,
+            cut(5),
             PlaceWindow::Older {
                 before: Some(3),
                 limit: 1,
@@ -203,73 +218,70 @@ async fn a_replaced_history_reports_itself_replaced_only_to_its_own_session() {
     );
 }
 
+// PageCut fetches one extra row for a 64-item page.
 const COST_WINDOWS: [PlaceWindow; 3] = [
     PlaceWindow::Older {
         before: None,
-        limit: 64,
+        limit: 65,
     },
     PlaceWindow::Older {
         before: Some(65),
-        limit: 64,
+        limit: 65,
     },
     PlaceWindow::Newer {
         after: 1,
-        limit: 64,
+        limit: 65,
     },
 ];
 
-fn check_plan(rows: &[sqlx::sqlite::SqliteRow], alias: &str) {
+fn check_plan(rows: &[sqlx::sqlite::SqliteRow], seeks: &[&str]) {
     use sqlx::Row;
     let details: Vec<String> = rows.iter().map(|row| row.get("detail")).collect();
     eprintln!("{details:#?}");
-    assert!(details.iter().all(|line| !line.starts_with("SCAN ")));
-    assert!(details.iter().any(|line| line.starts_with(&format!(
-        "SEARCH {alias} USING INDEX session_events_by_item (history_id=? AND item_id=? AND event_number"
-    ))));
+    assert!(
+        details
+            .iter()
+            .all(|line| !line.contains("SCAN ") && !line.contains("TEMP B-TREE"))
+    );
+    for seek in seeks {
+        assert!(
+            details.iter().any(|line| line.contains(seek)),
+            "missing {seek} in {details:?}"
+        );
+    }
 }
 
 #[tokio::test]
 async fn pinned_queries_seek_the_latest_event_by_history_and_item() {
     let (_folder, mut store, key) = store_with_session("plans").await;
-    let history = store
-        .head(&key)
+    let head = store.head(&key).await.expect("head").expect("session");
+    let history = head.history_id;
+    let explain = |sql: &str| sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")));
+    let head_plan = explain(crate::session_log_store::HEAD_SQL)
+        .bind(key.as_str())
+        .fetch_all(&mut store.connection)
         .await
-        .expect("head")
-        .expect("session")
-        .history_id;
-    use sqlx::Row;
-    let waiting_plan = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "EXPLAIN QUERY PLAN {}",
-        crate::command_store::WAITING_PROMPTS_FOLD_SQL
-    )))
-    .bind(history.as_str())
-    .bind(0_i64)
-    .bind(206_i64)
-    .bind(512_i64)
-    .fetch_all(&mut store.connection)
-    .await
-    .expect("waiting plan");
-    let details: Vec<String> = waiting_plan.iter().map(|row| row.get("detail")).collect();
-    eprintln!("waiting fold: {details:?}");
-    assert_eq!(
-        details,
-        [
-            "SEARCH session_events USING INDEX session_events_commands_by_history (history_id=? AND event_number>? AND event_number<?)"
-        ]
+        .expect("head plan");
+    check_plan(
+        &head_plan,
+        &[
+            "sqlite_autoindex_session_headers_2 (session_key=?)",
+            "sqlite_autoindex_session_histories_1 (history_id=?)",
+        ],
     );
-    let bound_plan = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "EXPLAIN QUERY PLAN {}",
-        super::MAX_PLACE_AT_PIN
-    )))
-    .bind(history.as_str())
-    .bind(206_i64)
-    .fetch_all(&mut store.connection)
-    .await
-    .expect("bound plan");
-    let details: Vec<String> = bound_plan.iter().map(|row| row.get("detail")).collect();
-    eprintln!("pin bound: {details:?}");
-    assert!(
-        matches!(details.as_slice(),[seek] if seek.starts_with("SEARCH session_events USING INDEX sqlite_autoindex_session_events_2 (history_id=? AND event_number"))
+    let waiting_plan = explain(crate::command_store::CAPTURE_WAITING_SQL)
+        .bind(&head.session_log_id)
+        .bind(history.as_str())
+        .bind(i64::try_from(crate::MAX_WAITING_ENTRIES + 1).expect("limit"))
+        .fetch_all(&mut store.connection)
+        .await
+        .expect("waiting plan");
+    check_plan(
+        &waiting_plan,
+        &[
+            "session_waiting_prompts_by_order (session_log_id=?)",
+            "sqlite_autoindex_session_events_1 (event_id=?)",
+        ],
     );
     for window in COST_WINDOWS {
         let super::PageStatement {
@@ -278,7 +290,7 @@ async fn pinned_queries_seek_the_latest_event_by_history_and_item() {
             through,
             limit,
         } = super::page_statement(window, 100).expect("window");
-        let plan = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+        let plan = explain(&sql)
             .bind(history.as_str())
             .bind(after)
             .bind(through)
@@ -288,20 +300,27 @@ async fn pinned_queries_seek_the_latest_event_by_history_and_item() {
             .await
             .expect("page plan");
         eprintln!("{window:?}");
-        check_plan(&plan, "latest");
-        assert!(plan.iter().any(|row|row.get::<String,_>("detail").starts_with("SEARCH items USING INDEX session_items_by_place (history_id=? AND place>? AND place<?)")));
+        check_plan(
+            &plan,
+            &[
+                "SEARCH latest USING INDEX session_events_by_item (history_id=? AND item_id=? AND event_number",
+                "SEARCH items USING INDEX session_items_by_place (history_id=? AND place>? AND place<?)",
+            ],
+        );
     }
-    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "EXPLAIN QUERY PLAN {}",
-        super::item_statement()
-    )))
-    .bind(history.as_str())
-    .bind("reply-1")
-    .bind(206_i64)
-    .fetch_all(&mut store.connection)
-    .await
-    .expect("point plan");
-    check_plan(&plan, "events");
+    let plan = explain(&super::item_statement())
+        .bind(history.as_str())
+        .bind("reply-1")
+        .bind(206_i64)
+        .fetch_all(&mut store.connection)
+        .await
+        .expect("point plan");
+    check_plan(
+        &plan,
+        &[
+            "SEARCH events USING INDEX session_events_by_item (history_id=? AND item_id=? AND event_number",
+        ],
+    );
 }
 
 async fn seed_history(
@@ -384,7 +403,7 @@ async fn compare_page_costs(with_commands: bool) {
         let (_folder, mut store, key) = store_with_session("work").await;
         let expected = seed_history(&mut store, &key, size).await;
         let (pin, waiting) = seed_pin(&mut store, &key, with_commands).await;
-        matching.push(measure_reads(&mut store, &key, &expected, pin, &waiting).await);
+        matching.push(measure_reads(&mut store, &key, &expected, pin, &waiting, 0).await);
         let other = SessionLogKey::new("fixed");
         store
             .ensure_session(
@@ -399,58 +418,43 @@ async fn compare_page_costs(with_commands: bool) {
             .expect("second session");
         let fixed = seed_history(&mut store, &other, 100).await;
         let (pin, waiting) = seed_pin(&mut store, &other, with_commands).await;
-        unrelated.push(measure_reads(&mut store, &other, &fixed, pin, &waiting).await);
+        unrelated.push(measure_reads(&mut store, &other, &fixed, pin, &waiting, 0).await);
 
         // Keep N and its answers fixed while this history gains items after the pin.
         let (_pinned_folder, mut store, other) = store_with_session("pinned").await;
         let fixed = seed_history(&mut store, &other, 100).await;
         let (pin, waiting) = seed_pin(&mut store, &other, with_commands).await;
-        let events = (101..=100 + size)
-            .map(|place| {
-                event(
-                    &store,
-                    SessionLogEventPayload::ItemFinished {
-                        item: assistant_message(&format!("later-{place}"), place, "after pin"),
-                    },
-                )
-            })
-            .collect();
-        let result = store
-            .commit_group(
-                &[SessionLogGroupMember::Events {
-                    session_key: other.clone(),
-                    events,
-                }],
-                AT_MS,
-            )
-            .await
-            .expect("later writes");
-        assert!(
-            matches!(result.as_slice(), [crate::SessionLogMemberOutcome::EventsSaved {events,..}] if u64::try_from(events.len()) == Ok(size))
-        );
-        later.push(measure_reads(&mut store, &other, &fixed, pin, &waiting).await);
+        later.push(measure_reads(&mut store, &other, &fixed, pin, &waiting, size).await);
     }
     for (name, costs) in [
         ("matching", matching),
         ("unrelated", unrelated),
         ("after pin", later),
     ] {
-        eprintln!(
-            "commands={with_commands} {name} 100/5000 VM steps [waiting, newest items/page, oldest items/page, newer items/page, past end items/page, early, late, miss]: {costs:?}"
+        check_costs(&format!("commands={with_commands} {name}"), &costs);
+    }
+}
+
+fn check_costs(name: &str, costs: &[Vec<usize>]) {
+    eprintln!(
+        "{name} 100/5000 VM steps [capture, newest items/page, oldest items/page, newer items/page, past end page, early, late, miss]: {costs:?}"
+    );
+    let [small, large] = costs else {
+        panic!("expected two sizes")
+    };
+    assert_eq!((small.len(), large.len()), (11, 11));
+    for (small, large) in small.iter().zip(large) {
+        assert!(
+            *small > 0 && *large > 0 && *large < 2 * small,
+            "{name} VM steps: {costs:?}"
         );
-        for (small, large) in costs[0].iter().zip(&costs[1]) {
-            assert!(
-                *small > 0 && *large > 0 && *large < 2 * small,
-                "{name} VM steps: {costs:?}"
-            );
-        }
     }
 }
 
 #[tokio::test]
 async fn settled_commands_do_not_increase_page_work_at_a_fixed_waiting_count() {
     use crate::session_log_test_support::{command_event, queued_command, save_commands};
-    let mut costs = [Vec::new(), Vec::new()];
+    let mut costs = [Vec::new(), Vec::new(), Vec::new()];
     for size in [100, 5_000] {
         let (_folder, mut store, key) = store_with_session("commands").await;
         let items = seed_history(&mut store, &key, 100).await;
@@ -469,25 +473,38 @@ async fn settled_commands_do_not_increase_page_work_at_a_fixed_waiting_count() {
         }
         save_commands(&mut store, &key, events).await;
         let pin = 206 + size * 2;
-        costs[0].push(measure_reads(&mut store, &key, &items, pin, &[]).await);
-        let events = (1..=2)
-            .map(|order| {
-                command_event(&store, &store.ids().mint_text(AT_MS), queued_command(order))
-            })
-            .collect();
-        save_commands(&mut store, &key, events).await;
-        let expected = store
-            .rebuild_waiting_prompts_from_log(&key)
-            .await
-            .expect("event oracle");
-        assert_eq!(expected.len(), 2);
-        costs[1].push(measure_reads(&mut store, &key, &items, pin + 2, &expected).await);
-    }
-    for (waiting, pair) in [0, 2].into_iter().zip(costs) {
-        eprintln!("settled 100/5000 waiting={waiting} VM steps: {pair:?}");
-        for (small, large) in pair[0].iter().zip(&pair[1]) {
-            assert!(*small > 0 && *large > 0 && *large < 2 * small, "{pair:?}");
+        costs[0].push(measure_reads(&mut store, &key, &items, pin, &[], 0).await);
+        for (slot, orders) in [(1, 1..=2), (2, 3..=32)] {
+            let count = *orders.end();
+            let events = orders
+                .map(|order| {
+                    command_event(&store, &store.ids().mint_text(AT_MS), queued_command(order))
+                })
+                .collect();
+            save_commands(&mut store, &key, events).await;
+            let expected = store
+                .rebuild_waiting_prompts_from_log(&key)
+                .await
+                .expect("event oracle");
+            assert_eq!(
+                expected.len(),
+                usize::try_from(count).expect("waiting count")
+            );
+            costs[slot].push(
+                measure_reads(
+                    &mut store,
+                    &key,
+                    &items,
+                    pin + u64::from(count),
+                    &expected,
+                    0,
+                )
+                .await,
+            );
         }
+    }
+    for (waiting, pair) in [0, 2, 32].into_iter().zip(costs) {
+        check_costs(&format!("settled waiting={waiting}"), &pair);
     }
 }
 
@@ -509,25 +526,33 @@ async fn seed_pin(
     (head + 4, vec![waiting])
 }
 
-async fn measure_reads(
-    store: &mut SessionLogStore,
-    key: &SessionLogKey,
-    expected: &[crate::ItemAsOf],
-    as_of: u64,
-    waiting: &[crate::WaitingEntry],
-) -> Vec<usize> {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-
-    let history = store
-        .head(key)
+async fn append_items(store: &mut SessionLogStore, key: &SessionLogKey, after: u64, count: u64) {
+    let events = (after + 1..=after + count)
+        .map(|place| {
+            event(
+                store,
+                SessionLogEventPayload::ItemFinished {
+                    item: assistant_message(&format!("later-{place}"), place, "after pin"),
+                },
+            )
+        })
+        .collect();
+    let result = store
+        .commit_group(
+            &[SessionLogGroupMember::Events {
+                session_key: key.clone(),
+                events,
+            }],
+            AT_MS,
+        )
         .await
-        .expect("head")
-        .expect("session")
-        .history_id;
+        .expect("later writes");
+    assert!(
+        matches!(result.as_slice(), [crate::SessionLogMemberOutcome::EventsSaved {events,..}] if u64::try_from(events.len()) == Ok(count))
+    );
+}
 
+async fn count_steps(store: &mut SessionLogStore) -> Arc<AtomicUsize> {
     let steps = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&steps);
     store
@@ -539,59 +564,132 @@ async fn measure_reads(
             counter.fetch_add(1, Ordering::Relaxed);
             true
         });
-    let entries = store
-        .waiting_prompts_as_of(&history, as_of)
-        .await
-        .expect("waiting");
-    let mut work = vec![steps.swap(0, Ordering::Relaxed)];
-    assert_eq!(entries, waiting);
-    let end = expected.last().expect("nonempty").place;
-    let past_end = PlaceWindow::Newer {
-        after: end,
-        limit: 64,
-    };
-    for window in COST_WINDOWS.into_iter().chain([past_end]) {
-        // Keep the standalone item cost as a guard against a regression masked by the total.
-        // The page's store work includes admission and the waiting list at the same cut.
-        let head = store.head(key).await.expect("head").expect("session");
-        assert_eq!(head.history_id, history);
-        assert!(head.newest_event_number >= as_of);
-        let entries = store
-            .waiting_prompts_as_of(&head.history_id, as_of)
-            .await
-            .expect("waiting");
-        let before_items = steps.load(Ordering::Relaxed);
-        let page = store
-            .items_as_of(&head.history_id, as_of, window)
-            .await
-            .expect("page");
-        let total = steps.swap(0, Ordering::Relaxed);
-        work.extend([total - before_items, total]);
-        assert_eq!(entries, waiting);
-        let wanted: Vec<_> = match window {
-            PlaceWindow::Older { before: None, .. } => expected.iter().rev().take(64).collect(),
-            PlaceWindow::Older {
-                before: Some(_), ..
-            } => expected.iter().take(64).rev().collect(),
-            PlaceWindow::Newer { after, .. } => expected
-                .iter()
-                .filter(|item| item.place > after)
-                .take(64)
-                .collect(),
-        };
-        assert_eq!(page.iter().collect::<Vec<_>>(), wanted);
-    }
-    for target in [expected.first(), expected.last(), None] {
-        let id = target.map_or("absent", |read| read.item.id.as_str());
-        let answer = store.item_as_of(&history, id, as_of).await.expect("point");
-        work.push(steps.swap(0, Ordering::Relaxed));
-        assert_eq!(answer.as_ref(), target);
-    }
+    steps
+}
+
+async fn stop_counting(store: &mut SessionLogStore) {
     store
         .connection
         .lock_handle()
         .await
         .expect("handle")
         .remove_progress_handler();
+}
+
+async fn measure_reads(
+    store: &mut SessionLogStore,
+    key: &SessionLogKey,
+    expected: &[crate::ItemAsOf],
+    as_of: u64,
+    waiting: &[crate::WaitingEntry],
+    added_after_pin: u64,
+) -> Vec<usize> {
+    let end = expected.last().expect("nonempty").place;
+    let steps = count_steps(store).await;
+    let head = store.head(key).await.expect("admission").expect("session");
+    let admission = steps.swap(0, Ordering::Relaxed);
+    let pin = store
+        .capture_position(key)
+        .await
+        .expect("capture")
+        .expect("session");
+    let capture = steps.swap(0, Ordering::Relaxed);
+    stop_counting(store).await;
+    assert_eq!(pin.history_id, head.history_id);
+    assert_eq!(pin.cut.event_number, as_of);
+    assert_eq!(pin.cut.last_item_place, end);
+    assert_eq!(pin.waiting, waiting);
+    if added_after_pin > 0 {
+        append_items(store, key, end, added_after_pin).await;
+    }
+
+    let steps = count_steps(store).await;
+    let mut work = vec![capture];
+    let past_end = PlaceWindow::Newer {
+        after: end,
+        limit: 65,
+    };
+    for window in COST_WINDOWS.into_iter().chain([past_end]) {
+        // Only the newest page captures. Each continuation still pays for admission.
+        let before_items = if matches!(window, PlaceWindow::Older { before: None, .. }) {
+            admission + capture
+        } else {
+            let current = store.head(key).await.expect("admission").expect("session");
+            assert_eq!(current.history_id, pin.history_id);
+            assert_eq!(current.newest_event_number, as_of + added_after_pin);
+            steps.swap(0, Ordering::Relaxed)
+        };
+        let page = store
+            .items_as_of(&pin.history_id, pin.cut, window)
+            .await
+            .expect("page");
+        let item_steps = steps.swap(0, Ordering::Relaxed);
+        let wanted: Vec<_> = match window {
+            PlaceWindow::Older { before: None, .. } => expected.iter().rev().take(65).collect(),
+            PlaceWindow::Older {
+                before: Some(_), ..
+            } => expected.iter().take(64).rev().collect(),
+            PlaceWindow::Newer { after, .. } => expected
+                .iter()
+                .filter(|item| item.place > after)
+                .take(65)
+                .collect(),
+        };
+        assert_eq!(page.iter().collect::<Vec<_>>(), wanted);
+        if window == past_end {
+            assert_eq!(item_steps, 0, "no item query past the captured bound");
+            let release = store.head(key).await.expect("release").expect("session");
+            assert_eq!(release.workspace_id, head.workspace_id);
+            work.push(before_items + steps.swap(0, Ordering::Relaxed));
+            continue;
+        }
+        // PageCut::any_beyond checks the opposite edge on nonempty continuations.
+        let opposite = match window {
+            PlaceWindow::Older { before: None, .. } => None,
+            PlaceWindow::Older {
+                before: Some(_), ..
+            } => Some((
+                PlaceWindow::Newer {
+                    after: 64,
+                    limit: 1,
+                },
+                65,
+            )),
+            PlaceWindow::Newer { .. } => Some((
+                PlaceWindow::Older {
+                    before: Some(2),
+                    limit: 1,
+                },
+                1,
+            )),
+        };
+        if let Some((edge, place)) = opposite {
+            let neighbor = store
+                .items_as_of(&pin.history_id, pin.cut, edge)
+                .await
+                .expect("opposite edge");
+            assert!(matches!(neighbor.as_slice(), [item] if item.place == place));
+        }
+        // ReleaseFence::hold_session rechecks the session binding before delivery.
+        let release = store.head(key).await.expect("release").expect("session");
+        assert_eq!(release.workspace_id, head.workspace_id);
+        work.extend([
+            item_steps,
+            before_items + item_steps + steps.swap(0, Ordering::Relaxed),
+        ]);
+    }
+    for target in [expected.first(), expected.last(), None] {
+        let id = target.map_or("absent", |read| read.item.id.as_str());
+        let answer = store
+            .item_as_of(&pin.history_id, id, pin.cut.event_number)
+            .await
+            .expect("point");
+        work.push(steps.swap(0, Ordering::Relaxed));
+        assert_eq!(answer.as_ref(), target);
+    }
+    stop_counting(store).await;
     work
 }
+
+#[path = "follow_cost_test.rs"]
+mod follow_cost;

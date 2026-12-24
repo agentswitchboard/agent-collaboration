@@ -17,6 +17,12 @@ titles owed to Central cost the same SQLite steps beside 100 or 5,000 others,
 the owed ones are read through their partial index, and a damaged title row,
 or a stored title Central could never take, is refused.
 
+The capture tests compare the whole live queue with the receipt fold after
+each save, restart and history replacement. They reject damaged rows and
+changes to an item's place. The pinned read and follow cost tests count SQLite
+VM steps at 100 and 5,000 rows. Follow replay is measured separately from
+the baseline.
+
 The draft cut's marker and full size were added by their own migration
 (`20261208000000_session_log_draft_cut.sql`), so the kept version 1 log file
 below still opens with its recorded migration checksum.
