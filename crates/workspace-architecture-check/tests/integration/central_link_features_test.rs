@@ -67,3 +67,40 @@ fn real_central_fixture_is_allowed_and_must_have_loopback_enabled() {
         Err(FeaturePolicyError::FixtureWithoutLoopback)
     ));
 }
+
+#[test]
+fn debug_fixture_requires_private_optional_opt_in() {
+    for name in [DRIVER, super::ENROLLMENT_STORE, super::MESSAGE_SYSTEM] {
+        let mut metadata = feature_fixture(&[], &[], &[]);
+        let owner = &mut metadata.packages[1];
+        owner.name = super::DEBUG_HOSTS.to_owned();
+        owner.publish = Some(vec![]);
+        let dependency = &mut owner.dependencies[0];
+        dependency.name = name.to_owned();
+        dependency.optional = true;
+        dependency.features = vec![LOOPBACK.to_owned()];
+        owner.features.insert(
+            super::super::LOCAL_CENTRAL.into(),
+            vec!["dep:driver-alias".into()],
+        );
+        assert!(check_declared_activation(&metadata).is_ok());
+        for route in [
+            "dep:driver-alias",
+            "driver-alias?/test-support",
+            super::super::LOCAL_CENTRAL,
+        ] {
+            metadata.packages[1]
+                .features
+                .insert("nested".into(), vec![route.into()]);
+            assert!(check_declared_activation(&metadata).is_err());
+        }
+        metadata.packages[1].features.remove("nested");
+        metadata.packages[1].dependencies[0].optional = false;
+        assert!(check_declared_activation(&metadata).is_err());
+        metadata.packages[1].dependencies[0].optional = true;
+        metadata.packages[1].publish = None;
+        assert!(check_declared_activation(&metadata).is_err());
+        let graph = ActiveFeatures::from([(name.into(), [LOOPBACK.into()].into())]);
+        assert!(check_no_loopback(&graph, super::DEBUG_HOSTS).is_err());
+    }
+}

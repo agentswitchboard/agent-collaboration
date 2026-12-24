@@ -174,6 +174,19 @@ const rpcEnvelope = z.looseObject({
   method: z.string().optional(),
 });
 
+export function steerInitializeParams(actor: CaseInputs["plan"]["actor"]): object {
+  // ACP decodes the tagged board Identity. A human's lookup source belongs only to the plan.
+  const identity = actor.kind === "session" ? actor : { kind: actor.kind, humanId: actor.humanId };
+  return {
+    protocolVersion: 1,
+    clientCapabilities: {},
+    _meta: {
+      router: { actor: identity },
+      sessionProfile: { version: 1, elements: [] },
+    },
+  };
+}
+
 async function refuseSteer(inputs: CaseInputs, target: SessionRef): Promise<Prompt> {
   const steer = await preparePrompt(inputs, target, "busy-explicit-steer");
   const path = join(inputs.plan.serviceDirectory, "codex-acp.sock");
@@ -202,14 +215,7 @@ async function refuseSteer(inputs: CaseInputs, target: SessionRef): Promise<Prom
       }
     }
     z.looseObject({ result: z.object({}) }).parse(
-      await request(1, "initialize", {
-        protocolVersion: 1,
-        clientCapabilities: {},
-        _meta: {
-          router: { actor: requests.conversationActor(inputs.plan.actor) },
-          sessionProfile: { version: 1, elements: [] },
-        },
-      }),
+      await request(1, "initialize", steerInitializeParams(inputs.plan.actor)),
     );
     const reply = await request(2, "_session/steering", {
       sessionId: target.sessionId,

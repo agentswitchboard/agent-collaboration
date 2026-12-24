@@ -9,6 +9,7 @@ import { decodeAuthoredJson, encode } from "../../exact-json.ts";
 import { loadAcpInventory, toolCoverageDefects } from "./inventory/acp-inventory.ts";
 import {
   checkControlPlan,
+  readPrivateBearer,
   controlPlanSchema,
   type ControlCase,
   type ControlPlan,
@@ -198,7 +199,10 @@ async function main(): Promise<number> {
   }
   openEvidence(plan.evidence);
   const context: JourneyContext = {
-    client: new StreamingMcpClient(target.mcpEndpoint),
+    client: new StreamingMcpClient(
+      target.mcpEndpoint,
+      plan.bearerTokenPath === undefined ? undefined : readPrivateBearer(plan.bearerTokenPath),
+    ),
     evidence: plan.evidence,
     deadline: Date.parse(plan.deadline),
   };

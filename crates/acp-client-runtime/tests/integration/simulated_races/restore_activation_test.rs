@@ -56,13 +56,33 @@ async fn load_replay_live_events_and_requests_across_all_three_windows_never_gra
 {
     let observations = Arc::new(RestoreObservations::default());
     let clock = restore_clock();
-    let (client, agent, session) = closed_session_with_sink(
-        clock,
-        Arc::new(crate::test_behavior::ClaudeLikeAutoBehavior),
-        observations.clone(),
-    )
-    .await;
-    restore_without_mode(&client, &session, "session/resume")
+    let approvals = Arc::new(crate::create_settings_order::ApprovalPort::counting());
+    let (client_end, agent_end) = tokio::io::duplex(64 * 1024);
+    let (agent, task) = ScriptedLineAgent::start(agent_end);
+    let client = Arc::new(
+        AgentSessionClient::initialize_in_process(
+            client_end,
+            task,
+            approvals.clone(),
+            observations.clone(),
+            Arc::new(crate::test_behavior::ClaudeLikeAutoBehavior),
+            clock,
+        )
+        .await
+        .expect("initialize"),
+    );
+    let session = client
+        .create_session(PathBuf::from("/scenario"))
+        .await
+        .expect("create");
+    client.close_session(session.clone()).await.expect("close");
+    client
+        .restore(
+            session.clone(),
+            PathBuf::from("/scenario"),
+            SessionRestoreSetup::default(),
+            RestoreVia::Resume,
+        )
         .await
         .expect("previous run");
     agent.announce_replay_tool(&session, "retired-tool").await;
@@ -113,6 +133,7 @@ async fn load_replay_live_events_and_requests_across_all_three_windows_never_gra
         before_reply.get("result"),
         Some(&json!({"outcome":{"outcome":"cancelled"}}))
     );
+    assert_eq!(approvals.asked(), 0);
     assert!(restore_item_order(&observations).is_empty());
 
     agent.release_load_answers();
@@ -129,6 +150,7 @@ async fn load_replay_live_events_and_requests_across_all_three_windows_never_gra
         before_activate.get("result"),
         Some(&json!({"outcome":{"outcome":"cancelled"}}))
     );
+    assert_eq!(approvals.asked(), 0);
     assert!(
         restore_item_order(&observations).is_empty(),
         "history and live events await activation"
@@ -141,7 +163,23 @@ async fn load_replay_live_events_and_requests_across_all_three_windows_never_gra
         .expect("activation with accepted settings");
     assert_eq!(observed_mode(&restored), Some("auto"));
     agent.hold_next_prompt();
-    let prompt = prompt_restored_session(&client, &session);
+    let prompt = async {
+        let input =
+            ProviderTurnInput::Prompt(session_event_model::ProviderSubmission::plain(vec![
+                session_event_model::PromptContent::text("continue once".to_owned())
+                    .expect("prompt text"),
+            ]));
+        client
+            .submit_with_approval_dispatch_for_input(
+                session.clone(),
+                session_event_model::InputId::generate(),
+                input,
+                (),
+                None,
+            )
+            .await
+            .expect("restored input completes");
+    };
     tokio::pin!(prompt);
     tokio::select! {
         () = agent.wait_for_held_prompt() => {},
@@ -161,8 +199,9 @@ async fn load_replay_live_events_and_requests_across_all_three_windows_never_gra
         restore_window_permission(&agent, "after-activate", &session, &target_file).await;
     assert_eq!(
         after_activate.get("result"),
-        Some(&json!({"outcome":{"outcome":"cancelled"}}))
+        Some(&json!({"outcome":{"outcome":"selected","optionId":"allow"}}))
     );
+    assert_eq!(approvals.asked(), 1);
     agent.release_held_prompt().await;
     prompt.await;
 

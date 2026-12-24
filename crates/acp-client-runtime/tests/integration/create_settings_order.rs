@@ -55,8 +55,23 @@ const CLOSED_SETTINGS_SINK_FIXTURE: &str = concat!(
     "/../../verification/fixtures/provider-setting-response-agent.ts"
 );
 
-struct NoopInteractionPort;
-impl InteractionPort for NoopInteractionPort {
+pub(crate) enum ApprovalPort {
+    NoopInteractionPort,
+    AllowOnce(std::sync::atomic::AtomicUsize),
+}
+use ApprovalPort::NoopInteractionPort;
+impl ApprovalPort {
+    pub(crate) fn counting() -> Self {
+        Self::AllowOnce(std::sync::atomic::AtomicUsize::new(0))
+    }
+    pub(crate) fn asked(&self) -> usize {
+        match self {
+            Self::AllowOnce(count) => count.load(std::sync::atomic::Ordering::SeqCst),
+            Self::NoopInteractionPort => 0,
+        }
+    }
+}
+impl InteractionPort for ApprovalPort {
     type Context = ();
     type OperationId = u64;
     fn operation_id(_context: &Self::Context) -> Self::OperationId {
@@ -68,10 +83,25 @@ impl InteractionPort for NoopInteractionPort {
     fn request_approval(
         &self,
         _context: Self::Context,
-        _request: ApprovalRequest,
+        request: ApprovalRequest,
         _turn_cancellation: acp_client_runtime::FixtureCancellation,
         _agent_cancellation: acp_client_runtime::FixtureCancellation,
     ) -> InteractionFuture<'_, ApprovalPortOutcome> {
+        if let Self::AllowOnce(count) = self {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if request
+                .options
+                .iter()
+                .any(|option| option.option_id.as_str() == "allow")
+            {
+                return Box::pin(async {
+                    ApprovalPortOutcome::Selected {
+                        option_id: "allow".into(),
+                        note: None,
+                    }
+                });
+            }
+        }
         Box::pin(async { ApprovalPortOutcome::Cancelled })
     }
     fn request_question(
@@ -603,10 +633,11 @@ async fn legacy_set_mode_auto_without_readback_dispatches_permission_requests() 
         ScriptedPeer::new(agent_stream),
         scratch.join("note.txt"),
     ));
+    let approvals = Arc::new(ApprovalPort::counting());
     let client = AgentSessionClient::initialize_in_process(
         client_stream,
         agent,
-        Arc::new(NoopInteractionPort),
+        approvals.clone(),
         Arc::new(NoopEventSink),
         Arc::new(crate::test_behavior::ClaudeLikeAutoBehavior),
         Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
@@ -640,7 +671,8 @@ async fn legacy_set_mode_auto_without_readback_dispatches_permission_requests() 
             None,
         )
         .await
-        .expect("prompt completes after the port cancels its tool request");
+        .expect("prompt completes after approval");
+    assert_eq!(approvals.asked(), 1);
     assert_eq!(result.permission_refusal_reason, None);
     client.shutdown().await;
 }
@@ -685,7 +717,7 @@ async fn serve_legacy_auto_approval(mut peer: ScriptedPeer, path: PathBuf) {
     assert_eq!(
         peer.read().await,
         json!({"jsonrpc":"2.0", "id":401, "result":{
-            "outcome":{"outcome":"cancelled"}
+            "outcome":{"outcome":"selected","optionId":"allow"}
         }})
     );
     peer.send(json!({"jsonrpc":"2.0", "id":prompt.get("id"), "result":{"stopReason":"end_turn"}}))
