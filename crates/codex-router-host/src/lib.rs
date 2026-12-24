@@ -292,6 +292,8 @@ pub use account_exhaustion_notice_bridge::{
 };
 mod claude_account_startup;
 mod claude_managed_workers;
+mod harness_accounts_antigravity;
+mod harness_accounts_antigravity_compose;
 mod harness_accounts_claude;
 mod harness_accounts_composition;
 mod harness_accounts_cursor;
@@ -300,8 +302,8 @@ pub(crate) use harness_accounts_cursor::apply_cursor_launch_spec;
 mod harness_warm_account_pin_gate;
 pub use harness_accounts_claude::apply_claude_launch_spec;
 pub use harness_accounts_composition::{
-    HarnessAccountsError, HarnessAccountsRuntime, HarnessCliPaths, HostAccountAdapterRegistry,
-    HostAccountAdapters,
+    HarnessAccountsError, HarnessAccountsRuntime, HarnessCliPaths, HarnessDefaultHomes,
+    HostAccountAdapterRegistry, HostAccountAdapters,
 };
 
 #[cfg(feature = "runtime-test-support")]

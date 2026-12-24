@@ -1,0 +1,455 @@
+//! Managed Antigravity through Host startup, native probes and ACP initialization.
+use super::*;
+use antigravity_account_adapter::RuntimeState;
+use codex_router_host::{ExternalProviderLaunchBinding, ExternalProviderStartup};
+use collaboration_client::CollaborationClient;
+use collaboration_protocol::{EndpointAvailability, ObservationTimestamp};
+use std::path::Path;
+use switchboard_account_store::AccountStore;
+
+/// Which fixture agent the wrapper starts.
+#[derive(Clone, Copy)]
+enum Agent {
+    Starts,
+    FailsToInitialize,
+    Missing,
+}
+
+struct Boot {
+    _root: tempfile::TempDir,
+    service: tempfile::TempDir,
+    root: PathBuf,
+    runtime: CollaborationRuntime,
+    available: bool,
+    /// The environment the launched child saw, if a child was launched.
+    child_environment: Option<Vec<(String, String)>>,
+}
+
+fn owner() -> PersonId {
+    String::from(key(2)).parse().unwrap()
+}
+
+fn antigravity_profile(seed: u8, owner: PersonId) -> AccountProfile {
+    AccountProfile {
+        profile_id: key(seed),
+        label: ProfileLabel::try_from(format!("antigravity-{seed}")).unwrap(),
+        harness: AccountHarnessKind::Antigravity,
+        credential: CredentialClass::Personal {
+            owner_person_id: owner,
+        },
+        admin_status: ProfileAdminStatus::Enabled,
+        home: ProfileHomeKind::ManagedIsolated,
+        weekly_quota_floor_bps: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+        principal_slot_id: Some(PrincipalSlotId::new_v7(1, [seed; 10])),
+    }
+}
+
+/// A provider executable that records its whole environment, then becomes the agent.
+fn recording_agent(root: &Path, agent: Agent) -> PathBuf {
+    let fixture = root.join("fixture-agent.ts");
+    let mode = match agent {
+        Agent::Starts => "startup",
+        Agent::FailsToInitialize => "failure",
+        Agent::Missing => return root.join("absent-agy"),
+    };
+    node_test_fixture::write_node_fixture(
+        &fixture,
+        "host-composition-agent.ts",
+        &serde_json::json!({ "mode": mode }),
+    )
+    .unwrap();
+    let wrapper = root.join("agy");
+    std::fs::write(
+        &wrapper,
+        format!(
+            r#"#!/bin/sh
+if [ "$1 $2" = "login --status" ]; then
+    printf '%s\n' "$0" "$HOME" > '{root}/probe'
+    echo "Signed in as synthetic-user (Google OAuth)"
+    exit 0
+fi
+printf '%s\n' "$0" "$@" > '{root}/arguments'
+/usr/bin/env -0 > '{root}/child-env'
+exec '{fixture}'
+"#,
+            root = root.display(),
+            fixture = fixture.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    wrapper
+}
+
+async fn antigravity_availability(client: &CollaborationClient) -> EndpointAvailability {
+    client
+        .list_endpoints()
+        .await
+        .unwrap()
+        .endpoints
+        .into_iter()
+        .find(|endpoint| String::from(endpoint.endpoint.endpoint_id.clone()) == "antigravity-local")
+        .unwrap()
+        .availability
+}
+
+async fn boot(
+    accounts: bool,
+    profiles: &[AccountProfile],
+    host_owner: Option<PersonId>,
+    agent: Agent,
+) -> Boot {
+    let (root_dir, _) = isolated();
+    let root = root_dir.path().canonicalize().unwrap();
+    let (service, _) = isolated();
+    if !profiles.is_empty() {
+        let store = AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
+            .await
+            .unwrap();
+        for profile in profiles {
+            store.save_profile(profile).await.unwrap();
+        }
+        store.close().await.unwrap();
+    }
+    let path = recording_agent(&root, agent);
+    let mut binding = ExternalProviderLaunchBinding::antigravity(
+        PathBuf::from(path.file_name().unwrap()),
+        vec!["--legacy".to_owned()],
+    )
+    .unwrap();
+    binding.launch.environment = vec![
+        (
+            "PATH".into(),
+            format!("{}:{}", root.display(), std::env::var("PATH").unwrap()),
+        ),
+        ("GEMINI_API_KEY".into(), "configured-canary".into()),
+        (
+            "GOOGLE_APPLICATION_CREDENTIALS".into(),
+            "configured-canary".into(),
+        ),
+        ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "0".into()),
+        ("HOME".into(), "ambient-canary".into()),
+    ];
+    let mut runtime = CollaborationRuntime::start_with_account_providers(
+        CollaborationRuntimeInputs {
+            mcp_stdio_bridge: None,
+            directory: service.path().to_owned(),
+            codex_home: root.join("codex"),
+            backend_socket: root.join("backend.sock"),
+            mcp_bind: "127.0.0.1:0".parse().unwrap(),
+            native_schema: None,
+            peer_registry_directory: None,
+            remote_control_server_name: None,
+            owner_human_id: host_owner.map(|person| {
+                message_board::HumanId::try_from(person.as_str().to_owned()).unwrap()
+            }),
+        },
+        clock(),
+        accounts.then(|| root.clone()),
+        vec![ExternalProviderStartup::Launch(binding)],
+    )
+    .await
+    .unwrap();
+    runtime
+        .backend_ready(
+            ObservationTimestamp::try_from("2026-12-23T12:00:00Z".to_owned()).unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    let client = CollaborationClient::connect(service.path(), "antigravity-startup", "1")
+        .await
+        .unwrap();
+    let available = matches!(
+        antigravity_availability(&client).await,
+        EndpointAvailability::Available { .. }
+    );
+    let child_environment = std::fs::read(root.join("child-env")).ok().map(|bytes| {
+        bytes
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                let text = String::from_utf8_lossy(entry);
+                let (name, value) = text.split_once('=').unwrap();
+                (name.to_owned(), value.to_owned())
+            })
+            .collect()
+    });
+    Boot {
+        _root: root_dir,
+        service,
+        root,
+        runtime,
+        available,
+        child_environment,
+    }
+}
+
+fn value<'a>(environment: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    environment
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+}
+
+const CHILD_MARKER: &str = "HOST_ANTIGRAVITY_AMBIENT_CHILD";
+const CANARIES: [(&str, &str); 6] = [
+    ("GEMINI_API_KEY", "AIza-ambient-canary"),
+    ("GOOGLE_API_KEY", "AIza-google-canary"),
+    (
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "/home/user/adc-canary.json",
+    ),
+    ("GOOGLE_CLOUD_PROJECT", "ambient-project-canary"),
+    ("VERTEX_PROJECT", "ambient-vertex-canary"),
+    ("VERTEX_LOCATION", "ambient-location-canary"),
+];
+
+#[test]
+fn ambient_google_credentials_never_reach_an_applied_antigravity_child() {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("{module}::ambient_launch_child"),
+            "--nocapture",
+        ])
+        .env(CHILD_MARKER, "1")
+        .envs(CANARIES)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    crate::assert_one_child_test_passed(&output.stdout);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("HOST-ANTIGRAVITY-AMBIENT-CHILD-OK"));
+}
+
+#[tokio::test]
+async fn ambient_launch_child() {
+    if std::env::var_os(CHILD_MARKER).is_none() {
+        return;
+    }
+    for (name, value) in CANARIES {
+        assert_eq!(
+            std::env::var(name).unwrap(),
+            value,
+            "the child must hold {name}"
+        );
+    }
+
+    let profile = antigravity_profile(3, owner());
+    let boot = boot(
+        true,
+        std::slice::from_ref(&profile),
+        Some(owner()),
+        Agent::Starts,
+    )
+    .await;
+    assert!(boot.available);
+    let environment = boot.child_environment.as_deref().unwrap();
+    for (name, _) in CANARIES {
+        assert_eq!(value(environment, name), None, "{name} leaked");
+    }
+    let home = boot
+        .root
+        .join("accounts/antigravity")
+        .join(String::from(profile.profile_id))
+        .join("home");
+    assert_eq!(value(environment, "HOME"), home.to_str());
+    assert_eq!(
+        value(environment, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
+        Some("1")
+    );
+    let executable = boot.root.join("agy");
+    let probe = std::fs::read_to_string(boot.root.join("probe")).unwrap();
+    assert_eq!(
+        probe.lines().collect::<Vec<_>>(),
+        [executable.to_str().unwrap(), home.to_str().unwrap()]
+    );
+    let arguments = std::fs::read_to_string(boot.root.join("arguments")).unwrap();
+    let args: Vec<_> = arguments.lines().collect();
+    let gemini = boot.root.join(".gemini");
+    let relative = antigravity_account_adapter::relative_path_between(
+        &gemini,
+        &home.join(".gemini/antigravity-cli"),
+    )
+    .unwrap();
+    assert_eq!(
+        args,
+        [
+            executable.to_str().unwrap(),
+            "acp",
+            "--gemini-dir",
+            gemini.to_str().unwrap(),
+            "--app-data-dir",
+            &relative,
+            "--disable-telemetry",
+            "--log-file",
+            home.join("acp.log").to_str().unwrap()
+        ]
+    );
+    let accounts = boot.runtime.harness_accounts().unwrap();
+    assert!(matches!(
+        accounts.antigravity_door_state(profile.profile_id).unwrap(),
+        Some(antigravity_account_adapter::RuntimeState::Ready { .. })
+    ));
+    boot.runtime.shutdown().await.unwrap();
+    println!("HOST-ANTIGRAVITY-AMBIENT-CHILD-OK");
+}
+
+#[tokio::test]
+async fn retiring_the_boot_worker_invalidates_its_confirmed_epoch() {
+    let profile = antigravity_profile(3, owner());
+    let boot = boot(
+        true,
+        std::slice::from_ref(&profile),
+        Some(owner()),
+        Agent::Starts,
+    )
+    .await;
+    assert!(boot.available);
+    let accounts = boot.runtime.harness_accounts().unwrap();
+    let Some(RuntimeState::Ready { epoch }) =
+        accounts.antigravity_door_state(profile.profile_id).unwrap()
+    else {
+        panic!("the boot worker never confirmed its epoch");
+    };
+    let client = CollaborationClient::connect(boot.service.path(), "antigravity-retirement", "1")
+        .await
+        .unwrap();
+
+    // Stop the worker while the Host can still publish retirement and report door state.
+    boot.runtime
+        .provider_supervisor_for_test()
+        .unwrap()
+        .shutdown()
+        .await
+        .unwrap();
+    for _ in 0..256 {
+        if let EndpointAvailability::Unavailable { reason, .. } =
+            antigravity_availability(&client).await
+        {
+            assert_eq!(String::from(reason), "provider process retired");
+            let retired = accounts.antigravity_door_state(profile.profile_id).unwrap();
+            boot.runtime.shutdown().await.unwrap();
+            assert!(
+                matches!(retired, Some(RuntimeState::Unhealthy { last_epoch, .. }) if last_epoch == epoch),
+                "retirement did not invalidate confirmed epoch {epoch:?}: {retired:?}"
+            );
+            return;
+        }
+    }
+    panic!("the Host never published Antigravity retirement");
+}
+
+#[tokio::test]
+async fn a_worker_that_fails_to_initialize_backs_its_account_door_off() {
+    let profile = antigravity_profile(3, owner());
+    let boot = boot(
+        true,
+        std::slice::from_ref(&profile),
+        Some(owner()),
+        Agent::FailsToInitialize,
+    )
+    .await;
+    assert!(!boot.available);
+    let environment = boot.child_environment.as_deref().unwrap();
+    assert_eq!(value(environment, "GEMINI_API_KEY"), None);
+    let accounts = boot.runtime.harness_accounts().unwrap();
+    assert!(matches!(
+        accounts.antigravity_door_state(profile.profile_id).unwrap(),
+        Some(antigravity_account_adapter::RuntimeState::Unhealthy { .. })
+    ));
+    boot.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn without_a_usable_owner_profile_antigravity_is_unavailable_and_never_launched() {
+    let someone_else: PersonId = String::from(key(9)).parse().unwrap();
+    let cases: [(&str, Vec<AccountProfile>, Option<PersonId>); 3] = [
+        ("missing", Vec::new(), Some(owner())),
+        (
+            "wrong person",
+            vec![antigravity_profile(3, someone_else)],
+            Some(owner()),
+        ),
+        ("no owner", vec![antigravity_profile(3, owner())], None),
+    ];
+    for (case, profiles, host_owner) in cases {
+        let boot = boot(true, &profiles, host_owner, Agent::Starts).await;
+        assert!(!boot.available, "{case}");
+        assert!(
+            boot.child_environment.is_none(),
+            "{case}: a child was launched"
+        );
+        let accounts = boot.runtime.harness_accounts().unwrap();
+        for profile in &profiles {
+            assert_eq!(
+                accounts.antigravity_door_state(profile.profile_id).unwrap(),
+                None,
+                "{case}"
+            );
+        }
+        boot.runtime.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_missing_relative_executable_never_falls_back_to_legacy() {
+    let profile = antigravity_profile(3, owner());
+    let boot = boot(
+        true,
+        std::slice::from_ref(&profile),
+        Some(owner()),
+        Agent::Missing,
+    )
+    .await;
+    assert!(!boot.available);
+    assert!(boot.child_environment.is_none());
+    assert_eq!(
+        boot.runtime
+            .harness_accounts()
+            .unwrap()
+            .antigravity_door_state(profile.profile_id)
+            .unwrap(),
+        None
+    );
+    boot.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_codex_endpoint_cannot_take_an_antigravity_pin() {
+    let mut f = Fixture::new().await;
+    f.scope.harness = AccountHarnessKind::Antigravity;
+    let runtime = f.runtime(Arc::new(Events::default())).await;
+    runtime
+        .controller()
+        .store()
+        .save_profile(&f.profile(3))
+        .await
+        .unwrap();
+    let session = f.record_on("codex-local", "wrong-endpoint", None).await;
+    let sessions = [session.clone()];
+    let request = f.request(&sessions);
+    for result in [
+        runtime
+            .select_and_pin_antigravity_session(&request, &session, None)
+            .await,
+        runtime
+            .restore_pinned_antigravity_session(&request, &session)
+            .await,
+    ] {
+        assert!(matches!(
+            result,
+            Err(codex_router_host::HarnessAccountsError::Controller(
+                ControllerError::Port(AdapterPortError::NotSupported)
+            ))
+        ));
+    }
+    assert_eq!(f.pins.pinned_profile(&session).await.unwrap(), None);
+}
