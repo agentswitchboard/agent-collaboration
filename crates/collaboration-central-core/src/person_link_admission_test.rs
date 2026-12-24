@@ -3,7 +3,7 @@ use super::{PersonLinkAdmission, PersonLinkReply, WorkspaceRuntime};
 use crate::{
     central_timers::{HeldTime, OutsideWakeDispatch},
     mcp_control_plane::SqliteCentral,
-    organization_authority::{PersonLinkAudiences, SignInVerifiers},
+    organization_authority::{McpTokenVerifiers, PersonLinkAudiences, SignInVerifiers},
     person_request::{PersonRequestPolicy, PersonRequestVerifier},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -28,6 +28,7 @@ use fleet_runtime_ports::{
 use fleet_signin::{
     FleetPermission, IssuerKeyCache, IssuerSignatureVerifier,
     machine_token::{MachineTokenPolicy, MachineTokenVerifier},
+    mcp_connect_grant_token::McpConnectGrantVerifier,
     mcp_portal_token::McpPortalTokenVerifier,
     organization_authority::{
         FleetOrganizationStatementTrust, FleetOrganizationStatementVerifier, StoredStampRead,
@@ -164,7 +165,10 @@ async fn gateway_with_sessions(
                 audience: "central-machine".into(),
             },
         ),
-        McpPortalTokenVerifier::new(signatures(), clock.clone(), ISSUER.into()),
+        McpTokenVerifiers {
+            portal: McpPortalTokenVerifier::new(signatures(), clock.clone(), ISSUER.into()),
+            connect: McpConnectGrantVerifier::new(signatures(), clock.clone(), ISSUER.into()),
+        },
         None,
         &cache,
         PersonLinkAudiences {

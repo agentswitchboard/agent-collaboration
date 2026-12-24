@@ -181,6 +181,7 @@ async fn signed_caller_reaches_live_membership_and_tool_policy() {
     assert_eq!(tools["result"], "tools", "{tools}");
     assert_eq!(tools["tools"][0]["exposedName"], "docs__read");
     assert_eq!(tools["tools"][1]["exposedName"], "docs__write");
+    assert_eq!(portal(&f, list(&token)).await, (200, tools));
     let (status, armed) = portal(&f, evaluate(&token, "docs__read")).await;
     assert_eq!(status, 200);
     assert_eq!(armed["result"], "armed");
@@ -423,4 +424,111 @@ async fn signed_session_dispatch_requires_the_original_attachment_and_run() {
         );
         f.close().await;
     }
+}
+
+#[tokio::test]
+async fn person_socket_redeems_one_grant_and_replays_only_with_standing() {
+    use collaboration_central_core::mcp_control_plane::connect_grant_scenario::{
+        PRIVATE_CONNECTOR, REMOVE_MEMBER, check_connect_grant,
+    };
+    use std::time::Duration;
+    let f = Fixture::new().await;
+    assert_eq!(f.provision().await.0, 200);
+    f.floors().await;
+    seed_tools(&f).await;
+    f.execute(PRIVATE_CONNECTOR, vec![]).await;
+    let url = format!("{}/v1/organizations/{ORG}/ws/web", f.host.public_origin());
+    let client = crate::workspace_requests::support::http_client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
+    let owner = signed::Person::owner(ORG, f.clock_time()).unwrap();
+    let bearer = signed::person_link::person_link_bearer(&owner, f.clock_time(), 180, 200).unwrap();
+    let mut socket = signed::person_link::dial(&client, &url, &bearer)
+        .await
+        .unwrap();
+    // Move past the upgrade key refresh cooldown before presenting a new kid.
+    f.clock.advance(Duration::from_secs(31)).unwrap();
+    f.runtime().await;
+    f.keys
+        .hold_next_fetch()
+        .send_issuer_reply(signed::IssuerReply::Unavailable)
+        .unwrap();
+    let mut keys = signed::published_keys().unwrap();
+    keys["keys"][1]["kid"] = json!("rotated-grant");
+    f.keys
+        .hold_next_fetch()
+        .send_issuer_reply(signed::IssuerReply::Document(keys))
+        .unwrap();
+
+    check_connect_grant(
+        f.clock_time(),
+        |header, payload| signed::sign(header, payload, 8).unwrap(),
+        async |body| {
+            let correlation = signed::fresh_request_id(f.clock_time()).unwrap();
+            let reply = signed::approval_socket::exchange(
+                &mut socket,
+                &correlation,
+                "mcpPerson",
+                ORG,
+                &body,
+            )
+            .await
+            .unwrap();
+            serde_json::from_slice(&reply.answer().unwrap()).unwrap()
+        },
+        || f.keys.fetches(),
+        async |sql| f.read(sql).await.rows,
+        async |seconds| {
+            f.clock.advance(Duration::from_secs(seconds)).unwrap();
+            f.runtime().await;
+        },
+        async || f.execute(REMOVE_MEMBER, vec![]).await,
+    )
+    .await;
+    drop(socket);
+    f.close().await;
+}
+
+#[tokio::test]
+async fn an_old_connect_without_its_grant_closes_naming_the_field() {
+    use collaboration_central_core::mcp_control_plane::connect_grant_scenario::{
+        PRIVATE_CONNECTOR, check_old_connect_is_refused_naming_the_grant, old_start_account_connect,
+    };
+    use futures_util::{SinkExt, StreamExt};
+    use reqwest_websocket::Message;
+    let f = Fixture::new().await;
+    assert_eq!(f.provision().await.0, 200);
+    f.floors().await;
+    seed_tools(&f).await;
+    f.execute(PRIVATE_CONNECTOR, vec![]).await;
+    let url = format!("{}/v1/organizations/{ORG}/ws/web", f.host.public_origin());
+    let client = crate::workspace_requests::support::http_client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
+    let owner = signed::Person::owner(ORG, f.clock_time()).unwrap();
+    let bearer = signed::person_link::person_link_bearer(&owner, f.clock_time(), 180, 200).unwrap();
+    let mut socket = signed::person_link::dial(&client, &url, &bearer)
+        .await
+        .unwrap();
+    let correlation = signed::fresh_request_id(f.clock_time()).unwrap();
+    check_old_connect_is_refused_naming_the_grant(
+        old_start_account_connect(&correlation, ORG),
+        async |frame| {
+            socket.send(Message::Text(frame)).await.unwrap();
+            loop {
+                match socket.next().await {
+                    Some(Ok(Message::Close { code, reason })) => return (code.into(), reason),
+                    Some(Ok(_)) => {}
+                    other => panic!("socket ended without a close frame: {other:?}"),
+                }
+            }
+        },
+        || f.keys.fetches(),
+        async |sql| f.read(sql).await.rows,
+    )
+    .await;
+    drop(socket);
+    f.close().await;
 }

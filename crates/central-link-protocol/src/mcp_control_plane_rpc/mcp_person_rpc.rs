@@ -101,6 +101,7 @@ pub enum McpPersonOp {
     /// Start a connect (or reconnect) ceremony and return what Vault seals.
     StartAccountConnect {
         operation_id: RequestId,
+        connect_grant_token: String,
         connector_id: McpConnectorId,
         ownership: AccountOwnership,
         reconnect_account_id: Option<McpAccountId>,
@@ -178,6 +179,28 @@ pub enum McpPersonOp {
 }
 
 impl McpPersonOp {
+    /// The refusal for a `startAccountConnect` sent without its grant. It names
+    /// the field to send and echoes nothing from the frame.
+    pub const MISSING_CONNECT_GRANT: &'static str =
+        "startAccountConnect requires connectGrantToken";
+
+    /// Whether a link frame that failed to decode is an `mcpPerson`
+    /// `startAccountConnect` call whose body omits `connectGrantToken`, so the
+    /// refusal can say what to send. The old form is still refused.
+    #[must_use]
+    pub fn frame_omits_connect_grant(frame_text: &str) -> bool {
+        let Ok(frame) = serde_json::from_str::<serde_json::Value>(frame_text) else {
+            return false;
+        };
+        let text_at = |path| frame.pointer(path).and_then(serde_json::Value::as_str);
+        text_at("/kind") == Some("callCentral")
+            && text_at("/request/call") == Some("mcpPerson")
+            && text_at("/request/envelope/body/operation") == Some("startAccountConnect")
+            && frame
+                .pointer("/request/envelope/body/connectGrantToken")
+                .is_none()
+    }
+
     /// Whether the call writes Central state (and so runs in the central
     /// turn and answers nothing when its commit may have happened).
     #[must_use]
@@ -304,5 +327,7 @@ pub enum McpPersonRefusal {
     InvalidBinding,
     AlreadyTerminal,
     OperationConflict,
+    InvalidConnectGrant,
+    ConnectGrantUnavailable,
     InvalidRequest,
 }

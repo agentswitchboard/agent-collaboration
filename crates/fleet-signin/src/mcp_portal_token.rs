@@ -1,6 +1,7 @@
 //! Stage 1 caller proof for the private MCP portal. Live standing belongs to Central.
 use crate::IssuerSignatureVerifier;
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use crate::mcp_token_wire::McpSignedToken;
+use fleet_contracts::IssuerSignatureRefusal;
 use fleet_identity_protocol::{OrganizationId, UnixSeconds};
 use fleet_runtime_ports::{
     Clock, Ed25519Verification, IssuerKeySource, SignatureValidity, canonical_uuid_v7,
@@ -91,14 +92,6 @@ impl VerifiedMcpPortalToken {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PortalHeader {
-    alg: String,
-    typ: String,
-    kid: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PortalClaims {
     iss: String,
     aud: String,
@@ -117,16 +110,6 @@ fn valid_window(iat: UnixSeconds, exp: UnixSeconds, now: i64) -> bool {
         && exp.0 - iat.0 <= MCP_PORTAL_TOKEN_MAX_LIFETIME_SECONDS
         && iat.0 <= now + MCP_PORTAL_TOKEN_ISSUED_AT_SKEW_SECONDS
         && now < exp.0
-}
-
-fn decode_segment(segment: &str) -> Result<Vec<u8>, McpPortalTokenRefusal> {
-    let bytes = URL_SAFE_NO_PAD
-        .decode(segment)
-        .map_err(|_| McpPortalTokenRefusal::Rejected)?;
-    if bytes.is_empty() || URL_SAFE_NO_PAD.encode(&bytes) != segment {
-        return Err(McpPortalTokenRefusal::Rejected);
-    }
-    Ok(bytes)
 }
 
 pub struct McpPortalTokenVerifier<Ed, Keys> {
@@ -159,24 +142,12 @@ impl<Ed: Ed25519Verification, Keys: IssuerKeySource> McpPortalTokenVerifier<Ed, 
         if self.issuer.is_empty() {
             return Err(McpPortalTokenRefusal::Unconfigured);
         }
-        if token.len() > 16_384 || token.starts_with("pcv2.") {
-            return Err(Rejected);
-        }
-        let (input, signature) = token.rsplit_once('.').ok_or(Rejected)?;
-        let (header, payload) = input.split_once('.').ok_or(Rejected)?;
-        let signature = decode_segment(signature)?;
-        let header: PortalHeader =
-            serde_json::from_slice(&decode_segment(header)?).map_err(|_| Rejected)?;
-        if signature.len() != 64
-            || header.alg != "EdDSA"
-            || header.typ != MCP_PORTAL_TOKEN_TYPE
-            || header.kid.is_empty()
-        {
-            return Err(Rejected);
-        }
-        // Untrusted fields may reject a request early. They never select a key source.
-        let claims: PortalClaims =
-            serde_json::from_slice(&decode_segment(payload)?).map_err(|_| Rejected)?;
+        let McpSignedToken {
+            kid,
+            input,
+            signature,
+            claims,
+        } = McpSignedToken::<PortalClaims>::parse(token, MCP_PORTAL_TOKEN_TYPE).ok_or(Rejected)?;
         let now = self.clock.now().unix_millis().div_euclid(1000);
         if claims.iss != self.issuer
             || url::Url::parse(&claims.iss).is_err()
@@ -197,12 +168,14 @@ impl<Ed: Ed25519Verification, Keys: IssuerKeySource> McpPortalTokenVerifier<Ed, 
         }
         match self
             .signatures
-            .verify(&header.kid, input.as_bytes(), &signature)
+            .verify(&kid, input.as_bytes(), &signature)
             .await
         {
             Ok(SignatureValidity::Valid) => {}
             Ok(SignatureValidity::Invalid) => return Err(Rejected),
-            Err(_) => return Err(Unavailable),
+            Err(IssuerSignatureRefusal::Keys(_) | IssuerSignatureRefusal::Crypto { .. }) => {
+                return Err(Unavailable);
+            }
         }
         if self.clock.now().unix_millis().div_euclid(1000) >= claims.exp.0 {
             return Err(Rejected);

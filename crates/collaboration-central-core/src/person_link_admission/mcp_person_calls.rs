@@ -13,24 +13,74 @@ use central_person_link::PersonSocketAttachment;
 use central_storage::StoreFailure;
 use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::Envelope;
-use fleet_runtime::TurnGuard;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_signin::FleetPermission;
+use fleet_signin::mcp_connect_grant_token::McpConnectGrantRefusal;
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(super) async fn handle_mcp_person(
         &self,
         connection: &PersonSocketAttachment,
-        turn: Option<TurnGuard<'_>>,
         correlation: CorrelationId,
         request: Envelope<OrganizationId, McpPersonOp>,
     ) -> Result<PersonLinkReply, StoreFailure> {
+        let Envelope { target, body } = request;
+        let mutates = body.mutates();
+        // No issuer I/O under the turn. A retained answer can outlive its grant,
+        // so defer acting on a verification refusal until after the replay lookup.
+        let grant = if let McpPersonOp::StartAccountConnect {
+            connect_grant_token,
+            ..
+        } = &body
+        {
+            Some(match self.signin_authority.check() {
+                Some(check) => {
+                    check
+                        .verify_mcp_connect_grant(
+                            connect_grant_token,
+                            connection.organization(),
+                            connection.person(),
+                        )
+                        .await
+                }
+                None => Err(McpConnectGrantRefusal::Unavailable),
+            })
+        } else {
+            None
+        };
+        // A stamp that needs checking may fetch issuer keys too: settle it first.
+        self.prepare_signin_authority().await?;
+        let take_turn = async || {
+            if mutates {
+                Some(self.execution.take_central_turn().await)
+            } else {
+                None
+            }
+        };
+        let mut turn = take_turn().await;
+        if self
+            .current_stored_person_link_floors(connection)
+            .await?
+            .is_none()
+        {
+            // The standing may have been invalidated while this call waited.
+            // Settle it once more outside the turn, then judge stored state only.
+            drop(turn);
+            self.prepare_signin_authority().await?;
+            turn = take_turn().await;
+            if self
+                .current_stored_person_link_floors(connection)
+                .await?
+                .is_none()
+            {
+                return Ok(PersonLinkReply::Reconnect);
+            }
+        }
+        // Sampled after the last turn, so the grant's expiry is judged on it.
         let now = self.execution.now()?;
         if !connection.is_current(now.timestamp_millis()) {
             return Ok(PersonLinkReply::Reconnect);
         }
-        let Envelope { target, body } = request;
-        let mutates = body.mutates();
         let ids = self.execution.shared_ids();
         let plane = McpControlPlane::new(
             self.execution.statement_host(),
@@ -51,7 +101,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             {
                 Ok(actor) => {
                     plane
-                        .execute_person_write(connection.person(), authority, body, actor, now)
+                        .execute_person_write(
+                            connection.person(),
+                            authority,
+                            body,
+                            actor,
+                            now,
+                            grant,
+                        )
                         .await
                 }
                 Err(failure) => Err(failure),

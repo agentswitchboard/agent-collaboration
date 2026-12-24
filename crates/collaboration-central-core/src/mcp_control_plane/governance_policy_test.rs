@@ -10,8 +10,8 @@ use central_link_protocol::mcp_control_plane_rpc::{
 };
 use serde_json::json;
 use workspace_model::mcp_control_plane::{
-    AttachmentLoadingMode, AttachmentSubjectPolicy, ConnectorAuthMode, McpBackendKind,
-    McpToolDescriptors, ToolRuleMode,
+    AccountCredentialState, AttachmentLoadingMode, AttachmentSubjectPolicy, ConnectorAuthMode,
+    McpBackendKind, McpToolDescriptors, ToolRuleMode,
 };
 
 fn refused(reason: McpPersonRefusal) -> McpPersonReply {
@@ -370,4 +370,99 @@ async fn the_connect_saga_fences_ceremonies_and_late_completions() {
             reason: McpPortalRefusal::StaleDisconnectCompletion
         }
     );
+}
+
+/// MP-V4: Vault's credential health lands only on the current generation. A
+/// stale or future generation is refused and leaves the stored health and
+/// generation as they were; the current one records each state in turn.
+#[tokio::test]
+async fn credential_health_lands_only_on_the_current_generation() {
+    let world = World::new().await;
+    let connector = world.org_connector().await;
+    let account = world
+        .connect(&connector, AccountOwnership::OrgShared {}, QUINN)
+        .await;
+    let plane = world.plane();
+    let McpPersonReply::CeremonyPrepared { ceremony } = plane
+        .start_account_connect(
+            &person(QUINN),
+            MANAGER,
+            &connector,
+            AccountOwnership::OrgShared {},
+            Some(&account),
+            at(1),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("reconnect not prepared")
+    };
+    assert!(matches!(
+        plane
+            .activate_account(
+                &account,
+                &ceremony.ceremony_id,
+                1,
+                2,
+                "sub",
+                &[],
+                &[],
+                at(2)
+            )
+            .await
+            .unwrap(),
+        McpPortalReply::AccountActivated {
+            account_generation: 2,
+            ..
+        }
+    ));
+    let stored = async || {
+        (
+            world
+                .store
+                .text("SELECT credential_state FROM mcp_connected_accounts")
+                .await,
+            world
+                .store
+                .count("SELECT account_generation FROM mcp_connected_accounts")
+                .await,
+        )
+    };
+    assert_eq!(stored().await, ("active".to_owned(), 2));
+
+    let refused = McpPortalReply::Refused {
+        reason: McpPortalRefusal::AccountNotFound,
+    };
+    for (generation, health) in [
+        (1, AccountCredentialState::Degraded),
+        (1, AccountCredentialState::ReauthRequired),
+        (3, AccountCredentialState::ReauthRequired),
+    ] {
+        assert_eq!(
+            plane
+                .project_credential_health(&account, generation, health, at(3))
+                .await
+                .unwrap(),
+            refused,
+            "{generation} {health:?}"
+        );
+        assert_eq!(stored().await, ("active".to_owned(), 2));
+    }
+
+    for (health, code) in [
+        (AccountCredentialState::Degraded, "degraded"),
+        (AccountCredentialState::ReauthRequired, "reauth_required"),
+        (AccountCredentialState::Active, "active"),
+    ] {
+        assert_eq!(
+            plane
+                .project_credential_health(&account, 2, health, at(4))
+                .await
+                .unwrap(),
+            McpPortalReply::CredentialHealthProjected {
+                account_id: account.clone()
+            }
+        );
+        assert_eq!(stored().await, (code.to_owned(), 2));
+    }
 }

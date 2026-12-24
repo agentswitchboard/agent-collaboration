@@ -288,10 +288,8 @@ async fn send_person_reply(
             reconnect(socket, writes).await;
             false
         }
-        Ok(PersonLinkReply::ProtocolViolation) => {
-            writes
-                .close(socket, close_code::POLICY, "unsupported person frame")
-                .await;
+        Ok(PersonLinkReply::ProtocolViolation { reason }) => {
+            writes.close(socket, close_code::POLICY, reason).await;
             false
         }
         // Opened by the serve loop, which owns the socket's sessions.
