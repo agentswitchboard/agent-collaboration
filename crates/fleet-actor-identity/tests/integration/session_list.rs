@@ -26,6 +26,251 @@ fn organization_page(mode: SessionListMode, size: u16) -> ListSessionsRequest {
 }
 
 #[tokio::test]
+async fn list_refills_past_damaged_delegates_and_missing_enrollments_but_actions_refuse() {
+    use super::session_requests::fixture_address;
+    use central_storage::StoreFailure;
+    use fleet_actor_identity::{RevokeSessionTarget, SessionServiceError};
+    let mut store = SessionStoreFixture::new().await;
+    let org = store.organization_id().clone();
+    let (parent, secret) = registered(
+        store
+            .apply(Operation::Register(register("parent")), 0)
+            .await
+            .unwrap(),
+    );
+    let child = registered(
+        store
+            .apply(
+                Operation::Register(delegate("child", &parent, &secret, None)),
+                1,
+            )
+            .await
+            .unwrap(),
+    )
+    .0;
+    let mut ids = vec![];
+    for (at, name) in [(2, "unenrolled"), (3, "damaged"), (4, "newest")] {
+        ids.push(
+            registered(
+                store
+                    .apply(Operation::Register(register(name)), at)
+                    .await
+                    .unwrap(),
+            )
+            .0,
+        );
+    }
+    store
+        .execute(
+            "DELETE FROM actor_delegates WHERE delegate_session_id=?",
+            &[child.as_str()],
+        )
+        .await;
+    store
+        .execute(
+            "UPDATE actor_machine_sessions SET current_enrollment_id=? WHERE central_session_id=?",
+            &[&id(999), ids[0].as_str()],
+        )
+        .await;
+    store
+        .execute(
+            "UPDATE actor_machine_sessions SET attachment_generation='invalid' WHERE central_session_id=?",
+            &[ids[1].as_str()],
+        )
+        .await;
+
+    for scope in [
+        SessionListScope::Organization {},
+        SessionListScope::Machine {
+            machine_id: store.caller.machine_id.clone(),
+        },
+    ] {
+        let mut request = organization_page(SessionListMode::All, 2);
+        request.scope = scope;
+        let page = store.list_sessions(&org, request, 5).await.unwrap();
+        let listed: Vec<_> = page.sessions.iter().map(|row| &row.session_id).collect();
+        assert_eq!(listed, [&ids[2], &parent]);
+        assert!(page.next_cursor.is_none());
+        assert_eq!(page.skipped.count(), 3);
+        assert_eq!(
+            page.skipped.ids(),
+            [ids[1].as_str(), ids[0].as_str(), child.as_str()]
+        );
+    }
+
+    for (name, bad) in [
+        ("damaged", &ids[1]),
+        ("child", &child),
+        ("unenrolled", &ids[0]),
+    ] {
+        let address = fixture_address(&store.caller.machine_id, name);
+        assert!(matches!(
+            store.lookup_by_id(&org, bad).await,
+            Err(StoreFailure::Corrupt { .. })
+        ));
+        assert!(matches!(
+            store.lookup_by_address(&org, &address).await,
+            Err(StoreFailure::Corrupt { .. })
+        ));
+        assert!(matches!(
+            store.recipient_standing(&address).await,
+            Err(StoreFailure::Corrupt { .. })
+        ));
+        let target = RevokeSessionTarget::CentralId {
+            session_id: bad.clone(),
+        };
+        assert!(matches!(
+            store.revoke(&org, target, 6).await,
+            Err(SessionServiceError::Store(StoreFailure::Corrupt { .. }))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn registered_list_refills_a_full_bad_page_in_one_read_and_caches_enrollment() {
+    let mut store = SessionStoreFixture::new().await;
+    let org = store.organization_id().clone();
+    let mut ids = Vec::new();
+    for at in 0..6 {
+        let request = register(&format!("budget-{at}"));
+        ids.push(registered(store.apply(Operation::Register(request), at).await.unwrap()).0);
+    }
+    let request = organization_page(SessionListMode::All, 2);
+    store.dispatched_reads();
+    let clean = store.list_sessions(&org, request.clone(), 7).await.unwrap();
+    assert_eq!(clean.skipped.count(), 0);
+    assert_eq!(clean.sessions.len(), 2);
+    assert_eq!(
+        store.dispatched_reads().len(),
+        2,
+        "one page plus one enrollment"
+    );
+
+    for bad in &ids[3..] {
+        store.execute("UPDATE actor_machine_sessions SET agent_program='invalid' WHERE central_session_id=?", &[bad.as_str()]).await;
+    }
+    let page = store.list_sessions(&org, request, 7).await.unwrap();
+    assert_eq!(page.skipped.count(), 3);
+    assert_eq!(page.sessions[0].session_id, ids[2]);
+    assert_eq!(page.next_cursor.unwrap().last_session_id, ids[1]);
+    assert_eq!(
+        store.dispatched_reads().len(),
+        3,
+        "one additional full read"
+    );
+}
+
+#[tokio::test]
+async fn undecided_enrollment_on_lookahead_can_leave_an_empty_terminal_page() {
+    let mut store = SessionStoreFixture::new().await;
+    let org = store.organization_id().clone();
+    let old = registered(
+        store
+            .apply(Operation::Register(register("old")), 0)
+            .await
+            .unwrap(),
+    )
+    .0;
+    let newest = registered(
+        store
+            .apply(Operation::Register(register("new")), 1)
+            .await
+            .unwrap(),
+    )
+    .0;
+    store
+        .execute(
+            "UPDATE actor_machine_sessions SET current_enrollment_id=? WHERE central_session_id=?",
+            &[&id(999), old.as_str()],
+        )
+        .await;
+    let mut request = organization_page(SessionListMode::All, 1);
+    store.dispatched_reads();
+    let page = store.list_sessions(&org, request.clone(), 2).await.unwrap();
+    assert_eq!(store.dispatched_reads().len(), 2);
+    assert_eq!(page.skipped.count(), 0);
+    assert_eq!(page.next_cursor.as_ref().unwrap().last_session_id, newest);
+    request.cursor = page.next_cursor;
+    let tail = store.list_sessions(&org, request, 2).await.unwrap();
+    assert!(tail.sessions.is_empty());
+    assert!(tail.next_cursor.is_none());
+    assert_eq!(tail.skipped.ids(), [old.as_str()]);
+}
+
+#[tokio::test]
+async fn ended_since_walks_across_consecutive_bad_pages_without_losing_the_cursor() {
+    use super::{
+        fixtures::{FIXED_TIME, Receipt},
+        lifecycle::{end_by_address, ended_since},
+    };
+    use fleet_actor_identity::SessionCallOutcome;
+    let mut store = SessionStoreFixture::new().await;
+    let mut ids = Vec::new();
+    for n in 0..12 {
+        let name = format!("ending-{n}");
+        let (id, _) = registered(
+            store
+                .apply(Operation::Register(register(&name)), 0)
+                .await
+                .unwrap(),
+        );
+        store.apply(end_by_address(&name), n + 1).await.unwrap();
+        ids.push(id);
+    }
+    store.dispatched_reads();
+    let call = || ended_since(FIXED_TIME, None, 2);
+    store.apply(call(), 20).await.unwrap();
+    let clean_reads = store.dispatched_reads().len();
+    for id in &ids[..3] {
+        store
+            .execute(
+                "UPDATE actor_machine_sessions SET settled_cause=NULL WHERE central_session_id=?",
+                &[id.as_str()],
+            )
+            .await;
+    }
+    let Receipt::EndedSince(SessionCallOutcome::Answered(page)) =
+        store.apply(call(), 20).await.unwrap()
+    else {
+        panic!("expected refilled page")
+    };
+    assert_eq!(page.sessions[0].central_session_id, ids[3]);
+    assert_eq!(store.dispatched_reads().len(), clean_reads + 1);
+
+    for index in [3, 4, 5, 6, 8, 11] {
+        store
+            .execute(
+                "UPDATE actor_machine_sessions SET settled_cause='bad' WHERE central_session_id=?",
+                &[ids[index].as_str()],
+            )
+            .await;
+    }
+    let Receipt::EndedSince(SessionCallOutcome::Answered(page)) =
+        store.apply(call(), 20).await.unwrap()
+    else {
+        panic!("expected first page")
+    };
+    assert_eq!(
+        page.sessions
+            .iter()
+            .map(|s| &s.central_session_id)
+            .collect::<Vec<_>>(),
+        [&ids[7], &ids[9]]
+    );
+    let cursor = page.next.unwrap();
+    assert_eq!(cursor.after, ids[9]);
+    let next = ended_since(cursor.since.as_str(), Some(&cursor.after), 2);
+    let Receipt::EndedSince(SessionCallOutcome::Answered(tail)) =
+        store.apply(next, 20).await.unwrap()
+    else {
+        panic!("expected last page")
+    };
+    assert_eq!(tail.sessions.len(), 1);
+    assert_eq!(tail.sessions[0].central_session_id, ids[10]);
+    assert!(tail.next.is_none());
+}
+
+#[tokio::test]
 async fn list_sessions_enforces_window_cursor_ties_concurrent_registers_delegates_and_revocation() {
     let mut store = SessionStoreFixture::new().await;
     let org = store.organization_id().clone();

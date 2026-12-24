@@ -1,10 +1,18 @@
 //! The Worker's log sink for the org runtime's closed observations.
 
 use fleet_contracts::CentralObservation;
+use fleet_runtime_ports::log_safe_identifier;
 
 /// Modern org runtime sink; only the core closed classification crosses here.
 pub(crate) fn observe_signin(observation: CentralObservation) {
     match observation {
+        CentralObservation::UnreadableStoredRows { list, skipped } => {
+            worker::console_log!(
+                "unreadable stored rows: list={list:?} count={} skipped_ids={:?}",
+                skipped.count(),
+                skipped.ids()
+            );
+        }
         CentralObservation::MacCallLedgerSaturated { capacity } => {
             worker::console_log!("Mac call ledger saturated: capacity={capacity}");
         }
@@ -15,7 +23,7 @@ pub(crate) fn observe_signin(observation: CentralObservation) {
             worker::console_log!(
                 "central engine store down: kind={} key={} failure={failure:?}",
                 kind.0,
-                log_safe(&key.0)
+                log_safe_identifier(&key.0)
             );
         }
         CentralObservation::EngineItemFailed {
@@ -29,7 +37,7 @@ pub(crate) fn observe_signin(observation: CentralObservation) {
             worker::console_log!(
                 "central engine: kind={} key={} class={} count={} retired={} workspaces={workspaces:?}",
                 kind.0,
-                log_safe(&key.0),
+                log_safe_identifier(&key.0),
                 failure.storage_tag(),
                 count,
                 retired
@@ -44,19 +52,5 @@ pub(crate) fn observe_signin(observation: CentralObservation) {
                 organization.as_str()
             );
         }
-    }
-}
-
-fn log_safe(value: &str) -> &str {
-    if value.is_empty() {
-        "-"
-    } else if value.len() <= 128
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-    {
-        value
-    } else {
-        "unprintable"
     }
 }

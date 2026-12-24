@@ -2,6 +2,9 @@
 use fleet_contracts::CentralObservation;
 pub(crate) fn observe(observation: CentralObservation) {
     match observation {
+        CentralObservation::UnreadableStoredRows { list, skipped } => {
+            tracing::error!(target: "collaboration_central::storage", ?list, count = skipped.count(), skipped_ids = ?skipped.ids(), "unreadable stored rows");
+        }
         CentralObservation::MacCallLedgerSaturated { capacity } => {
             tracing::info!(target: "collaboration_central::link", capacity, "Mac call ledger saturated");
         }

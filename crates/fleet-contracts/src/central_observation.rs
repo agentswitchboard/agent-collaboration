@@ -1,8 +1,19 @@
-//! Central observations carry closed classifications, never request data,
-//! assertions or identities.
+//! Central observations carry closed classifications and bounded, log-safe row IDs.
+use fleet_runtime_ports::SkippedStoredRows;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoredList {
+    PersonSessions,
+    EndedSessionsSince,
+    RegisteredSessions,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CentralObservation {
+    UnreadableStoredRows {
+        list: StoredList,
+        skipped: SkippedStoredRows,
+    },
     MacCallLedgerSaturated {
         capacity: usize,
     },

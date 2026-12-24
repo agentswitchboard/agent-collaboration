@@ -14,7 +14,7 @@ use central_link_protocol::person_link_rpc::{
 use central_storage::{ReadOutcome, SafeInteger, SqlValue, Statement, StoreFailure};
 use fleet_identity_protocol::{AttachmentGeneration, HarnessKind, SessionTime, SessionTitle};
 use fleet_runtime_ports::{
-    CentralStore,
+    CentralStore, SkippedStoredRows,
     guarded_statements::text,
     stored_values::{column, string},
     workspace_decode_error::corrupt,
@@ -29,7 +29,7 @@ WHERE s.workspace_id IN (SELECT value FROM json_each(?)) \
 AND EXISTS (SELECT 1 FROM workspace_members AS m WHERE m.workspace_id=s.workspace_id AND m.person_id=? AND m.state='active') \
 AND EXISTS (SELECT 1 FROM login_machine_allowances AS a WHERE a.machine_id=s.current_machine_id AND a.workspace_id=s.workspace_id AND a.state='active') \
 AND (?='' OR (s.title IS NOT NULL AND s.title LIKE ? ESCAPE '\\')) \
-AND (?='' OR s.registered_at<? OR (s.registered_at=? AND s.central_session_id<?)) \
+AND (?=0 OR s.registered_at<? OR (s.registered_at=? AND s.central_session_id<?)) \
 AND (? = '' OR s.current_machine_id = ?) \
 ORDER BY s.registered_at DESC, s.central_session_id DESC \
 LIMIT ?";
@@ -50,9 +50,9 @@ pub(crate) struct PersonSessionQuery<'query> {
 pub(crate) async fn read_person_sessions(
     host: &impl CentralStore,
     query: PersonSessionQuery<'_>,
-) -> Result<Vec<PersonSessionSummary>, StoreFailure> {
+) -> Result<(Vec<PersonSessionSummary>, SkippedStoredRows), StoreFailure> {
     if query.readable_workspaces.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), SkippedStoredRows::default()));
     }
     let workspaces = serde_json::to_string(
         &query
@@ -65,34 +65,65 @@ pub(crate) async fn read_person_sessions(
     let filter = query
         .title_contains
         .map_or_else(String::new, |title| like_contains_pattern(title.as_str()));
-    let (after_registered, after_session) = query.after.map_or(("", ""), |cursor| {
+    let mut after = query.after.map(|cursor| {
         (
-            cursor.registered_at.as_str(),
-            cursor.central_session_id.as_str(),
+            cursor.registered_at.as_str().to_owned(),
+            cursor.central_session_id.as_str().to_owned(),
         )
     });
     let machine_pin = query.target_machine_id.map_or("", MachineId::as_str);
     let limit = SafeInteger::new(i64::from(query.read_limit))
         .map_err(|_| corrupt("actor_machine_sessions.page_limit"))?;
-    let rows = host
-        .read(Statement {
-            sql: SELECT_READABLE_SESSIONS,
-            args: vec![
-                SqlValue::Text(workspaces),
-                text(query.person),
-                SqlValue::Text(filter.clone()),
-                SqlValue::Text(filter),
-                text(after_registered),
-                text(after_registered),
-                text(after_registered),
-                text(after_session),
-                text(machine_pin),
-                text(machine_pin),
-                SqlValue::Integer(limit),
-            ],
-        })
-        .await?;
-    rows.rows.iter().map(|row| decode_row(&rows, row)).collect()
+    let wanted = usize::from(query.read_limit);
+    let mut sessions = Vec::new();
+    let mut skipped = SkippedStoredRows::default();
+    while sessions.len() < wanted {
+        let (registered, session_id) = after
+            .as_ref()
+            .map_or(("", ""), |(time, id)| (time.as_str(), id.as_str()));
+        let has_cursor = SafeInteger::new(i64::from(after.is_some()))
+            .map_err(|_| corrupt("actor_machine_sessions.page_cursor"))?;
+        let rows = host
+            .read(Statement {
+                sql: SELECT_READABLE_SESSIONS,
+                args: vec![
+                    SqlValue::Text(workspaces.clone()),
+                    text(query.person),
+                    SqlValue::Text(filter.clone()),
+                    SqlValue::Text(filter.clone()),
+                    SqlValue::Integer(has_cursor),
+                    text(registered),
+                    text(registered),
+                    text(session_id),
+                    text(machine_pin),
+                    text(machine_pin),
+                    SqlValue::Integer(limit),
+                ],
+            })
+            .await?;
+        for row in &rows.rows {
+            let id = string(&rows, row, "central_session_id")?;
+            if let Some(session) = skipped.readable(id, decode_row(&rows, row))? {
+                sessions.push(session);
+                if sessions.len() == wanted {
+                    break;
+                }
+            }
+        }
+        if rows.rows.len() < wanted || sessions.len() == wanted {
+            break;
+        }
+        // Even a corrupt timestamp (including "") is an exact position in the store.
+        let last = rows
+            .rows
+            .last()
+            .ok_or_else(|| corrupt("actor_machine_sessions.page_cursor"))?;
+        after = Some((
+            string(&rows, last, "registered_at")?.to_owned(),
+            string(&rows, last, "central_session_id")?.to_owned(),
+        ));
+    }
+    Ok((sessions, skipped))
 }
 
 /// A `LIKE` pattern matching text that contains `needle`, with `\` as the
