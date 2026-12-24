@@ -129,9 +129,22 @@ has_debug_identity() {
     codesign --verify "$1" 2>/dev/null
 }
 
+# Only a neighbor from the directory scan can disappear harmlessly. An
+# explicit request (including --sign-only) needs a file even in CI.
+program_exists() {
+  local program="$1" requested="${2:-$1}"
+  if [[ -e "$program" ]]; then return 0; fi
+  if [[ "$program" == "$requested" ]]; then
+    echo "cargo debug runner: requested program $(basename "$program") disappeared" >&2
+    exit 1
+  fi
+  return 1
+}
+
 prepare_signed_copy() {
   local executable="$1"
   local debug_identifier="$2"
+  local requested="$3"
   local signing_identity signing_output
 
   # SIGKILL can leave the copy, codesign's output, or both. Without
@@ -169,6 +182,7 @@ prepare_signed_copy() {
   fi
   if ! signing_output="$(cp -cp "${executable}" "${signed_copy}" 2>&1)"; then
     remove_private_copy
+    program_exists "$executable" "$requested" || return 0
     warn_unsigned "${executable}" "could not copy for signing: ${signing_output}"
     return 0
   fi
@@ -176,6 +190,7 @@ prepare_signed_copy() {
   if ! signing_output="$(codesign --force --sign "${signing_identity}" --identifier "${debug_identifier}" --options runtime,hard,kill --timestamp=none "${signed_copy}" 2>&1)" ||
      ! has_debug_identity "${signed_copy}" "${debug_identifier}"; then
     remove_private_copy
+    program_exists "$executable" "$requested" || return 0
     warn_unsigned "${executable}" "codesign failed: ${signing_output}"
     return 0
   fi
@@ -205,21 +220,38 @@ file_identity() {
   fi
 }
 
+# Set the caller's variable on success. Return false only for a missing
+# neighbor. Keep refusals in the runner even when checking the cache.
+read_program_identity() {
+  local destination="$1" program="$2" requested="$3" value
+  if value="$(file_identity "$program" 2>/dev/null)"; then
+    printf -v "$destination" '%s' "$value"
+    return 0
+  fi
+  program_exists "$program" "$requested" || return 1
+  echo "cargo debug runner: could not read file identity for $(basename "$program")" >&2
+  exit 1
+}
+
 sign_with_debug_identity() {
-  local executable="$1" debug_identifier="$2"
+  local executable="$1" debug_identifier="$2" requested="$3"
   local identity current attempt signing_output signature_valid
   for ((attempt=1; attempt<=3; attempt++)); do
-    identity="$(file_identity "$executable")"
+    read_program_identity identity "$executable" "$requested" || return 0
     signature_valid=true
     if ! has_debug_identity "$executable" "$debug_identifier"; then
-      prepare_signed_copy "$executable" "$debug_identifier"
-      # GitHub Actions may continue after a warning, without a verified entry.
+      program_exists "$executable" "$requested" || return 0
+      prepare_signed_copy "$executable" "$debug_identifier" "$requested"
+      # A missing neighbor or a CI warning leaves no verified entry.
       if [[ -z "$signed_copy" ]]; then return 0; fi
 
       # Cargo does not take the signing lock. Discard a stale copy if a
       # build landed during signing. A build can still land in the small
       # gap between this last comparison and the atomic rename.
-      current="$(file_identity "$executable")"
+      if ! read_program_identity current "$executable" "$requested"; then
+        remove_private_copy
+        return 0
+      fi
       if [[ "$current" != "$identity" ]]; then
         remove_private_copy
         continue
@@ -230,13 +262,13 @@ sign_with_debug_identity() {
         return 0
       fi
       signed_copy=""
-      identity="$(file_identity "$executable")"
+      read_program_identity identity "$executable" "$requested" || return 0
       has_debug_identity "$executable" "$debug_identifier" || signature_valid=false
     fi
 
     # A rebuild during verification invalidates either result. Check the
     # replacement before refusing the launch or recording a verified file.
-    current="$(file_identity "$executable")"
+    read_program_identity current "$executable" "$requested" || return 0
     if [[ "$current" != "$identity" ]]; then continue; fi
     if [[ "$signature_valid" == false ]]; then
       warn_unsigned "$executable" "installed program failed signature verification"
@@ -262,11 +294,15 @@ list_profile_programs() {
   printf '%s\0' "${requested}" >> "${sweep_listing}"
 }
 
+sweep_lost_neighbor=false
 profile_is_verified() {
-  local verified="$1" candidate identity
+  local verified="$1" requested="$2" candidate identity
   [[ -f "$verified" ]] || return 1
   while IFS= read -r -d '' candidate; do
-    identity="$(file_identity "$candidate")" || return 1
+    if ! read_program_identity identity "$candidate" "$requested"; then
+      sweep_lost_neighbor=true
+      return 1
+    fi
     grep -Fqx -- "runtime-hard-kill:$identity $candidate" "$verified" || return 1
   done < "$sweep_listing"
 }
@@ -310,12 +346,15 @@ sign_profile_bins() {
       warn_unsigned "$profile_directory" "could not list its executables"
       return 0
     fi
-    if profile_is_verified "$verified"; then
+    # A fresh scan can omit a vanished neighbor. Rewrite the list under
+    # the lock in that case, even if every remaining entry is verified.
+    if [[ "$sweep_lost_neighbor" == false ]] && profile_is_verified "$verified" "$requested"; then
       return 0
     fi
   done
   while IFS= read -r -d '' candidate; do
-    identity="runtime-hard-kill:$(file_identity "${candidate}")"
+    read_program_identity identity "$candidate" "$requested" || continue
+    identity="runtime-hard-kill:$identity"
     # Only the explicitly requested program can also appear in the scan.
     if [[ "$candidate" == "$requested" ]] && grep -Fqx -- "${identity} ${candidate}" "${sweep_verified}"; then
       continue
@@ -324,7 +363,7 @@ sign_profile_bins() {
       echo "${identity} ${candidate}" >> "${sweep_verified}"
       continue
     fi
-    sign_with_debug_identity "${candidate}" "$(debug_identifier_for "${candidate}")"
+    sign_with_debug_identity "$candidate" "$(debug_identifier_for "$candidate")" "$requested"
   done < "${sweep_listing}"
   keep_unlisted_programs "$verified"
   mv -f "${sweep_verified}" "${verified}"
@@ -334,8 +373,9 @@ sign_profile_bins() {
 if [[ "${1:-}" == "--sign-only" ]]; then
   shift
   for executable in "$@"; do
+    program_exists "$executable"
     lock_profile "$(profile_directory_for "$executable")"
-    sign_with_debug_identity "${executable}" "$(debug_identifier_for "${executable}")"
+    sign_with_debug_identity "$executable" "$(debug_identifier_for "$executable")" "$executable"
     unlock_profile
   done
   exit 0
@@ -343,10 +383,12 @@ fi
 
 executable="$1"
 shift
+program_exists "$executable"
 # The sweep also checks (and signs) the executable itself, so an unchanged
 # build costs a stat, not a full signature verification, on every launch.
 sign_profile_bins "$(profile_directory_for "${executable}")" "$(cd "$(dirname "${executable}")" && pwd)/$(basename "${executable}")"
 cleanup_signing_files
 unlock_profile
+program_exists "$executable"
 trap - EXIT HUP INT TERM
 exec "${executable}" "$@"

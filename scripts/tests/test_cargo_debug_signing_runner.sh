@@ -532,7 +532,12 @@ cat > "$swap_root/bin/codesign" <<'EOF'
 #!/usr/bin/env bash
 set -eu
 "$ORIGINAL_CODESIGN" "$@"
-if [[ "$1" == "$SWAP_STEP" && ( "$1" == --force || "$2" == "$SWAP_PROGRAM" ) ]]; then
+if [[ "$1" == "$SWAP_STEP" && ( "$2" == "$SWAP_PROGRAM" ||
+      ( "$1" == --force && "${!#}" == "$SWAP_PROGRAM".signing.?????? ) ) ]]; then
+  if [[ -f "$SWAP_ROOT/remove" ]]; then
+    rm -f "$SWAP_PROGRAM" "$SWAP_ROOT/remove"
+    exit 0
+  fi
   for replacement in "$SWAP_ROOT"/new-*; do
     if [[ -f "$replacement" ]]; then
       mv -f "$replacement" "$SWAP_PROGRAM"
@@ -603,6 +608,64 @@ fi
 [[ ! -s "$fixture_root/swap.out" ]]
 grep -Fq 'neighbor: installed program failed signature verification' "$fixture_root/swap.err"
 [[ "$(grep -Fxc -- "--verify $program" "$FAKE_CHECK_LOG")" == 1 ]]
+
+# 23d. A neighbor can disappear during inspection, signing or verification.
+# The requested test still runs. No copy or stale verified entry survives.
+for step in --verify --force -dv; do
+  make_executable "$program"
+  : > "$swap_root/remove"
+  output="$(run_during_rebuild "$step" "$requested" 2> "$swap_root/removed.err")"
+  [[ "$output" == 'ran requested' && ! -s "$swap_root/removed.err" ]]
+  [[ ! -e "$program" && ! -e "$swap_root/remove" ]]
+  grep -Fq -- " $requested" "$list"
+  if grep -Fq -- " $program" "$list" || compgen -G "$program.signing.*" > /dev/null ||
+      compgen -G "$list.*" > /dev/null; then
+    echo "removed neighbor left a verified entry or temporary file at $step" >&2
+    exit 1
+  fi
+done
+
+# 23e. A missing requested test is fatal even in GitHub Actions.
+program="$swap_root/profile/deps/vanishing-test"
+for ci in false true; do
+  make_executable "$program"
+  : > "$swap_root/remove"
+  if GITHUB_ACTIONS="$ci" run_during_rebuild --verify > "$swap_root/request.out" 2> "$swap_root/request.err"; then
+    echo "accepted a missing requested program" >&2
+    exit 1
+  fi
+  [[ ! -e "$program" && ! -s "$swap_root/request.out" ]]
+  grep -Fxq 'cargo debug runner: requested program vanishing-test disappeared' "$swap_root/request.err"
+done
+
+# 23f. Fail the first identity read of a cached neighbor. Only an actual
+# removal permits the launch, and its old entry must then be pruned.
+program="$swap_root/profile/neighbor"
+make_executable "$program"
+make_executable "$requested"
+[[ "$("$runner" "$requested")" == 'ran requested' ]]
+grep -Fq -- " $program" "$list"
+cat > "$swap_root/bin/stat" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+if [[ "$SWAP_STEP" == stat && "${!#}" == "$SWAP_PROGRAM" ]]; then
+  if [[ -f "$SWAP_ROOT/remove" ]]; then rm -f "$SWAP_PROGRAM" "$SWAP_ROOT/remove"; fi
+  exit 1
+fi
+exec /usr/bin/stat "$@"
+EOF
+chmod +x "$swap_root/bin/stat"
+if run_during_rebuild stat "$requested" > "$swap_root/stat.out" 2> "$swap_root/stat.err"; then
+  echo "ignored a failed stat on an existing neighbor" >&2
+  exit 1
+fi
+[[ -f "$program" && ! -s "$swap_root/stat.out" ]]
+grep -Fxq 'cargo debug runner: could not read file identity for neighbor' "$swap_root/stat.err"
+: > "$swap_root/remove"
+[[ "$(run_during_rebuild stat "$requested")" == 'ran requested' ]]
+[[ ! -e "$program" ]]
+grep -Fq -- " $requested" "$list"
+if grep -Fq -- " $program" "$list"; then exit 1; fi
 
 # 24. A build arriving during signing wins. A third consecutive change
 # is a refusal and must leave that third build intact.
