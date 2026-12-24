@@ -16,7 +16,8 @@ use crate::{
     WaitingEntry, WaitingState, session_rows::stored_flag,
 };
 
-const MAX_WAITING_ENTRIES: usize = 32; // A20
+/// A20 bounds both queue admission and the waiting list stored at each change.
+pub const MAX_WAITING_ENTRIES: usize = 32;
 const INVALID: SessionLogStoreError =
     SessionLogStoreError::InvalidRow("session_waiting_snapshots.entries_json");
 

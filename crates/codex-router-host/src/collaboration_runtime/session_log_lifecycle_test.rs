@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use sqlx::Connection as _;
 use switchboard_approval_custody::{ApprovalWaitForceCallbacks, WaitLogClose, WaitLogLink};
 use switchboard_session_events::{
-    ApprovalWaitRecord, RecordingBudget, SessionLogWriter, session_log_input,
+    ApprovalWaitRecord, DraftLayoutRollout, RecordingBudget, SessionLogWriter, session_log_input,
 };
 use tokio::sync::oneshot;
 
@@ -51,7 +51,10 @@ impl LogWithOneOpenWait {
                 .await
                 .expect("session log");
         writer.run_startup_recovery().await.expect("startup repair");
-        let lifecycle = SessionLogLifecycle::start(writer_task);
+        let lifecycle = SessionLogLifecycle::start(
+            writer_task,
+            writer.attach_draft_journal(DraftLayoutRollout::ReplaceThenAppend),
+        );
         let session: message_board::SessionRef = serde_json::from_value(serde_json::json!({
             "endpoint": {"serviceId": fixed_v7(1), "endpointId": "claude-local"},
             "sessionId": fixed_v7(2),
@@ -293,7 +296,10 @@ async fn an_approval_log_effect_in_flight_at_shutdown_is_saved_before_the_writer
         .await
         .expect("session log");
     writer.run_startup_recovery().await.expect("startup repair");
-    let mut lifecycle = SessionLogLifecycle::start(writer_task);
+    let mut lifecycle = SessionLogLifecycle::start(
+        writer_task,
+        writer.attach_draft_journal(DraftLayoutRollout::ReplaceThenAppend),
+    );
     let session: message_board::SessionRef = serde_json::from_value(serde_json::json!({
         "endpoint": {"serviceId": fixed_v7(1), "endpointId": "claude-local"},
         "sessionId": fixed_v7(2),
@@ -335,4 +341,128 @@ async fn an_approval_log_effect_in_flight_at_shutdown_is_saved_before_the_writer
         stored.is_some(),
         "an independent reader finds the wait's record"
     );
+}
+
+#[tokio::test]
+async fn the_journal_ticks_and_drains_before_the_writer_is_released() {
+    use router_clock::{ManualClock, RuntimeClock as _};
+    use switchboard_session_events::{DRAFT_SAVE_TICK, LivePartKind, LiveTextAddition};
+    use switchboard_session_log::{SessionLogEventPayload, SessionLogKey, SessionLogSessionInput};
+    use switchboard_session_payloads::{
+        AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody,
+    };
+    let root = tempfile::tempdir().expect("private root");
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (writer, task) = SessionLogWriter::open(
+        &root.path().join("log.sqlite"),
+        clock.clone(),
+        RecordingBudget::default(),
+    )
+    .await
+    .expect("writer");
+    writer.run_startup_recovery().await.expect("repair");
+    let journal = writer.attach_draft_journal(DraftLayoutRollout::ReplaceThenAppend);
+    let released = Arc::downgrade(&journal);
+    let mut lifecycle = SessionLogLifecycle::start(task, journal);
+    let key = SessionLogKey::new("lifecycle");
+    let item = Item {
+        id: "reply".parse().expect("item"),
+        turn: None,
+        order: 1.into(),
+        first_seen_at_ms: FirstSeenAtMs::try_from(0).expect("time"),
+        body: ItemBody::Assistant {
+            group: GroupPlace {
+                id: "group".parse().expect("group"),
+                order: 1.into(),
+            },
+            body: AssistantBody::Message {
+                text: BoundedText::whole(""),
+            },
+        },
+    };
+    let id = item.id.clone();
+    writer
+        .commit_events(
+            key.clone(),
+            Some(SessionLogSessionInput {
+                session_key: key.clone(),
+                agent_kind: None,
+                agent_session_id: None,
+            }),
+            vec![writer.new_event(SessionLogEventPayload::ItemOpened { item })],
+        )
+        .await
+        .expect("opened");
+    let part = "part".parse().expect("part");
+    writer
+        .begin_live_part(&key, &id, &part, LivePartKind::Text, 1)
+        .expect("begin");
+    writer
+        .append_live_text(
+            &key,
+            LiveTextAddition {
+                item_id: id.clone(),
+                part_id: part,
+                part_revision: 1,
+                from_byte: 0,
+                text: "in progress".into(),
+            },
+        )
+        .expect("append");
+    clock
+        .not_due_check_now(clock.monotonic_now().after(DRAFT_SAVE_TICK))
+        .await;
+    assert!(
+        writer
+            .draft_texts(&key, &id)
+            .await
+            .expect("before tick")
+            .is_empty()
+    );
+    clock.advance(DRAFT_SAVE_TICK).expect("tick");
+    clock
+        .not_due_check_now(clock.monotonic_now().after(DRAFT_SAVE_TICK))
+        .await;
+    let rows = writer.draft_texts(&key, &id).await.expect("saved");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.first().expect("draft").text, "in progress");
+
+    // Hold the journal join open. The writer must still be available at this boundary.
+    let draft_stop = lifecycle.draft_stop.clone();
+    let writer_stop = lifecycle.writer_stop.clone();
+    let (release, held) = oneshot::channel();
+    lifecycle.drafts.spawn(async move {
+        held.await.expect("release journal");
+    });
+    let stopping = tokio::spawn(async move { lifecycle.drain_then_stop().await });
+    draft_stop.cancelled().await;
+    assert!(!writer_stop.is_cancelled());
+    release.send(()).expect("join still held");
+    stopping.await.expect("joined").expect("drained");
+    assert!(writer_stop.is_cancelled());
+    assert!(released.upgrade().is_none());
+    assert_eq!(Arc::strong_count(&writer), 1);
+    writer.close_when_last().await.expect("close");
+}
+
+#[tokio::test]
+async fn the_host_observes_either_log_task_stopping_while_the_other_is_live() {
+    for (drafts, expected) in [
+        (true, "the draft journal stopped unexpectedly"),
+        (false, "the session log writer stopped unexpectedly"),
+    ] {
+        let mut log = LogWithOneOpenWait::open().await;
+        if drafts {
+            log.lifecycle.draft_stop.cancel();
+        } else {
+            log.lifecycle.writer_stop.cancel();
+        }
+        let failure = log.lifecycle.writer_stopped().await;
+        assert_eq!(failure.to_string(), expected);
+        log.lifecycle
+            .drain_then_stop()
+            .await
+            .expect("drain the survivor");
+        assert_eq!(Arc::strong_count(&log.writer), 1);
+    }
 }

@@ -1568,6 +1568,7 @@ dependencies = [
  "httparse",
  "interactive-session-token-file",
  "jsonc-parser",
+ "jsonschema",
  "message-board",
  "nix",
  "node-test-fixture",
