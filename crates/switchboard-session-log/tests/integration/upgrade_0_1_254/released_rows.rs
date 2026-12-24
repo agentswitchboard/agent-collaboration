@@ -238,7 +238,7 @@ async fn write_history(db: &mut SqliteConnection, base: u32, key: &str, events: 
         let item = &body["item"];
         let turn = item["turn"]
             .as_str()
-            .or_else(|| body["command"]["turnId"].as_str());
+            .or_else(|| body.pointer("/command/turnId").and_then(Value::as_str));
         let text = if base == DAMAGED && number == 1 {
             "{".to_owned()
         } else {
