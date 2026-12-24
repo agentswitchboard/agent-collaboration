@@ -107,7 +107,7 @@ All three live in `harness_accounts::legacy_failure_modes`.
 
 | Case | Require | Limit |
 | --- | --- | --- |
-| **FM1**, exhaustion during a turn | The session keeps its pin. The event names the blocking reset and available headroom. A new session moves to a sibling on the **same** harness, and no other harness is probed or chosen | Fixture turn, not a live provider turn |
+| **FM1**, exhaustion during a turn | The session keeps its pin. The event names the blocking reset and available headroom. A new session moves to a sibling on the **same** harness, and no other harness is probed or chosen. With paid credits and `Disallow`, an exhausted pinned session is refused with `CreditsBlockedByPolicy` and keeps its pin and load. A weekly floor must not change that, whether the active week is at or below the floor or there is no active week. `Allow`, no or zero credits, and a breached floor with included quota left still admit the pinned session | Fixture turn, not a live provider turn. The case with no active week is covered only in `switchboard-account-controller` and `switchboard-account-machines` tests |
 | **FM2**, depleted default login | A real child process sees only the managed home. The unreadable synthetic default `auth.json` keeps its revision | Stand-in Codex child with synthetic canaries |
 | **FM3**, hidden credits | Raw Codex JSON, in full and sparse forms, reaches selection. Exact, hidden and unlimited credits give `CreditsBlockedByPolicy`; zero credits do not. `Allow` opens the credit reserve, and a weekly floor closes it again | Schema fixtures, not a captured live payload |
 

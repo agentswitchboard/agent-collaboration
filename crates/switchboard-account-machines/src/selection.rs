@@ -123,6 +123,14 @@ pub fn quota_capacity(
     )
 }
 
+/// A weekly floor may block new sessions, but cannot authorize paid usage on a pin.
+pub fn pinned_credits_blocked_by_policy(candidate: &SelectionCandidate, now_ms: i64) -> bool {
+    candidate.quota.as_ref().is_some_and(|quota| {
+        crate::burn_down::uses_credit_reserve(quota, None, candidate.credit_usage_policy, now_ms)
+            == Err(Reason::CreditsBlockedByPolicy)
+    })
+}
+
 pub fn evaluate_candidate(
     requested_harness: AccountHarnessKind,
     candidate: &SelectionCandidate,

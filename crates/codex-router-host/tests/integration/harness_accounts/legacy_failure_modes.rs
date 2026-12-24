@@ -168,6 +168,50 @@ async fn fm1_exhaustion_keeps_the_pin_and_only_fails_over_inside_the_harness() {
 }
 
 #[tokio::test]
+async fn fm1_weekly_floor_keeps_the_codex_pin_but_cannot_authorize_paid_turns() {
+    use CreditUsagePolicy::{Allow, Disallow};
+    use QuotaUpdateKind::AuthoritativeFull;
+
+    let f = Fixture::new().await;
+    let runtime = f.runtime(Events::default()).await;
+    let ctrl = runtime.controller();
+    let req = f.request(&[]);
+    let current = f.record("pinned", None).await;
+    ctrl.store().save_profile(&f.profile(3)).await.unwrap();
+    let (id, _active) = ctrl
+        .select_and_pin_new_session(&req, &current, None, true)
+        .await
+        .unwrap();
+    ctrl.set_weekly_floor(id, Some(500)).await.unwrap();
+    let credits = json!({"hasCredits":true,"unlimited":false,"balance":"58395"});
+    let exhausted = codex_limits(credits.clone(), AuthoritativeFull);
+    ctrl.observe_quota(&req, id, exhausted, AuthoritativeFull, false)
+        .await
+        .unwrap();
+    let acquire = || ctrl.acquire_pinned_session(&req, &current, true);
+    assert!(
+        matches!(acquire().await, Err(ControllerError::Pinned(error))
+        if error.profile_id == id && error.reason == Reason::CreditsBlockedByPolicy)
+    );
+    assert_eq!(f.pins.pinned_profile(&current).await.unwrap(), Some(id));
+
+    runtime.set_credit_usage_policy(id, Allow).await.unwrap();
+    assert_eq!(acquire().await.unwrap().0, id);
+    runtime.set_credit_usage_policy(id, Disallow).await.unwrap();
+    let raw = json!({"ordinaryUsageAllowed":true,"rateLimits":{
+        "primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":3600},
+        "secondary":{"usedPercent":97,"windowDurationMins":10080,"resetsAt":432000},
+        "spendControlReached":false,"credits":credits
+    }});
+    let remaining = map_rate_limits_read(serde_json::from_value(raw).unwrap(), 100).unwrap();
+    ctrl.observe_quota(&req, id, remaining, AuthoritativeFull, false)
+        .await
+        .unwrap();
+    assert_eq!(acquire().await.unwrap().0, id);
+    assert_eq!(f.pins.pinned_profile(&current).await.unwrap(), Some(id));
+}
+
+#[tokio::test]
 async fn fm3_included_quota_and_credits_reach_both_audiences() {
     for kind in [
         QuotaUpdateKind::AuthoritativeFull,

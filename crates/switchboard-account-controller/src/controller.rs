@@ -14,15 +14,15 @@ use std::{
 use switchboard_account_contracts::{
     AccountProfileId, AccountProfileStorePort, AccountRouterHookEvent as Event,
     AccountRouterHookEventId, AccountRouterHookPort, AdapterPortError, ExhaustionEpisodeId,
-    InvalidWeeklyQuotaFloor, ObservationId, ProfileAdminStatus, ProfileQuotaHealth,
-    QuotaRunRateObservation, QuotaUpdateKind, ReservationId, SessionPinStorePort,
-    WeeklyQuotaFloorBps,
+    InvalidWeeklyQuotaFloor, ObservationId, ProfileAdminStatus,
+    ProfileIneligibilityReason as Reason, ProfileQuotaHealth, QuotaRunRateObservation,
+    QuotaUpdateKind, ReservationId, SessionPinStorePort, WeeklyQuotaFloorBps,
 };
 use switchboard_account_machines::{
     AccountHealth, AccountHealthAndSelectionMachine, AccountHealthEffect, HealthEvent,
     PinnedProfileError, PrincipalHealth, QuotaRunRateEstimator, SelectionCandidate, SelectionError,
-    WeightedDeficitSelector, acquire_pinned_profile, quota_capacity, select_for_new_session,
-    time_left,
+    WeightedDeficitSelector, acquire_pinned_profile, pinned_credits_blocked_by_policy,
+    quota_capacity, select_for_new_session, time_left,
 };
 use workspace_ids::SessionRef;
 
@@ -665,6 +665,12 @@ impl<
             .ok_or(ControllerError::OutsideScope)?;
         acquire_pinned_profile(candidate, request.requester.clone())?;
         if let Err(reason) = quota_capacity(candidate, now, request.limit_id) {
+            let credits_blocked = pinned_credits_blocked_by_policy(candidate, now);
+            let event_reason = if credits_blocked {
+                Reason::CreditsBlockedByPolicy
+            } else {
+                reason
+            };
             let reset = candidate.earliest_blocking_reset(request.limit_id, now);
             let headroom = pool
                 .iter()
@@ -679,7 +685,7 @@ impl<
                     harness: request.scope.harness,
                     session: session.clone(),
                     profile_id: id,
-                    reason,
+                    reason: event_reason,
                     load_snapshot: candidate.load_snapshot,
                     reset_at_ms: reset,
                     time_until_reset_ms: time_left(reset, now),
@@ -687,12 +693,10 @@ impl<
                     observed_at_ms: now,
                 })
                 .await;
-            if reason
-                == switchboard_account_contracts::ProfileIneligibilityReason::CreditsBlockedByPolicy
-            {
+            if credits_blocked {
                 return Err(PinnedProfileError {
                     profile_id: id,
-                    reason,
+                    reason: Reason::CreditsBlockedByPolicy,
                 }
                 .into());
             }

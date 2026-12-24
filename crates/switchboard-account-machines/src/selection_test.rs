@@ -423,6 +423,82 @@ fn reset_time_excludes_foreign_and_closed_profiles_but_keeps_their_reasons() {
 }
 
 #[test]
+fn pinned_credit_policy_depends_on_exhaustion_even_with_a_weekly_floor() {
+    use switchboard_account_contracts::{CreditBalance, CreditsSummary};
+
+    let mut profile = candidate(&person(1), 1, 0);
+    profile.weekly_quota_floor_bps = Some(WeeklyQuotaFloorBps::try_from(500).unwrap());
+    let window = |minutes, used| QuotaWindow::from_minutes(minutes, used, Some(200)).unwrap();
+    let paid = CreditsSummary::Limited {
+        balance: CreditBalance::new("58395").unwrap(),
+    };
+    for windows in [
+        vec![window(10_080, 100)],
+        vec![window(300, 100)],
+        vec![
+            window(300, 100),
+            QuotaWindow::from_minutes(10_080, 100, Some(100)).unwrap(),
+        ],
+    ] {
+        let exhausted = ProfileQuotaHealth {
+            windows,
+            credits_availability: Some(paid.clone()),
+            ..Default::default()
+        };
+        profile.quota = Some(exhausted.clone());
+        assert_eq!(
+            quota_capacity(&profile, 100, None),
+            Err(Reason::BelowWeeklyQuotaFloor)
+        );
+        assert!(pinned_credits_blocked_by_policy(&profile, 100));
+        assert!(!pinned_credits_blocked_by_policy(&profile, 200));
+        profile.credit_usage_policy = CreditUsagePolicy::Allow;
+        assert!(!pinned_credits_blocked_by_policy(&profile, 100));
+        profile.credit_usage_policy = CreditUsagePolicy::Disallow;
+
+        for credits in [
+            CreditsSummary::None,
+            CreditsSummary::Limited {
+                balance: CreditBalance::new("0").unwrap(),
+            },
+        ] {
+            profile.quota = Some(ProfileQuotaHealth {
+                credits_availability: Some(credits),
+                ..exhausted.clone()
+            });
+            assert!(!pinned_credits_blocked_by_policy(&profile, 100));
+        }
+        for limit in [
+            RateLimitReachedType::SpendLimit,
+            RateLimitReachedType::AccountQuota,
+            RateLimitReachedType::ModelBucket,
+        ] {
+            profile.quota = Some(ProfileQuotaHealth {
+                rate_limit_reached_type: Some(limit),
+                ..exhausted.clone()
+            });
+            assert!(!pinned_credits_blocked_by_policy(&profile, 100));
+        }
+        profile.quota = Some(ProfileQuotaHealth {
+            spend_control_reached: Some(true),
+            ..exhausted
+        });
+        assert!(!pinned_credits_blocked_by_policy(&profile, 100));
+    }
+
+    profile.quota = Some(ProfileQuotaHealth {
+        windows: vec![window(10_080, 97), window(300, 10)],
+        credits_availability: Some(paid),
+        ..Default::default()
+    });
+    assert_eq!(
+        quota_capacity(&profile, 100, None),
+        Err(Reason::BelowWeeklyQuotaFloor)
+    );
+    assert!(!pinned_credits_blocked_by_policy(&profile, 100));
+}
+
+#[test]
 fn countdown_uses_only_future_blocking_windows_and_the_requested_bucket() {
     let mut profile = candidate(&person(1), 1, 0);
     profile.weekly_quota_floor_bps = Some(WeeklyQuotaFloorBps::try_from(500).unwrap());

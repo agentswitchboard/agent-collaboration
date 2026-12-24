@@ -317,6 +317,28 @@ mod created_session_tests;
 #[path = "quota_history_test.rs"]
 mod quota_history_tests;
 
+#[path = "pinned_credit_test.rs"]
+mod pinned_credit_tests;
+
+#[tokio::test]
+async fn weekly_floor_cannot_authorize_pinned_credits_on_an_exhausted_week() {
+    pinned_credit_tests::check_pinned_turns(quota(100), Reason::BelowWeeklyQuotaFloor).await;
+}
+
+#[tokio::test]
+async fn weekly_floor_cannot_authorize_pinned_credits_without_an_active_week() {
+    let short = QuotaWindow::from_minutes(300, 100, Some(1100)).unwrap();
+    let reset_week = QuotaWindow::from_minutes(10_080, 100, Some(100)).unwrap();
+    for windows in [vec![short], vec![short, reset_week]] {
+        // Without credits or an active week, D6 reports the exhausted short window.
+        let exhausted = ProfileQuotaHealth {
+            windows,
+            ..quota(0)
+        };
+        pinned_credit_tests::check_pinned_turns(exhausted, Reason::RateLimitReached).await;
+    }
+}
+
 #[tokio::test]
 async fn sixth_harness_balances_concurrent_creates_and_never_reselects_a_pin() {
     let ports = Ports::default();
