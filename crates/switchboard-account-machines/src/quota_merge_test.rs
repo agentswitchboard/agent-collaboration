@@ -632,3 +632,58 @@ fn sparse_merges_preserve_standing_refusals_until_full_recovery() {
         },
     );
 }
+
+#[test]
+fn only_an_explained_full_read_with_spending_clear_can_replace_workspace_limits() {
+    for kind in [Kind::SparseIncremental, Kind::AuthoritativeFull] {
+        for reset_at_ms in [None, Some(900)] {
+            for limit in [Limit::AccountQuota, Limit::SpendLimit, Limit::ModelBucket] {
+                for old_spend in [true, false] {
+                    let old = ProfileQuotaHealth {
+                        rate_limit_reached_type: Some(limit),
+                        spend_control_reached: Some(old_spend),
+                        reset_at_ms,
+                        ..Default::default()
+                    };
+                    for spend in [None, Some(true), Some(false)] {
+                        for incoming_limit in [
+                            Limit::ShortWindow,
+                            Limit::OrdinaryQuotaReached,
+                            Limit::UntimedOrdinaryQuota,
+                        ] {
+                            let incoming = ProfileQuotaHealth {
+                                spend_control_reached: spend,
+                                credits_availability: Some(CreditsSummary::Unlimited),
+                                ..dated_refusal(incoming_limit, 300)
+                            };
+                            let (merged, _) = merge_quota_health(Some(&old), &incoming, kind);
+                            if kind == Kind::AuthoritativeFull
+                                && spend == Some(false)
+                                && incoming_limit != Limit::UntimedOrdinaryQuota
+                            {
+                                assert_eq!(merged, incoming);
+                                assert_eq!(account_block(&merged), AccountBlock::Until(300));
+                                assert_eq!(
+                                    selected_tier(&merged, Allow, 100),
+                                    Ok(CapacityTier::CreditReserve)
+                                );
+                                assert!(selected_tier(&merged, Disallow, 300).is_ok());
+                            } else {
+                                assert_eq!(merged.rate_limit_reached_type, Some(limit));
+                                assert_eq!(
+                                    selected_tier(&merged, Allow, 100),
+                                    Err(if old_spend || spend == Some(true) {
+                                        Reason::SpendControlReached
+                                    } else {
+                                        Reason::RateLimitReached
+                                    })
+                                );
+                                assert!(selected_tier(&merged, Allow, 300).is_err());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

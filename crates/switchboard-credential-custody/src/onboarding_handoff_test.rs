@@ -12,12 +12,16 @@ fn identity() -> MachineHandoffSigningKey {
     .unwrap()
 }
 
+fn machine() -> MachineId {
+    "018f0011-2233-7444-8555-66778899aabc".parse().unwrap()
+}
+
 fn ceremony(n: u8) -> CeremonyId {
     CeremonyId::new_v7(1, [n; 10])
 }
 
 #[test]
-fn transcript_hkdf_and_aead_match_independent_v1_vector() {
+fn transcript_hkdf_and_aead_match_independent_v2_vector() {
     // Computed independently with big-endian Buffer fields, HMAC-SHA512
     // extract and first expand block, and Node AES-GCM (tag appended).
     let backend = MemorySecretCustodyBackend::default();
@@ -69,6 +73,8 @@ fn transcript_hkdf_and_aead_match_independent_v1_vector() {
     let context = HandoffContext {
         ceremony_id: CeremonyId::try_from("018f0011-2233-7444-8555-66778899aabb".to_owned())
             .unwrap(),
+        machine_id: machine(),
+        harness: AccountHarnessKind::Claude,
         kid: identity.kid().to_owned(),
         method: OnboardingMethod::SetupToken,
         expires_at_ms: 1_700_000_000_000,
@@ -82,9 +88,10 @@ fn transcript_hkdf_and_aead_match_independent_v1_vector() {
     assert_eq!(
         STANDARD.encode(&transcript),
         concat!(
-            "c3dpdGNoYm9hcmQub25ib2FyZGluZy5jaGFsbGVuZ2UudjEAAQAAAC9NTC1LRU0tNzY4K01MLURTQS02NStIS0RGLVNIQTUx",
-            "MitBRVMtMjU2LUdDTS12MQAAACQwMThmMDAxMS0yMjMzLTc0NDQtODU1NS02Njc3ODg5OWFhYmIAAAAvbWxkc2E2NS1zaGE1",
-            "MTItMDJlZmFiODk1ODFjMGU0YTBiOTgzOWYyZjY3ZTY0OTAAAAALc2V0dXBfdG9rZW4AAAAIAAABi8/laAAAAASgERERERER",
+            "c3dpdGNoYm9hcmQub25ib2FyZGluZy5jaGFsbGVuZ2UudjIAAgAAAC9NTC1LRU0tNzY4K01MLURTQS02NStIS0RGLVNIQTUx",
+            "MitBRVMtMjU2LUdDTS12MgAAACQwMThmMDAxMS0yMjMzLTc0NDQtODU1NS02Njc3ODg5OWFhYmIAAAAkMDE4ZjAwMTEtMjIz",
+            "My03NDQ0LTg1NTUtNjY3Nzg4OTlhYWJjAAAABmNsYXVkZQAAAC9tbGRzYTY1LXNoYTUxMi0wMmVmYWI4OTU4MWMwZTRhMGI5",
+            "ODM5ZjJmNjdlNjQ5MAAAAAtzZXR1cF90b2tlbgAAAAgAAAGLz+VoAAAABKARERERERERERERERERERERERERERERERERERER",
             "ERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERER",
             "ERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERER",
             "ERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERER",
@@ -101,7 +108,26 @@ fn transcript_hkdf_and_aead_match_independent_v1_vector() {
             "ERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERER",
             "ERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERER",
             "ERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERER",
-            "ERERERERERERERERERERERERERERERERERE=",
+            "EREREQ==",
+        )
+    );
+    let device = sign_device_code_challenge(
+        &identity,
+        context.ceremony_id,
+        machine(),
+        AccountHarnessKind::Claude,
+        "https://example.invalid/device".into(),
+        Zeroizing::new("CODE-1234".into()),
+        context.expires_at_ms,
+    )
+    .unwrap();
+    assert_eq!(
+        STANDARD.encode(device_code_transcript(&device).unwrap().as_slice()),
+        concat!(
+            "c3dpdGNoYm9hcmQub25ib2FyZGluZy5kZXZpY2UtY29kZS52MgACAAAAJDAxOGYwMDExLTIyMzMtNzQ0NC04NTU1LTY2Nzc4",
+            "ODk5YWFiYgAAACQwMThmMDAxMS0yMjMzLTc0NDQtODU1NS02Njc3ODg5OWFhYmMAAAAGY2xhdWRlAAAAL21sZHNhNjUtc2hh",
+            "NTEyLTAyZWZhYjg5NTgxYzBlNGEwYjk4MzlmMmY2N2U2NDkwAAAAHmh0dHBzOi8vZXhhbXBsZS5pbnZhbGlkL2RldmljZQAA",
+            "AAlDT0RFLTEyMzQAAAAIAAABi8/laAA=",
         )
     );
     let signature = identity.sign_challenge(&transcript).unwrap();
@@ -109,13 +135,14 @@ fn transcript_hkdf_and_aead_match_independent_v1_vector() {
         .unwrap();
     assert_eq!(
         STANDARD.encode(digest(&SHA512, &transcript)),
-        "6TwjznLvsUcpa4O1gxcJiR5LXf/uJQL66TH+ICbkyRZrr50+sNhp5xnuKfFva71wFJHWlJGmdrrkGEFYpxFTYQ=="
+        "rWeEmCz0B0cq3YE2Oto89gricO4AmXbWCeX72DrGlF2pECjq+koVVMgD3iwcPNY3VtDkv6JlHyuEjWCXSgxrTw=="
     );
     assert_eq!(
         STANDARD.encode(context.key_info(&ciphertext).unwrap()),
         concat!(
-            "c3dpdGNoYm9hcmQub25ib2FyZGluZy5hZWFkLWtleS52MQABAAAAL01MLUtFTS03NjgrTUwtRFNBLTY1K0hLREYtU0hBNTEy",
-            "K0FFUy0yNTYtR0NNLXYxAAAAJDAxOGYwMDExLTIyMzMtNzQ0NC04NTU1LTY2Nzc4ODk5YWFiYgAABEAiIiIiIiIiIiIiIiIi",
+            "c3dpdGNoYm9hcmQub25ib2FyZGluZy5hZWFkLWtleS52MgACAAAAL01MLUtFTS03NjgrTUwtRFNBLTY1K0hLREYtU0hBNTEy",
+            "K0FFUy0yNTYtR0NNLXYyAAAAJDAxOGYwMDExLTIyMzMtNzQ0NC04NTU1LTY2Nzc4ODk5YWFiYgAAACQwMThmMDAxMS0yMjMz",
+            "LTc0NDQtODU1NS02Njc3ODg5OWFhYmMAAAAGY2xhdWRlAAAEQCIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
             "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
             "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
             "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
@@ -130,15 +157,16 @@ fn transcript_hkdf_and_aead_match_independent_v1_vector() {
             "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
             "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
             "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
-            "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg==",
+            "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
         )
     );
     assert_eq!(
         STANDARD.encode(&aad),
         concat!(
-            "c3dpdGNoYm9hcmQub25ib2FyZGluZy5lbnZlbG9wZS1hYWQudjEAAQAAAC9NTC1LRU0tNzY4K01MLURTQS02NStIS0RGLVNI",
-            "QTUxMitBRVMtMjU2LUdDTS12MQAAACQwMThmMDAxMS0yMjMzLTc0NDQtODU1NS02Njc3ODg5OWFhYmIAAAAvbWxkc2E2NS1z",
-            "aGE1MTItMDJlZmFiODk1ODFjMGU0YTBiOTgzOWYyZjY3ZTY0OTAAAAALc2V0dXBfdG9rZW4AAAAIAAABi8/laAAAAASgERER",
+            "c3dpdGNoYm9hcmQub25ib2FyZGluZy5lbnZlbG9wZS1hYWQudjIAAgAAAC9NTC1LRU0tNzY4K01MLURTQS02NStIS0RGLVNI",
+            "QTUxMitBRVMtMjU2LUdDTS12MgAAACQwMThmMDAxMS0yMjMzLTc0NDQtODU1NS02Njc3ODg5OWFhYmIAAAAkMDE4ZjAwMTEt",
+            "MjIzMy03NDQ0LTg1NTUtNjY3Nzg4OTlhYWJjAAAABmNsYXVkZQAAAC9tbGRzYTY1LXNoYTUxMi0wMmVmYWI4OTU4MWMwZTRh",
+            "MGI5ODM5ZjJmNjdlNjQ5MAAAAAtzZXR1cF90b2tlbgAAAAgAAAGLz+VoAAAABKARERERERERERERERERERERERERERERERER",
             "ERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERER",
             "ERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERER",
             "ERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERER",
@@ -155,7 +183,7 @@ fn transcript_hkdf_and_aead_match_independent_v1_vector() {
             "ERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERER",
             "ERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERER",
             "ERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERER",
-            "EREREREREREREREREREREREREREREREREREREREAAARAIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
+            "EREREREREQAABEAiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
             "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
             "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
             "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
@@ -170,14 +198,14 @@ fn transcript_hkdf_and_aead_match_independent_v1_vector() {
             "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
             "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
             "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
-            "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=",
+            "IiIiIiIiIiIiIiIiIiIiIiIiIg==",
         )
     );
     assert_eq!(
         STANDARD.encode(key.as_slice()),
-        "yThtwx/HzO224q1aLvQBjrpQbmrsm5Y8mqn9vTjNy1o="
+        "wQYCqH7D1QPszhim2cuUD9oIozFUfdXus9kmIHer+cU="
     );
-    assert_eq!(STANDARD.encode(sealed), "YTh74HLR9bS5GbkXZYvWlwU85IUSjQ==");
+    assert_eq!(STANDARD.encode(sealed), "5SoSJ966sBEYcPxeINUEjTU2gFnBuA==");
 }
 
 #[test]
@@ -204,7 +232,16 @@ fn persistent_seed_identifies_the_machine_and_never_stores_ephemeral_keys() {
         (OnboardingMethod::CloudVaultLease, "cloud_vault_lease"),
     ] {
         assert_eq!(onboarding_method_tag(method), tag);
-        let challenge = opener.begin_ceremony(ceremony(1), method, 20, 10).unwrap();
+        let challenge = opener
+            .begin_ceremony(
+                ceremony(1),
+                machine(),
+                AccountHarnessKind::Claude,
+                method,
+                20,
+                10,
+            )
+            .unwrap();
         let seal = |value: &str| {
             seal_onboarding_secret_for_challenge(second.public_key_bytes(), &challenge, value)
         };
@@ -240,7 +277,14 @@ fn every_signed_field_is_authenticated_before_sealing() {
     for index in 0..7 {
         let mut opener = OnboardingEnvelopeOpener::new(&key);
         let mut challenge = opener
-            .begin_ceremony(ceremony(1), OnboardingMethod::SetupToken, 10, 0)
+            .begin_ceremony(
+                ceremony(1),
+                machine(),
+                AccountHarnessKind::Claude,
+                OnboardingMethod::SetupToken,
+                10,
+                0,
+            )
             .unwrap();
         assert!(
             seal_onboarding_secret_for_challenge(foreign.public_key_bytes(), &challenge, "secret")
@@ -254,6 +298,7 @@ fn every_signed_field_is_authenticated_before_sealing() {
             algorithm,
             ephemeral_ml_kem_768_ek_b64,
             ml_dsa_65_signature_b64,
+            ..
         } = &mut challenge
         else {
             panic!("expected signed challenge")
@@ -281,7 +326,14 @@ fn errors_spend_only_the_addressed_ceremony() {
     let mut opener = OnboardingEnvelopeOpener::new(&key);
     let begin = |opener: &mut OnboardingEnvelopeOpener<'_>, n| {
         opener
-            .begin_ceremony(ceremony(n), OnboardingMethod::SetupToken, 10, 0)
+            .begin_ceremony(
+                ceremony(n),
+                machine(),
+                AccountHarnessKind::Claude,
+                OnboardingMethod::SetupToken,
+                10,
+                0,
+            )
             .unwrap()
     };
     begin(&mut opener, 2);
@@ -333,19 +385,60 @@ fn single_flight_purge_and_cancel_follow_caller_time() {
     let key = identity();
     let mut opener = OnboardingEnvelopeOpener::new(&key);
     let method = OnboardingMethod::NativeApiKey;
-    opener.begin_ceremony(ceremony(1), method, 5, 0).unwrap();
+    opener
+        .begin_ceremony(
+            ceremony(1),
+            machine(),
+            AccountHarnessKind::Claude,
+            method,
+            5,
+            0,
+        )
+        .unwrap();
     assert!(matches!(
-        opener.begin_ceremony(ceremony(1), method, 7, 4),
+        opener.begin_ceremony(
+            ceremony(1),
+            machine(),
+            AccountHarnessKind::Claude,
+            method,
+            7,
+            4
+        ),
         Err(CustodyError::CeremonyAlreadyActive)
     ));
     assert_eq!(opener.purge_expired(4), 0);
     assert!(matches!(
-        opener.begin_ceremony(ceremony(2), method, 5, 5),
+        opener.begin_ceremony(
+            ceremony(2),
+            machine(),
+            AccountHarnessKind::Claude,
+            method,
+            5,
+            5
+        ),
         Err(CustodyError::CeremonyExpired)
     ));
     assert_eq!(opener.pending_count(), 0);
-    opener.begin_ceremony(ceremony(2), method, 8, 5).unwrap();
-    opener.begin_ceremony(ceremony(3), method, 9, 5).unwrap();
+    opener
+        .begin_ceremony(
+            ceremony(2),
+            machine(),
+            AccountHarnessKind::Claude,
+            method,
+            8,
+            5,
+        )
+        .unwrap();
+    opener
+        .begin_ceremony(
+            ceremony(3),
+            machine(),
+            AccountHarnessKind::Claude,
+            method,
+            9,
+            5,
+        )
+        .unwrap();
     assert_eq!(opener.purge_expired(8), 1);
     assert!(opener.cancel_ceremony(ceremony(3)));
 }
@@ -360,20 +453,50 @@ fn wire_decoding_and_pending_memory_are_bounded() {
     let method = OnboardingMethod::SetupToken;
     for expiry in [-1, 0, MAX_SAFE_JS_INTEGER + 1] {
         assert!(matches!(
-            opener.begin_ceremony(ceremony(1), method, expiry, -2),
+            opener.begin_ceremony(
+                ceremony(1),
+                machine(),
+                AccountHarnessKind::Claude,
+                method,
+                expiry,
+                -2
+            ),
             Err(CustodyError::InvalidTimestamp)
         ));
     }
     for i in 0..64 {
-        opener.begin_ceremony(ceremony(i), method, 10, 1).unwrap();
+        opener
+            .begin_ceremony(
+                ceremony(i),
+                machine(),
+                AccountHarnessKind::Claude,
+                method,
+                10,
+                1,
+            )
+            .unwrap();
     }
     assert_eq!(opener.pending_count(), 64);
     assert!(matches!(
-        opener.begin_ceremony(ceremony(64), method, 20, 9),
+        opener.begin_ceremony(
+            ceremony(64),
+            machine(),
+            AccountHarnessKind::Claude,
+            method,
+            20,
+            9
+        ),
         Err(CustodyError::CeremonyLimitReached)
     ));
     opener
-        .begin_ceremony(ceremony(64), method, MAX_SAFE_JS_INTEGER, 10)
+        .begin_ceremony(
+            ceremony(64),
+            machine(),
+            AccountHarnessKind::Claude,
+            method,
+            MAX_SAFE_JS_INTEGER,
+            10,
+        )
         .unwrap();
     assert_eq!(opener.pending_count(), 1);
 }
@@ -384,8 +507,26 @@ fn authenticated_non_utf8_and_cross_ceremony_payloads_are_consumed() {
     let key = identity();
     let mut opener = OnboardingEnvelopeOpener::new(&key);
     let method = OnboardingMethod::SetupToken;
-    let challenge = opener.begin_ceremony(ceremony(1), method, 10, 0).unwrap();
-    opener.begin_ceremony(ceremony(2), method, 10, 0).unwrap();
+    let challenge = opener
+        .begin_ceremony(
+            ceremony(1),
+            machine(),
+            AccountHarnessKind::Claude,
+            method,
+            10,
+            0,
+        )
+        .unwrap();
+    opener
+        .begin_ceremony(
+            ceremony(2),
+            machine(),
+            AccountHarnessKind::Claude,
+            method,
+            10,
+            0,
+        )
+        .unwrap();
     let mut envelope =
         seal_onboarding_secret_for_challenge(key.public_key_bytes(), &challenge, "token").unwrap();
     envelope.ceremony_id = ceremony(2);
@@ -418,4 +559,109 @@ fn authenticated_non_utf8_and_cross_ceremony_payloads_are_consumed() {
         CustodyError::InvalidSecret
     );
     assert_eq!(opener.pending_count(), 0);
+}
+
+#[test]
+fn harness_tags_match_the_five_wire_names() {
+    use AccountHarnessKind::{Antigravity, Claude, Codex, Cursor, GrokBuild};
+    assert_eq!(
+        [Codex, Claude, Antigravity, GrokBuild, Cursor].map(account_harness_tag),
+        ["codex", "claude", "antigravity", "grok", "cursor"]
+    );
+}
+
+#[test]
+fn machine_and_harness_are_authenticated_before_sealing_and_when_opening() {
+    const LEGACY: &str = "ML-KEM-768+ML-DSA-65+HKDF-SHA512+AES-256-GCM-v1";
+    let key = identity();
+    let mut opener = OnboardingEnvelopeOpener::new(&key);
+    for field in ["machine", "harness", "legacy"] {
+        let mut challenge = opener
+            .begin_ceremony(
+                ceremony(1),
+                machine(),
+                AccountHarnessKind::Claude,
+                OnboardingMethod::SetupToken,
+                10,
+                0,
+            )
+            .unwrap();
+        let mut envelope =
+            seal_onboarding_secret_for_challenge(key.public_key_bytes(), &challenge, "test")
+                .unwrap();
+        let OnboardingChallenge::SealedMachineHandoff {
+            machine_id,
+            harness,
+            algorithm,
+            ..
+        } = &mut challenge
+        else {
+            panic!("expected handoff")
+        };
+        let context = &mut opener.pending.get_mut(&ceremony(1)).unwrap().context;
+        match field {
+            "machine" => {
+                *machine_id = String::from(ceremony(3)).parse().unwrap();
+                context.machine_id = machine_id.clone();
+            }
+            "harness" => {
+                *harness = AccountHarnessKind::GrokBuild;
+                context.harness = *harness;
+            }
+            _ => {
+                *algorithm = LEGACY.into();
+                envelope.algorithm = LEGACY.into();
+            }
+        }
+        let seal_error =
+            seal_onboarding_secret_for_challenge(key.public_key_bytes(), &challenge, "test")
+                .err()
+                .unwrap();
+        let open_error = opener.open_envelope(&envelope, 1).unwrap_err();
+        if field == "legacy" {
+            assert_eq!(seal_error, CustodyError::UnsupportedAlgorithm);
+            assert_eq!(open_error, CustodyError::UnsupportedAlgorithm);
+        } else {
+            assert_eq!(seal_error, CustodyError::InvalidSignature);
+            assert_eq!(open_error, CustodyError::InvalidEnvelope);
+        }
+    }
+}
+
+#[test]
+fn signed_device_code_authenticates_every_display_and_routing_field() {
+    let key = identity();
+    let foreign = identity();
+    for index in 0..8 {
+        let mut challenge = sign_device_code_challenge(
+            &key,
+            ceremony(1),
+            machine(),
+            AccountHarnessKind::Claude,
+            "https://example.invalid/device".into(),
+            Zeroizing::new("CODE-1234".into()),
+            10,
+        )
+        .unwrap();
+        verify_device_code_challenge(key.public_key_bytes(), &challenge).unwrap();
+        assert_eq!(
+            verify_device_code_challenge(foreign.public_key_bytes(), &challenge),
+            Err(CustodyError::InvalidSignature)
+        );
+        match index {
+            0 => challenge.ceremony_id = ceremony(2),
+            1 => challenge.machine_id = String::from(ceremony(3)).parse().unwrap(),
+            2 => challenge.harness = AccountHarnessKind::GrokBuild,
+            3 => challenge.kid.push('x'),
+            4 => challenge.verification_uri.push('x'),
+            5 => challenge.user_code.push('x'),
+            6 => challenge.expires_at_ms += 1,
+            _ => flip(&mut challenge.ml_dsa_65_signature_b64),
+        }
+        assert_eq!(
+            verify_device_code_challenge(key.public_key_bytes(), &challenge),
+            Err(CustodyError::InvalidSignature),
+            "field {index}"
+        );
+    }
 }

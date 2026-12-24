@@ -187,29 +187,54 @@ pub fn time_left(reset: Option<i64>, now_ms: i64) -> Option<i64> {
 
 impl SelectionCandidate {
     pub fn earliest_blocking_reset(&self, limit_id: Option<&str>, now_ms: i64) -> Option<i64> {
-        let quota = self.quota.as_ref()?;
+        use crate::account_block::{AccountBlock, account_block};
+        use crate::burn_down::uses_credit_reserve;
+
+        if self.admin_status != ProfileAdminStatus::Enabled
+            || self.principal != PrincipalHealth::Authenticated
+            || !self.runtime_alive
+            || self.quota_unavailable
+        {
+            return None;
+        }
+        let mut ready = self.cooldown_until_ms.unwrap_or(now_ms).max(now_ms);
+        let Some(quota) = &self.quota else {
+            return (ready > now_ms).then_some(ready);
+        };
+        if let Some(bucket) = limit_id.and_then(|id| quota.buckets.get(id))
+            && bucket.exhausted()
+        {
+            ready = ready.max(bucket.resets_at_ms?);
+        }
         let floor = self.weekly_quota_floor_bps.filter(|f| f.as_bps() > 0);
-        let weekly_floor = quota.windows.iter().filter(|w| {
-            w.kind == QuotaWindowKind::Weekly
-                && floor.is_some_and(|f| w.remaining_basis_points() <= u32::from(f.as_bps()))
-        });
-        crate::account_block::blocking_windows(quota)
-            .chain(weekly_floor)
-            .filter_map(|w| w.resets_at_ms)
-            .chain(
-                quota
-                    .reset_at_ms
-                    .filter(|_| crate::account_block::reports_refusal(quota)),
-            )
-            .chain(
-                limit_id
-                    .and_then(|id| quota.buckets.get(id))
-                    .filter(|b| b.exhausted())
-                    .and_then(|b| b.resets_at_ms),
-            )
-            .filter(|at| *at > now_ms)
-            .min()
+        if let Some(minimum) = floor {
+            let mut active_week = false;
+            for week in quota.windows.iter().filter(|w| {
+                w.kind == QuotaWindowKind::Weekly && w.resets_at_ms.is_none_or(|at| at > now_ms)
+            }) {
+                active_week = true;
+                if week.remaining_basis_points() <= u32::from(minimum.as_bps()) {
+                    ready = ready.max(week.resets_at_ms?);
+                }
+            }
+            if !active_week
+                && uses_credit_reserve(quota, floor, self.credit_usage_policy, now_ms)
+                    == Err(Reason::BelowWeeklyQuotaFloor)
+            {
+                return None;
+            }
+        }
+        // Credits can cover ordinary exhaustion, but the weekly window
+        // authorizing them may have ended while the other causes cleared.
+        if uses_credit_reserve(quota, floor, self.credit_usage_policy, ready).is_err() {
+            let AccountBlock::Until(at) = account_block(quota) else {
+                return None;
+            };
+            ready = ready.max(at);
+        }
+        (ready > now_ms).then_some(ready)
     }
+
     pub fn window_summaries(&self, now_ms: i64) -> Vec<WindowExhaustionSummary> {
         self.quota
             .iter()

@@ -158,6 +158,8 @@ fn public_handoff_consumes_the_challenge_once() {
     let challenge = opener
         .begin_ceremony(
             CeremonyId::new_v7(1, [2; 10]),
+            ID.parse().unwrap(),
+            AccountHarnessKind::Claude,
             OnboardingMethod::SetupToken,
             20,
             1,

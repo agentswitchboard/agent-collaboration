@@ -1,5 +1,9 @@
+#[path = "live_turn_policy.rs"]
+mod live_turn_policy;
 #[path = "pool_status.rs"]
 mod pool_status;
+#[path = "quota_refresh.rs"]
+mod quota_refresh;
 use crate::{
     exhaustion_episodes::ExhaustionEpisodeTracker,
     pool::{AccountAdapterRegistry, PoolRequest, RuntimeStatus, loads},
@@ -14,13 +18,12 @@ use std::{
 use switchboard_account_contracts::{
     AccountProfileId, AccountProfileStorePort, AccountRouterHookEvent as Event,
     AccountRouterHookEventId, AccountRouterHookPort, AdapterPortError, ExhaustionEpisodeId,
-    InvalidWeeklyQuotaFloor, ObservationId, ProfileAdminStatus,
-    ProfileIneligibilityReason as Reason, ProfileQuotaHealth, QuotaRunRateObservation,
-    QuotaUpdateKind, ReservationId, SessionPinStorePort, WeeklyQuotaFloorBps,
+    InvalidWeeklyQuotaFloor, ProfileAdminStatus, ProfileIneligibilityReason as Reason,
+    ProfileQuotaHealth, QuotaUpdateKind, ReservationId, SessionPinStorePort, WeeklyQuotaFloorBps,
 };
 use switchboard_account_machines::{
-    AccountHealth, AccountHealthAndSelectionMachine, AccountHealthEffect, HealthEvent,
-    PinnedProfileError, PrincipalHealth, QuotaRunRateEstimator, SelectionCandidate, SelectionError,
+    AccountHealth, AccountHealthAndSelectionMachine, HealthEvent, PinnedProfileError,
+    PrincipalHealth, QuotaRunRateEstimator, SelectionCandidate, SelectionError,
     WeightedDeficitSelector, acquire_pinned_profile, pinned_credits_blocked_by_policy,
     quota_capacity, select_for_new_session, time_left,
 };
@@ -59,7 +62,8 @@ pub struct AccountController<Store, Pins, Hooks, Adapters> {
     hooks: Hooks,
     adapters: Adapters,
     balancer: SharedBalancer,
-    health: Mutex<BTreeMap<AccountProfileId, AccountHealth>>,
+    health: Mutex<quota_refresh::QuotaObservations>,
+    refreshing: Mutex<BTreeSet<AccountProfileId>>,
     runtime: Mutex<BTreeMap<AccountProfileId, CachedRuntime>>,
     snapshot_revision: tokio::sync::Mutex<u64>,
     episodes: ExhaustionEpisodeTracker,
@@ -91,6 +95,7 @@ impl<
             adapters,
             balancer: SharedBalancer::default(),
             health: Mutex::default(),
+            refreshing: Mutex::default(),
             runtime: Mutex::default(),
             snapshot_revision: tokio::sync::Mutex::default(),
             episodes: ExhaustionEpisodeTracker::default(),
@@ -239,8 +244,7 @@ impl<
                         .health
                         .lock()
                         .map_err(|_| AdapterPortError::Unavailable)?
-                        .entry(id)
-                        .or_insert(initial)
+                        .seed(id, initial)
                         .quota
                         .clone();
                     (cached, false)
@@ -671,28 +675,8 @@ impl<
             } else {
                 reason
             };
-            let reset = candidate.earliest_blocking_reset(request.limit_id, now);
-            let headroom = pool
-                .iter()
-                .any(|c| c.profile_id != id && request.health(c, now).is_ok());
-            if !headroom {
-                let _ = self.report_if_empty(request, &pool, now).await;
-            }
-            let _ = self
-                .hooks
-                .emit(Event::SessionPinnedAccountExhausted {
-                    event_id: self.event_id(now)?,
-                    harness: request.scope.harness,
-                    session: session.clone(),
-                    profile_id: id,
-                    reason: event_reason,
-                    load_snapshot: candidate.load_snapshot,
-                    reset_at_ms: reset,
-                    time_until_reset_ms: time_left(reset, now),
-                    failover_headroom_available: headroom,
-                    observed_at_ms: now,
-                })
-                .await;
+            self.report_pinned_exhaustion(request, session, candidate, &pool, event_reason, now)
+                .await?;
             if credits_blocked {
                 return Err(PinnedProfileError {
                     profile_id: id,
@@ -759,76 +743,6 @@ impl<
             })
             .await?;
         Ok(())
-    }
-
-    pub async fn observe_quota(
-        &self,
-        request: &PoolRequest<'_>,
-        id: AccountProfileId,
-        quota: ProfileQuotaHealth,
-        kind: QuotaUpdateKind,
-        is_load_bearing: bool,
-    ) -> Result<Vec<AccountHealthEffect>, ControllerError> {
-        let profile = self
-            .store
-            .load_profile(id)
-            .await?
-            .filter(|p| p.profile_id == id && request.allows(p))
-            .ok_or(ControllerError::OutsideScope)?;
-        let now = self.now();
-        if quota.observed_at_ms > now {
-            return Err(ControllerError::Stale);
-        }
-        let effects = {
-            let mut states = self
-                .health
-                .lock()
-                .map_err(|_| AdapterPortError::Unavailable)?;
-            let state = states.entry(profile.profile_id).or_default();
-            let (health, effects) = AccountHealthAndSelectionMachine::observe(
-                state,
-                HealthEvent::Observe {
-                    quota: quota.clone(),
-                    kind,
-                },
-            )
-            .ok_or(ControllerError::Stale)?;
-            *state = health;
-            effects
-        };
-        if is_load_bearing {
-            for window in &quota.windows {
-                if let Some(reset_at_ms) = window.resets_at_ms
-                    && reset_at_ms > quota.observed_at_ms
-                {
-                    let observation = QuotaRunRateObservation {
-                        observed_at_ms: quota.observed_at_ms,
-                        window_minutes: window.window_minutes,
-                        reset_at_ms,
-                        remaining_bps: window.remaining_basis_points(),
-                    };
-                    self.store
-                        .record_run_rate_observation(
-                            ObservationId::new_v7(now.unsigned_abs(), (self.entropy)()?),
-                            id,
-                            observation,
-                            now,
-                        )
-                        .await?;
-                }
-            }
-        }
-        let mut pool = self.pool(request, now).await?;
-        {
-            let balancer = self.lock()?;
-            Self::sample_load(&balancer, &mut pool, now);
-        }
-        let healthy = self.report_if_empty(request, &pool, now).await?;
-        if kind == QuotaUpdateKind::AuthoritativeFull {
-            self.emit_recovery_if_exhausted(request, healthy, now)
-                .await?;
-        }
-        Ok(effects)
     }
 
     async fn emit_recovery_if_exhausted(

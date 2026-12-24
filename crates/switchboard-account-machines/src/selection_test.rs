@@ -286,6 +286,15 @@ fn all_candidates_receive_reasons_and_pins_enforce_their_own_fences() {
             } = select(&pool, now).unwrap_err();
             assert_eq!(per_profile_reasons, expected);
             assert_eq!(per_profile_breakdowns.len(), pool.len());
+            assert_eq!(earliest_reset_at_ms, Some(now + 1));
+            assert_eq!(time_until_earliest_reset_ms, Some(1));
+            // Without the cooling profile the weekly floor clears first.
+            pool.retain(|profile| profile.cooldown_until_ms.is_none());
+            let SelectionError::NoHealthyProfile {
+                earliest_reset_at_ms,
+                time_until_earliest_reset_ms,
+                ..
+            } = select(&pool, now).unwrap_err();
             assert_eq!(earliest_reset_at_ms, Some(now + 25));
             assert_eq!(time_until_earliest_reset_ms, Some(25));
             for label in labels {
@@ -525,7 +534,7 @@ fn countdown_uses_only_future_blocking_windows_and_the_requested_bucket() {
     );
     assert_eq!(
         profile.earliest_blocking_reset(Some("closed"), 100),
-        Some(300)
+        Some(500)
     );
     assert_eq!(
         profile.earliest_blocking_reset(Some("closed"), 300),
@@ -533,5 +542,183 @@ fn countdown_uses_only_future_blocking_windows_and_the_requested_bucket() {
     );
     assert_eq!(profile.earliest_blocking_reset(None, 500), None);
     profile.quota.as_mut().unwrap().spend_control_reached = Some(true);
-    assert_eq!(profile.earliest_blocking_reset(None, 100), Some(120));
+    assert_eq!(profile.earliest_blocking_reset(None, 100), Some(500));
+}
+
+fn floor_blocked(owner: &PersonId, index: u8, deadline: i64) -> SelectionCandidate {
+    let mut profile = candidate(owner, index, 100);
+    profile.weekly_quota_floor_bps = Some(WeeklyQuotaFloorBps::try_from(500).unwrap());
+    profile.quota.as_mut().unwrap().windows = vec![
+        QuotaWindow::from_minutes(300, 100, Some(300)).unwrap(),
+        QuotaWindow::from_minutes(10080, 95, Some(deadline)).unwrap(),
+    ];
+    profile
+}
+
+#[test]
+fn last_profile_block_at_500_outlasts_short_window_at_300() {
+    let profile = floor_blocked(&person(1), 1, 500);
+    assert_eq!(profile.earliest_blocking_reset(None, 100), Some(500));
+    assert_eq!(
+        quota_capacity(&profile, 499, None),
+        Err(Reason::BelowWeeklyQuotaFloor)
+    );
+    assert!(quota_capacity(&profile, 500, None).is_ok());
+}
+
+#[test]
+fn pool_recovers_at_500_even_when_second_profile_waits_until_900() {
+    let owner = person(1);
+    let pool = [floor_blocked(&owner, 1, 500), floor_blocked(&owner, 2, 900)];
+    let SelectionError::NoHealthyProfile {
+        earliest_reset_at_ms,
+        time_until_earliest_reset_ms,
+        ..
+    } = select_for_new_session(
+        Harness::Codex,
+        &pool,
+        owner,
+        100,
+        None,
+        &mut WeightedDeficitSelector::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (earliest_reset_at_ms, time_until_earliest_reset_ms),
+        (Some(500), Some(400))
+    );
+}
+
+#[test]
+fn untimed_refusal_outlasts_a_dated_window() {
+    let mut profile = candidate(&person(1), 1, 100);
+    let quota = profile.quota.as_mut().unwrap();
+    quota.ordinary_usage_allowed = Some(false);
+    quota.windows[0].resets_at_ms = Some(300);
+    assert_eq!(profile.earliest_blocking_reset(None, 100), None);
+}
+
+#[test]
+fn countdown_matches_first_usable_instant() {
+    campaign(
+        &[
+            "undated bucket",
+            "undated floor",
+            "allow credits",
+            "mixed causes",
+            "cooldown",
+            "untimed refusal with dated window",
+            "non_quota_block",
+            "workspace",
+            "paid bypass",
+        ],
+        |case, reach| {
+            let now = case.draw(gs::integers::<i64>().min_value(1).max_value(1_000_000));
+            let deadline = || {
+                case.draw(
+                    gs::integers::<i64>()
+                        .min_value(now + 1)
+                        .max_value(now + 1000),
+                )
+            };
+            let short = deadline();
+            let other = deadline();
+            let last = deadline();
+            // Walk each boundary in the generated history. Only these instants
+            // can change usability. The model uses the drawn facts, never selection.
+            for label in [
+                "undated bucket",
+                "undated floor",
+                "allow credits",
+                "mixed causes",
+                "cooldown",
+                "untimed refusal with dated window",
+                "non_quota_block",
+                "workspace",
+                "paid bypass",
+            ] {
+                let mut profile = candidate(&person(1), 1, 100);
+                let mut quota = profile.quota.take().unwrap();
+                quota.windows[0].resets_at_ms = Some(short);
+                let paid = matches!(label, "allow credits" | "paid bypass" | "workspace");
+                if paid {
+                    profile.credit_usage_policy = CreditUsagePolicy::Allow;
+                    quota.credits_unlimited = Some(true);
+                }
+                let cooldown = matches!(label, "cooldown" | "mixed causes" | "allow credits");
+                profile.cooldown_until_ms = cooldown.then_some(last);
+                let floor = matches!(label, "undated floor" | "mixed causes");
+                if floor {
+                    profile.weekly_quota_floor_bps =
+                        Some(WeeklyQuotaFloorBps::try_from(500).unwrap());
+                    quota.windows.push(
+                        QuotaWindow::from_minutes(
+                            10080,
+                            95,
+                            (label == "mixed causes").then_some(other),
+                        )
+                        .unwrap(),
+                    );
+                }
+                let bucket = matches!(label, "undated bucket" | "mixed causes" | "allow credits");
+                if bucket {
+                    quota.buckets.insert(
+                        "model".into(),
+                        BucketQuotaHealth::new(
+                            "model".into(),
+                            Some(100),
+                            None,
+                            (label != "undated bucket").then_some(other),
+                        )
+                        .unwrap(),
+                    );
+                }
+                match label {
+                    "untimed refusal with dated window" | "paid bypass" => {
+                        quota.ordinary_usage_allowed = Some(false)
+                    }
+                    "workspace" => {
+                        quota.rate_limit_reached_type = Some(RateLimitReachedType::SpendLimit);
+                        quota.reset_at_ms = Some(other);
+                    }
+                    "non_quota_block" => match case.draw(gs::integers::<u8>().max_value(5)) {
+                        0 => profile.admin_status = ProfileAdminStatus::Draining,
+                        1 => profile.admin_status = ProfileAdminStatus::Disabled,
+                        2 => profile.admin_status = ProfileAdminStatus::Retired,
+                        3 => profile.principal = PrincipalHealth::SignedOut,
+                        4 => profile.runtime_alive = false,
+                        _ => profile.quota_unavailable = true,
+                    },
+                    _ => {}
+                }
+                profile.quota = Some(quota);
+                let usable = |at| {
+                    !matches!(
+                        label,
+                        "undated floor"
+                            | "undated bucket"
+                            | "non_quota_block"
+                            | "untimed refusal with dated window"
+                    ) && (paid || at >= short)
+                        && (label != "workspace" || (at >= short && at >= other))
+                        && (!cooldown || at >= last)
+                        && (!(floor || bucket) || at >= other)
+                };
+                let expected = if usable(now) {
+                    None
+                } else {
+                    [short, other, last]
+                        .into_iter()
+                        .filter(|&at| usable(at))
+                        .min()
+                };
+                assert_eq!(
+                    profile.earliest_blocking_reset(Some("model"), now),
+                    expected,
+                    "{label}: {profile:?}"
+                );
+                reach.mark(label);
+            }
+        },
+    );
 }

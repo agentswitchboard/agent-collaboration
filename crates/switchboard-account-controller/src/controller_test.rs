@@ -305,8 +305,12 @@ async fn add(ports: &Ports, scope: &ExhaustionScope, key: u8) -> Id {
 
 #[path = "cache_warm_test.rs"]
 mod cache_warm_tests;
+#[path = "live_turn_policy_test.rs"]
+mod live_turn_policy_tests;
 #[path = "pool_status_test.rs"]
 mod pool_status_tests;
+#[path = "quota_refresh_test.rs"]
+mod quota_refresh_tests;
 
 #[path = "harness_binding_test.rs"]
 mod harness_binding_tests;

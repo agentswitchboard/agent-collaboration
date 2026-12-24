@@ -45,7 +45,7 @@ impl KeychainAccess for TemporaryAccess {
 fn temporary_keychain_confines_every_operation_without_user_interaction() {
     let _interaction = SecKeychain::disable_user_interaction().unwrap();
     assert!(!SecKeychain::user_interaction_allowed().unwrap());
-    let dir = tempfile::TempDir::new_in("/private/tmp").unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("switchboard-test.keychain");
     let password = Zeroizing::new(CustodyStoreId::generate(1).unwrap().to_string());
     let mut chain = CreateOptions::new()

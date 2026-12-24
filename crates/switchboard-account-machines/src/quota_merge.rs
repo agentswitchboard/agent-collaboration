@@ -12,9 +12,10 @@ fn same_window(a: &QuotaWindow, b: &QuotaWindow) -> bool {
     a.kind == b.kind && a.window_minutes == b.window_minutes
 }
 
-// A missing window or bucket cannot clear a previously observed exhaustion.
-// Providers without a second window need not invent one to attest recovery.
-fn confirms_recovery(old: &ProfileQuotaHealth, read: &ProfileQuotaHealth) -> bool {
+/// A missing window or bucket cannot clear a previously observed exhaustion.
+/// Providers without a second window need not invent one to attest recovery.
+/// The caller checks sample order before using this evidence.
+pub fn confirms_recovery(old: &ProfileQuotaHealth, read: &ProfileQuotaHealth) -> bool {
     read.ordinary_usage_allowed == Some(true)
         && read.spend_control_reached == Some(false)
         && read.rate_limit_reached_type.is_none()
@@ -51,11 +52,29 @@ pub fn merge_quota_health(
         return (incoming.clone(), vec![]);
     }
 
+    let workspace_limit = matches!(
+        old.rate_limit_reached_type,
+        Some(
+            RateLimitReachedType::AccountQuota
+                | RateLimitReachedType::SpendLimit
+                | RateLimitReachedType::ModelBucket
+        )
+    );
+    let replaces_workspace = workspace_limit
+        && !sparse
+        && incoming.spend_control_reached == Some(false)
+        && incoming
+            .rate_limit_reached_type
+            .is_some_and(can_use_window_reset)
+        && !has_unexplained_refusal(incoming);
     let mut merged = incoming.clone();
     // Account deadlines add up: the later one ends the block. A windowed refusal
     // carries its resets on its windows, so its missing account deadline says nothing.
-    merged.reset_at_ms = old.reset_at_ms.max(incoming.reset_at_ms);
-    let unexplained = has_unexplained_refusal(old) || has_unexplained_refusal(incoming);
+    if !replaces_workspace {
+        merged.reset_at_ms = old.reset_at_ms.max(incoming.reset_at_ms);
+    }
+    let unexplained =
+        (!replaces_workspace && has_unexplained_refusal(old)) || has_unexplained_refusal(incoming);
     let mut refresh = old.rate_limit_reached_type
         == Some(RateLimitReachedType::UntimedOrdinaryQuota)
         && incoming.ordinary_usage_allowed == Some(true);
@@ -63,20 +82,12 @@ pub fn merge_quota_health(
         refresh |= incoming.ordinary_usage_allowed == Some(true);
         merged.ordinary_usage_allowed = Some(false);
     }
-    if old.spend_control_reached == Some(true) {
+    if !replaces_workspace && old.spend_control_reached == Some(true) {
         refresh |= incoming.spend_control_reached == Some(false);
         merged.spend_control_reached = Some(true);
     }
-    if matches!(
-        old.rate_limit_reached_type,
-        Some(
-            RateLimitReachedType::AccountQuota
-                | RateLimitReachedType::SpendLimit
-                | RateLimitReachedType::ModelBucket
-        )
-    ) && incoming.rate_limit_reached_type.is_some()
-    {
-        // A sparse included-quota signal cannot lift a workspace restriction.
+    if workspace_limit && !replaces_workspace && incoming.rate_limit_reached_type.is_some() {
+        // Incomplete reads cannot turn a workspace restriction into paid usage.
         merged.rate_limit_reached_type = old.rate_limit_reached_type;
     } else if old.rate_limit_reached_type.is_some() && incoming.rate_limit_reached_type.is_none() {
         refresh = true;
