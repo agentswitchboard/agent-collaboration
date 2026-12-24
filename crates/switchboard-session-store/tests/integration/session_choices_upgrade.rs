@@ -20,10 +20,6 @@ use switchboard_session_store_contracts::{
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const SERVICE: &str = "019abcde-f001-7a23-8b45-6789abcdef20";
 
-#[expect(
-    clippy::panic_in_result_fn,
-    reason = "The old store must end at the released migration before opening it with current code."
-)]
 async fn write_released_store(path: &Path) -> TestResult {
     let mut db = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
@@ -117,10 +113,6 @@ fn registered_session() -> TestResult<ProviderSessionRecord> {
     })
 }
 
-#[expect(
-    clippy::panic_in_result_fn,
-    reason = "Show the exact registration or visibility that changed on reopen."
-)]
 async fn assert_registrations(
     store: &mut ProviderOperationStore,
     expected: &ProviderSessionRecord,
@@ -181,10 +173,6 @@ async fn assert_registrations(
     Ok(())
 }
 
-#[expect(
-    clippy::panic_in_result_fn,
-    reason = "Compare the full saved prompt and its recovery projection."
-)]
 async fn assert_uncertain_prompt(store: &mut ProviderOperationStore) -> TestResult {
     let operation = OperationId::try_from("019abcde-f001-7a23-8b45-6789abcdef27".to_owned())?;
     let session = target("active-session")?;

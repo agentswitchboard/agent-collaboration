@@ -1,9 +1,4 @@
 //! The last released Central store has no custom program columns.
-#![expect(
-    clippy::unwrap_used,
-    clippy::panic,
-    reason = "Invalid fixture data or a refused registration stops the upgrade at the failing step."
-)]
 use std::sync::Arc;
 
 use central_engine_model::{Context, EngineTime, IdSource};
