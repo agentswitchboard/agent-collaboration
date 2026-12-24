@@ -257,6 +257,20 @@ async fn admit_title(
     }
 }
 
+/// Waits for a title the lane has not read, and leaves it unread for the lane's
+/// loop: `changed` alone would mark it seen, and the lane would never read it.
+/// An error when the lane was retired and its sender dropped.
+async fn newer_title(
+    titles: &mut watch::Receiver<OfferedTitle>,
+) -> Result<(), RouterTitlePublishError> {
+    titles
+        .changed()
+        .await
+        .map_err(|_| RouterTitlePublishError::RegistrationEnded)?;
+    titles.mark_changed();
+    Ok(())
+}
+
 /// While who names the session cannot be read, wait before asking again: a
 /// newer title, or [`LIVE_REGISTRATION_RETRY`] passing. An error when the lane must
 /// end instead, saying why.
@@ -272,8 +286,7 @@ async fn await_owner_retry(
     tokio::select! {
         biased;
         () = stopped.cancelled() => Err(RouterTitlePublishError::ProducerStopped),
-        // An error: the lane was retired and its sender dropped.
-        changed = titles.changed() => changed.map_err(|_| RouterTitlePublishError::RegistrationEnded),
+        newer = newer_title(titles) => newer,
         () = registration.clock.sleep_until(retry) => Ok(()),
     }
 }
@@ -343,7 +356,7 @@ async fn project_titles(
                     if let Err(why) = await_owner_retry(registration, &mut titles, stopped).await {
                         return why;
                     }
-                    unread = Some(titles.borrow_and_update().clone());
+                    unread = Some(offered);
                     continue;
                 }
             }
@@ -405,8 +418,7 @@ async fn await_retry(
     tokio::select! {
         biased;
         () = stopped.cancelled() => Err(RouterTitlePublishError::ProducerStopped),
-        // An error: the lane was retired and its sender dropped.
-        changed = titles.changed() => changed.map_err(|_| RouterTitlePublishError::RegistrationEnded),
+        newer = newer_title(titles) => newer,
         // `None` or an error: the enrollment ended or the message system stopped.
         next = registration.calls.next_registered_link(current.as_ref()) => match next {
             Some(Ok(_)) => Ok(()),

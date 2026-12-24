@@ -19,7 +19,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use workspace_ids::CentralSessionId;
 
 use super::router_title_central_fixture::{
-    TitleCentral, stored, title_producer, until_no_title_lane, untitled,
+    TitleCentral, scheduler_turns, stored, title_producer, until_no_title_lane, untitled,
 };
 use super::router_title_run_fixture::{OneSession, RouterRun};
 
@@ -35,6 +35,9 @@ const SECOND_RENAME_REQUEST: &str = "01a22cde-9655-7901-9dfd-3bd58f3b0e04";
 const HELD_TITLE_TURNS: usize = 10_000;
 /// More than the longest a lane holds a title before asking again who names the session.
 const PAST_OWNER_RETRY: Duration = Duration::from_secs(2);
+
+/// More than the longest a publisher waits for Central to settle its title.
+const PAST_CALL_BUDGET: Duration = Duration::from_secs(16);
 
 /// One registered session on a Mac whose Router keeps a session log.
 struct FencedSession {
@@ -148,6 +151,45 @@ async fn a_provider_title_replaces_a_rename_neither_in_flight_nor_after_central_
     session.fixture.close().await;
 }
 
+/// Wrong behavior rejected: a rename that arrives while the lane waits to retry an earlier one
+/// is never read, so Central is given the earlier title and the lane leaves.
+#[tokio::test]
+async fn a_second_rename_made_while_central_is_away_is_the_one_central_stores() {
+    // Arrange
+    let mut session = FencedSession::start(
+        "router-title-fence-superseded",
+        "019f0000-0000-7000-8000-00000000d165",
+    )
+    .await;
+    let run = session.first_run().await;
+    session.fixture.take_link_down().await;
+
+    // Act
+    session.rename(&run, RENAME_REQUEST, RENAMED).await;
+    {
+        // A rename its lane never reads is answered only once its call budget passes.
+        let second = session.rename(&run, SECOND_RENAME_REQUEST, RENAMED_AGAIN);
+        tokio::pin!(second);
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut second => break,
+                () = scheduler_turns(HELD_TITLE_TURNS) => {
+                    session.fixture.clock.advance(PAST_CALL_BUDGET).unwrap();
+                }
+            }
+        }
+    }
+    session.fixture.bring_link_up().await;
+    until_no_title_lane(title_producer(&run.supervisor), &session.target).await;
+    let at_central = session.title_at_central().await;
+    run.stop().await;
+
+    // Assert: the second title carries the lane's second number.
+    assert_eq!(at_central, stored(RENAMED_AGAIN, 2));
+    session.fixture.close().await;
+}
+
 /// Wrong behavior rejected: the fence lives only in memory, so the first provider title after
 /// a Router restart replaces the person's; or it then refuses the person's next rename.
 #[tokio::test]
@@ -249,9 +291,7 @@ async fn a_provider_title_waits_while_the_log_cannot_say_who_named_the_session()
             .observe_provider_title(target, Some(PROVIDER_TITLE))
             .unwrap();
     }
-    for _ in 0..HELD_TITLE_TURNS {
-        tokio::task::yield_now().await;
-    }
+    scheduler_turns(HELD_TITLE_TURNS).await;
     let both_held = producer.has_title_lane(&session.target) && producer.has_title_lane(&unrenamed);
     let renamed_while_held = session.title_at_central().await;
     let unrenamed_while_held = session.fixture.stored_title(&unrenamed_id).await;

@@ -383,7 +383,7 @@ impl TitleCentral {
     }
 }
 
-async fn scheduler_turns(turns: usize) {
+pub(super) async fn scheduler_turns(turns: usize) {
     for _ in 0..turns {
         tokio::task::yield_now().await;
     }
