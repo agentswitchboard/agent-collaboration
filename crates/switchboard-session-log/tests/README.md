@@ -14,8 +14,8 @@ variant, one forced group's atomicity,
 restart repair (which recovers a cut draft as cut, with its full size),
 the approval view merger, and the title reads: one session's title and the
 titles owed to Central cost the same SQLite steps beside 100 or 5,000 others,
-the owed ones are read through their partial index, and a damaged title row
-is refused.
+the owed ones are read through their partial index, and a damaged title row,
+or a stored title Central could never take, is refused.
 
 The draft cut's marker and full size were added by their own migration
 (`20261208000000_session_log_draft_cut.sql`), so the kept version 1 log file

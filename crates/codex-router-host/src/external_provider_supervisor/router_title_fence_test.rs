@@ -5,33 +5,29 @@
 //!
 //! Waits are bounded by attempts, never by wall-clock time.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
-use collaboration_protocol::{ProviderIdentity, SessionRef};
-use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+use fleet_identity_protocol::SessionTitle;
 use switchboard_session_calls::CommandEnding;
-use switchboard_session_events::{ProviderSessionEventHub, session_log_input, session_log_key};
-use switchboard_session_registration::{
-    ManualTitleCheck, ManualTitleOwnership, SessionTitleProducer,
-};
-use switchboard_session_store::ProviderOperationStore;
-use tokio::sync::{Mutex, mpsc, watch};
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
-use workspace_ids::CentralSessionId;
+use switchboard_session_log::{SESSION_TITLE_MAX_BYTES, validate_session_title};
+use switchboard_session_payloads::CommandRefusalCode;
 
 use super::router_title_central_fixture::{
-    TitleCentral, scheduler_turns, stored, title_producer, until_no_title_lane, untitled,
+    scheduler_turns, stored, title_producer, until_no_title_lane, untitled,
 };
-use super::router_title_run_fixture::{OneSession, RouterRun};
+use super::router_title_fence_fixture::{FencedSession, HeldOwnerAnswer};
+use super::router_title_run_fixture::RouterRun;
 
 const RENAMED: &str = "Named by a person";
 const RENAMED_AGAIN: &str = "Named again by a person";
 const PROVIDER_TITLE: &str = "Named by the harness";
 const LATER_PROVIDER_TITLE: &str = "Named later by the harness";
-const FIRST_RUN: &str = "01a22cde-9655-7901-9dfd-3bd58f3b0e01";
 const RESTARTED_RUN: &str = "01a22cde-9655-7901-9dfd-3bd58f3b0e02";
+const SECOND_RESTARTED_RUN: &str = "01a22cde-9655-7901-9dfd-3bd58f3b0e05";
 const RENAME_REQUEST: &str = "01a22cde-9655-7901-9dfd-3bd58f3b0e03";
 const SECOND_RENAME_REQUEST: &str = "01a22cde-9655-7901-9dfd-3bd58f3b0e04";
+const THIRD_RENAME_REQUEST: &str = "01a22cde-9655-7901-9dfd-3bd58f3b0e06";
+const FOURTH_RENAME_REQUEST: &str = "01a22cde-9655-7901-9dfd-3bd58f3b0e07";
 /// Scheduler turns a held title is watched for before it counts as held.
 const HELD_TITLE_TURNS: usize = 10_000;
 /// More than the longest a lane holds a title before asking again who names the session.
@@ -39,110 +35,6 @@ const PAST_OWNER_RETRY: Duration = Duration::from_secs(2);
 
 /// More than the longest a publisher waits for Central to settle its title.
 const PAST_CALL_BUDGET: Duration = Duration::from_secs(16);
-
-/// One registered session on a Mac whose Router keeps a session log.
-struct FencedSession {
-    fixture: TitleCentral,
-    store: Arc<Mutex<ProviderOperationStore>>,
-    target: SessionRef,
-    central_id: CentralSessionId,
-    directory: Arc<OneSession>,
-    log_path: PathBuf,
-}
-
-impl FencedSession {
-    async fn start(name: &str, grant_request: &str) -> Self {
-        let fixture = TitleCentral::start(name, grant_request).await;
-        let store = fixture.open_store().await;
-        let (target, central_id) = fixture.register_session(&store, name).await;
-        let board = ProviderIdentity::session_to_board(&target).unwrap();
-        let directory = Arc::new(OneSession::listing(&session_log_key(&board)));
-        let log_path = fixture.root().join("session-log.sqlite");
-        Self {
-            fixture,
-            store,
-            target,
-            central_id,
-            directory,
-            log_path,
-        }
-    }
-
-    /// The Router's first run, whose log knows the session.
-    async fn first_run(&self) -> RouterRun {
-        let run = RouterRun::start(
-            &self.fixture,
-            &self.store,
-            &self.log_path,
-            &self.directory,
-            FIRST_RUN,
-        )
-        .await;
-        let board = ProviderIdentity::session_to_board(&self.target).unwrap();
-        run.writer
-            .ensure_session(&session_log_input(&board))
-            .await
-            .unwrap();
-        run
-    }
-
-    async fn rename(&self, run: &RouterRun, request: &str, title: &str) {
-        let ending = run.rename(&self.fixture, request, title).await;
-        assert!(
-            matches!(&ending, CommandEnding::Renamed { title: named, .. } if named == title),
-            "{ending:?}"
-        );
-    }
-
-    /// The harness names the session `title` in `run`; waits until no lane is left to send it.
-    async fn provider_names(&self, run: &RouterRun, title: &str) {
-        let producer = title_producer(&run.supervisor);
-        producer
-            .observe_provider_title(&self.target, Some(title))
-            .unwrap();
-        until_no_title_lane(producer, &self.target).await;
-    }
-
-    /// Stores `number` as the event number of the log's one title, whatever it is; returns the
-    /// one it replaced.
-    async fn replace_title_event_number(&self, number: &str) -> String {
-        let options = SqliteConnectOptions::new().filename(&self.log_path);
-        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
-        let replaced =
-            sqlx::query_scalar("SELECT CAST(title_event_number AS TEXT) FROM session_titles")
-                .fetch_one(&mut connection)
-                .await
-                .unwrap();
-        let changed = sqlx::query("UPDATE session_titles SET title_event_number = ?")
-            .bind(number)
-            .execute(&mut connection)
-            .await
-            .unwrap();
-        assert_eq!(changed.rows_affected(), 1);
-        connection.close().await.unwrap();
-        replaced
-    }
-
-    /// The supervisor to shut down at the end, and a title producer whose lanes ask `renames`.
-    async fn producer_asking(
-        &self,
-        renames: &Arc<HeldOwnerAnswer>,
-    ) -> (Arc<crate::ExternalProviderSupervisor>, SessionTitleProducer) {
-        let hub = ProviderSessionEventHub::new(Arc::clone(&self.store), self.fixture.clock.clone());
-        let (supervisor, registrar) = self
-            .fixture
-            .unstarted_supervisor(Arc::clone(&self.store), hub)
-            .await;
-        let producer =
-            SessionTitleProducer::new(registrar, TaskTracker::new(), CancellationToken::new())
-                .with_manual_title_ownership(Arc::clone(renames) as Arc<dyn ManualTitleOwnership>);
-        (supervisor, producer)
-    }
-
-    async fn title_at_central(&self) -> Vec<Vec<central_storage::SqlValue>> {
-        self.fixture.stored_title(&self.central_id).await
-    }
-}
 
 /// Wrong behavior rejected: a provider title seen while a rename is still owed takes the
 /// rename's place in the lane, or one seen after Central stored the rename replaces it there;
@@ -473,43 +365,153 @@ async fn a_provider_title_waits_while_the_sessions_title_row_is_damaged() {
     session.fixture.close().await;
 }
 
-/// Answers whether a person named the session with what the test gives, in order, waiting for it.
-struct HeldOwnerAnswer {
-    asked: watch::Sender<usize>,
-    given: mpsc::UnboundedSender<bool>,
-    answers: Mutex<mpsc::UnboundedReceiver<bool>>,
-}
-
-impl Default for HeldOwnerAnswer {
-    fn default() -> Self {
-        let (given, answers) = mpsc::unbounded_channel();
-        Self {
-            asked: watch::Sender::new(0),
-            given,
-            answers: Mutex::new(answers),
-        }
+/// Wrong behavior rejected: the log's title rule and the one Central's wire enforces drift apart,
+/// so a rename is accepted that Central can never take, or one it would take is refused.
+#[test]
+fn the_logs_title_rule_is_centrals() {
+    assert_eq!(
+        SESSION_TITLE_MAX_BYTES,
+        fleet_identity_protocol::SESSION_TITLE_MAX_BYTES
+    );
+    for (title, taken) in [
+        ("a".to_owned(), true),
+        ("a".repeat(1_024), true),
+        ("é".repeat(512), true),
+        ("a".repeat(1_025), false),
+        (format!("{}é", "a".repeat(1_023)), false),
+        (String::new(), false),
+        ("\0".to_owned(), false),
+        ("a\0b".to_owned(), false),
+    ] {
+        let bytes = title.len();
+        assert_eq!(
+            validate_session_title(&title).is_ok(),
+            taken,
+            "{bytes} bytes"
+        );
+        assert_eq!(
+            SessionTitle::try_from(title).is_ok(),
+            taken,
+            "{bytes} bytes"
+        );
     }
 }
 
-impl HeldOwnerAnswer {
-    async fn until_asked(&self, times: usize) {
-        self.asked
-            .subscribe()
-            .wait_for(|asked| *asked >= times)
-            .await
+/// Wrong behavior rejected: a rename Central can never take is answered `Renamed`, or replaces
+/// the earlier title in the log or at Central; or the longest title Central takes is refused.
+#[tokio::test]
+async fn a_rename_central_could_never_take_is_refused_and_central_keeps_the_earlier_one() {
+    // Arrange
+    let session = FencedSession::start(
+        "router-title-fence-limit",
+        "019f0000-0000-7000-8000-00000000d168",
+    )
+    .await;
+    let run = session.first_run().await;
+    let longest = "é".repeat(SESSION_TITLE_MAX_BYTES / 2);
+    session.rename(&run, RENAME_REQUEST, &longest).await;
+    let at_limit = session.title_at_central().await;
+
+    // Act
+    let too_long = run
+        .rename(
+            &session.fixture,
+            SECOND_RENAME_REQUEST,
+            &format!("{longest}a"),
+        )
+        .await;
+    let with_nul = run
+        .rename(&session.fixture, THIRD_RENAME_REQUEST, "a\0b")
+        .await;
+    run.service.publish_pending_titles().await;
+    let after_refusals = session.title_at_central().await;
+    session
+        .rename(&run, FOURTH_RENAME_REQUEST, RENAMED_AGAIN)
+        .await;
+    let after_valid_rename = session.title_at_central().await;
+    run.stop().await;
+
+    // Assert
+    assert_eq!(at_limit, stored(&longest, 1));
+    for refused in [too_long, with_nul] {
+        assert!(
+            matches!(
+                refused,
+                CommandEnding::Refused {
+                    reason: CommandRefusalCode::ContentUnsupported,
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(after_refusals, stored(&longest, 1));
+    assert_eq!(after_valid_rename, stored(RENAMED_AGAIN, 2));
+    session.fixture.close().await;
+}
+
+/// Wrong behavior rejected: a stored title Central could never take counts as a person's title or
+/// as none, so the provider's title is dropped or sent; or the person's next rename cannot
+/// replace it.
+#[tokio::test]
+async fn a_stored_title_central_could_never_take_holds_provider_titles_until_the_next_rename() {
+    // Arrange
+    let session = FencedSession::start(
+        "router-title-fence-untakeable",
+        "019f0000-0000-7000-8000-00000000d169",
+    )
+    .await;
+    let first = session.first_run().await;
+    session.rename(&first, RENAME_REQUEST, RENAMED).await;
+    first.stop().await;
+    let mut central_title = stored(RENAMED, 1);
+
+    for (untakeable, run, request, renamed, number) in [
+        (
+            "a".repeat(1_025),
+            RESTARTED_RUN,
+            SECOND_RENAME_REQUEST,
+            RENAMED_AGAIN,
+            2,
+        ),
+        (
+            "a\0b".to_owned(),
+            SECOND_RESTARTED_RUN,
+            THIRD_RENAME_REQUEST,
+            RENAMED,
+            3,
+        ),
+    ] {
+        session.overwrite_stored_title(&untakeable).await;
+        let restarted = RouterRun::start(
+            &session.fixture,
+            &session.store,
+            &session.log_path,
+            &session.directory,
+            run,
+        )
+        .await;
+        let producer = title_producer(&restarted.supervisor);
+
+        // Act 1: the harness names the session while its stored title cannot be read.
+        producer
+            .observe_provider_title(&session.target, Some(PROVIDER_TITLE))
             .unwrap();
-    }
+        scheduler_turns(HELD_TITLE_TURNS).await;
+        let held = producer.has_title_lane(&session.target);
+        let while_untakeable = session.title_at_central().await;
 
-    fn answer(&self, renamed: bool) {
-        self.given.send(renamed).unwrap();
-    }
-}
+        // Act 2: the person renames it again.
+        session.rename(&restarted, request, renamed).await;
+        until_no_title_lane(producer, &session.target).await;
+        let after_rename = session.title_at_central().await;
+        restarted.stop().await;
 
-impl ManualTitleOwnership for HeldOwnerAnswer {
-    fn has_manual_title<'call>(&'call self, _target: &'call SessionRef) -> ManualTitleCheck<'call> {
-        Box::pin(async {
-            self.asked.send_modify(|asked| *asked += 1);
-            Ok(self.answers.lock().await.recv().await.unwrap())
-        })
+        // Assert
+        assert!(held, "the title is kept until the stored one can be read");
+        assert_eq!(while_untakeable, central_title);
+        central_title = stored(renamed, number);
+        assert_eq!(after_rename, central_title);
     }
+    session.fixture.close().await;
 }

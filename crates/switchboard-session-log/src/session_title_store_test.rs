@@ -9,7 +9,7 @@ use std::sync::{
 
 use sqlx::Row;
 
-use super::UNPUBLISHED_TITLES;
+use super::{SESSION_TITLE_MAX_BYTES, UNPUBLISHED_TITLES};
 use crate::{
     SessionLogEventPayload, SessionLogGroupMember, SessionLogKey, SessionLogStore,
     SessionLogStoreError, StoredTitle,
@@ -240,4 +240,61 @@ async fn a_damaged_title_row_is_refused() {
         matches!(owed, Err(SessionLogStoreError::Store { .. })),
         "{owed:?}"
     );
+}
+
+/// Writes `title` over the log's one stored title, as no rename could.
+async fn overwrite_stored_title(store: &mut SessionLogStore, title: &str) {
+    let changed = sqlx::query("UPDATE session_titles SET title = ?")
+        .bind(title)
+        .execute(&mut store.connection)
+        .await
+        .expect("overwritten title");
+    assert_eq!(changed.rows_affected(), 1);
+}
+
+/// Wrong behavior rejected: a stored title Central could never take is read as a person's title,
+/// which then outranks every provider title and is offered to Central for ever; or the longest
+/// title Central takes is refused.
+#[tokio::test]
+async fn a_stored_title_is_read_only_when_central_could_take_it() {
+    // Arrange
+    let (_folder, mut store, key) = store_with_session("renamed").await;
+    rename(&mut store, &key).await;
+    let longest = "é".repeat(SESSION_TITLE_MAX_BYTES / 2);
+    assert_eq!(longest.len(), 1_024);
+
+    // Act and assert: the longest title is read by both reads.
+    overwrite_stored_title(&mut store, &longest).await;
+    let one = store.latest_title(&key).await.expect("longest title");
+    let owed = store.unpublished_titles().await.expect("longest title");
+    assert_eq!(one.map(|title| title.title), Some(longest.clone()));
+    assert_eq!(
+        owed.into_iter()
+            .map(|title| title.title)
+            .collect::<Vec<_>>(),
+        [longest]
+    );
+
+    // Act and assert: every title outside the rule is refused by both reads.
+    for refused in [
+        String::new(),
+        "a".repeat(1_025),
+        // One character crosses the limit: 1,023 bytes, then two more.
+        format!("{}é", "a".repeat(1_023)),
+        "Before\0after".to_owned(),
+    ] {
+        overwrite_stored_title(&mut store, &refused).await;
+        let one = store.latest_title(&key).await;
+        let owed = store.unpublished_titles().await;
+        assert!(
+            matches!(one, Err(SessionLogStoreError::InvalidRow("title"))),
+            "{} bytes: {one:?}",
+            refused.len()
+        );
+        assert!(
+            matches!(owed, Err(SessionLogStoreError::InvalidRow("title"))),
+            "{} bytes: {owed:?}",
+            refused.len()
+        );
+    }
 }

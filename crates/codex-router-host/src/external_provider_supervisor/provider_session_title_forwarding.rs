@@ -128,6 +128,10 @@ mod router_title_central_fixture;
 mod router_title_run_fixture;
 
 #[cfg(test)]
+#[path = "router_title_fence_fixture.rs"]
+mod router_title_fence_fixture;
+
+#[cfg(test)]
 #[path = "router_title_fence_test.rs"]
 mod router_title_fence_tests;
 

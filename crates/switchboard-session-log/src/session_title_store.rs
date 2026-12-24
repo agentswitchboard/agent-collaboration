@@ -5,6 +5,20 @@ use sqlx::{Row, sqlite::SqliteRow};
 
 use crate::{SessionLogKey, SessionLogStore, SessionLogStoreError, session_rows::stored_count};
 
+/// The most UTF-8 bytes one title may carry, as Central's list takes it (R57, R75).
+pub const SESSION_TITLE_MAX_BYTES: usize = 1024;
+
+/// Refuses a title Central's list could never take: a title is 1 to
+/// [`SESSION_TITLE_MAX_BYTES`] UTF-8 bytes without NUL. The rule is
+/// `fleet_identity_protocol::SessionTitle`'s, which this layer may not depend on; the Host's
+/// tests hold the two together.
+pub fn validate_session_title(title: &str) -> Result<(), SessionLogStoreError> {
+    if title.is_empty() || title.len() > SESSION_TITLE_MAX_BYTES || title.contains('\0') {
+        return Err(SessionLogStoreError::InvalidRow("title"));
+    }
+    Ok(())
+}
+
 /// The Router's own title for a session (R75), and which title event Central last matched.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoredTitle {
@@ -33,14 +47,16 @@ const UNPUBLISHED_TITLES: &str = "\
        OR titles.central_published_event_number != titles.title_event_number \
     ORDER BY titles.title_row_id";
 
-/// Reads one title row by column name; a column that does not hold its type is refused.
+/// Reads one title row by column name; a column that does not hold its type, or a title Central
+/// could never take, is refused.
 fn stored_title(row: &SqliteRow) -> Result<StoredTitle, SessionLogStoreError> {
     let session_key: String = row
         .try_get("session_key")
         .map_err(SessionLogStoreError::from_sqlx)?;
-    let title = row
+    let title: String = row
         .try_get("title")
         .map_err(SessionLogStoreError::from_sqlx)?;
+    validate_session_title(&title)?;
     let title_event_number = row
         .try_get("title_event_number")
         .map_err(SessionLogStoreError::from_sqlx)?;
