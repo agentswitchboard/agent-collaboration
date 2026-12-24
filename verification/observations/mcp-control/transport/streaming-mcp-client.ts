@@ -58,7 +58,9 @@ const toolResultSchema = z.object({
 
 export class StreamingMcpClient {
   readonly endpoint: URL;
-  constructor(endpoint: string) {
+  readonly #bearerToken: string | undefined;
+  constructor(endpoint: string, bearerToken?: string) {
+    this.#bearerToken = bearerToken;
     this.endpoint = new URL(endpoint);
     if (
       this.endpoint.hostname !== "127.0.0.1" ||
@@ -134,6 +136,9 @@ export class StreamingMcpClient {
         redirect: "error",
         signal: AbortSignal.any(signals),
         headers: {
+          ...(this.#bearerToken === undefined
+            ? {}
+            : { Authorization: `Bearer ${this.#bearerToken}` }),
           "Content-Type": "application/json",
           Accept: "application/json, text/event-stream",
           "MCP-Protocol-Version": PROTOCOL_VERSION,

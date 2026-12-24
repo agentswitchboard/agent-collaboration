@@ -55,6 +55,31 @@ export const section: LedgerSection = {
   root: "crates/codex-router-debug-hosts",
   files: [
     {
+      file: `${R}authenticated-provider-debug-host.rs`,
+      disposition: { kind: "none" },
+      note: "Launches an authenticated collaboration runtime and optional proxy. Uses typed Host startup APIs.",
+    },
+    {
+      file: `${R}authenticated_provider_debug_host/launch_options.rs`,
+      disposition: { kind: "none" },
+      note: "CLI flags and private provider command metadata.",
+    },
+    {
+      file: `${R}authenticated_provider_debug_host/host_context.rs`,
+      disposition: { kind: "none" },
+      note: "Private enrollment and readiness records for launcher restart.",
+    },
+    {
+      file: `${R}authenticated_provider_debug_host/local_central_stack.rs`,
+      disposition: { kind: "none" },
+      note: "Local Central provisioning, grant and owner approval fixture calls. No direct harness wire sends.",
+    },
+    {
+      file: `${R}authenticated_provider_debug_host/fixture_keychain.rs`,
+      disposition: { kind: "none" },
+      note: "File-backed test key custody.",
+    },
+    {
       file: `${R}automation-debug-host.rs`,
       disposition: { kind: "none" },
       note: "acceptance Host launcher; DebugHostContext serde (37-53) is the harness's own run-directory marker file (debug-host-context.json, 328-438), not a message; writes a TOML profile (216-223) and starts the Host",

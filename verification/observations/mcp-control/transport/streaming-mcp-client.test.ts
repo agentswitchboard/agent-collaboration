@@ -238,3 +238,25 @@ test("an answer naming another request cannot match the generated UUIDv7", async
     },
   );
 });
+
+test("only the authenticated client sends the bearer on the wire", async () => {
+  const received: (string | undefined)[] = [];
+  await withServer(
+    (id, response, request) => {
+      received.push(request.headers.authorization);
+      response.setHeader("content-type", "application/json");
+      response.end(encode(toolAnswer(id, {})));
+    },
+    async (client) => {
+      const authenticated = new StreamingMcpClient(client.endpoint.href, "fixture-secret");
+      assert.equal(JSON.stringify(authenticated).includes("fixture-secret"), false);
+      for (const connection of [client, authenticated]) {
+        assert.equal(
+          (await connection.callTool("conversation_create", {}, { timeoutMs: 2000 })).kind,
+          "answered",
+        );
+      }
+    },
+  );
+  assert.deepEqual(received, [undefined, "Bearer fixture-secret"]);
+});

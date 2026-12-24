@@ -4,7 +4,18 @@
 // nothing, so it has zero Host, provider or model effects.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import { z } from "zod";
@@ -72,10 +83,12 @@ export const controlCaseSchema = z.enum([
 // own foreground Host, each the manifest entry of that name. Never inferred from a path.
 const hostKindSchema = z.enum([
   "automationDebugHost",
+  "authenticatedProviderDebugHost",
   "foregroundRouterHost",
   "providerOnlyFixtureHost",
 ]);
 const MANIFEST_ENTRY: Readonly<Record<z.infer<typeof hostKindSchema>, string>> = {
+  authenticatedProviderDebugHost: "authenticated-provider-debug-host",
   automationDebugHost: "automation-debug-host",
   foregroundRouterHost: "codex-router",
   providerOnlyFixtureHost: "provider-only-debug-host",
@@ -102,6 +115,7 @@ export const controlPlanSchema = z.strictObject({
   // The automation Host's prepared-context marker, which names its provider launch.
   hostContext: absolutePath.nullable(),
   router: artifactSchema,
+  bearerTokenPath: absolutePath.optional(),
   serviceDirectory: absolutePath,
   expectedServiceId: z.uuid(),
   expectedServiceEpoch: z.uuid(),
@@ -202,6 +216,12 @@ const sha256File = (path: string): string =>
 
 /** Every declared identity, checked without contacting the Host. Throws on the first mismatch. */
 export function checkControlPlan(plan: ControlPlan, now: Date): CheckedTarget {
+  if (plan.host.kind === "authenticatedProviderDebugHost") {
+    if (plan.bearerTokenPath === undefined)
+      throw new Error("authenticated Host requires its bearer");
+    checkAutomationContext(plan);
+  }
+  if (plan.bearerTokenPath !== undefined) readPrivateBearer(plan.bearerTokenPath);
   checkSessionControlDeclaration(plan);
   checkSource(plan);
   checkContinuationDeclaration(plan);
@@ -273,7 +293,13 @@ function checkNormalArtifacts(plan: ControlPlan): void {
   const manifest = manifestSchema.parse(decode(readFileSync(plan.buildManifest, "utf8")));
   if (manifest.source_commit !== plan.sourceHead)
     throw new Error("the build manifest is for another source");
-  if (manifest.test_guard_features.length > 0)
+  if (plan.host.kind === "authenticatedProviderDebugHost") {
+    if (
+      manifest.test_guard_features.length !== 1 ||
+      manifest.test_guard_features[0] !== "local-central-debug-host"
+    )
+      throw new Error("unexpected authenticated Host test guard features");
+  } else if (manifest.test_guard_features.length > 0)
     throw new Error("the build manifest is not a normal build: it enables test guard features");
   const sameArtifact = (
     entry: { path: string; sha256: string } | undefined,
@@ -398,7 +424,8 @@ function checkSessionControlDeclaration(plan: ControlPlan): void {
     plan.peer.kind === "controlled" ||
     (!fixture &&
       plan.host.kind !== "foregroundRouterHost" &&
-      plan.host.kind !== "automationDebugHost")
+      plan.host.kind !== "automationDebugHost" &&
+      plan.host.kind !== "authenticatedProviderDebugHost")
   )
     throw new Error("declare one session-control case on its own gated Host connection");
   if (
@@ -429,7 +456,7 @@ function checkSessionControlDeclaration(plan: ControlPlan): void {
       plan.endpointId !== "cursor-local")
   )
     throw new Error("the silence observation requires the reopened Cursor saved-mode case");
-  checkAutomationContext(plan);
+  if (plan.host.kind !== "authenticatedProviderDebugHost") checkAutomationContext(plan);
   if (
     control.restart?.phase === "seed" &&
     (dirname(control.restart.record) !== plan.evidence || existsSync(control.restart.record))
@@ -466,7 +493,86 @@ function checkSessionControlDeclaration(plan: ControlPlan): void {
   }
 }
 
+export function readPrivateBearer(path: string, home = homedir()): string {
+  for (const name of [".codex-router", ".codex-router-debug"]) {
+    const root = join(home, name);
+    if (path === root || path.startsWith(root + sep))
+      throw new Error("bearer inside a shared Router home");
+  }
+  const stat = lstatSync(path);
+  if (
+    !stat.isFile() ||
+    stat.nlink !== 1 ||
+    stat.uid !== process.getuid?.() ||
+    (stat.mode & 0o7777) !== 0o600 ||
+    realpathSync(path) !== path
+  )
+    throw new Error("expected canonical private bearer file");
+  const descriptor = openSync(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const opened = fstatSync(descriptor);
+    if (
+      opened.ino !== stat.ino ||
+      opened.dev !== stat.dev ||
+      opened.mode !== stat.mode ||
+      opened.uid !== stat.uid ||
+      opened.nlink !== 1
+    )
+      throw new Error("private bearer changed during admission");
+    const token = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(descriptor)).trim();
+    if (!/^[\x21-\x7e]+$/.test(token)) throw new Error("invalid bearer file");
+    return token;
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+export const authenticatedContextSchema = z
+  .object({
+    kind: z.literal("debugHostPrepared"),
+    hostPid: z.number().int().positive(),
+    runDirectory: absolutePath,
+    serviceDirectory: absolutePath,
+    workspace: absolutePath,
+    routerRoot: absolutePath,
+    parentSessionId: z.literal("route-a-parent"),
+    parentEndpointId: z.enum(["claude-local", "cursor-local"]),
+    sessionBearerTokenPath: absolutePath,
+  })
+  .refine(
+    (ctx) =>
+      ctx.serviceDirectory === join(ctx.runDirectory, "agent-communication") &&
+      ctx.routerRoot === join(ctx.runDirectory, "router-root") &&
+      ctx.workspace === join(ctx.runDirectory, "agent-workspace") &&
+      dirname(ctx.sessionBearerTokenPath) === join(ctx.routerRoot, "mcp-tokens"),
+    "invalid private Host layout",
+  );
+
 function checkAutomationContext(plan: ControlPlan): void {
+  if (plan.host.kind === "authenticatedProviderDebugHost") {
+    if (plan.hostContext === null) throw new Error("missing authenticated Host context");
+    const binding = authenticatedContextSchema.parse(
+      JSON.parse(readFileSync(plan.hostContext, "utf8")),
+    );
+    if (
+      binding.hostPid !== plan.host.pid ||
+      binding.serviceDirectory !== plan.serviceDirectory ||
+      binding.workspace !== plan.workingDirectory ||
+      binding.sessionBearerTokenPath !== plan.bearerTokenPath ||
+      plan.hostContext !== join(binding.runDirectory, "debug-host-context.json") ||
+      [plan.actor, plan.approver].some(
+        (actor) =>
+          actor.kind !== "session" ||
+          actor.session.endpoint.serviceId !== plan.expectedServiceId ||
+          actor.session.endpoint.endpointId !== binding.parentEndpointId ||
+          actor.session.sessionId !== binding.parentSessionId,
+      )
+    )
+      throw new Error("authenticated Host context differs from the plan");
+  }
   if (plan.host.kind === "automationDebugHost") {
     if (plan.hostContext === null)
       throw new Error("the automation Host needs its prepared context");
@@ -495,7 +601,8 @@ function checkHostAdmissionSmoke(
 ): void {
   if (
     plan.endpointId !== "claude-local" ||
-    plan.host.kind !== "automationDebugHost" ||
+    (plan.host.kind !== "automationDebugHost" &&
+      plan.host.kind !== "authenticatedProviderDebugHost") ||
     plan.peer.kind !== "provider" ||
     control.savedMode !== "plan" ||
     control.restore !== "load"

@@ -7,6 +7,29 @@ use super::{
     harness_stage_policy::CRATES_IO,
 };
 
+const DEBUG_HOSTS: &str = "codex-router-debug-hosts";
+const LOCAL_CENTRAL: &str = "local-central-debug-host";
+
+fn gated_fixture(features: &std::collections::BTreeMap<String, Vec<String>>, alias: &str) -> bool {
+    let activation = format!("dep:{alias}");
+    // Cargo only accepts dep:name for optional dependencies. Require the explicit
+    // edge and reject alternate routes, including weak forwarding and aliases.
+    features
+        .get(LOCAL_CENTRAL)
+        .is_some_and(|entries| entries.contains(&activation))
+        && features.iter().all(|(name, entries)| {
+            entries.iter().all(|entry| {
+                (entry == &activation && name == LOCAL_CENTRAL)
+                    || (entry != &activation
+                        && entry != alias
+                        && entry != LOCAL_CENTRAL
+                        && !entry
+                            .split_once('/')
+                            .is_some_and(|(target, _)| target.trim_end_matches('?') == alias))
+            })
+        })
+}
+
 const CLIENT: &str = "central-link-client";
 const DRIVER: &str = "switchboard-central-link";
 const RUN_GATE: &str = "switchboard-run-gate";
@@ -326,6 +349,32 @@ fn test_constructor_scope(
         // Central's native host tests run the Router's real link client against their own
         // sign-in harness (sessions/DEL-23), so they may enable the link's loopback
         // constructor as a dev edge; nothing else of the real-Central test crate's is open.
+        if package.name == DEBUG_HOSTS
+            && matches!(
+                dependency.name.as_str(),
+                DRIVER | MESSAGE_SYSTEM | ENROLLMENT_STORE
+            )
+            && dependency.kind.unwrap_or(DependencyKind::Normal) == DependencyKind::Normal
+            && dependency.features == ["test-support"]
+            && declared_source_is_exact(
+                metadata,
+                dependency,
+                workspace(
+                    match dependency.name.as_str() {
+                        DRIVER => DRIVER,
+                        MESSAGE_SYSTEM => MESSAGE_SYSTEM,
+                        _ => ENROLLMENT_STORE,
+                    },
+                    &["test-support"],
+                ),
+            )
+            && gated_fixture(
+                &package.package_features,
+                dependency.rename.as_deref().unwrap_or(&dependency.name),
+            )
+        {
+            continue;
+        }
         let journey_dev = package.name == TOKIO_CENTRAL
             && dependency.name == DRIVER
             && dependency.kind == Some(DependencyKind::Dev);

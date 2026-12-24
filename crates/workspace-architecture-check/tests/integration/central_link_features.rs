@@ -8,7 +8,10 @@ use std::{
 
 use serde::Deserialize;
 
-use super::{CLIENT, DRIVER, ENROLLMENT_STORE, HOST, MESSAGE_SYSTEM, REAL_TEST, TOKIO_CENTRAL};
+use super::{
+    CLIENT, DEBUG_HOSTS, DRIVER, ENROLLMENT_STORE, HOST, MESSAGE_SYSTEM, REAL_TEST, TOKIO_CENTRAL,
+    gated_fixture,
+};
 
 const LOOPBACK: &str = "test-support";
 
@@ -52,6 +55,7 @@ struct FeatureMetadata {
 
 #[derive(Deserialize)]
 struct FeaturePackage {
+    publish: Option<Vec<String>>,
     id: String,
     name: String,
     features: BTreeMap<String, Vec<String>>,
@@ -60,6 +64,8 @@ struct FeaturePackage {
 
 #[derive(Deserialize)]
 struct FeatureDependency {
+    #[serde(default)]
+    optional: bool,
     name: String,
     rename: Option<String>,
     kind: Option<super::DependencyKind>,
@@ -117,18 +123,36 @@ fn check_declared_activation(metadata: &FeatureMetadata) -> Result<(), FeaturePo
         .iter()
         .filter(|package| metadata.workspace_members.contains(&package.id))
     {
-        for dependency in owner
-            .dependencies
-            .iter()
-            .filter(|dependency| dependency.name == DRIVER)
-        {
+        for dependency in owner.dependencies.iter().filter(|dependency| {
+            matches!(
+                dependency.name.as_str(),
+                DRIVER | ENROLLMENT_STORE | MESSAGE_SYSTEM
+            )
+        }) {
+            let alias = dependency.rename.as_deref().unwrap_or(&dependency.name);
+            if owner.name == DEBUG_HOSTS {
+                if owner.publish.as_ref().is_some_and(Vec::is_empty)
+                    && dependency.optional
+                    && dependency.kind.unwrap_or(super::DependencyKind::Normal)
+                        == super::DependencyKind::Normal
+                    && dependency.features == [LOOPBACK]
+                    && gated_fixture(&owner.features, alias)
+                {
+                    continue;
+                }
+                return Err(FeaturePolicyError::DeclaredLoopback(owner.name.clone()));
+            }
+            if dependency.name != DRIVER {
+                // The message system forwards the enrollment fixture through its own test feature.
+                continue;
+            }
             // Central's native host tests join the Router's real link client (sessions/DEL-23).
             if matches!(owner.name.as_str(), REAL_TEST | HOST | TOKIO_CENTRAL)
                 && dependency.kind == Some(super::DependencyKind::Dev)
             {
                 continue;
             }
-            let alias = dependency.rename.as_deref().unwrap_or(DRIVER);
+
             let forwarded = owner.features.values().flatten().filter_map(|feature| {
                 let (destination, requested) = feature.split_once('/')?;
                 (destination.trim_end_matches('?') == alias).then_some(requested)
@@ -138,7 +162,10 @@ fn check_declared_activation(metadata: &FeatureMetadata) -> Result<(), FeaturePo
                 .iter()
                 .map(String::as_str)
                 .chain(forwarded)
-                .any(|feature| driver.enables_loopback(feature))
+                .any(|feature| {
+                    feature == LOOPBACK
+                        || (dependency.name == DRIVER && driver.enables_loopback(feature))
+                })
             {
                 return Err(FeaturePolicyError::DeclaredLoopback(owner.name.clone()));
             }
@@ -313,7 +340,7 @@ fn central_link_default_and_fixture_feature_graphs_are_isolated() -> Result<(), 
     // render each selected root with its own active edges before checking shipping features.
     let shipped = check_driver_features(&resolved_feature_graph(&root, DRIVER, "normal,build")?);
     assert!(shipped.is_ok(), "{shipped:?}");
-    for package in ["codex-router-host", "codex-router-cli"] {
+    for package in [DEBUG_HOSTS, "codex-router-host", "codex-router-cli"] {
         let production = check_no_loopback(
             &resolved_feature_graph(&root, package, "normal,build")?,
             package,

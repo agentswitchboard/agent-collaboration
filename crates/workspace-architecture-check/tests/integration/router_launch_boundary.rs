@@ -45,6 +45,7 @@ fn d136_launcher_stays_in_the_host_integration_target() -> Result<(), Box<dyn st
         }
     }
     for (package, feature) in [
+        ("codex-router-debug-hosts", Some("local-central-debug-host")),
         ("codex-router-cli", None),
         ("agent-collaboration", None),
         ("codex-router-debug-hosts", Some("runtime-test-support")),

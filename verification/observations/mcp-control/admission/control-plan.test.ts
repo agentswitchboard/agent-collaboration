@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -28,6 +29,7 @@ import {
 } from "../test-support/journey-stand-in-plan.ts";
 import {
   checkControlPlan,
+  readPrivateBearer,
   controlPlanSchema,
   isProductionRouterPath,
   type ControlPlan,
@@ -170,7 +172,7 @@ function fixture(root: string): ControlPlan {
 }
 
 function withFixture(body: (plan: ControlPlan, root: string) => void): void {
-  const root = mkdtempSync(join(tmpdir(), "mcp-control-plan-"));
+  const root = mkdtempSync(join(tmpdir(), "mcp-"));
   try {
     body(fixture(root), root);
   } finally {
@@ -626,13 +628,13 @@ test("controlled release paths require a private parent and a short Unix socket 
     assert.equal(plan.peer.kind, "controlled");
     if (plan.peer.kind !== "controlled") return;
     const controlledPeer = plan.peer;
-    const publicParent = join(root, "public-release");
+    const publicParent = join(root, "p");
     mkdirSync(publicParent);
     chmodSync(publicParent, 0o755);
     assert.throws(
       () =>
         checkControlPlan(
-          { ...plan, peer: { ...controlledPeer, releaseSocket: join(publicParent, "release") } },
+          { ...plan, peer: { ...controlledPeer, releaseSocket: join(publicParent, "r") } },
           NOW,
         ),
       /owned private directory/,
@@ -645,5 +647,90 @@ test("controlled release paths require a private parent and a short Unix socket 
         ),
       /under 104 bytes/,
     );
+  });
+});
+
+test("authenticated Host admission binds the opt-in build, private bearer and session", () => {
+  withFixture((plan, directory) => {
+    const root = realpathSync(directory);
+    const serviceDirectory = join(root, "agent-communication");
+    renameSync(plan.serviceDirectory, serviceDirectory);
+    const routerRoot = join(root, "router-root");
+    const workspace = join(root, "agent-workspace");
+    mkdirSync(workspace);
+    mkdirSync(join(routerRoot, "mcp-tokens"), { recursive: true, mode: 0o700 });
+    const bearerTokenPath = join(routerRoot, "mcp-tokens", "fixture");
+    writeFileSync(bearerTokenPath, "private-fixture\n", { mode: 0o600 });
+    const hostContext = join(root, "debug-host-context.json");
+    const parentEndpointId = "cursor-local";
+    const parentSessionId = "route-a-parent";
+    writeFileSync(
+      hostContext,
+      JSON.stringify({
+        kind: "debugHostPrepared",
+        hostPid: process.pid,
+        serviceDirectory,
+        runDirectory: root,
+        workspace,
+        routerRoot,
+        parentEndpointId,
+        parentSessionId,
+        sessionBearerTokenPath: bearerTokenPath,
+      }),
+    );
+    const actor = {
+      kind: "session" as const,
+      session: {
+        endpoint: { serviceId: plan.expectedServiceId, endpointId: parentEndpointId },
+        sessionId: parentSessionId,
+      },
+    };
+    const target = controlPlanSchema.parse({
+      ...plan,
+      host: { ...plan.host, kind: "authenticatedProviderDebugHost" },
+      hostContext,
+      actor,
+      approver: actor,
+      workingDirectory: workspace,
+      serviceDirectory,
+      bearerTokenPath,
+    });
+    const setFeatures = (features: string[]): void =>
+      rewriteManifest(plan, (manifest) => {
+        manifest.test_guard_features = features;
+        manifest.binaries = {
+          "authenticated-provider-debug-host": plan.host,
+          "codex-router": plan.router,
+        };
+      });
+    const feature = "local-central-debug-host";
+    setFeatures([feature]);
+    assert.doesNotThrow(() => checkControlPlan(target, NOW));
+    assert.throws(() => checkControlPlan({ ...target, actor: plan.actor }, NOW), /context differs/);
+    for (const flags of [
+      [],
+      ["test-support"],
+      ["keychain-test-support"],
+      [feature, "test-support"],
+      [feature, "unexpected"],
+    ]) {
+      setFeatures(flags);
+      assert.throws(() => checkControlPlan(target, NOW), /guard features/);
+    }
+    setFeatures([feature]);
+    chmodSync(bearerTokenPath, 0o644);
+    assert.throws(() => checkControlPlan(target, NOW), /private bearer/);
+    chmodSync(bearerTokenPath, 0o600);
+    writeFileSync(bearerTokenPath, " ");
+    assert.throws(() => checkControlPlan(target, NOW), /invalid bearer/);
+    const link = join(root, "link");
+    symlinkSync(bearerTokenPath, link);
+    assert.throws(() => readPrivateBearer(link), /private bearer/);
+    for (const name of [".codex-router", ".codex-router-debug"]) {
+      assert.throws(
+        () => readPrivateBearer(join(root, name, "fixture"), root),
+        /shared Router home/,
+      );
+    }
   });
 });
