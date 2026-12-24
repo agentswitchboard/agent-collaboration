@@ -164,6 +164,7 @@ async fn a_fork_whose_sender_was_withdrawn_while_it_waited_never_reaches_the_age
     let session = rig.add_session("fork-waits", Some(&workspace(1))).await;
     rig.agent.script_fork(ForkOutcome::Unsupported);
     rig.agent.script_fork(ForkOutcome::Forked {
+        accept: tokio::sync::oneshot::channel().0,
         child_session_id: "never-forked".parse().expect("child"),
     });
 
@@ -303,6 +304,7 @@ async fn a_fork_whose_sender_is_withdrawn_once_its_claim_is_saved_never_reaches_
     let shared = workspace(1);
     let session = rig.add_session("fork-after-claim", Some(&shared)).await;
     rig.agent.script_fork(ForkOutcome::Forked {
+        accept: tokio::sync::oneshot::channel().0,
         child_session_id: "never-forked".parse().expect("child"),
     });
     probe.arm(&rig.gate, person(2), shared.clone());
@@ -530,3 +532,64 @@ async fn a_queued_prompt_whose_sender_is_withdrawn_once_its_claim_is_saved_is_ne
 
 #[path = "r68_stop_at_effect.rs"]
 mod stop_at_effect;
+
+#[tokio::test]
+async fn archive_waits_for_fork_restore_before_closing_the_same_session() {
+    use crate::support::made_up_agent::CallHold;
+    use switchboard_session_command_service::CommandAgentPort;
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("fork-restore", Some(&shared)).await;
+    rig.agent.set_loaded(false);
+    let hold = Arc::new(CallHold::default());
+    *rig.agent.restore_hold.lock().expect("restore hold") = Some(hold.clone());
+    rig.agent.script_fork(ForkOutcome::Lost);
+    let fork = submit_apart(
+        &rig.service,
+        driver(person(1), &shared),
+        rig.command(&session, &rig.new_request_id(), blocking_fork()),
+    );
+    hold.arrived().await;
+    let archive_id = rig.new_request_id();
+    let archive = submit_apart(
+        &rig.service,
+        driver(person(1), &shared),
+        rig.command(&session, &archive_id, CommandAction::ArchiveSession),
+    );
+    admitted_and_waiting(&rig, &session).await;
+    // The command cannot even flush a claim while the restore owns this session.
+    for _ in 0..8 {
+        assert!(
+            rig.writer
+                .receipt(&session.key, archive_id.as_str())
+                .await
+                .expect("receipt")
+                .is_none()
+        );
+        tokio::task::yield_now().await;
+    }
+    assert!(!archive.is_finished());
+    hold.release();
+    assert!(matches!(
+        fork.await.expect("fork"),
+        CommandResponse::Answered {
+            ending: CommandEnding::MayHaveHappened { .. },
+            ..
+        }
+    ));
+    assert!(matches!(
+        archive.await.expect("archive"),
+        CommandResponse::Answered {
+            ending: CommandEnding::Archived { .. },
+            ..
+        }
+    ));
+    assert!(
+        !rig.agent
+            .live_state(&session.key)
+            .await
+            .expect("agent")
+            .loaded
+    );
+    assert_eq!(rig.agent.forks(), 1);
+}

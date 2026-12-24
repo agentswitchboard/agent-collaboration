@@ -21,7 +21,7 @@ use switchboard_session_calls::{
     CommandResponse, PromptPart, PromptSettings, ReadContractVersion,
 };
 use switchboard_session_command_service::{
-    CommandLimits, CommandServiceParts, NoCommandSteps, SessionCommandService, turn_end_channel,
+    CommandLimits, CommandServiceParts, SessionCommandService, turn_end_channel,
 };
 use switchboard_session_events::SessionLogWriter;
 use switchboard_session_ports::{
@@ -46,32 +46,17 @@ impl LiveSessionOwnershipCheck for NoPeer {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Scenario {
-    Fork,
-    LateFork,
-    RefusedFork,
-    DroppedLink,
-    HeldFork,
-    LateAgent,
-    HeldClose,
-    ArchiveOffline,
-    LostEnd,
-    SideTimeout,
-    SideShutdown,
-    SideEviction,
-    SideArchive,
-    SideStreaming,
-    CompactFailure,
-    Archive,
-    InterruptedArchive,
-    RefuseClose,
-    Side,
-}
+#[path = "daily_scenarios.rs"]
+mod scenarios;
+use scenarios::Scenario;
 #[path = "daily_driver_fixture.rs"]
 mod daily_driver_fixture;
 #[path = "daily_fault_cases.rs"]
 mod faults;
+#[path = "daily_managed_restart.rs"]
+mod managed;
+#[path = "daily_settlement_cases.rs"]
+mod settlement;
 #[path = "daily_side_cases.rs"]
 mod side_cases;
 use daily_driver_fixture::{reattach_at_seven, script};
@@ -114,12 +99,10 @@ async fn run(scenario: Scenario) {
             .await
             .expect("provider store"),
     ));
-    let writer = SessionLogWriter::open_running_for_test(
-        &host_root.path().join("history.sqlite"),
-        clock.clone(),
-    )
-    .await
-    .unwrap();
+    let steps = Arc::new(settlement::ForkSteps::default());
+    let writer = steps
+        .writer(host_root.path(), clock.clone(), scenario)
+        .await;
     let hub = Arc::new(
         switchboard_session_events::ProviderSessionEventHub::new(
             clock.clone(),
@@ -132,37 +115,17 @@ async fn run(scenario: Scenario) {
         .expect("bind tcp");
     let tcp_addr = tcp_listener.local_addr().expect("tcp addr");
     let mcp_session_url = format!("http://{tcp_addr}/mcp/session");
-    let hub_endpoint = serde_json::to_value(&binding.endpoint)
-        .and_then(serde_json::from_value)
-        .expect("hub endpoint");
-    let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
-        script(&capture_path, scenario),
-        ProviderModelPicker::Standard,
-        vec![McpHttpServer::new(
-            "router-session",
-            mcp_session_url.clone(),
-        )],
-        hub.clone(),
-        hub_endpoint,
-        Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-            acp_provider_adapters::ClaudeSkillSource::Annotated,
-        )),
-        clock.clone(),
-    )
-    .await
-    .expect("initialize provider");
+    let boot = managed::Boot {
+        path: &capture_path,
+        binding: &binding,
+        machine: enrolled.address.machine_id.clone(),
+        store: store.clone(),
+        hub: hub.clone(),
+        clock: clock.clone(),
+        server: &mcp_session_url,
+    };
     let mcp_tokens = Arc::new(SessionMcpTokenRegistry::new());
-    let supervisor = Arc::new(
-        ExternalProviderSupervisor::new_with_mcp_tokens(
-            vec![runtime.into_binding(binding.clone())],
-            store.clone(),
-            Some(hub.clone()),
-            None,
-            clock.clone(),
-            mcp_tokens.clone(),
-        )
-        .expect("supervisor"),
-    );
+    let mut supervisor = boot.start(scenario, false, mcp_tokens.clone()).await;
     let custody = fixture_session_key_custody(enrolled.root());
     let credentials = Arc::new(tokio::sync::Mutex::new(
         switchboard_credentials_store::CredentialsStore::open_in_directory(host_root.path())
@@ -193,6 +156,39 @@ async fn run(scenario: Scenario) {
         &workspace_id,
     )
     .await;
+    if matches!(scenario, Scenario::ManagedFork | Scenario::ManagedCompact) {
+        supervisor.shutdown().await.unwrap();
+        drop(supervisor);
+        let reopened = ProviderOperationStore::open(&host_root.path().join("provider.sqlite"))
+            .await
+            .unwrap();
+        std::mem::replace(&mut *store.lock().await, reopened)
+            .close()
+            .await
+            .unwrap();
+        supervisor = boot.start(scenario, true, mcp_tokens.clone()).await;
+        supervisor.require_central_start_authority(
+            store.clone(),
+            mac.system.central_calls(),
+            custody.clone(),
+            credentials.clone(),
+            host_root.path(),
+        );
+        supervisor
+            .start_central_registration_reconciliation(mac.system.status())
+            .await;
+        let mut changes = store.lock().await.subscribe_read_scope_changes();
+        while store
+            .lock()
+            .await
+            .session_record(&parent_session)
+            .await
+            .unwrap()
+            .is_none()
+        {
+            changes.changed().await.unwrap();
+        }
+    }
     let parent_central_id = match store
         .lock()
         .await
@@ -262,12 +258,12 @@ async fn run(scenario: Scenario) {
         directory: directory.clone(),
         gate,
         agent: adapter.clone(),
-        central: adapter,
+        central: adapter.clone(),
         clock: clock.clone(),
         machine_id: machine_id.clone(),
         router_run_id: "019abcde-f001-7a23-8b45-6789abcdef22".parse().unwrap(),
         limits: CommandLimits::default(),
-        steps: Arc::new(NoCommandSteps),
+        steps: steps.clone(),
     });
     let generation = if matches!(scenario, Scenario::Archive | Scenario::InterruptedArchive) {
         reattach_at_seven(&central, &credentials, &parent_central_id).await;
@@ -401,7 +397,10 @@ async fn run(scenario: Scenario) {
                 assert!(
                     matches!(
                         closed,
-                        Ending::MayHaveHappened { .. } | Ending::Refused { .. }
+                        Ending::Refused {
+                            reason: Reason::CloseRefused,
+                            ..
+                        }
                     ),
                     "{closed:?}"
                 );
@@ -569,6 +568,8 @@ async fn run(scenario: Scenario) {
         }
         _ => {
             let mut case = faults::Case {
+                steps: &steps,
+                adapter: &adapter,
                 central: &mut central,
                 mac: &mac,
                 clock: &clock,

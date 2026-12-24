@@ -138,7 +138,7 @@ pub(crate) async fn ensure_provider_session_loaded(
             SessionLifecycle::NotLoaded { .. } | SessionLifecycle::Closing { .. } => {}
         }
     }
-    match checked_loadability(supervisor, store, ownership, target).await {
+    match checked_loadability(supervisor, store, ownership, target, load_policy).await {
         ProviderSessionLoadability::AlreadyLoaded => {
             return if load_policy == LoadPolicy::LoadedOnly {
                 ProviderSessionLoadOutcome::AlreadyLoaded
@@ -168,6 +168,14 @@ pub(crate) async fn ensure_provider_session_loaded(
         Ok(admitted) => admitted,
         Err(failure) => return unavailable(String::from(failure.message)),
     };
+    // A cold managed pool selects the pinned worker in fence_load. Verify
+    // that worker before attempting a restore, while the ticket is held.
+    let Some(capabilities) = supervisor.session_capabilities(target).await else {
+        return unavailable("provider runtime is unavailable");
+    };
+    if !capabilities.load {
+        return ProviderSessionLoadOutcome::UnsupportedLoad;
+    }
     let Ok(owner) = supervisor.session_owner_for(target) else {
         return unavailable("provider session owner is unavailable");
     };
@@ -206,12 +214,13 @@ async fn checked_loadability(
     store: &Arc<Mutex<ProviderOperationStore>>,
     ownership: &dyn LiveSessionOwnershipCheck,
     target: &SessionRef,
+    policy: LoadPolicy,
 ) -> ProviderSessionLoadability {
     let clock = supervisor.clock();
     router_clock::timeout(
         clock.as_ref(),
         std::time::Duration::from_secs(10),
-        inspect_provider_session_loadability(supervisor, store, ownership, target),
+        check_load_inputs(supervisor, store, ownership, target, policy),
     )
     .await
     .unwrap_or_else(|_| ProviderSessionLoadability::Unavailable {
@@ -238,7 +247,7 @@ pub(crate) async fn session_queue_plan(
     if !supervisor.has_binding(&target.endpoint) {
         return Err(unavailable("provider runtime is unavailable"));
     }
-    match checked_loadability(supervisor, store, ownership, target).await {
+    match checked_loadability(supervisor, store, ownership, target, LoadPolicy::LoadedOnly).await {
         ProviderSessionLoadability::Loadable | ProviderSessionLoadability::AlreadyLoaded => {}
         ProviderSessionLoadability::UnsupportedLoad => {
             return Err(ProviderSessionLoadOutcome::UnsupportedLoad);
@@ -356,17 +365,30 @@ pub(crate) async fn inspect_provider_session_loadability(
     ownership: &dyn LiveSessionOwnershipCheck,
     target: &SessionRef,
 ) -> ProviderSessionLoadability {
+    check_load_inputs(supervisor, store, ownership, target, LoadPolicy::LoadedOnly).await
+}
+
+async fn check_load_inputs(
+    supervisor: &ExternalProviderSupervisor,
+    store: &Arc<Mutex<ProviderOperationStore>>,
+    ownership: &dyn LiveSessionOwnershipCheck,
+    target: &SessionRef,
+    policy: LoadPolicy,
+) -> ProviderSessionLoadability {
     match supervisor.owner_session_activity(target) {
         ProviderSessionActivity::Idle | ProviderSessionActivity::Running => {
             return ProviderSessionLoadability::AlreadyLoaded;
         }
         ProviderSessionActivity::NotLoaded => {}
     }
-    let Some(capabilities) = supervisor.session_capabilities(target).await else {
-        return unavailable_loadability("provider runtime is unavailable".to_owned());
-    };
-    if !capabilities.load {
-        return ProviderSessionLoadability::UnsupportedLoad;
+    match supervisor.session_capabilities(target).await {
+        Some(capabilities) if !capabilities.load => {
+            return ProviderSessionLoadability::UnsupportedLoad;
+        }
+        None if policy != LoadPolicy::MayLoad => {
+            return unavailable_loadability("provider runtime is unavailable".to_owned());
+        }
+        _ => {}
     }
     match ownership.check(target).await {
         Ok(LiveSessionOwnership::NotLive) => {}

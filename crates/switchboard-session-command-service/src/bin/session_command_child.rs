@@ -176,11 +176,11 @@ impl CommandAgentPort for EffectAgent {
             Some(AgentLiveState {
                 loaded: true,
                 running_turn: running,
-                capabilities: AgentCapabilities {
+                capabilities: Some(AgentCapabilities {
                     steer: true,
                     fork: true,
                     compact: false,
-                },
+                }),
             })
         })
     }
@@ -243,6 +243,7 @@ impl CommandAgentPort for EffectAgent {
         effect("fork");
         Box::pin(async {
             ForkOutcome::Forked {
+                accept: tokio::sync::oneshot::channel().0,
                 child_session_id: FORKED_CHILD.parse().expect("child id"),
             }
         })
@@ -256,7 +257,8 @@ impl CentralSessionCommandPort for EffectCentral {
         &'a self,
         _session: &'a SessionLogKey,
         _generation: workspace_ids::AttachmentGeneration,
-    ) -> PortCall<'a, Result<(), CentralRefused>> {
+    ) -> PortCall<'a, Result<switchboard_session_command_service::ArchiveOutcome, CentralRefused>>
+    {
         Box::pin(std::future::ready(Err(CentralRefused(
             "end unavailable".into(),
         ))))

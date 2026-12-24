@@ -278,6 +278,7 @@ async fn a_fork_registers_the_new_session_in_the_same_workspace_and_a_repeat_for
     let sender = driver(person(1), &shared);
     let session = rig.add_session("fork", Some(&shared)).await;
     rig.agent.script_fork(ForkOutcome::Forked {
+        accept: tokio::sync::oneshot::channel().0,
         child_session_id: "forked-child".parse().expect("child"),
     });
     let request = rig.command(&session, &rig.new_request_id(), fork());
@@ -334,6 +335,7 @@ async fn the_fork_deadline_includes_binding_the_child_log_after_the_agent_answer
     let sender = driver(person(1), &workspace(1));
     let session = rig.add_session("deadline", Some(&workspace(1))).await;
     rig.agent.script_fork(ForkOutcome::Forked {
+        accept: tokio::sync::oneshot::channel().0,
         child_session_id: "late-binding".parse().expect("child"),
     });
     let hold = Arc::new(CallHold::default());
@@ -363,4 +365,90 @@ async fn connection_lost_before_send_is_uncertain_and_never_reissues_the_fork() 
     assert_eq!(rig.ending(&sender, request).await, answer);
     assert_eq!(rig.agent.forks(), 0);
     assert!(rig.central.registrations().is_empty());
+}
+
+#[tokio::test]
+async fn unresolved_connection_claims_before_restore_and_refuses_inexact_history() {
+    use switchboard_session_command_service::RestoreOutcome;
+    for action in [fork(), CommandAction::CompactSession] {
+        let rig = Rig::open().await;
+        let shared = workspace(1);
+        let session = rig.add_session("cold", Some(&shared)).await;
+        let sender = driver(person(1), &shared);
+        rig.agent.set_loaded(false);
+        rig.agent.set_restore(RestoreOutcome::NotExact);
+        let request = rig.command(&session, &rig.new_request_id(), action);
+        let result = rig.ending(&sender, request.clone()).await;
+        assert!(
+            matches!(
+                result,
+                CommandEnding::Refused {
+                    reason: CommandRefusalCode::HistoryNotRestored,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+        let rows = rig
+            .writer
+            .request_events(&session.key, request.request_id.as_str())
+            .await
+            .expect("events");
+        assert_eq!(rows.len(), 3);
+        assert!(matches!(
+            rows[1].record.payload,
+            switchboard_session_log::SessionLogEventPayload::Command {
+                command: switchboard_session_log::CommandEvent::Claimed { .. }
+            }
+        ));
+        assert_eq!(rig.agent.forks(), 0);
+        assert_eq!(rig.ending(&sender, request).await, result);
+    }
+}
+
+#[tokio::test]
+async fn archive_replay_survives_a_failed_completed_archive_lookup() {
+    use sqlx::Connection;
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("archive-index", Some(&shared)).await;
+    let sender = driver(person(1), &shared);
+    let request = rig.command(
+        &session,
+        &rig.new_request_id(),
+        CommandAction::ArchiveSession,
+    );
+    let saved = rig.ending(&sender, request.clone()).await;
+    assert!(matches!(saved, CommandEnding::Archived { .. }));
+    rig.directory.settle(&session.address.session_id);
+    let before = rig.newest(&session).await;
+    let mut connection =
+        sqlx::SqliteConnection::connect(&format!("sqlite://{}", rig.path.display()))
+            .await
+            .expect("open");
+    sqlx::query("DROP INDEX completed_archive")
+        .execute(&mut connection)
+        .await
+        .expect("remove only the fixture's completed-archive index");
+    connection.close().await.expect("close");
+    let head = rig
+        .writer
+        .head(&session.key)
+        .await
+        .expect("head")
+        .expect("parent");
+    assert!(
+        rig.writer
+            .completed_archive(&head.session_log_id)
+            .await
+            .is_err()
+    );
+    assert_eq!(rig.ending(&sender, request).await, saved);
+    let fresh = rig.command(
+        &session,
+        &rig.new_request_id(),
+        CommandAction::ArchiveSession,
+    );
+    assert_eq!(rig.submit(&sender, fresh).await, CommandResponse::Refused);
+    assert_eq!(rig.newest(&session).await, before);
 }

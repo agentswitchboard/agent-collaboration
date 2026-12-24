@@ -181,7 +181,19 @@ impl ProviderSessionRegistration {
                         session_id,
                         attachment_generation: _,
                     } if session_id == &binding.central_session_id
-                ) => {}
+                ) =>
+            {
+                if self
+                    .credentials
+                    .lock()
+                    .await
+                    .delete_session_credential(&binding.central_session_id)
+                    .await
+                    .is_err()
+                {
+                    return false;
+                }
+            }
             // The duty only owns the original launched row or its committed binding
             // whose credential could not be verified in credentials.sqlite.
             Ok(_) => return true,

@@ -28,7 +28,10 @@ impl CommandCore {
         let refuse = |reason| self.refuse(admitted, &prompt.request_id, &prompt.digest, reason);
         let live = self.agent.live_state(&admitted.log_key).await;
         let running = live.as_ref().and_then(|live| live.running_turn.clone());
-        let can_steer = live.as_ref().is_some_and(|live| live.capabilities.steer);
+        let can_steer = live
+            .as_ref()
+            .and_then(|live| live.capabilities.as_ref())
+            .is_some_and(|known| known.steer);
         let is_running = running.is_some();
         let verb = match &prompt.ask {
             PromptAsk::Auto => match running {

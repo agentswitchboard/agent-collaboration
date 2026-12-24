@@ -1,0 +1,557 @@
+//! Joined command cases over the enrolled Mac, real local Central and scripted ACP peer.
+use super::{
+    Action, CommandResponse, Ending, ManualClock, PromptPart, PromptSettings, ReadSessionDirectory,
+    Reason, Scenario, SessionCommandPort, SessionLogWriter, daily_driver_fixture as fixture,
+    faults::{Case, await_reconnect, central_rows},
+    run,
+};
+use crate::external_provider_runtime::acp_scripted_fixture::AcpFixtureScript;
+use serde_json::json;
+use std::{
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use switchboard_session_command_service::{
+    CommandAgentPort, CommandSender, CommandStep, CommandStepProbe, CompactOutcome,
+};
+use switchboard_session_log::{SessionLogFaultPoint, SessionLogStore, WaitingState};
+use tokio::{net::UnixListener, sync::Notify};
+
+#[tokio::test]
+async fn closed_parent_forks_with_the_connections_capabilities() {
+    Box::pin(run(Scenario::ForkAfterClose)).await
+}
+#[tokio::test]
+async fn dead_connection_after_a_live_turn_is_uncertain() {
+    Box::pin(run(Scenario::ForkAfterDisconnect)).await
+}
+#[tokio::test]
+async fn a_drain_that_retires_the_turn_keeps_the_queue_paused() {
+    Box::pin(run(Scenario::CloseDrain)).await
+}
+#[tokio::test]
+async fn a_busy_owner_refuses_compact_as_running() {
+    Box::pin(run(Scenario::CompactRefusal)).await
+}
+#[tokio::test]
+async fn child_binding_timeout_gives_up_the_registration() {
+    Box::pin(run(Scenario::ChildBindingDeadline)).await
+}
+#[tokio::test]
+async fn rejected_final_save_gives_up_the_registration() {
+    Box::pin(run(Scenario::FinalSaveFailed)).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deadline_during_a_queued_save_keeps_the_confirmed_child() {
+    Box::pin(run(Scenario::FinalSaveDeadline)).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn caller_dropped_during_a_queued_save_keeps_the_confirmed_child() {
+    Box::pin(run(Scenario::FinalSaveDropped)).await
+}
+#[tokio::test]
+async fn archive_cannot_replace_a_central_revocation() {
+    Box::pin(run(Scenario::RevokedArchive)).await
+}
+#[tokio::test]
+async fn lost_link_while_central_holds_register_leaves_no_child() {
+    Box::pin(run(Scenario::LostRegister)).await
+}
+#[tokio::test]
+async fn native_fork_never_claims_the_request() {
+    Box::pin(run(Scenario::NativeFork)).await
+}
+
+#[derive(Default)]
+pub(super) struct ForkSteps {
+    answered: Notify,
+    binding: AtomicBool,
+    saving: Notify,
+    release: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+}
+impl CommandStepProbe for ForkSteps {
+    fn reached(&self, step: CommandStep) {
+        match step {
+            CommandStep::ForkAnswered => self.answered.notify_one(),
+            CommandStep::ForkRegistered => self.binding.store(true, Ordering::SeqCst),
+            _ => {}
+        }
+    }
+}
+impl ForkSteps {
+    pub(super) async fn writer(
+        self: &Arc<Self>,
+        root: &Path,
+        clock: Arc<ManualClock>,
+        scenario: Scenario,
+    ) -> Arc<SessionLogWriter> {
+        let path = root.join("history.sqlite");
+        if !matches!(
+            scenario,
+            Scenario::FinalSaveDeadline | Scenario::FinalSaveDropped
+        ) {
+            return SessionLogWriter::open_running_for_test(&path, clock)
+                .await
+                .unwrap();
+        }
+        let state = self.clone();
+        let store = SessionLogStore::open(&path)
+            .await
+            .unwrap()
+            .with_probe(Box::new(move |point| {
+                if point == SessionLogFaultPoint::BeforeCommit
+                    && state.binding.swap(false, Ordering::SeqCst)
+                {
+                    let (release, wait) = std::sync::mpsc::channel();
+                    *state.release.lock().unwrap() = Some(release);
+                    state.saving.notify_one();
+                    wait.recv().unwrap();
+                }
+            }));
+        let (writer, task) = SessionLogWriter::with_store(store, clock, Default::default());
+        writer.run_startup_recovery().await.unwrap();
+        tokio::spawn(task.run(tokio_util::sync::CancellationToken::new()));
+        writer
+    }
+}
+
+pub(super) fn script(setup: AcpFixtureScript, scenario: Scenario, path: &Path) -> AcpFixtureScript {
+    let socket = path.with_extension("sock");
+    let parent = json!({"sessionId":"main-session"});
+    let closing = |s: AcpFixtureScript| {
+        s.expect_request("close", "session/close", parent.clone())
+            .respond("close", json!({}))
+    };
+    let fork = |s: AcpFixtureScript| {
+        s.expect_recorded_request("fork", "session/fork", parent.clone(), path)
+            .respond("fork", json!({"sessionId":"child-session"}))
+    };
+    match scenario {
+        Scenario::ForkAfterClose => fork(closing(setup)),
+        Scenario::FinalSaveDeadline | Scenario::FinalSaveDropped => fork(setup),
+        Scenario::RevokedArchive => closing(setup),
+        Scenario::CloseDrain | Scenario::CompactRefusal => setup
+            .expect_recorded_request("running", "session/prompt", parent.clone(), path)
+            .wait_for_socket_signal(&socket)
+            .expect_message(json!({"method":"session/cancel","params":parent}))
+            .exit(),
+        Scenario::ForkAfterDisconnect => setup
+            .expect_recorded_request("running", "session/prompt", parent.clone(), path)
+            .wait_for_socket_signal(&socket)
+            .exit(),
+        Scenario::NativeFork => setup,
+        _ => panic!("wrong scenario"),
+    }
+}
+fn fork() -> Action {
+    Action::ForkSession { cut_item_id: None }
+}
+fn prompt() -> Action {
+    Action::AutoPrompt {
+        parts: vec![PromptPart::Text {
+            text: "running".into(),
+        }],
+        settings: PromptSettings::unchanged(),
+    }
+}
+
+impl Case<'_> {
+    pub(super) async fn check_settlement(&mut self, scenario: Scenario) {
+        match scenario {
+            Scenario::ForkAfterClose => {
+                assert!(matches!(
+                    self.send(Action::CloseSession).await,
+                    Ending::Closed { .. }
+                ));
+                let answer = self.send(fork()).await;
+                assert!(matches!(answer, Ending::Forked { .. }), "{answer:?}");
+            }
+            Scenario::ChildBindingDeadline | Scenario::FinalSaveFailed => {
+                self.unsaved_child(scenario).await
+            }
+            Scenario::FinalSaveDeadline | Scenario::FinalSaveDropped => {
+                self.queued_save(scenario).await
+            }
+            Scenario::LostRegister => self.lost_register().await,
+            Scenario::CloseDrain | Scenario::CompactRefusal | Scenario::ForkAfterDisconnect => {
+                self.running_case(scenario).await
+            }
+            Scenario::RevokedArchive => self.revoked().await,
+            Scenario::NativeFork => self.native().await,
+            _ => panic!("wrong scenario"),
+        }
+    }
+
+    async fn running_case(&self, scenario: Scenario) {
+        let socket = UnixListener::bind(self.path.with_extension("sock")).unwrap();
+        let started = self.send(prompt()).await;
+        let Ending::Started { turn_id, .. } = started else {
+            panic!("{started:?}")
+        };
+        let (peer, _) = socket.accept().await.unwrap();
+        if matches!(scenario, Scenario::ForkAfterDisconnect) {
+            drop(peer);
+            for _ in 0..100_000 {
+                if self.supervisor.owner_session_snapshot(self.parent).is_some_and(|s|matches!(s.lifecycle,provider_session_machines::session_lifecycle_machine::SessionLifecycle::NotLoaded{..})){
+                    let answer=self.send(fork()).await;
+                    assert!(matches!(answer,Ending::MayHaveHappened{..}),"{answer:?}");
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+            panic!("the disconnected owner did not unload");
+        }
+        if matches!(scenario, Scenario::CompactRefusal) {
+            // Enter the real adapter directly while the owner is busy, past
+            // the command service's early TurnRunning check.
+            let answer = self
+                .adapter
+                .compact_session(self.key, &turn_id, CommandSender::LocalOwner)
+                .await;
+            assert_eq!(answer, CompactOutcome::Refused(Reason::TurnRunning));
+        }
+        let queued = self
+            .send(Action::QueuePrompt {
+                parts: vec![PromptPart::Text {
+                    text: "kept".into(),
+                }],
+                settings: PromptSettings::unchanged(),
+            })
+            .await;
+        assert!(matches!(queued, Ending::Queued { .. }), "{queued:?}");
+        drop(peer);
+        let answer = self.send(Action::CloseSession).await;
+        assert!(
+            matches!(answer, Ending::MayHaveHappened { .. }),
+            "{answer:?}"
+        );
+        let waiting = self.writer.waiting_prompts(self.key).await.unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].state, WaitingState::Paused);
+        assert_eq!(
+            fixture::frames(self.path)
+                .iter()
+                .filter(|frame| frame["method"] == "session/prompt")
+                .count(),
+            1
+        );
+    }
+
+    async fn unsaved_child(&self, scenario: Scenario) {
+        use sqlx::Connection;
+        if matches!(scenario, Scenario::FinalSaveFailed) {
+            let path = self.path.with_file_name("history.sqlite");
+            let mut connection =
+                sqlx::SqliteConnection::connect(&format!("sqlite://{}", path.display()))
+                    .await
+                    .unwrap();
+            sqlx::query("CREATE TRIGGER refuse_fork BEFORE INSERT ON session_events WHEN NEW.event_kind='forked' BEGIN SELECT RAISE(ABORT,'fork receipt refused'); END")
+                .execute(&mut connection).await.unwrap();
+            connection.close().await.unwrap();
+        }
+        let socket = UnixListener::bind(self.path.with_extension("sock")).unwrap();
+        let slot = self.supervisor.registration_slot();
+        let registrar = slot.get().unwrap();
+        let (saved, release) = registrar.hold_after_fork_save_for_test();
+        let (reply, id) = tokio::join!(self.send(fork()), async {
+            saved.await.unwrap();
+            let id = registrar
+                .registered_central_session_id(&self.child())
+                .await
+                .unwrap()
+                .unwrap();
+            if matches!(scenario, Scenario::ChildBindingDeadline) {
+                let lock = self.store.lock().await;
+                release.send(()).unwrap();
+                self.steps.answered.notified().await;
+                self.clock.advance(Duration::from_secs(60)).unwrap();
+                // Keep the registration lookup blocked until the caller returns.
+                (id, Some(lock))
+            } else {
+                release.send(()).unwrap();
+                (id, None)
+            }
+        });
+        let (id, lock) = id;
+        drop(lock);
+        assert!(matches!(reply, Ending::MayHaveHappened { .. }), "{reply:?}");
+        drop(socket.accept().await.unwrap());
+        fixture::assert_given_up(
+            self.central,
+            self.store,
+            self.credentials,
+            &self.child(),
+            &id,
+        )
+        .await;
+        self.assert_hidden().await;
+    }
+
+    async fn queued_save(&self, scenario: Scenario) {
+        let request = (self.command)(fork());
+        {
+            let submission = self.service.submit_command(self.driver, request.clone());
+            tokio::pin!(submission);
+            tokio::select! {
+                result=&mut submission=>panic!("answered before commit {result:?}"),
+                ()=self.steps.saving.notified()=>{}
+            }
+            if matches!(scenario, Scenario::FinalSaveDeadline) {
+                self.clock.advance(Duration::from_secs(60)).unwrap();
+                assert!(matches!(
+                    submission.await,
+                    CommandResponse::Answered {
+                        ending: Ending::MayHaveHappened { .. },
+                        ..
+                    }
+                ));
+            }
+        }
+        self.steps
+            .release
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap()
+            .send(())
+            .unwrap();
+        while !self.writer.is_idle() {
+            tokio::task::yield_now().await;
+        }
+        let repeat = self.service.submit_command(self.driver, request).await;
+        let CommandResponse::Answered {
+            ending: Ending::Forked { child, .. },
+            ..
+        } = repeat
+        else {
+            panic!("{repeat:?}")
+        };
+        assert!(self.directory.locate(&child.session_id).await.is_some());
+        assert_eq!(
+            central_rows(self.central, "child-session").await[0][0],
+            central_storage::SqlValue::Text("active".into())
+        );
+        assert_eq!(
+            self.supervisor
+                .registration_slot()
+                .get()
+                .unwrap()
+                .end_calls_for_test(),
+            0
+        );
+    }
+
+    async fn lost_register(&mut self) {
+        let socket = UnixListener::bind(self.path.with_extension("sock")).unwrap();
+        let slot = self.supervisor.registration_slot();
+        let (arrived, release) = slot.get().unwrap().hold_before_initial_register_for_test();
+        let request = (self.command)(fork());
+        let (answer, ()) = tokio::join!(self.service.submit_command(self.driver, request), async {
+            arrived.await.unwrap();
+            let owner = self
+                .central
+                .host
+                .central(&self.central.organization_id)
+                .await
+                .unwrap();
+            let mut held = owner
+                .runtime()
+                .pause_points()
+                .hold_central(fleet_runtime::PausePoint::BeforeSessionTransaction);
+            release.send(()).unwrap();
+            held.until_held().await;
+            // Retire the exact Mac carrier. Stopping the server here would
+            // wait for the very Central transaction held by this test.
+            let calls = self.mac.system.central_calls();
+            let link = calls.registered_link().unwrap();
+            let mut changes = calls.subscribe_registered_link();
+            calls.request_retirement(&link);
+            while calls.registered_link().ok().as_ref() == Some(&link) {
+                changes.changed().await.unwrap();
+            }
+            held.release();
+            self.clock.advance(Duration::from_secs(10)).unwrap();
+        });
+        assert!(matches!(
+            answer,
+            CommandResponse::Answered {
+                ending: Ending::MayHaveHappened { .. },
+                ..
+            }
+        ));
+        self.assert_hidden().await;
+        await_reconnect(self.mac, self.clock).await;
+        drop(socket.accept().await.unwrap());
+        self.assert_hidden().await;
+        assert!(
+            central_rows(self.central, "child-session")
+                .await
+                .iter()
+                .all(|row| row[0] == central_storage::SqlValue::Text("ended".into()))
+        );
+    }
+
+    async fn revoked(&self) {
+        use central_storage::{
+            AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
+            StatementBatch,
+        };
+        let id = self
+            .supervisor
+            .registration_slot()
+            .get()
+            .unwrap()
+            .registered_central_session_id(self.parent)
+            .await
+            .unwrap()
+            .unwrap();
+        let result=self.central.host.central(&self.central.organization_id).await.unwrap().runtime().statement_host().run_batch(StatementBatch{
+            statements:vec![GuardedStatement{
+                statement:Statement{sql:"UPDATE actor_machine_sessions SET session_state='ended',settled_cause='revoked',settled_at=registered_at WHERE central_session_id=?",
+                    args:vec![SqlValue::Text(id.to_string())]},
+                expect:RowExpectation::Exactly(1),
+            }],alarm:AlarmUpdate::Unchanged
+        }).await.unwrap();
+        assert!(matches!(result, BatchOutcome::Applied { .. }));
+        let request = (self.command)(Action::ArchiveSession);
+        let reply = self
+            .service
+            .submit_command(self.driver, request.clone())
+            .await;
+        assert!(
+            matches!(
+                reply,
+                CommandResponse::Answered {
+                    ending: Ending::Refused {
+                        reason: Reason::SessionEnded,
+                        ..
+                    },
+                    ..
+                }
+            ),
+            "{reply:?}"
+        );
+        assert!(
+            self.directory
+                .history(&request.address.session_id)
+                .await
+                .is_none()
+        );
+        let row = self
+            .writer
+            .receipt(self.key, request.request_id.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.refusal, Some(Reason::SessionEnded));
+    }
+
+    async fn native(&self) {
+        let directory = self.directory;
+        let supervisor = self.supervisor;
+        let writer = self.writer;
+        let mut request = (self.command)(fork());
+        use collaboration_protocol::{
+            ConversationCreateRequest, OperationId, ProviderRequestedSettings,
+        };
+        use switchboard_session_calls::{CommandEnding, CommandRefusalCode};
+        use switchboard_session_ports::SessionCommandPort;
+        use switchboard_session_read_service::ReadSessionDirectory;
+        use switchboard_session_registration::{
+            OperatorWorkspaceSelection, ProviderStartAuthority,
+        };
+        let mut record = directory
+            .saved_session(&request.address.session_id)
+            .await
+            .unwrap();
+        let id: workspace_ids::SessionId = "native-parent".parse().unwrap();
+        record.target.endpoint.endpoint_id = "codex-local".to_string().try_into().unwrap();
+        record.target.session_id = id.as_str().to_string().try_into().unwrap();
+        record.resume.requested_mode = Some("auto".into());
+        let target = record.target.clone();
+        let start = ConversationCreateRequest {
+            operation_id: OperationId::generate(),
+            endpoint: target.endpoint.clone(),
+            generation: None,
+            working_directory: record.working_directory.clone(),
+            created_by: record.created_by.clone(),
+            approver: record.approver.clone(),
+            requested_policy: record.requested_policy.clone(),
+            settings: Some(ProviderRequestedSettings {
+                mode: Some("auto".into()),
+                ..Default::default()
+            }),
+            work_roots: Vec::new(),
+            target_machine_id: None,
+            full_access_approval_id: None,
+        };
+        let workspace = super::SESSION_WORKSPACE
+            .parse::<workspace_ids::WorkspaceId>()
+            .unwrap();
+        let registrar = supervisor.registration_slot();
+        let registrar = registrar.get().unwrap();
+        let admitted = registrar
+            .admit_fixture_start(
+                start,
+                ProviderStartAuthority::Operator {
+                    workspace: OperatorWorkspaceSelection::Named(workspace.clone()),
+                },
+            )
+            .unwrap();
+        let (_, registration) = registrar.prepare_start(admitted).await.unwrap();
+        registration
+            .with_record(move |_, _| record)
+            .register_opening(target.clone(), &tokio_util::sync::CancellationToken::new())
+            .await
+            .unwrap();
+        let key = directory.locate(&id).await.unwrap().log_key;
+        let central = registrar
+            .registered_central_session_id(&target)
+            .await
+            .unwrap()
+            .unwrap();
+        writer
+            .ensure_session(&switchboard_session_log::SessionLogSessionInput {
+                session_key: key.clone(),
+                agent_kind: None,
+                agent_session_id: Some(id.to_string()),
+            })
+            .await
+            .unwrap();
+        writer
+            .bind_registration(&key, &central, Some(&workspace))
+            .await
+            .unwrap();
+
+        request.address.session_id = id;
+        let result = self
+            .service
+            .submit_command(self.driver, request.clone())
+            .await;
+        assert!(matches!(
+            result,
+            CommandResponse::Answered {
+                ending: CommandEnding::Refused {
+                    reason: CommandRefusalCode::ForkUnsupported,
+                    ..
+                },
+                ..
+            }
+        ));
+        let rows = writer
+            .request_events(&key, request.request_id.as_str())
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(
+            rows[0].record.payload,
+            switchboard_session_log::SessionLogEventPayload::Command {
+                command: switchboard_session_log::CommandEvent::Refused { .. }
+            }
+        ));
+    }
+}

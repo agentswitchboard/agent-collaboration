@@ -92,9 +92,24 @@ pub(crate) fn resume(
     })
 }
 
+impl ExternalProviderSupervisor {
+    pub fn close_observed(
+        &self,
+        request: ConversationCloseRequest,
+        observed: tokio::sync::oneshot::Sender<
+            provider_session_machines::session_owner::CloseOutcome,
+        >,
+    ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
+        close(self, request, Some(observed))
+    }
+}
+
 pub(crate) fn close(
     supervisor: &ExternalProviderSupervisor,
     request: ConversationCloseRequest,
+    observed_close: Option<
+        tokio::sync::oneshot::Sender<provider_session_machines::session_owner::CloseOutcome>,
+    >,
 ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
     let operation_id = request.operation_id.clone();
     let failure_target = Some(request.target.clone());
@@ -147,6 +162,7 @@ pub(crate) fn close(
                         operation_id,
                         target,
                         agent_closes,
+                        observed_close,
                     )
                     .await
                 });

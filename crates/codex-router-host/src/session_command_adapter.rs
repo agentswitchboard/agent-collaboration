@@ -17,16 +17,14 @@ use collaboration_protocol::{
 use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use provider_session_machines::session_turn_machine::{SessionTurn, TurnId as OwnerTurnId};
 use switchboard_session_command_service::{
-    AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
-    CommandAgentPort, CommandSender, ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome,
-    PortCall, RestoreOutcome, StopOutcome,
+    AgentCapabilities, AgentLiveState, AgentPrompt, CommandAgentPort, CommandSender, ForkOutcome,
+    HubPlacement, PlacementOutcome, PortCall, RestoreOutcome, StopOutcome,
 };
 use switchboard_session_events::RouterUserMessage;
 use switchboard_session_log::SessionLogKey;
 use switchboard_session_payloads::{CommandRefusalCode, ItemId, TurnId};
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
-use workspace_ids::CentralSessionId;
 
 use crate::external_provider_supervisor::{
     OwnerPromptPlacement, PromptBusyPolicy, ProviderPromptContentsRequest,
@@ -343,7 +341,8 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                 requested_by,
                 approver: record.approver,
             };
-            if let Err(error) = self.supervisor.close(request).await {
+            let (observed, mut evidence) = tokio::sync::oneshot::channel();
+            if let Err(error) = self.supervisor.close_observed(request, observed).await {
                 return if error.effect == collaboration_protocol::ProviderOperationEffect::None {
                     CloseOutcome::Refused
                 } else {
@@ -364,8 +363,11 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                 Ok(reply) if matches!(reply.output,ConversationOperationWaitOutput::Available{settlement:ConversationOperationSettlement::Closed{target:ref closed,..}} if closed==&target) => {
                     CloseOutcome::Closed
                 }
-                Err(error)
-                    if error.effect == collaboration_protocol::ProviderOperationEffect::None =>
+                Err(_)
+                    if matches!(
+                        evidence.try_recv(),
+                        Ok(provider_session_machines::session_owner::CloseOutcome::RefusedLive)
+                    ) =>
                 {
                     CloseOutcome::Refused
                 }
@@ -382,13 +384,17 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             let target = provider_session(session)?;
             self.turn_ends.watch(session);
             let snapshot = self.supervisor.owner_session_snapshot(&target);
-            let capabilities = match &snapshot {
-                Some(snapshot) => snapshot.projection.capabilities.clone(),
-                None => self.supervisor.session_capabilities(&target).await,
-            };
-            if snapshot.is_none() && !self.supervisor.has_binding(&target.endpoint) {
+            if !self.supervisor.has_binding(&target.endpoint) {
                 return None;
             }
+            let capabilities = match self.supervisor.session_capabilities(&target).await {
+                Some(report) => Some(AgentCapabilities {
+                    steer: report.steer,
+                    fork: report.fork,
+                    compact: self.supervisor.supports_compaction(&target).await,
+                }),
+                None => None,
+            };
             let running_turn = snapshot.as_ref().and_then(|snapshot| match snapshot.turn {
                 SessionTurn::Running { turn } | SessionTurn::Cancelling { turn } => {
                     command_turn(turn)
@@ -400,11 +406,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                     matches!(snapshot.lifecycle, SessionLifecycle::Live { .. })
                 }),
                 running_turn,
-                capabilities: AgentCapabilities {
-                    steer: capabilities.as_ref().is_some_and(|report| report.steer),
-                    fork: capabilities.as_ref().is_some_and(|report| report.fork),
-                    compact: self.supervisor.supports_compaction(&target).await,
-                },
+                capabilities,
             })
         })
     }
@@ -499,8 +501,10 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             let Some(target) = provider_session(session) else {
                 return ForkOutcome::Unsupported;
             };
-            let Ok(Some(record)) = self.store.session_record(&target).await else {
-                return ForkOutcome::Lost;
+            let record = match self.store.session_record(&target).await {
+                Ok(Some(record)) => record,
+                Ok(None) => return ForkOutcome::Unsupported,
+                Err(_) => return ForkOutcome::Lost,
             };
             let Some(record) = self.supervisor.bounded_fork_record(record) else {
                 return ForkOutcome::Lost;
@@ -516,6 +520,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             else {
                 return ForkOutcome::Lost;
             };
+            let (accept, accepted) = tokio::sync::oneshot::channel();
             match self
                 .supervisor
                 .fork_provider_session(
@@ -524,11 +529,15 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                         registration,
                     )),
                     abandoned,
+                    accepted,
                 )
                 .await
             {
                 ForkReply::Created(child) => match child.0.parse() {
-                    Ok(child_session_id) => ForkOutcome::Forked { child_session_id },
+                    Ok(child_session_id) => ForkOutcome::Forked {
+                        child_session_id,
+                        accept,
+                    },
                     Err(_) => ForkOutcome::Lost,
                 },
                 ForkReply::Unsupported => ForkOutcome::Unsupported,
@@ -538,61 +547,5 @@ impl CommandAgentPort for HostSessionCommandAdapter {
     }
 }
 
-impl CentralSessionCommandPort for HostSessionCommandAdapter {
-    fn end_session<'a>(
-        &'a self,
-        session: &'a SessionLogKey,
-        generation: workspace_ids::AttachmentGeneration,
-    ) -> PortCall<'a, Result<(), CentralRefused>> {
-        Box::pin(async move {
-            let target = provider_session(session)
-                .ok_or_else(|| CentralRefused("invalid session".into()))?;
-            let slot = self.supervisor.registration_slot();
-            let registration = slot
-                .get()
-                .ok_or_else(|| CentralRefused("registration unavailable".into()))?;
-            registration
-                .archive_session(&target, generation)
-                .await
-                .map_err(|_| CentralRefused("archive not settled".into()))
-        })
-    }
-
-    fn publish_title<'call>(
-        &'call self,
-        session: &'call SessionLogKey,
-        title: &'call str,
-    ) -> PortCall<'call, Result<(), CentralRefused>> {
-        Box::pin(async move {
-            let target = provider_session(session)
-                .ok_or_else(|| CentralRefused("not a provider session".to_owned()))?;
-            self.supervisor
-                .publish_router_title(&target, title)
-                .await
-                .map_err(CentralRefused)
-        })
-    }
-
-    fn register_forked_session<'call>(
-        &'call self,
-        child: &'call ForkedChild,
-    ) -> PortCall<'call, Result<CentralSessionId, CentralRefused>> {
-        Box::pin(async move {
-            let Some((target, attachment, id)) = self
-                .store
-                .lookup_registered_scope(&child.child_session_id)
-                .await
-                .ok()
-                .flatten()
-            else {
-                return Err(CentralRefused("child registration unavailable".into()));
-            };
-            if Some(target) != provider_session(&child.child)
-                || Some(&attachment.workspace_id) != child.workspace_id.as_ref()
-            {
-                return Err(CentralRefused("child binding changed".into()));
-            }
-            Ok(id)
-        })
-    }
-}
+#[path = "central_session_command_adapter.rs"]
+mod central;

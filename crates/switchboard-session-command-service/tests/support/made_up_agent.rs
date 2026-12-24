@@ -4,7 +4,7 @@
 //! check can say what each request did at the agent. Neither reads any clock.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use switchboard_session_command_service::{
@@ -86,42 +86,16 @@ struct AgentScript {
 /// The made-up agent of one session.
 pub struct MadeUpAgent {
     pub daily: Arc<DailyCommands>,
+    pub restore_hold: Mutex<Option<Arc<CallHold>>>,
     script: Mutex<AgentScript>,
     /// A hold the next live-state read waits on, so the command making it stays in flight
     /// under its session's owner until the test releases it.
     next_live_state_hold: Mutex<Option<Arc<CallHold>>>,
 }
 
-/// One agent call held in flight until the test releases it.
-#[derive(Default)]
-pub struct CallHold {
-    held: AtomicBool,
-    released: tokio::sync::Notify,
-}
-
-impl CallHold {
-    /// Whether the held call has arrived and is waiting.
-    pub fn is_held(&self) -> bool {
-        self.held.load(Ordering::SeqCst)
-    }
-
-    /// Lets the held call answer.
-    pub fn release(&self) {
-        self.released.notify_one();
-    }
-
-    /// Waits, without any clock, until the held call has arrived.
-    pub async fn arrived(&self) {
-        while !self.is_held() {
-            tokio::task::yield_now().await;
-        }
-    }
-
-    async fn hold(&self) {
-        self.held.store(true, Ordering::SeqCst);
-        self.released.notified().await;
-    }
-}
+#[path = "command_hold.rs"]
+mod command_hold;
+pub use command_hold::CallHold;
 
 impl Default for MadeUpAgent {
     fn default() -> Self {
@@ -155,6 +129,7 @@ impl MadeUpAgent {
                 prompts: Vec::new(),
             }),
             next_live_state_hold: Mutex::new(None),
+            restore_hold: Mutex::new(None),
         }
     }
 
@@ -301,10 +276,10 @@ impl MadeUpAgent {
     /// The session's live state now; `None` when the agent cannot be reached.
     fn current_live_state(&self) -> Option<AgentLiveState> {
         let script = self.script();
-        script.reachable.then(|| AgentLiveState {
+        Some(AgentLiveState {
             loaded: script.loaded,
             running_turn: script.running.clone(),
-            capabilities: script.capabilities,
+            capabilities: script.loaded.then_some(script.capabilities),
         })
     }
 }
@@ -454,15 +429,25 @@ impl CommandAgentPort for MadeUpAgent {
         &'call self,
         _session: &'call SessionLogKey,
     ) -> PortCall<'call, RestoreOutcome> {
-        let mut script = self.script();
-        script.calls.push(AgentCall::Restore);
-        if script.restore == RestoreOutcome::Restored {
-            script.loaded = true;
-            if let Some(turn_id) = script.restore_begins.take() {
-                script.running = Some(turn_id);
+        let hold = self
+            .restore_hold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.hold().await;
             }
-        }
-        ready(script.restore)
+            let mut script = self.script();
+            script.calls.push(AgentCall::Restore);
+            if script.restore == RestoreOutcome::Restored {
+                script.loaded = true;
+                if let Some(turn_id) = script.restore_begins.take() {
+                    script.running = Some(turn_id);
+                }
+            }
+            script.restore
+        })
     }
 
     fn fork_session<'call>(
@@ -472,6 +457,9 @@ impl CommandAgentPort for MadeUpAgent {
         cut: Option<&'call ItemId>,
     ) -> PortCall<'call, ForkOutcome> {
         let mut script = self.script();
+        if !script.reachable {
+            return ready(ForkOutcome::Lost);
+        }
         script.calls.push(AgentCall::Fork { cut: cut.cloned() });
         let answer = script.forks.pop_front().unwrap_or(ForkOutcome::Unsupported);
         ready(answer)
@@ -534,12 +522,13 @@ impl CentralSessionCommandPort for StandInCentral {
         &'a self,
         _: &'a SessionLogKey,
         _: workspace_ids::AttachmentGeneration,
-    ) -> PortCall<'a, Result<(), CentralRefused>> {
+    ) -> PortCall<'a, Result<switchboard_session_command_service::ArchiveOutcome, CentralRefused>>
+    {
         self.ends.fetch_add(1, Ordering::SeqCst);
         ready(if self.state().refuse_registrations {
             Err(CentralRefused("offline".into()))
         } else {
-            Ok(())
+            Ok(switchboard_session_command_service::ArchiveOutcome::Archived)
         })
     }
     fn publish_title<'call>(

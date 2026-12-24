@@ -41,6 +41,8 @@ async fn an_end_reply_lost_after_central_commit_recovers_by_catch_up() {
 }
 
 pub(super) struct Case<'a> {
+    pub steps: &'a super::settlement::ForkSteps,
+    pub adapter: &'a super::HostSessionCommandAdapter,
     pub central: &'a mut MachineLinkFixture,
     pub mac: &'a RunningFixtureMac,
     pub clock: &'a ManualClock,
@@ -64,6 +66,9 @@ impl Case<'_> {
 
     pub async fn check(&mut self, scenario: Scenario) {
         match scenario {
+            Scenario::ManagedFork | Scenario::ManagedCompact => {
+                self.managed_restart(scenario).await
+            }
             Scenario::HeldFork | Scenario::LateAgent | Scenario::HeldClose => {
                 self.deadline(scenario).await
             }
@@ -71,6 +76,17 @@ impl Case<'_> {
                 self.failed_registration(scenario).await
             }
             Scenario::ArchiveOffline | Scenario::LostEnd => self.archive(scenario).await,
+            Scenario::ForkAfterClose
+            | Scenario::ForkAfterDisconnect
+            | Scenario::ChildBindingDeadline
+            | Scenario::FinalSaveFailed
+            | Scenario::FinalSaveDeadline
+            | Scenario::FinalSaveDropped
+            | Scenario::LostRegister
+            | Scenario::CloseDrain
+            | Scenario::RevokedArchive
+            | Scenario::CompactRefusal
+            | Scenario::NativeFork => self.check_settlement(scenario).await,
             _ => super::side_cases::check(self, scenario).await,
         }
     }
@@ -120,7 +136,7 @@ impl Case<'_> {
             assert!(central_rows(self.central, "child-session").await.is_empty());
         }
     }
-    fn child(&self) -> SessionRef {
+    pub(super) fn child(&self) -> SessionRef {
         SessionRef {
             endpoint: self.parent.endpoint.clone(),
             session_id: "child-session".to_owned().try_into().unwrap(),
@@ -191,6 +207,30 @@ impl Case<'_> {
             id
         });
         if disconnected {
+            let central_id = id.as_ref().unwrap();
+            let mut commits = self.credentials.lock().await.subscribe_commits();
+            while self
+                .credentials
+                .lock()
+                .await
+                .lookup_session_credential_by_central_id(central_id)
+                .await
+                .unwrap()
+                .is_some()
+            {
+                commits.changed().await.unwrap();
+            }
+            self.assert_hidden().await;
+            assert!(
+                self.store
+                    .lock()
+                    .await
+                    .list_sessions(&child.endpoint)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|row| row.target != child)
+            );
             reconnect(self.central, self.mac, self.clock).await;
         }
         let (peer, _) = socket.accept().await.unwrap();
@@ -221,6 +261,22 @@ impl Case<'_> {
                 1
             );
         }
+        self.assert_hidden().await;
+        drop(peer);
+        assert!(matches!(
+            self.send(Action::RenameSession {
+                title: "after timeout".into()
+            })
+            .await,
+            Ending::Renamed { .. }
+        ));
+        assert_eq!(
+            fixture::frames(self.path).last().unwrap()["method"],
+            "session/close"
+        );
+    }
+
+    pub(super) async fn assert_hidden(&self) {
         let child_id = "child-session".parse().unwrap();
         assert!(self.directory.locate(&child_id).await.is_none());
         assert!(self.directory.history(&child_id).await.is_none());
@@ -235,18 +291,6 @@ impl Case<'_> {
             self.service.submit_command(self.driver, prompt).await,
             CommandResponse::Refused
         ));
-        drop(peer);
-        assert!(matches!(
-            self.send(Action::RenameSession {
-                title: "after timeout".into()
-            })
-            .await,
-            Ending::Renamed { .. }
-        ));
-        assert_eq!(
-            fixture::frames(self.path).last().unwrap()["method"],
-            "session/close"
-        );
     }
 
     async fn archive(&mut self, scenario: Scenario) {
@@ -319,7 +363,7 @@ async fn submit(
     ending
 }
 
-async fn central_rows(central: &MachineLinkFixture, agent: &str) -> Vec<Vec<SqlValue>> {
+pub(super) async fn central_rows(central: &MachineLinkFixture, agent: &str) -> Vec<Vec<SqlValue>> {
     central.host.central(&central.organization_id).await.unwrap().runtime().statement_host().read(Statement{
         sql:"SELECT session_state,session_kind,creator_kind FROM actor_machine_sessions WHERE launch_agent_session_id=?",
         args:vec![SqlValue::Text(agent.into())],
@@ -366,7 +410,7 @@ pub(super) async fn check_child(
     );
 }
 
-async fn take_down(central: &mut MachineLinkFixture, mac: &RunningFixtureMac) {
+pub(super) async fn take_down(central: &mut MachineLinkFixture, mac: &RunningFixtureMac) {
     central.interrupt_link().await.unwrap();
     mac.system
         .status()
@@ -376,8 +420,16 @@ async fn take_down(central: &mut MachineLinkFixture, mac: &RunningFixtureMac) {
     assert!(mac.system.central_calls().registered_link().is_err());
 }
 
-async fn reconnect(central: &mut MachineLinkFixture, mac: &RunningFixtureMac, clock: &ManualClock) {
+pub(super) async fn reconnect(
+    central: &mut MachineLinkFixture,
+    mac: &RunningFixtureMac,
+    clock: &ManualClock,
+) {
     central.resume_link().await.unwrap();
+    await_reconnect(mac, clock).await;
+}
+
+pub(super) async fn await_reconnect(mac: &RunningFixtureMac, clock: &ManualClock) {
     let calls = mac.system.central_calls();
     let mut status = mac.system.status();
     for _ in 0..120 {

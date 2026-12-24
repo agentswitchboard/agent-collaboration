@@ -130,12 +130,11 @@ impl CommandCore {
         digest: &Sha256Hex,
         cut: Option<&ItemId>,
     ) -> CommandEnding {
-        let can_fork = self
-            .agent
-            .live_state(&admitted.log_key)
-            .await
-            .map(|live| live.capabilities.fork);
-        if can_fork == Some(false) {
+        let live = self.agent.live_state(&admitted.log_key).await;
+        if live
+            .as_ref()
+            .is_none_or(|state| state.capabilities.is_some_and(|known| !known.fork))
+        {
             return self
                 .refuse(
                     admitted,
@@ -188,17 +187,11 @@ impl CommandCore {
                 )
                 .await;
         }
-        drop(guard);
-        if can_fork.is_none() {
-            return CommandEnding::MayHaveHappened {
-                event_number: claim_number,
-            };
-        }
-        // One deadline covers the agent, registration and the local receipt.
+        // The deadline includes restore under the owner lock, then the fork and receipt.
         router_clock::timeout(
             self.clock.as_ref(),
             std::time::Duration::from_secs(60),
-            self.run_claimed_fork(admitted, request_id, cut, claim_number),
+            self.run_claimed_fork(guard, admitted, request_id, cut, claim_number, live),
         )
         .await
         .unwrap_or(CommandEnding::MayHaveHappened {
@@ -208,20 +201,58 @@ impl CommandCore {
 
     async fn run_claimed_fork(
         &self,
+        guard: tokio::sync::MutexGuard<'_, crate::command_core::OwnerState>,
         admitted: &Admitted,
         request_id: &str,
         cut: Option<&ItemId>,
         claim_number: u64,
+        live: Option<crate::AgentLiveState>,
     ) -> CommandEnding {
         let may_have_happened = CommandEnding::MayHaveHappened {
             event_number: claim_number,
         };
-        let child_session_id = match self
+        if live
+            .as_ref()
+            .is_some_and(|state| state.capabilities.is_none())
+        {
+            if let Some(reason) = self.restore_if_unloaded(admitted, live.as_ref()).await {
+                return self
+                    .end_claimed_before_effect(admitted, request_id, reason)
+                    .await;
+            }
+            let restored = self.agent.live_state(&admitted.log_key).await;
+            let Some(known) = restored.and_then(|state| state.capabilities) else {
+                return may_have_happened;
+            };
+            if !known.fork {
+                return self
+                    .end_claimed_before_effect(
+                        admitted,
+                        request_id,
+                        CommandRefusalCode::ForkUnsupported,
+                    )
+                    .await;
+            }
+            if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
+                return self
+                    .end_claimed_before_effect(
+                        admitted,
+                        request_id,
+                        CommandRefusalCode::PermissionWithdrawn,
+                    )
+                    .await;
+            }
+        }
+        drop(guard);
+        let (child_session_id, accept) = match self
             .agent
             .fork_session(&admitted.person, &admitted.log_key, cut)
             .await
         {
-            ForkOutcome::Forked { child_session_id } => child_session_id,
+            ForkOutcome::Forked {
+                child_session_id,
+                accept,
+            } => (child_session_id, accept),
             ForkOutcome::Unsupported => {
                 return self
                     .end_claimed_before_effect(
@@ -270,42 +301,86 @@ impl CommandCore {
             return may_have_happened;
         };
         self.step(CommandStep::ForkRegistered);
-        if self
-            .writer
-            .bind_registration(
-                &child,
-                &central_session_id,
-                admitted.head.workspace_id.as_ref(),
-            )
-            .await
-            .is_err()
-        {
+        if !matches!(
+            self.writer
+                .bind_registration(
+                    &child,
+                    &central_session_id,
+                    admitted.head.workspace_id.as_ref(),
+                )
+                .await,
+            Ok(true)
+        ) {
             return may_have_happened;
         }
-        let saved = self
-            .save(
-                &admitted.log_key,
-                request_id,
-                vec![
-                    SessionLogEventPayload::Forked {
-                        actor: admitted.person.clone(),
-                        child_session_key: child.as_str().to_owned(),
-                        child_history_id: child_head.history_id.as_str().to_owned(),
-                        child_session_id: child_session_id.as_str().to_owned(),
-                        central_session_id: central_session_id.as_str().to_owned(),
-                        cut_item_id: cut.cloned(),
-                    },
-                    command(CommandEvent::Ended {
-                        outcome: CommandEndOutcome::Done,
-                    }),
-                ],
-            )
-            .await;
-        let (Ok(numbers), Ok(history_id)) = (saved, child_head.history_id.as_str().parse()) else {
+        let Ok(history_id) = child_head.history_id.as_str().parse() else {
+            return may_have_happened;
+        };
+        let events = [
+            SessionLogEventPayload::Forked {
+                actor: admitted.person.clone(),
+                child_session_key: child.as_str().to_owned(),
+                child_history_id: child_head.history_id.as_str().to_owned(),
+                child_session_id: child_session_id.as_str().to_owned(),
+                central_session_id: central_session_id.as_str().to_owned(),
+                cut_item_id: cut.cloned(),
+            },
+            command(CommandEvent::Ended {
+                outcome: CommandEndOutcome::Done,
+            }),
+        ]
+        .into_iter()
+        .map(|payload| self.writer.new_command_event(request_id, payload))
+        .collect();
+        let Ok(receipt) = self
+            .writer
+            .submit_events(admitted.log_key.clone(), None, events)
+        else {
+            return may_have_happened;
+        };
+        // Enqueue and transfer run in the same poll. A deadline or a dropped
+        // caller can now stop waiting, but only the writer decides ownership.
+        let writer = self.writer.clone();
+        let parent_key = admitted.log_key.clone();
+        let request = request_id.to_owned();
+        let confirmation = tokio::spawn(async move {
+            use switchboard_session_events::SessionLogCommitFailure;
+            match receipt.await {
+                Ok(Ok(saved)) => {
+                    let _ = accept.send(());
+                    saved.events.last().map(|event| event.event_number)
+                }
+                Err(_) | Ok(Err(SessionLogCommitFailure::WriterStopped)) => {
+                    // Restart will reconcile the log. Never end a possibly saved fork.
+                    let _ = accept.send(());
+                    None
+                }
+                Ok(Err(SessionLogCommitFailure::Refused(_))) => None,
+                Ok(Err(SessionLogCommitFailure::NotSaved(_))) => {
+                    // The writer may itself have failed to read back an uncertain commit.
+                    match writer.request_events(&parent_key, &request).await {
+                        Ok(events)
+                            if events.iter().any(|row| {
+                                matches!(row.record.payload, SessionLogEventPayload::Forked { .. })
+                            }) =>
+                        {
+                            let _ = accept.send(());
+                            events.last().map(|row| row.event_number)
+                        }
+                        Ok(_) => None,
+                        Err(_) => {
+                            let _ = accept.send(());
+                            None
+                        }
+                    }
+                }
+            }
+        });
+        let Ok(Some(event_number)) = confirmation.await else {
             return may_have_happened;
         };
         CommandEnding::Forked {
-            event_number: numbers.last().copied().unwrap_or_default(),
+            event_number,
             child: ForkedSession {
                 session_id: child_session_id,
                 central_session_id,

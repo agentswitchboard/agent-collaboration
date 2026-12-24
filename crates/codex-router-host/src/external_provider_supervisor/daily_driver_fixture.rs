@@ -20,6 +20,7 @@ pub(super) fn script(path: &std::path::Path, scenario: Scenario) -> crate::Exter
         .respond("parentMode",json!({}));
     // The scripted child is not loaded until its first input.
     let steps=match scenario{
+        Scenario::ManagedFork|Scenario::ManagedCompact=>setup,
         Scenario::Fork=>setup.expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
             .respond("fork",json!({"sessionId":"child-session","modes":modes}))
             .expect_request("childMode","session/set_mode",json!({"sessionId":"child-session","modeId":"auto"}))
@@ -38,7 +39,7 @@ pub(super) fn script(path: &std::path::Path, scenario: Scenario) -> crate::Exter
                     .respond_error("discard",-32602)
             }
         },
-        Scenario::LateFork|Scenario::RefusedFork|Scenario::DroppedLink=>setup.expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
+        Scenario::LateFork|Scenario::RefusedFork|Scenario::DroppedLink|Scenario::LostRegister|Scenario::ChildBindingDeadline|Scenario::FinalSaveFailed=>setup.expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
             .respond("fork",json!({"sessionId":"child-session"}))
             .expect_recorded_request("discard","session/close",json!({"sessionId":"child-session"}),path)
             .wait_for_socket_signal(&path.with_extension("sock"))
@@ -61,6 +62,7 @@ pub(super) fn script(path: &std::path::Path, scenario: Scenario) -> crate::Exter
             .expect_recorded_request("close","session/close",json!({"sessionId":"private-session"}),path)
             .wait_for_socket_signal(&path.with_extension("sock"))
             .respond("close",json!({})),
+        Scenario::ForkAfterClose | Scenario::ForkAfterDisconnect | Scenario::CloseDrain | Scenario::FinalSaveDropped | Scenario::FinalSaveDeadline | Scenario::RevokedArchive | Scenario::CompactRefusal | Scenario::NativeFork => super::settlement::script(setup,scenario,path),
         _ => super::side_cases::script(setup, scenario, path),
     };
     steps

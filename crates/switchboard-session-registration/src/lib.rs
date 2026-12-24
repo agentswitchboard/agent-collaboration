@@ -217,6 +217,7 @@ pub enum OperatorWorkspaceSelection {
 }
 
 pub struct ProviderLaunchRegistration {
+    fork_profile: Option<uuid::Uuid>,
     abandoned: Option<CancellationToken>,
     registrar: ProviderSessionRegistration,
     link: RegisteredWorkLink,
@@ -432,6 +433,7 @@ impl PreparedRegistration {
     ) -> ProviderLaunchRegistration {
         ProviderLaunchRegistration {
             abandoned: None,
+            fork_profile: None,
             registrar: self.registrar,
             link: self.link,
             attachment: self.attachment,
@@ -475,6 +477,19 @@ impl ProviderLaunchRegistration {
                 }
                 _ => RegistrationFailure::Store,
             })?;
+        if let Some(profile) = self.fork_profile
+            && store
+                .pin_account_profile_if_absent(&target, profile)
+                .await
+                .ok()
+                != Some(profile)
+        {
+            drop(store);
+            self.registrar
+                .finish_unbound(&target, &self.attachment)
+                .await?;
+            return Err(RegistrationFailure::Store);
+        }
         // A delayed startup scan must never take over a live Initial registration.
         self.registrar.read_custody.note_live_launch(&target);
         drop(store);

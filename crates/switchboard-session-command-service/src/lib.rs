@@ -31,10 +31,10 @@ mod turn_end_watches;
 
 pub use command_core::{CommandLimits, CommandServiceParts};
 pub use command_ports::{
-    AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
-    CloseOutcome, CommandAgentPort, CommandSender, CompactOutcome, ForkOutcome, ForkedChild,
-    HubPlacement, PlacementOutcome, PortCall, PromptUserMessage, RestoreOutcome, SideSession,
-    StopOutcome,
+    AgentCapabilities, AgentLiveState, AgentPrompt, ArchiveOutcome, CentralRefused,
+    CentralSessionCommandPort, CloseOutcome, CommandAgentPort, CommandSender, CompactOutcome,
+    ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome, PortCall, PromptUserMessage,
+    RestoreOutcome, SideSession, StopOutcome,
 };
 pub use command_service::SessionCommandService;
 pub use command_steps::{CommandStep, CommandStepProbe, NoCommandSteps};

@@ -36,6 +36,7 @@ impl ExternalProviderSupervisor {
         record: ProviderSessionRecord,
         registration: ProviderLaunchRegistration,
         abandoned: tokio_util::sync::CancellationToken,
+        accepted: tokio::sync::oneshot::Receiver<()>,
     ) -> ForkReply {
         let parent = record.target;
         let Some(runtime) = self.inner.for_session(&parent) else {
@@ -97,11 +98,9 @@ impl ExternalProviderSupervisor {
                 connection.discard_fork(child.0).await;
                 return;
             };
-            // A queued offer can still be dropped by a timing-out receiver.
-            // Only its acknowledgement transfers ownership to the caller.
-            let (accept, accepted) = tokio::sync::oneshot::channel();
+            // The command keeps the sender through child binding and the final save.
             if !stop.is_cancelled() && !offer.is_closed() && pending(target, 1).is_some() {
-                if offer.send((child.clone(), accept)).is_ok() && accepted.await.is_ok() {
+                if offer.send(child.clone()).is_ok() && accepted.await.is_ok() {
                     return;
                 }
             } else {
@@ -113,10 +112,7 @@ impl ExternalProviderSupervisor {
         match router_clock::timeout(self.inner.clock.as_ref(), Duration::from_secs(10), receive)
             .await
         {
-            Ok(Ok((child, accept))) => match accept.send(()) {
-                Ok(()) => ForkReply::Created(child),
-                Err(()) => ForkReply::Lost,
-            },
+            Ok(Ok(child)) => ForkReply::Created(child),
             _ => ForkReply::Lost,
         }
     }

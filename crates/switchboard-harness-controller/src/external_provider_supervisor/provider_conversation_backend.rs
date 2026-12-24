@@ -27,7 +27,7 @@ impl ExternalProviderSupervisor {
         &self,
         request: ConversationCloseRequest,
     ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
-        provider_session_lifecycle::close(self, request)
+        provider_session_lifecycle::close(self, request, None)
     }
 
     pub fn inspect_session(

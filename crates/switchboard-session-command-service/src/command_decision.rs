@@ -193,16 +193,25 @@ impl SessionCommandService {
         let digest = command_digest(request);
         let previous = self.repeat(state, admitted, id, &digest).await;
         // Only the local completion of an interrupted archive may write again.
-        if !matches!(request.action, CommandAction::ArchiveSession)
-            || self
-                .core
-                .writer
-                .completed_archive(&admitted.head.session_log_id)
-                .await
-                .ok()?
-                .is_some()
-        {
+        if !matches!(request.action, CommandAction::ArchiveSession) {
             return Some(previous.unwrap_or_else(|| unrecorded(CommandRefusalCode::SessionEnded)));
+        }
+        if !matches!(previous, None | Some(CommandEnding::MayHaveHappened { .. })) {
+            return previous;
+        }
+        match self
+            .core
+            .writer
+            .completed_archive(&admitted.head.session_log_id)
+            .await
+        {
+            Err(_) => return previous,
+            Ok(Some(_)) => {
+                return Some(
+                    previous.unwrap_or_else(|| unrecorded(CommandRefusalCode::SessionEnded)),
+                );
+            }
+            Ok(None) => {}
         }
         let claim = match previous {
             Some(CommandEnding::MayHaveHappened { event_number }) => event_number,

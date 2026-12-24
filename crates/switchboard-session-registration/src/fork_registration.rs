@@ -37,7 +37,8 @@ impl ProviderLaunchRegistration {
 
 impl RegisteredFork {
     pub async fn give_up(self, stopped: &CancellationToken) {
-        // Only Host shutdown interrupts the live duty.
+        // Hide the child even on a ready link while credential erasure retries.
+        self.registrar.read_custody.withhold(&self.target);
         let _ = self
             .registrar
             .finish_live_end(

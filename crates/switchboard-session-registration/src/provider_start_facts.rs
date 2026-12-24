@@ -77,6 +77,15 @@ impl ProviderSessionRegistration {
             child.updated_at_ms = now;
             child
         });
+        // Managed Claude restores a saved session through its durable profile,
+        // even when the worker that received the native fork is no longer live.
+        opening.fork_profile = self
+            .store
+            .lock()
+            .await
+            .account_profile_pin(&record.target)
+            .await
+            .map_err(|_| RegistrationFailure::Store)?;
         opening.abandoned = Some(abandoned);
         Ok(opening)
     }

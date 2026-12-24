@@ -328,6 +328,9 @@ pub async fn close(
     operation: OperationId,
     target: SessionRef,
     supports_close: bool,
+    observed: Option<
+        tokio::sync::oneshot::Sender<provider_session_machines::session_owner::CloseOutcome>,
+    >,
 ) -> ProviderOperationCompletion {
     use provider_session_machines::{
         session_lifecycle_machine::{CloseAttempt, SessionLifecycle},
@@ -404,6 +407,9 @@ pub async fn close(
         ));
     };
     let evidence = crate::session_close_evidence::classify_close(outcome);
+    if let Some(observed) = observed {
+        let _ = observed.send(outcome);
+    }
     let result = match outcome {
         CloseOutcome::Confirmed | CloseOutcome::RouterOnly => {
             if let Some(runtime) = supervisor.inner.for_session(&target)

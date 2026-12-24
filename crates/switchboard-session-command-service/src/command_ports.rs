@@ -31,7 +31,8 @@ pub struct AgentLiveState {
     /// An agent program runs the session in this Router run.
     pub loaded: bool,
     pub running_turn: Option<TurnId>,
-    pub capabilities: AgentCapabilities,
+    /// None until a managed session has a connection on its pinned account.
+    pub capabilities: Option<AgentCapabilities>,
 }
 
 /// Who sent a prompt, as the agent is told (Lead ruling B2). Only a sender admitted without a
@@ -115,9 +116,14 @@ pub enum RestoreOutcome {
 }
 
 /// How a native fork ended (R76).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub enum ForkOutcome {
-    Forked { child_session_id: SessionId },
+    Forked {
+        child_session_id: SessionId,
+        /// Send only after the writer confirms the parent receipt. Dropping
+        /// the sender returns the provisional child to its registration owner.
+        accept: tokio::sync::oneshot::Sender<()>,
+    },
     Unsupported,
     Lost,
 }
@@ -217,13 +223,19 @@ pub struct ForkedChild {
     pub workspace_id: Option<WorkspaceId>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArchiveOutcome {
+    Archived,
+    EndedElsewhere,
+}
+
 /// Central's list and registry, as the command owner changes them.
 pub trait CentralSessionCommandPort: Send + Sync {
     fn end_session<'a>(
         &'a self,
         _session: &'a SessionLogKey,
         _generation: workspace_ids::AttachmentGeneration,
-    ) -> PortCall<'a, Result<(), CentralRefused>>;
+    ) -> PortCall<'a, Result<ArchiveOutcome, CentralRefused>>;
     /// Publishes the Router's title for a session to Central's list (R75).
     fn publish_title<'call>(
         &'call self,

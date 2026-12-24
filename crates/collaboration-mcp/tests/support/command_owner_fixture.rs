@@ -56,7 +56,7 @@ impl CommandAgentPort for AgentWithRunningTurn {
             Some(AgentLiveState {
                 loaded: true,
                 running_turn: "turn-running".parse::<TurnId>().ok(),
-                capabilities: AgentCapabilities::default(),
+                capabilities: Some(AgentCapabilities::default()),
             })
         })
     }
@@ -122,7 +122,8 @@ impl CentralSessionCommandPort for CentralTitles {
         &'a self,
         _session: &'a SessionLogKey,
         _generation: workspace_ids::AttachmentGeneration,
-    ) -> PortCall<'a, Result<(), CentralRefused>> {
+    ) -> PortCall<'a, Result<switchboard_session_command_service::ArchiveOutcome, CentralRefused>>
+    {
         Box::pin(std::future::ready(Err(CentralRefused(
             "end unavailable".into(),
         ))))

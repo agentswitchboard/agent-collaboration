@@ -92,7 +92,10 @@ impl CommandCore {
             Some(Reason::StopNotSettled)
         } else if live.as_ref().is_some_and(|s| s.running_turn.is_some()) {
             Some(Reason::TurnRunning)
-        } else if !live.as_ref().is_some_and(|s| s.capabilities.compact) {
+        } else if live
+            .as_ref()
+            .is_none_or(|s| s.capabilities.as_ref().is_some_and(|known| !known.compact))
+        {
             Some(Reason::CompactUnsupported)
         } else {
             None
@@ -118,6 +121,21 @@ impl CommandCore {
         };
         if let Some(reason) = self.restore_if_unloaded(admitted, live.as_ref()).await {
             return self.end_claimed_before_effect(admitted, id, reason).await;
+        }
+        if live.as_ref().is_some_and(|s| s.capabilities.is_none()) {
+            let restored = self.agent.live_state(key).await;
+            let reason = match restored {
+                Some(s) if s.running_turn.is_some() => Some(Reason::TurnRunning),
+                Some(s) => match s.capabilities {
+                    Some(known) if known.compact => None,
+                    Some(_) => Some(Reason::CompactUnsupported),
+                    None => Some(Reason::HistoryNotRestored),
+                },
+                None => Some(Reason::HistoryNotRestored),
+            };
+            if let Some(reason) = reason {
+                return self.end_claimed_before_effect(admitted, id, reason).await;
+            }
         }
         if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
             return self
@@ -227,16 +245,20 @@ impl CommandCore {
         }
         state.stop_fence = None;
         if archive {
-            if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed
-                || self
-                    .central
-                    .end_session(key, admitted.generation)
-                    .await
-                    .is_err()
-            {
+            use crate::ArchiveOutcome;
+            if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
                 return unknown;
             }
-            return self.finish_archive(state, admitted, id, claim).await;
+            return match self.central.end_session(key, admitted.generation).await {
+                Ok(ArchiveOutcome::Archived) => {
+                    self.finish_archive(state, admitted, id, claim).await
+                }
+                Ok(ArchiveOutcome::EndedElsewhere) => {
+                    self.end_claimed_before_effect(admitted, id, Reason::SessionEnded)
+                        .await
+                }
+                Err(_) => unknown,
+            };
         }
         self.finish_action(admitted, id)
             .await

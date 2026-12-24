@@ -235,6 +235,7 @@ async fn archived_repeats_and_status_read_the_original_log_without_effects() {
     let sender = driver(person(1), &workspace(1));
     let other = driver(person(2), &workspace(1));
     rig.agent.script_fork(ForkOutcome::Forked {
+        accept: tokio::sync::oneshot::channel().0,
         child_session_id: "child".parse().expect("id"),
     });
     let fork = rig.command(

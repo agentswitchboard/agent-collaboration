@@ -341,8 +341,8 @@ impl ProviderSessionRegistration {
         .await
         .map_err(|_| RegistrationFailure::PossiblySent)?;
         match replacement {
-            Some(Ok(link)) if attachment_uses_link(attachment, &link) => {
-                self.end(
+            Some(Ok(link)) if attachment_uses_link(attachment, &link) => self
+                .end(
                     &link,
                     target,
                     attachment,
@@ -350,7 +350,7 @@ impl ProviderSessionRegistration {
                     RouterEndCause::GivenUp {},
                 )
                 .await
-            }
+                .map(|_| ()),
             Some(Ok(_)) => self.finish_unbound(target, attachment).await,
             Some(Err(refusal))
                 if refusal.status
@@ -366,7 +366,7 @@ impl ProviderSessionRegistration {
         &self,
         target: &SessionRef,
         expected: workspace_ids::AttachmentGeneration,
-    ) -> Result<(), RegistrationFailure> {
+    ) -> Result<ProviderSessionEnding, RegistrationFailure> {
         use switchboard_session_store_contracts::ProviderRegistrationState;
         let link = self
             .registered_link()
@@ -417,7 +417,7 @@ impl ProviderSessionRegistration {
         attachment: &ProviderRegistrationAttachment,
         end_target: EndSessionTarget,
         cause: RouterEndCause,
-    ) -> Result<(), RegistrationFailure> {
+    ) -> Result<ProviderSessionEnding, RegistrationFailure> {
         if !attachment_uses_link(attachment, link) {
             return Err(RegistrationFailure::LinkChanged);
         }
@@ -476,8 +476,8 @@ impl ProviderSessionRegistration {
             _ => return Err(RegistrationFailure::PossiblySent),
         };
         self.settle_central_ending(target, attachment, &ending)
-            .await
-            .map(|_| ())
+            .await?;
+        Ok(ending)
     }
 
     pub(super) async fn finish_unbound(
