@@ -55,3 +55,32 @@ fn fixed_v1_credentials_open_only_with_the_expected_domain_and_field_encoding() 
     assert!(enrollment.open(&row, &token_bytes).is_err());
     assert!(session.open(&identity, &token_bytes).is_err());
 }
+
+#[test]
+fn uncommitted_token_restore_preserves_previous_bytes_or_absence() {
+    use crate::{
+        CustodyAccountKey, MemorySecretCustodyBackend, SealedTokenRestore, SecretCustodyBackend,
+    };
+    let backend = std::sync::Arc::new(MemorySecretCustodyBackend::default());
+    let profile = switchboard_account_contracts::AccountProfileId::new_v7(1, [1; 10]);
+    let account = CustodyAccountKey::harness_token(profile);
+    let undo = SealedTokenRestore::capture(backend.clone(), profile).unwrap();
+    backend.put_secret(&account, b"new").unwrap();
+    undo.restore().unwrap();
+    assert!(backend.read_secret(&account).unwrap().is_none());
+    backend.put_secret(&account, b"old").unwrap();
+    let undo = SealedTokenRestore::capture(backend.clone(), profile).unwrap();
+    backend.put_secret(&account, b"new").unwrap();
+    drop(undo);
+    assert_eq!(
+        backend.read_secret(&account).unwrap().unwrap().as_slice(),
+        b"old"
+    );
+    let undo = SealedTokenRestore::capture(backend.clone(), profile).unwrap();
+    backend.put_secret(&account, b"new").unwrap();
+    undo.commit();
+    assert_eq!(
+        backend.read_secret(&account).unwrap().unwrap().as_slice(),
+        b"new"
+    );
+}

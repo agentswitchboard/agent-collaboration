@@ -5,13 +5,14 @@ use toml::{Table, Value};
 
 pub(crate) const BUNDLED_MARKETPLACE: &str = ".tmp/bundled-marketplaces/openai-bundled";
 
-pub(crate) fn compiled_config(user: &Path, profile: &Path) -> Result<String, Error> {
+pub(crate) fn compiled_config(user: &Path, profile: &Path) -> Result<(String, Vec<String>), Error> {
     let mut config = read_config(profile)?;
     let mut personal = read_config(user)?;
     rekey_hooks(&mut personal, user, profile)?;
 
     // MCP is a mirror. A server removed by the owner must not stay active here.
     config.remove("mcp_servers");
+    config.remove("marketplaces");
     merge_settings(&mut config, personal)?;
     isolate_settings(&mut config);
     if let Some(profiles) = config.get_mut("profiles").and_then(Value::as_table_mut) {
@@ -31,7 +32,15 @@ pub(crate) fn compiled_config(user: &Path, profile: &Path) -> Result<String, Err
         "cli_auth_credentials_store".into(),
         Value::String("file".into()),
     );
-    toml::to_string(&config).map_err(|_| Error::InvalidConfig)
+    let names = config
+        .get("marketplaces")
+        .and_then(Value::as_table)
+        .map(|table| table.keys().cloned().collect())
+        .unwrap_or_default();
+    Ok((
+        toml::to_string(&config).map_err(|_| Error::InvalidConfig)?,
+        names,
+    ))
 }
 
 fn rebase_marketplaces(
@@ -42,6 +51,12 @@ fn rebase_marketplaces(
 ) -> Result<(), Error> {
     let clones = user.join(".tmp/marketplaces");
     for (name, entry) in markets {
+        if matches!(name.as_str(), "openai-curated" | "openai-api-curated")
+            || Path::new(name).file_name() != Some(name.as_ref())
+            || name.contains(['/', '\\', '\0'])
+        {
+            return Err(Error::InvalidConfig);
+        }
         let path = if name == "openai-bundled" {
             profile.join(BUNDLED_MARKETPLACE)
         } else {

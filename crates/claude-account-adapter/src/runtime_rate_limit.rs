@@ -7,8 +7,11 @@ use std::collections::BTreeMap;
 use switchboard_account_contracts::{BucketQuotaHealth, ProfileQuotaHealth, RateLimitReachedType};
 
 /// The weekly model limits Claude reports by name, and the model family each covers.
-const MODEL_LIMITS: [(&str, &str); 2] =
-    [("seven_day_opus", "opus"), ("seven_day_sonnet", "sonnet")];
+const MODEL_LIMITS: [(&str, &str); 3] = [
+    ("seven_day_opus", "opus"),
+    ("seven_day_sonnet", "sonnet"),
+    ("seven_day_overage_included", "fable"),
+];
 
 /// The model limit a Claude model draws on: the bucket a model-scoped rejection
 /// names, which selection checks for that model. A model outside every named
@@ -20,6 +23,17 @@ pub fn claude_model_limit_id(model: &str) -> Option<&'static str> {
         .iter()
         .find(|(_, family)| model.contains(family))
         .map(|(limit, _)| *limit)
+}
+
+pub(crate) fn live_model_limit(
+    model: Option<&str>,
+) -> switchboard_account_contracts::PinnedModelLimit<'static> {
+    use switchboard_account_contracts::PinnedModelLimit;
+    match model {
+        None | Some("default") => PinnedModelLimit::AnyBucket,
+        Some(name) => claude_model_limit_id(name)
+            .map_or(PinnedModelLimit::WindowsOnly, PinnedModelLimit::Bucket),
+    }
 }
 
 /// The model limit a bucket of this name records, when it is one Claude names.
@@ -55,6 +69,10 @@ struct RawRateLimitInfo {
     resets_at: Option<i64>,
     #[serde(default)]
     rate_limit_type: Option<String>,
+    overage_status: Option<String>,
+    is_using_overage: Option<bool>,
+    overage_in_use: Option<bool>,
+    overage_resets_at: Option<i64>,
 }
 
 fn malformed(reason: &'static str) -> Error {
@@ -100,36 +118,84 @@ pub fn parse_claude_rate_limit_info(
 ) -> Result<ProfileQuotaHealth, Error> {
     let raw: RawRateLimitInfo =
         serde_json::from_slice(bytes).map_err(|_| malformed("not a rate-limit status"))?;
-    let resets_at_ms = reset_ms(raw.resets_at)?;
-    match raw.status {
-        RawStatus::Allowed | RawStatus::AllowedWarning => Ok(ProfileQuotaHealth {
-            observed_at_ms,
-            ordinary_usage_allowed: Some(true),
-            ..ProfileQuotaHealth::default()
-        }),
-        RawStatus::Rejected => {
-            let rejection = |kind, window_minutes| ClaudeRateLimitRejection {
+    use switchboard_account_contracts::CreditsSummary;
+    let using = raw.is_using_overage == Some(true) || raw.overage_in_use == Some(true);
+    let status = raw.overage_status.as_deref();
+    let (credits_in_use, credits_availability) = if using {
+        (Some(true), Some(CreditsSummary::AvailableUnknownBalance))
+    } else {
+        match status {
+            Some("rejected") => (Some(false), Some(CreditsSummary::None)),
+            Some("allowed" | "allowed_warning") => {
+                (None, Some(CreditsSummary::AvailableUnknownBalance))
+            }
+            _ => (None, None),
+        }
+    };
+    let deadline = |minutes: u32| {
+        observed_at_ms
+            .checked_add(i64::from(minutes) * 60_000)
+            .ok_or_else(|| malformed("reset overflow"))
+    };
+    let timed = |minutes: u32| -> Result<Option<i64>, Error> {
+        Ok(Some(match reset_ms(raw.resets_at)? {
+            Some(at) => at,
+            None => deadline(minutes)?,
+        }))
+    };
+    let rejection = |kind, window_minutes, resets_at_ms| {
+        rate_limit_health(
+            ClaudeRateLimitRejection {
                 kind,
                 window_minutes,
                 resets_at_ms,
-            };
-            let rejection = match raw.rate_limit_type.as_deref() {
-                None => rejection(RateLimitReachedType::AccountQuota, None),
-                Some("five_hour") => {
-                    rejection(RateLimitReachedType::ShortWindow, Some(FIVE_HOUR_MINUTES))
-                }
-                Some("seven_day") => {
-                    rejection(RateLimitReachedType::WeeklyWindow, Some(SEVEN_DAY_MINUTES))
-                }
-                Some("overage") => rejection(RateLimitReachedType::SpendLimit, None),
-                Some(name) if MODEL_LIMITS.iter().any(|(limit, _)| *limit == name) => {
-                    return model_bucket(name, resets_at_ms, observed_at_ms);
-                }
-                Some(_) => return Err(malformed("unknown rate-limit type")),
-            };
-            rate_limit_health(rejection, observed_at_ms)
+            },
+            observed_at_ms,
+        )
+    };
+    let mut health = if using || matches!(raw.status, RawStatus::Rejected) {
+        match raw.rate_limit_type.as_deref() {
+            Some("five_hour") => rejection(
+                RateLimitReachedType::ShortWindow,
+                Some(FIVE_HOUR_MINUTES),
+                timed(FIVE_HOUR_MINUTES)?,
+            )?,
+            Some("seven_day") => rejection(
+                RateLimitReachedType::WeeklyWindow,
+                Some(SEVEN_DAY_MINUTES),
+                timed(SEVEN_DAY_MINUTES)?,
+            )?,
+            Some(name) if claude_model_limit_named(name).is_some() => {
+                model_bucket(name, timed(SEVEN_DAY_MINUTES)?, observed_at_ms)?
+            }
+            _ if using => rejection(
+                RateLimitReachedType::ShortWindow,
+                Some(FIVE_HOUR_MINUTES),
+                Some(deadline(FIVE_HOUR_MINUTES)?),
+            )?,
+            None => rejection(
+                RateLimitReachedType::AccountQuota,
+                None,
+                timed(FIVE_HOUR_MINUTES)?,
+            )?,
+            Some("overage") => rejection(
+                RateLimitReachedType::SpendLimit,
+                None,
+                reset_ms(raw.overage_resets_at)?,
+            )?,
+            Some(_) => return Err(malformed("unknown rate-limit type")),
         }
-    }
+    } else {
+        reset_ms(raw.resets_at)?;
+        ProfileQuotaHealth {
+            observed_at_ms,
+            ordinary_usage_allowed: Some(true),
+            ..Default::default()
+        }
+    };
+    health.credits_in_use = credits_in_use;
+    health.credits_availability = credits_availability;
+    Ok(health)
 }
 
 /// Read the rate-limit status, if any, out of one serialized ACP `UsageUpdate`. A

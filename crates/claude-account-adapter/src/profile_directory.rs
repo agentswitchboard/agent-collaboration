@@ -12,6 +12,7 @@ use switchboard_account_contracts::{
     AccountDirectoryLockPort, AccountHarnessKind, AccountProfile, AccountProfileId,
     AdapterPortError,
 };
+use switchboard_credential_custody::skill_projection::{ProfileSync, project_workspaces};
 use unicode_normalization::UnicodeNormalization;
 use workspace_ids::WorkspaceId;
 
@@ -221,11 +222,16 @@ impl ClaudeHomeManager {
         &self,
         profile: &AccountProfile,
     ) -> Result<ClaudeProfileHome, Error> {
-        self.sync_profile(profile)
+        self.sync_profile(profile)?
+            .into_ready_home()
+            .map_err(|_| Error::DoorUnavailable)
     }
 
     /// Explicit sync and automatic worker preparation share one locked update.
-    pub fn sync_profile(&self, profile: &AccountProfile) -> Result<ClaudeProfileHome, Error> {
+    pub fn sync_profile(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<ProfileSync<ClaudeProfileHome>, Error> {
         let _lock = self.acquire_lock(profile)?;
         let mut home = self.home_paths(profile)?;
         sync_personal_files(&self.default_claude_home, &home.config_dir)?;
@@ -235,7 +241,15 @@ impl ClaudeHomeManager {
                 home.skill_roots.push(shared);
             }
         }
-        Ok(home)
+        let workspaces = project_workspaces(&self.router_root, |entry| {
+            Ok(switchboard_account_contracts::ProjectionReport {
+                revision: entry.bundle.revision,
+                observed_digest: Some(entry.bundle.expected_digest),
+                state: switchboard_account_contracts::ProjectionState::Projected,
+            })
+        })
+        .map_err(|_| Error::DoorUnavailable)?;
+        Ok(ProfileSync { home, workspaces })
     }
 
     /// List the profile's skill and plugin roots plus the optional ambient skills path.
@@ -297,3 +311,40 @@ impl AccountDirectoryLockPort for ClaudeHomeManager {
 #[cfg(test)]
 #[path = "profile_directory_test.rs"]
 mod tests;
+
+impl ClaudeHomeManager {
+    pub(crate) fn remove_profile_home(
+        &self,
+        profile: &AccountProfile,
+        _guard: &ClaudeDirectoryLockGuard,
+    ) -> Result<(), Error> {
+        self.prepare_chain(profile)?;
+        fs::remove_dir_all(self.profile_root(profile)?)?;
+        Ok(())
+    }
+}
+
+impl ClaudeHomeManager {
+    pub async fn sync_profile_with_retry(
+        &self,
+        profile: &AccountProfile,
+        clock: &dyn router_clock::RuntimeClock,
+    ) -> Result<
+        switchboard_credential_custody::skill_projection::ProfileSync<ClaudeProfileHome>,
+        Error,
+    > {
+        switchboard_account_contracts::retry_profile_lock(
+            || async {
+                let homes = self.clone();
+                let request = profile.clone();
+                tokio::task::spawn_blocking(move || homes.sync_profile(&request))
+                    .await
+                    .map_err(|_| Error::DoorUnavailable)?
+            },
+            |error| matches!(error, Error::DirectoryLockBusy),
+            || clock.utc_now().timestamp_millis(),
+            |delay| clock.sleep_for(delay),
+        )
+        .await
+    }
+}

@@ -13,6 +13,7 @@ use switchboard_account_machines::{
 };
 
 pub(super) struct CachedRuntime {
+    pub(super) observed_at_ms: i64,
     pub(super) status: RuntimeStatus,
     pub(super) quota_unavailable: bool,
     pub(super) run_rate: BTreeMap<u32, QuotaRunRateEstimate>,
@@ -72,6 +73,7 @@ impl<
         let rows = self.store.list_profiles(scope.harness).await?;
         let now = self.now();
         let cold = CachedRuntime {
+            observed_at_ms: now,
             status: RuntimeStatus {
                 principal: PrincipalHealth::Unavailable,
                 runtime_alive: false,
@@ -94,6 +96,7 @@ impl<
         let mut earliest = None;
         for profile in rows.into_iter().filter(|p| request.allows(p)) {
             let id = profile.profile_id;
+            let principal_slot_id = profile.principal_slot_id;
             let cached = runtime.get(&id);
             let observed = health.get(&id);
             let mut candidate = cached
@@ -131,7 +134,16 @@ impl<
             } else {
                 ProfileRuntimeStateTag::Unhealthy
             };
+            use switchboard_account_contracts::ProfilePrincipalStateTag as Tag;
             profiles.push(ProfilePoolStatusEntry {
+                principal_slot_id,
+                principal_state_tag: match candidate.principal {
+                    PrincipalHealth::Authenticated => Tag::Authenticated,
+                    PrincipalHealth::PrincipalMismatch => Tag::PrincipalMismatch,
+                    PrincipalHealth::ReauthRequired => Tag::ReauthRequired,
+                    PrincipalHealth::SignedOut => Tag::SignedOut,
+                    PrincipalHealth::Unavailable => Tag::Unavailable,
+                },
                 profile_id: id,
                 windows: candidate.window_summaries(now),
                 credits_summary: candidate

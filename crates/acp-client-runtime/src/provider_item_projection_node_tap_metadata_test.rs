@@ -361,3 +361,22 @@ fn node_tap_compaction_promotion_emits_one_update() {
     );
     case.finish(&row).assert_settled();
 }
+
+#[test]
+fn repeated_command_updates_reach_the_observer_even_without_a_skill_view_change() {
+    let mut harness = Harness::new();
+    let update = SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![
+        AvailableCommand::new("switchboard:Exact", "fixture"),
+        AvailableCommand::new("compact", "fixture"),
+    ]));
+    harness.prime(&update);
+    harness.prime(&update);
+    let expected = (
+        "provider-session".to_owned(),
+        vec!["switchboard:Exact".to_owned(), "compact".to_owned()],
+    );
+    assert_eq!(
+        *harness.sink.commands.lock().unwrap(),
+        [expected.clone(), expected]
+    );
+}

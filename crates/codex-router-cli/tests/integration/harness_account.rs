@@ -320,5 +320,16 @@ async fn serve_login(socket: &std::path::Path) -> Result<(), Box<dyn std::error:
         ))
         .await?;
     }
+    if result == "success" {
+        let frame = peer.next().await.ok_or("missing confirmation")??;
+        let request: Value = serde_json::from_slice(&frame.into_data())?;
+        if request.get("method") != Some(&json!("account/read")) {
+            return Err("expected account read".into());
+        }
+        peer.send(Message::text(json!({"id":request.get("id").ok_or("missing request id")?,"result":{
+            "requiresOpenaiAuth":true,"account":{"type":"chatgpt","email":null,"planType":"plus"},
+            "workspaceRouting":{"chatgptAccountId":"one","backendOrigin":"https://example.invalid","accountRoutingOverride":"NO_CONSTRAINT"}
+        }}).to_string())).await?;
+    }
     std::future::pending().await
 }

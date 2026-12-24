@@ -24,6 +24,7 @@ impl SixthHarness {
             (1, CeremonyAction::Start { expires_at_ms: 8 }),
             (2, CeremonyAction::Submit),
             (3, CeremonyAction::Verified),
+            (4, CeremonyAction::Saved),
         ] {
             ceremony = OnboardingCeremonyMachine::transition(
                 &ceremony,

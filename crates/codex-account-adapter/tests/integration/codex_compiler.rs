@@ -22,7 +22,7 @@ fn refresh_copies_hooks_and_rules_links_tools_and_preserves_the_running_profile(
     let account = profile(1);
     let profile_dir = homes.prepare_profile_home(&account).unwrap().root_dir;
     let links = [
-        "plugins/cache",
+        "plugins/cache/acme",
         ".tmp/bundled-marketplaces/openai-bundled",
         "prompts",
         "themes",
@@ -30,6 +30,7 @@ fn refresh_copies_hooks_and_rules_links_tools_and_preserves_the_running_profile(
     for path in links {
         fs::create_dir_all(user.join(path)).unwrap();
     }
+    fs::write(user.join("config.toml"), "[marketplaces.acme]").unwrap();
     fs::write(user.join("AGENTS.md"), "first").unwrap();
     fs::create_dir_all(profile_dir.join("plugins/cache")).unwrap();
     symlink("dangling", profile_dir.join("themes")).unwrap();
@@ -258,4 +259,64 @@ fn profile_outputs_cannot_write_through_a_link_into_user_rules() {
     assert!(homes.sync_profile(&account).is_err());
     assert_eq!(fs::read_dir(&rules).unwrap().count(), 1);
     assert_eq!(fs::read(rules.join("default.rules")).unwrap(), b"keep");
+}
+
+#[test]
+fn marketplace_links_never_share_account_managed_plugin_caches() {
+    let (_guard, root) = fixture_root();
+    let user = std::path::absolute(root.join("user")).unwrap();
+    let source = user.join("plugins/cache");
+    let folders = ["acme", "empty", "openai-curated", "openai-curated-remote"];
+    let originals = folders.map(|name| {
+        let dir = source.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("plugin"), name).unwrap();
+        snapshot(&dir.join("plugin"))
+    });
+    let homes = CodexHomeManager::new(root.join("state"), user.clone());
+    let account = profile(1);
+    let cache = homes
+        .prepare_profile_home(&account)
+        .unwrap()
+        .root_dir
+        .join("plugins/cache");
+    fs::create_dir(cache.join("empty")).unwrap();
+    let config = user.join("config.toml");
+    fs::write(&config, "[marketplaces.acme]\n[marketplaces.empty]").unwrap();
+    homes.sync_profile(&account).unwrap();
+    assert!(cache.symlink_metadata().unwrap().is_dir());
+    assert!(cache.join("empty").symlink_metadata().unwrap().is_dir());
+    assert_eq!(
+        fs::read_link(cache.join("acme")).unwrap(),
+        source.join("acme")
+    );
+    for name in ["openai-curated", "openai-curated-remote"] {
+        let local = cache.join(name);
+        fs::create_dir(&local).unwrap();
+        fs::write(local.join("plugin"), "private").unwrap();
+        fs::remove_dir_all(local).unwrap();
+    }
+    fs::write(&config, "").unwrap();
+    homes.sync_profile(&account).unwrap();
+    assert!(cache.join("acme").symlink_metadata().is_err());
+    fs::remove_dir(cache.join("empty")).unwrap();
+    for name in [
+        "openai-curated",
+        "openai-api-curated",
+        "../escape",
+        "a/b",
+        ".",
+        "..",
+    ] {
+        fs::write(&config, format!("[marketplaces.'{name}']")).unwrap();
+        assert!(homes.sync_profile(&account).is_err());
+    }
+    fs::write(&config, "").unwrap();
+    fs::remove_dir(&cache).unwrap();
+    symlink(&source, &cache).unwrap();
+    assert!(homes.sync_profile(&account).is_err());
+    assert_eq!(
+        folders.map(|name| snapshot(&source.join(name).join("plugin"))),
+        originals
+    );
 }

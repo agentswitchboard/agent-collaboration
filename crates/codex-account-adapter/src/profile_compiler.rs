@@ -2,7 +2,7 @@
 use crate::{CodexAdapterError as Error, profile_config};
 use std::{fs, io::ErrorKind, path::Path};
 use switchboard_credential_custody::skill_projection::{
-    link_if_present, sync_codex_skills, synced_workspaces, write_if_changed,
+    WorkspaceResults, link_if_present, project_workspaces, sync_codex_skills, write_if_changed,
 };
 
 use profile_config::BUNDLED_MARKETPLACE;
@@ -11,19 +11,13 @@ pub(crate) fn sync_profile_files(
     router_root: &Path,
     user: &Path,
     profile: &Path,
-) -> Result<(), Error> {
+) -> Result<WorkspaceResults, Error> {
     let user = std::path::absolute(user)?;
     let profile = std::path::absolute(profile)?;
     ensure_profile_outputs(&profile)?;
-    let config = profile_config::compiled_config(&user, &profile)?;
-    let workspaces = synced_workspaces(router_root).map_err(|_| Error::WorkspaceSyncFailed)?;
-    for entry in [
-        "plugins/cache",
-        BUNDLED_MARKETPLACE,
-        "AGENTS.md",
-        "prompts",
-        "themes",
-    ] {
+    let (config, marketplaces) = profile_config::compiled_config(&user, &profile)?;
+    sync_marketplace_links(&user, &profile, &marketplaces)?;
+    for entry in [BUNDLED_MARKETPLACE, "AGENTS.md", "prompts", "themes"] {
         link_if_present(&user.join(entry), &profile.join(entry))?;
     }
     if let Some(hooks) = read_optional(&user.join("hooks.json"))? {
@@ -33,10 +27,10 @@ pub(crate) fn sync_profile_files(
     write_if_changed(&profile.join("config.toml"), config.as_bytes(), 0o644)?;
     let skills = profile.join("skills");
     fs::create_dir_all(&skills)?;
-    for workspace in workspaces {
-        sync_codex_skills(&skills, &workspace).map_err(|_| Error::WorkspaceSyncFailed)?;
-    }
-    Ok(())
+    project_workspaces(router_root, |workspace| {
+        sync_codex_skills(&skills, &workspace)
+    })
+    .map_err(|_| Error::WorkspaceSyncFailed)
 }
 
 // User inputs may be links. The compiler must never publish into the user's
@@ -45,6 +39,7 @@ fn ensure_profile_outputs(profile: &Path) -> Result<(), Error> {
     let root = profile.canonicalize()?;
     for parent in [
         "plugins",
+        "plugins/cache",
         ".tmp",
         ".tmp/bundled-marketplaces",
         "rules",
@@ -56,6 +51,36 @@ fn ensure_profile_outputs(profile: &Path) -> Result<(), Error> {
             return Err(Error::InvalidProfileDirectory {
                 reason: "compiler output outside the profile",
             });
+        }
+    }
+    Ok(())
+}
+
+fn sync_marketplace_links(user: &Path, profile: &Path, names: &[String]) -> Result<(), Error> {
+    let source = user.join("plugins/cache");
+    let cache = profile.join("plugins/cache");
+    fs::create_dir_all(&cache)?;
+    if !cache.symlink_metadata()?.is_dir() {
+        return Err(Error::InvalidProfileDirectory {
+            reason: "redirected plugin cache",
+        });
+    }
+    for entry in fs::read_dir(&cache)? {
+        let entry = entry?;
+        if entry.file_type()?.is_symlink()
+            && !names.iter().any(|name| entry.file_name() == name.as_str())
+            && fs::read_link(entry.path())?.starts_with(&source)
+        {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    for name in names {
+        let destination = cache.join(name);
+        if !destination
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_dir())
+        {
+            link_if_present(&source.join(name), &destination)?;
         }
     }
     Ok(())

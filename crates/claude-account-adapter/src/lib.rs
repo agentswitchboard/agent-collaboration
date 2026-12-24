@@ -10,6 +10,7 @@ mod adapter;
 mod api_key;
 mod auth_status;
 mod cli_port;
+pub use cli_port::ClaudeBrowserLogin;
 mod error;
 mod launch_spec;
 mod lifecycle;

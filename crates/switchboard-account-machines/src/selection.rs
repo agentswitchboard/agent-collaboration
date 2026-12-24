@@ -127,7 +127,40 @@ pub fn quota_capacity(
 
 /// A weekly floor may block new sessions, but cannot authorize paid usage on a pin.
 pub fn pinned_credits_blocked_by_policy(candidate: &SelectionCandidate, now_ms: i64) -> bool {
+    pinned_model_credits_blocked(
+        candidate,
+        now_ms,
+        switchboard_account_contracts::PinnedModelLimit::WindowsOnly,
+    )
+}
+
+pub fn pinned_model_credits_blocked(
+    candidate: &SelectionCandidate,
+    now_ms: i64,
+    limit: switchboard_account_contracts::PinnedModelLimit<'_>,
+) -> bool {
+    use switchboard_account_contracts::PinnedModelLimit;
     candidate.quota.as_ref().is_some_and(|quota| {
+        let in_use = candidate.credit_usage_policy == CreditUsagePolicy::Disallow
+            && quota.credits_in_use == Some(true);
+        if in_use
+            && (quota
+                .windows
+                .iter()
+                .any(|w| w.exhausted() && w.resets_at_ms.is_some_and(|at| at > now_ms))
+                || quota.buckets.values().any(|bucket| {
+                    let applies = match limit {
+                        PinnedModelLimit::WindowsOnly => false,
+                        PinnedModelLimit::AnyBucket => true,
+                        PinnedModelLimit::Bucket(id) => id == bucket.limit_id,
+                    };
+                    applies
+                        && bucket.exhausted()
+                        && bucket.resets_at_ms.is_some_and(|at| at > now_ms)
+                }))
+        {
+            return true;
+        }
         crate::burn_down::uses_credit_reserve(quota, None, candidate.credit_usage_policy, now_ms)
             == Err(Reason::CreditsBlockedByPolicy)
     })

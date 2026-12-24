@@ -75,7 +75,8 @@ fn public_handoff_consumes_the_challenge_once() {
     let key = MachineHandoffKeyCustody::new(&backend, CustodyStoreId::generate(123).unwrap())
         .load_or_create()
         .unwrap();
-    let mut opener = OnboardingEnvelopeOpener::new(&key);
+    let key = std::sync::Arc::new(key);
+    let mut opener = OnboardingEnvelopeOpener::new(key.clone());
     let challenge = opener
         .begin_ceremony(
             CeremonyId::new_v7(1, [2; 10]),

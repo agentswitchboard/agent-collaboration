@@ -1,6 +1,8 @@
 //! Portable account vocabulary and asynchronous ports. Only the adapter owns I/O.
 #![deny(clippy::wildcard_enum_match_arm)]
 
+mod sign_in;
+pub use sign_in::*;
 mod hooks;
 mod onboarding;
 mod policy;

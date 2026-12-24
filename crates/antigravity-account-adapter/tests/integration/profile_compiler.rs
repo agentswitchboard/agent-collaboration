@@ -173,7 +173,7 @@ fn resync_clears_deleted_hook_and_mcp_files_but_keeps_denies_without_source_sett
         &user.join("antigravity-cli/settings.json"),
         json!({"permissions":{"deny":["read_file(/a)"]}}),
     );
-    let home = homes.sync_profile(&profile).unwrap();
+    let home = homes.sync_profile(&profile).unwrap().home;
     let config = home.gemini_dir.join("config");
     let settings = home.app_data_dir.join("settings.json");
     let before = identity(&settings);
@@ -199,7 +199,7 @@ fn malformed_user_input_fails_without_overwriting_its_last_good_copy() {
     let fixture = Fixture::new();
     let profile = oauth_profile(1, 1);
     let homes = fixture.homes();
-    let home = homes.sync_profile(&profile).unwrap();
+    let home = homes.sync_profile(&profile).unwrap().home;
     for (name, destination) in [
         (
             "config/hooks.json",
@@ -268,7 +268,7 @@ fn same_millisecond_workspaces_keep_distinct_names_and_prune_independently() {
     sync_skills(&fixture.root, &first, 1, &[name, "retained"]);
     sync_skills(&fixture.root, &second, 1, &[name]);
     fs::create_dir_all(fixture.base.join(".agents/skills").join(name)).unwrap();
-    let home = manager.sync_profile(&profile).unwrap();
+    let home = manager.sync_profile(&profile).unwrap().home;
     let root = home.app_data_dir.join("skills");
     let manual = root.join("switchboard-unrelated");
     fs::create_dir(&manual).unwrap();
@@ -345,7 +345,7 @@ fn adding_the_local_name_does_not_charge_the_wire_budget_twice() {
         skills,
     };
     sync_workspace_bundle(&fixture.root, &workspace, &source).unwrap();
-    let home = manager.sync_profile(&profile).unwrap();
+    let home = manager.sync_profile(&profile).unwrap().home;
     let entry = home
         .app_data_dir
         .join(format!("skills/switchboard-{workspace}-limit/SKILL.md"));

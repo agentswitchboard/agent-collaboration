@@ -41,7 +41,19 @@ pub struct ProfileStatusReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfilePrincipalStateTag {
+    Authenticated,
+    PrincipalMismatch,
+    SignedOut,
+    ReauthRequired,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfilePoolStatusEntry {
+    pub principal_slot_id: Option<crate::PrincipalSlotId>,
+    pub principal_state_tag: ProfilePrincipalStateTag,
     pub profile_id: AccountProfileId,
     pub label: ProfileLabel,
     pub harness: AccountHarnessKind,

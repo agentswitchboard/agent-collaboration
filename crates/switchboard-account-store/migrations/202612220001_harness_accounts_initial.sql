@@ -31,11 +31,12 @@ CREATE INDEX quota_by_profile_window_time
 CREATE TABLE profile_extension_projections (
     id TEXT PRIMARY KEY NOT NULL,
     profile_id TEXT NOT NULL REFERENCES account_profiles(id) ON DELETE CASCADE,
+    workspace_id TEXT NOT NULL,
     bundle_revision INTEGER NOT NULL,
     state TEXT NOT NULL,
     applied_digest TEXT,
     error_code TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
-    UNIQUE (profile_id, bundle_revision)
+    UNIQUE (profile_id, workspace_id)
 ) STRICT;

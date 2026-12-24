@@ -348,9 +348,28 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         session: &SessionRef,
         id: AccountProfileId,
         epoch: DoorEpoch,
+        model: switchboard_account_contracts::PinnedModelLimit<'static>,
     ) -> Result<(), HarnessAccountsError> {
-        let create = self.owner_create(owner, None)?;
+        let mut create = self.owner_create(owner, None)?;
+        if let switchboard_account_contracts::PinnedModelLimit::Bucket(limit) = model {
+            create.limit_id = Some(limit);
+        }
         let request = create.request();
+        let pinned = self
+            .controller()
+            .check_live_session_turn_policy(&request, session, model)
+            .await
+            .map_err(|err| selection_refusal(&request, err))?;
+        if pinned != id {
+            return Err(
+                claude_account_adapter::ClaudeAdapterError::PinnedProfileMismatch {
+                    session: session.clone(),
+                    pinned,
+                    requested: id,
+                }
+                .into(),
+            );
+        }
         self.claude
             .admit_pinned_dispatch(&SessionPool::scoped(self, &request), session, id, epoch)
             .await

@@ -427,9 +427,20 @@ impl EndpointDoorPoolPort for ManagedDoors {
             if let Some(claude) = self.claude() {
                 let refusal = |error| claude_failure(&error, operation, target);
                 let session = claude.session(target).map_err(refusal)?;
+                let model = if let Some(owner) = self
+                    .for_session(target)
+                    .and_then(|d| d.owners.existing(target))
+                {
+                    owner
+                        .catalog()
+                        .await
+                        .and_then(|catalog| catalog.effective_settings().model)
+                } else {
+                    None
+                };
                 claude
                     .pool
-                    .admit_dispatch(&session)
+                    .admit_dispatch(&session, model.as_deref())
                     .await
                     .map_err(refusal)?;
                 return Ok(None);

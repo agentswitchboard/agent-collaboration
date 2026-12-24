@@ -239,7 +239,7 @@ fn sync_reuses_both_probe_links_without_replacing_profile_state() {
     let (_dir, root, default_gemini) = private_root();
     let homes = AntigravityHomeManager::for_router_root(&root, default_gemini).unwrap();
     let profile = oauth_profile(1, 1);
-    let home = homes.sync_profile(&profile).unwrap();
+    let home = homes.sync_profile(&profile).unwrap().home;
     let gemini = home.home.join(".probe-home/.gemini");
     let cli = home.gemini_dir.join("antigravity-cli");
     assert_eq!(fs::read_link(&gemini).unwrap(), home.gemini_dir);

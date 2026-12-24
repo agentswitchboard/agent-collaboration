@@ -83,6 +83,7 @@ fn has_telemetry(read: &ProfileQuotaHealth) -> bool {
         || !read.buckets.is_empty()
         || read.credits_availability.is_some()
         || read.credits_unlimited.is_some()
+        || read.credits_in_use.is_some()
 }
 
 impl<
@@ -92,6 +93,49 @@ impl<
     Adapters: AccountAdapterRegistry,
 > AccountController<Store, Pins, Hooks, Adapters>
 {
+    pub async fn refresh_pool(&self, request: &PoolRequest<'_>) -> Result<(), ControllerError> {
+        if !request.authorized() {
+            return Err(ControllerError::OutsideScope);
+        }
+        for profile in self
+            .store
+            .list_profiles(request.scope.harness)
+            .await?
+            .into_iter()
+            .filter(|p| request.allows(p))
+        {
+            let id = profile.profile_id;
+            let candidate = self.candidate(profile.clone(), self.now()).await?;
+            if candidate.principal != switchboard_account_machines::PrincipalHealth::Authenticated {
+                continue;
+            }
+            let claim = {
+                let states = self
+                    .health
+                    .lock()
+                    .map_err(|_| AdapterPortError::Unavailable)?;
+                let Some(entry) = states.0.get(&id) else {
+                    continue;
+                };
+                if !self
+                    .refreshing
+                    .lock()
+                    .map_err(|_| AdapterPortError::Unavailable)?
+                    .insert(id)
+                {
+                    continue;
+                }
+                RefreshClaim {
+                    refreshing: &self.refreshing,
+                    id,
+                    generation: entry.generation,
+                }
+            };
+            self.refresh_quota(&profile, claim).await?;
+        }
+        Ok(())
+    }
+
     pub async fn observe_quota(
         &self,
         request: &PoolRequest<'_>,

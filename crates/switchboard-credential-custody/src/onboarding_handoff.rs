@@ -12,7 +12,7 @@ use aws_lc_rs::{
     kem::{DecapsulationKey, ML_KEM_768},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 use switchboard_account_contracts::{
     AccountHarnessKind, CeremonyId, OnboardingChallenge, OnboardingMethod, SealedHandoffEnvelope,
     SignedDeviceCodeChallenge, valid_handoff_authorization_uri,
@@ -216,13 +216,13 @@ struct PendingHandoffCeremony {
     private_key: DecapsulationKey,
 }
 
-pub struct OnboardingEnvelopeOpener<'a> {
-    identity: &'a MachineHandoffSigningKey,
+pub struct OnboardingEnvelopeOpener {
+    identity: Arc<MachineHandoffSigningKey>,
     pending: BTreeMap<CeremonyId, PendingHandoffCeremony>,
 }
 
-impl<'a> OnboardingEnvelopeOpener<'a> {
-    pub fn new(identity: &'a MachineHandoffSigningKey) -> Self {
+impl OnboardingEnvelopeOpener {
+    pub fn new(identity: Arc<MachineHandoffSigningKey>) -> Self {
         Self {
             identity,
             pending: BTreeMap::new(),
@@ -350,7 +350,10 @@ impl<'a> OnboardingEnvelopeOpener<'a> {
         drop(shared);
         let plaintext = decrypt(&key, nonce, &context.envelope_aad(&ciphertext)?, &sealed)?;
         let text = std::str::from_utf8(&plaintext).map_err(|_| CustodyError::InvalidSecret)?;
-        if text.is_empty() || text.len() > MAX_ONBOARDING_SECRET_BYTES {
+        if text.is_empty()
+            || text.chars().any(char::is_control)
+            || text.len() > MAX_ONBOARDING_SECRET_BYTES
+        {
             return Err(CustodyError::InvalidSecret);
         }
         Ok(OnboardingSecretPlaintext(Zeroizing::new(text.to_owned())))

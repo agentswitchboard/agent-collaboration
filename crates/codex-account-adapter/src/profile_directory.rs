@@ -12,6 +12,7 @@ use switchboard_account_contracts::{
     AccountDirectoryLockPort, AccountHarnessKind, AccountProfile, AccountProfileId,
     AdapterPortError, HarnessAuthMethod,
 };
+use switchboard_credential_custody::skill_projection::ProfileSync;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileHomeSpec {
@@ -230,24 +231,40 @@ impl CodexHomeManager {
         &self,
         profile: &AccountProfile,
     ) -> Result<(ProfileHomeSpec, DirectoryLockGuard), Error> {
+        let (sync, guard) = self.sync_locked(profile)?;
+        Ok((
+            sync.into_ready_home()
+                .map_err(|_| Error::WorkspaceSyncFailed)?,
+            guard,
+        ))
+    }
+
+    fn sync_locked(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<(ProfileSync<ProfileHomeSpec>, DirectoryLockGuard), Error> {
         let home = self.paths(profile)?;
         self.verify_managed_paths(&home, true)?;
         let guard = Self::acquire_lock(&home)?;
-        crate::profile_compiler::sync_profile_files(
+        let workspaces = crate::profile_compiler::sync_profile_files(
             &self.state_root,
             &self.default_codex_home,
             &home.root_dir,
         )?;
-        Ok((home, guard))
+        Ok((ProfileSync { home, workspaces }, guard))
     }
 
-    pub fn sync_profile(&self, profile: &AccountProfile) -> Result<ProfileHomeSpec, Error> {
-        self.prepare_locked_profile_home(profile)
-            .map(|(home, _guard)| home)
+    pub fn sync_profile(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<ProfileSync<ProfileHomeSpec>, Error> {
+        self.sync_locked(profile).map(|(home, _guard)| home)
     }
 
     pub fn prepare_profile_home(&self, profile: &AccountProfile) -> Result<ProfileHomeSpec, Error> {
-        self.sync_profile(profile)
+        self.sync_profile(profile)?
+            .into_ready_home()
+            .map_err(|_| Error::WorkspaceSyncFailed)
     }
 
     pub fn profile_skill_read_only_roots(
@@ -307,3 +324,68 @@ impl AccountDirectoryLockPort for CodexHomeManager {
 #[cfg(test)]
 #[path = "profile_directory_test.rs"]
 mod tests;
+
+impl CodexHomeManager {
+    pub async fn discard_new_profile(
+        &self,
+        profile: &AccountProfile,
+        store: &impl switchboard_account_contracts::AccountProfileStorePort,
+        clock: &dyn router_clock::RuntimeClock,
+        backend: &dyn switchboard_credential_custody::SecretCustodyBackend,
+    ) -> Result<(), Error> {
+        let spec = self.paths(profile)?;
+        let _guard = switchboard_account_contracts::retry_profile_lock(
+            || async {
+                self.verify_managed_paths(&spec, false)?;
+                Self::acquire_lock(&spec)
+            },
+            |error| matches!(error, Error::DirectoryLockBusy),
+            || clock.utc_now().timestamp_millis(),
+            |delay| clock.sleep_for(delay),
+        )
+        .await?;
+        if store
+            .load_profile(profile.profile_id)
+            .await
+            .map_err(|_| Error::TransportUnavailable)?
+            .is_some()
+        {
+            return Err(invalid("profile already saved"));
+        }
+        backend
+            .delete_secret(
+                &switchboard_credential_custody::CustodyAccountKey::harness_token(
+                    profile.profile_id,
+                ),
+            )
+            .map_err(|_| Error::TransportUnavailable)?;
+        if existing(&spec.socket_path)?.is_some() {
+            fs::remove_file(&spec.socket_path)?;
+        }
+        fs::remove_dir_all(spec.root_dir)?;
+        Ok(())
+    }
+}
+
+impl CodexHomeManager {
+    pub async fn sync_profile_with_retry(
+        &self,
+        profile: &AccountProfile,
+        clock: &dyn router_clock::RuntimeClock,
+    ) -> Result<switchboard_credential_custody::skill_projection::ProfileSync<ProfileHomeSpec>, Error>
+    {
+        switchboard_account_contracts::retry_profile_lock(
+            || async {
+                let homes = self.clone();
+                let request = profile.clone();
+                tokio::task::spawn_blocking(move || homes.sync_profile(&request))
+                    .await
+                    .map_err(|_| Error::TransportUnavailable)?
+            },
+            |error| matches!(error, Error::DirectoryLockBusy),
+            || clock.utc_now().timestamp_millis(),
+            |delay| clock.sleep_for(delay),
+        )
+        .await
+    }
+}

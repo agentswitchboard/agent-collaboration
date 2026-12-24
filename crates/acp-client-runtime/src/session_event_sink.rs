@@ -31,6 +31,8 @@ pub enum GenerationPublication {
 }
 
 pub trait SessionEventSink: Send + Sync + 'static {
+    fn publish_command_list(&self, _session_id: &str, _names: &[String]) {}
+
     fn publish_skill_view(
         &self,
         session_id: &str,
@@ -137,19 +139,38 @@ pub trait SessionEventSink: Send + Sync + 'static {
     }
 }
 
-/// Bridges ACP's synchronous publisher calls to the controller's inline ingress.
+type CommandListCallback = dyn Fn(&str, &[String]) + Send + Sync;
+
+/// Bridges ACP publications to the controller's inline ingress.
 pub struct HarnessCallbackEventSink<Context: Send + 'static> {
+    command_list: Option<Arc<CommandListCallback>>,
     ingress: Arc<dyn HarnessCallbackIngress<SessionHarnessPayloads<Context>>>,
 }
 
 impl<Context: Send + 'static> HarnessCallbackEventSink<Context> {
     #[must_use]
     pub fn new(ingress: Arc<dyn HarnessCallbackIngress<SessionHarnessPayloads<Context>>>) -> Self {
-        Self { ingress }
+        Self {
+            ingress,
+            command_list: None,
+        }
+    }
+    #[must_use]
+    pub fn with_command_list_observer(
+        mut self,
+        observer: impl Fn(&str, &[String]) + Send + Sync + 'static,
+    ) -> Self {
+        self.command_list = Some(Arc::new(observer));
+        self
     }
 }
 
 impl<Context: Send + 'static> SessionEventSink for HarnessCallbackEventSink<Context> {
+    fn publish_command_list(&self, session_id: &str, names: &[String]) {
+        if let Some(observer) = &self.command_list {
+            observer(session_id, names);
+        }
+    }
     fn publish_skill_view(
         &self,
         session_id: &str,
@@ -246,6 +267,10 @@ impl SessionGenerationSink {
 
 #[cfg(test)]
 impl SessionEventSink for SessionGenerationSink {
+    fn publish_command_list(&self, id: &str, names: &[String]) {
+        self.inner.publish_command_list(id, names);
+    }
+
     fn publish_skill_view(
         &self,
         session_id: &str,

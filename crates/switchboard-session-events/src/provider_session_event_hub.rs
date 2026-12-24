@@ -29,7 +29,7 @@ mod title_observer;
 pub use title_observer::SessionTitleObserver;
 #[path = "provider_session_usage_observer.rs"]
 mod usage_observer;
-pub use usage_observer::SessionUsageObserver;
+pub use usage_observer::{SessionCommandListObserver, SessionUsageObserver};
 
 #[path = "provider_session_router_user_message.rs"]
 mod router_user_message;
@@ -49,6 +49,7 @@ pub struct ProviderSessionEventHub {
     owner_inboxes: std::sync::Mutex<BTreeMap<SessionRef, owner_inbox::HubSessionInbox>>,
     subscriber_capacity: usize,
     title_observer: std::sync::OnceLock<Arc<dyn SessionTitleObserver>>,
+    command_observer: std::sync::OnceLock<Arc<dyn SessionCommandListObserver>>,
     usage_observer: std::sync::OnceLock<Arc<dyn SessionUsageObserver>>,
     /// The Router's one session-log writer. Startup composition always attaches it; a hub
     /// built without one serves only tests of the in-memory hub, and saves nothing.
@@ -285,6 +286,7 @@ impl ProviderSessionEventHub {
             owner_inboxes: std::sync::Mutex::default(),
             subscriber_capacity: subscriber_capacity.max(1),
             title_observer: std::sync::OnceLock::new(),
+            command_observer: std::sync::OnceLock::new(),
             usage_observer: std::sync::OnceLock::new(),
             session_log: None,
         }

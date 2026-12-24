@@ -9,6 +9,11 @@ use fleet_identity_protocol::{EnrollmentId, UnixMillis};
 use std::num::NonZeroU32;
 use workspace_ids::{MachineId, PersonId, RequestId, RouterRunId, WorkspaceId};
 
+pub const MAX_HARNESS_SNAPSHOT_BYTES: usize = MACHINE_PAGE_BODY_BUDGET_BYTES - 4096;
+pub const fn harness_snapshot_fits(bytes: usize) -> bool {
+    bytes <= MAX_HARNESS_SNAPSHOT_BYTES
+}
+
 pub use super::super::PersonMachinePageLimit as MachineHarnessPageLimit;
 
 wire_tags!(HarnessAccountKindWire {

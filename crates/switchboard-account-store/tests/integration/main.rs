@@ -484,3 +484,81 @@ async fn targeted_policy_write_checks_time_but_newer_full_save_replaces_policy()
     store.save_profile(&stale).await.unwrap();
     assert_eq!(store.load_profile(id).await.unwrap(), Some(stale));
 }
+
+#[tokio::test]
+async fn independent_policy_principal_and_workspace_writes_survive_reopen() {
+    use switchboard_account_contracts::{
+        CreditUsagePolicy, PrincipalSlotId, ProjectionId, ProjectionReport, ProjectionState,
+    };
+    use switchboard_account_store::ProfileProjection;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(HARNESS_ACCOUNTS_DATABASE);
+    let store = AccountStore::open(&path).await.unwrap();
+    let p = profile();
+    let id = p.profile_id;
+    store.save_profile(&p).await.unwrap();
+    let floor = WeeklyQuotaFloorBps::try_from(123).unwrap();
+    store
+        .set_profile_policy(id, Some(CreditUsagePolicy::Allow), Some(Some(floor)), 2)
+        .await
+        .unwrap();
+    let digest = LocalPrincipalDigest::try_from("confirmed".to_owned()).unwrap();
+    let slot = PrincipalSlotId::new_v7(1, [3; 10]);
+    store
+        .set_principal_digest_and_slot(id, &digest, slot, 3)
+        .await
+        .unwrap();
+    store.set_profile_policy(id, None, None, 4).await.unwrap();
+    let saved = store.load_profile(id).await.unwrap().unwrap();
+    assert_eq!(saved.weekly_quota_floor_bps, Some(floor));
+    assert_eq!(saved.credit_usage_policy, CreditUsagePolicy::Allow);
+    assert_eq!(saved.principal_slot_id, Some(slot));
+    assert_eq!(saved.local_principal_digest, Some(digest));
+    store
+        .set_profile_policy(id, None, Some(None), 5)
+        .await
+        .unwrap();
+    for (n, revision) in [(1, 1), (2, 1), (1, 2)] {
+        store
+            .upsert_projection(&ProfileProjection {
+                id: ProjectionId::new_v7(revision, [n; 10]),
+                profile_id: id,
+                workspace_id: String::from(AccountProfileId::new_v7(1, [n; 10]))
+                    .parse()
+                    .unwrap(),
+                report: ProjectionReport {
+                    state: ProjectionState::Projected,
+                    revision,
+                    observed_digest: Some("a".repeat(128)),
+                },
+                error_code: None,
+                updated_at_ms: 5,
+            })
+            .await
+            .unwrap();
+    }
+    store.close().await.unwrap();
+    let store = AccountStore::open(&path).await.unwrap();
+    assert_eq!(
+        store
+            .load_profile(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .weekly_quota_floor_bps,
+        None
+    );
+    let rows = store.list_projections(p.harness).await.unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r.report.revision).collect::<Vec<_>>(),
+        [2, 1]
+    );
+    assert!(
+        store
+            .list_projections(AccountHarnessKind::Claude)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    store.close().await.unwrap();
+}

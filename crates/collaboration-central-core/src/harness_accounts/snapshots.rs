@@ -195,7 +195,7 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
             return Ok(invalid);
         }
         let encoded = encode_json(&v, "snapshot_json")?;
-        if !matches!(&encoded,SqlValue::Text(body) if body.len()+4096<=MACHINE_PAGE_BODY_BUDGET_BYTES && serde_json::from_str::<MachineHarnessSnapshotWire>(body).is_ok())
+        if !matches!(&encoded,SqlValue::Text(body) if central_link_protocol::person_link_rpc::harness_snapshot_fits(body.len()) && serde_json::from_str::<MachineHarnessSnapshotWire>(body).is_ok())
         {
             return Ok(invalid);
         }

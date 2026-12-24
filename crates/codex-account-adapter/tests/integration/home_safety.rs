@@ -69,6 +69,8 @@ fn refuses_redirected_or_shared_profile_entries() {
         homes.prepare_profile_home(&account),
         Err(Error::InvalidProfileDirectory { .. })
     ));
+    fs::remove_dir(dir.join("plugins/cache")).unwrap();
+    fs::remove_dir(dir.join("plugins")).unwrap();
     fs::remove_dir(dir.join("skills")).unwrap();
     fs::remove_file(dir.join("config.toml")).unwrap();
     fs::remove_file(dir.join("profile.lock")).unwrap();
@@ -253,4 +255,36 @@ fn preparing_again_leaves_codex_socket_entries_and_targets_untouched() {
     let after = socket.symlink_metadata().unwrap();
     assert!(after.file_type().is_socket());
     assert_eq!(after.ino(), leftover.ino());
+}
+
+#[tokio::test]
+async fn profile_sync_retries_contention_only_until_the_injected_deadline() {
+    let (_guard, root) = super::fixture_root();
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"));
+    let account = profile(1);
+    let clock = super::manual_clock();
+    for release in [true, false] {
+        let (_, guard) = homes.prepare_locked_profile_home(&account).unwrap();
+        use router_clock::RuntimeClock;
+        use std::time::Duration;
+        let mut held = Some(guard);
+        let mut sync = std::pin::pin!(homes.sync_profile_with_retry(&account, clock.as_ref()));
+        let retry = clock.monotonic_now() + Duration::from_millis(100);
+        tokio::select! {
+            result=&mut sync=>panic!("sync did not wait for the lock: {result:?}"),
+            ()=clock.not_due_check_now(retry)=>{}
+        }
+        if release {
+            held.take();
+        }
+        clock
+            .advance(Duration::from_millis(if release { 100 } else { 10_001 }))
+            .unwrap();
+        let result = sync.await;
+        if release {
+            assert!(result.is_ok())
+        } else {
+            assert!(matches!(result, Err(Error::DirectoryLockBusy)))
+        }
+    }
 }

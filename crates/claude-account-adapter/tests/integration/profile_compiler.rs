@@ -35,7 +35,7 @@ async fn explicit_sync_and_worker_launch_refresh_personal_files_without_touching
     let fixture = Fixture::new();
     let homes = fixture.homes();
     let profile = personal(1, 1);
-    let home = homes.sync_profile(&profile).unwrap();
+    let home = homes.sync_profile(&profile).unwrap().home;
     let config = &home.config_dir;
     let global = fixture.base.join(".claude.json");
     let local = config.join(".claude.json");
@@ -104,7 +104,7 @@ async fn explicit_sync_and_worker_launch_refresh_personal_files_without_touching
     .collect();
     let lock = config.parent().unwrap().join("profile.lock");
     let originals = [&global, &user_settings, &lock].map(|path| identity(path));
-    let home_again = homes.sync_profile(&profile).unwrap();
+    let home_again = homes.sync_profile(&profile).unwrap().home;
     assert_eq!(home_again, home);
     assert_eq!(
         read_json(&local),
@@ -133,7 +133,7 @@ async fn explicit_sync_and_worker_launch_refresh_personal_files_without_touching
         originals,
         [&global, &user_settings, &lock].map(|path| identity(path))
     );
-    let fresh = homes.sync_profile(&personal(2, 1)).unwrap();
+    let fresh = homes.sync_profile(&personal(2, 1)).unwrap().home;
     assert_eq!(
         read_json(&fresh.config_dir.join(".claude.json")),
         json!({"mcpServers":mcp,
@@ -186,6 +186,7 @@ fn malformed_mcp_maps_never_overwrite_the_profile() {
     let local = homes
         .sync_profile(&profile)
         .unwrap()
+        .home
         .config_dir
         .join(".claude.json");
     let global = fixture.base.join(".claude.json");
@@ -207,7 +208,7 @@ fn links_track_personal_files_skip_synced_and_allow_normal_directory_modes() {
     let user = &fixture.default_home;
     let homes = fixture.homes();
     let profile = personal(1, 1);
-    let home = homes.sync_profile(&profile).unwrap();
+    let home = homes.sync_profile(&profile).unwrap().home;
     let config = &home.config_dir;
     for name in [
         "agents",
@@ -256,7 +257,7 @@ fn malformed_json_does_not_replace_auth_and_a_busy_profile_does_not_sync() {
     let fixture = Fixture::new();
     let profile = personal(1, 1);
     let homes = fixture.homes();
-    let config = homes.sync_profile(&profile).unwrap().config_dir;
+    let config = homes.sync_profile(&profile).unwrap().home.config_dir;
     let local = config.join(".claude.json");
     let global = fixture.base.join(".claude.json");
     write_json(&global, json!({"mcpServers":{}}));

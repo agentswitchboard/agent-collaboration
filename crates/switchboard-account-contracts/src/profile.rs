@@ -51,6 +51,7 @@ account_ids!(
     AccountRouterHookEventId,
     ExhaustionEpisodeId,
     ReservationId,
+    ProjectionId,
     ObservationId
 );
 

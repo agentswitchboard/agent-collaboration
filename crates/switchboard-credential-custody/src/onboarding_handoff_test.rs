@@ -306,8 +306,8 @@ fn handoff_vectors() -> [HandoffVector; 2] {
 fn invalid_authorization_uris_are_refused_at_creation_and_before_signature_verification() {
     use OnboardingMethod::{BrowserCodePaste, DeviceCode, NativeApiKey, SetupToken};
 
-    let key = identity();
-    let mut opener = OnboardingEnvelopeOpener::new(&key);
+    let key = Arc::new(identity());
+    let mut opener = OnboardingEnvelopeOpener::new(key.clone());
     let mut challenge = opener
         .begin_ceremony(ceremony(1), machine(), Claude, SetupToken, None, 10, 0)
         .unwrap();
@@ -370,8 +370,8 @@ fn invalid_authorization_uris_are_refused_at_creation_and_before_signature_verif
 fn changing_removing_or_adding_the_exact_address_breaks_the_signature_and_envelope() {
     use OnboardingMethod::{BrowserCodePaste, SetupToken};
 
-    let key = identity();
-    let mut opener = OnboardingEnvelopeOpener::new(&key);
+    let key = Arc::new(identity());
+    let mut opener = OnboardingEnvelopeOpener::new(key.clone());
     let original = Some("https://Sign-In.example:443/auth?state=%2f");
     let normalized = Some("https://sign-in.example/auth?state=%2f");
     for (method, before, after) in [
@@ -445,7 +445,7 @@ fn persistent_seed_identifies_the_machine_and_never_stores_ephemeral_keys() {
     assert_eq!(first.kid(), format!("mldsa65-sha512-{prefix}"));
     let account = CustodyAccountKey::machine_handoff_sign_key(store);
     assert_eq!(backend.read_secret(&account).unwrap().unwrap().len(), 32);
-    let mut opener = OnboardingEnvelopeOpener::new(&first);
+    let mut opener = OnboardingEnvelopeOpener::new(Arc::new(first));
     let secret = "π".repeat(MAX_ONBOARDING_SECRET_BYTES / 2);
     assert_eq!(
         onboarding_method_tag(OnboardingMethod::DeviceCode),
@@ -499,10 +499,10 @@ fn flip(encoded: &mut String) {
 
 #[test]
 fn every_signed_field_is_authenticated_before_sealing() {
-    let key = identity();
+    let key = Arc::new(identity());
     let foreign = identity();
     for index in 0..7 {
-        let mut opener = OnboardingEnvelopeOpener::new(&key);
+        let mut opener = OnboardingEnvelopeOpener::new(key.clone());
         let mut challenge = opener
             .begin_ceremony(
                 ceremony(1),
@@ -550,9 +550,9 @@ fn every_signed_field_is_authenticated_before_sealing() {
 
 #[test]
 fn errors_spend_only_the_addressed_ceremony() {
-    let key = identity();
-    let mut opener = OnboardingEnvelopeOpener::new(&key);
-    let begin = |opener: &mut OnboardingEnvelopeOpener<'_>, n| {
+    let key = Arc::new(identity());
+    let mut opener = OnboardingEnvelopeOpener::new(key.clone());
+    let begin = |opener: &mut OnboardingEnvelopeOpener, n| {
         opener
             .begin_ceremony(
                 ceremony(n),
@@ -611,8 +611,8 @@ fn errors_spend_only_the_addressed_ceremony() {
 
 #[test]
 fn single_flight_purge_and_cancel_follow_caller_time() {
-    let key = identity();
-    let mut opener = OnboardingEnvelopeOpener::new(&key);
+    let key = Arc::new(identity());
+    let mut opener = OnboardingEnvelopeOpener::new(key.clone());
     let method = OnboardingMethod::NativeApiKey;
     opener
         .begin_ceremony(ceremony(1), machine(), Claude, method, None, 5, 0)
@@ -642,8 +642,8 @@ fn wire_decoding_and_pending_memory_are_bounded() {
     for bad in ["AA", "AA== ", "AB==", "-_==", "AAA", "AA==="] {
         assert!(decode_bounded(bad, 4).is_err(), "{bad}");
     }
-    let key = identity();
-    let mut opener = OnboardingEnvelopeOpener::new(&key);
+    let key = Arc::new(identity());
+    let mut opener = OnboardingEnvelopeOpener::new(key.clone());
     let method = OnboardingMethod::SetupToken;
     for expiry in [-1, 0, MAX_SAFE_JS_INTEGER + 1] {
         assert!(matches!(
@@ -678,8 +678,8 @@ fn wire_decoding_and_pending_memory_are_bounded() {
 #[test]
 fn authenticated_non_utf8_and_cross_ceremony_payloads_are_consumed() {
     use aws_lc_rs::kem::EncapsulationKey;
-    let key = identity();
-    let mut opener = OnboardingEnvelopeOpener::new(&key);
+    let key = Arc::new(identity());
+    let mut opener = OnboardingEnvelopeOpener::new(key.clone());
     let method = OnboardingMethod::SetupToken;
     let challenge = opener
         .begin_ceremony(ceremony(1), machine(), Claude, method, None, 10, 0)
@@ -733,8 +733,8 @@ fn harness_tags_match_the_five_wire_names() {
 #[test]
 fn machine_and_harness_are_authenticated_before_sealing_and_when_opening() {
     const LEGACY: &str = "ML-KEM-768+ML-DSA-65+HKDF-SHA512+AES-256-GCM-v1";
-    let key = identity();
-    let mut opener = OnboardingEnvelopeOpener::new(&key);
+    let key = Arc::new(identity());
+    let mut opener = OnboardingEnvelopeOpener::new(key.clone());
     for field in ["machine", "harness", "legacy"] {
         let mut challenge = opener
             .begin_ceremony(
@@ -791,7 +791,7 @@ fn machine_and_harness_are_authenticated_before_sealing_and_when_opening() {
 
 #[test]
 fn signed_device_code_authenticates_every_display_and_routing_field() {
-    let key = identity();
+    let key = Arc::new(identity());
     let foreign = identity();
     for index in 0..8 {
         let mut challenge = sign_device_code_challenge(

@@ -547,3 +547,10 @@ fn oversized_snapshot_pages_split_before_the_central_frame_limit() {
         sent = end;
     }
 }
+
+#[test]
+fn snapshot_body_reserves_exactly_four_kib() {
+    let limit = crate::person_link_rpc::MACHINE_PAGE_BODY_BUDGET_BYTES - 4096;
+    assert!(harness_snapshot_fits(limit));
+    assert!(!harness_snapshot_fits(limit + 1));
+}

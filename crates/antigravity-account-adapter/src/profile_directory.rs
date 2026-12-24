@@ -292,3 +292,40 @@ impl AccountDirectoryLockPort for AntigravityHomeManager {
 #[cfg(test)]
 #[path = "profile_directory_test.rs"]
 mod tests;
+
+impl AntigravityHomeManager {
+    pub(crate) fn remove_profile_home(
+        &self,
+        profile: &AccountProfile,
+        _guard: &AntigravityDirectoryLockGuard,
+    ) -> Result<(), Error> {
+        self.prepare_chain(profile)?;
+        fs::remove_dir_all(self.profile_root(profile)?)?;
+        Ok(())
+    }
+}
+
+impl AntigravityHomeManager {
+    pub async fn sync_profile_with_retry(
+        &self,
+        profile: &AccountProfile,
+        clock: &dyn crate::AntigravityClock,
+    ) -> Result<
+        switchboard_credential_custody::skill_projection::ProfileSync<AntigravityProfileHome>,
+        Error,
+    > {
+        switchboard_account_contracts::retry_profile_lock(
+            || async {
+                let homes = self.clone();
+                let request = profile.clone();
+                tokio::task::spawn_blocking(move || homes.sync_profile(&request))
+                    .await
+                    .map_err(|_| Error::DoorUnavailable)?
+            },
+            |error| matches!(error, Error::DirectoryLockBusy),
+            || clock.now_ms(),
+            |delay| clock.sleep_for(delay),
+        )
+        .await
+    }
+}

@@ -9,7 +9,7 @@ use std::{
 };
 use switchboard_account_contracts::AccountProfile;
 use switchboard_credential_custody::skill_projection::{
-    link_if_present, sync_flat_skills, synced_workspaces, write_if_changed,
+    ProfileSync, link_if_present, project_workspaces, sync_flat_skills, write_if_changed,
 };
 
 /// Links to user inputs belong inside the profile's own output directories.
@@ -50,7 +50,10 @@ fn link_personal_skills(user: &Path, destination: &Path) -> Result<(), Error> {
 impl AntigravityHomeManager {
     /// The CLI and automatic launch both compile under the same per-profile lock.
     /// No config, link or workspace entry is changed before acquiring it.
-    pub fn sync_profile(&self, profile: &AccountProfile) -> Result<AntigravityProfileHome, Error> {
+    pub fn sync_profile(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<ProfileSync<AntigravityProfileHome>, Error> {
         let _guard = self.acquire_lock(profile)?;
         let home = self.home_paths(profile)?;
         home.ensure_probe_links()?;
@@ -78,18 +81,18 @@ impl AntigravityHomeManager {
         if let Some(user_home) = self.default_gemini_dir.parent() {
             link_personal_skills(user_home, &skills)?;
         }
-        for mut workspace in synced_workspaces(&self.router_root)? {
+        let workspaces = project_workspaces(&self.router_root, |mut workspace| {
             rewrite_skill_names(&workspace.workspace_id, &mut workspace.bundle.skills);
-            sync_flat_skills(&skills, &workspace.workspace_id, &workspace.bundle.skills)?;
-        }
-        Ok(home)
+            sync_flat_skills(&skills, &workspace)
+        })?;
+        Ok(ProfileSync { home, workspaces })
     }
 
     pub fn prepare_profile_home(
         &self,
         profile: &AccountProfile,
     ) -> Result<AntigravityProfileHome, Error> {
-        self.sync_profile(profile)
+        Ok(self.sync_profile(profile)?.into_ready_home()?)
     }
 
     pub fn profile_skill_read_only_roots(

@@ -135,6 +135,7 @@ pub struct ProfileQuotaHealth {
     /// Omitted on sparse updates. An explicit None summary clears prior credits.
     pub credits_availability: Option<CreditsSummary>,
     pub credits_unlimited: Option<bool>,
+    pub credits_in_use: Option<bool>,
     pub buckets: BTreeMap<String, BucketQuotaHealth>,
 }
 
@@ -277,3 +278,10 @@ impl ProfileQuotaHealth {
 #[cfg(test)]
 #[path = "quota_test.rs"]
 mod tests;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinnedModelLimit<'a> {
+    WindowsOnly,
+    AnyBucket,
+    Bucket(&'a str),
+}

@@ -126,3 +126,182 @@ impl ClaudeCliPort for NativeClaudeCli {
         })
     }
 }
+
+const SIGN_IN_ENDPOINT: &str = "https://claude.ai/oauth/authorize";
+
+pub struct ClaudeBrowserLogin {
+    child: tokio::process::Child,
+    group: Option<rustix::process::Pid>,
+    clock: Arc<dyn RuntimeClock>,
+    pub authorization_uri: String,
+}
+
+impl NativeClaudeCli {
+    pub(crate) async fn browser_login(
+        &self,
+        home: &crate::ClaudeProfileHome,
+    ) -> Result<ClaudeBrowserLogin, Error> {
+        let mut command = self.command(
+            &home.config_dir,
+            &ClaudeLaunchAuth::OAuth,
+            &["auth", "login", "--claudeai"],
+        )?;
+        let child = command
+            .env("BROWSER", "/usr/bin/true")
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()?;
+        let group = child
+            .id()
+            .and_then(|pid| rustix::process::Pid::from_raw(pid.cast_signed()));
+        let mut session = ClaudeBrowserLogin {
+            child,
+            group,
+            clock: self.clock.clone(),
+            authorization_uri: String::new(),
+        };
+        let result = tokio::select! {
+            result=session.read_address()=>result,
+            ()=self.clock.sleep_for(Duration::from_secs(20))=>Err(Error::CliTimedOut)
+        };
+        match result {
+            Ok(uri) => {
+                session.authorization_uri = uri;
+                Ok(session)
+            }
+            Err(error) => {
+                session.cancel().await?;
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) async fn logout(&self, home: &crate::ClaudeProfileHome) -> Result<(), Error> {
+        let mut command = self.command(
+            &home.config_dir,
+            &ClaudeLaunchAuth::OAuth,
+            &["auth", "logout"],
+        )?;
+        let mut child = command
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()?;
+        let group = child
+            .id()
+            .and_then(|pid| rustix::process::Pid::from_raw(pid.cast_signed()));
+        let _guard = ClaudeLogoutGroup(group);
+        tokio::select! {
+            result=child.wait()=>if result?.success(){Ok(())}else{Err(Error::CliUnavailable)},
+            ()=self.clock.sleep_for(Duration::from_secs(10))=>{
+                drop(_guard);
+                child.wait().await?;
+                Err(Error::CliTimedOut)
+            }
+        }
+    }
+}
+
+struct ClaudeLogoutGroup(Option<rustix::process::Pid>);
+impl Drop for ClaudeLogoutGroup {
+    fn drop(&mut self) {
+        if let Some(group) = self.0 {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+impl ClaudeBrowserLogin {
+    async fn read_address(&mut self) -> Result<String, Error> {
+        use switchboard_account_contracts::BrowserLoginOutput;
+        use tokio::io::AsyncReadExt;
+        // Child::wait closes stdin even when another select branch wins.
+        let stdin = self.child.stdin.take().ok_or(Error::CliUnavailable)?;
+        let mut stdout = self.child.stdout.take().ok_or(Error::CliUnavailable)?;
+        let mut stderr = self.child.stderr.take().ok_or(Error::CliUnavailable)?;
+        let (mut out, mut err) = (BrowserLoginOutput::default(), BrowserLoginOutput::default());
+        let (mut open_out, mut open_err) = (true, true);
+        let mut remaining = 65536usize;
+        while remaining > 0 && (open_out || open_err) {
+            let mut a = [0; 1024];
+            let mut b = [0; 1024];
+            let size = remaining.min(1024);
+            let (bytes, parser) = tokio::select! {
+                biased;
+                _=self.child.wait()=>return Err(Error::CliUnavailable),
+                n=stdout.read(a.get_mut(..size).ok_or(Error::CliUnavailable)?),if open_out=>{
+                    let n=n?;open_out=n!=0;(a.get(..n).ok_or(Error::CliUnavailable)?,&mut out)
+                }
+                n=stderr.read(b.get_mut(..size).ok_or(Error::CliUnavailable)?),if open_err=>{
+                    let n=n?;open_err=n!=0;(b.get(..n).ok_or(Error::CliUnavailable)?,&mut err)
+                }
+            };
+            remaining -= bytes.len();
+            if let Some(uri) = parser.push(bytes, SIGN_IN_ENDPOINT) {
+                self.child.stdin = Some(stdin);
+                self.child.stdout = Some(stdout);
+                self.child.stderr = Some(stderr);
+                return Ok(uri);
+            }
+        }
+        Err(Error::CliUnavailable)
+    }
+
+    pub async fn finish(mut self, code: &str, remaining: Duration) -> Result<(), Error> {
+        use tokio::io::AsyncWriteExt;
+        let result = if code.is_empty() || code.chars().any(char::is_control) || remaining.is_zero()
+        {
+            Err(Error::CliUnavailable)
+        } else {
+            let work = async {
+                let mut input = self.child.stdin.take().ok_or(Error::CliUnavailable)?;
+                input.write_all(code.as_bytes()).await?;
+                input.write_all(b"\n").await?;
+                drop(input);
+                let mut out = self.child.stdout.take().ok_or(Error::CliUnavailable)?;
+                let mut err = self.child.stderr.take().ok_or(Error::CliUnavailable)?;
+                let mut sink_a = tokio::io::sink();
+                let mut sink_b = tokio::io::sink();
+                let drain = async {
+                    let _ = tokio::join!(
+                        tokio::io::copy(&mut out, &mut sink_a),
+                        tokio::io::copy(&mut err, &mut sink_b)
+                    );
+                    std::future::pending::<()>().await
+                };
+                tokio::select! {
+                    result=self.child.wait()=>if result?.success(){Ok(())}else{Err(Error::CliUnavailable)},
+                    ()=drain=>Err(Error::CliUnavailable),
+                }
+            };
+            tokio::select! {
+                result=work=>result,
+                ()=self.clock.sleep_for(remaining.min(Duration::from_secs(60)))=>Err(Error::CliTimedOut)
+            }
+        };
+        self.cancel().await?;
+        result
+    }
+
+    fn stop_group(&mut self) {
+        if let Some(group) = self.group.take() {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+    }
+
+    pub async fn cancel(mut self) -> Result<(), Error> {
+        self.stop_group();
+        self.child.wait().await?;
+        Ok(())
+    }
+}
+impl Drop for ClaudeBrowserLogin {
+    fn drop(&mut self) {
+        self.stop_group();
+    }
+}
+
+#[cfg(test)]
+#[path = "browser_login_test.rs"]
+mod browser_tests;

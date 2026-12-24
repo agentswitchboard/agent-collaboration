@@ -15,9 +15,9 @@ use switchboard_account_contracts::{
     ProjectionReport, ProjectionState, SkillBundleValidationError, WorkspaceSkillBundle,
     WorkspaceSkillSpec, canonical_skill_bundle_bytes, validate_compiled_skills,
 };
-use workspace_ids::WorkspaceId;
 pub use workspace_store::{
-    SyncedWorkspace, sync_workspace_bundle, synced_workspaces, workspace_plugin_paths,
+    ProfileSync, SyncedWorkspace, WorkspaceResults, project_workspaces, sync_workspace_bundle,
+    synced_workspaces, workspace_plugin_paths,
 };
 
 const MANAGED: &str = "switchboard.managed";
@@ -28,6 +28,8 @@ pub enum SkillProjectionError {
     InvalidBundle(#[from] SkillBundleValidationError),
     #[error("skill bundle digest mismatch")]
     DigestMismatch,
+    #[error("workspace revision conflicts with the local bundle")]
+    RevisionConflict,
     #[error("invalid local workspace plugin manifest")]
     Manifest,
     #[error(transparent)]
@@ -90,20 +92,24 @@ pub fn sync_codex_skills(
     root: &Path,
     workspace: &SyncedWorkspace,
 ) -> Result<ProjectionReport, Error> {
+    verify_workspace_skill_bundle(&workspace.bundle)?;
     validate_compiled_skills(&workspace.bundle.skills)?;
-    write_namespace(
-        &root.join(MANAGED).join(workspace.workspace_id.as_str()),
-        &workspace.bundle,
-    )
+    let path = root.join(MANAGED).join(workspace.workspace_id.as_str());
+    let report = write_namespace(&path, &workspace.bundle)?;
+    if !tree::matches_tree(&path, &workspace.bundle.skills) {
+        return Err(Error::DigestMismatch);
+    }
+    Ok(report)
 }
 
 /// Antigravity reads flat skill directories. The caller rewrites the discovery
 /// name in each entry document before publishing under the profile lock.
 pub fn sync_flat_skills(
     root: &Path,
-    workspace_id: &WorkspaceId,
-    skills: &[WorkspaceSkillSpec],
-) -> Result<(), Error> {
+    workspace: &SyncedWorkspace,
+) -> Result<ProjectionReport, Error> {
+    let workspace_id = &workspace.workspace_id;
+    let skills = &workspace.bundle.skills;
     validate_compiled_skills(skills)?;
     fs::create_dir_all(root)?;
     let prefix = format!("switchboard-{workspace_id}-");
@@ -113,6 +119,9 @@ pub fn sync_flat_skills(
         let path = root.join(&name);
         if !tree::matches_skill(&path, skill) {
             tree::replace_directory(&path, |dir| tree::write_skill(dir, skill))?;
+        }
+        if !tree::matches_skill(&path, skill) {
+            return Err(Error::DigestMismatch);
         }
         keep.insert(name);
     }
@@ -125,7 +134,7 @@ pub fn sync_flat_skills(
             fs::remove_dir_all(entry.path())?;
         }
     }
-    Ok(())
+    Ok(projected(&workspace.bundle))
 }
 
 pub fn inspect_workspace_skill_projection(

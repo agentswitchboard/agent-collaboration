@@ -274,3 +274,29 @@ async fn cancelling_a_refresh_releases_its_profile() {
     assert!(refresh().await.unwrap().is_empty());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn refreshing_without_telemetry_preserves_the_previous_refusal() {
+    let ports = Ports::default();
+    let (person, own) = scope(1);
+    let req = personal_pool(&person, &own);
+    let id = add(&ports, &own, 1).await;
+    let calls = Arc::new(AtomicU64::new(0));
+    let ctrl = probing_controller(
+        &ports,
+        calls.clone(),
+        Ok(ProfileQuotaHealth {
+            observed_at_ms: 100,
+            ..Default::default()
+        }),
+        0,
+    );
+    ctrl.observe_quota(&req, id, refusal(), Kind::AuthoritativeFull, false)
+        .await
+        .unwrap();
+    let before = ctrl.quota_health(id).unwrap();
+    let reads = calls.load(Ordering::SeqCst);
+    ctrl.refresh_pool(&req).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), reads + 1);
+    assert_eq!(ctrl.quota_health(id).unwrap(), before);
+}

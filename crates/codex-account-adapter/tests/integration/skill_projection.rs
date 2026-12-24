@@ -613,3 +613,61 @@ async fn real_adapter_launch_and_digest_ports_share_the_prepared_profile() {
         assert_eq!(paths, expected);
     }
 }
+
+#[test]
+fn a_bad_workspace_does_not_mask_sibling_sync_or_repair() {
+    let (_dir, ambient) = fixture();
+    let root = ambient.join("router");
+    fs::create_dir(&root).unwrap();
+    mode(&root, 0o700);
+    let homes = CodexHomeManager::new(root.clone(), ambient.join(".codex"));
+    let account = profile(1);
+    let a = workspace(1);
+    let b = workspace(2);
+    let input = bundle(1);
+    for id in [&a, &b] {
+        sync_workspace_bundle(&root, id, &input).unwrap();
+    }
+    let first = homes.sync_profile(&account).unwrap();
+    let file = first
+        .home
+        .skills_root()
+        .join("switchboard.managed")
+        .join(b.as_str())
+        .join("demo/SKILL.md");
+    let original = file_snapshot(&file);
+    let again = homes.sync_profile(&account).unwrap();
+    assert_eq!(again.workspaces.len(), 2);
+    mode(&first.home.root_dir, 0o500);
+    assert!(homes.sync_profile(&account).is_err());
+    let sibling = homes.sync_profile(&profile(2)).unwrap();
+    assert_eq!(sibling.workspaces.len(), 2);
+    assert!(sibling.workspaces.values().all(Result::is_ok));
+    mode(&first.home.root_dir, 0o700);
+    assert!(
+        homes
+            .sync_profile(&account)
+            .unwrap()
+            .workspaces
+            .values()
+            .all(Result::is_ok)
+    );
+    assert_eq!(file_snapshot(&file), original);
+    fs::write(&file, "tampered").unwrap();
+    let manifest = root
+        .join("workspace-plugins")
+        .join(a.as_str())
+        .join("manifest.json");
+    fs::write(manifest, "{}").unwrap();
+    let repaired = homes.sync_profile(&account).unwrap();
+    assert!(repaired.workspaces[&a].is_err());
+    assert_eq!(
+        repaired.workspaces[&b]
+            .as_ref()
+            .unwrap()
+            .observed_digest
+            .as_ref(),
+        Some(&input.expected_digest)
+    );
+    assert_eq!(fs::read(&file).unwrap(), original.3);
+}

@@ -309,3 +309,99 @@ impl<C> ClaudeAccountAdapter<C> {
 #[cfg(test)]
 #[path = "adapter_test.rs"]
 mod tests;
+
+impl ClaudeAccountAdapter<crate::NativeClaudeCli> {
+    async fn retry_busy<T, F: Future<Output = Result<T, Error>>>(
+        &self,
+        attempt: impl FnMut() -> F,
+    ) -> Result<T, Error> {
+        switchboard_account_contracts::retry_profile_lock(
+            attempt,
+            |error| matches!(error, Error::DirectoryLockBusy),
+            || self.now_ms(),
+            |delay| self.clock.sleep_for(delay),
+        )
+        .await
+    }
+    pub async fn start_browser_login(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<crate::ClaudeBrowserLogin, Error> {
+        if profile.auth_method != HarnessAuthMethod::OAuth {
+            return Err(Error::AuthMethodMismatch);
+        }
+        let home = self.retry_busy(|| self.prepare_door(profile)).await?;
+        self.cli.browser_login(&home).await
+    }
+    pub async fn confirm_sign_in(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<AuthProbeResult, Error> {
+        self.retry_busy(|| self.probe_auth_status(profile)).await
+    }
+
+    pub async fn discard_new_profile(
+        &self,
+        profile: &AccountProfile,
+        store: &impl switchboard_account_contracts::AccountProfileStorePort,
+    ) -> Result<(), Error> {
+        check_profile(profile)?;
+        let guard = self
+            .retry_busy(|| async { self.homes.acquire_lock(profile) })
+            .await?;
+        if store
+            .load_profile(profile.profile_id)
+            .await
+            .map_err(|_| Error::DoorUnavailable)?
+            .is_some()
+        {
+            return Err(Error::InvalidProfileDirectory {
+                reason: "profile already saved",
+            });
+        }
+        if profile.auth_method == HarnessAuthMethod::OAuth {
+            self.cli.logout(&self.homes.home_paths(profile)?).await?;
+        }
+        let id = profile.profile_id;
+        self.custody(move |backend, _| {
+            backend.delete_secret(
+                &switchboard_credential_custody::CustodyAccountKey::harness_token(id),
+            )?;
+            Ok(())
+        })
+        .await?;
+        self.homes.remove_profile_home(profile, &guard)
+    }
+    pub async fn sign_in_with_credential(
+        &self,
+        profile: &AccountProfile,
+        token: &HarnessToken,
+    ) -> Result<switchboard_credential_custody::SealedTokenRestore, Error> {
+        check_profile(profile)?;
+        let guard = self
+            .retry_busy(|| async { self.homes.acquire_lock(profile) })
+            .await?;
+        let id = profile.profile_id;
+        let backend = self.custody.clone();
+        let token = HarnessToken::copy_from(token.expose_secret()).ok_or(Error::Custody(
+            switchboard_credential_custody::CustodyError::InvalidSecret,
+        ))?;
+        let kind = match profile.auth_method {
+            HarnessAuthMethod::SetupToken => SETUP_TOKEN,
+            HarnessAuthMethod::ApiKey => API_KEY,
+            HarnessAuthMethod::OAuth => return Err(Error::AuthMethodMismatch),
+        };
+        self.custody(move |storage, store| {
+            let _guard = guard;
+            let restore = switchboard_credential_custody::SealedTokenRestore::capture(backend, id)?;
+            kind.seal(storage, store, id, &token)?;
+            kind.load(storage, store, id)?;
+            Ok(restore)
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+#[path = "discard_test.rs"]
+mod discard_tests;

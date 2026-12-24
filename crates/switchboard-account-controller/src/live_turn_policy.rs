@@ -1,8 +1,7 @@
 use super::{
     AccountAdapterRegistry, AccountController, AccountProfileId, AccountProfileStorePort,
     AccountRouterHookPort, ControllerError, Event, PinnedProfileError, PoolRequest, Reason,
-    SelectionCandidate, SessionPinStorePort, SessionRef, acquire_pinned_profile,
-    pinned_credits_blocked_by_policy, time_left,
+    SelectionCandidate, SessionPinStorePort, SessionRef, acquire_pinned_profile, time_left,
 };
 
 impl<
@@ -18,6 +17,7 @@ impl<
         &self,
         request: &PoolRequest<'_>,
         session: &SessionRef,
+        model_limit: switchboard_account_contracts::PinnedModelLimit<'_>,
     ) -> Result<AccountProfileId, ControllerError> {
         if session.machine_id != request.scope.machine_id || !request.authorized() {
             return Err(ControllerError::OutsideScope);
@@ -34,7 +34,25 @@ impl<
             .await?
             .filter(|p| p.profile_id == pin && request.allows(p))
             .ok_or(ControllerError::OutsideScope)?;
-        let mut candidate = self.candidate(profile, self.now()).await?;
+        let at = self.now();
+        let quota = self.quota_health(pin)?;
+        let cached = self
+            .runtime
+            .lock()
+            .map_err(|_| switchboard_account_contracts::AdapterPortError::Unavailable)?
+            .get(&pin)
+            .filter(|cached| (0..=300_000).contains(&at.saturating_sub(cached.observed_at_ms)))
+            .map(|cached| cached.candidate(profile.clone(), quota));
+        let mut candidate = match cached {
+            Some(candidate)
+                if candidate.principal
+                    == switchboard_account_machines::PrincipalHealth::Authenticated
+                    && candidate.runtime_alive =>
+            {
+                candidate
+            }
+            _ => self.candidate(profile, at).await?,
+        };
         let now = self.now();
         // An observation may have arrived while reading run-rate history.
         candidate.quota = self.quota_health(pin)?;
@@ -43,10 +61,32 @@ impl<
             Self::sample_load(&balancer, std::slice::from_mut(&mut candidate), now);
         }
         acquire_pinned_profile(&candidate, request.requester.clone())?;
-        if !pinned_credits_blocked_by_policy(&candidate, now) {
+        if !switchboard_account_machines::pinned_model_credits_blocked(&candidate, now, model_limit)
+        {
             return Ok(pin);
         }
-        let mut pool = self.pool(request, now).await?;
+        // Reuse fresh observations for headroom without probing the pin twice.
+        let mut pool = vec![candidate.clone()];
+        for sibling in self
+            .store
+            .list_profiles(request.scope.harness)
+            .await?
+            .into_iter()
+            .filter(|p| p.profile_id != pin && request.allows(p))
+        {
+            let quota = self.quota_health(sibling.profile_id)?;
+            let cached = self
+                .runtime
+                .lock()
+                .map_err(|_| switchboard_account_contracts::AdapterPortError::Unavailable)?
+                .get(&sibling.profile_id)
+                .filter(|entry| (0..=300_000).contains(&now.saturating_sub(entry.observed_at_ms)))
+                .map(|entry| entry.candidate(sibling.clone(), quota));
+            pool.push(match cached {
+                Some(value) => value,
+                None => self.candidate(sibling, now).await?,
+            });
+        }
         {
             let balancer = self.lock()?;
             Self::sample_load(&balancer, &mut pool, now);

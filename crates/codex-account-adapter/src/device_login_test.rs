@@ -1,4 +1,5 @@
 use super::*;
+use crate::ProfileHomeSpec;
 use switchboard_account_contracts::AccountProfileId;
 
 #[tokio::test]
@@ -27,7 +28,7 @@ async fn login_child_receives_managed_home_without_ambient_credentials() {
         root_dir: "managed-canary".into(),
         socket_path: "unused.sock".into(),
     };
-    let spec = codex_account_adapter::build_launch_spec(
+    let spec = build_launch_spec(
         &std::env::current_exe().unwrap(),
         &profile,
         DoorEpoch::initial().next().unwrap(),

@@ -130,6 +130,14 @@ impl ProviderItemProjection {
         update: crate::ProviderUpdate,
         row_errors: Vec<session_event_model::SkillRowError>,
     ) -> Result<(), ItemProjectionError> {
+        if let crate::ProviderUpdate::Commands { commands, .. } = &update {
+            let names = commands
+                .iter()
+                .map(|command| command.invocation_name.clone())
+                .collect::<Vec<_>>();
+            self.event_sink
+                .publish_command_list(&self.session_id, &names);
+        }
         let tool_update = matches!(update, crate::ProviderUpdate::ToolStatus { .. });
         match self.behavior.observe(update) {
             Ok(facts) => {

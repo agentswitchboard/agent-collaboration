@@ -87,3 +87,39 @@ async fn the_observer_hears_each_published_usage_report_and_nothing_else() {
         ]
     );
 }
+
+#[test]
+fn raw_command_lists_preserve_duplicates_order_and_empty_updates() {
+    #[derive(Default)]
+    struct Lists(StdMutex<Vec<(String, Vec<String>)>>);
+    impl super::SessionCommandListObserver for Lists {
+        fn commands_observed(&self, session: &SessionRef, names: &[String]) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((session.session_id.as_str().to_owned(), names.to_vec()));
+        }
+    }
+    let hub = ProviderSessionEventHub::new(
+        Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        Arc::new(crate::registration_scope_test::StubRegistrationScopeLookup),
+    );
+    let session:SessionRef=serde_json::from_value(serde_json::json!({"endpoint":{"serviceId":"019abcde-f001-7a23-8b45-6789abcdef24","endpointId":"claude-local"},"sessionId":"command-session"})).unwrap();
+    let seen = Arc::new(Lists::default());
+    assert!(hub.install_command_list_observer(seen.clone()));
+    assert!(!hub.install_command_list_observer(Arc::new(Lists::default())));
+    let names = vec![
+        "switchboard:x".to_owned(),
+        "Other".to_owned(),
+        "switchboard:x".to_owned(),
+    ];
+    hub.publish_command_list(&session, &names);
+    hub.publish_command_list(&session, &[]);
+    assert_eq!(
+        *seen.0.lock().unwrap(),
+        [
+            ("command-session".into(), names),
+            ("command-session".into(), vec![])
+        ]
+    );
+}

@@ -9,7 +9,9 @@ use switchboard_account_contracts::{
     ProfileAdminStatus, QuotaRunRateObservation as Observation, WeeklyQuotaFloorBps,
 };
 
-fn changed(result: Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error>) -> Result<(), Error> {
+pub(super) fn changed(
+    result: Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error>,
+) -> Result<(), Error> {
     match result {
         Ok(row) if row.rows_affected() == 1 => Ok(()),
         _ => Err(Unavailable),
@@ -32,6 +34,64 @@ fn validate_observation(
     Ok(obs)
 }
 
+impl AccountStore {
+    pub async fn set_principal_digest_and_slot(
+        &self,
+        id: AccountProfileId,
+        digest: &LocalPrincipalDigest,
+        slot: switchboard_account_contracts::PrincipalSlotId,
+        updated_at_ms: i64,
+    ) -> Result<(), Error> {
+        let key = String::from(id);
+        let value = digest.as_storage_str();
+        let principal = String::from(slot);
+        let result = sqlx::query!(
+            "UPDATE account_profiles
+             SET local_principal_digest=?, principal_slot_id=?, updated_at=?
+             WHERE id=? AND updated_at<=?
+               AND (local_principal_digest IS NULL OR local_principal_digest=?)
+               AND (principal_slot_id IS NULL OR principal_slot_id=?)",
+            value,
+            principal,
+            updated_at_ms,
+            key,
+            updated_at_ms,
+            value,
+            principal
+        )
+        .execute(&mut *self.connection.lock().await)
+        .await;
+        changed(result)
+    }
+    pub async fn set_profile_policy(
+        &self,
+        id: AccountProfileId,
+        policy: Option<CreditUsagePolicy>,
+        floor: Option<Option<WeeklyQuotaFloorBps>>,
+        updated_at_ms: i64,
+    ) -> Result<(), Error> {
+        let key = String::from(id);
+        let policy = policy.map(credit_policy_tag);
+        let set_floor = floor.is_some();
+        let value = floor.flatten().map(|f| i64::from(f.as_bps()));
+        let result = sqlx::query!(
+            "UPDATE account_profiles
+             SET credit_usage_policy=COALESCE(?,credit_usage_policy),
+                 weekly_quota_floor_bps=CASE WHEN ? THEN ? ELSE weekly_quota_floor_bps END,
+                 updated_at=?
+             WHERE id=? AND updated_at<=?",
+            policy,
+            set_floor,
+            value,
+            updated_at_ms,
+            key,
+            updated_at_ms
+        )
+        .execute(&mut *self.connection.lock().await)
+        .await;
+        changed(result)
+    }
+}
 impl AccountProfileStorePort for AccountStore {
     async fn load_profile(&self, id: AccountProfileId) -> Result<Option<AccountProfile>, Error> {
         let key = String::from(id);

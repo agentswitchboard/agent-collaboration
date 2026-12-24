@@ -1,6 +1,7 @@
 use super::*;
 use std::{fs as disk, os::unix::fs::MetadataExt};
 use switchboard_account_contracts::{WorkspacePluginManifest, WorkspaceSkillFile};
+use workspace_ids::WorkspaceId;
 
 fn workspace(n: u8) -> WorkspaceId {
     format!("019ac19f-aa00-7000-8000-{n:012x}").parse().unwrap()
@@ -88,6 +89,13 @@ fn explicit_sync_pins_a_complete_idempotent_plugin_and_isolates_sessions() {
     assert_eq!(synced_workspaces(root).unwrap().len(), 2);
     let other = workspace_plugin_paths(root, &b).unwrap().pop().unwrap();
     assert_ne!(first, other);
+    for conflict in [bundle(6, &["beta"]), bundle(7, &["different"])] {
+        assert!(matches!(
+            sync_workspace_bundle(root, &a, &conflict),
+            Err(Error::RevisionConflict)
+        ));
+        assert_eq!(script.metadata().unwrap().ino(), inode);
+    }
     sync_workspace_bundle(root, &a, &bundle(9, &["beta"])).unwrap();
     assert!(!script.exists());
     assert!(other.join("skills/alpha/scripts/run").is_file());
@@ -133,12 +141,11 @@ fn launch_uses_the_pinned_manifest_and_claude_never_reads_the_skill_tree() {
     let current = synced_workspaces(root).unwrap().pop().unwrap();
     assert_eq!(current.bundle.expected_digest, original.expected_digest);
     let skills = root.join("profile/skills");
-    sync_codex_skills(&skills, &current).unwrap();
-    let copied = skills
-        .join(MANAGED)
-        .join(id.as_str())
-        .join("first/SKILL.md");
-    assert_eq!(disk::read_to_string(copied).unwrap(), "local text");
+    assert!(matches!(
+        sync_codex_skills(&skills, &current),
+        Err(Error::DigestMismatch)
+    ));
+    assert!(!skills.exists());
     disk::rename(path.join("skills"), path.join("unavailable")).unwrap();
     disk::remove_file(path.join(".claude-plugin/plugin.json")).unwrap();
     assert_eq!(

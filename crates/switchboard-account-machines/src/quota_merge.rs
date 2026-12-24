@@ -48,8 +48,10 @@ pub fn merge_quota_health(
         return (old.clone(), vec![]);
     }
     let sparse = kind == QuotaUpdateKind::SparseIncremental;
+    let mut merged = incoming.clone();
+    merged.credits_in_use = merged.credits_in_use.or(old.credits_in_use);
     if !sparse && confirms_recovery(old, incoming) {
-        return (incoming.clone(), vec![]);
+        return (merged, vec![]);
     }
 
     let workspace_limit = matches!(
@@ -67,7 +69,6 @@ pub fn merge_quota_health(
             .rate_limit_reached_type
             .is_some_and(can_use_window_reset)
         && !has_unexplained_refusal(incoming);
-    let mut merged = incoming.clone();
     // Account deadlines add up: the later one ends the block. A windowed refusal
     // carries its resets on its windows, so its missing account deadline says nothing.
     if !replaces_workspace {

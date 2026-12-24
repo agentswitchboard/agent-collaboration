@@ -12,6 +12,7 @@ mod api_key;
 mod atomic_file;
 mod auth_status;
 mod cli_port;
+pub use cli_port::AntigravityBrowserLogin;
 mod clock;
 mod error;
 mod launch_spec;

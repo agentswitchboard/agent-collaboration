@@ -1,6 +1,8 @@
 //! Machine-local profile and quota observation storage.
 #![deny(clippy::wildcard_enum_match_arm)]
 mod profiles;
+mod projections;
+pub use projections::ProfileProjection;
 mod rows;
 
 use sqlite_storage_maintenance::{configure_new_database_options, prepare_existing_database};

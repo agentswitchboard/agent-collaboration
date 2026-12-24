@@ -38,10 +38,17 @@ enum Recorded {
 
 #[derive(Default)]
 struct RecordingSink {
+    commands: Mutex<Vec<(String, Vec<String>)>>,
     recorded: Mutex<Vec<Recorded>>,
 }
 
 impl SessionEventSink for RecordingSink {
+    fn publish_command_list(&self, session: &str, names: &[String]) {
+        self.commands
+            .lock()
+            .unwrap()
+            .push((session.into(), names.to_vec()));
+    }
     fn publish_skill_view(&self, _: &str, view: SkillView) -> Result<(), EventSinkClosed> {
         if let Ok(mut recorded) = self.recorded.lock() {
             recorded.push(Recorded::SkillView(view));

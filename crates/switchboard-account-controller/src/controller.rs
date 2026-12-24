@@ -215,6 +215,7 @@ impl<
             runtime_alive: false,
             cooldown_until_ms: None,
         });
+        let observed_at_ms = self.now();
         let previous = self
             .health
             .lock()
@@ -270,6 +271,7 @@ impl<
             }
         }
         let cached = CachedRuntime {
+            observed_at_ms,
             status: runtime,
             quota_unavailable,
             run_rate,

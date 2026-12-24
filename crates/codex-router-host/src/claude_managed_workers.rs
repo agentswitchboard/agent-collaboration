@@ -156,10 +156,11 @@ impl ClaudeManagedAccounts for ClaudeManagedWorkers {
         session: &'a SessionRef,
         profile: AccountProfileId,
         epoch: DoorEpoch,
+        model: switchboard_account_contracts::PinnedModelLimit<'static>,
     ) -> ClaudePoolFuture<'a, ()> {
         Box::pin(async move {
             self.accounts
-                .admit_claude_pinned_dispatch(&self.owner, session, profile, epoch)
+                .admit_claude_pinned_dispatch(&self.owner, session, profile, epoch, model)
                 .await
                 .map_err(refused)
         })

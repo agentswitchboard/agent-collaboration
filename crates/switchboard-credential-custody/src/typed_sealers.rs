@@ -238,3 +238,48 @@ impl HarnessTokenSealer {
 #[cfg(test)]
 #[path = "typed_sealers_test.rs"]
 mod tests;
+
+pub struct SealedTokenRestore {
+    account: CustodyAccountKey,
+    previous: Option<Zeroizing<Vec<u8>>>,
+    pending: bool,
+    backend: std::sync::Arc<dyn SecretCustodyBackend>,
+}
+
+impl SealedTokenRestore {
+    pub fn capture(
+        backend: std::sync::Arc<dyn SecretCustodyBackend>,
+        profile: AccountProfileId,
+    ) -> Result<Self, CustodyError> {
+        let account = CustodyAccountKey::harness_token(profile);
+        let previous = backend.read_secret(&account)?;
+        Ok(Self {
+            backend,
+            account,
+            previous,
+            pending: true,
+        })
+    }
+    pub fn commit(mut self) {
+        self.pending = false;
+    }
+    pub fn restore(mut self) -> Result<(), CustodyError> {
+        self.restore_pending()
+    }
+    fn restore_pending(&mut self) -> Result<(), CustodyError> {
+        match &self.previous {
+            Some(bytes) => self.backend.put_secret(&self.account, bytes),
+            None => self.backend.delete_secret(&self.account).map(|_| ()),
+        }?;
+        self.pending = false;
+        Ok(())
+    }
+}
+
+impl Drop for SealedTokenRestore {
+    fn drop(&mut self) {
+        if self.pending && self.restore_pending().is_err() {
+            tracing::error!("could not restore sealed profile credential");
+        }
+    }
+}
