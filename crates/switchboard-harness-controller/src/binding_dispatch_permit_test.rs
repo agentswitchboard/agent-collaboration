@@ -28,7 +28,7 @@ fn guarded_refresh_tracks_every_committed_blocker(case: hegel::TestCase) {
         },
         binding_id: "test-binding".to_owned().try_into().unwrap(),
         runtime: collaboration_protocol::ProviderRuntimeIdentity {
-            provider: collaboration_protocol::ProviderKind::Cursor,
+            provider: collaboration_protocol::ProviderKind::Cursor.into(),
             runtime_name: "cursor".to_owned().try_into().unwrap(),
             runtime_version: None,
         },

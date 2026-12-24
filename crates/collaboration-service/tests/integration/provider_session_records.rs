@@ -54,7 +54,7 @@ fn provider_binding(target: &SessionRef) -> TestResult<ProviderBindingIdentity> 
         endpoint: target.endpoint.clone(),
         binding_id: ProviderBindingId::try_from("provider-binding-1".to_owned())?,
         runtime: ProviderRuntimeIdentity {
-            provider: ProviderKind::ClaudeCode,
+            provider: ProviderKind::ClaudeCode.into(),
             runtime_name: NonEmptyText::try_from("fixture-provider".to_owned())?,
             runtime_version: None,
         },

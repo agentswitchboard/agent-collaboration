@@ -84,7 +84,7 @@ impl ExternalProviderSupervisor {
         self.inner
             .endpoints
             .iter()
-            .find(|(_, entry)| entry.identity.runtime.provider == provider)
+            .find(|(_, entry)| entry.identity.runtime.provider.built_in() == Some(provider))
             .map(|(endpoint, _)| endpoint.clone())
     }
     pub fn schedule_targets(

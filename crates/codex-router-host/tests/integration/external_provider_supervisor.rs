@@ -67,7 +67,7 @@ fn binding(endpoint: EndpointRef, name: &str) -> TestResult<ProviderBindingIdent
         endpoint,
         binding_id: ProviderBindingId::try_from(format!("{name}-binding"))?,
         runtime: ProviderRuntimeIdentity {
-            provider: ProviderKind::ClaudeCode,
+            provider: ProviderKind::ClaudeCode.into(),
             runtime_name: NonEmptyText::try_from(name.to_owned())?,
             runtime_version: Some(NonEmptyText::try_from("1".to_owned())?),
         },

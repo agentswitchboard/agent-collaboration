@@ -179,6 +179,7 @@ enum EndpointTopology {
 test_visible! {
     pub(crate) struct EndpointEntry {
         pub identity: ProviderBindingIdentity,
+        pub custom_safe_modes: std::sync::OnceLock<Arc<std::collections::BTreeSet<String>>>,
         pub requested_modes: Arc<BindingSessionSetup>,
         owner_sequence: Arc<AtomicU64>,
         topology: EndpointTopology,
@@ -199,6 +200,7 @@ impl EndpointEntry {
         };
         Ok(Self {
             identity: door.identity.clone(),
+            custom_safe_modes: std::sync::OnceLock::new(),
             requested_modes: door.session_setup.clone(),
             owner_sequence,
             topology,

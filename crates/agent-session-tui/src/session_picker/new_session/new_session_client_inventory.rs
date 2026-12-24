@@ -82,7 +82,7 @@ pub fn qualify_capabilities(
                 capabilities,
                 ..
             } = channel
-                && runtime.provider == ProviderKind::Cursor
+                && runtime.provider.built_in() == Some(ProviderKind::Cursor)
                 && capabilities.as_slice().iter().any(|capability| {
                     capability.name == ProviderCapabilityName::Create
                         && capability.status == ProviderCapabilityStatus::Supported

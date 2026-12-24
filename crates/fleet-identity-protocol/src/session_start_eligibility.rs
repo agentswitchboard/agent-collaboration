@@ -1,6 +1,6 @@
 //! The non-consuming check ties a refusal or answer to the proposed start.
 use crate::SessionStartExecution;
-use crate::{HarnessKind, PresentedSessionSecret, RegisterSessionRefusal, SessionCreateGrant};
+use crate::{AgentProgram, PresentedSessionSecret, RegisterSessionRefusal, SessionCreateGrant};
 use workspace_ids::{CentralSessionId, PersonId, WorkspaceId};
 
 named_wire_record! {
@@ -18,7 +18,7 @@ named_wire_record! {
     [rename_all = "camelCase", deny_unknown_fields] {
         pub execution: SessionStartExecution,
         pub workspace_id: WorkspaceId,
-        pub agent_program: HarnessKind,
+        pub agent_program: AgentProgram,
         pub authority: StartAuthority,
     }
 }

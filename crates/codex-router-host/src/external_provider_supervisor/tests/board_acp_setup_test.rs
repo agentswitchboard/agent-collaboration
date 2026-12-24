@@ -13,7 +13,7 @@ async fn board_acp_fixture(
     let root = tempfile::tempdir().unwrap();
     let receipt = root.path().join("wire.json");
     let mut identity = binding();
-    identity.runtime.provider = ProviderKind::ClaudeCode;
+    identity.runtime.provider = ProviderKind::ClaudeCode.into();
     identity.endpoint.endpoint_id = collaboration_protocol::EndpointId::try_from(
         ProviderKind::ClaudeCode.canonical_endpoint_id().to_owned(),
     )

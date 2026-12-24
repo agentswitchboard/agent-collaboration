@@ -164,7 +164,7 @@ impl RemoteCreateExecutionPort for CentralGrantCreateExecutor {
             let check = fleet_identity_protocol::CheckSessionStartEligibility {
                 execution: execution.clone(),
                 authority,
-                agent_program: request.agent_program.clone(),
+                agent_program: request.agent_program.clone().into(),
                 workspace_id: request.workspace_id.clone(),
             };
             let admitted = match registrar.admit_central_grant_start(

@@ -3,7 +3,7 @@
 //! the Mac owner's `session_full_access` approval (D119, P1) at Central before
 //! a full-access create launches or a running session moves into full access.
 
-pub(super) use collaboration_contracts::{FULL_ACCESS_REFUSAL, is_full_access_mode};
+pub(super) use collaboration_contracts::FULL_ACCESS_REFUSAL;
 use collaboration_protocol::{
     ConversationCreateRequest, ConversationOperationFailure, ConversationOperationFailureKind,
     ConversationOperationFailureStage, ProviderOperationEffect, ProviderSettingsFailure,

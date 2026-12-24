@@ -5,6 +5,8 @@ mod identity_values;
 mod machine_renewal;
 #[macro_use]
 mod named_wire_record;
+mod agent_program;
+pub use agent_program::*;
 mod remote_start;
 mod session_activity;
 mod session_admission_detail;

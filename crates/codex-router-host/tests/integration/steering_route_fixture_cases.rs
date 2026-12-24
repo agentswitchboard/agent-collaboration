@@ -17,7 +17,7 @@ fn binding(target: &SessionRef) -> ProviderBindingIdentity {
         binding_id: ProviderBindingId::try_from("claude-fixture-binding".to_owned())
             .expect("binding"),
         runtime: ProviderRuntimeIdentity {
-            provider: ProviderKind::ClaudeCode,
+            provider: ProviderKind::ClaudeCode.into(),
             runtime_name: NonEmptyText::try_from("claude-fixture".to_owned()).expect("runtime"),
             runtime_version: None,
         },

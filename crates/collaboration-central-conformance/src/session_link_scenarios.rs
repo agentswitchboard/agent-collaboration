@@ -432,7 +432,7 @@ pub fn register(agent_session: &str) -> Result<RegisterFleetSession> {
     Ok(RegisterFleetSession {
         agent_session_id: agent_session.parse()?,
         workspace_id: Some(SESSION_WORKSPACE.parse()?),
-        agent_program: fleet_identity_protocol::HarnessKind::Codex,
+        agent_program: fleet_identity_protocol::HarnessKind::Codex.into(),
         session_kind: SessionKind::Ordinary {},
         creator: SessionCreator::RouterOperator {},
         mode: RegisterMode::Initial {},

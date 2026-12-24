@@ -50,7 +50,7 @@ fn binding(target: &SessionRef) -> ProviderBindingIdentity {
         endpoint: target.endpoint.clone(),
         binding_id: ProviderBindingId::try_from("fixture-binding".to_owned()).expect("binding"),
         runtime: ProviderRuntimeIdentity {
-            provider: ProviderKind::ClaudeCode,
+            provider: ProviderKind::ClaudeCode.into(),
             runtime_name: "fixture-agent".to_owned().try_into().expect("runtime name"),
             runtime_version: None,
         },

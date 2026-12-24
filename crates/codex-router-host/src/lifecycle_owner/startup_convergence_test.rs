@@ -182,7 +182,7 @@ async fn owned_router_startup_provisions_once_before_router_and_claude_acp_launc
         router_observed_token == router_token.token().expose_secret(),
         "owned Router reads the one token created by startup convergence"
     );
-    assert_eq!(claude_provider, ProviderKind::ClaudeCode);
+    assert_eq!(claude_provider, Some(ProviderKind::ClaudeCode));
     assert!(
         environment_token
             .as_deref()

@@ -1,0 +1,311 @@
+//! Per-entry validation and launch inputs for providers.custom.
+use crate::{
+    ExternalProviderLaunchBinding, ExternalProviderStartup,
+    built_in_provider_profile::built_in_provider_profile,
+};
+use acp_provider_adapters::CustomAcpExtras;
+use collaboration_protocol::{
+    CustomAgentId, CustomAgentName, HarnessKind, ProviderKind, ProviderProgram,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RawAgent(serde_json::Value);
+
+impl std::fmt::Debug for RawAgent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[custom agent settings redacted]")
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LaunchProvider {
+    BuiltIn(ProviderKind),
+    Custom {
+        id: CustomAgentId,
+        name: CustomAgentName,
+        safe_modes: BTreeSet<String>,
+        extras: CustomAcpExtras,
+    },
+}
+
+impl LaunchProvider {
+    #[must_use]
+    pub const fn built_in(&self) -> Option<ProviderKind> {
+        match self {
+            Self::BuiltIn(kind) => Some(*kind),
+            Self::Custom { .. } => None,
+        }
+    }
+    pub(crate) fn program(&self) -> ProviderProgram {
+        match self {
+            Self::BuiltIn(kind) => ProviderProgram::BuiltIn(*kind),
+            Self::Custom { id, name, .. } => ProviderProgram::Custom {
+                id: id.clone(),
+                name: name.clone(),
+            },
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Entry {
+    name: CustomAgentName,
+    enabled: bool,
+    executable: PathBuf,
+    #[serde(deserialize_with = "read_arguments")]
+    arguments: Vec<String>,
+    #[serde(default)]
+    environment: BTreeMap<String, String>,
+    #[serde(default)]
+    safe_modes: BTreeSet<String>,
+    #[serde(default)]
+    extras: CustomAcpExtras,
+}
+
+fn read_arguments<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
+    Vec::<String>::deserialize(input)
+        .map_err(|_| serde::de::Error::custom("arguments must be an array of strings"))
+}
+
+fn launch_environment(
+    host: impl Iterator<Item = (OsString, OsString)>,
+    overrides: BTreeMap<String, String>,
+) -> Result<Vec<(String, String)>, String> {
+    let mut env = BTreeMap::new();
+    for (key, value) in host {
+        let key = key
+            .into_string()
+            .map_err(|_| "environment key is not UTF-8")?;
+        if !overrides.contains_key(&key) && !excluded(&key) {
+            env.insert(
+                key,
+                value
+                    .into_string()
+                    .map_err(|_| "environment value is not UTF-8")?,
+            );
+        }
+    }
+    for (key, value) in overrides {
+        if key.is_empty() || key.contains(['=', '\0']) || value.contains('\0') || excluded(&key) {
+            return Err("environment contains an invalid or reserved variable".into());
+        }
+        env.insert(key, value);
+    }
+    Ok(env.into_iter().collect())
+}
+
+fn excluded(key: &str) -> bool {
+    matches!(
+        key,
+        "CODEX_THREAD_ID"
+            | "CLAUDE_CODE_SESSION_ID"
+            | "CURSOR_CONVERSATION_ID"
+            | "ANTIGRAVITY_CONVERSATION_ID"
+            | "SWITCHBOARD_SESSION_ID"
+            | "CODEX_ROUTER_HOST_INHERITED_LOCK"
+    )
+}
+
+fn longest_id(root: &Path) -> usize {
+    let sample = CustomAgentId::try_from("x".to_owned());
+    let Ok(id) = sample else {
+        return 0;
+    };
+    let path = crate::router_collaboration_directory(root)
+        .join("router-sessions")
+        .join(format!("{}.sock", id.endpoint_id()));
+    104usize.saturating_sub(path.as_os_str().len())
+}
+
+impl RawAgent {
+    fn parse(&self) -> Result<Entry, String> {
+        // Never interpolate a Serde value error: the rejected value may be secret.
+        let fields = self.0.as_object().ok_or("entry must be an object")?;
+        let mut data = fields.clone();
+        let env = data
+            .remove("environment")
+            .map(|value| {
+                serde_json::from_value::<BTreeMap<String, String>>(value)
+                    .map_err(|_| "environment must map variable names to strings")
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let mut entry: Entry = serde_json::from_value(serde_json::Value::Object(data))
+            .map_err(|error| error.to_string())?;
+        entry.environment = env;
+        Ok(entry)
+    }
+}
+
+impl Entry {
+    fn name_error(&self, duplicates: usize) -> Option<&'static str> {
+        let name = self.name.as_str();
+        if HarnessKind::ALL
+            .iter()
+            .any(|k| k.name().eq_ignore_ascii_case(name))
+            || ProviderKind::ALL.iter().any(|k| {
+                built_in_provider_profile(*k)
+                    .label
+                    .eq_ignore_ascii_case(name)
+            })
+        {
+            return Some("name is reserved by a built-in agent");
+        }
+        (duplicates > 1).then_some("name is used by another custom agent")
+    }
+
+    fn launch(self, id: CustomAgentId, root: &Path) -> Result<ExternalProviderStartup, String> {
+        let name = self.name.as_str();
+        let max = longest_id(root);
+        if id.as_str().len() > max {
+            return Err(format!(
+                "id is too long for the socket path. Use at most {max} characters"
+            ));
+        }
+        if self
+            .safe_modes
+            .iter()
+            .any(|m| m == "auto" || m.trim().is_empty())
+        {
+            return Err("safeModes cannot contain auto or an empty mode".into());
+        }
+        if !self.executable.is_absolute()
+            && self.executable.file_name() != Some(self.executable.as_os_str())
+        {
+            return Err("executable must be an absolute path or a program name".into());
+        }
+        for flag in ProviderKind::ALL
+            .into_iter()
+            .filter_map(|k| built_in_provider_profile(k).full_access_flag)
+        {
+            if self
+                .arguments
+                .iter()
+                .any(|arg| crate::collaboration_runtime::names_launch_flag(arg, flag))
+            {
+                return Err(format!("arguments contain a full-access flag {flag}"));
+            }
+        }
+        let environment = launch_environment(std::env::vars_os(), self.environment)?;
+        let variable = |name: &str| {
+            environment
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        };
+        let executable = crate::provider_startup_composition::resolve_account_executable(
+            &self.executable,
+            variable("PATH").map(std::ffi::OsStr::new),
+            variable("HOME").map(Path::new),
+        )
+        .ok_or("executable not found on PATH or in the local bin directory")?;
+        let launch = crate::ExternalProviderLaunch {
+            executable,
+            arguments: self.arguments,
+            environment,
+            env_policy: acp_client_runtime::LaunchEnvPolicy::ClearAndAllowlist,
+            persistence_target: acp_client_runtime::ProviderPersistenceTarget::Unspecified,
+        };
+        Ok(ExternalProviderStartup::Launch(
+            ExternalProviderLaunchBinding {
+                #[cfg(any(test, feature = "test-support"))]
+                fixture_principal: None,
+                antigravity_root: None,
+                endpoint_id: id
+                    .endpoint_id()
+                    .try_into()
+                    .map_err(|_| "invalid custom endpoint")?,
+                label: name.to_owned().try_into().map_err(|_| "invalid name")?,
+                provider: LaunchProvider::Custom {
+                    id,
+                    name: self.name,
+                    safe_modes: self.safe_modes,
+                    extras: self.extras,
+                },
+                launch,
+                cache_warm: None,
+                work_roots: Vec::new(),
+                mcp_stdio_bridge: None,
+            },
+        ))
+    }
+}
+
+type CustomStartup = Result<Option<ExternalProviderStartup>, String>;
+
+impl crate::ProviderConfigurationEntries {
+    /// Invalid ids have no endpoint. Disabled entries are omitted from publication.
+    #[must_use]
+    pub fn custom_startups(&self, root: &Path) -> Vec<(String, CustomStartup)> {
+        let mut counts = BTreeMap::new();
+        let mut parsed = Vec::new();
+        for (key, raw) in &self.custom {
+            let id = key.parse::<CustomAgentId>();
+            let entry = raw.parse();
+            if id.is_ok()
+                && let Ok(entry) = &entry
+            {
+                *counts
+                    .entry(entry.name.as_str().to_lowercase())
+                    .or_insert(0usize) += 1;
+            }
+            parsed.push((key, id, entry));
+        }
+        parsed
+            .into_iter()
+            .map(|(key, id, entry)| {
+                let result = id.map_err(|err| err.to_string()).and_then(|id| {
+                    if entry.as_ref().is_ok_and(|e| !e.enabled) {
+                        return Ok(None);
+                    }
+                    let entry = entry.and_then(|entry| {
+                        let count = counts
+                            .get(&entry.name.as_str().to_lowercase())
+                            .copied()
+                            .unwrap_or_default();
+                        if let Some(reason) = entry.name_error(count) {
+                            return Err(reason.to_owned());
+                        }
+                        Ok(entry)
+                    });
+                    let fallback = entry
+                        .as_ref()
+                        .map_or(key.as_str(), |entry| entry.name.as_str())
+                        .to_owned();
+                    match entry.and_then(|entry| entry.launch(id.clone(), root)) {
+                        Ok(start) => Ok(Some(start)),
+                        Err(reason) => Ok(Some(ExternalProviderStartup::Unavailable {
+                            provider: LaunchProvider::Custom {
+                                id,
+                                name: fallback
+                                    .parse::<CustomAgentName>()
+                                    .map_err(|e| e.to_string())?,
+                                safe_modes: BTreeSet::new(),
+                                extras: Default::default(),
+                            },
+                            reason: reason
+                                .try_into()
+                                .map_err(|_| "invalid custom settings diagnostic")?,
+                            fix: "correct providers.custom in settings.jsonc and restart the Host"
+                                .to_owned()
+                                .try_into()
+                                .map_err(|_| "invalid settings fix")?,
+                        })),
+                    }
+                });
+                (key.clone(), result)
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+#[path = "custom_agent_settings_test.rs"]
+mod tests;

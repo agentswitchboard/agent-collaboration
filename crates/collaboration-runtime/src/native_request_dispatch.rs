@@ -281,7 +281,8 @@ fn unsupported_compact_notification(request: &Value) -> Option<Value> {
 
 fn native_error_response(id: Value, error: &ThreadMethodError) -> Value {
     let code = match error {
-        ThreadMethodError::InvalidParams
+        ThreadMethodError::ModeNotAllowed { .. }
+        | ThreadMethodError::InvalidParams
         | ThreadMethodError::SettingsContextChanged
         | ThreadMethodError::InvalidCreateSetting { .. }
         | ThreadMethodError::InvalidSelection

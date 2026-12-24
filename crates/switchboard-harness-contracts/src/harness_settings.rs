@@ -62,6 +62,7 @@ pub enum ObservedSetting {
 /// The harness adapter or controller records this reason when a setting observation needs an explanation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ObservationCause {
+    NotInSafeModes,
     NotOffered,
     Refused,
     NoAnswer,

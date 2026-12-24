@@ -15,13 +15,13 @@ use std::{
 pub enum ExternalProviderStartup {
     Launch(ExternalProviderLaunchBinding),
     Unavailable {
-        provider: ProviderKind,
+        provider: crate::LaunchProvider,
         reason: NonEmptyText,
         fix: NonEmptyText,
     },
 }
 
-pub(super) fn resolve_account_executable(
+pub(crate) fn resolve_account_executable(
     executable: &Path,
     search_path: Option<&OsStr>,
     home: Option<&Path>,
@@ -63,7 +63,10 @@ pub(crate) fn resolve_account_cli_paths(
         let ExternalProviderStartup::Launch(binding) = provider else {
             continue;
         };
-        match binding.provider {
+        let Some(kind) = binding.provider() else {
+            continue;
+        };
+        match kind {
             ProviderKind::ClaudeCode => {
                 cli.claude = crate::global_claude_executable::resolve_bound_claude_executable(
                     &binding.launch.environment,
@@ -83,7 +86,9 @@ impl ExternalProviderStartup {
         let Self::Launch(binding) = self else {
             return Ok(());
         };
-        if binding.provider != ProviderKind::Cursor || binding.launch.executable.is_absolute() {
+        if binding.provider() != Some(ProviderKind::Cursor)
+            || binding.launch.executable.is_absolute()
+        {
             return Ok(());
         }
         let launch = &mut binding.launch;
@@ -102,7 +107,7 @@ impl ExternalProviderStartup {
             Some(executable) => launch.executable = executable,
             None => {
                 *self = Self::Unavailable {
-                    provider: ProviderKind::Cursor,
+                    provider: crate::LaunchProvider::BuiltIn(ProviderKind::Cursor),
                     reason: text(&format!(
                         "Cursor executable '{}' was not found on PATH",
                         launch.executable.display()
@@ -130,7 +135,7 @@ impl ExternalProviderStartup {
         fix: String,
     ) -> Result<Self, &'static str> {
         Ok(Self::Unavailable {
-            provider,
+            provider: crate::LaunchProvider::BuiltIn(provider),
             reason: NonEmptyText::try_from(reason)?,
             fix: NonEmptyText::try_from(fix)?,
         })

@@ -213,6 +213,24 @@ impl RegistrationFixture {
         creator: ProviderRegistrationCreator,
         session_kind: StoredSessionKind,
     ) {
+        self.record_program_launch(
+            registrar,
+            target,
+            creator,
+            session_kind,
+            StoredHarness::Claude,
+        )
+        .await;
+    }
+
+    pub(super) async fn record_program_launch(
+        &self,
+        registrar: &ProviderSessionRegistration,
+        target: &SessionRef,
+        creator: ProviderRegistrationCreator,
+        session_kind: StoredSessionKind,
+        agent_program: StoredHarness,
+    ) {
         let request = create_request();
         registrar
             .store
@@ -231,7 +249,7 @@ impl RegistrationFixture {
                 },
                 &self.attachment,
                 &ProviderRegistrationLaunch {
-                    agent_program: StoredHarness::Claude,
+                    agent_program,
                     creator,
                     session_kind,
                 },

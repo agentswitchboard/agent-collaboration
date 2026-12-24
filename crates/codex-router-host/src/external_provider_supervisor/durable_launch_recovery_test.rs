@@ -99,7 +99,7 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
             RegisterFleetSession {
                 agent_session_id: String::from(target.session_id.clone()).try_into().unwrap(),
                 workspace_id: Some(workspace),
-                agent_program: HarnessKind::Claude,
+                agent_program: HarnessKind::Claude.into(),
                 session_kind: SessionKind::Ordinary {},
                 creator: SessionCreator::RouterOperator {},
                 mode: RegisterMode::Initial {},

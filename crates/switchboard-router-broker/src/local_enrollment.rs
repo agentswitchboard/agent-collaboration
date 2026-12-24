@@ -14,10 +14,13 @@ const PUBLISHED_HARNESSES: [InteractiveHarness; 4] = [
 
 /// [`LocalEnrollmentInfo::endpoint_ids`] for a Router, in the order a local peer is told them.
 #[must_use]
-pub fn canonical_endpoint_ids() -> Vec<String> {
+pub fn canonical_endpoint_ids(custom: impl IntoIterator<Item = String>) -> Vec<String> {
+    let custom: std::collections::BTreeSet<_> = custom.into_iter().collect();
     PUBLISHED_HARNESSES
+        .into_iter()
         .map(|harness| harness.endpoint_id().to_owned())
-        .to_vec()
+        .chain(custom)
+        .collect()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

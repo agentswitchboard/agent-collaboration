@@ -91,7 +91,7 @@ impl CreatedSessionFixture {
         let mut identity = crate::external_provider_supervisor::tests::binding();
         identity.endpoint.endpoint_id = EndpointId::try_from("claude-local".to_owned()).unwrap();
         identity.binding_id = ProviderBindingId::try_from("claude-binding".to_owned()).unwrap();
-        identity.runtime.provider = ProviderKind::ClaudeCode;
+        identity.runtime.provider = ProviderKind::ClaudeCode.into();
         identity.runtime.runtime_name = NonEmptyText::try_from("claude".to_owned()).unwrap();
         let endpoint = identity.endpoint.clone();
         let requester = crate::external_provider_supervisor::tests::requester();

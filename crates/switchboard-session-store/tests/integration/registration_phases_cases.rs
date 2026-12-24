@@ -344,3 +344,36 @@ async fn central_and_provider_pins_share_one_winner_across_reopen() -> TestResul
     ));
     Ok(())
 }
+
+#[tokio::test]
+async fn saved_custom_launch_keeps_original_name_and_checks_endpoint_id() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("custom.sqlite");
+    let mut store = ProviderOperationStore::open(&path).await?;
+    let saved = launch(StoredHarness::Custom {
+        id: "my-agent".parse()?,
+        name: "Claude".parse()?,
+    });
+    let owner = attachment()?;
+    let other = record("acp-other-local", "other")?;
+    assert!(matches!(
+        store.record_provider_launch(&other, &owner, &saved).await,
+        Err(ProviderOperationStoreError::InvalidRecord)
+    ));
+    let original = record("acp-my-agent-local", "original")?;
+    store
+        .record_provider_launch(&original, &owner, &saved)
+        .await?;
+    store.close().await?;
+    let mut reopened = ProviderOperationStore::open(&path).await?;
+    assert_eq!(
+        reopened
+            .provider_registration_state(&original.target)
+            .await?,
+        Some(ProviderRegistrationState::Launched {
+            attachment: owner,
+            launch: saved
+        })
+    );
+    Ok(())
+}

@@ -260,7 +260,7 @@ impl InteractiveSessionCredentials {
                 RegisterFleetSession {
                     agent_session_id: agent_session_id.clone(),
                     workspace_id: Some(request.workspace_id.clone()),
-                    agent_program: request.harness.harness_kind(),
+                    agent_program: request.harness.harness_kind().into(),
                     session_kind: SessionKind::Ordinary {},
                     creator: SessionCreator::SessionAdmissionApproval {
                         approval_id: approval_id.clone(),

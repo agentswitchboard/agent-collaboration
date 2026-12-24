@@ -98,6 +98,8 @@ fn session_grouping_provider_uses_client_family_order_and_keeps_input_sort() {
         SessionProviderFamily::External(ProviderKind::ClaudeCode),
         SessionProviderFamily::Codex,
         SessionProviderFamily::External(ProviderKind::Antigravity),
+        SessionProviderFamily::Custom("My agent (custom)".to_owned()),
+        SessionProviderFamily::Custom("Another (custom)".to_owned()),
     ];
     let rows: Vec<_> = families
         .into_iter()
@@ -116,6 +118,8 @@ fn session_grouping_provider_uses_client_family_order_and_keeps_input_sort() {
             ("Claude Code", 1),
             ("Cursor", 1),
             ("Antigravity", 1),
+            ("Another (custom)", 1),
+            ("My agent (custom)", 1),
             ("Unclassified", 1)
         ]
     );

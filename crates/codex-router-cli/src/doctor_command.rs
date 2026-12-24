@@ -158,7 +158,9 @@ pub(crate) enum SettingsStatus {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct ProviderBinaryReport {
-    pub provider: &'static str,
+    pub provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     pub configured: bool,
     pub enabled: bool,
     pub executable: String,
@@ -203,7 +205,7 @@ pub(crate) async fn collect_doctor_report(
     let host = inspect_host_status(router_root).await;
     let enrollment = inspect_enrollment(router_root).await;
     let (settings, entries) = inspect_settings(router_root);
-    let providers = inspect_providers(&entries, context.env_var("PATH"));
+    let providers = inspect_providers(&entries, context.env_var("PATH"), router_root);
     LocalDoctorReport {
         version: env!("CARGO_PKG_VERSION"),
         router_root: root_report,
@@ -358,6 +360,7 @@ fn load_settings_entries(router_root: &Path) -> Result<ProviderConfigurationEntr
 fn inspect_providers(
     entries: &ProviderConfigurationEntries,
     path_env: Option<&str>,
+    root: &Path,
 ) -> Vec<ProviderBinaryReport> {
     [
         ("claude", ProviderKind::ClaudeCode, Some(entries.claude())),
@@ -370,6 +373,47 @@ fn inspect_providers(
     ]
     .into_iter()
     .map(|(name, provider, entry)| inspect_provider_entry(name, provider, entry, path_env))
+    .chain(
+        entries
+            .custom_startups(root)
+            .into_iter()
+            .map(|(provider, startup)| {
+                use codex_router_host::ExternalProviderStartup;
+                let (enabled, executable, reason) = match startup {
+                    Err(reason) => (false, None, Some(reason)),
+                    Ok(None) => (false, None, Some("disabled in settings.jsonc".to_owned())),
+                    Ok(Some(ExternalProviderStartup::Unavailable { reason, .. })) => {
+                        (true, None, Some(String::from(reason)))
+                    }
+                    Ok(Some(ExternalProviderStartup::Launch(binding))) => {
+                        (true, Some(binding.launch.executable), None)
+                    }
+                };
+                let resolved = executable
+                    .as_ref()
+                    .and_then(|path| resolve_executable(path, path_env));
+                let reason = reason.or_else(|| {
+                    resolved
+                        .is_none()
+                        .then(|| "executable not found".to_owned())
+                });
+                ProviderBinaryReport {
+                    provider,
+                    reason,
+                    configured: true,
+                    enabled,
+                    executable: executable
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default(),
+                    found: resolved.is_some(),
+                    resolved_path: resolved.map(|p| p.display().to_string()),
+                    installed_version: None,
+                    qualified_version: None,
+                    version_status: None,
+                    version_warning: None,
+                }
+            }),
+    )
     .collect()
 }
 
@@ -392,7 +436,8 @@ fn inspect_provider_entry(
         _ => None,
     };
     ProviderBinaryReport {
-        provider: name,
+        provider: name.to_owned(),
+        reason: None,
         configured: entry.is_some(),
         enabled: entry.is_some_and(|item| item.enabled),
         executable: executable.display().to_string(),

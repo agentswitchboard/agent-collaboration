@@ -70,11 +70,18 @@ impl ExternalProviderSupervisor {
                 .settings
                 .as_ref()
                 .and_then(|settings| settings.mode.as_deref())
-                && collaboration_contracts::is_full_access_mode(
-                    binding.runtime.provider,
-                    mode,
-                )
-            {
+                {
+                match backend.mode_policy(&request.endpoint).classify(mode) {
+                    collaboration_contracts::ModeAuthority::OwnerSocketOnly => return Err(failure(
+                        ConversationOperationFailureKind::InvalidSetting,
+                        ConversationOperationFailureStage::Validation,
+                        ProviderOperationEffect::None,
+                        &collaboration_contracts::unlisted_mode_refusal(mode),
+                        request.operation_id.clone(),
+                        None,
+                    )),
+                    collaboration_contracts::ModeAuthority::Safe => {},
+                    collaboration_contracts::ModeAuthority::ApprovalPossible => {
                 // Full access only with the Mac owner's approval, used once at
                 // Central before anything launches (D119, P1).
                 backend.inner.authority.use_create_approval(
@@ -82,6 +89,8 @@ impl ExternalProviderSupervisor {
                     registration.as_ref().map(|start| start.workspace_id()),
                     mode,
                 ).await?;
+                }
+                }
             }
             let model = request.settings.as_ref().and_then(|settings| settings.model.clone());
             let (runtime, reserved, seat) = if let Some(pool) = entry.pool() {

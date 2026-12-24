@@ -213,6 +213,10 @@ impl OwnerTransition {
         });
         match mode {
             RestoredMode::Observed => self.after_restore_mode(run, via, true),
+            RestoredMode::NotInSafeModes { current } => {
+                self.record_restore_mode(current, Some(ObservationCause::NotInSafeModes));
+                self.after_restore_mode(run, via, false)
+            }
             RestoredMode::NotOffered { current } => {
                 self.record_restore_mode(current, Some(ObservationCause::NotOffered));
                 self.after_restore_mode(run, via, false)

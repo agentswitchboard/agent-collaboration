@@ -61,6 +61,8 @@ pub struct ProviderConfigurationEntries {
     harness_accounts_v2: bool,
     version: u8,
     providers: ProviderEntries,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) custom: std::collections::BTreeMap<String, crate::custom_agent_settings::RawAgent>,
     /// Where a session the Router starts in auto works without asking, on
     /// top of the agent's own global settings (D1 R18). `~/` names a folder
     /// under the owner's home and `$TMPDIR` the system temp folder; any other
@@ -186,6 +188,7 @@ impl Default for ProviderConfigurationEntries {
         Self {
             harness_accounts_v2: false,
             version: 1,
+            custom: Default::default(),
             providers: ProviderEntries {
                 claude: ProviderConfigurationEntry {
                     enabled: true,

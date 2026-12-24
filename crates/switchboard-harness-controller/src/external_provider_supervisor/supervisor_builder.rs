@@ -43,6 +43,9 @@ impl ExternalProviderSupervisor {
         work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
     ) {
         if let Some(entry) = self.inner.endpoints.get(endpoint) {
+            if let Some(modes) = &work_roots.custom_safe_modes {
+                let _ = entry.custom_safe_modes.set(Arc::clone(modes));
+            }
             entry.install_attachment(|hooks| hooks.work_roots = work_roots);
         }
     }
@@ -60,15 +63,30 @@ impl ExternalProviderSupervisor {
         }
     }
 
-    /// The provider a binding runs, for checks made before anything reaches it.
-    pub(crate) fn provider_kind_for(
-        &self,
-        endpoint: &EndpointRef,
-    ) -> Option<collaboration_protocol::ProviderKind> {
-        self.inner
+    pub fn custom_endpoints(&self) -> Vec<EndpointRef> {
+        let mut endpoints: Vec<_> = self
+            .inner
             .endpoints
-            .get(endpoint)
-            .map(|entry| entry.identity.runtime.provider)
+            .iter()
+            .filter(|(_, entry)| entry.identity.runtime.provider.built_in().is_none())
+            .map(|(endpoint, _)| endpoint.clone())
+            .collect();
+        endpoints.sort_by_key(|endpoint| String::from(endpoint.endpoint_id.clone()));
+        endpoints
+    }
+
+    pub fn mode_policy(&self, endpoint: &EndpointRef) -> collaboration_contracts::ModePolicy<'_> {
+        use collaboration_contracts::ModePolicy;
+        let Some(entry) = self.inner.endpoints.get(endpoint) else {
+            return ModePolicy::Unknown;
+        };
+        match entry.identity.runtime.provider.built_in() {
+            Some(kind) => ModePolicy::BuiltIn(kind),
+            None => entry
+                .custom_safe_modes
+                .get()
+                .map_or(ModePolicy::Unknown, |allowed| ModePolicy::Custom(allowed)),
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]

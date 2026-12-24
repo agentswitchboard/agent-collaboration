@@ -31,7 +31,7 @@ fn grant_request(
     RegisterFleetSession {
         agent_session_id: agent_session_id.parse().unwrap(),
         workspace_id: Some(workspace_id),
-        agent_program,
+        agent_program: agent_program.into(),
         session_kind,
         creator: SessionCreator::CentralGrant {
             grant,

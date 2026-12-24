@@ -33,7 +33,7 @@ fn provider_binding(target: &collaboration_protocol::SessionRef) -> ProviderBind
         endpoint: target.endpoint.clone(),
         binding_id: ProviderBindingId::try_from("n4-tap-binding".to_owned()).expect("binding ID"),
         runtime: ProviderRuntimeIdentity {
-            provider: ProviderKind::Cursor,
+            provider: ProviderKind::Cursor.into(),
             runtime_name: NonEmptyText::try_from("n4-tap".to_owned()).expect("runtime name"),
             runtime_version: None,
         },

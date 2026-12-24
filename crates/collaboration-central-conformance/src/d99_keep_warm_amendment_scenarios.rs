@@ -31,10 +31,10 @@ async fn register_program(
     socket: &mut WebSocket,
     organization: &OrganizationId,
     agent_session: &str,
-    program: HarnessKind,
+    program: impl Into<fleet_identity_protocol::AgentProgram>,
 ) -> Result<Registered> {
     let mut request = register(agent_session)?;
-    request.agent_program = program;
+    request.agent_program = program.into();
     let reply = call::<RegisterFleetSessionRpc>(socket, organization, request).await?;
     let RegisterFleetSessionReply::Registered {
         central_session_id,
@@ -188,6 +188,48 @@ pub async fn keep_warm_antigravity_default_and_cursor_model_override(
     let target = fixture.target()?;
     let organization = &target.organization_id;
     let mut socket = fixture.connect_without_capabilities().await?;
+    let custom = register_program(
+        &mut socket,
+        organization,
+        "d99-custom",
+        fleet_identity_protocol::AgentProgram::Custom {
+            id: "example".parse()?,
+            name: "Example".parse()?,
+        },
+    )
+    .await?;
+    for result in [
+        keep_warm(
+            &mut socket,
+            organization,
+            KeepWarmCallRequest::ResolveForRegisteredSession {
+                session_id: custom.session.clone(),
+                model: None,
+            },
+        )
+        .await?,
+        as_session(
+            &mut socket,
+            organization,
+            &custom,
+            KeepWarmOperation::SetSessionToggle {
+                enabled: true,
+                model: None,
+            },
+        )
+        .await?,
+    ] {
+        assert!(
+            matches!(
+                result,
+                KeepWarmResult::Refused {
+                    code: KeepWarmRefusalCode::AgentHasNoKeepWarm,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+    }
     let antigravity = register_program(
         &mut socket,
         organization,

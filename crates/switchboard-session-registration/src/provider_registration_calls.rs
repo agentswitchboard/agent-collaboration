@@ -16,7 +16,7 @@ use codex_router_secret_store::{
 };
 use collaboration_protocol::SessionRef;
 use fleet_identity_protocol::{
-    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSessionCause, HarnessKind,
+    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSessionCause,
     RegisterFleetSession, RegisterFleetSessionReply, RegisterMode, RouterEndCause, SessionCreator,
     SessionKind, SessionSettlement,
 };
@@ -60,12 +60,7 @@ impl ProviderSessionRegistration {
         let request = RegisterFleetSession {
             agent_session_id: agent_session_id.clone(),
             workspace_id: Some(attachment.workspace_id.clone()),
-            agent_program: match launch.agent_program {
-                StoredHarness::Codex => HarnessKind::Codex,
-                StoredHarness::Claude => HarnessKind::Claude,
-                StoredHarness::Cursor => HarnessKind::Cursor,
-                StoredHarness::Antigravity => HarnessKind::Antigravity,
-            },
+            agent_program: launch.agent_program.clone().into(),
             session_kind: match launch.session_kind {
                 StoredSessionKind::Ordinary {} => SessionKind::Ordinary {},
                 StoredSessionKind::Delegate { parent } => SessionKind::Delegate { parent },
@@ -170,6 +165,7 @@ impl ProviderSessionRegistration {
                     StoredHarness::Claude => StoredCredentialHarness::Claude,
                     StoredHarness::Cursor => StoredCredentialHarness::Cursor,
                     StoredHarness::Antigravity => StoredCredentialHarness::Antigravity,
+                    StoredHarness::Custom { .. } => StoredCredentialHarness::Custom,
                 },
                 String::from(target.endpoint.service_id.clone()),
                 String::from(target.endpoint.endpoint_id.clone()),

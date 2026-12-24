@@ -300,6 +300,15 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_agent_environment_does_not_infer_a_cli_caller() {
+        let environment = environment(&[("MY_AGENT_HOME", "/work"), ("PATH", "/bin")]);
+        assert!(matches!(
+            resolve_caller_session_identity(environment),
+            Err(CurrentSessionIdentityError::Missing)
+        ));
+    }
+
+    #[test]
     fn each_harness_variable_maps_to_its_local_endpoint() {
         for (variable, endpoint_id) in [
             ("CODEX_THREAD_ID", "codex-local"),

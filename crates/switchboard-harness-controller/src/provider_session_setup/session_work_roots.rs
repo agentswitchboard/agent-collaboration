@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 pub struct ProviderWorkRoots {
     /// The configured roots, already expanded to absolute paths.
     pub roots: Vec<PathBuf>,
+    /// The current launch's policy travels with its roots to every restored session.
+    pub custom_safe_modes: Option<std::sync::Arc<std::collections::BTreeSet<String>>>,
 }
 
 /// A session's roots beyond its working and scratch folders: the configured

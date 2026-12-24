@@ -125,6 +125,7 @@ pub use port_configuration::{
     HostPortOverrides, PortConfigurationError, ResolvedHostPorts, default_mcp_bind,
     parse_loopback_mcp_bind, resolve_host_ports, resolve_router_port,
 };
+mod custom_agent_settings;
 mod host_replacement_activation;
 mod host_restart_preflight;
 mod host_singleton_authority;
@@ -137,6 +138,7 @@ mod operator_messages;
 mod owned_router;
 mod owner_identity_resolution;
 mod process_group_child;
+pub use custom_agent_settings::LaunchProvider;
 mod provider_settings_section;
 mod router_credential_migration;
 pub use provider_settings_section::{

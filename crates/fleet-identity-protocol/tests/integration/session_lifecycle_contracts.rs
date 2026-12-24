@@ -1,10 +1,10 @@
 //! Literal protocol cases are checked against exhaustive Rust matches.
 
 use fleet_identity_protocol::{
-    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSessionCause, EndedSessionsPage,
-    EndedSessionsSince, HarnessKind, PresentedSessionSecret, RegisterFleetSession,
-    RegisterFleetSessionReply, RegisterMode, RegisterSessionRefusal, RouterEndCause,
-    SessionCreator, SessionKind, SessionSettlement,
+    AgentProgram, EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSessionCause,
+    EndedSessionsPage, EndedSessionsSince, HarnessKind, PresentedSessionSecret,
+    RegisterFleetSession, RegisterFleetSessionReply, RegisterMode, RegisterSessionRefusal,
+    RouterEndCause, SessionCreator, SessionKind, SessionSettlement,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -106,7 +106,10 @@ fn register_requests_cover_both_kinds_modes_creators_and_workspace_choices() {
             assert_eq!(workspace.as_str(), WORKSPACE);
         }
         assert_eq!(request.agent_session_id.as_str(), AGENT_SESSION);
-        assert!(matches!(request.agent_program, HarnessKind::Codex));
+        assert!(matches!(
+            request.agent_program,
+            AgentProgram::BuiltIn(HarnessKind::Codex)
+        ));
         assert_eq!(
             (creator, kind, request.workspace_id.is_some(), mode),
             expected
@@ -131,19 +134,26 @@ fn register_reads_an_omitted_or_null_workspace_as_none() {
 }
 
 #[test]
-fn register_agent_program_accepts_only_its_three_string_spellings() {
+fn register_agent_program_accepts_built_in_strings_and_named_custom_records() {
     let request = register(
         json!({"kind":"routerOperator"}),
         json!({"kind":"ordinary"}),
         json!(WORKSPACE),
         "initial",
     );
-    for spelling in ["codex", "claude", "cursor"] {
+    for spelling in ["codex", "claude", "cursor", "antigravity"] {
         let mut positive = request.clone();
         positive["agentProgram"] = json!(spelling);
         assert_case::<RegisterFleetSession>(positive);
     }
+    let mut custom = request.clone();
+    custom["agentProgram"] = json!({"custom":{"id":"my-agent","name":"My agent"}});
+    assert_case::<RegisterFleetSession>(custom);
     for malformed in [
+        json!("custom"),
+        json!({"custom":{"id":"-invalid","name":"My agent"}}),
+        json!({"custom":{"id":"ok","name":" Bad"}}),
+        json!({"custom":["ok","Name"]}),
         json!({"codex":null}),
         json!(["codex"]),
         json!("unknownHarness"),

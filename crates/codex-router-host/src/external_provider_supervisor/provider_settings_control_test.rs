@@ -29,7 +29,7 @@ async fn scripted_settings_fixture(session_id: &str) -> SettingsFixture {
     let root = tempfile::tempdir().expect("temporary root");
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
     let mut identity = crate::external_provider_supervisor::tests::binding();
-    identity.runtime.provider = ProviderKind::ClaudeCode;
+    identity.runtime.provider = ProviderKind::ClaudeCode.into();
     identity.endpoint.endpoint_id = collaboration_protocol::EndpointId::try_from(
         ProviderKind::ClaudeCode.canonical_endpoint_id().to_owned(),
     )

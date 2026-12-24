@@ -218,8 +218,18 @@ pub(super) async fn start_message_services(
                 && provider_store_for_warm.is_some()
                 && inventories.owner_human_id.is_some() =>
         {
-            super::broker_composition::bind_broker(&router_root, active, &service_id, clock.clone())
-                .await?
+            super::broker_composition::bind_broker(
+                &router_root,
+                active,
+                &service_id,
+                inventories
+                    .provider_supervisor
+                    .as_ref()
+                    .map(|s| s.custom_endpoints())
+                    .unwrap_or_default(),
+                clock.clone(),
+            )
+            .await?
         }
         _ => None,
     };

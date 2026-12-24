@@ -12,7 +12,7 @@ use central_link_protocol::person_link_rpc::{
     PersonSessionCursor, PersonSessionState, PersonSessionSummary,
 };
 use central_storage::{ReadOutcome, SafeInteger, SqlValue, Statement, StoreFailure};
-use fleet_identity_protocol::{AttachmentGeneration, HarnessKind, SessionTime, SessionTitle};
+use fleet_identity_protocol::{AttachmentGeneration, SessionTime, SessionTitle};
 use fleet_runtime_ports::{
     CentralStore,
     guarded_statements::text,
@@ -22,7 +22,7 @@ use fleet_runtime_ports::{
 use std::collections::BTreeSet;
 use workspace_ids::{MachineId, PersonId, SessionRef, WorkspaceId};
 
-const SELECT_READABLE_SESSIONS: &str = "SELECT s.central_session_id,s.current_machine_id,s.current_agent_session_id,s.attachment_generation,s.workspace_id,s.agent_program,s.title,s.session_state,s.registered_at,s.settled_at \
+const SELECT_READABLE_SESSIONS: &str = "SELECT s.central_session_id,s.current_machine_id,s.current_agent_session_id,s.attachment_generation,s.workspace_id,s.agent_program,s.custom_agent_id,s.custom_agent_name,s.title,s.session_state,s.registered_at,s.settled_at \
 FROM actor_machine_sessions AS s \
 JOIN directory_workspaces AS w ON w.workspace_id=s.workspace_id AND w.state='active' \
 WHERE s.workspace_id IN (SELECT value FROM json_each(?)) \
@@ -165,13 +165,12 @@ fn decode_row(rows: &ReadOutcome, row: &[SqlValue]) -> Result<PersonSessionSumma
             field("workspace_id")?,
             "actor_machine_sessions.workspace_id",
         )?,
-        agent_program: match field("agent_program")? {
-            "codex" => HarnessKind::Codex,
-            "claude" => HarnessKind::Claude,
-            "cursor" => HarnessKind::Cursor,
-            "antigravity" => HarnessKind::Antigravity,
-            _ => return Err(corrupt("actor_machine_sessions.agent_program")),
-        },
+        agent_program: fleet_identity_protocol::AgentProgram::from_parts(
+            field("agent_program")?,
+            optional("custom_agent_id")?,
+            optional("custom_agent_name")?,
+        )
+        .map_err(|_| corrupt("actor_machine_sessions.agent_program"))?,
         title: optional("title")?
             .map(|title| {
                 SessionTitle::try_from(title.to_owned())

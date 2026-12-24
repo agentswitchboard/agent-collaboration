@@ -74,7 +74,7 @@ impl HostConversationFixture {
     ) -> Self {
         let mut binding = super::super::tests::binding();
         binding.endpoint.endpoint_id = EndpointId::try_from(endpoint_id.to_owned()).unwrap();
-        binding.runtime.provider = provider_kind;
+        binding.runtime.provider = provider_kind.into();
         let store = Arc::new(Mutex::new(
             ProviderOperationStore::open(&root.join("provider.sqlite"))
                 .await

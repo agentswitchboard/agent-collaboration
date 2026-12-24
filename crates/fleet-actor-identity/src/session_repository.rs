@@ -14,7 +14,7 @@ use sqlx_core::{
 use std::collections::BTreeMap;
 use workspace_ids::{CentralSessionId, MachineId, SessionId};
 
-use crate::session_row::{StoredSessionRow, end_name, program_name};
+use crate::session_row::{StoredSessionRow, end_name, program_columns};
 use crate::{RecordedSessionCreator, RegisteredSession, SecretBindingState, SessionState};
 
 /// Guarded statement emitted for EVERY admitted session-link operation (both
@@ -434,6 +434,7 @@ where
             now.clone(),
             now.clone()
         )?;
+        let (program, custom_id, custom_name) = program_columns(&launch.agent_program);
         // A new session's binding is the query's literal 'unconfirmed' at generation 1.
         change_one!(
             self.tx,
@@ -446,7 +447,9 @@ where
             attachment.enrollment_id.as_str().to_owned(),
             attachment.agent_session_id.as_str().to_owned(),
             launch.workspace_id.as_str().to_owned(),
-            program_name(&launch.agent_program).to_owned(),
+            program.to_owned(),
+            custom_id.map(str::to_owned),
+            custom_name.map(str::to_owned),
             kind,
             creator_kind,
             creator,

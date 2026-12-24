@@ -497,7 +497,7 @@ pub async fn register_ordinary(
         RegisterFleetSession {
             agent_session_id: agent_session.parse()?,
             workspace_id: Some(workspace.clone()),
-            agent_program: fleet_identity_protocol::HarnessKind::Codex,
+            agent_program: fleet_identity_protocol::HarnessKind::Codex.into(),
             session_kind: SessionKind::Ordinary {},
             creator: SessionCreator::RouterOperator {},
             mode: RegisterMode::Initial {},
@@ -544,7 +544,7 @@ pub async fn register_delegate(
         RegisterFleetSession {
             agent_session_id: agent_session.parse()?,
             workspace_id: Some(workspace.clone()),
-            agent_program: fleet_identity_protocol::HarnessKind::Codex,
+            agent_program: fleet_identity_protocol::HarnessKind::Codex.into(),
             session_kind: SessionKind::Delegate {
                 parent: parent.central_session_id.clone(),
             },

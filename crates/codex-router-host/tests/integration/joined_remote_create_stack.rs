@@ -2,6 +2,8 @@
 //! for Goal #2 (Cross-Mac `CreateSession` over Central `CallMac`, #487), and for a live
 //! parent's approval tools and notices (`approvals/DEL-15`, V13 and V15).
 
+#[path = "custom_acp_journey.rs"]
+mod custom_acp_journey;
 #[path = "joined_remote_create_stack/fixture.rs"]
 pub(super) mod fixture;
 #[path = "joined_remote_create_stack/fixture_admissions.rs"]
@@ -672,7 +674,7 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
             RegisterFleetSession {
                 agent_session_id: "forged-session".parse().unwrap(),
                 workspace_id: Some(stack.workspace_a.clone()),
-                agent_program: HarnessKind::Claude,
+                agent_program: HarnessKind::Claude.into(),
                 session_kind: SessionKind::Ordinary {},
                 creator: SessionCreator::CentralGrant {
                     execution: fleet_identity_protocol::SessionStartExecution::new(

@@ -152,7 +152,7 @@ fn ordinary(agent_session_id: &str, workspace_id: Option<WorkspaceId>) -> Regist
     RegisterFleetSession {
         agent_session_id: agent_session_id.parse().unwrap(),
         workspace_id,
-        agent_program: HarnessKind::Claude,
+        agent_program: HarnessKind::Claude.into(),
         session_kind: SessionKind::Ordinary {},
         creator: SessionCreator::RouterOperator {},
         mode: RegisterMode::Initial {},
@@ -227,7 +227,7 @@ async fn person_link_withdrawal_refuses_new_registration_and_delegate_on_the_liv
     let delegate = |session_id: &str| RegisterFleetSession {
         agent_session_id: session_id.parse::<SessionId>().unwrap(),
         workspace_id: None,
-        agent_program: HarnessKind::Claude,
+        agent_program: HarnessKind::Claude.into(),
         session_kind: SessionKind::Delegate {
             parent: parent.clone(),
         },
@@ -303,7 +303,7 @@ async fn antigravity_session_registers_with_central_and_stores_secret_only_in_06
     let request = RegisterFleetSession {
         agent_session_id: "antigravity-session-01".parse().unwrap(),
         workspace_id: Some(stack.workspace.clone()),
-        agent_program: HarnessKind::Antigravity,
+        agent_program: HarnessKind::Antigravity.into(),
         session_kind: SessionKind::Ordinary {},
         creator: SessionCreator::RouterOperator {},
         mode: RegisterMode::Initial {},

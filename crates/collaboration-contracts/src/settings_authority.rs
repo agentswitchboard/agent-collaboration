@@ -70,6 +70,43 @@ pub enum SettingsAuthorityRole {
     ParentOrDelegate,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModeAuthority {
+    Safe,
+    ApprovalPossible,
+    OwnerSocketOnly,
+}
+
+#[derive(Clone, Copy)]
+pub enum ModePolicy<'a> {
+    BuiltIn(ProviderKind),
+    Custom(&'a std::collections::BTreeSet<String>),
+    Unknown,
+}
+
+impl ModePolicy<'_> {
+    #[must_use]
+    pub fn classify(self, mode: &str) -> ModeAuthority {
+        match self {
+            Self::BuiltIn(kind) if is_full_access_mode(kind, mode) => {
+                ModeAuthority::ApprovalPossible
+            }
+            Self::BuiltIn(_) => ModeAuthority::Safe,
+            Self::Custom(safe) if mode == "auto" || safe.contains(mode) => ModeAuthority::Safe,
+            Self::Custom(_) | Self::Unknown => ModeAuthority::OwnerSocketOnly,
+        }
+    }
+}
+
+pub const UNAVAILABLE_AGENT: &str = "this agent is not available on this Mac";
+
+#[must_use]
+pub fn unlisted_mode_refusal(mode: &str) -> String {
+    format!(
+        "mode {mode:?} is not in this agent's safeModes. Add it to safeModes in settings.jsonc or set it from the owner's socket after starting the session"
+    )
+}
+
 /// Whether `mode` is the provider's mode that switches every check off.
 ///
 /// Claude advertises `bypassPermissions`. Cursor's ACP modes (`agent`, `plan`, `ask`)
@@ -118,7 +155,7 @@ pub const fn full_access_mode(provider: ProviderKind) -> Option<&'static str> {
 pub fn authorize_running_session_setting(
     transport: SettingsTransportAuthority,
     configured_owner: Option<&HumanId>,
-    provider: Option<ProviderKind>,
+    policy: ModePolicy<'_>,
     target: &SessionRef,
     created_by: &ProviderIdentity,
     approver: &ProviderIdentity,
@@ -162,8 +199,31 @@ pub fn authorize_running_session_setting(
     let Some((ProviderSettingName::Mode, value)) = setting else {
         return Ok(SettingsDecision::Apply(role));
     };
-    if !provider.is_some_and(|kind| is_full_access_mode(kind, value)) {
-        return Ok(SettingsDecision::Apply(role));
+    if matches!(policy, ModePolicy::Unknown) {
+        return Err(ProviderSettingsFailure {
+            kind: ProviderSettingsFailureKind::Unavailable,
+            stage: None,
+            target: Some(target.clone()),
+            message: UNAVAILABLE_AGENT.to_owned(),
+            setting: Some(ProviderSettingName::Mode),
+            value: Some(value.to_owned()),
+            advertised: Vec::new(),
+        });
+    }
+    match policy.classify(value) {
+        ModeAuthority::Safe => return Ok(SettingsDecision::Apply(role)),
+        ModeAuthority::OwnerSocketOnly if role == SettingsAuthorityRole::Owner => {
+            return Ok(SettingsDecision::Apply(role));
+        }
+        ModeAuthority::OwnerSocketOnly => {
+            return Err(wrong_actor_failure(
+                target,
+                &unlisted_mode_refusal(value),
+                Some(ProviderSettingName::Mode),
+                Some(value.to_owned()),
+            ));
+        }
+        ModeAuthority::ApprovalPossible => {}
     }
     match (approval, role) {
         (FullAccessApproval::Presented, _) => Ok(SettingsDecision::ApplyAfterApprovalUsed(role)),

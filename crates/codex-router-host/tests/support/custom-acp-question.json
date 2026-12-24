@@ -1,0 +1,27 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1002,
+  "method": "cursor/ask_question",
+  "params": {
+    "toolCallId": "tool-e2e-1",
+    "title": "Pick target",
+    "questions": [
+      {
+        "id": "q-env",
+        "prompt": "Environment?",
+        "options": [
+          {
+            "id": "opt-a",
+            "label": "Alpha"
+          },
+          {
+            "id": "opt-b",
+            "label": "Beta"
+          }
+        ],
+        "allowMultiple": false
+      }
+    ],
+    "sessionId": "del12-e2e-session"
+  }
+}

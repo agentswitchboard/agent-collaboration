@@ -558,3 +558,120 @@ async fn registered_managed_creator_keeps_its_own_custody_and_registration_retri
         Some(ProviderRegistrationState::Launched { .. })
     ));
 }
+
+#[tokio::test]
+async fn a_custom_address_alone_cannot_start_a_session() {
+    let fixture = RegistrationFixture::new().await;
+    let registrar = fixture.open_registrar().await;
+    let mut request = create_request();
+    request.endpoint.endpoint_id = "acp-my-agent-local".to_owned().try_into().unwrap();
+    let admitted = registrar
+        .admit_session_start(request, parent(), None)
+        .unwrap();
+    let result = fixture
+        .drive(registrar.prepare_start(admitted), no_central_call)
+        .await;
+    assert!(matches!(
+        result,
+        Err(RegistrationFailure::UnsupportedProgram)
+    ));
+}
+
+#[tokio::test]
+async fn a_custom_launch_recovers_the_name_from_before_the_restart() {
+    use switchboard_session_store_contracts::StoredHarness;
+    let fixture = RegistrationFixture::new().await;
+    let mut target = session_ref("custom-restart");
+    target.endpoint.endpoint_id = "acp-demo-local".to_owned().try_into().unwrap();
+    {
+        let before_restart = fixture.open_registrar().await;
+        fixture
+            .record_program_launch(
+                &before_restart,
+                &target,
+                ProviderRegistrationCreator::RouterOperator,
+                StoredSessionKind::Ordinary {},
+                StoredHarness::Custom {
+                    id: "demo".parse().unwrap(),
+                    name: "Before".parse().unwrap(),
+                },
+            )
+            .await;
+    }
+    let registrar = fixture.open_registrar().await;
+    let snapshot = registrar.load_startup_snapshot().await.unwrap();
+    let link = fixture.link();
+    let called = Cell::new(0);
+    let pending = fixture
+        .drive(
+            registrar.recover_startup_rows(&link, snapshot, &|_| async {
+                panic!("recovery closed the custom session")
+            }),
+            |call| {
+                let CentralCall::RegisterFleetSession(register) = call else {
+                    panic!("expected registration")
+                };
+                assert!(matches!(register.body.mode, RegisterMode::CrashRecovery {}));
+                assert_eq!(
+                    register.body.agent_program,
+                    fleet_identity_protocol::AgentProgram::Custom {
+                        id: "demo".parse().unwrap(),
+                        name: "Before".parse().unwrap()
+                    }
+                );
+                called.set(called.get() + 1);
+                CentralCallReply::RegisterFleetSession(Envelope {
+                    target: register.target.clone(),
+                    body: RegisterFleetSessionReply::Registered {
+                        central_session_id: CHILD_ID.parse().unwrap(),
+                        address: workspace_ids::SessionRef {
+                            machine_id: fixture.attachment.machine_id.clone(),
+                            session_id: "custom-restart".parse().unwrap(),
+                        },
+                        secret: SessionSecret::from_bytes(&[0x54; 32]),
+                    },
+                })
+            },
+        )
+        .await;
+    assert!(pending.is_empty());
+    assert_eq!(called.get(), 1);
+    let credential = registrar
+        .credentials
+        .lock()
+        .await
+        .lookup_session_credential_by_central_id(&CHILD_ID.parse().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        credential.agent_program,
+        switchboard_credentials_store::StoredCredentialHarness::Custom
+    );
+    assert_eq!(credential.endpoint_id, "acp-demo-local");
+}
+
+#[tokio::test]
+async fn remote_custom_start_is_refused_before_contacting_central() {
+    let fixture = RegistrationFixture::new().await;
+    let registrar = fixture.open_registrar().await;
+    let mut request = create_request();
+    request.endpoint.endpoint_id = "acp-demo-local".to_owned().try_into().unwrap();
+    let refused = fixture
+        .drive(
+            registrar.submit_remote_create_from_session(
+                &request,
+                &parent(),
+                None,
+                std::time::Duration::from_secs(30),
+            ),
+            no_central_call,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.kind,
+        collaboration_protocol::ConversationOperationFailureKind::UnsupportedCapability
+    );
+    assert!(String::from(refused.message).contains("Mac where it is configured"));
+}

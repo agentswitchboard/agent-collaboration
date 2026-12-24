@@ -331,7 +331,7 @@ impl InFlight<'_> {
             RegisterFleetSession {
                 agent_session_id: agent.parse()?,
                 workspace_id: Some(ws),
-                agent_program: execute.body.agent_program.clone(),
+                agent_program: execute.body.agent_program.clone().into(),
                 session_kind: SessionKind::Ordinary {},
                 creator: SessionCreator::CentralGrant {
                     execution: fleet_identity_protocol::SessionStartExecution::new(

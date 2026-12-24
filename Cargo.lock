@@ -3125,6 +3125,7 @@ version = "0.1.254"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "icu_properties",
  "jsonschema",
  "message-board",
  "schemars 1.2.2",

@@ -250,7 +250,9 @@ async fn failed_saved_selections_preserve_evidence_and_still_accept_new_work() {
                 ObservationCause::Unconfirmed => {
                     setter(load_script(), id, value).respond(id, json!({}))
                 }
-                ObservationCause::FellBack | ObservationCause::NoAnswer => {
+                ObservationCause::NotInSafeModes
+                | ObservationCause::FellBack
+                | ObservationCause::NoAnswer => {
                     panic!("unexpected scripted cause {cause:?}")
                 }
             };

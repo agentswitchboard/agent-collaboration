@@ -182,6 +182,20 @@ impl Fixture {
         behavior: ScriptedBehavior,
         compact_case: &str,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut fixture = Self::open_agent(behavior, compact_case).await?;
+        fixture.available().await?;
+        fixture
+            .sink
+            .events
+            .lock()
+            .map_err(|_| "captured events poisoned")?
+            .clear();
+        Ok(fixture)
+    }
+    async fn open_agent(
+        behavior: impl ProviderBehavior + 'static,
+        compact_case: &str,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let (sender, views) = tokio::sync::mpsc::unbounded_channel();
         let sink = Arc::new(CapturedSink {
@@ -217,20 +231,13 @@ impl Fixture {
         );
         let session =
             tokio::time::timeout(BOUND, client.create_session(root.path().into())).await??;
-        let mut fixture = Self {
+        let fixture = Self {
             root,
             client,
             session,
             sink,
             views,
         };
-        fixture.available().await?;
-        fixture
-            .sink
-            .events
-            .lock()
-            .map_err(|_| "captured events poisoned")?
-            .clear();
         Ok(fixture)
     }
     async fn available(&mut self) -> Result<SkillView, Box<dyn std::error::Error>> {
@@ -548,4 +555,48 @@ async fn busy_compact_reports_closed_refusal_before_any_second_prompt() {
         ))
     );
     assert_eq!(requests, 1);
+}
+
+#[tokio::test]
+async fn custom_compact_reaches_the_wire_only_when_configured() {
+    for declared in [false, true] {
+        let extras = if declared {
+            serde_json::from_value(serde_json::json!({"compactCommand":"/shrink"})).unwrap()
+        } else {
+            Default::default()
+        };
+        let fixture = Fixture::open_agent(acp_provider_adapters::CustomAcpBehavior(extras), "none")
+            .await
+            .expect("custom fixture");
+        let result = fixture.submit(ProviderTurnInput::Compact).await;
+        if declared {
+            assert!(matches!(
+                result,
+                Err(ExternalProviderRuntimeError::CompactionUnconfirmed)
+            ));
+        } else {
+            assert!(result.is_err());
+        }
+        fixture
+            .submit(text_input("still live").expect("text"))
+            .await
+            .expect("next prompt");
+        let sent = fixture
+            .wire()
+            .expect("wire")
+            .into_iter()
+            .filter_map(|frame| {
+                frame
+                    .pointer("/params/prompt/0/text")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect::<Vec<_>>();
+        if declared {
+            assert_eq!(sent, ["/shrink", "still live"]);
+        } else {
+            assert_eq!(sent, ["still live"]);
+        }
+        fixture.close().await.expect("fixture stops");
+    }
 }

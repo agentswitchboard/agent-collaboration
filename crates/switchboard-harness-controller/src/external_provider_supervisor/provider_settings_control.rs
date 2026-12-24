@@ -440,7 +440,7 @@ async fn authorize_session_settings(
     let decision = authorize_running_session_setting(
         transport,
         supervisor.owner_human_id(),
-        supervisor.provider_kind_for(&target.endpoint),
+        supervisor.mode_policy(&target.endpoint),
         target,
         &record.created_by,
         &record.approver,
@@ -536,6 +536,19 @@ impl ExternalProviderSupervisor {
             SettingControlFailure::ContextChanged(_) => CommandFailure::SettingsContextChanged,
             SettingControlFailure::Unresolved(_) => CommandFailure::SettingsUnresolved,
             SettingControlFailure::Provider(error) => match error.kind {
+                collaboration_protocol::ProviderSettingsFailureKind::WrongActor
+                    if error.setting == Some(ProviderSettingName::Mode)
+                        && error.target.as_ref().is_some_and(|target| {
+                            matches!(
+                                self.mode_policy(&target.endpoint),
+                                collaboration_contracts::ModePolicy::Custom(_)
+                            )
+                        }) =>
+                {
+                    CommandFailure::ModeNotAllowed {
+                        message: error.message,
+                    }
+                }
                 collaboration_protocol::ProviderSettingsFailureKind::WrongActor => {
                     CommandFailure::UnauthorizedActor
                 }

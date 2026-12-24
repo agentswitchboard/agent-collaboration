@@ -21,7 +21,9 @@ pub enum RegistrationFailure {
     WorkspaceRequired,
     Selection(crate::WorkspaceSelectionError),
     Authority,
+    AgentUnavailable,
     UnsupportedProgram,
+    UnlistedMode(String),
     AlreadyRegistered,
     AddressEnded,
     Refused(RegisterSessionRefusal),
@@ -34,6 +36,7 @@ impl RegistrationFailure {
     pub fn diagnostic(&self) -> String {
         match self {
             Self::Selection(reason) => reason.to_string(),
+            Self::UnlistedMode(message) => message.clone(),
             _ => self.clone().message().to_owned(),
         }
     }
@@ -53,6 +56,7 @@ impl RegistrationFailure {
             Self::Selection(Selection::NoAllowedWorkspace) => Kind::NoAllowedWorkspace,
             Self::Selection(Selection::LegacySettingsSection) => Kind::LegacySettingsSection,
             Self::Authority => Kind::AuthenticationRequired,
+            Self::UnlistedMode(_) => Kind::InvalidSetting,
             _ => Kind::Unavailable,
         }
     }
@@ -68,6 +72,8 @@ impl RegistrationFailure {
             | Self::Refused(Refusal::CreatorNotAllowed {} | Refusal::ParentNotValid {}) => {
                 "Central did not accept the session creator or delegate parent"
             }
+            Self::UnlistedMode(_) => "mode is not in safeModes",
+            Self::AgentUnavailable => "this agent is not available on this Mac",
             Self::UnsupportedProgram => "this provider has no Central registration program",
             Self::AlreadyRegistered => "Central already has a session for this provider ID",
             Self::AddressEnded => "Central has already ended this session address",

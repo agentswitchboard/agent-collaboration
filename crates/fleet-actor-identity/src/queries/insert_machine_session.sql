@@ -9,6 +9,8 @@ INSERT INTO actor_machine_sessions (
     attachment_generation,
     workspace_id,
     agent_program,
+    custom_agent_id,
+    custom_agent_name,
     session_kind,
     creator_kind,
     creator_actor_id,
@@ -20,4 +22,4 @@ INSERT INTO actor_machine_sessions (
     created_at,
     updated_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 'unconfirmed', 'active', ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unconfirmed', 'active', ?, ?, ?)

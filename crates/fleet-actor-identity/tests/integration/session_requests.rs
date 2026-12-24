@@ -13,7 +13,7 @@ pub fn register(agent_session: &str) -> RegisterFleetSession {
     RegisterFleetSession {
         agent_session_id: agent_session.parse().unwrap(),
         workspace_id: Some(workspace(WORKSPACE)),
-        agent_program: HarnessKind::Codex,
+        agent_program: HarnessKind::Codex.into(),
         session_kind: SessionKind::Ordinary {},
         creator: SessionCreator::RouterOperator {},
         mode: RegisterMode::Initial {},
@@ -31,7 +31,7 @@ pub fn delegate(
     RegisterFleetSession {
         agent_session_id: agent_session.parse().unwrap(),
         workspace_id,
-        agent_program: HarnessKind::Claude,
+        agent_program: HarnessKind::Claude.into(),
         session_kind: SessionKind::Delegate {
             parent: parent.clone(),
         },

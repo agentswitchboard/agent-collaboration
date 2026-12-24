@@ -18,12 +18,13 @@ macro_rules! ensure {
     };
 }
 
-const ENDPOINTS: [&str; 5] = [
+const ENDPOINTS: [&str; 6] = [
     "control.sock",
     "codex-native.sock",
     "codex-acp.sock",
     "router-sessions/claude-local.sock",
     "router-sessions/cursor-local.sock",
+    "router-sessions/acp-removed-local.sock",
 ];
 
 fn acquire_runtime() -> TestResult<(tempfile::TempDir, HostInstance)> {
@@ -101,6 +102,7 @@ async fn singleton_leaves_unknown_runtime_entries_untouched() -> TestResult {
         "unknown.sock",
         "router-sessions/notes.txt",
         "router-sessions/unknown.sock",
+        "router-sessions/acp--bad-local.sock",
     ];
     for name in names {
         let path = root.path().join(name);

@@ -443,7 +443,7 @@ fn validate_create_pin(
     pin: Option<uuid::Uuid>,
 ) -> Result<(), ProviderOperationStoreError> {
     let required = kind == ProviderOperationKind::ConversationCreate
-        && matches!(binding, ConversationBindingIdentity::ExternalProvider{binding} if binding.runtime.provider==collaboration_protocol::ProviderKind::Antigravity);
+        && matches!(binding, ConversationBindingIdentity::ExternalProvider{binding} if binding.runtime.provider.built_in() == Some(collaboration_protocol::ProviderKind::Antigravity));
     if required != pin.is_some() || pin.is_some_and(|id| !valid_pin(id)) {
         return Err(ProviderOperationStoreError::InvalidRecord);
     }

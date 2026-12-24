@@ -16,6 +16,7 @@ fn folder(path: &Path) -> ProviderWorkingDirectory {
 fn configured(root: &Path) -> ProviderWorkRoots {
     ProviderWorkRoots {
         roots: vec![root.join("configured")],
+        custom_safe_modes: None,
     }
 }
 
@@ -141,4 +142,36 @@ fn a_restore_without_a_recorded_mode_keeps_the_mode_already_held() {
     // Assert
     assert_eq!(kept.requested_mode.as_deref(), Some("auto"));
     assert_eq!(restored.requested_mode.as_deref(), Some("plan"));
+}
+
+#[test]
+fn only_a_removed_custom_mode_is_withheld_on_restore() {
+    use provider_session_machines::session_owner::RestoredMode;
+    use provider_session_machines::session_setting_machine::{SettingApplication, SettingValueId};
+    let safe = ["plan".to_owned()].into_iter().collect();
+    let saved = RestoredMode::Reapply {
+        application: SettingApplication("019a0000-0000-7000-8000-000000000001".parse().unwrap()),
+        value: SettingValueId("trust".into()),
+    };
+    assert_eq!(super::restore_mode(None, saved.clone(), None), saved);
+    for current in [None, Some("ask".to_owned())] {
+        assert_eq!(
+            super::restore_mode(Some(&safe), saved.clone(), current.clone()),
+            RestoredMode::NotInSafeModes {
+                current: current.map(SettingValueId)
+            }
+        );
+    }
+    for mode in [
+        RestoredMode::Observed,
+        RestoredMode::NotOffered { current: None },
+        RestoredMode::Reapply {
+            application: SettingApplication(
+                "019a0000-0000-7000-8000-000000000002".parse().unwrap(),
+            ),
+            value: SettingValueId("plan".into()),
+        },
+    ] {
+        assert_eq!(super::restore_mode(Some(&safe), mode.clone(), None), mode);
+    }
 }

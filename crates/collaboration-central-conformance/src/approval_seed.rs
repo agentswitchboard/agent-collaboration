@@ -54,7 +54,7 @@ pub async fn create_bound(
         RegisterFleetSession {
             agent_session_id: agent_session_id.parse()?,
             workspace_id,
-            agent_program: fleet_identity_protocol::HarnessKind::Codex,
+            agent_program: fleet_identity_protocol::HarnessKind::Codex.into(),
             session_kind,
             creator,
             mode: RegisterMode::Initial {},

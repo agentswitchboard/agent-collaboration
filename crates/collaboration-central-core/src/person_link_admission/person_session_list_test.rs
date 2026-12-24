@@ -43,7 +43,7 @@ fn session(n: u64, id_bytes: usize, title: Option<String>) -> PersonSessionSumma
         },
         attachment_generation: AttachmentGeneration::INITIAL,
         workspace_id: id(0x8002, n % 2).parse().unwrap(),
-        agent_program: HarnessKind::Codex,
+        agent_program: HarnessKind::Codex.into(),
         title: title.map(|title| SessionTitle::try_from(title).unwrap()),
         session_state: PersonSessionState::Active,
         registered_at: "2030-03-17T17:00:00.000Z".to_owned().try_into().unwrap(),

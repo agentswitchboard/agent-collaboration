@@ -126,6 +126,8 @@ impl RouterSessionAppServerListener {
 #[derive(Debug, thiserror::Error)]
 enum ThreadMethodError {
     #[error("{message}")]
+    ModeNotAllowed { message: String },
+    #[error("{message}")]
     StartRefused {
         allowed_count: Option<usize>,
         kind: collaboration_protocol::ConversationOperationFailureKind,

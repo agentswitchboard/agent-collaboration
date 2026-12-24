@@ -14,7 +14,7 @@ fn d136_eligibility_cannot_move_between_proposals() {
         )
         .unwrap(),
         workspace_id: "019f0000-0000-7000-8000-00000000a706".parse().unwrap(),
-        agent_program: HarnessKind::Claude,
+        agent_program: HarnessKind::Claude.into(),
         authority: StartAuthority::RouterOperator {},
     };
     let answer = SessionStartEligibility::Eligible {
@@ -40,7 +40,7 @@ fn d136_eligibility_cannot_move_between_proposals() {
                     .unwrap()
             }
             3 => altered.workspace_id = "019f0000-0000-7000-8000-00000000a708".parse().unwrap(),
-            4 => altered.agent_program = HarnessKind::Cursor,
+            4 => altered.agent_program = HarnessKind::Cursor.into(),
             _ => {
                 altered.authority = StartAuthority::OwnerGrant {
                     grant: fleet_identity_protocol::SessionCreateGrant::from_bytes(&[7; 32]),

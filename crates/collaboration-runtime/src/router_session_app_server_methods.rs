@@ -630,6 +630,7 @@ fn command_error(error: collaboration_contracts::CommandFailure) -> ThreadMethod
         CommandFailure::SettingsContextChanged => ThreadMethodError::SettingsContextChanged,
         CommandFailure::SettingsUnresolved => ThreadMethodError::SettingsUnresolved,
         CommandFailure::RestoreFailed { reason } => ThreadMethodError::RestoreFailed { reason },
+        CommandFailure::ModeNotAllowed { message } => ThreadMethodError::ModeNotAllowed { message },
         CommandFailure::UnauthorizedActor | CommandFailure::ProviderFailure => {
             ThreadMethodError::Unavailable
         }

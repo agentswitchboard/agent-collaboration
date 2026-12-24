@@ -10,9 +10,9 @@
 use crate::s4a_wake_composition::EngineIds;
 use central_engine_model::{Context, EngineTime};
 use central_link_protocol::keep_warm_rpc::{
-    CentralSessionId, HarnessKind, KEEP_WARM_DEFAULT_PAGE_SIZE, KeepWarmAnswer,
-    KeepWarmCommandReply, KeepWarmModelWire, KeepWarmOperation, KeepWarmOverrideKeyWire,
-    KeepWarmRefusalCode, KeepWarmResult, MachineId,
+    CentralSessionId, KEEP_WARM_DEFAULT_PAGE_SIZE, KeepWarmAnswer, KeepWarmCommandReply,
+    KeepWarmModelWire, KeepWarmOperation, KeepWarmOverrideKeyWire, KeepWarmRefusalCode,
+    KeepWarmResult, MachineId,
 };
 use central_storage::StoreFailure;
 use fleet_lent_transaction::OrganizationTransaction;
@@ -128,13 +128,17 @@ where
             let Ok(model) = domain_model(model) else {
                 return Ok(invalid_model());
             };
+            let subject = match session_subject(tx, caller.clone(), model, None).await? {
+                Ok(subject) => subject,
+                Err(reply) => return Ok(reply),
+            };
             let mut service = KeepWarmService::in_transaction(tx);
             if let Err(error) = service.set_session_toggle(caller, enabled, now).await {
                 return map_service_error(error);
             }
             // The answer resolves for the model the session runs, as the Mac's
             // own lookup does, so both report the same policy.
-            resolve_effective_for_session(tx, caller.clone(), model, None)
+            resolve_subject(tx, subject)
                 .await
                 .map(|resolved| match resolved {
                     Ok(effective) => answered(KeepWarmAnswer::SessionToggle {
@@ -252,8 +256,29 @@ where
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
+    match session_subject(tx, session_id, model, required_active_machine).await? {
+        Ok(subject) => resolve_subject(tx, subject).await,
+        Err(reply) => Ok(Err(reply)),
+    }
+}
+
+async fn session_subject<T: OrganizationTransaction>(
+    tx: &mut T,
+    session_id: CentralSessionId,
+    model: Option<KeepWarmModelKey>,
+    required_active_machine: Option<&MachineId>,
+) -> Result<Result<KeepWarmSubject, KeepWarmCommandReply>, StoreFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>: Type<T::Database> + for<'q> Encode<'q, T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
     let row = query(
-        "SELECT workspace_id, current_machine_id, agent_program, session_state \
+        "SELECT workspace_id, current_machine_id, agent_program, custom_agent_id, custom_agent_name, session_state \
          FROM actor_machine_sessions WHERE central_session_id = ?",
     )
     .bind(session_id.as_str().to_owned())
@@ -281,7 +306,7 @@ where
     let machine: MachineId = machine_text
         .parse()
         .map_err(|_| corrupt("actor_machine_sessions.machine_id"))?;
-    let harness = decode_harness(&harness_text)?;
+
     if let Some(expected_machine) = required_active_machine
         && (machine != *expected_machine || state_text != "active")
     {
@@ -289,6 +314,22 @@ where
             "keep-warm session is not active on this machine",
         )));
     }
+    let optional = |column: &str| -> Result<Option<String>, StoreFailure> {
+        row.try_get(column).map_err(|_| corrupt(column))
+    };
+    let fleet_identity_protocol::AgentProgram::BuiltIn(harness) =
+        fleet_identity_protocol::AgentProgram::from_parts(
+            &harness_text,
+            optional("custom_agent_id")?.as_deref(),
+            optional("custom_agent_name")?.as_deref(),
+        )
+        .map_err(|_| corrupt("actor_machine_sessions.agent_program"))?
+    else {
+        return Ok(Err(refused(
+            KeepWarmRefusalCode::AgentHasNoKeepWarm,
+            "custom agents do not offer keep-warm",
+        )));
+    };
     let subject = KeepWarmSubject {
         organization: tx.organization_id().clone(),
         workspace,
@@ -297,6 +338,22 @@ where
         harness,
         model,
     };
+    Ok(Ok(subject))
+}
+
+async fn resolve_subject<T: OrganizationTransaction>(
+    tx: &mut T,
+    subject: KeepWarmSubject,
+) -> Result<Result<ResolvedKeepWarm, KeepWarmCommandReply>, StoreFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>: Type<T::Database> + for<'q> Encode<'q, T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
     let mut service = KeepWarmService::in_transaction(tx);
     match service.resolve_effective(&subject).await {
         Ok(effective) => Ok(Ok(ResolvedKeepWarm { subject, effective })),
@@ -350,16 +407,6 @@ where
     } else {
         Some(scope_not_found(missing_message))
     })
-}
-
-fn decode_harness(value: &str) -> Result<HarnessKind, StoreFailure> {
-    match value {
-        "claude" => Ok(HarnessKind::Claude),
-        "codex" => Ok(HarnessKind::Codex),
-        "cursor" => Ok(HarnessKind::Cursor),
-        "antigravity" => Ok(HarnessKind::Antigravity),
-        _ => Err(corrupt("actor_machine_sessions.agent_program")),
-    }
 }
 
 fn answered(answer: KeepWarmAnswer) -> KeepWarmCommandReply {

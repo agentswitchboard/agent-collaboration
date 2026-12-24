@@ -605,7 +605,7 @@ pub async fn run_authority_recovery_and_reopen(
             RegisterFleetSession {
                 agent_session_id: "portable-s1".parse()?,
                 workspace_id: Some(ws.clone()),
-                agent_program: fleet_identity_protocol::HarnessKind::Codex,
+                agent_program: fleet_identity_protocol::HarnessKind::Codex.into(),
                 session_kind: SessionKind::Ordinary {},
                 creator: SessionCreator::RouterOperator {},
                 mode: RegisterMode::Initial {},

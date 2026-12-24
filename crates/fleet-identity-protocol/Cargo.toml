@@ -13,6 +13,7 @@ workspace = true
 wire-export = ["dep:specta","dep:specta-serde","dep:specta-typescript","message-board/wire-export","workspace-ids/wire-export"]
 
 [dependencies]
+icu_properties = "=2.2.0"
 serde.workspace = true
 schemars.workspace = true
 base64.workspace = true

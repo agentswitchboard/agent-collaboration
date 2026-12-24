@@ -594,3 +594,22 @@ async fn doctor_reports_permissions_settings_enrollment_and_running_host() {
         SettingsStatus::Invalid { .. }
     ));
 }
+
+#[test]
+fn doctor_includes_invalid_ids_and_disabled_custom_agents() {
+    let mut section = serde_json::to_value(ProviderConfigurationEntries::default()).unwrap();
+    section["custom"] = serde_json::json!({
+        "bad!":{"environment":{"VAR":"never-print-me"}},
+        "off":{"enabled":false,"name":"Off","executable":"agent","arguments":[]}
+    });
+    let entries = serde_json::from_value(section).unwrap();
+    let reports = inspect_providers(&entries, None, Path::new("/r"));
+    let bad = reports.iter().find(|item| item.provider == "bad!").unwrap();
+    assert!(bad.reason.as_deref().unwrap().contains("id"));
+    assert!(!format!("{reports:?}").contains("never-print-me"));
+    assert!(
+        reports
+            .iter()
+            .any(|item| item.provider == "off" && !item.enabled)
+    );
+}

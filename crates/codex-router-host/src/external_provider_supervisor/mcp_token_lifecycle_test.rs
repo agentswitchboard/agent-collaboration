@@ -163,7 +163,7 @@ fn binding_identity(service_uuid: &str, epoch_uuid: &str) -> ProviderBindingIden
         },
         binding_id: ProviderBindingId::try_from("claude-binding".to_owned()).expect("binding id"),
         runtime: ProviderRuntimeIdentity {
-            provider: ProviderKind::ClaudeCode,
+            provider: ProviderKind::ClaudeCode.into(),
             runtime_name: NonEmptyText::try_from("claude-code".to_owned()).expect("runtime name"),
             runtime_version: None,
         },

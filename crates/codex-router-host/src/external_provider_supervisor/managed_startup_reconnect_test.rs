@@ -93,7 +93,7 @@ async fn host_retries_startup_recovery_when_the_selected_carrier_retires_before_
             RegisterFleetSession {
                 agent_session_id: agent_id.parse().unwrap(),
                 workspace_id: Some(workspace.clone()),
-                agent_program: HarnessKind::Claude,
+                agent_program: HarnessKind::Claude.into(),
                 session_kind: SessionKind::Ordinary {},
                 creator: SessionCreator::RouterOperator {},
                 mode: RegisterMode::Initial {},

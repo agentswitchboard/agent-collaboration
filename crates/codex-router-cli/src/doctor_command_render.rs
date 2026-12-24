@@ -112,6 +112,10 @@ pub(super) fn write_text_report(
         } else {
             "disabled"
         };
+        if let Some(reason) = &provider.reason {
+            writeln!(stdout, "  {}: {state}, {reason}", provider.provider)?;
+            continue;
+        }
         match &provider.resolved_path {
             Some(path) => writeln!(
                 stdout,

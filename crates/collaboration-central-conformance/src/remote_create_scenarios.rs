@@ -234,7 +234,7 @@ pub async fn remote_create_grant_roundtrip_replay_and_endpoint_parity(
         let proposal = CheckSessionStartEligibility {
             execution: execution.clone(),
             workspace_id: workspace_id.clone(),
-            agent_program: HarnessKind::Claude,
+            agent_program: HarnessKind::Claude.into(),
             authority: StartAuthority::ParentGrant {
                 grant: exec_env.body.grant.clone(),
                 parent: parent_id.clone(),
@@ -272,7 +272,7 @@ pub async fn remote_create_grant_roundtrip_replay_and_endpoint_parity(
             let bad = RegisterFleetSession {
                 agent_session_id: "forbidden-delegate".parse()?,
                 workspace_id: Some(workspace),
-                agent_program: HarnessKind::Claude,
+                agent_program: HarnessKind::Claude.into(),
                 session_kind: kind,
                 creator: SessionCreator::CentralGrant {
                     execution: execution.clone(),
@@ -305,7 +305,7 @@ pub async fn remote_create_grant_roundtrip_replay_and_endpoint_parity(
             RegisterFleetSession {
                 agent_session_id: child_agent_id.clone(),
                 workspace_id: Some(workspace_id.clone()),
-                agent_program: HarnessKind::Claude,
+                agent_program: HarnessKind::Claude.into(),
                 session_kind: SessionKind::Delegate {
                     parent: parent_id.clone(),
                 },
@@ -334,7 +334,7 @@ pub async fn remote_create_grant_roundtrip_replay_and_endpoint_parity(
             RegisterFleetSession {
                 agent_session_id: "remote-delegate-replay".parse()?,
                 workspace_id: Some(workspace_id.clone()),
-                agent_program: HarnessKind::Claude,
+                agent_program: HarnessKind::Claude.into(),
                 session_kind: SessionKind::Delegate {
                     parent: parent_id.clone(),
                 },

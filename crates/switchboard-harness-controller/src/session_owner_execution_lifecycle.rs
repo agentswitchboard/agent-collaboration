@@ -109,9 +109,10 @@ impl SessionOwnerExecution {
                 )));
             }
         };
-        let completion = completions
-            .reserve(owner)?
-            .map_if(move |fact| restore_reply(run, via, fact, lease_revoker));
+        let safe_modes = self.work_roots.custom_safe_modes.clone();
+        let completion = completions.reserve(owner)?.map_if(move |fact| {
+            restore_reply(run, via, safe_modes.as_deref(), fact, lease_revoker)
+        });
         let requested_mode = saved.resume.requested_mode;
         let router_auto_requested = requested_mode.as_deref() == Some(AUTO_PERMISSION_MODE);
         let cancel = CancellationToken::new();
@@ -355,6 +356,7 @@ pub(super) fn lifecycle_settings(
 fn restore_reply(
     expected: RunAttempt<LoadAttempt>,
     via: RestoreVia,
+    safe_modes: Option<&std::collections::BTreeSet<String>>,
     fact: OpeningFact,
     lease_revoker: Option<crate::session_mcp_token_port::RevokeRestore>,
 ) -> Option<OwnerEvent> {
@@ -380,11 +382,15 @@ fn restore_reply(
                 replay,
                 outcome: WireOutcome::Confirmed(
                     provider_session_machines::session_owner::RestoreLoadReadback {
+                        mode: crate::provider_session_setup::restore_mode(
+                            safe_modes,
+                            readback.mode,
+                            readback.catalogue.current_mode.clone(),
+                        ),
                         catalogue: Arc::new(ProviderSettingsCatalog::from_record(
                             readback.catalogue,
                         )),
                         router_auto_requested: readback.router_auto_requested,
-                        mode: readback.mode,
                         choices: readback.choices,
                         fast_on: readback.fast_on,
                     },

@@ -650,6 +650,7 @@ impl<'de> Deserialize<'de> for KeepWarmAnswer {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum KeepWarmRefusalCode {
+    AgentHasNoKeepWarm,
     WrongOrganization,
     ScopeNotFound,
     InvalidCadence,

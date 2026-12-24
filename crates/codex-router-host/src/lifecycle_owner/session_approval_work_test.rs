@@ -57,6 +57,11 @@ fn agents_without_a_full_access_mode_or_unknown_harnesses_are_refused() {
     let create = FullAccessTargetRequest::Create {
         operation_id: "create-op-1".to_owned(),
     };
+    assert!(
+        full_access_input(WORKSPACE, "acp-demo-local", &create, None)
+            .unwrap_err()
+            .contains("custom")
+    );
     for harness in ["cursor", "antigravity", "codex", "gemini"] {
         assert!(
             full_access_input(WORKSPACE, harness, &create, None).is_err(),

@@ -271,7 +271,15 @@ impl ExternalProviderSupervisor {
                     ConversationOperationFailureKind::NotFound,
                     ConversationOperationFailureStage::Binding,
                     ProviderOperationEffect::None,
-                    "external provider binding was not found",
+                    if collaboration_protocol::CustomAgentId::from_endpoint_id(&String::from(
+                        endpoint.endpoint_id.clone(),
+                    ))
+                    .is_some()
+                    {
+                        "this agent is no longer configured on this Mac"
+                    } else {
+                        "external provider binding was not found"
+                    },
                     operation_id.clone(),
                     target.clone(),
                 )

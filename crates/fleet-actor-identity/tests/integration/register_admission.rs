@@ -66,7 +66,7 @@ async fn check_delegate_ancestry(ended: bool, suffix: u16) {
         )
         .unwrap(),
         workspace_id: workspace(WORKSPACE),
-        agent_program: HarnessKind::Claude,
+        agent_program: HarnessKind::Claude.into(),
         authority: StartAuthority::Session {
             session_id: id.clone(),
             presented,

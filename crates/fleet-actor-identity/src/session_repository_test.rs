@@ -69,7 +69,7 @@ fn session(secret: u8, binding: SecretBindingState) -> RegisteredSession {
         agent_session_id: "agent-session".parse().unwrap(),
         workspace_id: WORKSPACE.parse().unwrap(),
         creator: RecordedSessionCreator::Operator,
-        agent_program: HarnessKind::Codex,
+        agent_program: HarnessKind::Codex.into(),
         kind: SessionKind::Ordinary {},
     };
     let attachment = crate::SessionAttachment::initial_from_launch(&launch);
@@ -362,4 +362,29 @@ async fn batch_rejects_missing_enrollment_and_follows_a_moved_session() {
         records[&id].standing,
         fleet_identity_protocol::SessionRecipientStanding::Live { session_id: id }
     );
+}
+#[tokio::test]
+async fn custom_session_keeps_the_registered_identity_even_for_a_reserved_name() {
+    let mut connection = migrated().await;
+    let mut lent = Lent(&mut connection);
+    let mut repository = SessionRepository { tx: &mut lent };
+    let mut original = session(1, SecretBindingState::Unconfirmed);
+    let program = fleet_identity_protocol::AgentProgram::Custom {
+        id: "my-agent".parse().unwrap(),
+        name: "Claude".parse().unwrap(),
+    };
+    original.launch.agent_program = program.clone();
+    let machine = original.launch.machine_id.clone();
+    let id = original.launch.session_id.clone();
+    repository
+        .persist(
+            &SessionState::Missing,
+            &SessionState::Active(original),
+            when(),
+            &mut TestIds(300),
+        )
+        .await
+        .unwrap();
+    let stored = repository.by_id(&machine, &id).await.unwrap();
+    assert_eq!(stored.session().unwrap().launch.agent_program, program);
 }

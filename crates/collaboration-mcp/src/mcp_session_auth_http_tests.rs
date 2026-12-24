@@ -60,7 +60,7 @@ fn tool_call(id: u64, name: &str, arguments: Value) -> Value {
 }
 
 #[tokio::test]
-async fn codex_create_tools_refuse_unproven_callers_and_missing_lifecycle() {
+async fn managed_create_tools_refuse_unproven_callers_and_missing_lifecycle() {
     let directory = tempfile::tempdir().unwrap();
     let registry = Arc::new(SessionMcpTokenRegistry::new());
     let parent = test_session("codex-parent");
@@ -97,6 +97,20 @@ async fn codex_create_tools_refuse_unproven_callers_and_missing_lifecycle() {
         ),
     ];
     for (name, arguments) in tools {
+        let mut custom = arguments.clone();
+        let input = if name == "conversation_create" {
+            &mut custom
+        } else {
+            &mut custom["create"]
+        };
+        input["endpoint"]["endpointId"] = json!("acp-my-agent-local");
+        let (status, body) = post_mcp(&url, None, tool_call(2, name, custom)).await;
+        assert_eq!(status, StatusCode::OK);
+        let error = &body["result"]["structuredContent"];
+        assert_eq!(error["kind"], "authenticationRequired", "{body}");
+        assert_eq!(error["stage"], "validation");
+        assert_eq!(error["effect"], "none");
+        assert_eq!(error["operationId"], create["operationId"]);
         for (authorization, expected) in [
             (None, "authenticationRequired"),
             (Some(auth.as_str()), "unavailable"),
@@ -545,4 +559,30 @@ fn pending_bypass_matches_the_configured_session_intercept() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_custom_agent_token_identifies_only_its_bound_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let registry = Arc::new(SessionMcpTokenRegistry::new());
+    let mut session = test_session("configured");
+    session.endpoint.endpoint_id = "acp-example-local".to_owned().try_into().unwrap();
+    let bearer = registry.mint_bound(session, None).unwrap();
+    let auth = format!("Bearer {}", bearer.bearer_token());
+    let mut config = api_config(test_identity().build(), directory.path());
+    config.mcp_token_authenticator = Some(registry);
+    let api = ServedApi::tcp(&config).await;
+    for caller in ["configured", "host-parent"] {
+        let (status, body) = post_mcp(
+            &api.url(McpEndpoint::Coordination),
+            Some(&auth),
+            tool_call(1, "message_inbox", json!({"callerSessionId":caller})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let kind = &body["result"]["structuredContent"]["kind"];
+        assert_ne!(kind, "authenticationRequired");
+        assert_eq!(kind == "callerMismatch", caller == "host-parent");
+    }
+    api.stop().await;
 }

@@ -553,6 +553,20 @@ fn assert_usable_with_mode_delta(
 
 #[test]
 fn t4_unoffered_saved_mode_still_commits_with_not_offered_delta() {
+    let current = Some(SettingValueId("default".into()));
+    check_skipped_mode(
+        RestoredMode::NotOffered {
+            current: current.clone(),
+        },
+        ObservationCause::NotOffered,
+    );
+    check_skipped_mode(
+        RestoredMode::NotInSafeModes { current },
+        ObservationCause::NotInSafeModes,
+    );
+}
+
+fn check_skipped_mode(mode: RestoredMode, cause: ObservationCause) {
     let mut state = fresh();
     let run = open_wire(&mut state, 1);
     let prepare = apply(
@@ -563,9 +577,7 @@ fn t4_unoffered_saved_mode_still_commits_with_not_offered_delta() {
             outcome: WireOutcome::Confirmed(RestoreLoadReadback {
                 catalogue: Arc::default(),
                 router_auto_requested: false,
-                mode: RestoredMode::NotOffered {
-                    current: Some(SettingValueId("default".into())),
-                },
+                mode,
                 choices: Default::default(),
                 fast_on: None,
             }),
@@ -575,7 +587,7 @@ fn t4_unoffered_saved_mode_still_commits_with_not_offered_delta() {
         effect,
         OwnerEffect::Wire(SessionWireRequest::RestoreSelection { .. })
     )));
-    assert_usable_with_mode_delta(&mut state, run, "default", ObservationCause::NotOffered);
+    assert_usable_with_mode_delta(&mut state, run, "default", cause);
 }
 
 fn report_restore_mode(

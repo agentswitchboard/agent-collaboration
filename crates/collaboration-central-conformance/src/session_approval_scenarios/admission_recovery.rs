@@ -125,7 +125,7 @@ pub async fn check_session_admission_crash_recovery(
     let delegate = RegisterFleetSession {
         agent_session_id: "recovered-delegate".parse()?,
         workspace_id: Some(SESSION_WORKSPACE.parse()?),
-        agent_program: fleet_identity_protocol::HarnessKind::Codex,
+        agent_program: fleet_identity_protocol::HarnessKind::Codex.into(),
         session_kind: SessionKind::Delegate {
             parent: central_session_id.clone(),
         },

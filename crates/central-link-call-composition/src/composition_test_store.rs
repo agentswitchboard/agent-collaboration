@@ -159,7 +159,7 @@ impl CompositionStore {
         let request = RegisterFleetSession {
             agent_session_id: agent.parse().unwrap(),
             workspace_id: Some(WORKSPACE.parse().unwrap()),
-            agent_program: HarnessKind::Codex,
+            agent_program: HarnessKind::Codex.into(),
             session_kind: SessionKind::Ordinary {},
             creator: SessionCreator::RouterOperator {},
             mode: RegisterMode::Initial {},

@@ -83,7 +83,7 @@ async fn isolated_host_native_catalogue_probe() {
             owner_human_id: None,
         },
         vec![ExternalProviderStartup::Unavailable {
-            provider: ProviderKind::ClaudeCode,
+            provider: codex_router_host::LaunchProvider::BuiltIn(ProviderKind::ClaudeCode),
             reason: "ACP intentionally unavailable"
                 .to_owned()
                 .try_into()

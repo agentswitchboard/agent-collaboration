@@ -343,7 +343,9 @@ pub(super) fn host_replacement_command(
         arguments.push(OsString::from("--require-debug-isolation"));
     }
     for binding in external_provider_launches {
-        let (executable_flag, argument_flag) = binding.command_flags();
+        let Some((executable_flag, argument_flag)) = binding.command_flags() else {
+            continue;
+        };
         arguments.push(OsString::from(executable_flag));
         arguments.push(binding.launch.executable.clone().into_os_string());
         for argument in &binding.launch.arguments {

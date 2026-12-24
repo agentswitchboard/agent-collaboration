@@ -260,7 +260,7 @@ async fn register_session(
     let request = RegisterFleetSession {
         agent_session_id: agent_session_id.parse().unwrap(),
         workspace_id: Some(FIXTURE_WORKSPACE.parse().unwrap()),
-        agent_program: HarnessKind::Codex,
+        agent_program: HarnessKind::Codex.into(),
         session_kind,
         creator,
         mode: RegisterMode::Initial {},

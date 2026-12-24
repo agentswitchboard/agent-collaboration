@@ -70,10 +70,7 @@ impl CollaborationMcpServer {
                 .conversation_create_remote(request, creator, context)
                 .await;
         }
-        if self.mcp_token_authenticator.is_some()
-            && creator.is_none()
-            && is_managed_create_endpoint(&endpoint)
-        {
+        if self.mcp_token_authenticator.is_some() && creator.is_none() {
             return unproven_managed_create_error(operation_id);
         }
         let access =
@@ -244,10 +241,7 @@ impl CollaborationMcpServer {
             Ok(creator) => creator,
             Err(refused) => return *refused,
         };
-        if self.mcp_token_authenticator.is_some()
-            && creator.is_none()
-            && is_managed_create_endpoint(&request.input.create.endpoint)
-        {
+        if self.mcp_token_authenticator.is_some() && creator.is_none() {
             return unproven_managed_create_error(operation_id);
         }
         let access =
@@ -488,12 +482,6 @@ impl CollaborationMcpServer {
             }
         }
     }
-}
-
-fn is_managed_create_endpoint(endpoint: &collaboration_protocol::EndpointRef) -> bool {
-    let endpoint_id = String::from(endpoint.endpoint_id.clone());
-    endpoint_id == "codex-local"
-        || collaboration_protocol::ProviderKind::from_canonical_endpoint_id(&endpoint_id).is_some()
 }
 
 fn unproven_managed_create_error(

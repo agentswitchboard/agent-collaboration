@@ -12,8 +12,10 @@ mod claude_behavior;
 mod claude_launch;
 mod cursor_behavior;
 mod cursor_question_extension;
+mod custom_behavior;
 mod model_reasoning_metadata;
 mod selected_skill_content;
+pub use custom_behavior::{CustomAcpBehavior, CustomAcpExtras};
 mod standard_behavior;
 
 pub use antigravity_behavior::AntigravityAcpBehavior;

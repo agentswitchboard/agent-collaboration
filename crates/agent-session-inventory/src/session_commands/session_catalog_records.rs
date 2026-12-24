@@ -202,7 +202,7 @@ impl SessionPickerRecord {
                 SessionProviderFamily::Codex
             }
             SessionPickerIdentity::HostedProvider(_) | SessionPickerIdentity::NativeClaude(_) => {
-                self.provider_family
+                self.provider_family.clone()
             }
         }
     }
@@ -232,7 +232,7 @@ impl SessionPickerRecord {
             .channels
             .iter()
             .filter_map(|channel| match channel {
-                ChannelDescription::ExternalProvider { runtime, .. } => Some(runtime.provider),
+                ChannelDescription::ExternalProvider { runtime, .. } => Some(&runtime.provider),
                 _ => None,
             });
         let kind = kinds.next();
@@ -257,11 +257,22 @@ impl SessionPickerRecord {
                 (summary, kind),
                 (
                     ProviderSessionSummary::ClaudeCodeInteractive { .. },
-                    Some(ProviderKind::Cursor | ProviderKind::Antigravity)
+                    Some(
+                        collaboration_client::protocol::ProviderProgram::BuiltIn(
+                            ProviderKind::Cursor | ProviderKind::Antigravity
+                        ) | collaboration_client::protocol::ProviderProgram::Custom { .. }
+                    )
                 )
             );
         self.provider_family = match (consistent, kind) {
-            (true, Some(kind)) => SessionProviderFamily::External(kind),
+            (true, Some(collaboration_client::protocol::ProviderProgram::BuiltIn(kind))) => {
+                SessionProviderFamily::External(*kind)
+            }
+            (true, Some(collaboration_client::protocol::ProviderProgram::Custom { id, name }))
+                if String::from(endpoint.endpoint.endpoint_id.clone()) == id.endpoint_id() =>
+            {
+                SessionProviderFamily::Custom(format!("{} (custom)", name.as_str()))
+            }
             _ => SessionProviderFamily::Unclassified,
         };
         self

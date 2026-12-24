@@ -49,7 +49,7 @@ pub(crate) use message_startup::v0_message_admission_for_test;
 
 /// Whether `argument` sets the launch flag `flag` (written `--name`) in any
 /// form a Go `flag` parser accepts: `-name` or `--name`, alone or `=value`.
-fn names_launch_flag(argument: &str, flag: &str) -> bool {
+pub(crate) fn names_launch_flag(argument: &str, flag: &str) -> bool {
     let name = flag.trim_start_matches('-');
     argument
         .strip_prefix("--")
@@ -67,7 +67,7 @@ pub struct ExternalProviderLaunchBinding {
     pub antigravity_root: Option<PathBuf>,
     pub endpoint_id: EndpointId,
     pub label: NonEmptyText,
-    pub provider: ProviderKind,
+    pub provider: crate::LaunchProvider,
     pub launch: crate::ExternalProviderLaunch,
     /// Claude only: the owner's cache-warm setting, carried from the settings
     /// file with the startup. Absent means this binding keeps no cache warm.
@@ -135,7 +135,7 @@ impl ExternalProviderLaunchBinding {
             endpoint_id: EndpointId::try_from(provider.canonical_endpoint_id().to_owned())
                 .map_err(|_| "invalid external provider endpoint ID")?,
             label: NonEmptyText::try_from(profile.label.to_owned())?,
-            provider,
+            provider: crate::LaunchProvider::BuiltIn(provider),
             launch: crate::ExternalProviderLaunch {
                 env_policy: Default::default(),
                 persistence_target: acp_client_runtime::ProviderPersistenceTarget::Unspecified,
@@ -150,8 +150,8 @@ impl ExternalProviderLaunchBinding {
     }
 
     #[must_use]
-    pub const fn provider(&self) -> ProviderKind {
-        self.provider
+    pub const fn provider(&self) -> Option<ProviderKind> {
+        self.provider.built_in()
     }
 
     /// The executable a built-in agent's settings entry without one starts.
@@ -161,8 +161,10 @@ impl ExternalProviderLaunchBinding {
     }
 
     #[must_use]
-    pub const fn command_flags(&self) -> (&'static str, &'static str) {
-        crate::built_in_provider_profile::built_in_provider_profile(self.provider).command_flags
+    pub fn command_flags(&self) -> Option<(&'static str, &'static str)> {
+        self.provider().map(|kind| {
+            crate::built_in_provider_profile::built_in_provider_profile(kind).command_flags
+        })
     }
 }
 pub struct BackendSchemaEvidence<'a> {
