@@ -48,6 +48,7 @@ impl CommittedSessionAdmissionApproval {
 
 /// Composes one Fleet runtime with the retained organization features.
 pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
+    pub(crate) harness_mac: Option<Arc<dyn crate::harness_transport::HarnessMacTransport>>,
     pub(crate) direct_messages: Arc<dyn fleet_mail::DirectMessageStore>,
     pub(crate) execution: FleetRuntime<Host, Stores>,
     pub(crate) organization_roster: Option<Arc<dyn fleet_signin::OrganizationRosterRecorder>>,
@@ -111,6 +112,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     ) -> Self {
         Self {
             direct_messages,
+            harness_mac: None,
             execution,
             stamp_store,
             organization_roster: None,

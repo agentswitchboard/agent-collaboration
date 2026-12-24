@@ -315,6 +315,33 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         if let Some(refused) = person_only_refusal(request.as_ref()) {
             return Ok(refused);
         }
+        if let Some(
+            call @ (CentralCall::RegisterMachineHandoffKey(_)
+            | CentralCall::PublishMachineHarnessSnapshot(_)
+            | CentralCall::ReportMachineOnboardingChallenge(_)
+            | CentralCall::SettleMachineOnboardingCeremony(_)
+            | CentralCall::ReportWorkspaceExtensionProjection(_)),
+        ) = request
+        {
+            let _turn = self.execution.take_central_turn_for_admission().await;
+            if !current_socket() {
+                return Ok(TypedCentralCallDispatch::RetiredCarrier);
+            }
+            if let Err(refusal) = self.restore_live_authority_held(attachment).await? {
+                return Ok(TypedCentralCallDispatch::Reply(
+                    DispatchedCentralCall::refused(LinkCallRefusal::AuthorityLapsed {
+                        cause: refusal.close,
+                    }),
+                ));
+            }
+            let service = crate::harness_accounts::HarnessAccounts::new(self);
+            let result = Box::pin(service.handle_harness_machine(&machine, call)).await?;
+            return Ok(TypedCentralCallDispatch::Reply(DispatchedCentralCall {
+                result: Box::new(result),
+                registered_run: None,
+                completion: None,
+            }));
+        }
         if let Some(CentralCall::ReadMachineWorkspaces(envelope)) = request {
             use central_link_protocol::machine_workspaces_rpc::{
                 MachineWorkspace, MachineWorkspacesReply, ReadMachineWorkspacesRpc,

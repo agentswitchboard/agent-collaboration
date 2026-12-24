@@ -1,0 +1,19 @@
+{
+  "skills": [
+    {
+      "name": "demo",
+      "relativeFiles": [
+        {
+          "path": "SKILL.md",
+          "content": "# Demo\n"
+        },
+        {
+          "path": "references/note.txt",
+          "content": "café\n"
+        }
+      ]
+    }
+  ],
+  "canonicalHex": "000000010000000464656d6f0000000200000008534b494c4c2e6d6400000007232044656d6f0a000000137265666572656e6365732f6e6f74652e74787400000006636166c3a90a",
+  "sha512": "e4736b45bf707b53a5ac63019145c038663d939d0cc35ff59ccb428ffceaa8a7d661e6b4b52c85e2a4610ab89c430d0a457ae0c7f6ed3e9adb14c8d65a6b27c2"
+}

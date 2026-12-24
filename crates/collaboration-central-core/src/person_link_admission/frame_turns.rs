@@ -12,8 +12,8 @@ pub(super) fn person_frame_needs_central_turn(frame: &PersonFrame) -> bool {
         | PersonFrame::SetMachineProfilePolicy { .. }
         | PersonFrame::MachineOnboarding { .. }
         | PersonFrame::ReadWorkspaceHarnessUsage { .. }
-        | PersonFrame::WorkspaceExtensions { .. }
-        | PersonFrame::Reply(_)
+        | PersonFrame::WorkspaceExtensions { .. } => true,
+        PersonFrame::Reply(_)
         | PersonFrame::ProtocolViolation { .. }
         | PersonFrame::ListMachines { .. }
         | PersonFrame::ListWorkspaces { .. }

@@ -12,6 +12,9 @@ mod central_object_batches;
 mod engine_alarm_schema;
 #[cfg(test)]
 #[cfg(feature = "test-support")]
+mod harness_accounts;
+#[cfg(test)]
+#[cfg(feature = "test-support")]
 mod kek_ledger_v6;
 #[cfg(test)]
 #[cfg(feature = "test-support")]

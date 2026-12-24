@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod engine;
+mod harness_accounts;
+pub mod harness_transport;
 /// Test support: the engine's alarm-input aggregate, one row of
 /// `(on_grid_due, legacy_due)` in UTC milliseconds or NULL.
 #[cfg(feature = "test-support")]
@@ -16,7 +18,7 @@ pub mod identity_contract;
 pub mod signin_test_observation;
 #[cfg(feature = "test-support")]
 pub mod storage_conformance;
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod storage_secret_scanner;
 
 pub use fleet_machine_login::link_authority::{

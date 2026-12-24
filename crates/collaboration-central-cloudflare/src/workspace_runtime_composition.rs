@@ -96,7 +96,9 @@ impl CentralObject {
             )
             .with_remote_create_transport(remote_create_transport.clone()),
         );
-        let central = central.with_person_approval_transactions(dispatcher.clone());
+        let central = central
+            .with_person_approval_transactions(dispatcher.clone())
+            .with_harness_transport(remote_create_transport.clone());
         #[cfg(not(feature = "test-support"))]
         let central = central.with_link_call_dispatcher(dispatcher);
         #[cfg(feature = "test-support")]

@@ -382,6 +382,12 @@ impl TokioWorkspaceHost {
             self.push_registry.clone(),
             self.clock.clone(),
         ));
+        let machine_transport =
+            Arc::new(workspace_remote_create::NativeRemoteCreateTransport::new(
+                self.push_registry.clone(),
+                self.clock.clone(),
+            ));
+        let central = central.with_harness_transport(machine_transport.clone());
         let dispatcher = Arc::new(
             OrganizationLinkDispatcher::new(
                 NativeSessionTransactions {
@@ -393,12 +399,7 @@ impl TokioWorkspaceHost {
                 ids,
                 fill_session_secret,
             )
-            .with_remote_create_transport(Arc::new(
-                workspace_remote_create::NativeRemoteCreateTransport::new(
-                    self.push_registry.clone(),
-                    self.clock.clone(),
-                ),
-            )),
+            .with_remote_create_transport(machine_transport),
         );
         let central = central.with_person_approval_transactions(dispatcher.clone());
         #[cfg(not(feature = "test-support"))]

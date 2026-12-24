@@ -5,6 +5,10 @@ use central_link_protocol::{
     FreshCorrelationId, MacCallAddress, MacLinkRpc, TypedCallResult,
     session_create_rpc::{CreateSessionTarget, ExecuteCreateSession, ExecuteCreateSessionRpc},
 };
+use central_link_protocol::{MacCall, MacCallKind, harness_accounts_mac_rpc::HarnessMachineTarget};
+use collaboration_central_core::harness_transport::{
+    HarnessAnswer, HarnessMacTransport, TargetUnavailable,
+};
 use collaboration_central_core::{
     REMOTE_CREATE_CALL_TIMEOUT, RemoteCreateExecuteFuture, RemoteCreateLookupFuture,
     RemoteCreateMacTransport, RemoteCreateTransportError, finish_mac_call,
@@ -14,6 +18,38 @@ use fleet_rpc::{CallFailure, Envelope};
 use router_clock::RuntimeClock;
 use std::sync::Arc;
 use workspace_ids::MachineId;
+
+impl HarnessMacTransport for NativeRemoteCreateTransport {
+    fn current(
+        &self,
+        org: &OrganizationId,
+        machine: &MachineId,
+        required: Option<MacCallKind>,
+    ) -> Result<HarnessMachineTarget, TargetUnavailable> {
+        self.registry.harness_target(org, machine, required)
+    }
+    fn send(
+        &self,
+        call: MacCall,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = HarnessAnswer> + Send + '_>> {
+        Box::pin(async move {
+            let address = MacCallAddress::from(&call);
+            let org = address
+                .organization_id()
+                .ok_or(CallFailure::NeverReached)?
+                .clone();
+            let deadline = self
+                .clock
+                .monotonic_now()
+                .after(collaboration_central_core::TYPED_LINK_CALL_TIMEOUT);
+            let correlation = FreshCorrelationId::mint_at(self.clock.now().unix_millis());
+            self.registry
+                .queue_call(&org, correlation, call, address, deadline)?
+                .wait(self.clock.as_ref())
+                .await
+        })
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct NativeRemoteCreateTransport {

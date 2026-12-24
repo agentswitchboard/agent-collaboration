@@ -23,6 +23,14 @@ O1), with a test-only `widgets` schema from `collaboration-central-core`'s
 - `request_pause_seam`: the pause points and write turns — a second request waits
   for the turn and reads the first one's write; a crash at a held point keeps
   exactly what the store had applied.
+- `harness_accounts` exercises the Switchboard harness router below socket
+  admission. Real Central and workspace SQLite files hold enrollment keys,
+  usage snapshots, public ceremony state, and declarative skills. A controlled
+  Mac transport counts deliveries and loses selected answers. The suite checks
+  refusals, stale enrollment, concurrent claims, expiry, restart, page cursors,
+  corrupt rows, ciphertext scans, and query plans with SQLite VM step counts.
+  Run `cargo gc nextest run -p collaboration-central-tokio --features test-support --test integration --success-output final harness_accounts`
+  to include the raw query plans and generated case counts.
 
 Run: `cargo nextest run -p collaboration-central-tokio --features test-support`.
 

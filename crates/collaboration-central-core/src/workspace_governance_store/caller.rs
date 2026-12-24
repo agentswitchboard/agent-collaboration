@@ -19,6 +19,7 @@ pub struct GovernanceCaller {
     person: PersonId,
     permissions: Vec<FleetPermission>,
     second_factor_fresh: bool,
+    passkey_step_up_fresh: bool,
     organization_floor: OrganizationFloor,
     person_floor: PersonFloor,
 }
@@ -37,6 +38,8 @@ impl GovernanceCaller {
             person: connection.person().clone(),
             permissions: connection.permissions().to_vec(),
             second_factor_fresh: connection.has_fresh_second_factor(now_ms),
+            passkey_step_up_fresh: second_factor_window()
+                .is_ok_and(|window| connection.has_fresh_passkey_step_up(now_ms, window.get())),
             organization_floor,
             person_floor,
         }
@@ -57,6 +60,7 @@ impl GovernanceCaller {
             person,
             permissions,
             second_factor_fresh,
+            passkey_step_up_fresh: false,
             organization_floor,
             person_floor,
         }
@@ -76,6 +80,10 @@ impl GovernanceCaller {
 
     pub(crate) fn has_fresh_second_factor(&self) -> bool {
         self.second_factor_fresh
+    }
+
+    pub(crate) fn has_fresh_passkey(&self) -> bool {
+        self.passkey_step_up_fresh
     }
 
     /// The live organization revision, pinned on an Ask-to-Join request.

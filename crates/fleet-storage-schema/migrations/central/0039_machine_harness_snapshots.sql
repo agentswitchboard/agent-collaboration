@@ -55,3 +55,7 @@ CREATE UNIQUE INDEX idx_machine_onboarding_active_single_flight
     WHERE state IN ('pending_challenge', 'challenge_ready', 'envelope_relayed');
 CREATE INDEX idx_machine_onboarding_expiry
     ON machine_onboarding_ceremonies (organization_id, state, expires_at_ms);
+
+CREATE INDEX idx_login_machine_allowances_active_workspace_machine
+    ON login_machine_allowances (workspace_id, machine_id)
+    WHERE state = 'active';

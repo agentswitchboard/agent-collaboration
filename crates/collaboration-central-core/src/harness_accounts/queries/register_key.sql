@@ -1,0 +1,1 @@
+INSERT INTO machine_handoff_keys(key_id,organization_id,machine_id,enrollment_id,kid,ml_dsa_65_public_key_b64,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?7) ON CONFLICT(organization_id,machine_id,enrollment_id) DO NOTHING
