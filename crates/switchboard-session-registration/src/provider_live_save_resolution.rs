@@ -8,6 +8,7 @@ use super::{
 };
 use collaboration_protocol::SessionRef;
 use fleet_identity_protocol::{EndSessionTarget, RouterEndCause};
+use std::time::Duration;
 use switchboard_message_system::RegisteredWorkLink;
 use switchboard_session_store_contracts::{
     ProviderRegistrationAttachment, ProviderRegistrationState, ProviderSessionEnding,
@@ -114,6 +115,8 @@ impl ProviderSessionRegistration {
                 ProviderSessionEnding::Unbound,
             ),
         };
+        let mut retry_link = None;
+        let mut retry_delay = LIVE_REGISTRATION_RETRY;
         loop {
             let current = self.registered_link().ok();
             let enrollment_already_ended = self.exact_enrollment_ended(attachment);
@@ -135,7 +138,16 @@ impl ProviderSessionRegistration {
                 finished = settle => if finished { return Ok(()); },
             }
 
-            let deadline = self.clock.monotonic_now().after(LIVE_REGISTRATION_RETRY);
+            // Compare the actual attempts even if the link changed as the timer fired.
+            let attempted_link = eligible
+                .filter(|link| !enrollment_already_ended && attachment_uses_link(attachment, link));
+            if attempted_link.is_some() && attempted_link == retry_link.as_ref() {
+                retry_delay = (retry_delay * 2).min(Duration::from_secs(60));
+            } else {
+                retry_link = attempted_link.cloned();
+                retry_delay = LIVE_REGISTRATION_RETRY;
+            }
+            let deadline = self.clock.monotonic_now().after(retry_delay);
             let ready = async {
                 match self
                     .calls
@@ -241,3 +253,7 @@ impl ProviderSessionRegistration {
             .is_some_and(|ending| attachment_uses_enrollment(attachment, &ending))
     }
 }
+
+#[cfg(test)]
+#[path = "provider_live_save_resolution_test.rs"]
+mod tests;
