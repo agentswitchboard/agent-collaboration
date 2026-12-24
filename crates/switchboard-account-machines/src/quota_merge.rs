@@ -1,4 +1,4 @@
-use crate::account_block::{has_unexplained_refusal, limited_window};
+use crate::account_block::{can_use_window_reset, has_unexplained_refusal};
 use switchboard_account_contracts::{
     ProfileQuotaHealth, QuotaUpdateKind, QuotaWindow, RateLimitReachedType,
 };
@@ -56,7 +56,9 @@ pub fn merge_quota_health(
     // carries its resets on its windows, so its missing account deadline says nothing.
     merged.reset_at_ms = old.reset_at_ms.max(incoming.reset_at_ms);
     let unexplained = has_unexplained_refusal(old) || has_unexplained_refusal(incoming);
-    let mut refresh = false;
+    let mut refresh = old.rate_limit_reached_type
+        == Some(RateLimitReachedType::UntimedOrdinaryQuota)
+        && incoming.ordinary_usage_allowed == Some(true);
     if old.ordinary_usage_allowed == Some(false) {
         refresh |= incoming.ordinary_usage_allowed == Some(true);
         merged.ordinary_usage_allowed = Some(false);
@@ -80,15 +82,15 @@ pub fn merge_quota_health(
         refresh = true;
         merged.rate_limit_reached_type = old.rate_limit_reached_type;
     }
-    // An unexplained refusal never inherits another refusal's expiry: neither its
-    // account deadline, nor a windowed limit that would answer for both.
+    // An unexplained refusal never inherits another refusal's account or window reset.
     if unexplained {
         merged.reset_at_ms = None;
-        if merged
-            .rate_limit_reached_type
-            .is_some_and(|limit| limited_window(limit).is_some())
+        if merged.spend_control_reached != Some(true)
+            && merged
+                .rate_limit_reached_type
+                .is_some_and(can_use_window_reset)
         {
-            merged.rate_limit_reached_type = Some(RateLimitReachedType::OrdinaryQuotaReached);
+            merged.rate_limit_reached_type = Some(RateLimitReachedType::UntimedOrdinaryQuota);
         }
     }
     for previous in &old.windows {

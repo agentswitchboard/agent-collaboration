@@ -119,6 +119,8 @@ pub enum RateLimitReachedType {
     ModelBucket,
     AccountQuota,
     OrdinaryQuotaReached,
+    /// Ordinary quota may use credits, but only a healthy full read ends this refusal.
+    UntimedOrdinaryQuota,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

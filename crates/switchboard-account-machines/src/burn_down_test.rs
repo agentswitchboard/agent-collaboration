@@ -566,6 +566,8 @@ fn credit_reserve_follows_only_active_limits_after_floor_and_account_checks() {
             "weekly reset",
             "short reset",
             "named reset",
+            "untimed ordinary",
+            "untimed with floor",
             "undated",
             "empty paid",
             "empty free",
@@ -586,16 +588,17 @@ fn credit_reserve_follows_only_active_limits_after_floor_and_account_checks() {
             let min = u32::from(bps);
             let short = window(300, 0, reset);
             let weekly = window(10080, 0, reset);
-            let limit = match case.draw(gs::integers::<u8>().max_value(7)) {
-                0 => Some(Limit::SpendLimit),
-                1 => Some(Limit::ModelBucket),
-                2 => Some(Limit::AccountQuota),
-                3 => Some(Limit::ShortWindow),
-                4 => Some(Limit::WeeklyWindow),
-                5 => Some(Limit::RollingWindow),
-                6 => Some(Limit::OrdinaryQuotaReached),
-                _ => None,
-            };
+            let limit = case.draw(gs::sampled_from(vec![
+                Some(Limit::SpendLimit),
+                Some(Limit::ModelBucket),
+                Some(Limit::AccountQuota),
+                Some(Limit::ShortWindow),
+                Some(Limit::WeeklyWindow),
+                Some(Limit::RollingWindow),
+                Some(Limit::OrdinaryQuotaReached),
+                Some(Limit::UntimedOrdinaryQuota),
+                None,
+            ]));
             let spend = case.draw(gs::booleans());
             let refused = case.draw(gs::booleans());
             for (label, windows, signal, control, ordinary) in [
@@ -662,10 +665,19 @@ fn credit_reserve_follows_only_active_limits_after_floor_and_account_checks() {
                 ),
                 ("signals", vec![short, weekly], limit, spend, refused),
                 ("no windows", vec![], limit, spend, refused),
+                (
+                    "untimed with floor",
+                    vec![short, window(10080, min + 1, reset + 2)],
+                    Some(Limit::UntimedOrdinaryQuota),
+                    false,
+                    refused,
+                ),
             ] {
                 let mut q = ProfileQuotaHealth {
                     windows,
                     rate_limit_reached_type: signal,
+                    // Even an explicit account deadline cannot release an untimed refusal.
+                    reset_at_ms: (label == "untimed with floor").then_some(reset),
                     spend_control_reached: Some(control),
                     ordinary_usage_allowed: Some(!ordinary),
                     ..Default::default()
@@ -676,7 +688,15 @@ fn credit_reserve_follows_only_active_limits_after_floor_and_account_checks() {
                         signal,
                         Some(Limit::SpendLimit | Limit::ModelBucket | Limit::AccountQuota)
                     );
-                    let timed = signal.is_some() && !hard && !q.windows.is_empty();
+                    let timed = matches!(
+                        signal,
+                        Some(
+                            Limit::ShortWindow
+                                | Limit::WeeklyWindow
+                                | Limit::RollingWindow
+                                | Limit::OrdinaryQuotaReached
+                        )
+                    ) && !q.windows.is_empty();
                     let exhausted = q.windows.iter().any(|w| {
                         w.resets_at_ms.is_none_or(|t| t > now)
                             && (w.used_percent() == 100 || w.remaining_basis_points() == 0)
@@ -779,6 +799,10 @@ fn credit_reserve_follows_only_active_limits_after_floor_and_account_checks() {
                         }
                     }
                     reach.mark(edge);
+                    if label == "signals" && signal == Some(Limit::UntimedOrdinaryQuota) && !control
+                    {
+                        reach.mark("untimed ordinary");
+                    }
                     if !matches!(label, "empty" | "signals" | "no windows") {
                         reach.mark(label);
                     }

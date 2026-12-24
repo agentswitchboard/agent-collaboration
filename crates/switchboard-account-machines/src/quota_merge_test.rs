@@ -1,8 +1,14 @@
 use super::*;
-use crate::test_support::campaign;
+use crate::account_block::{AccountBlock, account_block};
+use crate::{CapacityTier, assess_burn_down, test_support::campaign};
+use CreditUsagePolicy::{Allow, Disallow};
 use QuotaUpdateKind as Kind;
+use RateLimitReachedType as Limit;
 use hegel::generators as gs;
-use switchboard_account_contracts::{BucketQuotaHealth, RateLimitReachedType};
+use switchboard_account_contracts::{
+    BucketQuotaHealth, CreditBalance, CreditUsagePolicy, CreditsSummary,
+    ProfileIneligibilityReason as Reason, RateLimitReachedType,
+};
 
 fn sample(used: u8, at: i64) -> ProfileQuotaHealth {
     let windows = [300, 10080]
@@ -258,9 +264,6 @@ fn each_independent_summary_signal_requires_its_own_refresh() {
 
 #[test]
 fn sparse_refusal_keeps_one_credit_observation_until_explicit_replacement() {
-    use switchboard_account_contracts::{
-        CreditBalance, CreditUsagePolicy, CreditsSummary, ProfileIneligibilityReason,
-    };
     let unlimited = ProfileQuotaHealth {
         observed_at_ms: 4,
         credits_unlimited: Some(true),
@@ -294,7 +297,7 @@ fn sparse_refusal_keeps_one_credit_observation_until_explicit_replacement() {
     assert_eq!(merged.credits_summary(), amount);
     assert_eq!(
         crate::burn_down::uses_credit_reserve(&merged, None, CreditUsagePolicy::Disallow, 5),
-        Err(ProfileIneligibilityReason::CreditsBlockedByPolicy)
+        Err(Reason::CreditsBlockedByPolicy)
     );
     assert_eq!(sparse(&merged, &unlimited), merged);
     let depleted = ProfileQuotaHealth {
@@ -318,5 +321,314 @@ fn sparse_refusal_keeps_one_credit_observation_until_explicit_replacement() {
     assert_eq!(
         sparse(&hard, &refusal).rate_limit_reached_type,
         Some(RateLimitReachedType::SpendLimit)
+    );
+}
+
+fn selected_tier(
+    quota: &ProfileQuotaHealth,
+    policy: CreditUsagePolicy,
+    now: i64,
+) -> Result<CapacityTier, Reason> {
+    assess_burn_down(
+        Some(quota),
+        None,
+        policy,
+        Default::default(),
+        &Default::default(),
+        None,
+        now,
+    )
+    .map(|capacity| capacity.tier)
+}
+
+fn dated_refusal(limit: Limit, reset: i64) -> ProfileQuotaHealth {
+    let minutes = if limit == Limit::WeeklyWindow {
+        10_080
+    } else if limit == Limit::RollingWindow {
+        2880
+    } else {
+        300
+    };
+    ProfileQuotaHealth {
+        rate_limit_reached_type: Some(limit),
+        windows: vec![QuotaWindow::from_minutes(minutes, 100, Some(reset)).unwrap()],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn standing_ordinary_refusals_never_borrow_a_later_window_reset() {
+    const RESET: i64 = 1_000_000;
+    let codex = ProfileQuotaHealth {
+        ordinary_usage_allowed: Some(false),
+        windows: vec![QuotaWindow::from_minutes(300, 10, Some(RESET)).unwrap()],
+        ..Default::default()
+    };
+    let undated = ProfileQuotaHealth {
+        rate_limit_reached_type: Some(Limit::ShortWindow),
+        ..Default::default()
+    };
+    let untyped = ProfileQuotaHealth {
+        ordinary_usage_allowed: Some(false),
+        ..Default::default()
+    };
+    for standing in [codex, undated, untyped] {
+        let no_credits = if standing.ordinary_usage_allowed == Some(false) {
+            Reason::OrdinaryUsageDisallowed
+        } else {
+            Reason::RateLimitReached
+        };
+        for limit in [
+            Limit::OrdinaryQuotaReached,
+            Limit::ShortWindow,
+            Limit::WeeklyWindow,
+            Limit::RollingWindow,
+        ] {
+            let dated = dated_refusal(limit, RESET);
+            for (first, second) in [(&standing, &dated), (&dated, &standing)] {
+                for paid in [true, false] {
+                    let mut old = first.clone();
+                    old.credits_availability = paid.then(|| CreditsSummary::Limited {
+                        balance: CreditBalance::new("58395").unwrap(),
+                    });
+                    let (merged, _) =
+                        merge_quota_health(Some(&old), second, Kind::SparseIncremental);
+                    for now in [RESET - 1, RESET, RESET + 1, i64::MAX] {
+                        assert_eq!(
+                            selected_tier(&merged, Disallow, now),
+                            Err(if paid {
+                                Reason::CreditsBlockedByPolicy
+                            } else {
+                                no_credits
+                            }),
+                            "{merged:?} at {now}"
+                        );
+                        assert_eq!(
+                            selected_tier(&merged, Allow, now),
+                            if paid {
+                                Ok(CapacityTier::CreditReserve)
+                            } else {
+                                Err(no_credits)
+                            }
+                        );
+                    }
+                    assert!(has_unexplained_refusal(&merged));
+                    assert_eq!(account_block(&merged), AccountBlock::Untimed);
+                    assert_eq!(
+                        merged.rate_limit_reached_type,
+                        Some(Limit::UntimedOrdinaryQuota)
+                    );
+                    assert_sparse_recovery_needs_full_read(merged, RESET);
+                }
+            }
+        }
+    }
+}
+
+fn assert_sparse_recovery_needs_full_read(mut current: ProfileQuotaHealth, reset: i64) {
+    let mut renewed = dated_refusal(Limit::ShortWindow, reset);
+    renewed.reset_at_ms = Some(reset);
+    renewed.ordinary_usage_allowed = Some(true);
+    for patch in [renewed, ProfileQuotaHealth::default()] {
+        let (next, effects) = merge_quota_health(Some(&current), &patch, Kind::SparseIncremental);
+        assert_eq!(effects, [AccountHealthEffect::RefreshRateLimits]);
+        assert_eq!(
+            next.rate_limit_reached_type,
+            Some(Limit::UntimedOrdinaryQuota)
+        );
+        assert_eq!(next.reset_at_ms, None);
+        assert_eq!(account_block(&next), AccountBlock::Untimed);
+        current = next;
+    }
+    let healthy = healthy_read();
+    let (partial, _) = merge_quota_health(
+        Some(&current),
+        &ProfileQuotaHealth {
+            spend_control_reached: None,
+            ..healthy.clone()
+        },
+        Kind::AuthoritativeFull,
+    );
+    assert_eq!(account_block(&partial), AccountBlock::Untimed);
+    let (recovered, effects) =
+        merge_quota_health(Some(&partial), &healthy, Kind::AuthoritativeFull);
+    assert_eq!(recovered, healthy);
+    assert!(effects.is_empty());
+}
+
+fn healthy_read() -> ProfileQuotaHealth {
+    ProfileQuotaHealth {
+        ordinary_usage_allowed: Some(true),
+        spend_control_reached: Some(false),
+        windows: [300, 2880, 10_080]
+            .map(|m| QuotaWindow::from_minutes(m, 0, None).unwrap())
+            .into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn workspace_refusals_always_outrank_ordinary_credit_reserve() {
+    for (limit, spend_control, reason) in [
+        (Limit::AccountQuota, false, Reason::RateLimitReached),
+        (Limit::SpendLimit, false, Reason::RateLimitReached),
+        (Limit::ModelBucket, false, Reason::RateLimitReached),
+        (Limit::SpendLimit, true, Reason::SpendControlReached),
+    ] {
+        let hard = ProfileQuotaHealth {
+            rate_limit_reached_type: Some(limit),
+            spend_control_reached: Some(spend_control),
+            credits_availability: Some(CreditsSummary::Unlimited),
+            ..Default::default()
+        };
+        for window in [Limit::OrdinaryQuotaReached, Limit::ShortWindow] {
+            let dated = dated_refusal(window, 20);
+            for (old, incoming) in [(&hard, &dated), (&dated, &hard)] {
+                let (merged, _) = merge_quota_health(Some(old), incoming, Kind::SparseIncremental);
+                assert_eq!(merged.rate_limit_reached_type, Some(limit));
+                assert_eq!(selected_tier(&merged, Allow, 20), Err(reason));
+            }
+        }
+    }
+}
+
+fn draw_reading(case: &hegel::TestCase, reset: i64) -> ProfileQuotaHealth {
+    let mut windows = Vec::new();
+    for minutes in [300, 2880, 10_080] {
+        if case.draw(gs::booleans()) {
+            let used = if case.draw(gs::booleans()) {
+                100
+            } else {
+                case.draw(gs::integers::<u8>().max_value(99))
+            };
+            let deadline = case.draw(gs::sampled_from(vec![None, Some(reset), Some(reset + 1)]));
+            windows.push(QuotaWindow::from_minutes(minutes, used, deadline).unwrap());
+        }
+    }
+    ProfileQuotaHealth {
+        windows,
+        rate_limit_reached_type: case.draw(gs::sampled_from(vec![
+            None,
+            Some(Limit::ShortWindow),
+            Some(Limit::WeeklyWindow),
+            Some(Limit::RollingWindow),
+            Some(Limit::OrdinaryQuotaReached),
+            Some(Limit::UntimedOrdinaryQuota),
+            Some(Limit::SpendLimit),
+            Some(Limit::ModelBucket),
+            Some(Limit::AccountQuota),
+        ])),
+        ordinary_usage_allowed: case.draw(gs::optional(gs::booleans())),
+        spend_control_reached: case.draw(gs::optional(gs::booleans())),
+        reset_at_ms: case.draw(gs::booleans()).then_some(reset),
+        ..Default::default()
+    }
+}
+
+// Guarantee the premise independently of Switchboard's classification of the pair.
+fn draw_standing_refusal(case: &hegel::TestCase, reset: i64) -> ProfileQuotaHealth {
+    let mut reading = draw_reading(case, reset);
+    reading.reset_at_ms = None;
+    if reading.rate_limit_reached_type.is_none() {
+        reading.ordinary_usage_allowed = Some(false);
+    } else if case.draw(gs::booleans()) {
+        reading.windows.clear();
+    } else {
+        reading.windows.retain(|w| w.window_minutes != 300);
+        reading
+            .windows
+            .push(QuotaWindow::from_minutes(300, 100, None).unwrap());
+    }
+    reading
+}
+
+#[test]
+fn sparse_merges_preserve_standing_refusals_until_full_recovery() {
+    campaign(
+        &[
+            "standing first",
+            "standing second",
+            "workspace",
+            "spend control",
+            "paid",
+            "dated window",
+            "account deadline",
+            "full recovery",
+        ],
+        |case, reach| {
+            let reset = case.draw(gs::integers::<i64>().min_value(1).max_value(i64::MAX - 1));
+            let standing = draw_standing_refusal(case, reset);
+            let dated = case.draw(gs::booleans());
+            let other = if dated {
+                let limit = case.draw(gs::sampled_from(vec![
+                    Limit::OrdinaryQuotaReached,
+                    Limit::ShortWindow,
+                    Limit::WeeklyWindow,
+                    Limit::RollingWindow,
+                ]));
+                dated_refusal(limit, reset)
+            } else {
+                draw_reading(case, reset)
+            };
+            assert!(has_unexplained_refusal(&standing));
+            let pair = [&standing, &other];
+            let spend = pair.iter().any(|q| q.spend_control_reached == Some(true));
+            let workspace = pair.iter().any(|q| {
+                matches!(
+                    q.rate_limit_reached_type,
+                    Some(Limit::AccountQuota | Limit::SpendLimit | Limit::ModelBucket)
+                )
+            });
+            let (expected, label) = if spend {
+                (Err(Reason::SpendControlReached), "spend control")
+            } else if workspace {
+                (Err(Reason::RateLimitReached), "workspace")
+            } else {
+                (Ok(CapacityTier::CreditReserve), "paid")
+            };
+            for (first, second, order) in [
+                (&standing, &other, "standing first"),
+                (&other, &standing, "standing second"),
+            ] {
+                let old = ProfileQuotaHealth {
+                    credits_availability: Some(CreditsSummary::Unlimited),
+                    ..first.clone()
+                };
+                let (merged, _) = merge_quota_health(Some(&old), second, Kind::SparseIncremental);
+                assert_eq!(merged.reset_at_ms, None);
+                assert!(has_unexplained_refusal(&merged));
+                assert_eq!(account_block(&merged), AccountBlock::Untimed);
+                for now in [reset, i64::MAX] {
+                    assert_eq!(
+                        selected_tier(&merged, Disallow, now),
+                        Err(expected.err().unwrap_or(Reason::CreditsBlockedByPolicy))
+                    );
+                    assert_eq!(selected_tier(&merged, Allow, now), expected);
+                }
+                reach.mark(order);
+                reach.mark(label);
+                if dated && !spend && !workspace {
+                    assert_eq!(
+                        merged.rate_limit_reached_type,
+                        Some(Limit::UntimedOrdinaryQuota)
+                    );
+                    reach.mark("dated window");
+                }
+                if other.reset_at_ms.is_some() {
+                    reach.mark("account deadline");
+                }
+                let healthy = healthy_read();
+                let (cleared, effects) =
+                    merge_quota_health(Some(&merged), &healthy, Kind::AuthoritativeFull);
+                assert_eq!(cleared, healthy);
+                assert!(effects.is_empty());
+                assert_eq!(account_block(&cleared), AccountBlock::Open);
+                assert_eq!(
+                    selected_tier(&cleared, Disallow, reset),
+                    Ok(CapacityTier::Normal)
+                );
+                reach.mark("full recovery");
+            }
+        },
     );
 }

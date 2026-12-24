@@ -308,6 +308,106 @@ async fn fm3_included_quota_and_credits_reach_both_audiences() {
     }
 }
 
+#[tokio::test]
+async fn fm3_window_reset_cannot_clear_a_standing_codex_refusal() {
+    use CreditUsagePolicy::{Allow, Disallow};
+    use QuotaUpdateKind::{AuthoritativeFull, SparseIncremental};
+
+    let f = Fixture::new().await;
+    let runtime = f.runtime(Events::default()).await;
+    let ctrl = runtime.controller();
+    let req = f.request(&[]);
+    let id = key(3);
+    ctrl.store().save_profile(&f.profile(3)).await.unwrap();
+    let full = r#"{"ordinaryUsageAllowed":false,"rateLimits":{
+        "primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":1000},
+        "credits":{"hasCredits":true,"unlimited":false,"balance":"58395"}}}"#;
+    let sparse = r#"{"rateLimits":{"rateLimitReachedType":"rate_limit_reached",
+        "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":1000}}}"#;
+    let standing = map_rate_limits_read(serde_json::from_str(full).unwrap(), 100).unwrap();
+    assert_eq!(standing.ordinary_usage_allowed, Some(false));
+    assert_eq!(standing.rate_limit_reached_type, None);
+    ctrl.observe_quota(&req, id, standing, AuthoritativeFull, false)
+        .await
+        .unwrap();
+    f.clock.advance(Duration::from_millis(1)).unwrap();
+    let dated = map_rate_limits_updated(serde_json::from_str(sparse).unwrap(), 101).unwrap();
+    assert_eq!(
+        dated.rate_limit_reached_type,
+        Some(RateLimitReachedType::OrdinaryQuotaReached)
+    );
+    ctrl.observe_quota(&req, id, dated, SparseIncremental, false)
+        .await
+        .unwrap();
+    let merged = ctrl.quota_health(id).unwrap().unwrap();
+    assert_eq!(merged.ordinary_usage_allowed, Some(false));
+    assert_eq!(
+        merged.windows,
+        [QuotaWindow::from_minutes(300, 100, Some(1_000_000)).unwrap()]
+    );
+
+    for (step, now) in [(999_898, 999_999), (1, 1_000_000), (1_000, 1_001_000)] {
+        f.clock.advance(Duration::from_millis(step)).unwrap();
+        let refused = ctrl.select_for_new_session(&req).await;
+        assert!(
+            matches!(refused,
+                Err(ControllerError::Selection(SelectionError::NoHealthyProfile {
+                    per_profile_reasons, ..
+                })) if per_profile_reasons.get(&id) == Some(&Reason::CreditsBlockedByPolicy)
+            ),
+            "expected a credit policy refusal at {now}"
+        );
+
+        runtime.set_credit_usage_policy(id, Allow).await.unwrap();
+        let snapshot = runtime
+            .pool_status_snapshot(&f.scope, &f.owner, None)
+            .await
+            .unwrap();
+        assert_eq!(snapshot.observed_at_ms, now);
+        let row = snapshot.profiles.first().unwrap();
+        assert_eq!(
+            row.credits_summary,
+            CreditsSummary::Limited {
+                balance: CreditBalance::new("58395").unwrap(),
+            }
+        );
+        let capacity = assess_burn_down(
+            ctrl.quota_health(id).unwrap().as_ref(),
+            row.weekly_quota_floor_bps,
+            row.credit_policy,
+            row.load,
+            &Default::default(),
+            None,
+            now,
+        )
+        .unwrap();
+        assert_eq!(capacity.tier, CapacityTier::CreditReserve);
+        assert_eq!(
+            ctrl.select_for_new_session(&req)
+                .await
+                .unwrap()
+                .profile_id(),
+            id
+        );
+        runtime.set_credit_usage_policy(id, Disallow).await.unwrap();
+    }
+
+    let healthy = r#"{"ordinaryUsageAllowed":true,"rateLimits":{"spendControlReached":false,
+        "primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":19000}}}"#;
+    let read = map_rate_limits_read(serde_json::from_str(healthy).unwrap(), 1_001_000).unwrap();
+    ctrl.observe_quota(&req, id, read.clone(), AuthoritativeFull, false)
+        .await
+        .unwrap();
+    assert_eq!(ctrl.quota_health(id).unwrap(), Some(read));
+    assert_eq!(
+        ctrl.select_for_new_session(&req)
+            .await
+            .unwrap()
+            .profile_id(),
+        id
+    );
+}
+
 const CHILD_SOCKET: &str = "SWITCHBOARD_FM2_SOCKET";
 
 async fn serve_managed_canaries(socket: std::ffi::OsString) {
