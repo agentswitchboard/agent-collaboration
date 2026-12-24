@@ -308,10 +308,11 @@ Apply the reference checklists at `<merge-base>` to the affected paths.
   asks straight up the approval tree.
 - **Upgrades keep existing data.** Per `AGENTS.md` ("Upgrades And Existing
   Data"): a migration or stricter stored-row read that drops, hides or locks out
-  existing rows is Blocking, and so is one without a test on a store filled as
-  the last production release leaves it. An edited shipped migration is
-  Blocking. So is a list that one missing or unreadable record can fail. An
-  empty-store run alone proves none of this.
+  existing rows is Blocking unless the owner approved that exact removal, and so
+  is one without a test on a store filled as the last production release leaves
+  it. An edited shipped migration is Blocking. So is a display list that one
+  missing or unreadable record can fail. An empty-store run alone proves none of
+  this.
 - **No stand-ins & three-surface hygiene.** Per `AGENTS.md` ("Where This
   Repository Is Going"): zero backward-compatibility shims or old request forms,
   zero readers or migrations for `0.1.125` data, zero stand-ins for decided

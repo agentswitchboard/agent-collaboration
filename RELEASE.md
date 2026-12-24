@@ -82,7 +82,7 @@ Private cloud Workers follow their owning private repository's deployment proced
 
 ## 1. Cross-Repo Compatibility & Expand-Before-Contract Gate (Mandatory Before Staging)
 
-> **Existing data (`AGENTS.md`, `Upgrades And Existing Data`):** production holds the owner's real data, so every check below applies to every release. Before each Central deploy or Router release, record the counts and ids of the oldest and newest threads, posts, messages and sessions through the public reads, never their contents. Read the same items afterwards and compare. The release's risk list names what could happen to existing data, or says why nothing can.
+> **Existing data (`AGENTS.md`, `Upgrades And Existing Data`):** production holds the owner's real data, so the checks below apply to every release that touches their target. Before a Central deploy or a Router restart onto new code, record the counts and ids of the oldest and newest threads, posts, messages and sessions through the public reads, never their contents. Read the same items once the new code is running and compare. Until it runs, record that check as pending. The release's risk list names what could happen to existing data, or says why nothing can.
 
 Because `switchboard` decodes Central person-link replies with `z.strictObject` (unknown fields are treated as `protocol-violation`), **producer and consumer releases must be compatibility-checked together** before touching staging or production:
 

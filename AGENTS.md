@@ -144,52 +144,39 @@ The new system has held the owner's real sessions, messages, threads and
 workspaces since 30 November 2026 (v0.1.174). Treat every store it writes as
 live, on the Mac and in Central.
 
-- **Upgrades keep existing data.** A migration never drops, hides or locks out
-  existing rows. Move what they hold first. If data really has to go, the owner
-  approves that exact removal beforehand.
+- **Upgrades keep existing data.** A migration doesn't drop, hide or lock out
+  existing rows unless the owner approved that exact removal beforehand. Move
+  what they hold first.
 - **Prove it on a filled store.** Test every migration and every stricter read
   of a stored row. Fill the store as the last production release leaves it,
   using the migrations that release shipped, then upgrade it and read the rows
   back through the real reader. When one store names records in another, such as
   a thread's creator, fill and upgrade both.
 - **Never edit a migration that has shipped.** Add a new one.
-- **One bad record never hides the rest.** A list shows what it can read and logs
-  what it can't. Permission checks still refuse.
-- **The clean start was one time only.** It covered the move off 0.1.125. Nothing
-  reads or migrates 0.1.125 data, and that is never a reason to skip a rule
-  above.
-- The owner's words, 24 December 2026: "I need sessions to be durable, and
-  messages and threads or workspaces to be this way too".
+- **One bad record doesn't hide the good ones on display.** Return the rows that
+  can be read, and report or log the ones that can't. Never use incomplete data
+  to allow an action or to restore unsafe state.
+- Data from 0.1.125 is not read or migrated. That was one move, finished on
+  30 November 2026.
 
 ## Where This Repository Is Going
 
-- The Router, central and sign-in are one new system. In it, every Router
-  enrolls with central, nothing works without central, and a session is named by
-  machine id and session id everywhere.
-- Wires and doors change once. The old form is refused with a message that says
-  what to send. No backward compatibility, no shim, no flag. [RELEASE.md](RELEASE.md)
-  sets the deploy order that keeps running parts working together.
-- No stand-in for a system the owner has decided on. When work needs something
-  that is decided and not yet built (the approval system, sessions in central,
-  session secrets), build that thing's first complete component and hold the
-  step that depends on it. Do not invent an interim rule that lets the step
-  work without it, and do not ask the owner to choose among such rules. Build
-  by components; each component is complete.
-- A call that shows no proof of who it is does nothing on its own. What needs
-  the owner's say goes through the approval system. Nothing is deployed until
-  the approval system is done with central.
-- The approval system is built whole: the request and its lifecycle, central's
-  store, the link, the owner's signed-in way to answer, the Mac's half,
-  delegates and pass-on, attached clients, and questions. Building it by
-  components sets the order of the work; it does not make a smaller system
-  acceptable. No part of it is replaced by a question to the owner about doing
-  less, and nothing that depends on approvals is served until the whole system
-  is done with central.
-- The owner's words, 22 November 2026: "I kept saying cut over, what did you
-  carry over?"; "Just build the approval system or some part to fit. Please
-  don't do shortcuts"; "Don't repeat same mistakes with keeping old stuff and
-  worrying about backward compatibility"; "Build the whole thing". They were
-  about leaving 0.1.125 behind, not about data the new system holds.
+- The Router, central and sign-in are one system. Every Router enrolls with
+  central, and a session is named by machine id and session id everywhere.
+- Overlapping versions stay compatible during a rollout, in the order
+  [RELEASE.md](RELEASE.md) sets. After that, retired request forms are refused
+  with a message that says what to send.
+- Build the system the owner decided on. Don't ship an interim rule in its place.
+- A call that shows no proof of who it is does nothing on its own. What needs the
+  owner's say goes through the approval system.
+
+## Writing Down What The Owner Said
+
+- Record an owner's answer with its scope: what it was about, and when it ends.
+  An answer about one move, one release or one bug is not a standing rule.
+- It becomes a rule in this file only when the owner says it is one.
+- An owner's ruling stays open until its change is on `main` and seen working. If
+  the work is parked, tell the owner that day.
 
 ## Release And Homebrew Distribution
 
