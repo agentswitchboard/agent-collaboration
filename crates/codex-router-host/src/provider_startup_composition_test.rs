@@ -114,6 +114,7 @@ async fn managed_cursor_keeps_the_resolved_executable_when_the_launch_path_chang
                 owner_person_id: owner.clone(),
             },
             admin_status: ProfileAdminStatus::Enabled,
+            credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
             weekly_quota_floor_bps: None,
             created_at_ms: 10,
             updated_at_ms: 10,

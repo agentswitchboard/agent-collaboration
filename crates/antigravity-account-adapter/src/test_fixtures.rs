@@ -38,6 +38,7 @@ pub(crate) fn personal(seed: u8, owner: u8) -> AccountProfile {
             owner_person_id: person(owner),
         },
         admin_status: ProfileAdminStatus::Enabled,
+        credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
         weekly_quota_floor_bps: None,
         created_at_ms: 1,
         updated_at_ms: 1,

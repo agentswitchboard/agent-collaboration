@@ -162,7 +162,9 @@ fn absolute_parent_alias_is_allowed_only_above_the_managed_chain() {
     let parent = temp.path().join("real");
     fs::create_dir(&parent).unwrap();
     let alias = temp.path().join("alias");
-    symlink(&parent, &alias).unwrap();
+    // A temporary root can itself use a macOS volume alias. Keep sibling links local.
+    symlink(parent.file_name().unwrap(), &alias).unwrap();
+    assert!(alias.is_dir());
     let root = alias.join("state");
     assert!(root.is_absolute());
     let homes = CodexHomeManager::new(root.clone(), alias.join("default"), vec![]);
@@ -187,7 +189,8 @@ fn absolute_parent_alias_is_allowed_only_above_the_managed_chain() {
     ] {
         let saved = path.with_extension("saved");
         fs::rename(&path, &saved).unwrap();
-        symlink(&saved, &path).unwrap();
+        symlink(saved.file_name().unwrap(), &path).unwrap();
+        assert!(path.exists(), "the redirected target must exist: {path:?}");
         assert!(homes.prepare_profile_home(&account).is_err(), "{path:?}");
         assert!(homes.remove_profile_home(&account).is_err(), "{path:?}");
         if path != root.join("s") {

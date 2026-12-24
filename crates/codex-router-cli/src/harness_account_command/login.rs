@@ -8,13 +8,21 @@ use codex_native_integration::CodexPaths;
 use router_clock::timeout;
 use std::{io::Write, path::PathBuf, process::Stdio, time::Duration};
 use switchboard_account_contracts::{
-    AccountDirectoryLockPort, AccountProfileId, CeremonyId, DoorEpoch, HarnessAccountAdapter,
-    LaunchMode, OnboardingChallenge, ProfileHomeKind,
+    AccountDirectoryLockPort, AccountProfileId, CeremonyId, CredentialClass, DoorEpoch, LaunchMode,
+    OnboardingChallenge, ProfileHomeKind,
 };
 use tokio::process::Command;
 
 const DEVICE_CODE_LIFETIME: Duration = Duration::from_secs(900);
 const STARTUP_BUDGET: Duration = Duration::from_secs(20);
+
+fn apply_login_environment(command: &mut Command, spec: &codex_account_adapter::CodexLaunchSpec) {
+    command
+        .envs(spec.environment.iter().map(|(name, value)| (name, value)))
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("OPENAI_BASE_URL")
+        .env_remove("CODEX_API_KEY");
+}
 
 impl Accounts {
     pub(super) async fn login(
@@ -27,6 +35,9 @@ impl Accounts {
         let profile = self.profile(id).await?;
         if profile.home == ProfileHomeKind::DefaultHome {
             return Err(Error::DefaultHomeDisabled);
+        }
+        if !matches!(profile.credential, CredentialClass::Personal { .. }) {
+            return Err(Error::LoginFailed);
         }
         let homes = CodexHomeManager::for_router_root(&self.root, self.default_home.clone())?;
         let _lock = homes.lock_directory(&profile).await?;
@@ -45,20 +56,23 @@ impl Accounts {
             homes,
             connector,
             self.clock.clone(),
-            executable,
+            executable.clone(),
             false,
             DEVICE_CODE_LIFETIME,
         );
         let epoch = DoorEpoch::initial().next().ok_or(Error::LoginFailed)?;
-        let spec = adapter
-            .launch_spec(&profile, epoch, LaunchMode::Create)
-            .await?;
-        let mut child = Command::new(&spec.executable)
+        // Device login bootstraps the isolated personal home before a session exists.
+        let spec = codex_account_adapter::build_launch_spec(
+            &executable,
+            &home,
+            epoch,
+            LaunchMode::Create,
+            false,
+        );
+        let mut command = Command::new(&spec.executable);
+        apply_login_environment(&mut command, &spec);
+        let mut child = command
             .args(spec.arguments)
-            .envs(spec.environment)
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("OPENAI_BASE_URL")
-            .env_remove("CODEX_API_KEY")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -144,3 +158,7 @@ impl Accounts {
         .map_err(|_| Error::Timeout)?
     }
 }
+
+#[cfg(test)]
+#[path = "login_test.rs"]
+mod tests;

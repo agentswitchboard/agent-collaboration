@@ -1,8 +1,11 @@
+#[path = "pool_status.rs"]
+mod pool_status;
 use crate::{
     exhaustion_episodes::ExhaustionEpisodeTracker,
     pool::{AccountAdapterRegistry, PoolRequest, RuntimeStatus, loads},
     session_reservation::{Balancer, PendingSessionReservation, ReservationGuard, SharedBalancer},
 };
+use pool_status::CachedRuntime;
 use router_clock::RuntimeClock;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -57,6 +60,8 @@ pub struct AccountController<Store, Pins, Hooks, Adapters> {
     adapters: Adapters,
     balancer: SharedBalancer,
     health: Mutex<BTreeMap<AccountProfileId, AccountHealth>>,
+    runtime: Mutex<BTreeMap<AccountProfileId, CachedRuntime>>,
+    snapshot_revision: tokio::sync::Mutex<u64>,
     episodes: ExhaustionEpisodeTracker,
     estimator: QuotaRunRateEstimator,
 }
@@ -86,6 +91,8 @@ impl<
             adapters,
             balancer: SharedBalancer::default(),
             health: Mutex::default(),
+            runtime: Mutex::default(),
+            snapshot_revision: tokio::sync::Mutex::default(),
             episodes: ExhaustionEpisodeTracker::default(),
             estimator: QuotaRunRateEstimator::new(freshness_window_ms),
         }
@@ -147,6 +154,16 @@ impl<
     ) -> Result<(), ControllerError> {
         let floor = bps.map(WeeklyQuotaFloorBps::try_from).transpose()?;
         Ok(self.store.set_weekly_floor(id, floor, self.now()).await?)
+    }
+    pub async fn set_credit_usage_policy(
+        &self,
+        id: AccountProfileId,
+        policy: switchboard_account_contracts::CreditUsagePolicy,
+    ) -> Result<(), ControllerError> {
+        Ok(self
+            .store
+            .set_credit_usage_policy(id, policy, self.now())
+            .await?)
     }
     pub async fn set_admin_status(
         &self,
@@ -248,24 +265,19 @@ impl<
                 }
             }
         }
-        Ok(SelectionCandidate {
-            profile_id: id,
-            harness: profile.harness,
-            label: profile.label,
-            credential: profile.credential,
-            admin_status: profile.admin_status,
-            weekly_quota_floor_bps: profile.weekly_quota_floor_bps,
-            principal: runtime.principal,
-            runtime_alive: runtime.runtime_alive,
-            cooldown_until_ms: runtime.cooldown_until_ms,
+        let cached = CachedRuntime {
+            status: runtime,
             quota_unavailable,
-            quota,
-            load_snapshot: Default::default(),
             run_rate,
-        })
+        };
+        let candidate = cached.candidate(profile, quota);
+        self.runtime
+            .lock()
+            .map_err(|_| AdapterPortError::Unavailable)?
+            .insert(id, cached);
+        Ok(candidate)
     }
-
-    fn sample_load(balancer: &mut Balancer, pool: &mut [SelectionCandidate], now: i64) {
+    fn sample_load(balancer: &Balancer, pool: &mut [SelectionCandidate], now: i64) {
         for candidate in pool {
             let mut load = balancer.book.snapshot(candidate.profile_id, now);
             if let Some(rate) = candidate.run_rate.values().max_by_key(|r| r.bps_per_hour) {
@@ -431,7 +443,7 @@ impl<
         let mut pool = self.pool(request, now).await?;
         let selected = {
             let mut balancer = self.lock()?;
-            Self::sample_load(&mut balancer, &mut pool, now);
+            Self::sample_load(&balancer, &mut pool, now);
             let mut neutral = WeightedDeficitSelector::default();
             let selector = if is_load_bearing {
                 balancer.selectors.entry(request.scope.clone()).or_default()
@@ -644,8 +656,8 @@ impl<
         let now = self.now();
         let mut pool = self.pool(request, now).await?;
         {
-            let mut balancer = self.lock()?;
-            Self::sample_load(&mut balancer, &mut pool, now);
+            let balancer = self.lock()?;
+            Self::sample_load(&balancer, &mut pool, now);
         }
         let candidate = pool
             .iter()
@@ -653,7 +665,7 @@ impl<
             .ok_or(ControllerError::OutsideScope)?;
         acquire_pinned_profile(candidate, request.requester.clone())?;
         if let Err(reason) = quota_capacity(candidate, now, request.limit_id) {
-            let reset = candidate.earliest_reset(request.limit_id);
+            let reset = candidate.earliest_blocking_reset(request.limit_id, now);
             let headroom = pool
                 .iter()
                 .any(|c| c.profile_id != id && request.health(c, now).is_ok());
@@ -675,6 +687,15 @@ impl<
                     observed_at_ms: now,
                 })
                 .await;
+            if reason
+                == switchboard_account_contracts::ProfileIneligibilityReason::CreditsBlockedByPolicy
+            {
+                return Err(PinnedProfileError {
+                    profile_id: id,
+                    reason,
+                }
+                .into());
+            }
         }
         let guard = {
             let mut balancer = self.lock()?;
@@ -795,8 +816,8 @@ impl<
         }
         let mut pool = self.pool(request, now).await?;
         {
-            let mut balancer = self.lock()?;
-            Self::sample_load(&mut balancer, &mut pool, now);
+            let balancer = self.lock()?;
+            Self::sample_load(&balancer, &mut pool, now);
         }
         let healthy = self.report_if_empty(request, &pool, now).await?;
         if kind == QuotaUpdateKind::AuthoritativeFull {

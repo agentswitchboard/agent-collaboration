@@ -65,7 +65,18 @@ pub fn merge_quota_health(
         refresh |= incoming.spend_control_reached == Some(false);
         merged.spend_control_reached = Some(true);
     }
-    if old.rate_limit_reached_type.is_some() && incoming.rate_limit_reached_type.is_none() {
+    if matches!(
+        old.rate_limit_reached_type,
+        Some(
+            RateLimitReachedType::AccountQuota
+                | RateLimitReachedType::SpendLimit
+                | RateLimitReachedType::ModelBucket
+        )
+    ) && incoming.rate_limit_reached_type.is_some()
+    {
+        // A sparse included-quota signal cannot lift a workspace restriction.
+        merged.rate_limit_reached_type = old.rate_limit_reached_type;
+    } else if old.rate_limit_reached_type.is_some() && incoming.rate_limit_reached_type.is_none() {
         refresh = true;
         merged.rate_limit_reached_type = old.rate_limit_reached_type;
     }
@@ -77,7 +88,7 @@ pub fn merge_quota_health(
             .rate_limit_reached_type
             .is_some_and(|limit| limited_window(limit).is_some())
         {
-            merged.rate_limit_reached_type = Some(RateLimitReachedType::AccountQuota);
+            merged.rate_limit_reached_type = Some(RateLimitReachedType::OrdinaryQuotaReached);
         }
     }
     for previous in &old.windows {
@@ -112,7 +123,12 @@ pub fn merge_quota_health(
         merged.ordinary_usage_allowed =
             merged.ordinary_usage_allowed.or(old.ordinary_usage_allowed);
         merged.spend_control_reached = merged.spend_control_reached.or(old.spend_control_reached);
-        merged.credits_unlimited = merged.credits_unlimited.or(old.credits_unlimited);
+        if merged.credits_availability.is_none() && merged.credits_unlimited.is_none() {
+            merged
+                .credits_availability
+                .clone_from(&old.credits_availability);
+            merged.credits_unlimited = old.credits_unlimited;
+        }
     }
     let effects = if sparse && refresh {
         vec![AccountHealthEffect::RefreshRateLimits]

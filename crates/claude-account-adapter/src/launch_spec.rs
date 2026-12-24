@@ -179,6 +179,15 @@ pub(crate) fn build_launch_spec(
 }
 
 impl ClaudeLaunchSpec {
+    pub(crate) fn check_lease(&self, now_ms: i64) -> Result<(), Error> {
+        if let ClaudeCredentialSource::CommercialLease { expires_at_ms, .. } =
+            self.credential_source
+            && now_ms >= expires_at_ms
+        {
+            return Err(Error::CommercialLeaseExpired);
+        }
+        Ok(())
+    }
     pub fn override_value(&self, name: &str) -> Option<&str> {
         self.env_overrides
             .iter()

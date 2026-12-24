@@ -1,11 +1,13 @@
 use super::*;
 use crate::test_support::campaign;
 use hegel::generators as gs;
+use switchboard_account_contracts::QuotaWindow;
 
 fn rate_only_capacity(quota: &ProfileQuotaHealth, now_ms: i64) -> Result<BurnDown, Reason> {
     assess_burn_down(
         Some(quota),
         None,
+        CreditUsagePolicy::Allow,
         ProfileLoadSnapshot::default(),
         &BTreeMap::new(),
         None,
@@ -67,6 +69,7 @@ fn an_exhausted_model_bucket_refuses_its_model_until_its_exact_reset() {
         assess_burn_down(
             Some(&quota),
             None,
+            CreditUsagePolicy::Allow,
             ProfileLoadSnapshot::default(),
             &BTreeMap::new(),
             limit_id,
@@ -167,6 +170,7 @@ fn a_dated_report_never_dates_an_undated_block_of_the_same_model() {
             assess_burn_down(
                 Some(&merged),
                 None,
+                CreditUsagePolicy::Allow,
                 ProfileLoadSnapshot::default(),
                 &BTreeMap::new(),
                 Some(limit_id),
@@ -205,7 +209,11 @@ fn rate_only_deadlines_release_at_the_exact_injected_millisecond() {
                 reset_at_ms: Some(reset),
                 ..Default::default()
             };
-            let blocked = Err(Reason::OrdinaryUsageDisallowed);
+            let blocked = Err(if spend {
+                Reason::SpendControlReached
+            } else {
+                Reason::RateLimitReached
+            });
             let released = Ok(BurnDown {
                 tier: CapacityTier::Normal,
                 weight: 1,
@@ -251,6 +259,7 @@ fn capacity(windows: Vec<QuotaWindow>, floor: Option<u16>, burn: u32) -> Result<
     assess_burn_down(
         Some(&quota),
         floor.map(|v| WeeklyQuotaFloorBps::try_from(v).unwrap()),
+        CreditUsagePolicy::Allow,
         ProfileLoadSnapshot::default(),
         &rates,
         None,
@@ -358,7 +367,11 @@ fn drain_requires_runway_in_each_present_window() {
                 capacity(vec![window(10080, min + 300, 3_600_000)], Some(floor), 0)
                     .unwrap()
                     .tier,
-                CapacityTier::Conserve
+                if floor == 0 {
+                    CapacityTier::Drain
+                } else {
+                    CapacityTier::Conserve
+                }
             );
             assert_eq!(
                 capacity(vec![window(10080, min + 301, 3_600_000)], Some(floor), 0)
@@ -410,6 +423,7 @@ fn drain_requires_runway_in_each_present_window() {
                     assess_burn_down(
                         Some(&quota),
                         None,
+                        CreditUsagePolicy::Allow,
                         ProfileLoadSnapshot::default(),
                         &rates,
                         None,
@@ -447,6 +461,7 @@ fn unlimited_credits_only_back_overflow_and_never_bypass_refusals() {
                 assess_burn_down(
                     Some(quota),
                     floor,
+                    CreditUsagePolicy::Allow,
                     ProfileLoadSnapshot::default(),
                     &BTreeMap::new(),
                     Some("requested"),
@@ -457,10 +472,7 @@ fn unlimited_credits_only_back_overflow_and_never_bypass_refusals() {
                 credits_unlimited: Some(true),
                 ..Default::default()
             };
-            assert_eq!(
-                assess(&quota, None).unwrap().tier,
-                CapacityTier::CreditReserve
-            );
+            assert_eq!(assess(&quota, None).unwrap().tier, CapacityTier::Normal);
             reach.mark("absent");
             for (bps, reset, tier) in [
                 (remaining, 3_600_000, CapacityTier::Drain),
@@ -492,10 +504,23 @@ fn unlimited_credits_only_back_overflow_and_never_bypass_refusals() {
             let floor =
                 WeeklyQuotaFloorBps::try_from(case.draw(gs::integers::<u16>().max_value(1500)))
                     .unwrap();
-            assert_eq!(assess(&quota, Some(floor)), Err(Reason::RateLimitReached));
+            if remaining <= u32::from(floor.as_bps()) {
+                assert_eq!(
+                    assess(&quota, Some(floor)),
+                    Err(Reason::BelowWeeklyQuotaFloor)
+                );
+            } else {
+                assert_eq!(
+                    assess(&quota, Some(floor)).unwrap().tier,
+                    CapacityTier::CreditReserve
+                );
+            }
             reach.mark("floor");
             quota.ordinary_usage_allowed = Some(false);
-            assert_eq!(assess(&quota, None), Err(Reason::OrdinaryUsageDisallowed));
+            assert_eq!(
+                assess(&quota, None).unwrap().tier,
+                CapacityTier::CreditReserve
+            );
             reach.mark("ordinary");
             quota.ordinary_usage_allowed = Some(true);
             quota.spend_control_reached = Some(true);
@@ -526,217 +551,236 @@ fn unlimited_credits_only_back_overflow_and_never_bypass_refusals() {
     );
 }
 
-/// What a generated quota history should do once its windows' resets arrive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResetOracle {
-    /// Blocked strictly before the last reset, usable from the reset instant on.
-    ReleasedAtLastReset,
-    /// Blocked whatever the time.
-    AlwaysBlocked,
-}
+#[path = "quota_reset_test.rs"]
+mod quota_reset_tests;
 
-fn reset_case(
-    case: &hegel::TestCase,
-    short_reset: i64,
-    weekly_reset: i64,
-) -> (
-    ProfileQuotaHealth,
-    Option<WeeklyQuotaFloorBps>,
-    ResetOracle,
-    &'static str,
-) {
-    let dated =
-        |minutes, used, reset| QuotaWindow::from_minutes(minutes, used, Some(reset)).unwrap();
-    let exhausted = vec![
-        dated(300, 100, short_reset),
-        dated(10_080, 100, weekly_reset),
-    ];
-    let base = ProfileQuotaHealth {
-        observed_at_ms: 0,
-        ordinary_usage_allowed: Some(false),
-        spend_control_reached: Some(false),
-        windows: exhausted.clone(),
-        ..Default::default()
-    };
-    let timed = match case.draw(gs::integers::<u8>().max_value(2)) {
-        0 => RateLimitReachedType::ShortWindow,
-        1 => RateLimitReachedType::WeeklyWindow,
-        _ => RateLimitReachedType::RollingWindow,
-    };
-    match case.draw(gs::integers::<u8>().max_value(7)) {
-        0 => (
-            ProfileQuotaHealth {
-                rate_limit_reached_type: Some(timed),
-                ..base
-            },
-            None,
-            ResetOracle::ReleasedAtLastReset,
-            "timed limit",
-        ),
-        1 => {
-            let windows_exhausted = case.draw(gs::booleans());
-            let windows = if windows_exhausted {
-                exhausted
-            } else {
-                vec![dated(300, 10, short_reset), dated(10_080, 10, weekly_reset)]
-            };
-            (
-                ProfileQuotaHealth { windows, ..base },
-                None,
-                ResetOracle::AlwaysBlocked,
-                "independent refusal",
-            )
-        }
-        2 => (
-            ProfileQuotaHealth {
-                ordinary_usage_allowed: if case.draw(gs::booleans()) {
-                    Some(true)
-                } else {
-                    None
-                },
-                ..base
-            },
-            None,
-            ResetOracle::ReleasedAtLastReset,
-            "pure exhaustion",
-        ),
-        3 => (
-            ProfileQuotaHealth {
-                rate_limit_reached_type: Some(match case.draw(gs::integers::<u8>().max_value(2)) {
-                    0 => RateLimitReachedType::SpendLimit,
-                    1 => RateLimitReachedType::ModelBucket,
-                    _ => RateLimitReachedType::AccountQuota,
-                }),
-                ..base
-            },
-            None,
-            ResetOracle::AlwaysBlocked,
-            "account-wide limit",
-        ),
-        4 => (
-            ProfileQuotaHealth {
-                rate_limit_reached_type: Some(timed),
-                spend_control_reached: Some(true),
-                ..base
-            },
-            None,
-            ResetOracle::AlwaysBlocked,
-            "spend control",
-        ),
-        5 => (
-            ProfileQuotaHealth {
-                rate_limit_reached_type: Some(timed),
-                windows: vec![
-                    dated(300, 100, short_reset),
-                    QuotaWindow::from_minutes(10_080, 100, None).unwrap(),
-                ],
-                ..base
-            },
-            None,
-            ResetOracle::AlwaysBlocked,
-            "undated window",
-        ),
-        _ => (
-            // An open weekly window below a configured floor until it resets.
-            ProfileQuotaHealth {
-                ordinary_usage_allowed: Some(true),
-                windows: vec![dated(10_080, 99, weekly_reset)],
-                ..base
-            },
-            Some(WeeklyQuotaFloorBps::try_from(500).unwrap()),
-            ResetOracle::ReleasedAtLastReset,
-            "weekly floor",
-        ),
-    }
-}
-
-/// A block that came only from timed windows ends exactly at the last window's
-/// reset, and so does a weekly floor measured against a window that has reset.
-/// Independent ordinary-usage refusals, account-wide limits, spend control and an
-/// undated window stay blocked however much time passes.
 #[test]
-fn a_timed_window_block_ends_at_its_last_reset_and_no_other_block_does() {
+fn credit_reserve_follows_only_active_limits_after_floor_and_account_checks() {
+    use CreditUsagePolicy::{Allow, Disallow};
+    use RateLimitReachedType as Limit;
+    use switchboard_account_contracts::{CreditBalance, CreditsSummary as Credits};
     campaign(
         &[
-            "timed limit before reset",
-            "timed limit at reset",
-            "pure exhaustion before reset",
-            "pure exhaustion at reset",
-            "weekly floor before reset",
-            "weekly floor at reset",
-            "independent refusal over exhausted windows",
-            "independent refusal over open windows",
-            "independent refusal after reset",
-            "account-wide limit after reset",
-            "spend control after reset",
-            "undated window after reset",
+            "floor and policy",
+            "short only",
+            "weekly reset",
+            "short reset",
+            "named reset",
+            "undated",
+            "empty paid",
+            "empty free",
+            "before",
+            "at",
+            "after",
+            "floor-1",
+            "floor",
+            "floor+1",
+            "full with headroom",
+            "hard",
+            "reserve",
+            "policy",
         ],
         |case, reach| {
-            let short_reset = case.draw(gs::integers::<i64>().min_value(1).max_value(1_000_000));
-            let weekly_reset = case.draw(gs::integers::<i64>().min_value(1).max_value(1_000_000));
-            let (quota, floor, oracle, label) = reset_case(case, short_reset, weekly_reset);
-            let last = quota
-                .windows
-                .iter()
-                .filter_map(|window| window.resets_at_ms)
-                .max()
-                .unwrap();
-            // Every history meets both sides of its reset, and one instant anywhere.
-            let anywhere = case.draw(gs::integers::<i64>().min_value(0).max_value(1_100_000));
-            for now in [last - 1, last, last + 1, anywhere] {
-                let outcome = assess_burn_down(
-                    Some(&quota),
-                    floor,
-                    ProfileLoadSnapshot::default(),
-                    &BTreeMap::new(),
+            let reset = case.draw(gs::integers::<i64>().min_value(2).max_value(i64::MAX - 2));
+            let bps = case.draw(gs::integers::<u16>().min_value(1).max_value(1500));
+            let min = u32::from(bps);
+            let short = window(300, 0, reset);
+            let weekly = window(10080, 0, reset);
+            let limit = match case.draw(gs::integers::<u8>().max_value(7)) {
+                0 => Some(Limit::SpendLimit),
+                1 => Some(Limit::ModelBucket),
+                2 => Some(Limit::AccountQuota),
+                3 => Some(Limit::ShortWindow),
+                4 => Some(Limit::WeeklyWindow),
+                5 => Some(Limit::RollingWindow),
+                6 => Some(Limit::OrdinaryQuotaReached),
+                _ => None,
+            };
+            let spend = case.draw(gs::booleans());
+            let refused = case.draw(gs::booleans());
+            for (label, windows, signal, control, ordinary) in [
+                ("empty", vec![], None, false, false),
+                ("short only", vec![short], None, false, false),
+                (
+                    "weekly reset",
+                    vec![window(300, 0, reset + 2), weekly],
                     None,
-                    now,
-                );
-                match oracle {
-                    ResetOracle::ReleasedAtLastReset => {
-                        assert_eq!(
-                            outcome.is_ok(),
-                            now >= last,
-                            "{label} now {now} last {last}"
-                        );
-                        if let Ok(burn) = outcome {
-                            assert_eq!(burn.tier, CapacityTier::Conserve, "{label}");
-                        }
-                        if now == last {
-                            reach.mark(match label {
-                                "timed limit" => "timed limit at reset",
-                                "pure exhaustion" => "pure exhaustion at reset",
-                                _ => "weekly floor at reset",
-                            });
-                        } else if now == last - 1 {
-                            if label == "weekly floor" {
-                                assert_eq!(outcome, Err(Reason::BelowWeeklyQuotaFloor));
+                    false,
+                    false,
+                ),
+                (
+                    "short reset",
+                    vec![short, window(10080, 0, reset + 2)],
+                    None,
+                    false,
+                    false,
+                ),
+                (
+                    "named reset",
+                    vec![window(300, 9000, reset)],
+                    Some(Limit::ShortWindow),
+                    false,
+                    false,
+                ),
+                (
+                    "undated",
+                    vec![QuotaWindow::from_minutes(300, 100, None).unwrap()],
+                    None,
+                    false,
+                    false,
+                ),
+                (
+                    "floor-1",
+                    vec![short, window(10080, min - 1, reset)],
+                    None,
+                    false,
+                    false,
+                ),
+                (
+                    "floor",
+                    vec![short, window(10080, min, reset)],
+                    None,
+                    false,
+                    false,
+                ),
+                (
+                    "floor+1",
+                    vec![short, window(10080, min + 1, reset)],
+                    None,
+                    false,
+                    false,
+                ),
+                (
+                    "full with headroom",
+                    vec![
+                        QuotaWindow::new(10080, QuotaWindowKind::Weekly, 100, min + 1, Some(reset))
+                            .unwrap(),
+                    ],
+                    None,
+                    false,
+                    false,
+                ),
+                ("signals", vec![short, weekly], limit, spend, refused),
+                ("no windows", vec![], limit, spend, refused),
+            ] {
+                let mut q = ProfileQuotaHealth {
+                    windows,
+                    rate_limit_reached_type: signal,
+                    spend_control_reached: Some(control),
+                    ordinary_usage_allowed: Some(!ordinary),
+                    ..Default::default()
+                };
+                for (now, edge) in [(reset - 1, "before"), (reset, "at"), (reset + 1, "after")] {
+                    // Only the generated two-window or named-short cases can date a signal.
+                    let hard = matches!(
+                        signal,
+                        Some(Limit::SpendLimit | Limit::ModelBucket | Limit::AccountQuota)
+                    );
+                    let timed = signal.is_some() && !hard && !q.windows.is_empty();
+                    let exhausted = q.windows.iter().any(|w| {
+                        w.resets_at_ms.is_none_or(|t| t > now)
+                            && (w.used_percent() == 100 || w.remaining_basis_points() == 0)
+                    });
+                    let limited =
+                        exhausted || ((ordinary || signal.is_some()) && !(timed && now >= reset));
+                    let weekly = q.windows.iter().find(|w| {
+                        w.kind == QuotaWindowKind::Weekly
+                            && w.resets_at_ms.is_none_or(|at| at > now)
+                    });
+                    for floor in [None, Some(0), Some(bps)] {
+                        let threshold = u32::from(floor.unwrap_or(0));
+                        let protected = threshold > 0
+                            && weekly.is_some_and(|w| w.remaining_basis_points() <= threshold);
+                        for policy in [Disallow, Allow] {
+                            let mut free_usable = false;
+                            for (credits, paid) in [
+                                (Credits::None, false),
+                                (
+                                    Credits::Limited {
+                                        balance: CreditBalance::new("0").unwrap(),
+                                    },
+                                    false,
+                                ),
+                                (
+                                    Credits::Limited {
+                                        balance: CreditBalance::new("0.25").unwrap(),
+                                    },
+                                    true,
+                                ),
+                                (Credits::Unlimited, true),
+                                (Credits::AvailableUnknownBalance, true),
+                            ] {
+                                q.credits_availability = Some(credits);
+                                let expected = if control {
+                                    Err(Reason::SpendControlReached)
+                                } else if hard {
+                                    Err(Reason::RateLimitReached)
+                                } else if protected {
+                                    Err(Reason::BelowWeeklyQuotaFloor)
+                                } else if !limited {
+                                    Ok(false)
+                                } else if !paid {
+                                    Err(if ordinary {
+                                        Reason::OrdinaryUsageDisallowed
+                                    } else {
+                                        Reason::RateLimitReached
+                                    })
+                                } else if threshold > 0 && weekly.is_none() {
+                                    Err(Reason::BelowWeeklyQuotaFloor)
+                                } else if policy == Disallow {
+                                    Err(Reason::CreditsBlockedByPolicy)
+                                } else {
+                                    Ok(true)
+                                };
+                                let result = assess_burn_down(
+                                    Some(&q),
+                                    floor.map(|v| WeeklyQuotaFloorBps::try_from(v).unwrap()),
+                                    policy,
+                                    Default::default(),
+                                    &BTreeMap::new(),
+                                    None,
+                                    now,
+                                )
+                                .map(|b| b.tier == CapacityTier::CreditReserve);
+                                assert_eq!(
+                                    result, expected,
+                                    "{label} {edge} {q:?} {policy:?} {floor:?}"
+                                );
+                                if !paid {
+                                    free_usable = result.is_ok();
+                                } else if free_usable {
+                                    assert_eq!(result, Ok(false));
+                                }
+                                if policy == Disallow {
+                                    assert_ne!(result, Ok(true));
+                                }
+                                if result == Ok(true) {
+                                    reach.mark("reserve");
+                                }
+                                if result == Err(Reason::CreditsBlockedByPolicy) {
+                                    reach.mark("policy");
+                                }
+                                if hard && !control {
+                                    reach.mark("hard");
+                                }
+                                if protected
+                                    && limited
+                                    && paid
+                                    && policy == Disallow
+                                    && !control
+                                    && !hard
+                                {
+                                    reach.mark("floor and policy");
+                                }
+                                if label == "empty" {
+                                    reach.mark(if paid { "empty paid" } else { "empty free" });
+                                }
                             }
-                            reach.mark(match label {
-                                "timed limit" => "timed limit before reset",
-                                "pure exhaustion" => "pure exhaustion before reset",
-                                _ => "weekly floor before reset",
-                            });
                         }
                     }
-                    ResetOracle::AlwaysBlocked => {
-                        assert!(outcome.is_err(), "{label} now {now} last {last}");
-                        if label == "independent refusal" {
-                            assert_eq!(outcome, Err(Reason::OrdinaryUsageDisallowed));
-                            reach.mark(if quota.windows.iter().all(QuotaWindow::exhausted) {
-                                "independent refusal over exhausted windows"
-                            } else {
-                                "independent refusal over open windows"
-                            });
-                        }
-                        if now > last {
-                            reach.mark(match label {
-                                "independent refusal" => "independent refusal after reset",
-                                "account-wide limit" => "account-wide limit after reset",
-                                "spend control" => "spend control after reset",
-                                _ => "undated window after reset",
-                            });
-                        }
+                    reach.mark(edge);
+                    if !matches!(label, "empty" | "signals" | "no windows") {
+                        reach.mark(label);
                     }
                 }
             }

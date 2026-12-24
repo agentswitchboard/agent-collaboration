@@ -1,7 +1,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 use clap::{Parser, Subcommand};
 use std::{ffi::OsString, path::PathBuf};
-use switchboard_account_contracts::AccountProfileId;
+use switchboard_account_contracts::{AccountProfileId, CreditUsagePolicy};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum HarnessAccountCommand {
@@ -23,6 +23,13 @@ pub(crate) struct Arguments {
 pub(crate) enum Action {
     #[command(subcommand)]
     Codex(Codex),
+    /// Set whether Switchboard can use paid credits when included quota runs out.
+    CreditPolicy {
+        #[arg(value_parser=profile_id)]
+        profile: AccountProfileId,
+        #[arg(value_parser=credit_policy, value_name="allow|disallow")]
+        value: CreditUsagePolicy,
+    },
     /// Set a weekly reserve in basis points (0..=1500), or clear it.
     Floor {
         #[arg(value_parser=profile_id)]
@@ -73,6 +80,13 @@ pub(crate) enum Codex {
         #[arg(long,value_parser=profile_id)]
         profile: AccountProfileId,
     },
+}
+fn credit_policy(raw: &str) -> Result<CreditUsagePolicy, String> {
+    match raw {
+        "allow" => Ok(CreditUsagePolicy::Allow),
+        "disallow" => Ok(CreditUsagePolicy::Disallow),
+        _ => Err("Switchboard credit policy must be allow or disallow".into()),
+    }
 }
 fn profile_id(raw: &str) -> Result<AccountProfileId, String> {
     AccountProfileId::try_from(raw.to_owned()).map_err(|e| e.to_string())

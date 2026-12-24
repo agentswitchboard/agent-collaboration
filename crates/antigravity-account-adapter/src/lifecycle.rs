@@ -291,6 +291,7 @@ impl AntigravityDoorLifecycleOwner {
     }
 
     pub(crate) fn confirm_startup(&mut self, spec: &AntigravityLaunchSpec) -> Result<(), Error> {
+        spec.check_lease(self.clock.now_ms())?;
         let door = self.door_mut(spec.profile_id)?;
         if spec.mode != LaunchMode::Create || !spec.matches_home(&door.home) {
             return Err(Error::DoorUnavailable);
@@ -409,6 +410,7 @@ impl AntigravityDoorLifecycleOwner {
         {
             return Err(fenced(session, profile_id));
         }
+        spec.check_lease(self.clock.now_ms())?;
         let mode_matches = match &spec.mode {
             LaunchMode::Create => true,
             LaunchMode::RestorePinned { session: expected } => expected == session,
@@ -517,6 +519,7 @@ impl AntigravityDoorLifecycleOwner {
             session: session.clone(),
         };
         let spec = build(mode.clone())?;
+        spec.check_lease(self.clock.now_ms())?;
         if spec.epoch != epoch || spec.mode != mode || !spec.matches_home(&home) {
             return Err(fenced(session, profile_id));
         }

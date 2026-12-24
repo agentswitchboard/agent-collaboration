@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO account_profiles\n                    (id, harness, label, home_kind, credential_class, owner_person_id,\n                     organization_id, workspace_id, admin_status, weekly_quota_floor_bps, credit_usage_policy,\n                     principal_slot_id, created_at, updated_at)\n                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n                 ON CONFLICT(id) DO UPDATE SET\n                    label=excluded.label, admin_status=excluded.admin_status,\n                    credit_usage_policy=excluded.credit_usage_policy,\n                    weekly_quota_floor_bps=excluded.weekly_quota_floor_bps,\n                    principal_slot_id=excluded.principal_slot_id, updated_at=excluded.updated_at\n                 WHERE harness=excluded.harness AND credential_class=excluded.credential_class\n                   AND owner_person_id IS excluded.owner_person_id\n                   AND organization_id IS excluded.organization_id\n                   AND workspace_id IS excluded.workspace_id AND home_kind=excluded.home_kind\n                   AND created_at=excluded.created_at AND updated_at<=excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 14
+    },
+    "nullable": []
+  },
+  "hash": "0f0fbbf90da77340be83968a5cef3b22da2e650a24a2c06d8d2e153b7392632f"
+}

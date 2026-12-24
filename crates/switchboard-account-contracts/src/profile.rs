@@ -150,6 +150,39 @@ pub enum ProfileAdminStatus {
     Retired,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CreditUsagePolicy {
+    Allow,
+    #[default]
+    Disallow,
+}
+
+pub const MAX_WEEKLY_QUOTA_FLOOR_BPS: u16 = 1_500;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u16")]
+pub struct WeeklyQuotaFloorBps(u16);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("weekly quota floor exceeds 1500 basis points")]
+pub struct InvalidWeeklyQuotaFloor;
+
+impl TryFrom<u16> for WeeklyQuotaFloorBps {
+    type Error = InvalidWeeklyQuotaFloor;
+    fn try_from(value: u16) -> Result<Self, Self::Error> {
+        (value <= MAX_WEEKLY_QUOTA_FLOOR_BPS)
+            .then_some(Self(value))
+            .ok_or(InvalidWeeklyQuotaFloor)
+    }
+}
+
+impl WeeklyQuotaFloorBps {
+    pub const fn as_bps(self) -> u16 {
+        self.0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountProfile {
     pub profile_id: AccountProfileId,
@@ -158,7 +191,8 @@ pub struct AccountProfile {
     pub home: crate::ProfileHomeKind,
     pub credential: CredentialClass,
     pub admin_status: ProfileAdminStatus,
-    pub weekly_quota_floor_bps: Option<crate::WeeklyQuotaFloorBps>,
+    pub credit_usage_policy: CreditUsagePolicy,
+    pub weekly_quota_floor_bps: Option<WeeklyQuotaFloorBps>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub principal_slot_id: Option<PrincipalSlotId>,

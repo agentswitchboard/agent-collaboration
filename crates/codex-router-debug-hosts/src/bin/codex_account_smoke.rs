@@ -23,8 +23,7 @@ use std::{
 };
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort, CredentialClass,
-    EpochBoundAppServerLiveness, HarnessAccountAdapter, LaunchMode, ProfileAdminStatus,
-    ProfileHomeKind, ProfileLabel,
+    EpochBoundAppServerLiveness, LaunchMode, ProfileAdminStatus, ProfileHomeKind, ProfileLabel,
 };
 use switchboard_account_store::{AccountStore, HARNESS_ACCOUNTS_DATABASE};
 use vendor_protocol::codex::GetAccountResponse;
@@ -117,6 +116,7 @@ fn profile(clock: &dyn RuntimeClock) -> Result<AccountProfile> {
         },
         admin_status: ProfileAdminStatus::Enabled,
         principal_slot_id: None,
+        credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
         weekly_quota_floor_bps: None,
         created_at_ms: now,
         updated_at_ms: now,
@@ -198,8 +198,11 @@ async fn probe(
     let mut lifecycle = AppServerLifecycleOwner::new(clock.clone(), Duration::from_secs(1));
     let id = account.profile_id;
     let epoch = lifecycle.start_door(&home)?;
+    let CredentialClass::Personal { owner_person_id } = &account.credential else {
+        return Err("Switchboard smoke requires a personal profile".into());
+    };
     let spec = adapter
-        .launch_spec(&account, epoch, LaunchMode::Create)
+        .launch_spec_for_requester(&account, owner_person_id, epoch, LaunchMode::Create)
         .await?;
     for arg in spec
         .arguments

@@ -64,11 +64,11 @@ type DeliveryCase = (
 );
 pub(crate) struct ScriptedVault(Outcome);
 impl AccountCredentialCustodyPort for ScriptedVault {
-    async fn acquire_commercial_lease(
-        &self,
-        _: &AccountProfile,
-    ) -> Result<CommercialLeaseOutcome, AdapterPortError> {
-        Ok((self.0)())
+    fn acquire_commercial_lease<'a>(
+        &'a self,
+        _: &'a AccountProfile,
+    ) -> switchboard_account_contracts::CommercialLeaseFuture<'a> {
+        Box::pin(async move { Ok((self.0)()) })
     }
 }
 

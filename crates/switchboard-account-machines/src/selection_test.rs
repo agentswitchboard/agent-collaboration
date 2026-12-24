@@ -14,6 +14,7 @@ fn candidate(owner: &PersonId, index: u8, used: u8) -> SelectionCandidate {
         profile_id: AccountProfileId::new_v7(u64::from(index), [index; 10]),
         label: ProfileLabel::try_from(index.to_string()).unwrap(),
         harness: Harness::Codex,
+        credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
         weekly_quota_floor_bps: None,
         load_snapshot: Default::default(),
         run_rate: Default::default(),
@@ -334,6 +335,11 @@ fn reserves_follow_included_capacity_and_pressure_changes_the_pick() {
             reach.mark("healthy_credit");
             b.quota.as_mut().unwrap().windows =
                 vec![QuotaWindow::from_minutes(300, 100, None).unwrap()];
+            assert_eq!(
+                quota_capacity(&b, 0, None),
+                Err(Reason::CreditsBlockedByPolicy)
+            );
+            b.credit_usage_policy = CreditUsagePolicy::Allow;
             assert_eq!(select(&a, &b), Ok(a.profile_id));
             reach.mark("included");
             a.quota.as_mut().unwrap().windows =
@@ -345,7 +351,10 @@ fn reserves_follow_included_capacity_and_pressure_changes_the_pick() {
             assert_eq!(select(&a, &b), Ok(b.profile_id));
             reach.mark("credit");
             b.weekly_quota_floor_bps = Some(WeeklyQuotaFloorBps::try_from(1500).unwrap());
-            assert_eq!(quota_capacity(&b, 0, None), Err(Reason::RateLimitReached));
+            assert_eq!(
+                quota_capacity(&b, 0, None),
+                Err(Reason::BelowWeeklyQuotaFloor)
+            );
             b.quota.as_mut().unwrap().windows =
                 vec![QuotaWindow::from_minutes(10080, 90, None).unwrap()];
             assert_eq!(
@@ -411,4 +420,42 @@ fn reset_time_excludes_foreign_and_closed_profiles_but_keeps_their_reasons() {
         assert_eq!(earliest_reset_at_ms, expected);
         assert_eq!(time_until_earliest_reset_ms, expected.map(|at| at - 100));
     }
+}
+
+#[test]
+fn countdown_uses_only_future_blocking_windows_and_the_requested_bucket() {
+    let mut profile = candidate(&person(1), 1, 0);
+    profile.weekly_quota_floor_bps = Some(WeeklyQuotaFloorBps::try_from(500).unwrap());
+    profile.quota = Some(ProfileQuotaHealth {
+        windows: vec![
+            QuotaWindow::from_minutes(300, 10, Some(200)).unwrap(),
+            QuotaWindow::from_minutes(10080, 95, Some(500)).unwrap(),
+            QuotaWindow::from_minutes(600, 100, Some(100)).unwrap(),
+        ],
+        reset_at_ms: Some(120),
+        buckets: [("open", 50, 110), ("closed", 100, 300)]
+            .map(|(id, used, reset)| {
+                (
+                    id.to_owned(),
+                    BucketQuotaHealth::new(id.to_owned(), Some(used), None, Some(reset)).unwrap(),
+                )
+            })
+            .into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        profile.earliest_blocking_reset(Some("open"), 100),
+        Some(500)
+    );
+    assert_eq!(
+        profile.earliest_blocking_reset(Some("closed"), 100),
+        Some(300)
+    );
+    assert_eq!(
+        profile.earliest_blocking_reset(Some("closed"), 300),
+        Some(500)
+    );
+    assert_eq!(profile.earliest_blocking_reset(None, 500), None);
+    profile.quota.as_mut().unwrap().spend_control_reached = Some(true);
+    assert_eq!(profile.earliest_blocking_reset(None, 100), Some(120));
 }

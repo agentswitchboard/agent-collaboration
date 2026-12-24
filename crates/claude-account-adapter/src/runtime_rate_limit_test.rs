@@ -164,6 +164,7 @@ mod selection {
             profile_id: AccountProfileId::new_v7(u64::from(index), [index; 10]),
             harness: AccountHarnessKind::Claude,
             label: ProfileLabel::try_from(format!("P{index}")).unwrap(),
+            credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
             weekly_quota_floor_bps: None,
             load_snapshot: Default::default(),
             run_rate: Default::default(),
@@ -207,9 +208,15 @@ mod selection {
 
     #[test]
     fn an_untyped_or_overage_timed_rejection_releases_at_its_exact_reset() {
-        for payload in [
-            &br#"{"status":"rejected","resetsAt":60}"#[..],
-            br#"{"status":"rejected","resetsAt":60,"rateLimitType":"overage"}"#,
+        for (payload, expected) in [
+            (
+                &br#"{"status":"rejected","resetsAt":60}"#[..],
+                Reason::RateLimitReached,
+            ),
+            (
+                &br#"{"status":"rejected","resetsAt":60,"rateLimitType":"overage"}"#[..],
+                Reason::SpendControlReached,
+            ),
         ] {
             let health = parse_claude_rate_limit_info(payload, 1).unwrap();
             assert!(health.windows.is_empty());
@@ -217,10 +224,7 @@ mod selection {
             let p1 = candidate(1, Some(health));
             let id = p1.profile_id;
             let pool = [p1];
-            assert_eq!(
-                refusal(select(&pool, 59_999, None), id),
-                Reason::OrdinaryUsageDisallowed
-            );
+            assert_eq!(refusal(select(&pool, 59_999, None), id), expected);
             for now_ms in [60_000, 60_001] {
                 assert_eq!(select(&pool, now_ms, None).unwrap(), id, "at {now_ms}");
             }

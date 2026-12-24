@@ -255,3 +255,68 @@ fn each_independent_summary_signal_requires_its_own_refresh() {
         );
     }
 }
+
+#[test]
+fn sparse_refusal_keeps_one_credit_observation_until_explicit_replacement() {
+    use switchboard_account_contracts::{
+        CreditBalance, CreditUsagePolicy, CreditsSummary, ProfileIneligibilityReason,
+    };
+    let unlimited = ProfileQuotaHealth {
+        observed_at_ms: 4,
+        credits_unlimited: Some(true),
+        credits_availability: Some(CreditsSummary::Unlimited),
+        ..Default::default()
+    };
+    let amount = CreditsSummary::Limited {
+        balance: CreditBalance::new("0.25").unwrap(),
+    };
+    let patch = ProfileQuotaHealth {
+        observed_at_ms: 4,
+        credits_availability: Some(amount.clone()),
+        ..Default::default()
+    };
+    let sparse = |old: &ProfileQuotaHealth, new: &ProfileQuotaHealth| {
+        merge_quota_health(Some(old), new, Kind::SparseIncremental).0
+    };
+    let limited = sparse(&unlimited, &patch);
+    assert_eq!(limited.credits_summary(), amount);
+    assert_ne!(limited.credits_unlimited, Some(true));
+    let refusal = ProfileQuotaHealth {
+        observed_at_ms: 5,
+        rate_limit_reached_type: Some(RateLimitReachedType::ShortWindow),
+        ..Default::default()
+    };
+    assert_eq!(
+        sparse(&ProfileQuotaHealth::default(), &refusal).credits_availability,
+        None
+    );
+    let merged = sparse(&limited, &refusal);
+    assert_eq!(merged.credits_summary(), amount);
+    assert_eq!(
+        crate::burn_down::uses_credit_reserve(&merged, None, CreditUsagePolicy::Disallow, 5),
+        Err(ProfileIneligibilityReason::CreditsBlockedByPolicy)
+    );
+    assert_eq!(sparse(&merged, &unlimited), merged);
+    let depleted = ProfileQuotaHealth {
+        credits_availability: Some(CreditsSummary::None),
+        ..refusal.clone()
+    };
+    assert_eq!(
+        sparse(&merged, &depleted).credits_summary(),
+        CreditsSummary::None
+    );
+    assert_eq!(
+        merge_quota_health(Some(&limited), &refusal, Kind::AuthoritativeFull)
+            .0
+            .credits_availability,
+        None
+    );
+    let hard = ProfileQuotaHealth {
+        rate_limit_reached_type: Some(RateLimitReachedType::SpendLimit),
+        ..unlimited
+    };
+    assert_eq!(
+        sparse(&hard, &refusal).rate_limit_reached_type,
+        Some(RateLimitReachedType::SpendLimit)
+    );
+}

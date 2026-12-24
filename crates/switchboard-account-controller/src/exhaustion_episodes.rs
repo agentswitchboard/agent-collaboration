@@ -1,126 +1,152 @@
 use std::{collections::BTreeMap, sync::Mutex};
 use switchboard_account_contracts::{
     AccountRouterHookEvent as Event, AccountRouterHookPort, AdapterPortError, ExhaustionEpisodeId,
-    ExhaustionScope,
+    ExhaustionEpisodeStateTag as Tag, ExhaustionScope,
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Episode {
-    episode_id: ExhaustionEpisodeId,
-    opened_at_ms: i64,
-}
-
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum ExhaustionEpisodeState {
-    #[default]
-    Available,
-    Opening(Episode),
-    RetryOpening(Episode),
-    Exhausted(Episode),
-    Closing(Episode),
-}
+use switchboard_account_machines::{
+    ExhaustionEpisode, ExhaustionEpisodeEvent as Action, ExhaustionEpisodeMachine as Machine,
+    ExhaustionEpisodeState as State,
+};
 
 #[derive(Default)]
 pub(crate) struct ExhaustionEpisodeTracker {
-    states: Mutex<BTreeMap<ExhaustionScope, ExhaustionEpisodeState>>,
+    states: Mutex<BTreeMap<ExhaustionScope, State>>,
 }
 
-// Only the dispatch that reserved this edge can settle it. Cancellation and
-// failure restore the previous state so a subsequent check can retry.
+// Only the dispatch that reserved an edge may settle it. No lock spans the hook.
 struct Dispatch<'a> {
     tracker: &'a ExhaustionEpisodeTracker,
     scope: &'a ExhaustionScope,
-    pending: ExhaustionEpisodeState,
-    on_drop: ExhaustionEpisodeState,
+    pending: State,
+    abort: Option<Action>,
+}
+impl Dispatch<'_> {
+    fn settle(&self, action: Action) -> Result<(), AdapterPortError> {
+        let mut states = self
+            .tracker
+            .states
+            .lock()
+            .map_err(|_| AdapterPortError::Unavailable)?;
+        let state = states
+            .get_mut(self.scope)
+            .filter(|s| **s == self.pending)
+            .ok_or(AdapterPortError::Unavailable)?;
+        *state = Machine::next_dispatch_state(state, action)
+            .map_err(|_| AdapterPortError::NotSupported)?
+            .ok_or(AdapterPortError::NotSupported)?;
+        Ok(())
+    }
 }
 impl Drop for Dispatch<'_> {
     fn drop(&mut self) {
-        if let Ok(mut states) = self.tracker.states.lock()
-            && let Some(state) = states.get_mut(self.scope)
-            && *state == self.pending
-        {
-            *state = self.on_drop;
+        if let Some(abort) = self.abort.take() {
+            let _ = self.settle(abort);
         }
     }
 }
 
 impl ExhaustionEpisodeTracker {
+    pub(crate) fn state_tag(&self, scope: &ExhaustionScope) -> Tag {
+        self.states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(scope)
+            .map_or(Tag::Available, State::tag)
+    }
+
     pub(crate) async fn dispatch(
         &self,
         scope: &ExhaustionScope,
         hooks: &impl AccountRouterHookPort,
         edge: impl Fn(Option<ExhaustionEpisodeId>) -> Result<Option<Event>, AdapterPortError>,
     ) -> Result<(), AdapterPortError> {
-        use ExhaustionEpisodeState::{Available, Closing, Exhausted, Opening, RetryOpening};
-        let (mut guard, event, delivered) = {
+        let (mut guard, event, confirm) = {
             let mut states = self
                 .states
                 .lock()
                 .map_err(|_| AdapterPortError::Unavailable)?;
             let state = states.entry(scope.clone()).or_default();
+            // Avoid calling the event factory (which consumes entropy) on a busy edge.
             let current = match *state {
-                Available | RetryOpening(_) => None,
-                Exhausted(episode) => Some(episode.episode_id),
-                Opening(_) | Closing(_) => return Ok(()),
+                State::Available | State::RetryOpening(_) => None,
+                State::Exhausted(ep) => Some(ep.episode_id),
+                State::Opening(_) | State::ClosingFromRetry(_) | State::ClosingFromExhausted(_) => {
+                    return Ok(());
+                }
             };
             let mut event = if let Some(event) = edge(current)? {
                 event
-            } else if let RetryOpening(episode) = *state {
-                // A partial delivery may have reached some parents before recovery.
-                // Closing the same episode also clears their deduplication entries.
-                let Some(recovery) = edge(Some(episode.episode_id))? else {
+            } else if let State::RetryOpening(ep) = *state {
+                // A partial delivery must also be closed on recovery.
+                let Some(recovery) = edge(Some(ep.episode_id))? else {
                     return Ok(());
                 };
                 recovery
             } else {
                 return Ok(());
             };
-            let (pending, delivered) = match &mut event {
+            let (begin, confirm, abort) = match &event {
                 Event::AllAccountsExhausted {
                     episode_id,
                     observed_at_ms,
                     ..
-                } if matches!(*state, Available | RetryOpening(_)) => {
-                    if let RetryOpening(previous) = *state {
-                        *episode_id = previous.episode_id;
-                        *observed_at_ms = previous.opened_at_ms;
-                    }
-                    let episode = Episode {
+                } => (
+                    Action::BeginOpen(ExhaustionEpisode {
                         episode_id: *episode_id,
                         opened_at_ms: *observed_at_ms,
-                    };
-                    (Opening(episode), Exhausted(episode))
-                }
-                Event::PoolRecovered { episode_id, .. } => {
-                    let (Exhausted(episode) | RetryOpening(episode)) = *state else {
-                        return Err(AdapterPortError::NotSupported);
-                    };
-                    if episode.episode_id != *episode_id {
-                        return Err(AdapterPortError::NotSupported);
-                    }
-                    (Closing(episode), Available)
-                }
-                Event::AllAccountsExhausted { .. }
-                | Event::SessionPinnedAccountExhausted { .. }
-                | Event::AccountFailoverTriggered { .. } => {
+                    }),
+                    Action::ConfirmOpen,
+                    Action::AbortOpen,
+                ),
+                Event::PoolRecovered { episode_id, .. } => (
+                    Action::BeginClose {
+                        episode_id: *episode_id,
+                    },
+                    Action::ConfirmClose,
+                    Action::AbortClose,
+                ),
+                Event::AccountFailoverTriggered { .. }
+                | Event::SessionPinnedAccountExhausted { .. } => {
                     return Err(AdapterPortError::NotSupported);
                 }
             };
-            let guard = Dispatch {
-                tracker: self,
-                scope,
-                pending,
-                on_drop: if let Opening(episode) = pending {
-                    RetryOpening(episode)
-                } else {
-                    *state
-                },
+            let Some(pending) = Machine::next_dispatch_state(state, begin)
+                .map_err(|_| AdapterPortError::NotSupported)?
+            else {
+                return Ok(());
             };
+            if let (
+                State::Opening(ep),
+                Event::AllAccountsExhausted {
+                    episode_id,
+                    observed_at_ms,
+                    ..
+                },
+            ) = (pending, &mut event)
+            {
+                *episode_id = ep.episode_id;
+                *observed_at_ms = ep.opened_at_ms;
+            }
             *state = pending;
-            (guard, event, delivered)
+            (
+                Dispatch {
+                    tracker: self,
+                    scope,
+                    pending,
+                    abort: Some(abort),
+                },
+                event,
+                confirm,
+            )
         };
+        debug_assert_eq!(self.state_tag(scope), guard.pending.tag());
         hooks.emit(event).await?;
-        guard.on_drop = delivered;
+        guard.settle(confirm)?;
+        guard.abort = None;
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "exhaustion_episodes_test.rs"]
+mod tests;

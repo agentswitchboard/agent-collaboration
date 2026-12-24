@@ -431,10 +431,7 @@ impl ExternalProviderSupervisor {
                                                 session_id,
                                             };
                                             if let Some(profile) = &runtime.profile {
-                                            profile.pool.set_session_family(String::from(target.session_id.clone()), family);
-                                        }
-                                        if let Some(catalog) = completion_backend.owner_session_catalog(&target).await {
-                                                completion_inner.record_settings_catalog(target.clone(), catalog).await;
+                                                profile.pool.set_session_family(String::from(target.session_id.clone()), family);
                                             }
                                             let mut observed = effective_settings(requested_policy.clone());
                                             observed.mode = created.effective_settings.mode;
@@ -485,9 +482,6 @@ impl ExternalProviderSupervisor {
                                         let target = SessionRef { endpoint, session_id };
                                         if let Some(profile) = &runtime.profile {
                                             profile.pool.set_session_family(String::from(target.session_id.clone()), family);
-                                        }
-                                        if let Some(catalog) = completion_backend.owner_session_catalog(&target).await {
-                                            completion_inner.record_settings_catalog(target.clone(), catalog).await;
                                         }
                                         // Show keeps the requested mode and reason of a partial start too.
                                         runtime.session_setup.record_created_mode(&String::from(target.session_id.clone()), &permission_mode);
@@ -578,6 +572,13 @@ impl ExternalProviderSupervisor {
                             _ => None,
                         };
                         if let Some(session) = &active_created_session {
+                            #[cfg(test)]
+                            tests::pause_before_catalog_lookup(&completion_inner).await;
+                            // Managed Claude resolves the owner only after placement. A worker
+                            // that retired in the meantime cannot supply a catalogue.
+                            if let Some(catalog) = completion_backend.owner_session_catalog(session).await {
+                                completion_inner.record_settings_catalog(session.clone(), catalog).await;
+                            }
                             let outcome =
                                 completion_inner.session_token_at_creation.request(session).await;
                             tracing::debug!(?outcome, "session token at creation");
@@ -602,3 +603,7 @@ impl ExternalProviderSupervisor {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "provider_conversation_create_test.rs"]
+mod tests;

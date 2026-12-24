@@ -3,8 +3,9 @@
 use crate::SelectionError;
 use std::fmt::Write;
 use switchboard_account_contracts::{
-    AccountProfileId, AccountRouterHookEvent as Event, ExhaustionEpisodeId, ExhaustionScope,
-    ProfileExhaustionBreakdown, ProfileLoadSnapshot,
+    AccountProfileId, AccountRouterHookEvent as Event, CreditUsagePolicy, CreditsSummary,
+    ExhaustionEpisodeId, ExhaustionScope, ProfileExhaustionBreakdown, ProfileIneligibilityReason,
+    ProfileLoadSnapshot,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,7 +29,13 @@ fn duration(ms: Option<i64>) -> String {
     )
 }
 
+enum Audience {
+    Agent,
+    Human,
+}
+
 fn details(
+    audience: Audience,
     scope: &ExhaustionScope,
     reset: Option<i64>,
     left: Option<i64>,
@@ -59,6 +66,41 @@ fn details(
             load.five_min_load_units,
             value(load.run_rate_bps_per_hour)
         );
+        let policy = match profile.credit_policy {
+            CreditUsagePolicy::Allow => "allow",
+            CreditUsagePolicy::Disallow => "disallow",
+        };
+        let floor = profile.weekly_quota_floor_bps.map_or(0, |f| f.as_bps());
+        let _ = write!(
+            text,
+            " credit_policy={policy} weekly_quota_floor_bps={floor}"
+        );
+        match &profile.credits_summary {
+            CreditsSummary::None => {}
+            CreditsSummary::AvailableUnknownBalance => {
+                text.push_str(" credits available (balance hidden)")
+            }
+            CreditsSummary::Unlimited => text.push_str(" unlimited credits available"),
+            CreditsSummary::Limited { balance } => {
+                if balance.is_positive() {
+                    let _ = write!(text, " {} credits available", balance.as_str());
+                }
+            }
+        }
+        if profile.reason == ProfileIneligibilityReason::CreditsBlockedByPolicy {
+            match audience {
+                Audience::Agent => text.push_str(
+                    ". Paid credits blocked, owner approval required in Switchboard UI or CLI",
+                ),
+                Audience::Human => {
+                    let _ = write!(
+                        text,
+                        ". Enable paid credits in Switchboard UI or run codex-router harness-account credit-policy {} allow",
+                        String::from(profile.profile_id)
+                    );
+                }
+            }
+        }
         for window in &profile.windows {
             let bps = window.remaining_bps;
             let _ = write!(
@@ -83,6 +125,7 @@ pub fn format_human_exhaustion_refusal(scope: &ExhaustionScope, error: &Selectio
         ..
     } = error;
     details(
+        Audience::Human,
         scope,
         *earliest_reset_at_ms,
         *time_until_earliest_reset_ms,
@@ -107,6 +150,7 @@ pub fn format_exhaustion_notice(event: &Event) -> Option<RenderedExhaustionNotic
         return None;
     };
     let mut summary_text = details(
+        Audience::Agent,
         scope,
         *earliest_reset_at_ms,
         *time_until_earliest_reset_ms,
