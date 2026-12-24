@@ -15,7 +15,8 @@ use switchboard_router_broker::{
     person_mint::PersonMintService,
     session_binding::SessionBindingHub,
 };
-use tokio::{io::AsyncReadExt, net::UnixStream};
+use tempfile::TempDir;
+use tokio::{io::AsyncReadExt, net::UnixStream, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 const DESCRIBE: Open = Open::DescribeLocalEnrollment {
@@ -96,57 +97,108 @@ async fn the_mint_socket_and_other_protocol_versions_are_told_nothing() {
     pair.stop().await;
 }
 
+/// Wrong behavior rejected: a Mac without a Central target is described with a `null` or made-up
+/// Person link, or with any field, credential or byte beyond its enrollment.
+#[tokio::test]
+async fn a_mac_without_a_central_target_is_described_without_a_person_link() {
+    // Arrange
+    let served = ServedBroker::start(
+        BrokerRole::Gateway,
+        LocalEnrollmentInfo {
+            person_link_url: None,
+            ..enrolled_mac()
+        },
+    )
+    .await;
+
+    // Act
+    let told = served.describe().await;
+
+    // Assert: exactly one length-prefixed frame, then the end of the connection.
+    let described = format!(
+        r#"{{"kind":"described","machineId":"{MACHINE}","organizationId":"{ORG}","personId":"{PERSON}","serviceId":"{LOCAL}","endpointIds":["claude-local","codex-local"]}}"#
+    );
+    let length = u32::try_from(described.len()).unwrap().to_be_bytes();
+    assert_eq!(told, [length.as_slice(), described.as_bytes()].concat());
+    served.stop().await;
+}
+
 /// Wrong behavior rejected: any authenticated local peer is told the enrollment, whatever its
 /// role.
 #[tokio::test]
 async fn a_peer_that_is_neither_gateway_nor_daemon_is_told_nothing() {
-    // Arrange
-    let root = private_root();
-    let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let store = DaemonPeerGenerationStore::open(&root.path().join(MACHINE_LOCAL_DATABASE))
-        .await
-        .unwrap();
-    let registry = Arc::new(
-        DaemonPeerRegistry::new(
-            MACHINE.parse().unwrap(),
-            ORG.parse().unwrap(),
-            clock.clone(),
-            Box::new(store),
-        )
-        .unwrap(),
-    );
-    let sockets = private_root();
-    let bindings = Arc::new(SessionBindingHub::new(&registry));
-    let server = BrokerServer::bind_fixture(
-        &sockets.path().canonicalize().unwrap(),
-        FixtureUidAuthenticator(BrokerRole::RouterBroker),
-        Arc::new(AuthorityProjectionHub::new(
-            MACHINE.parse().unwrap(),
-            PERSON.parse().unwrap(),
-        )),
-        registry,
-        Arc::new(PersonMintService::new(
-            None,
-            ORG.parse().unwrap(),
-            PERSON.parse().unwrap(),
-            clock,
-        )),
-        bindings,
-        enrolled_mac(),
-    )
-    .unwrap();
-    let shutdown = CancellationToken::new();
-    let serving = tokio::spawn(server.serve(shutdown.clone()));
-
-    // Act
-    let mut socket = UnixStream::connect(sockets.path().join("broker.sock"))
-        .await
-        .unwrap();
-    write_control(&mut socket, &DESCRIBE).await.unwrap();
-    let told = bytes_until_closed(socket).await;
-
-    // Assert
+    let served = ServedBroker::start(BrokerRole::RouterBroker, enrolled_mac()).await;
+    let told = served.describe().await;
     assert!(told.is_empty());
-    shutdown.cancel();
-    serving.await.unwrap().unwrap();
+    served.stop().await;
+}
+
+/// One broker whose every local peer is authenticated as one role.
+struct ServedBroker {
+    /// Holds the machine-local database.
+    _root: TempDir,
+    sockets: TempDir,
+    shutdown: CancellationToken,
+    serving: JoinHandle<std::io::Result<()>>,
+}
+
+impl ServedBroker {
+    async fn start(role: BrokerRole, enrollment: LocalEnrollmentInfo) -> Self {
+        let root = private_root();
+        let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let store = DaemonPeerGenerationStore::open(&root.path().join(MACHINE_LOCAL_DATABASE))
+            .await
+            .unwrap();
+        let registry = Arc::new(
+            DaemonPeerRegistry::new(
+                MACHINE.parse().unwrap(),
+                ORG.parse().unwrap(),
+                clock.clone(),
+                Box::new(store),
+            )
+            .unwrap(),
+        );
+        let sockets = private_root();
+        let bindings = Arc::new(SessionBindingHub::new(&registry));
+        let server = BrokerServer::bind_fixture(
+            &sockets.path().canonicalize().unwrap(),
+            FixtureUidAuthenticator(role),
+            Arc::new(AuthorityProjectionHub::new(
+                MACHINE.parse().unwrap(),
+                PERSON.parse().unwrap(),
+            )),
+            registry,
+            Arc::new(PersonMintService::new(
+                None,
+                ORG.parse().unwrap(),
+                PERSON.parse().unwrap(),
+                clock,
+            )),
+            bindings,
+            enrollment,
+        )
+        .unwrap();
+        let shutdown = CancellationToken::new();
+        let serving = tokio::spawn(server.serve(shutdown.clone()));
+        Self {
+            _root: root,
+            sockets,
+            shutdown,
+            serving,
+        }
+    }
+
+    /// Everything a peer asking for the enrollment is sent before the connection ends.
+    async fn describe(&self) -> Vec<u8> {
+        let mut socket = UnixStream::connect(self.sockets.path().join("broker.sock"))
+            .await
+            .unwrap();
+        write_control(&mut socket, &DESCRIBE).await.unwrap();
+        bytes_until_closed(socket).await
+    }
+
+    async fn stop(self) {
+        self.shutdown.cancel();
+        self.serving.await.unwrap().unwrap();
+    }
 }

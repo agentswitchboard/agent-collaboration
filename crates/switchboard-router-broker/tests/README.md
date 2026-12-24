@@ -2,7 +2,7 @@ Run `cargo nextest run -p switchboard-router-broker --features fixture-broker` o
 
 The binding feed tests subscribe over a real Unix socket. They check committed attachment changes and scope-only changes separately. The hub history campaign needs `sqlite3` on PATH to corrupt and repair a temporary credential outside the store's commit signal. It drives retries with the registry's `ManualClock` and checks the revision on each new subscription.
 
-The enrollment description tests ask both sockets as each role. A gateway and a daemon are told exactly this Mac's enrollment and the connection then ends; the mint socket, any other role and any other protocol version get no byte back.
+The enrollment description tests ask both sockets as each role. A gateway and a daemon are told exactly this Mac's enrollment, without a Person link when it has no Central target, and the connection then ends; the mint socket, any other role and any other protocol version get no byte back.
 
 The `seam4*` files in `golden/` are the enrollment description's exact JSON. The other seven `seam*` and `pop-*` files in `golden/` are the Rev 3 TUI broker vectors. Unit tests check exact JSON bytes including the newline, the transcript and the known-good signature. Hegel campaigns exercise scoped handoff, overflow, proof binding, replacement and renewal on an injected clock.
 
