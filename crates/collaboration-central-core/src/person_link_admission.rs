@@ -31,6 +31,7 @@ use crate::{
 };
 use central_link_protocol::{
     LinkCallRefusal, LinkFrame, TypedCallResult,
+    mcp_control_plane_rpc::McpPersonOp,
     person_link_rpc::{
         CreateOrganizationWorkspaceRpc, EngineRepairRpc, IssueMachineCapabilityTicketRpc,
         ListOrganizationMachinesRpc, ListOrganizationWorkspacesRpc, ListPersonSessionsRpc,
@@ -320,6 +321,16 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             return self
                 .handle_person_board(connection, correlation, call)
                 .await;
+        }
+        // The answer is fixed and reads nothing, so it needs no standing: settling
+        // a cold stamp could fetch issuer keys and hide what the caller must send.
+        if let PersonFrame::ProtocolViolation { reason } = request
+            && reason == McpPersonOp::MISSING_CONNECT_GRANT
+        {
+            if !connection.is_current(self.execution.now()?.timestamp_millis()) {
+                return Ok(PersonLinkReply::Reconnect);
+            }
+            return Ok(PersonLinkReply::ProtocolViolation { reason });
         }
         #[cfg(feature = "test-support")]
         if matches!(&request, PersonFrame::Approval { .. }) {

@@ -805,3 +805,85 @@ async fn standing_invalidated_while_waiting_is_settled_again_outside_the_turn() 
     public.close().await.unwrap();
     f.close().await.unwrap();
 }
+
+/// An admitted socket whose organization's standing is unchecked and whose
+/// issuer key cache holds no stamp key, with the next key fetch failing.
+async fn socket_with_cold_standing() -> Result<(
+    Fixture,
+    super::support::PublicLink,
+    reqwest_websocket::WebSocket,
+)> {
+    use std::time::Duration;
+    let (f, public, socket) = connect_socket().await?;
+    // Replaying the stored statement invalidates the cached standing.
+    let stamp = signed::stamp(A, signed::NOW_SECONDS)?;
+    if f.provision(A, &stamp).await?.status != 200 {
+        return Err("fixture stamp replay refused".into());
+    }
+    // A portal token under an unpublished key refreshes the cache to a key set
+    // without the stamp's key, and is refused before standing is read.
+    let keys = signed::published_keys_except(&["stamp-a".to_owned()])?;
+    f.keys
+        .hold_next_fetch()
+        .send_issuer_reply(signed::IssuerReply::Document(keys))?;
+    let unknown_key = signed::sign(
+        &json!({"typ":"at+jwt","alg":"EdDSA","kid":"unpublished"}),
+        &claims(signed::OWNER, f.clock_time()),
+        8,
+    )?;
+    let fetched = f.keys.fetches();
+    portal(&f, list(&unknown_key)).await?;
+    if f.keys.fetches() != fetched + 1 {
+        return Err("the key cache was not replaced".into());
+    }
+    // Past the refresh cooldown, so settling the standing would fetch again.
+    f.clock.advance(Duration::from_secs(31)).await?;
+    f.keys
+        .hold_next_fetch()
+        .send_issuer_reply(signed::IssuerReply::Unavailable)?;
+    Ok((f, public, socket))
+}
+
+#[tokio::test]
+async fn an_old_connect_without_its_grant_skips_stamp_key_io_when_standing_is_unchecked() {
+    use collaboration_central_core::mcp_control_plane::connect_grant_scenario::{
+        check_old_connect_is_refused_naming_the_grant, old_start_account_connect,
+    };
+    use signed::approval_socket::SocketApprovalReply;
+    // Control: in this state an ordinary call does fetch, and must reconnect.
+    let (f, public, mut socket) = socket_with_cold_standing().await.unwrap();
+    let correlation = signed::fresh_request_id(f.clock_time()).unwrap();
+    let fetched = f.keys.fetches();
+    let answer = signed::approval_socket::exchange(
+        &mut socket,
+        &correlation,
+        "mcpPerson",
+        A,
+        &json!({"operation":"listAccounts"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        answer,
+        SocketApprovalReply::Closed {
+            code: central_link_protocol::PersonLinkCloseCode::Reconnect.code()
+        }
+    );
+    assert_eq!(f.keys.fetches(), fetched + 1);
+    drop(socket);
+    public.close().await.unwrap();
+    f.close().await.unwrap();
+
+    let (f, public, mut socket) = socket_with_cold_standing().await.unwrap();
+    let correlation = signed::fresh_request_id(f.clock_time()).unwrap();
+    check_old_connect_is_refused_naming_the_grant(
+        old_start_account_connect(&correlation, A),
+        async |frame| close_after_raw(&mut socket, frame).await.unwrap(),
+        || f.keys.fetches(),
+        async |sql| f.rows(A, sql, vec![]).await.unwrap(),
+    )
+    .await;
+    drop(socket);
+    public.close().await.unwrap();
+    f.close().await.unwrap();
+}

@@ -27,6 +27,7 @@ type Rows = Vec<Vec<SqlValue>>;
 #[derive(Debug, PartialEq)]
 struct Snapshot {
     redemptions: Rows,
+    watermarks: Rows,
     accounts: Rows,
     retained: Rows,
     actors: Rows,
@@ -34,6 +35,8 @@ struct Snapshot {
 async fn snapshot(read: &impl AsyncFn(&'static str) -> Rows) -> Snapshot {
     Snapshot {
         redemptions: read("SELECT * FROM mcp_connect_grant_redemptions ORDER BY jti").await,
+        watermarks: read("SELECT * FROM mcp_connect_grant_prune_watermark ORDER BY singleton_slot")
+            .await,
         accounts: read("SELECT * FROM mcp_connected_accounts ORDER BY account_id").await,
         retained: read("SELECT * FROM runtime_request_log ORDER BY request_id").await,
         actors: read("SELECT * FROM actor_identities ORDER BY actor_id").await,
