@@ -5,6 +5,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -75,6 +76,11 @@ for (const [label, changed, reason] of [
 
 for (const [label, changes, reason] of [
   ["two providers", { cursor }, /declare one provider/],
+  [
+    "a live Cursor run, which would load the owner's settings",
+    { antigravity: undefined, cursor, journey: { kind: "preflight" } },
+    /live Cursor runs are refused/,
+  ],
   ["Cursor for an Antigravity journey", { antigravity: undefined, cursor }, /for Antigravity/],
   ["Claude for an Antigravity journey", { antigravity: undefined }, /for Antigravity/],
   ["Antigravity for a Claude journey", { journey: { kind: "liveSteer" } }, /not Antigravity/],
@@ -103,6 +109,8 @@ test("the Host gets a private launcher and the profile home, and no agent argume
     profileHome,
   ]);
   assert.equal(statSync(checked.launcher).mode & 0o777, 0o700);
+  assert.deepEqual(readdirSync(checked.hostHome), [".gemini"], "the Host's home holds no settings");
+  assert.deepEqual(readdirSync(join(checked.hostHome, ".gemini")), []);
   assert.throws(() => launch(runDirectory, false), /another run's Antigravity launcher/);
 });
 

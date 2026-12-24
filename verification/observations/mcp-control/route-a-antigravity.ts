@@ -83,6 +83,8 @@ export interface AntigravityLaunch {
   readonly launcher: string;
   readonly source: string;
   readonly captureFile: string;
+  /** The Host's own `HOME`. The Router points agy's settings at it, so it must not be the owner's. */
+  readonly hostHome: string;
   readonly reopen: boolean;
 }
 
@@ -118,6 +120,7 @@ export function checkAntigravityLaunch(
     launcher,
     source,
     captureFile,
+    hostHome: join(directory, "home"),
     reopen,
   };
 }
@@ -141,6 +144,8 @@ export function antigravityHostArguments(launch: AntigravityLaunch, capture: str
   if (!launch.reopen) {
     mkdirSync(join(launch.launcher, ".."), { mode: 0o700 });
     writeFileSync(launch.launcher, launch.source, { flag: "wx", mode: 0o700 });
+    // agy joins the profile's data folder to this one as a relative path, so it has to exist.
+    mkdirSync(join(launch.hostHome, ".gemini"), { recursive: true, mode: 0o700 });
   }
   writeFileSync(launch.captureFile, capture, { mode: 0o600 });
   return [

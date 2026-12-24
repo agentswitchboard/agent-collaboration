@@ -39,6 +39,14 @@ import {
   antigravitySelection,
   checkAntigravityLaunch,
 } from "./route-a-antigravity.ts";
+import {
+  checkAntigravityBeforeHost,
+  checkClaudeAfterTurns,
+  checkClaudeBeforeSessions,
+  claudeSettingsFolder,
+  refuseLiveCursor,
+} from "./isolation/route-isolation.ts";
+import { isolatedEnvironment } from "./isolation/starter-environment.ts";
 
 const GATE = join(import.meta.dirname, "../providers/acp/session-control-stdio-gate.ts");
 const pathSchema = z.string().refine(isAbsolute, "absolute path required");
@@ -233,6 +241,7 @@ export function prepareProvider(plan: RoutePlan) {
       throw new Error("Cursor input requires a separately qualified Grok catalog choice");
     if (plan.journey.kind === "cancelRestartSeed" || plan.journey.kind === "cancelRestartReopen")
       throw new Error("the restart cancel route is commissioned for Claude");
+    refuseLiveCursor();
     return { kind: "cursor" as const, executable: realpathSync(plan.cursor.executable) };
   }
   if (plan.port === undefined) throw new Error("Claude requires the debug proxy port");
@@ -623,10 +632,7 @@ function prepareLaunch(plan: RoutePlan, prepared: ReturnType<typeof prepare>, ca
     isReopen(plan) ? "--resume-run-directory" : "--run-directory",
     plan.runDirectory,
   ];
-  const environment: NodeJS.ProcessEnv = {
-    ...process.env,
-    RUST_LOG: "warn",
-  };
+  const driver: Record<string, string> = { RUST_LOG: "warn" };
   if (provider.kind === "claude") {
     command.push(
       "--proxy-root",
@@ -638,17 +644,17 @@ function prepareLaunch(plan: RoutePlan, prepared: ReturnType<typeof prepare>, ca
       "--claude-acp-executable",
       provider.adapter,
     );
-    environment["CLAUDE_CODE_EXECUTABLE"] = provider.claude.canonicalPath;
-    environment["CODEX_ROUTER_SESSION_CONTROL_GATE"] = capture;
-    environment["CODEX_ROUTER_SESSION_CONTROL_CLAUDE_LIBRARY"] = pathToFileURL(
-      provider.library,
-    ).href;
-    environment["NODE_OPTIONS"] = "--import=" + pathToFileURL(GATE).href;
+    driver["CLAUDE_CONFIG_DIR"] = claudeSettingsFolder(plan.runDirectory);
+    driver["CLAUDE_CODE_EXECUTABLE"] = provider.claude.canonicalPath;
+    driver["CODEX_ROUTER_SESSION_CONTROL_GATE"] = capture;
+    driver["CODEX_ROUTER_SESSION_CONTROL_CLAUDE_LIBRARY"] = pathToFileURL(provider.library).href;
+    driver["NODE_OPTIONS"] = "--import=" + pathToFileURL(GATE).href;
   } else if (provider.kind === "antigravity") {
     command.push(...antigravityHostArguments(provider.launch, capture));
+    driver["HOME"] = provider.launch.hostHome;
   } else {
     command.push("--cursor-acp-executable", process.execPath);
-    environment["CODEX_ROUTER_SESSION_CONTROL_GATE"] = capture;
+    driver["CODEX_ROUTER_SESSION_CONTROL_GATE"] = capture;
     for (const argument of [
       GATE,
       cursorCaptureArgument(plan),
@@ -662,13 +668,10 @@ function prepareLaunch(plan: RoutePlan, prepared: ReturnType<typeof prepare>, ca
       "acp",
     ])
       command.push("--cursor-acp-arguments", argument);
-    delete environment["CURSOR_API_KEY"];
-    environment["CURSOR_AGENT_DISABLE_DEBUG_LOG"] = "1";
+    driver["CURSOR_AGENT_DISABLE_DEBUG_LOG"] = "1";
   }
-  delete environment["CODEX_ROUTER_HOST_INHERITED_LOCK"];
-  delete environment["CLAUDE_AGENT_LOGS"];
   recordLaunch(plan, prepared, command);
-  return { command, environment };
+  return { command, driver, environment: isolatedEnvironment(process.env, driver) };
 }
 
 async function drive(
@@ -681,9 +684,20 @@ async function drive(
   const capture = join(evidence, "gate");
   mkdirSync(capture, { mode: 0o700 });
   if (before !== undefined) saveRecord(join(evidence, "before.json"), before);
-  const { command, environment } = prepareLaunch(plan, prepared, capture);
+  const { command, driver, environment } = prepareLaunch(plan, prepared, capture);
+  if (provider.kind === "antigravity")
+    checkAntigravityBeforeHost({
+      agent: provider.launch.agent,
+      agentKind: provider.launch.agentKind,
+      home: provider.launch.hostHome,
+      environment,
+      driver,
+      evidence,
+    });
   const known = new Map<number, ProcessIdentity>();
   let child: ChildProcess | undefined;
+  let sessionsAllowed = false;
+  let journeyFinished = false;
   try {
     signal.throwIfAborted();
     child = await launchRuntimeChild({
@@ -703,6 +717,18 @@ async function drive(
       binding.serviceDirectory !== join(plan.runDirectory, "agent-communication")
     )
       throw new Error("the authenticated Host did not publish its private collaboration store");
+    if (provider.kind === "claude") {
+      await checkClaudeBeforeSessions({
+        claude: provider.claude.canonicalPath,
+        environment,
+        driver,
+        runDirectory: plan.runDirectory,
+        workspace: binding.workspace,
+        reopen: isReopen(plan),
+        evidence,
+      });
+      sessionsAllowed = true;
+    }
     await requireAuthentication(publication, binding, evidence);
     const client = new StreamingMcpClient(
       publication.mcp.session.url,
@@ -726,8 +752,16 @@ async function drive(
         evidence,
         signal,
       );
+    journeyFinished = true;
   } finally {
     await settleRoute(child, known, prepared);
+    // A failed journey is read too: what its agent was offered matters more than its own failure.
+    if (sessionsAllowed)
+      checkClaudeAfterTurns({
+        runDirectory: plan.runDirectory,
+        evidence,
+        sessionExpected: journeyFinished && plan.journey.kind !== "preflight",
+      });
   }
 }
 

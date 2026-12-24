@@ -51,6 +51,17 @@ The Router clears the agent's environment, so Route A gives the Host a small lau
 
 The launcher lives in `<runDirectory>-agy/`, beside the run directory. A reopened Host accepts only the executable and profile home it was first started with. Keep that directory until `settingsReloadReopen` has finished, and repeat the seed's `runDirectory`, `executable` and `profileHome`. For every other journey use a new `runDirectory`.
 
+### The Host's own home
+
+The Router starts `agy` with `HOME` and `--gemini-dir` taken from the Host's home, not from the profile. In the owner's home, `~/.gemini/config` names the production Router's tool servers and the owner's hooks. Route A therefore gives the Host an empty home, `<runDirectory>-agy/home`, and removes the starter's own variables, as in [Session control](session-control-journeys.md#keep-the-test-agent-away-from-the-owners-setup).
+
+Before the Host starts, Route A runs `agy mcp list` in that home, which runs no turn, and looks for the hooks file by name. The result is `isolation-before.json`. The run stops if a tool server is listed or a settings file is found. A scripted agent loads no settings, so it is not asked.
+
+Not observed yet:
+
+- whether a signed-in profile still answers when the Host has this home;
+- which tool servers and hooks `agy` used after a turn. There is no check of its transcripts.
+
 ### Rehearsal without a sign-in
 
 Set `executable` to the absolute path of `verification/observations/mcp-control/test-support/scripted-antigravity.ts`, and `profileHome` to an empty `0700` directory. The scripted agent answers both probes and plays the recorded steer and load behavior. `launch.json` then says `"agentKind": "scripted"`. A rehearsal can show that the route and the Router's half work. It is never evidence about Antigravity, and it does not end this page's draft status.
