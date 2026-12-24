@@ -44,7 +44,7 @@ impl LaneDispatchWrite {
 }
 
 impl SessionStoreLane {
-    pub fn offer_dispatch(
+    pub(crate) fn offer_dispatch(
         &self,
         owner: OwnerIncarnation,
         operation: OperationId,
@@ -75,18 +75,18 @@ impl SessionStoreLane {
         )
     }
 
-    pub fn subscribe_dispatch_eligibility(&self) -> Option<watch::Receiver<u64>> {
+    pub(crate) fn subscribe_dispatch_eligibility(&self) -> Option<watch::Receiver<u64>> {
         self.inner
             .binding
             .get()
             .map(|binding| binding.subscribe_eligibility())
     }
 
-    pub fn dispatch_clock(&self) -> Arc<dyn RuntimeClock> {
+    pub(crate) fn dispatch_clock(&self) -> Arc<dyn RuntimeClock> {
         Arc::clone(&self.inner.clock)
     }
 
-    pub fn waits_for_live_dispatch_blocker(
+    pub(crate) fn waits_for_live_dispatch_blocker(
         &self,
         operation: &OperationId,
         kind: LaneDispatchKind,

@@ -38,14 +38,16 @@ pub enum SessionQueuePlan {
 }
 
 impl SessionQueuePlan {
-    pub fn run(self) -> TransportRun {
-        match self {
-            Self::OnRun(run) | Self::Restore { run, .. } => run,
+    test_visible! {
+        pub(crate) fn run(self) -> TransportRun {
+            match self {
+                Self::OnRun(run) | Self::Restore { run, .. } => run,
+            }
         }
     }
 }
 
-pub use provider_session_machines::WarmRun;
+pub(crate) use provider_session_machines::WarmRun;
 
 /// An owner prompt's admission answer, with what the session owner said of its input.
 pub struct OwnerPromptPlacement {
@@ -55,7 +57,7 @@ pub struct OwnerPromptPlacement {
 }
 
 impl ExternalProviderSupervisor {
-    pub fn owner_prompt(
+    pub(crate) fn owner_prompt(
         &self,
         request: ProviderPromptContentsRequest,
     ) -> ProviderConversationFuture<'static, super::ConversationOperationSubmission> {
@@ -64,18 +66,20 @@ impl ExternalProviderSupervisor {
         self.retain_operation(operation, failure_target, self.submit_owner_prompt(request))
     }
 
-    pub fn submit_owner_prompt(
-        &self,
-        request: ProviderPromptContentsRequest,
-    ) -> ProviderConversationFuture<'static, super::ConversationOperationSubmission> {
-        let deadline = self.admission_deadline();
-        let backend = self.clone();
-        Box::pin(async move {
-            backend
-                .place_owner_prompt(deadline, request, None)
-                .await
-                .map(|placement| placement.submission)
-        })
+    test_visible! {
+        pub(crate) fn submit_owner_prompt(
+            &self,
+            request: ProviderPromptContentsRequest,
+        ) -> ProviderConversationFuture<'static, super::ConversationOperationSubmission> {
+            let deadline = self.admission_deadline();
+            let backend = self.clone();
+            Box::pin(async move {
+                backend
+                    .place_owner_prompt(deadline, request, None)
+                    .await
+                    .map(|placement| placement.submission)
+            })
+        }
     }
 
     /// The command owner's prompt or steer (`session-stream/DEL-15`): the same admission,
@@ -395,7 +399,7 @@ impl ExternalProviderSupervisor {
     }
 }
 
-pub async fn prompt_failure_answer(
+pub(crate) async fn prompt_failure_answer(
     clock: &dyn router_clock::RuntimeClock,
     deadline: router_clock::ClockInstant,
     live: &super::LiveOperation,
@@ -405,7 +409,7 @@ pub async fn prompt_failure_answer(
     failure
 }
 
-pub fn explicit_steer_refusal(
+pub(crate) fn explicit_steer_refusal(
     mut refusal: super::ConversationOperationFailure,
     kind: ConversationOperationFailureKind,
 ) -> super::ConversationOperationFailure {
@@ -431,7 +435,7 @@ async fn wait_at_steer_fixture(pause: &std::sync::Mutex<Option<super::AdmissionT
     }
 }
 
-pub fn retained_profile_prompt(
+pub(crate) fn retained_profile_prompt(
     runtime: &super::RuntimeBinding,
     operation: OperationId,
     target: SessionRef,

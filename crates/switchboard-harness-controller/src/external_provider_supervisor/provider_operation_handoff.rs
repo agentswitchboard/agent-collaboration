@@ -14,7 +14,7 @@ use crate::{
 use router_clock::ClockInstant;
 use switchboard_session_store_contracts::SessionStoreError;
 
-pub fn mark_receipt_is_timely(observed: ClockInstant, deadline: ClockInstant) -> bool {
+pub(crate) fn mark_receipt_is_timely(observed: ClockInstant, deadline: ClockInstant) -> bool {
     observed < deadline
 }
 
@@ -33,79 +33,81 @@ fn dispatch_mark_expired(
 }
 
 impl ExternalProviderSupervisor {
-    pub async fn run_operation_for_handoff(
-        &self,
-        operation_id: OperationId,
-        live: Arc<LiveOperation>,
-        operation: impl Future<Output = ProviderOperationCompletion>,
-    ) {
-        let deadline = self.admission_deadline();
-        let clock = self.inner.clock.as_ref();
-        let end = {
-            let mark = self.mark_operation_for_handoff(&operation_id, &live, deadline);
-            tokio::pin!(mark);
-            let receipt = tokio::select! {
-                biased;
-                () = self.inner.operation_cleanup_cancel.cancelled() => Err(router_clock::WaitElapsed),
-                receipt = router_clock::timeout_at(clock, deadline, &mut mark) => receipt,
-            };
-            let late = match receipt {
-                Ok(receipt) if mark_receipt_is_timely(clock.monotonic_now(), deadline) => {
-                    let completion = match receipt {
-                        Ok(store) => {
-                            drop(store);
-                            live.dispatch_marked();
-                            operation.await
-                        }
-                        Err(failure) => {
-                            ProviderOperationCompletion::DispatchMarkNotWritten(failure)
-                        }
-                    };
-                    self.inner
-                        .finish(operation_id.clone(), Arc::clone(&live), completion)
-                        .await;
-                    return;
-                }
-                late => late,
-            };
-            let failure = dispatch_mark_expired(&operation_id, &live);
-            live.completed(AttemptEnding::Refused);
-            self.inner
-                .publish_result(
-                    operation_id.clone(),
-                    &live,
-                    Err(failure.clone()),
-                    Retention::PersistenceFailed,
-                )
-                .await;
-
-            // A late commit still needs its terminal write. Drop the pinned
-            // store work before releasing custody if shutdown cancels it.
-            let settle_late_mark = async {
-                match match late {
-                    Ok(receipt) => receipt,
-                    Err(_) => mark.await,
-                } {
-                    Ok(mut store) => {
+    test_visible! {
+        pub(crate) async fn run_operation_for_handoff(
+            &self,
+            operation_id: OperationId,
+            live: Arc<LiveOperation>,
+            operation: impl Future<Output = ProviderOperationCompletion>,
+        ) {
+            let deadline = self.admission_deadline();
+            let clock = self.inner.clock.as_ref();
+            let end = {
+                let mark = self.mark_operation_for_handoff(&operation_id, &live, deadline);
+                tokio::pin!(mark);
+                let receipt = tokio::select! {
+                    biased;
+                    () = self.inner.operation_cleanup_cancel.cancelled() => Err(router_clock::WaitElapsed),
+                    receipt = router_clock::timeout_at(clock, deadline, &mut mark) => receipt,
+                };
+                let late = match receipt {
+                    Ok(receipt) if mark_receipt_is_timely(clock.monotonic_now(), deadline) => {
+                        let completion = match receipt {
+                            Ok(store) => {
+                                drop(store);
+                                live.dispatch_marked();
+                                operation.await
+                            }
+                            Err(failure) => {
+                                ProviderOperationCompletion::DispatchMarkNotWritten(failure)
+                            }
+                        };
                         self.inner
-                            .settle_late_dispatch_mark(
-                                store.as_mut(),
-                                &operation_id,
-                                &failure,
-                                &live,
-                            )
-                            .await
+                            .finish(operation_id.clone(), Arc::clone(&live), completion)
+                            .await;
+                        return;
                     }
-                    Err(_) => CustodyEnd::NoWrite,
+                    late => late,
+                };
+                let failure = dispatch_mark_expired(&operation_id, &live);
+                live.completed(AttemptEnding::Refused);
+                self.inner
+                    .publish_result(
+                        operation_id.clone(),
+                        &live,
+                        Err(failure.clone()),
+                        Retention::PersistenceFailed,
+                    )
+                    .await;
+
+                // A late commit still needs its terminal write. Drop the pinned
+                // store work before releasing custody if shutdown cancels it.
+                let settle_late_mark = async {
+                    match match late {
+                        Ok(receipt) => receipt,
+                        Err(_) => mark.await,
+                    } {
+                        Ok(mut store) => {
+                            self.inner
+                                .settle_late_dispatch_mark(
+                                    store.as_mut(),
+                                    &operation_id,
+                                    &failure,
+                                    &live,
+                                )
+                                .await
+                        }
+                        Err(_) => CustodyEnd::NoWrite,
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    () = self.inner.operation_cleanup_cancel.cancelled() => CustodyEnd::Released,
+                    end = settle_late_mark => end,
                 }
             };
-            tokio::select! {
-                biased;
-                () = self.inner.operation_cleanup_cancel.cancelled() => CustodyEnd::Released,
-                end = settle_late_mark => end,
-            }
-        };
-        self.inner.finish_late_write(&live, end);
+            self.inner.finish_late_write(&live, end);
+        }
     }
 
     #[expect(

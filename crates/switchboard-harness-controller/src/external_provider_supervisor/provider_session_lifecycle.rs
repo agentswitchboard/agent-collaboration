@@ -9,7 +9,7 @@ use super::{
 };
 use collaboration_protocol::{ConversationCloseRequest, ConversationResumeRequest};
 
-pub fn resume(
+pub(crate) fn resume(
     supervisor: &ExternalProviderSupervisor,
     request: ConversationResumeRequest,
 ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
@@ -92,7 +92,7 @@ pub fn resume(
     })
 }
 
-pub fn close(
+pub(crate) fn close(
     supervisor: &ExternalProviderSupervisor,
     request: ConversationCloseRequest,
 ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {

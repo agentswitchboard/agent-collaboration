@@ -16,38 +16,40 @@ use collaboration_protocol::{
 use provider_session_machines::session_lifecycle_answers::state_answer;
 use switchboard_session_store_contracts::ProviderSessionRecord;
 
-#[expect(
-    clippy::result_large_err,
-    reason = "The typed failure retains the full published operation payload."
-)]
-pub async fn set(
-    supervisor: &ExternalProviderSupervisor,
-    request: ProviderSettingsSetRequest,
-    transport: SettingsTransportAuthority,
-) -> Result<ProviderSettingsResult, ProviderSettingsFailure> {
-    match apply(
-        supervisor,
-        request,
-        transport,
-        session_event_model::SettingApplicationIntent::ExplicitChange,
-        None,
-    )
-    .await
-    {
-        Ok(result) => Ok(result),
-        Err(SettingControlFailure::Provider(error)) => Err(*error),
-        Err(
-            SettingControlFailure::ContextChanged(target)
-            | SettingControlFailure::Unresolved(target),
-        ) => Err(failure(
-            ProviderSettingsFailureKind::Unavailable,
-            &target,
-            "setting context unavailable",
-        )),
+test_visible! {
+    #[expect(
+        clippy::result_large_err,
+        reason = "The typed failure retains the full published operation payload."
+    )]
+    pub(crate) async fn set(
+        supervisor: &ExternalProviderSupervisor,
+        request: ProviderSettingsSetRequest,
+        transport: SettingsTransportAuthority,
+    ) -> Result<ProviderSettingsResult, ProviderSettingsFailure> {
+        match apply(
+            supervisor,
+            request,
+            transport,
+            session_event_model::SettingApplicationIntent::ExplicitChange,
+            None,
+        )
+        .await
+        {
+            Ok(result) => Ok(result),
+            Err(SettingControlFailure::Provider(error)) => Err(*error),
+            Err(
+                SettingControlFailure::ContextChanged(target)
+                | SettingControlFailure::Unresolved(target),
+            ) => Err(failure(
+                ProviderSettingsFailureKind::Unavailable,
+                &target,
+                "setting context unavailable",
+            )),
+        }
     }
 }
 
-pub enum SettingControlFailure {
+pub(crate) enum SettingControlFailure {
     Provider(Box<ProviderSettingsFailure>),
     ContextChanged(SessionRef),
     Unresolved(SessionRef),
@@ -58,7 +60,7 @@ impl From<ProviderSettingsFailure> for SettingControlFailure {
     }
 }
 
-pub async fn apply(
+pub(crate) async fn apply(
     supervisor: &ExternalProviderSupervisor,
     request: ProviderSettingsSetRequest,
     transport: SettingsTransportAuthority,
@@ -338,7 +340,7 @@ pub async fn apply(
     clippy::result_large_err,
     reason = "The typed failure retains the full published operation payload."
 )]
-pub async fn accept(
+pub(crate) async fn accept(
     supervisor: &ExternalProviderSupervisor,
     request: ProviderSettingsAcceptRequest,
     transport: SettingsTransportAuthority,
@@ -461,21 +463,23 @@ fn result(
     }
 }
 
-pub fn setting_outcome_unknown(
-    target: &SessionRef,
-    setting: ProviderSettingKind,
-    value: String,
-) -> ProviderSettingsFailure {
-    ProviderSettingsFailure {
-        kind: ProviderSettingsFailureKind::OutcomeUnknown,
-        stage: None,
-        target: Some(target.clone()),
-        message: "provider setting outcome is unknown; Session remains gated".into(),
-        setting: Some(crate::provider_operation_settlement::provider_setting_name(
-            setting,
-        )),
-        value: Some(value),
-        advertised: Vec::new(),
+test_visible! {
+    pub(crate) fn setting_outcome_unknown(
+        target: &SessionRef,
+        setting: ProviderSettingKind,
+        value: String,
+    ) -> ProviderSettingsFailure {
+        ProviderSettingsFailure {
+            kind: ProviderSettingsFailureKind::OutcomeUnknown,
+            stage: None,
+            target: Some(target.clone()),
+            message: "provider setting outcome is unknown; Session remains gated".into(),
+            setting: Some(crate::provider_operation_settlement::provider_setting_name(
+                setting,
+            )),
+            value: Some(value),
+            advertised: Vec::new(),
+        }
     }
 }
 
@@ -500,7 +504,7 @@ impl ExternalProviderSupervisor {
         let _ = self.inner.owner_human_id.set(owner);
     }
 
-    pub fn owner_human_id(&self) -> Option<&message_board::HumanId> {
+    pub(crate) fn owner_human_id(&self) -> Option<&message_board::HumanId> {
         self.inner.owner_human_id.get()
     }
 
@@ -543,31 +547,33 @@ impl ExternalProviderSupervisor {
     }
 }
 
-pub fn snapshot_settings(
-    snapshot: &provider_session_machines::session_owner::SessionSnapshot,
-) -> provider_session_machines::EffectiveProviderSettings {
-    use provider_session_machines::{ProviderSettingKind, session_owner::ObservedSetting};
-    let current = |kind| {
-        snapshot
-            .settings
-            .get(&kind)
-            .and_then(|evidence| match &evidence.value {
-                ObservedSetting::Confirmed(value) => Some(value.0.clone()),
-                _ => None,
-            })
-    };
-    provider_session_machines::EffectiveProviderSettings {
-        mode: current(ProviderSettingKind::Mode),
-        model: current(ProviderSettingKind::Model),
-        effort: current(ProviderSettingKind::Effort),
-        fast: current(ProviderSettingKind::Fast).map(|value| {
-            if provider_session_machines::provider_settings_catalog::is_fast_off_select_value(
-                &value,
-            ) {
-                provider_session_machines::FastObserved::Off
-            } else {
-                provider_session_machines::FastObserved::On
-            }
-        }),
+test_visible! {
+    pub(crate) fn snapshot_settings(
+        snapshot: &provider_session_machines::session_owner::SessionSnapshot,
+    ) -> provider_session_machines::EffectiveProviderSettings {
+        use provider_session_machines::{ProviderSettingKind, session_owner::ObservedSetting};
+        let current = |kind| {
+            snapshot
+                .settings
+                .get(&kind)
+                .and_then(|evidence| match &evidence.value {
+                    ObservedSetting::Confirmed(value) => Some(value.0.clone()),
+                    _ => None,
+                })
+        };
+        provider_session_machines::EffectiveProviderSettings {
+            mode: current(ProviderSettingKind::Mode),
+            model: current(ProviderSettingKind::Model),
+            effort: current(ProviderSettingKind::Effort),
+            fast: current(ProviderSettingKind::Fast).map(|value| {
+                if provider_session_machines::provider_settings_catalog::is_fast_off_select_value(
+                    &value,
+                ) {
+                    provider_session_machines::FastObserved::Off
+                } else {
+                    provider_session_machines::FastObserved::On
+                }
+            }),
+        }
     }
 }

@@ -73,7 +73,7 @@ impl CodedRestoreFailure {
         ))
     }
 
-    pub fn into_text(self) -> String {
+    pub(crate) fn into_text(self) -> String {
         match self {
             Self::Rejected {
                 kind,

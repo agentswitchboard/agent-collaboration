@@ -11,7 +11,7 @@ pub struct ProviderWorkRoots {
 
 /// A session's roots beyond its working and scratch folders: the configured
 /// list, the project's tmp/, and the roots its creator named, once each.
-pub fn session_work_roots(
+pub(super) fn session_work_roots(
     configured: &[PathBuf],
     working_directory: &Path,
     named: &[PathBuf],

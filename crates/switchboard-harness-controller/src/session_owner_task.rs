@@ -50,9 +50,9 @@ pub struct OwnerCommandRefusal {
 /// mailbox: an uncancelled fence, and the model it was authorized for still
 /// confirmed by this owner. Both are checked in the owner's own turn, so a
 /// model change the owner committed first refuses a submission queued behind it.
-pub struct SubmissionFence {
-    pub cancelled: CancellationToken,
-    pub model: ModelAuthorization,
+pub(crate) struct SubmissionFence {
+    pub(crate) cancelled: CancellationToken,
+    pub(crate) model: ModelAuthorization,
 }
 
 struct Submission {
@@ -78,7 +78,7 @@ impl SessionOwnerHandle {
         self.try_submit_with_fence(address, command, None)
     }
 
-    pub fn try_submit_fenced(
+    pub(crate) fn try_submit_fenced(
         &self,
         address: OwnerAddress,
         command: SessionOwnerCommand,
@@ -152,6 +152,7 @@ impl OwnerCompletionPort {
 
     /// A run's SDK reader can yield for its own completion channel and stop
     /// if that run is retired.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn send_stream(
         &self,
         address: OwnerAddress,
@@ -187,7 +188,7 @@ impl OwnerCompletion {
         self.map_if(move |reply| Some(convert(reply)))
     }
 
-    pub fn map_if<Reply>(
+    pub(crate) fn map_if<Reply>(
         self,
         convert: impl FnOnce(Reply) -> Option<OwnerEvent> + Send + 'static,
     ) -> switchboard_harness_contracts::LifecycleReply<Reply> {
@@ -273,7 +274,7 @@ impl OwnerCallerWakes {
     }
 
     /// Prepare a result, or return its sender to its owner if publication fails.
-    pub fn send_or_recover<T: Send + 'static>(
+    pub(crate) fn send_or_recover<T: Send + 'static>(
         &mut self,
         sender: oneshot::Sender<T>,
         value: T,
@@ -320,7 +321,7 @@ struct ArmedDeadline {
 /// Authoritative session-run lifecycle events emitted directly by `SessionOwnerTask`
 /// before waking callers so approval binding and close handling follow exact run identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum OwnerApprovalLifecycleEvent {
+pub(crate) enum OwnerApprovalLifecycleEvent {
     RunActivated {
         incarnation: OwnerIncarnation,
         generation: SessionGeneration,
@@ -378,7 +379,7 @@ impl SessionOwnerTask {
     }
 
     #[must_use]
-    pub fn with_lifecycle_observer(
+    pub(crate) fn with_lifecycle_observer(
         mut self,
         observer: impl Fn(OwnerApprovalLifecycleEvent) + Send + Sync + 'static,
     ) -> Self {

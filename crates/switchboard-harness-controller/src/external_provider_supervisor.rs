@@ -3,43 +3,67 @@
 pub mod account_doors;
 mod binding_reconciliation;
 pub mod harness_connection;
+#[cfg(any(test, feature = "test-support"))]
 pub mod provider_admission_policy;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod provider_admission_policy;
 pub use harness_connection::{
     ConnectionShutdown, ExternalProviderBinding, HarnessConnection, PromptRefusal,
     PromptSelectionRefusal,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use harness_connection::{FixtureOwnerDoorSlot, HarnessConnectionTestSupport};
-pub mod operation_failure_cause;
-pub use operation_failure_cause::OperationFailureCause;
+pub(crate) mod operation_failure_cause;
+test_visible! { pub(crate) use operation_failure_cause::OperationFailureCause; }
 mod provider_operation_admission;
 mod provider_operation_index;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_operation_index::HeldResult;
-pub use provider_operation_index::{LiveOperation, LiveOperations, UncertaintyCells};
+test_visible! { pub(crate) use provider_operation_index::{LiveOperation, LiveOperations, UncertaintyCells}; }
 
+#[cfg(any(test, feature = "test-support"))]
 pub mod provider_operation_failure;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod provider_operation_failure;
+#[cfg(any(test, feature = "test-support"))]
 pub mod provider_operation_finish;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod provider_operation_finish;
 mod provider_operation_handoff;
 #[cfg(test)]
 #[path = "external_provider_supervisor/provider_operation_property_test.rs"]
-pub mod provider_operation_properties;
+pub(crate) mod provider_operation_properties;
 pub mod provider_owner_delivery;
 pub use provider_owner_delivery::ExactTurnSteer;
+#[cfg(any(test, feature = "test-support"))]
 pub mod provider_owner_operations;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod provider_owner_operations;
+#[cfg(any(test, feature = "test-support"))]
 pub mod provider_owner_prompt;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod provider_owner_prompt;
 pub use provider_owner_prompt::{OwnerPromptPlacement, SessionQueuePlan};
+#[cfg(any(test, feature = "test-support"))]
 pub mod provider_prompt_contents;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod provider_prompt_contents;
 pub use provider_prompt_contents::{PromptBusyPolicy, ProviderPromptContentsRequest};
 mod provider_conversation_backend;
 mod provider_conversation_create;
+#[cfg(any(test, feature = "test-support"))]
 pub mod provider_create_result;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod provider_create_result;
 pub mod supervisor_builder;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_create_result::provider_create_failure;
 mod provider_session_inspection;
 mod provider_session_lifecycle;
+#[cfg(any(test, feature = "test-support"))]
 pub mod provider_session_scratch;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod provider_session_scratch;
 pub use provider_session_scratch::PrepareProviderScratch;
 pub mod provider_settings_control;
 pub mod restore_failure_text;
@@ -47,7 +71,7 @@ pub mod restore_failure_text;
 pub use provider_settings_control::snapshot_settings;
 #[cfg(any(test, feature = "test-support"))]
 pub mod supervisor_test_pauses;
-pub use provider_operation_failure::runtime_failure;
+test_visible! { pub(crate) use provider_operation_failure::runtime_failure; }
 use provider_operation_failure::{admission_failure, invalid_setting_failure};
 
 use crate::provider_operation_custody::CustodyEnd;
@@ -91,67 +115,73 @@ use switchboard_session_store_contracts::conversation_operation_snapshot as snap
 use tokio::sync::Mutex;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-pub const MAX_RETAINED_SETTLEMENTS: usize = 256;
-pub const OPERATION_DRAIN_BUDGET: Duration = Duration::from_secs(10);
+test_visible! {
+    pub(crate) const MAX_RETAINED_SETTLEMENTS: usize = 256;
+}
+test_visible! {
+    pub(crate) const OPERATION_DRAIN_BUDGET: Duration = Duration::from_secs(10);
+}
 
 #[derive(Clone)]
 pub struct ExternalProviderSupervisor {
     inner: Arc<SupervisorInner>,
 }
 
-pub struct SupervisorInner {
-    pub endpoints: HashMap<EndpointRef, account_doors::EndpointEntry>,
-    pub store: Arc<dyn SessionStore>,
-    pub clock: Arc<dyn router_clock::RuntimeClock>,
-    pub authority: Arc<dyn controller_ports::FullAccessGuardPort>,
-    pub titles: Arc<dyn controller_ports::SessionTitleSinkPort>,
-    pub owner_human_id: std::sync::OnceLock<message_board::HumanId>,
-    pub central_registration_stop: CancellationToken,
-    pub session_token_at_creation: Arc<dyn SessionTokenAtCreation>,
-    pub mcp_tokens: Option<crate::session_mcp_token_port::TokenCustody>,
-    pub live_operations: Arc<StdMutex<LiveOperations>>,
-    pub operation_tasks: TaskTracker,
-    pub operation_cleanup_cancel: tokio_util::sync::CancellationToken,
-    /// Each binding's unknown outcomes: the one place admission asks whether an earlier send's outcome is unknown.
-    pub uncertainty: UncertaintyCells,
-    /// Wakes schedulers on publication and retention when custody ends.
-    pub completions: tokio::sync::watch::Sender<u64>,
-    pub queued_operations: ProviderQueueOperationRegistry,
-    pub prepare_scratch: Option<PrepareProviderScratch>,
-    pub settings_catalogs:
-        Arc<Mutex<HashMap<SessionRef, provider_session_machines::ProviderSettingsCatalog>>>,
-    pub started_at_ms: i64,
-    pub owner_hub: Arc<switchboard_session_events::ProviderSessionEventHub>,
-    #[cfg(any(test, feature = "test-support"))]
-    pub catalog_lookup_pause: StdMutex<Option<AdmissionTestPause>>,
-    #[cfg(any(test, feature = "test-support"))]
-    pub catalog_writes: std::sync::atomic::AtomicUsize,
-    #[cfg(any(test, feature = "test-support"))]
-    pub admission_test_pause: StdMutex<Option<AdmissionTestPause>>,
-    #[cfg(any(test, feature = "test-support"))]
-    pub admission_before_reservation_test_pause: StdMutex<Option<AdmissionTestPause>>,
-    #[cfg(any(test, feature = "test-support"))]
-    pub before_owner_prompt_test_pause: StdMutex<Option<(OperationId, AdmissionTestPause)>>,
-    #[cfg(any(test, feature = "test-support"))]
-    pub reconcile_test_pause: StdMutex<
-        Option<(
-            supervisor_test_pauses::ReconcilePausePoint,
-            AdmissionTestPause,
-        )>,
-    >,
-    #[cfg(any(test, feature = "test-support"))]
-    pub dispatch_mark_test_pause: StdMutex<Option<AdmissionTestPause>>,
-    #[cfg(any(test, feature = "test-support"))]
-    pub cancel_admission_test_pause: StdMutex<Option<AdmissionTestPause>>,
-    /// Pauses the next steer after its injection reply, before reading the joined turn's approver.
-    #[cfg(any(test, feature = "test-support"))]
-    pub steer_reply_test_pause: StdMutex<Option<AdmissionTestPause>>,
-    /// Pauses the next steer with its approver records pinned, before injection is sent.
-    #[cfg(any(test, feature = "test-support"))]
-    pub steer_injection_test_pause: StdMutex<Option<AdmissionTestPause>>,
-    /// Pauses one operation after its result is visible and waiters are notified.
-    #[cfg(any(test, feature = "test-support"))]
-    pub result_published_test_pause: StdMutex<Option<(OperationId, AdmissionTestPause)>>,
+test_visible! {
+    pub(crate) struct SupervisorInner {
+        pub endpoints: HashMap<EndpointRef, account_doors::EndpointEntry>,
+        pub store: Arc<dyn SessionStore>,
+        pub clock: Arc<dyn router_clock::RuntimeClock>,
+        pub(crate) authority: Arc<dyn controller_ports::FullAccessGuardPort>,
+        pub(crate) titles: Arc<dyn controller_ports::SessionTitleSinkPort>,
+        pub(crate) owner_human_id: std::sync::OnceLock<message_board::HumanId>,
+        pub(crate) central_registration_stop: CancellationToken,
+        pub(crate) session_token_at_creation: Arc<dyn SessionTokenAtCreation>,
+        pub(crate) mcp_tokens: Option<crate::session_mcp_token_port::TokenCustody>,
+        pub live_operations: Arc<StdMutex<LiveOperations>>,
+        pub(crate) operation_tasks: TaskTracker,
+        pub(crate) operation_cleanup_cancel: tokio_util::sync::CancellationToken,
+        /// Each binding's unknown outcomes: the one place admission asks whether an earlier send's outcome is unknown.
+        pub uncertainty: UncertaintyCells,
+        /// Wakes schedulers on publication and retention when custody ends.
+        pub(crate) completions: tokio::sync::watch::Sender<u64>,
+        pub(crate) queued_operations: ProviderQueueOperationRegistry,
+        pub(crate) prepare_scratch: Option<PrepareProviderScratch>,
+        pub settings_catalogs:
+            Arc<Mutex<HashMap<SessionRef, provider_session_machines::ProviderSettingsCatalog>>>,
+        pub started_at_ms: i64,
+        pub(crate) owner_hub: Arc<switchboard_session_events::ProviderSessionEventHub>,
+        #[cfg(any(test, feature = "test-support"))]
+        pub catalog_lookup_pause: StdMutex<Option<AdmissionTestPause>>,
+        #[cfg(any(test, feature = "test-support"))]
+        pub catalog_writes: std::sync::atomic::AtomicUsize,
+        #[cfg(any(test, feature = "test-support"))]
+        pub admission_test_pause: StdMutex<Option<AdmissionTestPause>>,
+        #[cfg(any(test, feature = "test-support"))]
+        pub admission_before_reservation_test_pause: StdMutex<Option<AdmissionTestPause>>,
+        #[cfg(any(test, feature = "test-support"))]
+        pub before_owner_prompt_test_pause: StdMutex<Option<(OperationId, AdmissionTestPause)>>,
+        #[cfg(any(test, feature = "test-support"))]
+        pub reconcile_test_pause: StdMutex<
+            Option<(
+                supervisor_test_pauses::ReconcilePausePoint,
+                AdmissionTestPause,
+            )>,
+        >,
+        #[cfg(any(test, feature = "test-support"))]
+        pub dispatch_mark_test_pause: StdMutex<Option<AdmissionTestPause>>,
+        #[cfg(any(test, feature = "test-support"))]
+        pub cancel_admission_test_pause: StdMutex<Option<AdmissionTestPause>>,
+        /// Pauses the next steer after its injection reply, before reading the joined turn's approver.
+        #[cfg(any(test, feature = "test-support"))]
+        pub steer_reply_test_pause: StdMutex<Option<AdmissionTestPause>>,
+        /// Pauses the next steer with its approver records pinned, before injection is sent.
+        #[cfg(any(test, feature = "test-support"))]
+        pub steer_injection_test_pause: StdMutex<Option<AdmissionTestPause>>,
+        /// Pauses one operation after its result is visible and waiters are notified.
+        #[cfg(any(test, feature = "test-support"))]
+        pub result_published_test_pause: StdMutex<Option<(OperationId, AdmissionTestPause)>>,
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -161,14 +191,17 @@ pub struct AdmissionTestPause {
 }
 
 pub struct RuntimeBinding {
-    pub profile: Option<Arc<dyn account_doors::DoorProfile>>,
-    pub install_approval: harness_connection::InstallApproval,
-    pub identity: ProviderBindingIdentity,
+    pub(crate) profile: Option<Arc<dyn account_doors::DoorProfile>>,
+    pub(crate) install_approval: harness_connection::InstallApproval,
+    pub(crate) identity: ProviderBindingIdentity,
     pub connection: Arc<dyn HarnessConnection>,
     pub retirement: CancellationToken,
-    pub session_setup: Arc<BindingSessionSetup>,
-    pub approval_installed: std::sync::OnceLock<()>,
+    pub(crate) session_setup: Arc<BindingSessionSetup>,
+    pub(crate) approval_installed: std::sync::OnceLock<()>,
+    #[cfg(any(test, feature = "test-support"))]
     pub observers_installed: std::sync::atomic::AtomicUsize,
+    #[cfg(not(any(test, feature = "test-support")))]
+    pub(crate) observers_installed: std::sync::atomic::AtomicUsize,
     #[cfg(any(test, feature = "test-support"))]
     pub owner_door_slot: FixtureOwnerDoorSlot,
     pub owners: Arc<crate::session_owner_door::SessionOwnerDoor>,
@@ -191,7 +224,7 @@ impl ExternalProviderSupervisor {
         clippy::result_large_err,
         reason = "The typed failure retains the full published operation payload."
     )]
-    pub fn endpoint_identity(
+    pub(crate) fn endpoint_identity(
         &self,
         endpoint: &EndpointRef,
         operation: &OperationId,
@@ -356,12 +389,14 @@ impl ExternalProviderSupervisor {
     }
 }
 
-pub enum PreparedOperation {
-    Existing(ConversationOperationSnapshot),
-    Admitted {
-        snapshot: ConversationOperationSnapshot,
-        live: Arc<LiveOperation>,
-    },
+test_visible! {
+    pub(crate) enum PreparedOperation {
+        Existing(ConversationOperationSnapshot),
+        Admitted {
+            snapshot: ConversationOperationSnapshot,
+            live: Arc<LiveOperation>,
+        },
+    }
 }
 
 fn existing_submission(
@@ -472,19 +507,19 @@ impl SupervisorInner {
         self.clock.utc_now().timestamp_millis()
     }
 
-    pub fn revoke_session_mcp_token(&self, session: &SessionRef) {
+    pub(crate) fn revoke_session_mcp_token(&self, session: &SessionRef) {
         if let Some(tokens) = &self.mcp_tokens {
             tokens.revoke_session(session);
         }
     }
 
-    pub fn wake_operation_eligibility(&self, live: &LiveOperation) {
+    pub(crate) fn wake_operation_eligibility(&self, live: &LiveOperation) {
         if let Some(binding) = live.binding() {
             self.uncertainty.slot(binding).eligibility_changed();
         }
     }
 
-    pub fn finish_late_write(&self, live: &LiveOperation, reason: CustodyEnd) {
+    pub(crate) fn finish_late_write(&self, live: &LiveOperation, reason: CustodyEnd) {
         if live.finish_write(reason) {
             self.wake_operation_eligibility(live);
             self.live_operations
@@ -496,7 +531,7 @@ impl SupervisorInner {
         }
     }
 
-    pub async fn record_settings_catalog(
+    pub(crate) async fn record_settings_catalog(
         &self,
         target: SessionRef,
         catalog: provider_session_machines::ProviderSettingsCatalog,

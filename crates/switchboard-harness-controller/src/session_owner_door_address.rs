@@ -28,12 +28,14 @@ impl SessionOwnerAddress {
         .await
     }
 
-    pub async fn cancel_operation(&self, operation: Uuid) -> Result<CancelReceipt, OwnerDoorError> {
-        self.cancel(
-            CancelTarget::Operation(operation),
-            SessionOwnerCommand::CancelOperation { target: operation },
-        )
-        .await
+    test_visible! {
+        pub(crate) async fn cancel_operation(&self, operation: Uuid) -> Result<CancelReceipt, OwnerDoorError> {
+            self.cancel(
+                CancelTarget::Operation(operation),
+                SessionOwnerCommand::CancelOperation { target: operation },
+            )
+            .await
+        }
     }
 
     async fn cancel(
@@ -54,17 +56,19 @@ impl SessionOwnerAddress {
         receipt.await.map_err(|_| OwnerDoorError::OwnerStopped)
     }
 
-    pub fn report_event(
-        &self,
-        event: OwnerEvent,
-    ) -> Result<(), crate::session_owner_task::OwnerTaskError> {
-        let completion = self
-            .owner
-            .handle
-            .completion_port()
-            .reserve(self.owner.address)?;
-        completion.send(event);
-        Ok(())
+    test_visible! {
+        pub(crate) fn report_event(
+            &self,
+            event: OwnerEvent,
+        ) -> Result<(), crate::session_owner_task::OwnerTaskError> {
+            let completion = self
+                .owner
+                .handle
+                .completion_port()
+                .reserve(self.owner.address)?;
+            completion.send(event);
+            Ok(())
+        }
     }
 
     #[must_use]
@@ -114,32 +118,36 @@ impl SessionOwnerAddress {
             .await
     }
 
-    pub async fn restore(
-        &self,
-        operation: Uuid,
-        via: RestoreVia,
-    ) -> Result<OwnedSettlement, OwnerDoorError> {
-        self.settle(
-            operation,
-            SessionOwnerCommand::Restore {
-                attempt: LoadAttempt(operation),
-                via,
-            },
-        )
-        .await
+    test_visible! {
+        pub(crate) async fn restore(
+            &self,
+            operation: Uuid,
+            via: RestoreVia,
+        ) -> Result<OwnedSettlement, OwnerDoorError> {
+            self.settle(
+                operation,
+                SessionOwnerCommand::Restore {
+                    attempt: LoadAttempt(operation),
+                    via,
+                },
+            )
+            .await
+        }
     }
 
-    pub async fn restore_explicit(
-        &self,
-        operation: Uuid,
-        via: RestoreVia,
-        record: Box<switchboard_session_store_contracts::ProviderSessionRecord>,
-    ) -> Result<OwnedSettlement, OwnerDoorError> {
-        let attempt = LoadAttempt(operation);
-        self.storage.expect_explicit_restore(attempt, record);
-        let result = self.restore(operation, via).await;
-        self.storage.forget_restore(attempt);
-        result
+    test_visible! {
+        pub(crate) async fn restore_explicit(
+            &self,
+            operation: Uuid,
+            via: RestoreVia,
+            record: Box<switchboard_session_store_contracts::ProviderSessionRecord>,
+        ) -> Result<OwnedSettlement, OwnerDoorError> {
+            let attempt = LoadAttempt(operation);
+            self.storage.expect_explicit_restore(attempt, record);
+            let result = self.restore(operation, via).await;
+            self.storage.forget_restore(attempt);
+            result
+        }
     }
 
     pub async fn restore_for_delivery(
@@ -176,6 +184,7 @@ impl SessionOwnerAddress {
         reply.await.map_err(|_| OwnerDoorError::OwnerStopped)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn submit_input(
         &self,
         input: OwnerInput,
@@ -191,15 +200,17 @@ impl SessionOwnerAddress {
         result
     }
 
-    pub fn remember_approval(
-        &self,
-        input: session_event_model::InputId,
-        context: crate::ExternalProviderApprovalContext,
-    ) {
-        self.calls.remember_approval(input, context);
+    test_visible! {
+        pub(crate) fn remember_approval(
+            &self,
+            input: session_event_model::InputId,
+            context: crate::ExternalProviderApprovalContext,
+        ) {
+            self.calls.remember_approval(input, context);
+        }
     }
 
-    pub fn remember_notice(
+    pub(crate) fn remember_notice(
         &self,
         input: session_event_model::InputId,
         notice: crate::session_owner_notice::NoticeWriterTake,
@@ -207,17 +218,19 @@ impl SessionOwnerAddress {
         self.calls.remember_notice(input, notice);
     }
 
-    pub async fn start_delivery(
-        &self,
-        input: OwnerInput,
-        content: PreparedPrompt,
-        command: SessionOwnerCommand,
-    ) -> Result<OwnerDeliveryHandle, OwnerDoorError> {
-        self.start_delivery_with_evidence(input, content, command, None, None, None)
-            .await
+    test_visible! {
+        pub(crate) async fn start_delivery(
+            &self,
+            input: OwnerInput,
+            content: PreparedPrompt,
+            command: SessionOwnerCommand,
+        ) -> Result<OwnerDeliveryHandle, OwnerDoorError> {
+            self.start_delivery_with_evidence(input, content, command, None, None, None)
+                .await
+        }
     }
 
-    pub async fn start_delivery_with_evidence(
+    pub(crate) async fn start_delivery_with_evidence(
         &self,
         input: OwnerInput,
         content: PreparedPrompt,
@@ -320,7 +333,7 @@ impl SessionOwnerAddress {
         result
     }
 
-    pub fn defer_queued_admission(
+    pub(crate) fn defer_queued_admission(
         &self,
         admission: switchboard_session_store_contracts::ProviderOperationAdmission,
     ) -> Result<(), crate::session_store_lane::SessionStoreOfferError> {
@@ -328,33 +341,37 @@ impl SessionOwnerAddress {
             .defer_queued_admission(self.owner.address.incarnation, admission)
     }
 
-    pub fn release_queued_admission(&self, operation: &collaboration_protocol::OperationId) {
+    pub(crate) fn release_queued_admission(&self, operation: &collaboration_protocol::OperationId) {
         self.storage
             .release_queued_admission(self.owner.address.incarnation, operation);
     }
 
-    pub fn expect_confirmed_mode(
-        &self,
-        setting: provider_session_machines::session_owner::OwnerSetting,
-        asked: String,
-    ) {
-        self.storage.expect_confirmed_mode(setting, asked);
+    test_visible! {
+        pub(crate) fn expect_confirmed_mode(
+            &self,
+            setting: provider_session_machines::session_owner::OwnerSetting,
+            asked: String,
+        ) {
+            self.storage.expect_confirmed_mode(setting, asked);
+        }
     }
 
-    pub async fn settle(
-        &self,
-        operation: Uuid,
-        command: SessionOwnerCommand,
-    ) -> Result<OwnedSettlement, OwnerDoorError> {
-        let kind = PendingReplyKind::from_command(&command, &self.snapshots().borrow());
-        let answer = self.calls.expect_settlement_with_kind(operation, kind);
-        match self.admit(command).await {
-            Ok(()) | Err(OwnerDoorError::OwnerStopped) => {
-                answer.await.map_err(|_| OwnerDoorError::OwnerStopped)
-            }
-            Err(error) => {
-                self.calls.release_operation(operation);
-                Err(error)
+    test_visible! {
+        pub(crate) async fn settle(
+            &self,
+            operation: Uuid,
+            command: SessionOwnerCommand,
+        ) -> Result<OwnedSettlement, OwnerDoorError> {
+            let kind = PendingReplyKind::from_command(&command, &self.snapshots().borrow());
+            let answer = self.calls.expect_settlement_with_kind(operation, kind);
+            match self.admit(command).await {
+                Ok(()) | Err(OwnerDoorError::OwnerStopped) => {
+                    answer.await.map_err(|_| OwnerDoorError::OwnerStopped)
+                }
+                Err(error) => {
+                    self.calls.release_operation(operation);
+                    Err(error)
+                }
             }
         }
     }
@@ -367,8 +384,10 @@ impl SessionOwnerAddress {
         self.calls.expect_settlement(operation)
     }
 
-    pub async fn admit(&self, command: SessionOwnerCommand) -> Result<(), OwnerDoorError> {
-        self.admit_with_fence(command, None).await
+    test_visible! {
+        pub(crate) async fn admit(&self, command: SessionOwnerCommand) -> Result<(), OwnerDoorError> {
+            self.admit_with_fence(command, None).await
+        }
     }
 
     async fn admit_with_fence(

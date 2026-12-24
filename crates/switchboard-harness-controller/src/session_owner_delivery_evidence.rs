@@ -12,14 +12,14 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::oneshot;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-pub type ProviderDeliveryEvidence = RouteEffectEvidence<SessionRef, CodexGeneration>;
+pub(crate) type ProviderDeliveryEvidence = RouteEffectEvidence<SessionRef, CodexGeneration>;
 
-pub struct DeliveryEvidenceOffer {
-    pub placement: DeliveryPlacement,
-    pub recorded: oneshot::Sender<EffectOutcome>,
+pub(crate) struct DeliveryEvidenceOffer {
+    pub(crate) placement: DeliveryPlacement,
+    pub(crate) recorded: oneshot::Sender<EffectOutcome>,
 }
 
-pub struct OwnerDeliveryEvidence {
+pub(crate) struct OwnerDeliveryEvidence {
     intake: Option<oneshot::Sender<DeliveryEvidenceOffer>>,
     retained: Option<Arc<dyn AttemptEvidenceSink>>,
     effect: ProviderDeliveryEvidence,
@@ -28,7 +28,7 @@ pub struct OwnerDeliveryEvidence {
 }
 
 impl OwnerDeliveryEvidence {
-    pub fn new(
+    pub(crate) fn new(
         intake: oneshot::Sender<DeliveryEvidenceOffer>,
         retained: Option<Arc<dyn AttemptEvidenceSink>>,
         effect: ProviderDeliveryEvidence,
@@ -43,7 +43,7 @@ impl OwnerDeliveryEvidence {
         }
     }
 
-    pub fn offer(
+    pub(crate) fn offer(
         &mut self,
         placement: DeliveryPlacement,
         completion: OwnerCompletion,
@@ -86,7 +86,7 @@ impl Drop for OwnerDeliveryEvidence {
     }
 }
 
-pub fn placement_evidence(
+pub(crate) fn placement_evidence(
     mut effect: ProviderDeliveryEvidence,
     kind: DeliveryPlacementKind,
 ) -> ProviderDeliveryEvidence {

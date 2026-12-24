@@ -56,7 +56,7 @@ const REUSED_ID_MESSAGE: &str = "request ID already used for a different request
 
 /// Whether a stored operation is the same request: its kind, and its target
 /// when both sides know one (a create has no target yet).
-pub fn same_request(
+pub(crate) fn same_request(
     record: &ProviderOperationRecord,
     operation_kind: ProviderOperationKind,
     known_target: Option<&SessionRef>,
@@ -69,7 +69,7 @@ pub fn same_request(
 }
 
 /// The refusal for a request ID already used by a different request (D1 R15).
-pub fn reused_id_failure(
+pub(crate) fn reused_id_failure(
     operation_id: OperationId,
     target: Option<SessionRef>,
 ) -> ConversationOperationFailure {

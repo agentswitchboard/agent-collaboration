@@ -1,14 +1,12 @@
 //! Host implementation of the provider Session command boundary used by both faces.
 
 use crate::external_provider_supervisor::ExactTurnSteer;
+use crate::external_provider_supervisor::operation_store_deadline_failed;
 use crate::session_owner_calls::InputAcceptance;
 use crate::{
     ExternalProviderSupervisor, ProviderAcpDeliveryRoute, ProviderCancelActiveTurnError,
     ProviderPromptContentsError, ProviderQueueAdmissionError, ProviderQueueCancellationError,
     ProviderSteerContentsError,
-};
-use crate::{
-    external_provider_supervisor::operation_store_deadline_failed, session_store_lane::STORE_WAIT,
 };
 use collaboration_contracts::CommandFailure;
 use collaboration_contracts::CommandFuture;
@@ -39,6 +37,7 @@ use collaboration_protocol::{
 use message_board::{Identity, SessionEndpointRef};
 use session_event_model::{InputId, SessionEvent};
 use std::{sync::Arc, time::Duration};
+use switchboard_harness_controller::STORE_WAIT;
 
 use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::ProviderSessionRecord;

@@ -77,7 +77,7 @@ impl SessionOwnerDoor {
         self.registry.install_approval_binding_hook(hook);
     }
 
-    pub fn retire_approval_binding(&self, target: &SessionRef) {
+    pub(crate) fn retire_approval_binding(&self, target: &SessionRef) {
         self.registry.retire_approval_binding(target);
     }
 

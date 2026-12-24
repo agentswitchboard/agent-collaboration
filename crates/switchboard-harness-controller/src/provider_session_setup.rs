@@ -12,11 +12,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use switchboard_session_store_contracts::ProviderSessionResumeInputs;
 
-/// A session's requested mode and why the agent's mode differs, for show.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct RequestedModeRecord {
-    pub requested_mode: Option<String>,
-    pub mode_reason: Option<collaboration_protocol::ProviderModeReason>,
+test_visible! {
+    /// A session's requested mode and why the agent's mode differs, for show.
+    #[derive(Clone, Debug, Default, Eq, PartialEq)]
+    pub(crate) struct RequestedModeRecord {
+        pub requested_mode: Option<String>,
+        pub mode_reason: Option<collaboration_protocol::ProviderModeReason>,
+    }
 }
 
 impl RequestedModeRecord {
@@ -30,9 +32,11 @@ impl RequestedModeRecord {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct BindingSessionSetup {
-    requested_modes: Mutex<HashMap<String, RequestedModeRecord>>,
+test_visible! {
+    #[derive(Debug, Default)]
+    pub(crate) struct BindingSessionSetup {
+        requested_modes: Mutex<HashMap<String, RequestedModeRecord>>,
+    }
 }
 
 impl BindingSessionSetup {
@@ -43,7 +47,11 @@ impl BindingSessionSetup {
             .insert(provider_session_id.to_owned(), record);
     }
 
-    pub fn record_created_mode(&self, provider_session_id: &str, report: &PermissionModeReport) {
+    pub(crate) fn record_created_mode(
+        &self,
+        provider_session_id: &str,
+        report: &PermissionModeReport,
+    ) {
         self.record_requested_mode(
             provider_session_id,
             RequestedModeRecord::from_report(report),
@@ -74,7 +82,7 @@ impl BindingSessionSetup {
 /// configured roots and the roots its creator named; in a named mode, only
 /// its own folders. A record without a requested mode (written before these
 /// were kept) rebuilds nothing.
-pub fn restore_setup(
+pub(crate) fn restore_setup(
     configured: &ProviderWorkRoots,
     cwd: PathBuf,
     resume: &ProviderSessionResumeInputs,
@@ -116,7 +124,7 @@ pub fn restore_setup(
     }
 }
 
-pub fn session_work_roots(
+pub(crate) fn session_work_roots(
     configured: &ProviderWorkRoots,
     cwd: &Path,
     named: &[PathBuf],

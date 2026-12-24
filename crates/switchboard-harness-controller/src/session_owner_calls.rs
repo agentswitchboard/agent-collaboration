@@ -24,21 +24,23 @@ use tokio::sync::{Notify, oneshot};
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
-#[derive(Default)]
-pub struct SessionOwnerCalls {
-    content: Mutex<BTreeMap<InputId, PreparedPrompt>>,
-    notices: Mutex<BTreeMap<InputId, NoticeWriterTake>>,
-    outstanding: Mutex<BTreeMap<InputId, OwnerInput>>,
-    approvals: Mutex<BTreeMap<InputId, crate::ExternalProviderApprovalContext>>,
-    acceptance: Mutex<BTreeMap<Uuid, oneshot::Sender<InputAcceptance>>>,
-    delivery_evidence: Mutex<BTreeMap<Uuid, OwnerDeliveryEvidence>>,
-    active_turns: Mutex<BTreeMap<TurnId, Uuid>>,
-    steer_targets: Mutex<BTreeMap<Uuid, SteerTarget>>,
-    replies: Mutex<BTreeMap<Uuid, PendingReply>>,
-    seeded_setting_holds: Mutex<SettingHolds>,
-    reply_changed: Notify,
-    cancels: Mutex<BTreeMap<CancelTarget, oneshot::Sender<CancelReceipt>>>,
-    dependent_restores: Mutex<BTreeMap<Uuid, DependentRestore>>,
+test_visible! {
+    #[derive(Default)]
+    pub(crate) struct SessionOwnerCalls {
+        content: Mutex<BTreeMap<InputId, PreparedPrompt>>,
+        notices: Mutex<BTreeMap<InputId, NoticeWriterTake>>,
+        outstanding: Mutex<BTreeMap<InputId, OwnerInput>>,
+        approvals: Mutex<BTreeMap<InputId, crate::ExternalProviderApprovalContext>>,
+        acceptance: Mutex<BTreeMap<Uuid, oneshot::Sender<InputAcceptance>>>,
+        delivery_evidence: Mutex<BTreeMap<Uuid, OwnerDeliveryEvidence>>,
+        active_turns: Mutex<BTreeMap<TurnId, Uuid>>,
+        steer_targets: Mutex<BTreeMap<Uuid, SteerTarget>>,
+        replies: Mutex<BTreeMap<Uuid, PendingReply>>,
+        seeded_setting_holds: Mutex<SettingHolds>,
+        reply_changed: Notify,
+        cancels: Mutex<BTreeMap<CancelTarget, oneshot::Sender<CancelReceipt>>>,
+        dependent_restores: Mutex<BTreeMap<Uuid, DependentRestore>>,
+    }
 }
 
 type DependentRestore = (RunAttempt<LoadAttempt>, oneshot::Sender<RestoreResult>);
@@ -50,10 +52,12 @@ struct PendingReply {
 
 pub type CancelReceipt = Result<CancelDrainReport, RevokeReason>;
 
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-pub enum CancelTarget {
-    Turn(SessionGeneration, TurnId),
-    Operation(Uuid),
+test_visible! {
+    #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+    pub(crate) enum CancelTarget {
+        Turn(SessionGeneration, TurnId),
+        Operation(Uuid),
+    }
 }
 
 struct SteerTarget {
@@ -63,8 +67,14 @@ struct SteerTarget {
 
 pub struct OwnedSettlement {
     pub reply: SessionOwnerReply,
+    #[cfg(any(test, feature = "test-support"))]
     pub saved: bool,
+    #[cfg(not(any(test, feature = "test-support")))]
+    pub(crate) saved: bool,
+    #[cfg(any(test, feature = "test-support"))]
     pub turn_approver: Option<ProviderIdentity>,
+    #[cfg(not(any(test, feature = "test-support")))]
+    pub(crate) turn_approver: Option<ProviderIdentity>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -79,11 +89,15 @@ pub enum InputAcceptance {
 }
 
 impl SessionOwnerCalls {
-    pub fn expect_delivery_evidence(&self, operation: Uuid, evidence: OwnerDeliveryEvidence) {
+    pub(crate) fn expect_delivery_evidence(
+        &self,
+        operation: Uuid,
+        evidence: OwnerDeliveryEvidence,
+    ) {
         lock(&self.delivery_evidence).insert(operation, evidence);
     }
 
-    pub fn offer_delivery_evidence(
+    pub(crate) fn offer_delivery_evidence(
         &self,
         placement: DeliveryPlacement,
         completion: OwnerCompletion,
@@ -99,15 +113,18 @@ impl SessionOwnerCalls {
         }
     }
 
-    pub fn content(&self, input: &InputId) -> Option<PreparedPrompt> {
+    pub(crate) fn content(&self, input: &InputId) -> Option<PreparedPrompt> {
         lock(&self.content).get(input).cloned()
     }
 
-    pub fn take_approval(&self, input: &InputId) -> Option<crate::ExternalProviderApprovalContext> {
+    pub(crate) fn take_approval(
+        &self,
+        input: &InputId,
+    ) -> Option<crate::ExternalProviderApprovalContext> {
         lock(&self.approvals).remove(input)
     }
 
-    pub fn remember_approval(
+    pub(crate) fn remember_approval(
         &self,
         input: InputId,
         context: crate::ExternalProviderApprovalContext,
@@ -115,7 +132,7 @@ impl SessionOwnerCalls {
         lock(&self.approvals).insert(input, context);
     }
 
-    pub fn deliver_restore(
+    pub(crate) fn deliver_restore(
         self: &Arc<Self>,
         operation: Uuid,
         result: RestoreResult,
@@ -136,11 +153,11 @@ impl SessionOwnerCalls {
         lock(&self.content).insert(input.input.clone(), content);
     }
 
-    pub fn outstanding_inputs(&self) -> Vec<OwnerInput> {
+    pub(crate) fn outstanding_inputs(&self) -> Vec<OwnerInput> {
         lock(&self.outstanding).values().cloned().collect()
     }
 
-    pub fn release_input(&self, input: &InputId) {
+    pub(crate) fn release_input(&self, input: &InputId) {
         lock(&self.content).remove(input);
         lock(&self.notices).remove(input);
         lock(&self.outstanding).remove(input);
@@ -156,7 +173,7 @@ impl SessionOwnerCalls {
         lock(&self.steer_targets).remove(&operation);
     }
 
-    pub fn stop(&self) {
+    pub(crate) fn stop(&self) {
         *lock(&self.seeded_setting_holds) = SettingHolds::default();
         lock(&self.replies).clear();
         lock(&self.cancels).clear();
@@ -172,15 +189,15 @@ impl SessionOwnerCalls {
         lock(&self.steer_targets).clear();
     }
 
-    pub fn remember_notice(&self, input: InputId, notice: NoticeWriterTake) {
+    pub(crate) fn remember_notice(&self, input: InputId, notice: NoticeWriterTake) {
         lock(&self.notices).insert(input, notice);
     }
 
-    pub fn notice(&self, input: &InputId) -> Option<NoticeWriterTake> {
+    pub(crate) fn notice(&self, input: &InputId) -> Option<NoticeWriterTake> {
         lock(&self.notices).get(input).cloned()
     }
 
-    pub async fn wait_for_replies(&self) {
+    pub(crate) async fn wait_for_replies(&self) {
         loop {
             let changed = self.reply_changed.notified();
             if lock(&self.replies).is_empty() && lock(&self.cancels).is_empty() {
@@ -200,12 +217,12 @@ impl SessionOwnerCalls {
         Some(receive)
     }
 
-    pub fn forget_cancel(&self, target: CancelTarget) {
+    pub(crate) fn forget_cancel(&self, target: CancelTarget) {
         lock(&self.cancels).remove(&target);
         self.reply_changed.notify_waiters();
     }
 
-    pub fn settle_cancel(
+    pub(crate) fn settle_cancel(
         self: &Arc<Self>,
         authorization: &DispatchAuthorization,
         operation: Uuid,
@@ -246,11 +263,12 @@ impl SessionOwnerCalls {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn expect_settlement(&self, operation: Uuid) -> oneshot::Receiver<OwnedSettlement> {
         self.expect_settlement_with_kind(operation, PendingReplyKind::Untyped)
     }
 
-    pub fn record_seeded_setting_holds(&self, holds: SettingHolds) {
+    pub(crate) fn record_seeded_setting_holds(&self, holds: SettingHolds) {
         *lock(&self.seeded_setting_holds) = holds;
     }
 
@@ -258,7 +276,7 @@ impl SessionOwnerCalls {
         lock(&self.seeded_setting_holds).clone()
     }
 
-    pub fn outstanding_setting_inputs(&self) -> Vec<InputId> {
+    pub(crate) fn outstanding_setting_inputs(&self) -> Vec<InputId> {
         lock(&self.replies)
             .values()
             .filter_map(|entry| match &entry.kind {
@@ -278,11 +296,11 @@ impl SessionOwnerCalls {
             .collect()
     }
 
-    pub fn take_dependent_restores(&self) -> impl Iterator<Item = DependentRestore> {
+    pub(crate) fn take_dependent_restores(&self) -> impl Iterator<Item = DependentRestore> {
         std::mem::take(&mut *lock(&self.dependent_restores)).into_values()
     }
 
-    pub fn expect_settlement_with_kind(
+    pub(crate) fn expect_settlement_with_kind(
         &self,
         operation: Uuid,
         kind: PendingReplyKind,
@@ -292,7 +310,7 @@ impl SessionOwnerCalls {
         receive
     }
 
-    pub fn settlement_requested(&self, operation: Uuid) -> bool {
+    pub(crate) fn settlement_requested(&self, operation: Uuid) -> bool {
         lock(&self.replies)
             .get(&operation)
             .is_some_and(|reply| !reply.sender.is_closed())
@@ -304,7 +322,7 @@ impl SessionOwnerCalls {
         receive
     }
 
-    pub fn accepted(
+    pub(crate) fn accepted(
         self: &Arc<Self>,
         operation: Uuid,
         acceptance: InputAcceptance,
@@ -322,7 +340,11 @@ impl SessionOwnerCalls {
         }
     }
 
-    pub fn prompt_taken(self: &Arc<Self>, input: OwnerInput, caller_wakes: &mut OwnerCallerWakes) {
+    pub(crate) fn prompt_taken(
+        self: &Arc<Self>,
+        input: OwnerInput,
+        caller_wakes: &mut OwnerCallerWakes,
+    ) {
         self.record_active_turn(&input);
         self.accepted(
             input.operation,
@@ -331,15 +353,19 @@ impl SessionOwnerCalls {
         );
     }
 
-    pub fn record_active_turn(&self, input: &OwnerInput) {
+    pub(crate) fn record_active_turn(&self, input: &OwnerInput) {
         lock(&self.active_turns).insert(input.turn, input.operation);
     }
 
-    pub fn end_turn(&self, turn: TurnId) {
+    pub(crate) fn end_turn(&self, turn: TurnId) {
         lock(&self.active_turns).remove(&turn);
     }
 
-    pub fn capture_steer_target(&self, input: &OwnerInput, approver: Option<&ProviderIdentity>) {
+    pub(crate) fn capture_steer_target(
+        &self,
+        input: &OwnerInput,
+        approver: Option<&ProviderIdentity>,
+    ) {
         let operation = lock(&self.active_turns).get(&input.turn).copied();
         let different_approver = approver
             .filter(|turn_approver| {
@@ -357,7 +383,7 @@ impl SessionOwnerCalls {
         );
     }
 
-    pub fn expect_restore(
+    pub(crate) fn expect_restore(
         &self,
         operation: Uuid,
         run: RunAttempt<LoadAttempt>,
@@ -367,7 +393,7 @@ impl SessionOwnerCalls {
         receive
     }
 
-    pub fn settle(
+    pub(crate) fn settle(
         self: &Arc<Self>,
         reply: SessionOwnerReply,
         saved: bool,

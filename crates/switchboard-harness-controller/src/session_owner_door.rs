@@ -48,7 +48,9 @@ pub enum OwnerDoorError {
     OwnerStopped,
 }
 
-pub type SnapshotObservers = Arc<Mutex<Vec<(u64, Arc<dyn SessionOwnerSnapshotObserver>)>>>;
+test_visible! {
+    pub(crate) type SnapshotObservers = Arc<Mutex<Vec<(u64, Arc<dyn SessionOwnerSnapshotObserver>)>>>;
+}
 
 pub struct SessionOwnerDoor {
     store: Arc<dyn SessionStore>,
@@ -110,63 +112,67 @@ pub struct SessionOwnerAddress {
     pub preparation_fixture: Arc<crate::session_owner_preparation_fixture::PreparationFixture>,
 }
 
-pub struct OwnerDeliveryHandle {
-    pub accepted: oneshot::Receiver<InputAcceptance>,
-    pub terminal: oneshot::Receiver<OwnedSettlement>,
+test_visible! {
+    pub(crate) struct OwnerDeliveryHandle {
+        pub accepted: oneshot::Receiver<InputAcceptance>,
+        pub terminal: oneshot::Receiver<OwnedSettlement>,
+    }
 }
 
 impl SessionOwnerDoor {
-    pub fn new(
-        #[cfg(any(test, feature = "test-support"))] hold_writer_capacity: Option<
-            Arc<HoldProviderWriterCapacity>,
-        >,
-        build_provider: impl FnOnce(TaskTracker) -> Arc<SessionHarnessProvider>,
-        clock: Arc<dyn RuntimeClock>,
-        store: Arc<dyn SessionStore>,
-        hub: Arc<ProviderSessionEventHub>,
-        retired: CancellationToken,
-        #[cfg(any(test, feature = "test-support"))] preparation_fixture: Arc<
-            crate::session_owner_preparation_fixture::PreparationFixture,
-        >,
-    ) -> Self {
-        let mailbox = NonZeroUsize::new(32).unwrap_or(NonZeroUsize::MIN);
-        let tasks = TaskTracker::new();
-        let provider = build_provider(tasks.clone());
-        Self {
-            store: store.clone(),
-            registry: Arc::new(SessionOwnerRegistry::new(
-                store,
-                clock.clone(),
-                mailbox,
-                mailbox,
-            )),
-            clock,
-            hub,
-            #[cfg(any(test, feature = "test-support"))]
-            hold_writer_capacity,
-            provider,
-            #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
-            work_observer: None,
-            connection: ConnectionEpoch(Uuid::now_v7()),
-            retired,
-            shutdown: CancellationToken::new(),
-            tasks,
-            sessions: Mutex::default(),
-            snapshot_observers: Arc::default(),
-            observer_installed: watch::channel(0).0,
-            owner_sequence: Arc::new(AtomicU64::new(0)),
-            mcp_tokens: None,
-            #[cfg(any(test, feature = "test-support"))]
-            preparation_fixture,
+    test_visible! {
+        pub(crate) fn new(
+            #[cfg(any(test, feature = "test-support"))] hold_writer_capacity: Option<
+                Arc<HoldProviderWriterCapacity>,
+            >,
+            build_provider: impl FnOnce(TaskTracker) -> Arc<SessionHarnessProvider>,
+            clock: Arc<dyn RuntimeClock>,
+            store: Arc<dyn SessionStore>,
+            hub: Arc<ProviderSessionEventHub>,
+            retired: CancellationToken,
+            #[cfg(any(test, feature = "test-support"))] preparation_fixture: Arc<
+                crate::session_owner_preparation_fixture::PreparationFixture,
+            >,
+        ) -> Self {
+            let mailbox = NonZeroUsize::new(32).unwrap_or(NonZeroUsize::MIN);
+            let tasks = TaskTracker::new();
+            let provider = build_provider(tasks.clone());
+            Self {
+                store: store.clone(),
+                registry: Arc::new(SessionOwnerRegistry::new(
+                    store,
+                    clock.clone(),
+                    mailbox,
+                    mailbox,
+                )),
+                clock,
+                hub,
+                #[cfg(any(test, feature = "test-support"))]
+                hold_writer_capacity,
+                provider,
+                #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
+                work_observer: None,
+                connection: ConnectionEpoch(Uuid::now_v7()),
+                retired,
+                shutdown: CancellationToken::new(),
+                tasks,
+                sessions: Mutex::default(),
+                snapshot_observers: Arc::default(),
+                observer_installed: watch::channel(0).0,
+                owner_sequence: Arc::new(AtomicU64::new(0)),
+                mcp_tokens: None,
+                #[cfg(any(test, feature = "test-support"))]
+                preparation_fixture,
+            }
         }
     }
 
-    pub fn with_owner_sequence(mut self, owner_sequence: Arc<AtomicU64>) -> Self {
+    pub(crate) fn with_owner_sequence(mut self, owner_sequence: Arc<AtomicU64>) -> Self {
         self.owner_sequence = owner_sequence;
         self
     }
 
-    pub fn with_mcp_tokens(
+    pub(crate) fn with_mcp_tokens(
         mut self,
         mcp_tokens: Option<crate::session_mcp_token_port::TokenCustody>,
     ) -> Self {
@@ -175,12 +181,14 @@ impl SessionOwnerDoor {
     }
 
     #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
-    pub fn with_work_observer(mut self, observer: Arc<dyn WorkObservationSink>) -> Self {
-        self.work_observer = Some(observer);
-        self
+    test_visible! {
+        pub(crate) fn with_work_observer(mut self, observer: Arc<dyn WorkObservationSink>) -> Self {
+            self.work_observer = Some(observer);
+            self
+        }
     }
 
-    pub fn install_binding_permit(
+    pub(crate) fn install_binding_permit(
         &self,
         binding: Arc<crate::binding_dispatch_permit::BindingUncertainty>,
     ) {
@@ -201,41 +209,43 @@ impl SessionOwnerDoor {
         Ok(())
     }
 
-    pub fn open(
-        self: &Arc<Self>,
-        target: SessionRef,
-        work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
-    ) -> Result<Arc<SessionOwnerAddress>, OwnerDoorError> {
-        if self.retired.is_cancelled() {
-            return Err(OwnerDoorError::Unavailable);
+    test_visible! {
+        pub(crate) fn open(
+            self: &Arc<Self>,
+            target: SessionRef,
+            work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
+        ) -> Result<Arc<SessionOwnerAddress>, OwnerDoorError> {
+            if self.retired.is_cancelled() {
+                return Err(OwnerDoorError::Unavailable);
+            }
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(owner) = sessions.get(&target) {
+                return Ok(Arc::clone(owner));
+            }
+            let registered = self.registry.get_or_insert(target.clone(), self.connection);
+            let Some((launch, lane)) = registered.launch else {
+                return Err(OwnerDoorError::Unavailable);
+            };
+            let (session, ports) = self.prepare_adopted(
+                target.clone(),
+                registered.session,
+                Some(lane),
+                None,
+                work_roots.clone(),
+            )?;
+            self.run_registered_inner(
+                target.clone(),
+                launch.task,
+                ports,
+                session.clone(),
+                work_roots,
+            );
+            sessions.insert(target, session.clone());
+            Ok(session)
         }
-        let mut sessions = self
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(owner) = sessions.get(&target) {
-            return Ok(Arc::clone(owner));
-        }
-        let registered = self.registry.get_or_insert(target.clone(), self.connection);
-        let Some((launch, lane)) = registered.launch else {
-            return Err(OwnerDoorError::Unavailable);
-        };
-        let (session, ports) = self.prepare_adopted(
-            target.clone(),
-            registered.session,
-            Some(lane),
-            None,
-            work_roots.clone(),
-        )?;
-        self.run_registered_inner(
-            target.clone(),
-            launch.task,
-            ports,
-            session.clone(),
-            work_roots,
-        );
-        sessions.insert(target, session.clone());
-        Ok(session)
     }
 
     fn prepare_adopted(
@@ -368,7 +378,7 @@ impl SessionOwnerDoor {
         self.tasks.wait().await;
     }
 
-    pub async fn cancel_waiting_inputs(&self) {
+    pub(crate) async fn cancel_waiting_inputs(&self) {
         let owners: Vec<_> = self
             .sessions
             .lock()
@@ -394,49 +404,55 @@ impl SessionOwnerDoor {
             .cloned()
     }
 
-    /// A durable Central ending withdraws the exact local generation.
-    pub async fn retire_centrally_settled(&self, target: &SessionRef) {
-        use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
+    test_visible! {
+        /// A durable Central ending withdraws the exact local generation.
+        pub(crate) async fn retire_centrally_settled(&self, target: &SessionRef) {
+            use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 
-        if let Some(owner) = self.existing(target)
-            && let SessionLifecycle::Live { generation } = owner.snapshots().borrow().lifecycle
-        {
-            let _reported = owner.report_event(OwnerEvent::RunLost(generation));
-        }
-        let registration = self
-            .store
-            .lock()
-            .await
-            .provider_registration_state(target)
-            .await;
-        if matches!(
-            registration,
-            Ok(Some(
-                switchboard_session_store_contracts::ProviderRegistrationState::Ended { .. }
-            ))
-        ) && let Ok(session) = collaboration_protocol::ProviderIdentity::session_to_board(target)
-        {
-            let _retired = self.hub.retire_attachment_history(&session).await;
+            if let Some(owner) = self.existing(target)
+                && let SessionLifecycle::Live { generation } = owner.snapshots().borrow().lifecycle
+            {
+                let _reported = owner.report_event(OwnerEvent::RunLost(generation));
+            }
+            let registration = self
+                .store
+                .lock()
+                .await
+                .provider_registration_state(target)
+                .await;
+            if matches!(
+                registration,
+                Ok(Some(
+                    switchboard_session_store_contracts::ProviderRegistrationState::Ended { .. }
+                ))
+            ) && let Ok(session) = collaboration_protocol::ProviderIdentity::session_to_board(target)
+            {
+                let _retired = self.hub.retire_attachment_history(&session).await;
+            }
         }
     }
 
-    pub fn existing_provider_session(&self, provider_id: &str) -> Option<Arc<SessionOwnerAddress>> {
-        self.sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .find(|(target, _)| String::from(target.session_id.clone()) == provider_id)
-            .map(|(_, owner)| owner.clone())
+    test_visible! {
+        pub(crate) fn existing_provider_session(&self, provider_id: &str) -> Option<Arc<SessionOwnerAddress>> {
+            self.sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .find(|(target, _)| String::from(target.session_id.clone()) == provider_id)
+                .map(|(_, owner)| owner.clone())
+        }
     }
 
-    pub fn install_snapshot_observer(&self, observer: Arc<dyn SessionOwnerSnapshotObserver>) {
-        let mut observers = self
-            .snapshot_observers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let next = observers.len() as u64 + 1;
-        observers.push((next, observer));
-        self.observer_installed.send_replace(next);
+    test_visible! {
+        pub(crate) fn install_snapshot_observer(&self, observer: Arc<dyn SessionOwnerSnapshotObserver>) {
+            let mut observers = self
+                .snapshot_observers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let next = observers.len() as u64 + 1;
+            observers.push((next, observer));
+            self.observer_installed.send_replace(next);
+        }
     }
 }
 
@@ -537,7 +553,7 @@ mod address;
 
 #[path = "session_owner_door_creation.rs"]
 mod creation;
-pub use creation::{OwnerCreateFailure, OwnerCreateReport};
+test_visible! { pub(crate) use creation::{OwnerCreateFailure, OwnerCreateReport}; }
 
 #[path = "session_owner_door_recovery.rs"]
 mod recovery;

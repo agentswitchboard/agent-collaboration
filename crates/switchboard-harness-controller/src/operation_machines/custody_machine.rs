@@ -24,7 +24,7 @@ enum HostWriter {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct HeldCustody {
+pub(crate) struct HeldCustody {
     host: HostWriter,
     lanes: BTreeSet<Uuid>,
     last_lane_end: Option<CustodyEnd>,
@@ -32,7 +32,7 @@ pub struct HeldCustody {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum OperationCustody {
+pub(crate) enum OperationCustody {
     Vacant,
     Held(HeldCustody),
     Ended(CustodyEnd),
@@ -43,19 +43,19 @@ pub enum OperationCustody {
 }
 
 impl OperationCustody {
-    pub fn holds_custody(&self) -> bool {
+    pub(crate) fn holds_custody(&self) -> bool {
         matches!(self, Self::Held(_))
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Custodian {
+pub(crate) enum Custodian {
     Host,
     Lane(Uuid),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CustodyEvent {
+pub(crate) enum CustodyEvent {
     Reserve,
     HostWriteBegun,
     HostWriteEnded(CustodyEnd),
@@ -68,12 +68,12 @@ pub enum CustodyEvent {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CustodyEffect {
+pub(crate) enum CustodyEffect {
     OrdinaryCustodyEnded,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CustodyRefusal {
+pub(crate) enum CustodyRefusal {
     WrongPhase,
     HostAlreadyStarted,
     HostAlreadyEnded,
@@ -164,10 +164,10 @@ const TRANSITIONS: &[Transition] = &[
     edge("repairing", "repair_released", "ended", true),
 ];
 
-pub struct OperationCustodyMachine;
+pub(crate) struct OperationCustodyMachine;
 
 impl OperationCustodyMachine {
-    pub fn reserved() -> OperationCustody {
+    pub(crate) fn reserved() -> OperationCustody {
         OperationCustody::Held(HeldCustody {
             host: HostWriter::Reserved,
             lanes: BTreeSet::new(),

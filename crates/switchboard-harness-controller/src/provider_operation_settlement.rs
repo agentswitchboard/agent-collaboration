@@ -36,7 +36,7 @@ pub enum ProviderOperationCompletion {
     },
 }
 
-pub async fn persist_provider_success(
+pub(crate) async fn persist_provider_success(
     store: &mut dyn SessionStoreGuard,
     operation_id: &OperationId,
     target: Option<&SessionRef>,
@@ -72,7 +72,9 @@ pub async fn persist_provider_success(
         .map(Some)
 }
 
-pub fn effective_settings(requested_policy: ProviderRequestedPolicy) -> EffectiveProviderSettings {
+pub(crate) fn effective_settings(
+    requested_policy: ProviderRequestedPolicy,
+) -> EffectiveProviderSettings {
     EffectiveProviderSettings {
         requested_policy,
         mapping_status: ProviderSettingsMappingStatus::Unverified,
@@ -89,7 +91,7 @@ pub fn effective_settings(requested_policy: ProviderRequestedPolicy) -> Effectiv
 }
 
 /// What the agent last reported for its fast option, on the wire (D1 R11).
-pub fn provider_fast_state(observed: provider_session_machines::FastObserved) -> FastState {
+pub(crate) fn provider_fast_state(observed: provider_session_machines::FastObserved) -> FastState {
     match observed {
         provider_session_machines::FastObserved::Off => FastState::Off,
         provider_session_machines::FastObserved::On => FastState::On,
@@ -97,18 +99,20 @@ pub fn provider_fast_state(observed: provider_session_machines::FastObserved) ->
     }
 }
 
-pub fn provider_setting_name(
-    kind: provider_session_machines::ProviderSettingKind,
-) -> ProviderSettingName {
-    match kind {
-        provider_session_machines::ProviderSettingKind::Mode => ProviderSettingName::Mode,
-        provider_session_machines::ProviderSettingKind::Model => ProviderSettingName::Model,
-        provider_session_machines::ProviderSettingKind::Effort => ProviderSettingName::Effort,
-        provider_session_machines::ProviderSettingKind::Fast => ProviderSettingName::Fast,
+test_visible! {
+    pub(crate) fn provider_setting_name(
+        kind: provider_session_machines::ProviderSettingKind,
+    ) -> ProviderSettingName {
+        match kind {
+            provider_session_machines::ProviderSettingKind::Mode => ProviderSettingName::Mode,
+            provider_session_machines::ProviderSettingKind::Model => ProviderSettingName::Model,
+            provider_session_machines::ProviderSettingKind::Effort => ProviderSettingName::Effort,
+            provider_session_machines::ProviderSettingKind::Fast => ProviderSettingName::Fast,
+        }
     }
 }
 
-pub fn provider_applied_setting(
+pub(crate) fn provider_applied_setting(
     setting: provider_session_machines::harness_lifecycle::AppliedProviderSetting,
 ) -> AppliedProviderSetting {
     AppliedProviderSetting {
@@ -117,7 +121,7 @@ pub fn provider_applied_setting(
     }
 }
 
-pub fn provider_failed_setting(
+pub(crate) fn provider_failed_setting(
     setting: session_event_model::FailedProviderSetting,
 ) -> FailedProviderSetting {
     FailedProviderSetting {
@@ -127,7 +131,7 @@ pub fn provider_failed_setting(
     }
 }
 
-pub fn provider_not_applied_setting(
+pub(crate) fn provider_not_applied_setting(
     setting: provider_session_machines::harness_lifecycle::NotAppliedProviderSetting,
 ) -> NotAppliedProviderSetting {
     NotAppliedProviderSetting {
@@ -144,36 +148,38 @@ pub(crate) fn optional_message_text(output: String) -> Result<Option<MessageText
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Keep the admitted account with the explicit session inputs"
-)]
-pub fn provider_session_record(
-    antigravity_account_id: Option<uuid::Uuid>,
-    target: SessionRef,
-    working_directory: ProviderWorkingDirectory,
-    requested_policy: ProviderRequestedPolicy,
-    created_by: ProviderIdentity,
-    approver: ProviderIdentity,
-    resume: ProviderSessionResumeInputs,
-    updated_at_ms: i64,
-) -> ProviderSessionRecord {
-    ProviderSessionRecord {
-        antigravity_account_id,
-        target,
-        working_directory,
-        requested_policy,
-        created_by,
-        approver,
-        updated_at_ms,
-        resume,
+test_visible! {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep the admitted account with the explicit session inputs"
+    )]
+    pub(crate) fn provider_session_record(
+        antigravity_account_id: Option<uuid::Uuid>,
+        target: SessionRef,
+        working_directory: ProviderWorkingDirectory,
+        requested_policy: ProviderRequestedPolicy,
+        created_by: ProviderIdentity,
+        approver: ProviderIdentity,
+        resume: ProviderSessionResumeInputs,
+        updated_at_ms: i64,
+    ) -> ProviderSessionRecord {
+        ProviderSessionRecord {
+            antigravity_account_id,
+            target,
+            working_directory,
+            requested_policy,
+            created_by,
+            approver,
+            updated_at_ms,
+            resume,
+        }
     }
 }
 
 /// What a create records for a later resume to rebuild (D1 R18; owner
 /// Decision 3): the mode it asked for, the work roots its creator named, and
 /// the scratch folder the Router made for it.
-pub fn created_session_resume_inputs(
+pub(crate) fn created_session_resume_inputs(
     requested_mode: Option<String>,
     named_work_roots: Vec<ProviderWorkingDirectory>,
     scratch_folder: Option<&std::path::Path>,
@@ -187,7 +193,7 @@ pub fn created_session_resume_inputs(
     }
 }
 
-pub const fn provider_mode_reason(
+pub(crate) const fn provider_mode_reason(
     reason: provider_session_machines::session_owner::PermissionModeReason,
 ) -> collaboration_protocol::ProviderModeReason {
     use collaboration_protocol::ProviderModeReason as Protocol;

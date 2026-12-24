@@ -4,7 +4,7 @@ use collaboration_protocol::{OperationId, ProviderOperationKind, SessionRef};
 use provider_session_machines::session_owner::earlier_send_in_flight_answer;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DispatchMark {
+pub(crate) enum DispatchMark {
     BeforeHandoff,
     Deferred,
 }
@@ -24,21 +24,21 @@ pub enum AdmissionClass {
 }
 
 impl AdmissionClass {
-    pub const fn holds_admission(self) -> bool {
+    pub(crate) const fn holds_admission(self) -> bool {
         matches!(self, Self::Independent)
     }
 
-    pub const fn is_notice(self) -> bool {
+    pub(crate) const fn is_notice(self) -> bool {
         matches!(self, Self::Notice { .. })
     }
 }
 
 #[derive(Clone, Copy)]
 pub struct AdmissionMode {
-    pub account: Option<uuid::Uuid>,
-    pub mark: DispatchMark,
-    pub class: AdmissionClass,
-    pub cancel_target: Option<uuid::Uuid>,
+    pub(crate) account: Option<uuid::Uuid>,
+    pub(crate) mark: DispatchMark,
+    pub(crate) class: AdmissionClass,
+    pub(crate) cancel_target: Option<uuid::Uuid>,
 }
 
 impl AdmissionMode {
@@ -58,7 +58,7 @@ impl AdmissionMode {
         }
     }
 
-    pub fn canceling(target: &OperationId) -> Self {
+    pub(crate) fn canceling(target: &OperationId) -> Self {
         Self {
             cancel_target: uuid::Uuid::parse_str(target.as_str()).ok(),
             ..Self::HANDOFF
@@ -74,14 +74,14 @@ pub struct AdmissionRequest<'a> {
     pub mode: AdmissionMode,
 }
 
-pub enum EarlierOperation<'a> {
+pub(crate) enum EarlierOperation<'a> {
     Unknown,
     InFlight { target: Option<&'a SessionRef> },
 }
 
 impl AdmissionRequest<'_> {
     /// Only a lane mark leaves the exact cancel and its input to the owner.
-    pub fn is_own_cancel_holder(
+    pub(crate) fn is_own_cancel_holder(
         self,
         holder_kind: Option<ProviderOperationKind>,
         target: Option<uuid::Uuid>,
@@ -90,11 +90,11 @@ impl AdmissionRequest<'_> {
             && target.is_some()
             && uuid::Uuid::parse_str(self.operation.as_str()).ok() == target
     }
-    pub fn checks_blockers(self) -> bool {
+    pub(crate) fn checks_blockers(self) -> bool {
         self.kind != ProviderOperationKind::ConversationCancel
     }
 
-    pub fn blocked_by(
+    pub(crate) fn blocked_by(
         self,
         earlier: &OperationId,
         evidence: EarlierOperation<'_>,

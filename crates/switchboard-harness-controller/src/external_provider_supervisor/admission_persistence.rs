@@ -120,7 +120,7 @@ impl ExternalProviderSupervisor {
         clippy::result_large_err,
         reason = "The typed failure retains the full published operation payload."
     )]
-    pub async fn stored_operation(
+    pub(crate) async fn stored_operation(
         &self,
         operation_id: &OperationId,
         failure_target: &Option<SessionRef>,

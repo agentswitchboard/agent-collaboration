@@ -24,8 +24,10 @@ pub struct SessionOwnerIngress {
 }
 
 impl SessionOwnerIngress {
-    pub fn attach(&self, door: &Arc<SessionOwnerDoor>) {
-        let _attached = self.door.set(Arc::downgrade(door));
+    test_visible! {
+        pub(crate) fn attach(&self, door: &Arc<SessionOwnerDoor>) {
+            let _attached = self.door.set(Arc::downgrade(door));
+        }
     }
 
     fn owner(&self, session: &str) -> Option<Arc<crate::session_owner_door::SessionOwnerAddress>> {

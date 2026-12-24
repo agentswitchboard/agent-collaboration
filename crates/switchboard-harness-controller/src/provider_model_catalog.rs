@@ -4,7 +4,7 @@ use collaboration_contracts::{ProviderModelEntry, ProviderReasoningChoice};
 use provider_session_machines::ProviderSettingKind;
 use provider_session_machines::{ModelReasoning, ProviderSettingsCatalog};
 
-pub fn provider_default_model() -> Result<ProviderModelEntry, &'static str> {
+pub(crate) fn provider_default_model() -> Result<ProviderModelEntry, &'static str> {
     ProviderModelEntry::try_new(
         "provider-default".into(),
         "Use provider settings".into(),
@@ -13,7 +13,7 @@ pub fn provider_default_model() -> Result<ProviderModelEntry, &'static str> {
     .map_err(|_| "invalid provider default model")
 }
 
-pub fn model_entries(catalog: &ProviderSettingsCatalog) -> Vec<ProviderModelEntry> {
+pub(crate) fn model_entries(catalog: &ProviderSettingsCatalog) -> Vec<ProviderModelEntry> {
     let advertised = catalog
         .config_options
         .iter()

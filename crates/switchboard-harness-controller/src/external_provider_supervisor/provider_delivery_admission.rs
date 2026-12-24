@@ -12,7 +12,7 @@ use crate::session_owner_notice::NoticePlacement;
 
 impl DeliveryAdmission {
     /// The admission class this delivery is admitted under.
-    pub const fn admission_class(self) -> AdmissionClass {
+    pub(crate) const fn admission_class(self) -> AdmissionClass {
         match self {
             Self::Requested(_) | Self::QueueOnRun(_) | Self::SteerExisting(_) => {
                 AdmissionClass::OwnerPlaced
@@ -30,7 +30,7 @@ impl DeliveryAdmission {
     }
 
     /// The command the session owner runs for `input`.
-    pub fn owner_command(
+    pub(crate) fn owner_command(
         self,
         input: &OwnerInput,
         steering_supported: bool,
@@ -87,10 +87,10 @@ use crate::session_owner_door::SessionOwnerAddress;
 use collaboration_protocol::{OperationId, SessionRef};
 use std::sync::Arc;
 
-pub struct DeliveryDoor {
-    pub runtime: Arc<RuntimeBinding>,
-    pub owner: Arc<SessionOwnerAddress>,
-    pub lease: Option<DispatchLease>,
+pub(crate) struct DeliveryDoor {
+    pub(crate) runtime: Arc<RuntimeBinding>,
+    pub(crate) owner: Arc<SessionOwnerAddress>,
+    pub(crate) lease: Option<DispatchLease>,
 }
 
 impl DeliveryAdmission {
@@ -98,7 +98,7 @@ impl DeliveryAdmission {
         clippy::result_large_err,
         reason = "Preserve the typed delivery refusal and exact-run cause"
     )]
-    pub async fn resolve_door(
+    pub(crate) async fn resolve_door(
         self,
         supervisor: &ExternalProviderSupervisor,
         target: &SessionRef,

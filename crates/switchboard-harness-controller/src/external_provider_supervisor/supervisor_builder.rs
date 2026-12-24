@@ -47,19 +47,21 @@ impl ExternalProviderSupervisor {
         }
     }
 
-    pub fn work_roots_for(
-        &self,
-        endpoint: &EndpointRef,
-    ) -> crate::provider_session_setup::session_work_roots::ProviderWorkRoots {
-        self.inner
-            .endpoints
-            .get(endpoint)
-            .map(|binding| binding.work_roots())
-            .unwrap_or_default()
+    test_visible! {
+        pub(crate) fn work_roots_for(
+            &self,
+            endpoint: &EndpointRef,
+        ) -> crate::provider_session_setup::session_work_roots::ProviderWorkRoots {
+            self.inner
+                .endpoints
+                .get(endpoint)
+                .map(|binding| binding.work_roots())
+                .unwrap_or_default()
+        }
     }
 
     /// The provider a binding runs, for checks made before anything reaches it.
-    pub fn provider_kind_for(
+    pub(crate) fn provider_kind_for(
         &self,
         endpoint: &EndpointRef,
     ) -> Option<collaboration_protocol::ProviderKind> {
@@ -153,11 +155,11 @@ impl ExternalProviderSupervisor {
         Some(binding.connection.capabilities(observed).await)
     }
 
-    pub fn observed_capabilities(&self, target: &SessionRef) -> Option<CapabilityReport> {
+    pub(crate) fn observed_capabilities(&self, target: &SessionRef) -> Option<CapabilityReport> {
         self.owner_session_snapshot(target)?.projection.capabilities
     }
 
-    pub async fn owner_session_catalog(
+    pub(crate) async fn owner_session_catalog(
         &self,
         target: &SessionRef,
     ) -> Option<provider_session_machines::ProviderSettingsCatalog> {

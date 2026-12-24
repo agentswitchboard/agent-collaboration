@@ -187,7 +187,7 @@ pub async fn restore(
     }
 }
 
-pub fn derived_owner_refusal(error: &OwnerDoorError) -> Option<String> {
+pub(crate) fn derived_owner_refusal(error: &OwnerDoorError) -> Option<String> {
     let OwnerDoorError::Refused {
         rejection: SessionOwnerRejection::Refused(refusal),
         snapshot: Some(snapshot),
@@ -439,7 +439,7 @@ pub async fn close(
     }
 }
 
-pub async fn cancel(
+pub(crate) async fn cancel(
     supervisor: &ExternalProviderSupervisor,
     operation: OperationId,
     target: SessionRef,

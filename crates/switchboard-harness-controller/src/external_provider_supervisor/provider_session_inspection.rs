@@ -9,7 +9,7 @@ use collaboration_protocol::{
 };
 use session_event_model::SessionState;
 
-pub async fn inspect(
+pub(crate) async fn inspect(
     supervisor: &ExternalProviderSupervisor,
     request: ProviderSessionInspectRequest,
 ) -> Result<ProviderSessionInspectResult, ProviderInspectFailure> {

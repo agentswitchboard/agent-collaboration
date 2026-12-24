@@ -32,7 +32,7 @@ struct CorrelatedProviderFailureProps {
     provider_error: ProviderErrorReference,
 }
 
-pub fn invalid_setting_failure(
+pub(crate) fn invalid_setting_failure(
     operation_id: OperationId,
     target: Option<SessionRef>,
     setting: provider_session_machines::ProviderSettingKind,
@@ -133,7 +133,7 @@ fn format_bounded_advertised_values(advertised: &[String]) -> String {
     displayed_values
 }
 
-pub fn admission_failure(
+pub(crate) fn admission_failure(
     operation_id: OperationId,
     message: &'static str,
     target: Option<SessionRef>,

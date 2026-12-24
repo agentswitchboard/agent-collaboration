@@ -102,6 +102,13 @@ pub struct SessionStoreTicket {
 }
 
 pub struct StoreLaneHandover {
+    #[cfg_attr(
+        not(any(test, feature = "test-support")),
+        expect(
+            dead_code,
+            reason = "The handover owns the barrier ticket until drop even when nobody awaits it"
+        )
+    )]
     pub barrier: SessionStoreTicket,
     pub cleanups: Vec<(MarkedInput, SessionStoreTicket)>,
 }
@@ -228,6 +235,7 @@ struct LaneEntry {
 }
 
 impl SessionStoreLane {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(
         owner: OwnerIncarnation,
         target: SessionRef,
@@ -237,7 +245,7 @@ impl SessionStoreLane {
         Self::with_binding(owner, target, store, clock, Arc::default())
     }
 
-    pub fn with_binding(
+    pub(crate) fn with_binding(
         owner: OwnerIncarnation,
         target: SessionRef,
         store: Arc<dyn SessionStore>,
@@ -294,7 +302,7 @@ impl SessionStoreLane {
         self.enqueue(owner, LaneRequest::ReadSetup, None)
     }
 
-    pub fn defer_queued_admission(
+    pub(crate) fn defer_queued_admission(
         &self,
         owner: OwnerIncarnation,
         admission: ProviderOperationAdmission,
@@ -311,7 +319,11 @@ impl SessionStoreLane {
         Ok(())
     }
 
-    pub fn release_queued_admission(&self, owner: OwnerIncarnation, operation: &OperationId) {
+    pub(crate) fn release_queued_admission(
+        &self,
+        owner: OwnerIncarnation,
+        operation: &OperationId,
+    ) {
         let mut state = self.state();
         if state
             .queued_admissions
@@ -444,7 +456,7 @@ impl SessionStoreLane {
     /// The registry reads accepted marks after the failed task has stopped.
     /// No durable read is needed to classify an input that never took a slot.
     #[must_use]
-    pub fn accepted_marks(&self, owner: OwnerIncarnation) -> Vec<MarkedInput> {
+    pub(crate) fn accepted_marks(&self, owner: OwnerIncarnation) -> Vec<MarkedInput> {
         self.state()
             .marks
             .iter()
@@ -567,4 +579,4 @@ mod writer;
 
 #[cfg(test)]
 #[path = "session_store_lane_test.rs"]
-pub mod tests;
+pub(crate) mod tests;

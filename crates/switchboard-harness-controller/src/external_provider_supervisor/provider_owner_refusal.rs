@@ -49,7 +49,7 @@ impl ObservedRunSubmissionError {
         clippy::result_large_err,
         reason = "Retains the typed conversation failure for delivery."
     )]
-    pub fn into_answer(self) -> Result<InputAcceptance, ConversationOperationFailure> {
+    pub(crate) fn into_answer(self) -> Result<InputAcceptance, ConversationOperationFailure> {
         match self {
             Self::RunNotIdle => Ok(InputAcceptance::Unsent { reason: None }),
             Self::OwnerBusy(failure) | Self::Other(failure) => Err(failure),
@@ -98,7 +98,7 @@ impl From<ConversationOperationFailure> for ObservedRunSubmissionError {
 }
 
 /// Whether the owner refused because the run was busy with work of its own.
-pub fn owner_was_busy(error: &OwnerDoorError) -> bool {
+pub(crate) fn owner_was_busy(error: &OwnerDoorError) -> bool {
     matches!(
         error,
         OwnerDoorError::Refused {
@@ -116,7 +116,7 @@ pub fn owner_was_busy(error: &OwnerDoorError) -> bool {
     clippy::result_large_err,
     reason = "Retains the typed conversation failure with its busy cause."
 )]
-pub fn settle_refused_delivery(
+pub(crate) fn settle_refused_delivery(
     backend: &ExternalProviderSupervisor,
     admission: DeliveryAdmission,
     can_queue: bool,

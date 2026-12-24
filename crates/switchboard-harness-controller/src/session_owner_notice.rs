@@ -70,7 +70,7 @@ impl NoticeWriterTake {
         self.taken_at.get().copied()
     }
 
-    pub fn take(
+    pub(crate) fn take(
         &self,
         authorization: &DispatchAuthorization,
         binding: &dyn HarnessBinding,

@@ -14,9 +14,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-pub struct OperationLifecycleState {
-    pub record: OperationRecord,
-    pub custody: OperationCustody,
+pub(crate) struct OperationLifecycleState {
+    pub(crate) record: OperationRecord,
+    pub(crate) custody: OperationCustody,
     settling_from: Option<OperationRecord>,
     cancelled_prompt: Option<CancelledPromptIdentity>,
     lane_mark: Option<(Uuid, bool)>,
@@ -24,11 +24,11 @@ pub struct OperationLifecycleState {
 }
 
 impl OperationLifecycleState {
-    pub fn lane_marked(&self) -> Option<bool> {
+    pub(crate) fn lane_marked(&self) -> Option<bool> {
         self.lane_mark.map(|(_, marked)| marked)
     }
 
-    pub fn admission_record(&self) -> OperationRecord {
+    pub(crate) fn admission_record(&self) -> OperationRecord {
         if self.custody.holds_custody() {
             self.settling_from.unwrap_or(self.record)
         } else {
@@ -36,7 +36,7 @@ impl OperationLifecycleState {
         }
     }
 
-    pub fn commit_record(&mut self, previous: OperationRecord, next: OperationRecord) {
+    pub(crate) fn commit_record(&mut self, previous: OperationRecord, next: OperationRecord) {
         if self.custody.holds_custody() && matches!(next, OperationRecord::Settled { .. }) {
             self.settling_from = Some(previous);
         }
@@ -58,14 +58,14 @@ impl OperationLifecycleState {
 }
 
 #[derive(Eq, PartialEq)]
-pub struct CancelledPromptIdentity {
-    pub owner: OwnerIncarnation,
-    pub input: OwnerInput,
+pub(crate) struct CancelledPromptIdentity {
+    pub(crate) owner: OwnerIncarnation,
+    pub(crate) input: OwnerInput,
 }
 
 /// Pins the retained original entry while its late evidence holds the store guard.
-pub struct LatePromptRepairAuthority {
-    pub generation: CodexGeneration,
+pub(crate) struct LatePromptRepairAuthority {
+    pub(crate) generation: CodexGeneration,
     lifecycle: Arc<OperationLifecycle>,
     authority: Uuid,
 }
@@ -79,13 +79,13 @@ impl Drop for LatePromptRepairAuthority {
     }
 }
 
-pub struct OperationLifecycle {
+pub(crate) struct OperationLifecycle {
     state: Mutex<OperationLifecycleState>,
     changed: Arc<Notify>,
 }
 
 impl OperationLifecycle {
-    pub fn new(record: OperationRecord, changed: Arc<Notify>) -> Self {
+    pub(crate) fn new(record: OperationRecord, changed: Arc<Notify>) -> Self {
         let mut state = OperationLifecycleState {
             record,
             custody: OperationCustody::Vacant,
@@ -101,11 +101,11 @@ impl OperationLifecycle {
         }
     }
 
-    pub fn state(&self) -> MutexGuard<'_, OperationLifecycleState> {
+    pub(crate) fn state(&self) -> MutexGuard<'_, OperationLifecycleState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn finish_host(&self, reason: CustodyEnd) -> bool {
+    pub(crate) fn finish_host(&self, reason: CustodyEnd) -> bool {
         let event = match reason {
             CustodyEnd::Dropped => CustodyEvent::DropReservation,
             CustodyEnd::Released => CustodyEvent::ReleasedAtShutdown(Custodian::Host),
@@ -118,11 +118,11 @@ impl OperationLifecycle {
         ended
     }
 
-    pub fn host_write_begun(&self) {
+    pub(crate) fn host_write_begun(&self) {
         let _ = self.state().apply_custody(CustodyEvent::HostWriteBegun);
     }
 
-    pub fn begin_lane_write(
+    pub(crate) fn begin_lane_write(
         self: &Arc<Self>,
         on_end: Arc<dyn Fn() + Send + Sync>,
     ) -> Option<LaneWriteCustody> {
@@ -136,7 +136,7 @@ impl OperationLifecycle {
             })
     }
 
-    pub fn authorize_late_prompt_repair(
+    pub(crate) fn authorize_late_prompt_repair(
         self: &Arc<Self>,
         generation: CodexGeneration,
         identity: &CancelledPromptIdentity,
@@ -155,10 +155,10 @@ impl OperationLifecycle {
     }
 }
 
-pub type LaneCustodyLookup =
+pub(crate) type LaneCustodyLookup =
     dyn Fn(&SessionRef, &OperationId) -> Option<LaneWriteCustody> + Send + Sync;
 
-pub type LatePromptRepairLookup = dyn Fn(&SessionRef, &OperationId, &CancelledPromptIdentity) -> Option<LatePromptRepairAuthority>
+pub(crate) type LatePromptRepairLookup = dyn Fn(&SessionRef, &OperationId, &CancelledPromptIdentity) -> Option<LatePromptRepairAuthority>
     + Send
     + Sync;
 
@@ -171,18 +171,18 @@ pub struct LaneWriteCustody {
 }
 
 impl LaneWriteCustody {
-    pub fn remember_cancelled_prompt(&self, identity: CancelledPromptIdentity) {
+    pub(crate) fn remember_cancelled_prompt(&self, identity: CancelledPromptIdentity) {
         self.lifecycle
             .state()
             .cancelled_prompt
             .get_or_insert(identity);
     }
 
-    pub fn prepare_lane_projection(&self, attempt: Uuid) {
+    pub(crate) fn prepare_lane_projection(&self, attempt: Uuid) {
         self.lifecycle.state().lane_transition = Some((self.ticket, attempt));
     }
 
-    pub fn project_lane_mark(&self, attempt: Uuid) {
+    pub(crate) fn project_lane_mark(&self, attempt: Uuid) {
         let mut state = self.lifecycle.state();
         if state.lane_transition != Some((self.ticket, attempt)) {
             return;
@@ -199,7 +199,7 @@ impl LaneWriteCustody {
         }
     }
 
-    pub fn project_lane_undo(&self, transition: Uuid, attempt: Uuid) {
+    pub(crate) fn project_lane_undo(&self, transition: Uuid, attempt: Uuid) {
         let mut state = self.lifecycle.state();
         if state.lane_transition != Some((self.ticket, transition))
             || state.lane_mark != Some((attempt, true))

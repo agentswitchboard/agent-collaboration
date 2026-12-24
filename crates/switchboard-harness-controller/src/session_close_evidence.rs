@@ -7,7 +7,8 @@ use collaboration_protocol::{
 use provider_session_machines::session_owner::{CloseOutcome, RemoteEffect};
 use switchboard_session_store_contracts::StoredUncertainOperation;
 
-pub const INCOMPLETE_CLOSE_NOTE: &str =
+#[cfg(test)]
+const INCOMPLETE_CLOSE_NOTE: &str =
     "an earlier close may have reached the harness; restoring anyway";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,14 +41,21 @@ pub const fn classify_close(outcome: CloseOutcome) -> CloseSettlementEvidence {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RestoreCloseEvidence {
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Only reopened stores exercise the recovery classifier in production"
+    )
+)]
+pub(crate) enum RestoreCloseEvidence {
     RunStillPresent,
     ExactRunRetired,
     ReopenedStore,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RestoreUncertainty {
+pub(crate) enum RestoreUncertainty {
     BlocksRestore,
     EarlierRestoreRetired,
     EarlierCloseIncomplete,
@@ -56,7 +64,7 @@ pub enum RestoreUncertainty {
 /// Live callers supply evidence of the exact retired run. A reopened store
 /// has no surviving local incarnation from before the restart.
 #[must_use]
-pub const fn classify_restore_uncertainty(
+pub(crate) const fn classify_restore_uncertainty(
     row: &StoredUncertainOperation,
     local: RestoreCloseEvidence,
 ) -> RestoreUncertainty {

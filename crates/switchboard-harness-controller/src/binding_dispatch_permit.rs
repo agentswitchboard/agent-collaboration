@@ -24,15 +24,15 @@ use uuid::Uuid;
 pub struct BindingUncertainty {
     pub outcomes: OnceCell<Mutex<BindingOutcomes>>,
     pub identity: std::sync::OnceLock<ProviderBindingIdentity>,
-    pub lane_custody: std::sync::OnceLock<Arc<LaneCustodyLookup>>,
-    pub late_prompt_repair: std::sync::OnceLock<Arc<LatePromptRepairLookup>>,
-    pub live_dispatch_blocker: std::sync::OnceLock<Arc<LiveDispatchBlocker>>,
+    pub(crate) lane_custody: std::sync::OnceLock<Arc<LaneCustodyLookup>>,
+    pub(crate) late_prompt_repair: std::sync::OnceLock<Arc<LatePromptRepairLookup>>,
+    pub(crate) live_dispatch_blocker: std::sync::OnceLock<Arc<LiveDispatchBlocker>>,
     eligibility: watch::Sender<u64>,
     #[cfg(any(test, feature = "test-support"))]
     pub fixture: crate::binding_store_fixture::BindingStoreFixture,
 }
 
-pub struct LiveDispatchConflict {
+pub(crate) struct LiveDispatchConflict {
     pub operation: OperationId,
     pub wait_for_eligibility: bool,
 }
@@ -60,13 +60,13 @@ impl BindingUncertainty {
         self.eligibility.subscribe()
     }
 
-    pub fn eligibility_changed(&self) {
+    pub(crate) fn eligibility_changed(&self) {
         self.eligibility
             .send_modify(|revision| *revision = revision.wrapping_add(1));
     }
 
     /// Refresh while holding the store guard that established this row.
-    pub fn refresh_durable_row(
+    pub(crate) fn refresh_durable_row(
         &self,
         row: &ProviderOperationRecord,
         recovery: Option<UnknownRecovery>,
@@ -87,7 +87,7 @@ impl BindingUncertainty {
         }
     }
 
-    pub fn preserve_residual(
+    pub(crate) fn preserve_residual(
         &self,
         operation: &OperationId,
         target: Option<SessionRef>,
@@ -163,7 +163,7 @@ impl BindingOutcomes {
             .filter_map(move |(operation, (held, _))| (held == target).then_some(operation))
     }
 
-    pub fn begin_dispatch(
+    pub(crate) fn begin_dispatch(
         &mut self,
         binding: Arc<BindingUncertainty>,
         operation: OperationId,
@@ -231,7 +231,7 @@ impl BindingOutcomes {
         );
     }
 
-    pub fn record_unknown(
+    pub(crate) fn record_unknown(
         &mut self,
         operation: OperationId,
         target: Option<SessionRef>,
@@ -239,7 +239,7 @@ impl BindingOutcomes {
     ) {
         self.record_scoped_unknown(operation, target, None, recovery);
     }
-    pub fn record_scoped_unknown(
+    pub(crate) fn record_scoped_unknown(
         &mut self,
         operation: OperationId,
         target: Option<SessionRef>,
@@ -265,7 +265,7 @@ impl BindingOutcomes {
     ) -> Vec<OperationId> {
         self.scoped_blockers(target, None, can_recover_close)
     }
-    pub fn scoped_blockers(
+    pub(crate) fn scoped_blockers(
         &self,
         target: Option<&SessionRef>,
         account: Option<Uuid>,

@@ -55,6 +55,7 @@ mod provider_session_scratch;
 use switchboard_harness_controller::provider_session_setup;
 #[cfg(any(test, feature = "test-support"))]
 pub mod provider_test_support;
+#[cfg(any(test, feature = "test-support"))]
 pub use switchboard_harness_controller::session_close_evidence;
 mod session_authority_adapters;
 mod session_command_adapter;
@@ -62,16 +63,20 @@ mod session_mcp_token_adapter;
 use switchboard_harness_controller::session_mcp_token_port;
 pub use switchboard_harness_controller::session_owner_calls;
 pub mod session_owner_door;
+#[cfg(any(test, feature = "test-support"))]
 pub mod session_owner_execution;
 use switchboard_harness_controller::session_owner_ingress;
 use switchboard_harness_controller::session_owner_lifecycle_reports;
 use switchboard_harness_controller::session_owner_notice;
 #[cfg(any(test, feature = "test-support"))]
 use switchboard_harness_controller::session_owner_preparation_fixture;
+#[cfg(any(test, feature = "test-support"))]
 pub use switchboard_harness_controller::session_owner_publication;
+#[cfg(any(test, feature = "test-support"))]
 pub mod session_owner_registry;
 #[cfg(test)]
 mod session_owner_scripted_harness_test;
+#[cfg(any(test, feature = "test-support"))]
 pub use switchboard_harness_controller::session_owner_storage;
 #[path = "external_provider_supervisor/wake_notice.rs"]
 mod wake_notice;
@@ -81,6 +86,7 @@ mod session_owner_work_observation {
 }
 pub use provider_queue_operation_registry::{ProviderQueueCancellationError, ProviderQueuedInput};
 pub use provider_session_command_port::HostSessionCommandPort;
+#[cfg(any(test, feature = "test-support"))]
 pub use switchboard_harness_controller::session_store_lane;
 mod provider_cache_warm;
 mod provider_model_catalog_adapter;

@@ -20,31 +20,39 @@ use tokio_util::sync::CancellationToken;
 pub type OwnerHarnessPayloads = SessionHarnessPayloads<
     crate::external_provider_approval_context::ExternalProviderApprovalContext,
 >;
-pub type SessionHarnessBinding = Box<dyn OwnerHarnessBinding<OwnerHarnessPayloads>>;
+test_visible! {
+    pub(crate) type SessionHarnessBinding = Box<dyn OwnerHarnessBinding<OwnerHarnessPayloads>>;
+}
 pub type SessionHarnessProvider = dyn HarnessProvider<OwnerHarnessPayloads>;
 
 #[cfg(any(test, feature = "test-support"))]
 type HarnessLossHold = Box<dyn Fn() -> Option<tokio::sync::oneshot::Receiver<()>> + Send + Sync>;
 
-pub struct BoundSessionHarness {
-    pub binding: SessionHarnessBinding,
-    pub observations: Arc<SessionOwnerLifecycleReports>,
+test_visible! {
+    pub(crate) struct BoundSessionHarness {
+        pub binding: SessionHarnessBinding,
+        pub observations: Arc<SessionOwnerLifecycleReports>,
+    }
 }
 
-pub struct SessionOwnerLifecycleReports {
-    address: OwnerAddress,
-    completions: OwnerCompletionPort,
-    snapshots: watch::Receiver<SessionSnapshot>,
-    stopped: CancellationToken,
-    #[cfg(any(test, feature = "test-support"))]
-    harness_loss_hold: Option<HarnessLossHold>,
+test_visible! {
+    pub(crate) struct SessionOwnerLifecycleReports {
+        address: OwnerAddress,
+        completions: OwnerCompletionPort,
+        snapshots: watch::Receiver<SessionSnapshot>,
+        stopped: CancellationToken,
+        #[cfg(any(test, feature = "test-support"))]
+        harness_loss_hold: Option<HarnessLossHold>,
+    }
 }
 
-#[derive(Clone, Copy)]
-pub enum LifecycleObservationScope {
-    Creating,
-    Restoring(RunAttempt<LoadAttempt>),
-    Activated(SessionGeneration),
+test_visible! {
+    #[derive(Clone, Copy)]
+    pub(crate) enum LifecycleObservationScope {
+        Creating,
+        Restoring(RunAttempt<LoadAttempt>),
+        Activated(SessionGeneration),
+    }
 }
 
 impl SessionOwnerLifecycleReports {
@@ -113,7 +121,7 @@ impl HarnessOwnerEvents<ProviderAuthStatus> for SessionOwnerLifecycleReports {
     }
 }
 
-pub fn inline_admission(result: Result<(), OwnerTaskError>) -> CallbackAdmission {
+pub(crate) fn inline_admission(result: Result<(), OwnerTaskError>) -> CallbackAdmission {
     match result {
         Ok(()) => CallbackAdmission::Admitted,
         Err(_) => CallbackAdmission::Unavailable,

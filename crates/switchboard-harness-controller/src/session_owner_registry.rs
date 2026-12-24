@@ -26,6 +26,7 @@ use provider_session_machines::SessionGeneration;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+#[cfg(any(test, feature = "test-support"))]
 pub use crate::session_authority::ApprovalRunKey;
 
 #[derive(Clone)]
@@ -45,7 +46,7 @@ pub struct OwnerTaskLaunch {
 pub struct RegisteredSession {
     pub owner: RegisteredOwner,
     pub lane: SessionStoreLane,
-    pub owner_stopped: CancellationToken,
+    pub(crate) owner_stopped: CancellationToken,
 }
 
 pub struct SessionRegistration {
@@ -57,6 +58,13 @@ pub struct FailedOwnerSettlement<Evidence = OwnerEvidence> {
     pub replacement: OwnerTaskLaunch,
     pub handover: StoreLaneHandover,
     pub slot_evidence: Evidence,
+    #[cfg_attr(
+        not(any(test, feature = "test-support")),
+        expect(
+            dead_code,
+            reason = "Recovery fixtures inspect the inputs carried by this settlement"
+        )
+    )]
     pub inputs: Vec<FailedOwnerInput>,
 }
 
@@ -121,7 +129,7 @@ impl SessionOwnerRegistry {
         }
     }
 
-    pub fn install_binding_permit(&self, binding: Arc<BindingUncertainty>) {
+    pub(crate) fn install_binding_permit(&self, binding: Arc<BindingUncertainty>) {
         let _already_installed = self.binding.set(binding);
     }
 
@@ -155,7 +163,7 @@ impl SessionOwnerRegistry {
         }
     }
 
-    pub fn retire_approval_binding(&self, target: &SessionRef) {
+    pub(crate) fn retire_approval_binding(&self, target: &SessionRef) {
         if let Some(hook) = self.approval_bindings.get() {
             let provider_session_id = String::from(target.session_id.clone());
             hook.retire_session(target, &provider_session_id);
@@ -285,7 +293,7 @@ impl SessionOwnerRegistry {
     }
 
     /// An abandoned provisional create remains potentially applied.
-    pub fn retire_create(
+    pub(crate) fn retire_create(
         &self,
         operation: &OperationId,
         incarnation: OwnerIncarnation,

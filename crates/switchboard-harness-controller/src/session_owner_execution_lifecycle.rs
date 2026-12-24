@@ -26,7 +26,7 @@ use switchboard_harness_shared_mechanics::work_observation::WorkObservationSink;
 use tokio_util::sync::CancellationToken;
 
 impl SessionOwnerExecution {
-    pub fn bind_created_token(
+    pub(crate) fn bind_created_token(
         &mut self,
         pending: crate::session_mcp_token_port::PendingCreateTokenGuard,
         generation: u64,
@@ -42,7 +42,7 @@ impl SessionOwnerExecution {
         }
     }
 
-    pub fn with_mcp_tokens(
+    pub(crate) fn with_mcp_tokens(
         mut self,
         tokens: Option<crate::session_mcp_token_port::TokenCustody>,
     ) -> Self {
@@ -51,7 +51,10 @@ impl SessionOwnerExecution {
     }
 
     #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
-    pub fn with_work_observer(mut self, observer: Option<Arc<dyn WorkObservationSink>>) -> Self {
+    pub(crate) fn with_work_observer(
+        mut self,
+        observer: Option<Arc<dyn WorkObservationSink>>,
+    ) -> Self {
         self.work_observer = observer;
         self
     }
@@ -185,7 +188,7 @@ impl SessionOwnerExecution {
         }
     }
 
-    pub fn activate(
+    pub(crate) fn activate(
         &mut self,
         setup: ActivationSetup,
         accepted: AcceptedRunSettings,
@@ -225,7 +228,7 @@ impl SessionOwnerExecution {
         Ok(())
     }
 
-    pub fn configure_created(
+    pub(crate) fn configure_created(
         &self,
         attempt: CreateAttempt,
         reply: LifecycleReply<SessionCreatedSetupFact>,

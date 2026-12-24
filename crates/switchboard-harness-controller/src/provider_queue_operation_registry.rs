@@ -50,7 +50,7 @@ struct QueuedProviderOperation {
 }
 
 impl ProviderQueueOperationRegistry {
-    pub fn new(clock: Arc<dyn router_clock::RuntimeClock>) -> Self {
+    pub(crate) fn new(clock: Arc<dyn router_clock::RuntimeClock>) -> Self {
         Self {
             operations: Mutex::default(),
             clock,
@@ -76,7 +76,7 @@ impl ProviderQueueOperationRegistry {
         self.record_queued_with_preview(operation_id, target, binding, input_id, preview)
     }
 
-    pub fn record_queued_with_preview(
+    pub(crate) fn record_queued_with_preview(
         &self,
         operation_id: OperationId,
         target: SessionRef,
@@ -218,7 +218,7 @@ impl ProviderQueueOperationRegistry {
         true
     }
 
-    pub fn mark_not_submitted(&self, operation_id: &OperationId, reason: impl Into<String>) {
+    pub(crate) fn mark_not_submitted(&self, operation_id: &OperationId, reason: impl Into<String>) {
         if let Some(operation) = self
             .operations
             .lock()
@@ -256,12 +256,14 @@ impl ProviderQueueOperationRegistry {
         }
     }
 
-    pub fn clear(&self, operation_id: &OperationId) {
-        self.operations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(operation_id);
-        self.changed.notify_waiters();
+    test_visible! {
+        pub(crate) fn clear(&self, operation_id: &OperationId) {
+            self.operations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(operation_id);
+            self.changed.notify_waiters();
+        }
     }
 
     /// The reason a session's queued input was not sent, once it wasn't.
@@ -291,52 +293,54 @@ impl ProviderQueueOperationRegistry {
         }
     }
 
-    pub fn snapshot(
-        &self,
-        operation_id: &OperationId,
-    ) -> Result<Option<ConversationOperationSnapshot>, &'static str> {
-        let operation = self
-            .operations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(operation_id)
-            .cloned();
-        let Some(operation) = operation else {
-            return Ok(None);
-        };
-        let admitted_at = timestamp_from_millis(operation.queued_at_ms)?;
-        let terminal_at = operation
-            .terminal_at_ms
-            .map(timestamp_from_millis)
-            .transpose()?;
-        Ok(Some(ConversationOperationSnapshot {
-            operation_id: operation_id.clone(),
-            operation: ProviderOperationKind::ConversationPrompt,
-            binding: ConversationBindingIdentity::ExternalProvider {
-                binding: operation.binding,
-            },
-            target: Some(operation.target),
-            stage: if terminal_at.is_some() {
-                ProviderOperationStage::Terminal
-            } else {
-                ProviderOperationStage::Admitted
-            },
-            effect: ProviderOperationEffect::None,
-            reconciliation: if terminal_at.is_some() {
-                ProviderReconciliationState::Confirmed
-            } else {
-                ProviderReconciliationState::Unresolved
-            },
-            terminal_stop_reason: None,
-            queue_state: Some(operation.state),
-            input_id: Some(operation.input_id),
-            admitted_at,
-            terminal_at,
-        }))
+    test_visible! {
+        pub(crate) fn snapshot(
+            &self,
+            operation_id: &OperationId,
+        ) -> Result<Option<ConversationOperationSnapshot>, &'static str> {
+            let operation = self
+                .operations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(operation_id)
+                .cloned();
+            let Some(operation) = operation else {
+                return Ok(None);
+            };
+            let admitted_at = timestamp_from_millis(operation.queued_at_ms)?;
+            let terminal_at = operation
+                .terminal_at_ms
+                .map(timestamp_from_millis)
+                .transpose()?;
+            Ok(Some(ConversationOperationSnapshot {
+                operation_id: operation_id.clone(),
+                operation: ProviderOperationKind::ConversationPrompt,
+                binding: ConversationBindingIdentity::ExternalProvider {
+                    binding: operation.binding,
+                },
+                target: Some(operation.target),
+                stage: if terminal_at.is_some() {
+                    ProviderOperationStage::Terminal
+                } else {
+                    ProviderOperationStage::Admitted
+                },
+                effect: ProviderOperationEffect::None,
+                reconciliation: if terminal_at.is_some() {
+                    ProviderReconciliationState::Confirmed
+                } else {
+                    ProviderReconciliationState::Unresolved
+                },
+                terminal_stop_reason: None,
+                queue_state: Some(operation.state),
+                input_id: Some(operation.input_id),
+                admitted_at,
+                terminal_at,
+            }))
+        }
     }
 }
 
-pub fn queued_content_preview(contents: &[session_event_model::PromptContent]) -> String {
+pub(crate) fn queued_content_preview(contents: &[session_event_model::PromptContent]) -> String {
     contents
         .iter()
         .find_map(|content| match content {

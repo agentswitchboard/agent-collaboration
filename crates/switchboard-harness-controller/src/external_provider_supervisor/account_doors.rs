@@ -120,8 +120,8 @@ pub type PoolBoot =
 
 pub struct DoorBuilder {
     pub identity: ProviderBindingIdentity,
-    pub store: Arc<dyn super::SessionStore>,
-    pub clock: Arc<dyn router_clock::RuntimeClock>,
+    pub(crate) store: Arc<dyn super::SessionStore>,
+    pub(crate) clock: Arc<dyn router_clock::RuntimeClock>,
     hub: Arc<switchboard_session_events::ProviderSessionEventHub>,
     tokens: Option<crate::session_mcp_token_port::TokenCustody>,
     permit: Arc<crate::binding_dispatch_permit::BindingUncertainty>,
@@ -143,13 +143,16 @@ impl DoorBuilder {
         door
     }
 }
-pub type AttachDoorHook = dyn Fn(&RuntimeBinding) + Send + Sync;
+pub(crate) type AttachDoorHook = dyn Fn(&RuntimeBinding) + Send + Sync;
 
 #[derive(Clone, Default)]
 pub struct EndpointAttachments {
-    pub work_roots: ProviderWorkRoots,
-    pub snapshot_observers: Vec<Arc<dyn SessionOwnerSnapshotObserver>>,
+    pub(crate) work_roots: ProviderWorkRoots,
+    pub(crate) snapshot_observers: Vec<Arc<dyn SessionOwnerSnapshotObserver>>,
+    #[cfg(any(test, feature = "test-support"))]
     pub approval_hook: Option<Arc<AttachDoorHook>>,
+    #[cfg(not(any(test, feature = "test-support")))]
+    pub(crate) approval_hook: Option<Arc<AttachDoorHook>>,
 }
 
 // Publication and hook installation share one lock. A door receives only
@@ -173,11 +176,13 @@ enum EndpointTopology {
     },
     Managed(Arc<dyn EndpointDoorPoolPort>),
 }
-pub struct EndpointEntry {
-    pub identity: ProviderBindingIdentity,
-    pub requested_modes: Arc<BindingSessionSetup>,
-    owner_sequence: Arc<AtomicU64>,
-    topology: EndpointTopology,
+test_visible! {
+    pub(crate) struct EndpointEntry {
+        pub identity: ProviderBindingIdentity,
+        pub requested_modes: Arc<BindingSessionSetup>,
+        owner_sequence: Arc<AtomicU64>,
+        topology: EndpointTopology,
+    }
 }
 impl EndpointEntry {
     pub(super) fn new(
@@ -222,19 +227,19 @@ impl EndpointEntry {
             EndpointTopology::Single { .. } => None,
         }
     }
-    pub fn single(&self) -> Option<&Door> {
+    pub(crate) fn single(&self) -> Option<&Door> {
         match &self.topology {
             EndpointTopology::Managed(_) => None,
             EndpointTopology::Single { door, .. } => Some(door),
         }
     }
-    pub fn is_active(&self) -> bool {
+    pub(crate) fn is_active(&self) -> bool {
         match &self.topology {
             EndpointTopology::Managed(pool) => pool.is_active(),
             EndpointTopology::Single { door, .. } => !door.retirement.is_cancelled(),
         }
     }
-    pub fn live_doors(&self) -> Vec<Door> {
+    pub(crate) fn live_doors(&self) -> Vec<Door> {
         match &self.topology {
             EndpointTopology::Managed(pool) => pool.live_doors(),
             EndpointTopology::Single { door, .. } => {
@@ -262,7 +267,7 @@ impl EndpointEntry {
             EndpointTopology::Managed(pool) => pool.attachments(),
         }
     }
-    pub fn work_roots(&self) -> ProviderWorkRoots {
+    pub(crate) fn work_roots(&self) -> ProviderWorkRoots {
         self.attachments().work_roots
     }
     pub(super) async fn shutdown(&self) -> ConnectionShutdown {
@@ -283,25 +288,28 @@ impl SupervisorInner {
             .cloned()
             .or_else(|| entry.pool()?.for_session(target))
     }
-    pub fn live_doors(&self) -> Vec<Door> {
+    pub(crate) fn live_doors(&self) -> Vec<Door> {
         self.endpoints
             .values()
             .flat_map(EndpointEntry::live_doors)
             .collect()
     }
-    pub async fn ensure_session_pin(&self, target: &SessionRef) -> Result<Option<Uuid>, String> {
+    pub(crate) async fn ensure_session_pin(
+        &self,
+        target: &SessionRef,
+    ) -> Result<Option<Uuid>, String> {
         match self.pool_for(&target.endpoint) {
             Some(pool) => pool.ensure_session_pin(target).await,
             None => Ok(None),
         }
     }
-    pub fn pin(&self, target: &SessionRef) -> Option<Uuid> {
+    pub(crate) fn pin(&self, target: &SessionRef) -> Option<Uuid> {
         self.pool_for(&target.endpoint)?.pin(target)
     }
     fn pool_for(&self, id: &EndpointRef) -> Option<&Arc<dyn EndpointDoorPoolPort>> {
         self.endpoints.get(id)?.pool()
     }
-    pub fn on_session_closed(&self, target: &SessionRef) {
+    pub(crate) fn on_session_closed(&self, target: &SessionRef) {
         if let Some(pool) = self.pool_for(&target.endpoint) {
             pool.on_session_closed(target);
         }
@@ -353,24 +361,26 @@ impl ExternalProviderSupervisor {
         }
         Ok(())
     }
-    #[expect(
-        clippy::result_large_err,
-        reason = "Preserve the typed operation failure at the controller boundary"
-    )]
-    pub async fn fence_dispatch(
-        &self,
-        target: &SessionRef,
-        op: &OperationId,
-    ) -> DoorResult<Option<DispatchLease>> {
-        let Some(entry) = self.inner.endpoints.get(&target.endpoint) else {
-            return Ok(None);
-        };
-        match entry.pool() {
-            Some(pool) => {
-                pool.dispatch(self.inner.door_builder(entry), target, op)
-                    .await
+    test_visible! {
+        #[expect(
+            clippy::result_large_err,
+            reason = "Preserve the typed operation failure at the controller boundary"
+        )]
+        pub(crate) async fn fence_dispatch(
+            &self,
+            target: &SessionRef,
+            op: &OperationId,
+        ) -> DoorResult<Option<DispatchLease>> {
+            let Some(entry) = self.inner.endpoints.get(&target.endpoint) else {
+                return Ok(None);
+            };
+            match entry.pool() {
+                Some(pool) => {
+                    pool.dispatch(self.inner.door_builder(entry), target, op)
+                        .await
+                }
+                None => Ok(None),
             }
-            None => Ok(None),
         }
     }
     #[expect(

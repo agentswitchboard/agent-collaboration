@@ -23,7 +23,7 @@ type PersistedResult = (
 );
 
 impl SupervisorInner {
-    pub async fn settle_late_dispatch_mark(
+    pub(crate) async fn settle_late_dispatch_mark(
         &self,
         store: &mut dyn switchboard_session_store_contracts::SessionStoreGuard,
         operation: &OperationId,
@@ -48,7 +48,7 @@ impl SupervisorInner {
         }
     }
 
-    pub async fn preserve_operation_residue(
+    pub(crate) async fn preserve_operation_residue(
         &self,
         store: &mut dyn switchboard_session_store_contracts::SessionStoreGuard,
         operation: &OperationId,

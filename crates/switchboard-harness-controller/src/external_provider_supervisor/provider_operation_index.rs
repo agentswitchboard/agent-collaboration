@@ -51,8 +51,8 @@ pub enum Reservation {
 /// §11.5, §12.5): reserving, admitted, may-have-dispatched under one
 /// attempt, settling an unknown outcome, settled.
 pub struct LiveOperation {
-    pub account: Option<uuid::Uuid>,
-    pub reservation: StdMutex<Option<Arc<dyn crate::session_authority::ReservationHandle>>>,
+    pub(crate) account: Option<uuid::Uuid>,
+    pub(crate) reservation: StdMutex<Option<Arc<dyn crate::session_authority::ReservationHandle>>>,
     pub lease: StdMutex<Option<crate::external_provider_supervisor::account_doors::DispatchLease>>,
     pub result:
         Mutex<Option<Result<ConversationOperationSettlement, ConversationOperationFailure>>>,
@@ -110,7 +110,7 @@ impl LiveOperation {
         )
     }
 
-    pub fn is_turn_start_for(&self, target: &SessionRef) -> bool {
+    pub(crate) fn is_turn_start_for(&self, target: &SessionRef) -> bool {
         self.kind == Some(ProviderOperationKind::ConversationPrompt)
             && self.target().as_ref() == Some(target)
     }
@@ -178,7 +178,7 @@ impl LiveOperation {
         lock(&self.lease).take();
     }
 
-    pub fn host_write_begun(&self) {
+    pub(crate) fn host_write_begun(&self) {
         self.lifecycle.host_write_begun();
     }
 
@@ -199,7 +199,7 @@ impl LiveOperation {
         }
     }
 
-    pub fn authorize_late_prompt_repair(
+    pub(crate) fn authorize_late_prompt_repair(
         &self,
         generation: &CodexGeneration,
         target: &SessionRef,
@@ -223,7 +223,7 @@ impl LiveOperation {
             && self.target().as_ref() == Some(target)
     }
 
-    pub async fn wait_for_result(
+    pub(crate) async fn wait_for_result(
         &self,
     ) -> Option<Result<ConversationOperationSettlement, ConversationOperationFailure>> {
         loop {
@@ -238,7 +238,7 @@ impl LiveOperation {
         }
     }
 
-    pub fn binding(&self) -> Option<&EndpointRef> {
+    pub(crate) fn binding(&self) -> Option<&EndpointRef> {
         self.binding.as_ref().map(|(endpoint, _)| endpoint)
     }
 
@@ -246,7 +246,7 @@ impl LiveOperation {
         self.kind.is_some_and(ProviderOperationKind::is_restore)
     }
 
-    pub fn target(&self) -> Option<SessionRef> {
+    pub(crate) fn target(&self) -> Option<SessionRef> {
         lock(&self.target).clone()
     }
 
@@ -291,7 +291,7 @@ impl LiveOperation {
     /// The operation's outcome: `ending` for an attempt that may have left,
     /// not sent for one that never did. An unknown ending stays live
     /// (SettlingUnknown) until `uncertainty_recorded`.
-    pub fn completed(&self, ending: AttemptEnding) {
+    pub(crate) fn completed(&self, ending: AttemptEnding) {
         match self.record() {
             OperationRecord::MayHaveDispatched { attempt } => {
                 self.advance(OperationRecordEvent::Completed { attempt, ending });
@@ -308,7 +308,7 @@ impl LiveOperation {
 
     /// Its outcome is on the binding's uncertainty cell. Its writer may
     /// still hold custody of the operation row.
-    pub fn uncertainty_recorded(&self) {
+    pub(crate) fn uncertainty_recorded(&self) {
         if let OperationRecord::SettlingUnknown { attempt } = self.record() {
             self.advance(OperationRecordEvent::UncertaintyRecorded { attempt });
         }
@@ -321,7 +321,7 @@ impl LiveOperation {
                 || self.holds_dispatch_at(&lifecycle))
     }
 
-    pub fn is_notice(&self) -> bool {
+    pub(crate) fn is_notice(&self) -> bool {
         self.class.is_notice()
     }
 
@@ -365,13 +365,13 @@ impl HeldResult {
 }
 
 impl LiveOperations {
-    pub fn holds_custody_of(&self, operation: &OperationId) -> bool {
+    pub(crate) fn holds_custody_of(&self, operation: &OperationId) -> bool {
         self.operations
             .get(operation)
             .is_some_and(|live| live.holds_custody())
     }
 
-    pub fn custodians(&self) -> impl Iterator<Item = (&OperationId, &Arc<LiveOperation>)> {
+    pub(crate) fn custodians(&self) -> impl Iterator<Item = (&OperationId, &Arc<LiveOperation>)> {
         self.operations
             .iter()
             .filter(|(_, live)| live.holds_custody())
@@ -412,7 +412,7 @@ impl LiveOperations {
             .begin_lane_write(generation, target, on_end)
     }
 
-    pub fn retain_result(&mut self, operation: OperationId, retention: Retention) {
+    pub(crate) fn retain_result(&mut self, operation: OperationId, retention: Retention) {
         let order = match retention {
             Retention::Settled => &mut self.terminal_order,
             Retention::PersistenceFailed => &mut self.persistence_failed_order,
@@ -421,7 +421,7 @@ impl LiveOperations {
         Self::trim_window(order, &mut self.operations);
     }
 
-    pub fn trim_results(&mut self) {
+    pub(crate) fn trim_results(&mut self) {
         Self::trim_window(&mut self.terminal_order, &mut self.operations);
         Self::trim_window(&mut self.persistence_failed_order, &mut self.operations);
     }
@@ -474,7 +474,7 @@ impl LiveOperations {
             .collect()
     }
 
-    pub fn lane_mark_conflict(
+    pub(crate) fn lane_mark_conflict(
         &self,
         binding: &ProviderBindingIdentity,
         request: AdmissionRequest<'_>,

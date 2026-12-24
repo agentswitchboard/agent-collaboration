@@ -69,11 +69,11 @@ impl SessionOwnerStorage {
         }
     }
 
-    pub fn task_tracker(&self) -> TaskTracker {
+    pub(crate) fn task_tracker(&self) -> TaskTracker {
         self.tasks.clone()
     }
 
-    pub fn release_dispatch_wait(&self, reply: &SessionOwnerReply) {
+    pub(crate) fn release_dispatch_wait(&self, reply: &SessionOwnerReply) {
         let input = match reply {
             SessionOwnerReply::InputUnsent { input, .. }
             | SessionOwnerReply::InputFinished { input, .. }
@@ -89,17 +89,17 @@ impl SessionOwnerStorage {
         }
     }
 
-    pub fn stop_dispatch_waits(&self) {
+    pub(crate) fn stop_dispatch_waits(&self) {
         for (_, wait) in lock(&self.parked_dispatches).drain() {
             wait.cancel();
         }
     }
 
-    pub fn take_setup(&self, attempt: LoadAttempt) -> Option<Box<ProviderSessionRecord>> {
+    pub(crate) fn take_setup(&self, attempt: LoadAttempt) -> Option<Box<ProviderSessionRecord>> {
         lock(&self.setup_reads).remove(&attempt)
     }
 
-    pub fn expect_explicit_restore(
+    pub(crate) fn expect_explicit_restore(
         &self,
         attempt: LoadAttempt,
         record: Box<ProviderSessionRecord>,
@@ -107,33 +107,36 @@ impl SessionOwnerStorage {
         lock(&self.explicit_setups).insert(attempt, record);
     }
 
-    pub fn explicit_working_directory(&self, attempt: LoadAttempt) -> Option<std::path::PathBuf> {
+    pub(crate) fn explicit_working_directory(
+        &self,
+        attempt: LoadAttempt,
+    ) -> Option<std::path::PathBuf> {
         lock(&self.explicit_setups)
             .get(&attempt)
             .map(|record| std::path::PathBuf::from(String::from(record.working_directory.clone())))
     }
 
-    pub fn forget_restore(&self, attempt: LoadAttempt) {
+    pub(crate) fn forget_restore(&self, attempt: LoadAttempt) {
         lock(&self.explicit_setups).remove(&attempt);
         lock(&self.delivery_restores).remove(&attempt);
         lock(&self.setup_reads).remove(&attempt);
     }
 
-    pub fn expect_delivery_restore(&self, attempt: LoadAttempt) {
+    pub(crate) fn expect_delivery_restore(&self, attempt: LoadAttempt) {
         lock(&self.delivery_restores).insert(attempt);
     }
 
-    pub fn expect_confirmed_mode(&self, setting: OwnerSetting, asked: String) {
+    pub(crate) fn expect_confirmed_mode(&self, setting: OwnerSetting, asked: String) {
         if setting.kind == ProviderSettingKind::Mode {
             lock(&self.explicit_modes).insert(setting.change.attempt, asked);
         }
     }
 
-    pub fn forget_setting(&self, setting: OwnerSetting) {
+    pub(crate) fn forget_setting(&self, setting: OwnerSetting) {
         lock(&self.explicit_modes).remove(&setting.change.attempt);
     }
 
-    pub fn defer_queued_admission(
+    pub(crate) fn defer_queued_admission(
         &self,
         owner: provider_session_machines::session_owner::OwnerIncarnation,
         admission: switchboard_session_store_contracts::ProviderOperationAdmission,
@@ -141,7 +144,7 @@ impl SessionOwnerStorage {
         self.lane.defer_queued_admission(owner, admission)
     }
 
-    pub fn release_queued_admission(
+    pub(crate) fn release_queued_admission(
         &self,
         owner: provider_session_machines::session_owner::OwnerIncarnation,
         operation: &OperationId,
@@ -155,7 +158,7 @@ impl SessionOwnerStorage {
             .notice_fixture_wait(crate::binding_store_fixture::BindingFixtureWait::ExplicitSetting);
     }
 
-    pub fn execute(
+    pub(crate) fn execute(
         &self,
         address: OwnerAddress,
         request: SessionStoreRequest,
@@ -324,7 +327,7 @@ impl SessionOwnerStorage {
         }
     }
 
-    pub fn execute_dispatch_mark(
+    pub(crate) fn execute_dispatch_mark(
         &self,
         address: OwnerAddress,
         input: OwnerInput,
@@ -501,7 +504,7 @@ fn terminal_evidence(
     }
 }
 
-pub fn stop_reason(reason: &StopReason) -> ProviderPromptStopReason {
+pub(crate) fn stop_reason(reason: &StopReason) -> ProviderPromptStopReason {
     match reason {
         StopReason::EndTurn => ProviderPromptStopReason::EndTurn,
         StopReason::MaxTokens => ProviderPromptStopReason::MaxTokens,

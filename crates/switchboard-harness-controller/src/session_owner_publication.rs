@@ -43,7 +43,7 @@ impl SessionOwnerPublisher {
     }
 
     /// The session log's decision on whether a new turn may start now (R48, D41).
-    pub fn new_turn_admission(&self) -> NewTurnAdmission {
+    pub(crate) fn new_turn_admission(&self) -> NewTurnAdmission {
         self.publisher.admit_new_turn()
     }
 

@@ -1,7 +1,7 @@
 //! Bind controller lifetimes to the Mac's existing registration and custody owners.
-use crate::session_owner_registry::ApprovalRunKey;
 use collaboration_protocol::SessionRef;
 use futures_util::future::BoxFuture;
+use switchboard_harness_controller::session_authority::ApprovalRunKey;
 use switchboard_harness_controller::session_authority::{
     RegistrationFailure, ReservationHandle, SessionApprovalHookPort, SessionRegistrationPort,
 };

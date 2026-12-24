@@ -3,7 +3,7 @@ use super::{
     ProviderOperationRecord, SessionRef, SupervisorInner,
 };
 impl SupervisorInner {
-    pub fn refresh_durable_operation(&self, row: &ProviderOperationRecord) {
+    pub(crate) fn refresh_durable_operation(&self, row: &ProviderOperationRecord) {
         if let ConversationBindingIdentity::ExternalProvider { binding } = &row.binding {
             self.uncertainty
                 .slot(&binding.endpoint)
@@ -72,7 +72,7 @@ impl SupervisorInner {
 
     /// Record the unknown outcome before releasing row custody. Later
     /// admissions need to see either the live writer or the uncertainty.
-    pub async fn record_became_unknown(
+    pub(crate) async fn record_became_unknown(
         &self,
         operation_id: &OperationId,
         live: &LiveOperation,

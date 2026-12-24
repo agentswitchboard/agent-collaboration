@@ -58,37 +58,39 @@ impl ProviderPromptContentsRequest {
         })
     }
 
-    pub fn from_prompt_request(
-        request: ConversationPromptRequest,
-    ) -> Result<Self, Box<ConversationOperationFailure>> {
-        let prompt_text = match &request.prompt {
-            collaboration_protocol::MessageContent::Agent { text, .. }
-            | collaboration_protocol::MessageContent::HumanUser { text }
-            | collaboration_protocol::MessageContent::Router { text } => text.as_str().to_owned(),
-        };
-        let content = session_event_model::PromptContent::text(prompt_text).map_err(|_| {
-            Box::new(failure(
-                ConversationOperationFailureKind::InvalidRequest,
-                ConversationOperationFailureStage::Validation,
-                ProviderOperationEffect::None,
-                "provider prompt text is invalid",
-                request.operation_id.clone(),
-                Some(request.target.clone()),
-            ))
-        })?;
-        Ok(Self {
-            operation_id: request.operation_id,
-            input_id: request
-                .input_id
-                .unwrap_or_else(session_event_model::InputId::generate),
-            target: request.target,
-            requested_by: request.requested_by,
-            approver: request.approver,
-            input: session_event_model::ProviderTurnInput::Prompt(
-                session_event_model::ProviderSubmission::plain(vec![content]),
-            ),
-            busy: PromptBusyPolicy::Send(request.delivery),
-        })
+    test_visible! {
+        pub(crate) fn from_prompt_request(
+            request: ConversationPromptRequest,
+        ) -> Result<Self, Box<ConversationOperationFailure>> {
+            let prompt_text = match &request.prompt {
+                collaboration_protocol::MessageContent::Agent { text, .. }
+                | collaboration_protocol::MessageContent::HumanUser { text }
+                | collaboration_protocol::MessageContent::Router { text } => text.as_str().to_owned(),
+            };
+            let content = session_event_model::PromptContent::text(prompt_text).map_err(|_| {
+                Box::new(failure(
+                    ConversationOperationFailureKind::InvalidRequest,
+                    ConversationOperationFailureStage::Validation,
+                    ProviderOperationEffect::None,
+                    "provider prompt text is invalid",
+                    request.operation_id.clone(),
+                    Some(request.target.clone()),
+                ))
+            })?;
+            Ok(Self {
+                operation_id: request.operation_id,
+                input_id: request
+                    .input_id
+                    .unwrap_or_else(session_event_model::InputId::generate),
+                target: request.target,
+                requested_by: request.requested_by,
+                approver: request.approver,
+                input: session_event_model::ProviderTurnInput::Prompt(
+                    session_event_model::ProviderSubmission::plain(vec![content]),
+                ),
+                busy: PromptBusyPolicy::Send(request.delivery),
+            })
+        }
     }
 }
 

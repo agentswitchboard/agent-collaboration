@@ -23,6 +23,13 @@ pub enum SettledEffect {
 pub enum Reconciliation {
     Unresolved,
     Confirmed,
+    #[cfg_attr(
+        not(any(test, feature = "test-support")),
+        expect(
+            dead_code,
+            reason = "The transition table covers this state even when the current driver never constructs it"
+        )
+    )]
     NotReconcilable,
 }
 
@@ -60,10 +67,17 @@ pub enum OperationRecord {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum OperationRecordEvent {
+pub(crate) enum OperationRecordEvent {
     DurableInserted,
     DurableConflict,
     DurableInsertFailed,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "The transition table covers this state even when the current driver never constructs it"
+        )
+    )]
     Queued,
     DispatchMarked {
         attempt: DispatchAttempt,
@@ -79,13 +93,20 @@ pub enum OperationRecordEvent {
     UncertaintyRecorded {
         attempt: DispatchAttempt,
     },
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "The transition table covers this state even when the current driver never constructs it"
+        )
+    )]
     Reconciled {
         reconciliation: Reconciliation,
     },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum OperationRecordEffect {
+pub(crate) enum OperationRecordEffect {
     /// Answer the caller: admitted, or answer from the existing row.
     AnswerAdmitted,
     AnswerFromExistingRow,
@@ -99,7 +120,7 @@ pub enum OperationRecordEffect {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum OperationRecordRefusal {
+pub(crate) enum OperationRecordRefusal {
     Settled,
 }
 
@@ -209,7 +230,7 @@ const TRANSITIONS: &[Transition] = &[
     edge("settled_unresolved", "reconciled", "settled", true),
 ];
 
-pub struct OperationRecordMachine;
+pub(crate) struct OperationRecordMachine;
 
 impl StateMachine for OperationRecordMachine {
     type State = OperationRecord;
