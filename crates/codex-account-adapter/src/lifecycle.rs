@@ -17,8 +17,8 @@ use switchboard_account_contracts::{
     QuotaUpdateKind,
 };
 use switchboard_account_machines::{
-    AccountHealth, AccountHealthAndSelectionMachine, AccountHealthEffect, HealthEvent,
-    ProfileRuntimeLifecycleMachine, RuntimeEvent, RuntimeState,
+    AccountHealth, AccountHealthAndSelectionMachine, AccountHealthEffect, DoorAvailability,
+    HealthEvent, ProfileRuntimeLifecycleMachine, RuntimeEvent, RuntimeState,
 };
 use workspace_ids::SessionRef;
 
@@ -119,6 +119,15 @@ impl AppServerLifecycleOwner {
             sessions: BTreeMap::new(),
             health: BTreeMap::new(),
         }
+    }
+
+    /// What selection may assume about this profile's door now. A profile with no
+    /// door yet starts one on demand.
+    pub fn door_availability(&self, profile_id: AccountProfileId) -> DoorAvailability {
+        self.doors
+            .get(&profile_id)
+            .map_or_else(RuntimeState::initial, |door| door.state)
+            .new_session_availability(self.clock.utc_now().timestamp_millis())
     }
 
     /// Register the prepared home once. A restart cannot change its location or kind.

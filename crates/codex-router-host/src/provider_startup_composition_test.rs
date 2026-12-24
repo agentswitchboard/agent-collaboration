@@ -94,7 +94,7 @@ async fn managed_cursor_keeps_the_resolved_executable_when_the_launch_path_chang
         clock.clone(),
         pins,
         Arc::default(),
-        &mut providers,
+        crate::provider_startup_composition::resolve_account_cli_paths(&mut providers).unwrap(),
     )
     .await
     .unwrap();
@@ -305,8 +305,9 @@ async fn available_provider_start_and_retirement_use_distinct_host_timestamps() 
         .expect("publish initial availability");
     let mut retirements = startup.retirements;
     let (retired, description) = retirements.pop().expect("retirement registration");
+    let retire_signal = retired.signal.clone();
     let mut publication = Box::pin(publish_provider_retirement(
-        retired.clone(),
+        retired,
         description,
         directory.clone(),
         clock.clone(),
@@ -317,7 +318,7 @@ async fn available_provider_start_and_retirement_use_distinct_host_timestamps() 
     clock
         .advance(std::time::Duration::from_millis(1_234))
         .expect("retirement instant");
-    retired.signal.cancel();
+    retire_signal.cancel();
     let result = publication
         .as_mut()
         .poll(&mut Context::from_waker(Waker::noop()));

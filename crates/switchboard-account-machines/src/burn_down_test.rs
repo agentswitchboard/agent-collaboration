@@ -49,6 +49,42 @@ fn only_a_timed_windowless_rejection_can_expire() {
 }
 
 #[test]
+fn an_exhausted_model_bucket_refuses_its_model_until_its_exact_reset() {
+    let quota = ProfileQuotaHealth {
+        buckets: BTreeMap::from([(
+            "model".to_owned(),
+            switchboard_account_contracts::BucketQuotaHealth::new(
+                "model".into(),
+                Some(100),
+                Some(0),
+                Some(60_000),
+            )
+            .unwrap(),
+        )]),
+        ..ProfileQuotaHealth::default()
+    };
+    let capacity = |limit_id, now_ms| {
+        assess_burn_down(
+            Some(&quota),
+            None,
+            ProfileLoadSnapshot::default(),
+            &BTreeMap::new(),
+            limit_id,
+            now_ms,
+        )
+    };
+    assert_eq!(
+        capacity(Some("model"), 59_999),
+        Err(Reason::BucketExhausted)
+    );
+    assert!(capacity(Some("other"), 59_999).is_ok());
+    assert!(capacity(None, 59_999).is_ok());
+    for now_ms in [60_000, 60_001] {
+        assert!(capacity(Some("model"), now_ms).is_ok(), "at {now_ms}");
+    }
+}
+
+#[test]
 fn mixed_refusals_preserve_the_untimed_block() {
     use switchboard_account_contracts::QuotaUpdateKind;
     let timed = ProfileQuotaHealth {
@@ -73,6 +109,79 @@ fn mixed_refusals_preserve_the_untimed_block() {
             assert_eq!(merged.reset_at_ms, None);
             assert!(rate_only_capacity(&merged, 20).is_err());
         }
+    }
+}
+
+/// The same window reported used up twice, once without its reset: whichever comes
+/// first, the block has no end. Reported with its reset both times, it has one.
+#[test]
+fn a_dated_report_never_dates_an_undated_block_of_the_same_window() {
+    use switchboard_account_contracts::QuotaUpdateKind;
+    let refusal = Some(RateLimitReachedType::ShortWindow);
+    for limit in [refusal, None] {
+        let report = |resets_at_ms| ProfileQuotaHealth {
+            ordinary_usage_allowed: limit.map(|_| false),
+            rate_limit_reached_type: limit,
+            windows: vec![QuotaWindow::from_minutes(300, 100, resets_at_ms).unwrap()],
+            ..Default::default()
+        };
+        let merged = |first, second| {
+            crate::merge_quota_health(
+                Some(&report(first)),
+                &report(second),
+                QuotaUpdateKind::SparseIncremental,
+            )
+            .0
+        };
+        for (first, second) in [(None, Some(20)), (Some(20), None)] {
+            let quota = merged(first, second);
+            for now_ms in [19, 20, 21, i64::MAX] {
+                assert!(rate_only_capacity(&quota, now_ms).is_err(), "{quota:?}");
+            }
+        }
+        let dated = merged(Some(10), Some(20));
+        assert!(rate_only_capacity(&dated, 19).is_err());
+        assert!(rate_only_capacity(&dated, 20).is_ok());
+    }
+}
+
+/// The same rule for a model's own bucket, which never touches another model's.
+#[test]
+fn a_dated_report_never_dates_an_undated_block_of_the_same_model() {
+    use switchboard_account_contracts::{BucketQuotaHealth, QuotaUpdateKind};
+    for (model, other) in [("opus", "sonnet"), ("sonnet", "opus")] {
+        let report = |resets_at_ms| {
+            let bucket =
+                BucketQuotaHealth::new(model.into(), Some(100), Some(0), resets_at_ms).unwrap();
+            ProfileQuotaHealth {
+                buckets: BTreeMap::from([(model.to_owned(), bucket)]),
+                ..Default::default()
+            }
+        };
+        let admits = |first, second, limit_id, now_ms| {
+            let (merged, _) = crate::merge_quota_health(
+                Some(&report(first)),
+                &report(second),
+                QuotaUpdateKind::SparseIncremental,
+            );
+            assess_burn_down(
+                Some(&merged),
+                None,
+                ProfileLoadSnapshot::default(),
+                &BTreeMap::new(),
+                Some(limit_id),
+                now_ms,
+            )
+            .is_ok()
+        };
+        for (first, second) in [(None, Some(20)), (Some(20), None)] {
+            for now_ms in [19, 20, 21, i64::MAX] {
+                assert!(!admits(first, second, model, now_ms), "{model} at {now_ms}");
+                assert!(admits(first, second, other, now_ms), "{other} at {now_ms}");
+            }
+        }
+        assert!(!admits(Some(10), Some(20), model, 19));
+        assert!(admits(Some(10), Some(20), model, 20));
     }
 }
 
@@ -108,8 +217,10 @@ fn rate_only_deadlines_release_at_the_exact_injected_millisecond() {
             assert_eq!(rate_only_capacity(&quota, reset + 1), released);
             reach.mark("after");
             reach.mark(if spend { "spend" } else { "rate" });
-            quota.windows.push(window(300, 0, reset));
-            assert_eq!(rate_only_capacity(&quota, reset + 1), blocked);
+            // A used-up window blocks beside the deadline until its own, later reset.
+            quota.windows.push(window(300, 0, reset.saturating_add(1)));
+            assert_eq!(rate_only_capacity(&quota, reset), blocked);
+            assert!(rate_only_capacity(&quota, reset.saturating_add(1)).is_ok());
             reach.mark("windowed");
             quota.windows.clear();
             quota.reset_at_ms = None;
@@ -411,6 +522,224 @@ fn unlimited_credits_only_back_overflow_and_never_bypass_refusals() {
             }
             assert_eq!(assess(&quota, None), Err(Reason::BucketExhausted));
             reach.mark("bucket");
+        },
+    );
+}
+
+/// What a generated quota history should do once its windows' resets arrive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResetOracle {
+    /// Blocked strictly before the last reset, usable from the reset instant on.
+    ReleasedAtLastReset,
+    /// Blocked whatever the time.
+    AlwaysBlocked,
+}
+
+fn reset_case(
+    case: &hegel::TestCase,
+    short_reset: i64,
+    weekly_reset: i64,
+) -> (
+    ProfileQuotaHealth,
+    Option<WeeklyQuotaFloorBps>,
+    ResetOracle,
+    &'static str,
+) {
+    let dated =
+        |minutes, used, reset| QuotaWindow::from_minutes(minutes, used, Some(reset)).unwrap();
+    let exhausted = vec![
+        dated(300, 100, short_reset),
+        dated(10_080, 100, weekly_reset),
+    ];
+    let base = ProfileQuotaHealth {
+        observed_at_ms: 0,
+        ordinary_usage_allowed: Some(false),
+        spend_control_reached: Some(false),
+        windows: exhausted.clone(),
+        ..Default::default()
+    };
+    let timed = match case.draw(gs::integers::<u8>().max_value(2)) {
+        0 => RateLimitReachedType::ShortWindow,
+        1 => RateLimitReachedType::WeeklyWindow,
+        _ => RateLimitReachedType::RollingWindow,
+    };
+    match case.draw(gs::integers::<u8>().max_value(7)) {
+        0 => (
+            ProfileQuotaHealth {
+                rate_limit_reached_type: Some(timed),
+                ..base
+            },
+            None,
+            ResetOracle::ReleasedAtLastReset,
+            "timed limit",
+        ),
+        1 => {
+            let windows_exhausted = case.draw(gs::booleans());
+            let windows = if windows_exhausted {
+                exhausted
+            } else {
+                vec![dated(300, 10, short_reset), dated(10_080, 10, weekly_reset)]
+            };
+            (
+                ProfileQuotaHealth { windows, ..base },
+                None,
+                ResetOracle::AlwaysBlocked,
+                "independent refusal",
+            )
+        }
+        2 => (
+            ProfileQuotaHealth {
+                ordinary_usage_allowed: if case.draw(gs::booleans()) {
+                    Some(true)
+                } else {
+                    None
+                },
+                ..base
+            },
+            None,
+            ResetOracle::ReleasedAtLastReset,
+            "pure exhaustion",
+        ),
+        3 => (
+            ProfileQuotaHealth {
+                rate_limit_reached_type: Some(match case.draw(gs::integers::<u8>().max_value(2)) {
+                    0 => RateLimitReachedType::SpendLimit,
+                    1 => RateLimitReachedType::ModelBucket,
+                    _ => RateLimitReachedType::AccountQuota,
+                }),
+                ..base
+            },
+            None,
+            ResetOracle::AlwaysBlocked,
+            "account-wide limit",
+        ),
+        4 => (
+            ProfileQuotaHealth {
+                rate_limit_reached_type: Some(timed),
+                spend_control_reached: Some(true),
+                ..base
+            },
+            None,
+            ResetOracle::AlwaysBlocked,
+            "spend control",
+        ),
+        5 => (
+            ProfileQuotaHealth {
+                rate_limit_reached_type: Some(timed),
+                windows: vec![
+                    dated(300, 100, short_reset),
+                    QuotaWindow::from_minutes(10_080, 100, None).unwrap(),
+                ],
+                ..base
+            },
+            None,
+            ResetOracle::AlwaysBlocked,
+            "undated window",
+        ),
+        _ => (
+            // An open weekly window below a configured floor until it resets.
+            ProfileQuotaHealth {
+                ordinary_usage_allowed: Some(true),
+                windows: vec![dated(10_080, 99, weekly_reset)],
+                ..base
+            },
+            Some(WeeklyQuotaFloorBps::try_from(500).unwrap()),
+            ResetOracle::ReleasedAtLastReset,
+            "weekly floor",
+        ),
+    }
+}
+
+/// A block that came only from timed windows ends exactly at the last window's
+/// reset, and so does a weekly floor measured against a window that has reset.
+/// Independent ordinary-usage refusals, account-wide limits, spend control and an
+/// undated window stay blocked however much time passes.
+#[test]
+fn a_timed_window_block_ends_at_its_last_reset_and_no_other_block_does() {
+    campaign(
+        &[
+            "timed limit before reset",
+            "timed limit at reset",
+            "pure exhaustion before reset",
+            "pure exhaustion at reset",
+            "weekly floor before reset",
+            "weekly floor at reset",
+            "independent refusal over exhausted windows",
+            "independent refusal over open windows",
+            "independent refusal after reset",
+            "account-wide limit after reset",
+            "spend control after reset",
+            "undated window after reset",
+        ],
+        |case, reach| {
+            let short_reset = case.draw(gs::integers::<i64>().min_value(1).max_value(1_000_000));
+            let weekly_reset = case.draw(gs::integers::<i64>().min_value(1).max_value(1_000_000));
+            let (quota, floor, oracle, label) = reset_case(case, short_reset, weekly_reset);
+            let last = quota
+                .windows
+                .iter()
+                .filter_map(|window| window.resets_at_ms)
+                .max()
+                .unwrap();
+            // Every history meets both sides of its reset, and one instant anywhere.
+            let anywhere = case.draw(gs::integers::<i64>().min_value(0).max_value(1_100_000));
+            for now in [last - 1, last, last + 1, anywhere] {
+                let outcome = assess_burn_down(
+                    Some(&quota),
+                    floor,
+                    ProfileLoadSnapshot::default(),
+                    &BTreeMap::new(),
+                    None,
+                    now,
+                );
+                match oracle {
+                    ResetOracle::ReleasedAtLastReset => {
+                        assert_eq!(
+                            outcome.is_ok(),
+                            now >= last,
+                            "{label} now {now} last {last}"
+                        );
+                        if let Ok(burn) = outcome {
+                            assert_eq!(burn.tier, CapacityTier::Conserve, "{label}");
+                        }
+                        if now == last {
+                            reach.mark(match label {
+                                "timed limit" => "timed limit at reset",
+                                "pure exhaustion" => "pure exhaustion at reset",
+                                _ => "weekly floor at reset",
+                            });
+                        } else if now == last - 1 {
+                            if label == "weekly floor" {
+                                assert_eq!(outcome, Err(Reason::BelowWeeklyQuotaFloor));
+                            }
+                            reach.mark(match label {
+                                "timed limit" => "timed limit before reset",
+                                "pure exhaustion" => "pure exhaustion before reset",
+                                _ => "weekly floor before reset",
+                            });
+                        }
+                    }
+                    ResetOracle::AlwaysBlocked => {
+                        assert!(outcome.is_err(), "{label} now {now} last {last}");
+                        if label == "independent refusal" {
+                            assert_eq!(outcome, Err(Reason::OrdinaryUsageDisallowed));
+                            reach.mark(if quota.windows.iter().all(QuotaWindow::exhausted) {
+                                "independent refusal over exhausted windows"
+                            } else {
+                                "independent refusal over open windows"
+                            });
+                        }
+                        if now > last {
+                            reach.mark(match label {
+                                "independent refusal" => "independent refusal after reset",
+                                "account-wide limit" => "account-wide limit after reset",
+                                "spend control" => "spend control after reset",
+                                _ => "undated window after reset",
+                            });
+                        }
+                    }
+                }
+            }
         },
     );
 }

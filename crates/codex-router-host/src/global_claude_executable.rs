@@ -13,6 +13,22 @@ pub(crate) fn bind_global_claude_executable(environment: &mut Vec<(String, Strin
     bind_global_claude_executable_from_path(environment, inherited_path.as_deref())
 }
 
+/// The global Claude executable a launch with `environment` would bind, if any. Account
+/// probes run this same executable so they sign in exactly as the worker does.
+pub(crate) fn resolve_bound_claude_executable(
+    environment: &[(String, String)],
+) -> Option<std::path::PathBuf> {
+    let mut bound = environment.to_vec();
+    if !bind_global_claude_executable(&mut bound) {
+        return None;
+    }
+    bound
+        .into_iter()
+        .rev()
+        .find(|(name, _)| name == CLAUDE_EXECUTABLE_ENV)
+        .map(|(_, value)| value.into())
+}
+
 fn bind_global_claude_executable_from_path(
     environment: &mut Vec<(String, String)>,
     inherited_path: Option<&OsStr>,

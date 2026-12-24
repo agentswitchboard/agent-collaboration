@@ -13,6 +13,13 @@ the module-cycle ratchet; the tool-dependent cycle scan retains its existing ign
 The holder refusal cleanup cases drive the real holder and Central reducers
 together to check both arrival orders of an older Raise and its exact Stop.
 
+The Claude account boundary cases keep `claude-account-adapter` off the proxy,
+Host, SDK harness, secret store and legacy crypto (on macOS and Linux trees),
+scan the Host sources so only the adapter creates Claude configuration
+directories (with in-memory mutations as positive controls), require custody in
+the shipping CLI tree without test features, and check that no workspace member
+unifies a custody test feature on a normal or build edge.
+
 Each aggregate declares shared helper implementations once. Existing fixture
 directories remain in place. Only nonempty test categories are declared in
 Cargo.toml; CI selects no separate e2e category for this package.

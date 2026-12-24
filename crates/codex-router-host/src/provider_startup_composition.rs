@@ -72,6 +72,31 @@ fn resolve_account_executable(
         })
 }
 
+/// Account sign-in probes run the executables the boot Claude and Cursor workers
+/// bind. A managed Cursor binding first resolves its executable, or becomes
+/// unavailable when it cannot.
+pub(crate) fn resolve_account_cli_paths(
+    providers: &mut [ExternalProviderStartup],
+) -> io::Result<crate::HarnessCliPaths> {
+    let mut cli = crate::HarnessCliPaths::default();
+    for provider in providers {
+        provider.resolve_managed_cursor()?;
+        let ExternalProviderStartup::Launch(binding) = provider else {
+            continue;
+        };
+        match binding.provider {
+            ProviderKind::ClaudeCode => {
+                cli.claude = crate::global_claude_executable::resolve_bound_claude_executable(
+                    &binding.launch.environment,
+                );
+            }
+            ProviderKind::Cursor => cli.cursor = Some(binding.launch.executable.clone()),
+            ProviderKind::Antigravity => {}
+        }
+    }
+    Ok(cli)
+}
+
 impl ExternalProviderStartup {
     /// Resolve before the CLI probe clears its environment. The account registry
     /// and ACP launch then share the same absolute executable.
@@ -140,10 +165,13 @@ struct CursorStartupDoor {
     epoch: switchboard_account_contracts::DoorEpoch,
 }
 
-#[derive(Clone)]
+/// What retires with a provider process: the signal that it has gone, and the
+/// account door each managed harness started it under.
 pub(crate) struct ProviderRetirement {
     signal: CancellationToken,
     cursor_door: Option<CursorStartupDoor>,
+    /// The managed Claude endpoint's usage feed.
+    claude_usage: Option<crate::claude_account_startup::ClaudeUsageFeed>,
 }
 
 pub(crate) struct ProviderStartupComposition {
@@ -227,6 +255,36 @@ pub(crate) async fn compose_provider_startup(
                     )?);
                     continue;
                 }
+                // Every further managed Claude worker starts from this same launch,
+                // before any account configuration is applied to it.
+                let claude_template_launch = launch.clone();
+                // With accounts on, Claude starts only under one of the owner's
+                // managed profiles, never on the Host's ambient environment.
+                let claude_account = if binding.provider == ProviderKind::ClaudeCode
+                    && let Some(accounts) = &harness_accounts
+                {
+                    match crate::claude_account_startup::start_claude_under_account(
+                        accounts,
+                        account_owner.as_ref(),
+                        &mut launch,
+                    )
+                    .await
+                    {
+                        Ok(spec) => Some((accounts, spec)),
+                        Err(reason) => {
+                            endpoints.push(unavailable_endpoint(
+                                service_id,
+                                binding.provider,
+                                text(&format!("No usable managed Claude account: {reason}"))?,
+                                text("Sign in to an isolated Claude profile owned by this Mac's enrolled owner, then restart the Host")?,
+                                clock.as_ref(),
+                            )?);
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
                 let profile = built_in_provider_profile(binding.provider);
                 launch.persistence_target = profile.persistence_target;
                 let endpoint = EndpointRef {
@@ -276,7 +334,7 @@ pub(crate) async fn compose_provider_startup(
                     crate::provider_operation_settlement::provider_auto_realization(
                         behavior.auto_permission_mode().realization,
                     );
-                let servers = mcp_servers
+                let servers: Vec<acp_client_runtime::McpHttpServer> = mcp_servers
                     .iter()
                     .cloned()
                     .map(|server| match &binding.mcp_stdio_bridge {
@@ -288,6 +346,18 @@ pub(crate) async fn compose_provider_startup(
                     hub.as_ref()
                         .ok_or_else(|| io::Error::other("provider session hub unavailable"))?,
                 );
+                let claude_template = claude_account.as_ref().map(|_| {
+                    let mut launch = claude_template_launch.clone();
+                    launch.persistence_target = profile.persistence_target;
+                    crate::claude_managed_workers::ClaudeWorkerTemplate {
+                        launch,
+                        servers: servers.clone(),
+                        hub: event_hub.clone(),
+                        hub_endpoint: hub_endpoint.clone(),
+                        clock: clock.clone(),
+                        endpoint_id: String::from(binding.endpoint_id.clone()),
+                    }
+                });
                 let cursor_start = if let (ProviderKind::Cursor, Some(runtime)) =
                     (binding.provider, harness_accounts.as_ref())
                 {
@@ -353,6 +423,42 @@ pub(crate) async fn compose_provider_startup(
                     )
                     .await
                 };
+                let mut claude_managed = None;
+                // The account door becomes ready only once its worker initialized.
+                if let Some((accounts, spec)) = &claude_account {
+                    let ready = match &runtime {
+                        Ok(_) => accounts
+                            .confirm_claude_startup_door_ready(spec)
+                            .map_err(|error| error.to_string()),
+                        Err(error) => Err(error.to_string()),
+                    };
+                    if let Err(reason) = ready {
+                        if let Err(error) =
+                            accounts.fail_claude_door_start(spec.profile_id, spec.epoch)
+                        {
+                            tracing::warn!(%error, "the Claude account door could not record its failed start");
+                        }
+                        if runtime.is_ok() {
+                            endpoints.push(unavailable_endpoint(
+                                service_id,
+                                binding.provider,
+                                text(&format!(
+                                    "Claude account door did not become ready: {reason}"
+                                ))?,
+                                text("Restart the Host")?,
+                                clock.as_ref(),
+                            )?);
+                            continue;
+                        }
+                    } else if let (Some(owner), Some(template)) =
+                        (account_owner.clone(), claude_template)
+                    {
+                        claude_managed =
+                            Some(crate::claude_managed_workers::managed_claude_endpoint(
+                                accounts, owner, spec, template,
+                            ));
+                    }
+                }
                 let cursor_door = if let Some((accounts, spec)) = cursor_start {
                     if runtime.is_ok() && accounts.confirm_cursor_startup_door_ready(&spec).is_ok()
                     {
@@ -458,16 +564,26 @@ pub(crate) async fn compose_provider_startup(
                             || runtime.retirement(),
                             ProfileLaunch::endpoint_retirement,
                         );
+                        let (claude_usage, claude_boot) = claude_managed.take().unzip();
+                        // A managed Claude endpoint outlives each of its workers.
+                        let retirement = claude_boot.as_ref().map_or(
+                            retirement,
+                            |boot: &crate::external_provider_supervisor::ClaudeManagedBoot| {
+                                boot.retired.clone()
+                            },
+                        );
                         retirements.push((
                             ProviderRetirement {
                                 signal: retirement,
                                 cursor_door,
+                                claude_usage: claude_usage.flatten(),
                             },
                             description.clone(),
                         ));
                         endpoints.push(description);
                         let mut primary = runtime.into_binding(identity.clone());
                         primary.profile = first;
+                        primary.claude = claude_boot;
                         bindings.push(primary);
                         for (runtime, profile) in accounts {
                             let mut entry = runtime.into_binding(identity.clone());
@@ -564,8 +680,17 @@ pub(crate) async fn publish_provider_retirement(
     directory: collaboration_runtime::EndpointDirectory,
     clock: Arc<dyn router_clock::RuntimeClock>,
 ) -> io::Result<()> {
-    retirement.signal.cancelled().await;
-    if let Some(door) = retirement.cursor_door
+    let ProviderRetirement {
+        signal,
+        cursor_door,
+        claude_usage,
+    } = retirement;
+    signal.cancelled().await;
+    // The usage feed drains before the endpoint says it is gone.
+    if let Some(usage) = claude_usage {
+        usage.stop().await;
+    }
+    if let Some(door) = cursor_door
         && let Some(accounts) = door.accounts.upgrade()
         && let Err(error) = accounts.on_cursor_door_crashed(door.profile, door.epoch)
     {

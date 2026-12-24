@@ -152,6 +152,7 @@ impl CollaborationRuntime {
         .await
     }
 
+    /// Opt-in accounts (with `account_root`) together with real provider launches.
     #[cfg(feature = "runtime-test-support")]
     pub async fn start_with_account_providers(
         inputs: CollaborationRuntimeInputs,
@@ -324,64 +325,51 @@ impl CollaborationRuntime {
         // The writer outlives every listener and provider session: it stops last (lifecycle).
         let session_log_lifecycle =
             super::session_log_lifecycle::SessionLogLifecycle::start(session_log_task);
-        let account_notices =
-            Arc::new(crate::harness_accounts_composition::StartupNoticeBridge::default());
-        let (harness_accounts, account_owner) = if let Some(root) = account_root.as_deref() {
-            use switchboard_credentials_store::{
-                CREDENTIALS_DATABASE, MachineEnrollmentMetadataRow, StoredEnrollmentRowMetadata,
-                read_machine_enrollment_row,
-            };
-            let (machine, owner) =
-                match read_machine_enrollment_row(&root.join(CREDENTIALS_DATABASE))
-                    .await
-                    .map_err(io::Error::other)?
-                {
-                    MachineEnrollmentMetadataRow::Found {
-                        machine_id,
-                        enrollment:
-                            StoredEnrollmentRowMetadata::Active {
-                                owner_person_id, ..
-                            },
-                    } => (machine_id, owner_person_id),
-                    #[cfg(feature = "runtime-test-support")]
-                    _ if !enforce_mcp_session_auth => (
+        // Accounts compose before the providers so a managed harness can start under one.
+        let startup_accounts = match account_root.as_deref() {
+            Some(root) => {
+                #[cfg(feature = "runtime-test-support")]
+                let unenrolled_fixture = if enforce_mcp_session_auth {
+                    None
+                } else {
+                    Some((
                         String::from(service_id.clone())
                             .parse()
                             .map_err(io::Error::other)?,
                         owner_human_id
                             .as_ref()
                             .and_then(|id| id.as_str().parse().ok()),
-                    ),
-                    _ => {
-                        return Err(io::Error::other(
-                            "account routing requires an enrolled machine",
-                        ));
-                    }
+                    ))
                 };
-            let pins = crate::ProviderSessionAccountPinStore::new(
-                provider_store
-                    .clone()
-                    .ok_or_else(|| io::Error::other("missing session pin store"))?,
-                service_id.clone(),
-                machine,
-            );
-            let runtime = crate::harness_accounts_composition::compose_host_accounts(
-                root,
-                &inputs.codex_home,
-                worker_clock.clone(),
-                pins,
-                account_notices.clone(),
-                &mut provider_launches,
-            )
-            .await?;
-            (Some(runtime), owner)
-        } else {
-            (None, None)
+                #[cfg(not(feature = "runtime-test-support"))]
+                let unenrolled_fixture = None;
+                Some(
+                    super::account_startup::compose_startup_accounts(
+                        super::account_startup::StartupAccountInputs {
+                            root,
+                            codex_home: &inputs.codex_home,
+                            service_id: &service_id,
+                            provider_store: provider_store.as_ref(),
+                            clock: worker_clock.clone(),
+                            cli: crate::provider_startup_composition::resolve_account_cli_paths(
+                                &mut provider_launches,
+                            )?,
+                            unenrolled_fixture,
+                        },
+                    )
+                    .await?,
+                )
+            }
+            None => None,
         };
         let startup = crate::provider_startup_composition::compose_provider_startup(
             provider_launches,
-            harness_accounts.clone(),
-            account_owner,
+            startup_accounts
+                .as_ref()
+                .map(|accounts| accounts.runtime.clone()),
+            startup_accounts
+                .as_ref()
+                .and_then(|accounts| accounts.owner.clone()),
             std::sync::Arc::clone(&session_log),
             provider_store.clone(),
             &service_id,
@@ -628,9 +616,10 @@ impl CollaborationRuntime {
             },
         )
         .await?;
-        if let Some(accounts) = &harness_accounts {
-            let pins = accounts.pins.clone();
+        let harness_accounts = if let Some(accounts) = startup_accounts {
+            let pins = accounts.runtime.pins.clone();
             let machine = pins.machine.clone();
+            // The machine read before the providers started must be the one enrolled now.
             if enforce_mcp_session_auth
                 && message_services.account_machine.as_ref() != Some(&machine)
             {
@@ -656,9 +645,11 @@ impl CollaborationRuntime {
                 messages: message_services.account_messages,
                 credentials: message_services.account_credentials,
             };
-
-            account_notices.attach(bridge)?;
-        }
+            accounts.notices.attach(bridge)?;
+            Some(accounts.runtime)
+        } else {
+            None
+        };
         if let (Some(slot), Some(runtime)) = (gate, &harness_accounts) {
             let pin_gate: Arc<dyn crate::provider_cache_warm::WarmAccountPinGate> = runtime.clone();
             slot.set(Arc::downgrade(&pin_gate))
@@ -713,11 +704,11 @@ impl CollaborationRuntime {
                 ),
             );
         }
-        for (retirement, description) in provider_retirements {
+        for (retirement, endpoint) in provider_retirements {
             provider_retirement_tasks.spawn(
                 crate::provider_startup_composition::publish_provider_retirement(
                     retirement,
-                    description,
+                    endpoint,
                     endpoint_directory.clone(),
                     worker_clock.clone(),
                 ),

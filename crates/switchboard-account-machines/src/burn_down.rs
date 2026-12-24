@@ -1,3 +1,4 @@
+use crate::account_block::{AccountBlock, account_block};
 use crate::run_rate::{HOUR_MS, QuotaRunRateEstimate};
 use std::collections::BTreeMap;
 use switchboard_account_contracts::{
@@ -31,10 +32,9 @@ pub(crate) fn uses_credit_reserve(
     floor: Option<WeeklyQuotaFloorBps>,
     now_ms: i64,
 ) -> Result<bool, Reason> {
-    // A windowless provider supplies its own retry deadline. Plan windows
-    // still require a coherent quota read, even after their reset times.
-    if quota.windows.is_empty() && quota.reset_at_ms.is_some_and(|at| now_ms >= at) {
-        return Ok(false);
+    match account_block(quota) {
+        AccountBlock::Until(deadline) if now_ms >= deadline => return Ok(false),
+        AccountBlock::Open | AccountBlock::Until(_) | AccountBlock::Untimed => {}
     }
     if quota.ordinary_usage_allowed == Some(false) {
         return Err(Reason::OrdinaryUsageDisallowed);
@@ -78,7 +78,11 @@ pub fn assess_burn_down(
     let mut drain = false;
     let mut conserve = false;
     if let Some(q) = quota {
-        if let Some(bucket) = limit_id.and_then(|id| q.buckets.get(id)) {
+        // A bucket past its reset has started over, like a window.
+        if let Some(bucket) = limit_id
+            .and_then(|id| q.buckets.get(id))
+            .filter(|bucket| !bucket.resets_at_ms.is_some_and(|reset| now_ms >= reset))
+        {
             if bucket.exhausted() {
                 return Err(Reason::BucketExhausted);
             }
@@ -90,6 +94,12 @@ pub fn assess_burn_down(
             }
         }
         for window in &q.windows {
+            // A window past its reset has started over: its recorded usage, and the
+            // weekly floor measured against it, no longer apply.
+            if window.resets_at_ms.is_some_and(|reset| now_ms >= reset) {
+                conserve = true;
+                continue;
+            }
             let weekly = window.kind == QuotaWindowKind::Weekly;
             let remaining = window.remaining_basis_points();
             let minimum = if weekly {

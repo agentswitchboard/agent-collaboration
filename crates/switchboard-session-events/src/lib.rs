@@ -21,8 +21,8 @@ pub use provider_session_event_hub::owner_inbox;
 pub use provider_session_event_hub::owner_inbox::{SETTINGS_SYNC_WAIT, lasting_log_facts};
 pub use provider_session_event_hub::{
     HubReceiveError, ITEM_LIMIT_BYTES, PlacedRouterUserMessage, ProviderSessionEventHub,
-    RouterUserMessage, SessionTitleObserver, TypedItemChange, TypedItemsAttachment,
-    TypedItemsSnapshot, receive_hub_event,
+    RouterUserMessage, SessionTitleObserver, SessionUsageObserver, TypedItemChange,
+    TypedItemsAttachment, TypedItemsSnapshot, receive_hub_event,
 };
 pub use recording_health::{
     BUSY_RECOVERY_PROBE_INTERVAL, NewTurnAdmission, RecordingBehindReason, RecordingBudget,

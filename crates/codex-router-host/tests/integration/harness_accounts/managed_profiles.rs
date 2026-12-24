@@ -27,11 +27,16 @@ async fn managed_runtime(
     HarnessAccountsRuntime::compose_with_cli_paths(
         &f.root,
         &f.root.join("default"),
+        &f.root.join(".claude"),
         f.clock.clone(),
         f.pins.clone(),
         hooks,
-        std::convert::identity,
-        (Some(cli.clone()), Some(cli)),
+        codex_router_host::HostAccountAdapterRegistry::new,
+        codex_router_host::HarnessCliPaths {
+            claude: None,
+            grok: Some(cli.clone()),
+            cursor: Some(cli),
+        },
     )
     .await
     .unwrap()
@@ -43,7 +48,7 @@ fn enrolled(f: &Fixture, n: u8) -> AccountProfile {
 }
 
 #[tokio::test]
-async fn cross_provider_pins_are_refused_on_write_and_restore() {
+async fn the_controller_refuses_cross_provider_pins_on_write_and_restore() {
     for (target, pool) in [
         (AccountHarnessKind::Codex, AccountHarnessKind::Cursor),
         (AccountHarnessKind::Cursor, AccountHarnessKind::GrokBuild),
@@ -57,16 +62,15 @@ async fn cross_provider_pins_are_refused_on_write_and_restore() {
         let controller = runtime.controller();
         let p = f.profile(3);
         controller.store().save_profile(&p).await.unwrap();
-        assert_eq!(
-            f.pins.pin_if_absent(&session, p.profile_id).await,
-            Err(AdapterPortError::NotSupported)
-        );
-        assert!(
+        // The pin store reports the harness its endpoint runs; the controller
+        // owns the refusal.
+        assert_eq!(f.pins.session_harness(&session).await, Ok(target));
+        assert!(matches!(
             controller
                 .select_and_pin_new_session(&f.request(&[]), &session, None, true)
-                .await
-                .is_err()
-        );
+                .await,
+            Err(ControllerError::Port(AdapterPortError::NotSupported))
+        ));
         assert_eq!(f.pins.pinned_profile(&session).await.unwrap(), None);
         {
             let mut store = f.store.lock().await;
@@ -80,16 +84,12 @@ async fn cross_provider_pins_are_refused_on_write_and_restore() {
                 .await
                 .unwrap();
         }
-        assert_eq!(
-            f.pins.pinned_profile(&session).await,
-            Err(AdapterPortError::NotSupported)
-        );
-        assert!(
+        assert!(matches!(
             controller
                 .acquire_pinned_session(&f.request(&[]), &session, true)
-                .await
-                .is_err()
-        );
+                .await,
+            Err(ControllerError::Port(AdapterPortError::NotSupported))
+        ));
     }
 }
 

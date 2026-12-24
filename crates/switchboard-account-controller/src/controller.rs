@@ -1,6 +1,7 @@
 use crate::{
     exhaustion_episodes::ExhaustionEpisodeTracker,
     pool::{AccountAdapterRegistry, PoolRequest, RuntimeStatus, loads},
+    session_reservation::{Balancer, PendingSessionReservation, ReservationGuard, SharedBalancer},
 };
 use router_clock::RuntimeClock;
 use std::{
@@ -10,15 +11,15 @@ use std::{
 use switchboard_account_contracts::{
     AccountProfileId, AccountProfileStorePort, AccountRouterHookEvent as Event,
     AccountRouterHookEventId, AccountRouterHookPort, AdapterPortError, ExhaustionEpisodeId,
-    ExhaustionScope, InvalidWeeklyQuotaFloor, ObservationId, ProfileAdminStatus,
-    ProfileQuotaHealth, QuotaRunRateObservation, QuotaUpdateKind, ReservationId,
-    SessionPinStorePort, WeeklyQuotaFloorBps,
+    InvalidWeeklyQuotaFloor, ObservationId, ProfileAdminStatus, ProfileQuotaHealth,
+    QuotaRunRateObservation, QuotaUpdateKind, ReservationId, SessionPinStorePort,
+    WeeklyQuotaFloorBps,
 };
 use switchboard_account_machines::{
     AccountHealth, AccountHealthAndSelectionMachine, AccountHealthEffect, HealthEvent,
-    PinnedProfileError, PrincipalHealth, QuotaRunRateEstimator, ReservationBook,
-    SelectionCandidate, SelectionError, WeightedDeficitSelector, acquire_pinned_profile,
-    quota_capacity, select_for_new_session, time_left,
+    PinnedProfileError, PrincipalHealth, QuotaRunRateEstimator, SelectionCandidate, SelectionError,
+    WeightedDeficitSelector, acquire_pinned_profile, quota_capacity, select_for_new_session,
+    time_left,
 };
 use workspace_ids::SessionRef;
 
@@ -38,32 +39,19 @@ pub enum ControllerError {
     Stale,
 }
 
-#[derive(Default)]
-struct Balancer {
-    book: ReservationBook,
-    selectors: BTreeMap<ExhaustionScope, WeightedDeficitSelector>,
-}
-type SharedBalancer = Arc<Mutex<Balancer>>;
-
-#[must_use = "hold the reservation while the session is active"]
-pub struct ReservationGuard {
-    balancer: SharedBalancer,
-    id: Option<ReservationId>,
-}
-impl Drop for ReservationGuard {
-    fn drop(&mut self) {
-        if let Some(id) = self.id
-            && let Ok(mut balancer) = self.balancer.lock()
-        {
-            balancer.book.release(id);
-        }
-    }
+/// A reserved choice, the pool it was made from, and the pool's choice before it.
+struct Selected {
+    id: AccountProfileId,
+    guard: ReservationGuard,
+    previous: Option<AccountProfileId>,
+    pool: Vec<SelectionCandidate>,
+    now: i64,
 }
 
 pub struct AccountController<Store, Pins, Hooks, Adapters> {
     clock: Arc<dyn RuntimeClock>,
     entropy: Box<dyn Fn() -> Result<[u8; 10], AdapterPortError> + Send + Sync>,
-    store: Arc<Store>,
+    store: Store,
     pins: Pins,
     hooks: Hooks,
     adapters: Adapters,
@@ -92,7 +80,7 @@ impl<
         Self {
             clock,
             entropy: Box::new(entropy),
-            store: Arc::new(store),
+            store,
             pins,
             hooks,
             adapters,
@@ -105,10 +93,17 @@ impl<
     pub fn store(&self) -> &Store {
         &self.store
     }
-
-    /// Pin validation shares the controller's connection for this runtime's lifetime.
-    pub fn store_handle(&self) -> std::sync::Weak<Store> {
-        Arc::downgrade(&self.store)
+    /// The merged quota health last observed for a profile, if any was.
+    pub fn quota_health(
+        &self,
+        id: AccountProfileId,
+    ) -> Result<Option<ProfileQuotaHealth>, ControllerError> {
+        Ok(self
+            .health
+            .lock()
+            .map_err(|_| AdapterPortError::Unavailable)?
+            .get(&id)
+            .and_then(|health| health.quota.clone()))
     }
     pub fn load_snapshot_for(
         &self,
@@ -310,6 +305,44 @@ impl<
         Ok(())
     }
 
+    /// A session takes profiles only from the harness its own endpoint runs.
+    async fn require_session_harness(
+        &self,
+        session: &SessionRef,
+        harness: switchboard_account_contracts::AccountHarnessKind,
+    ) -> Result<(), ControllerError> {
+        if self.pins.session_harness(session).await? != harness {
+            return Err(AdapterPortError::NotSupported.into());
+        }
+        Ok(())
+    }
+
+    async fn require_profile_harness(
+        &self,
+        id: AccountProfileId,
+        harness: switchboard_account_contracts::AccountHarnessKind,
+    ) -> Result<(), ControllerError> {
+        match self.store.load_profile(id).await? {
+            Some(profile) if profile.harness == harness => Ok(()),
+            Some(_) => Err(AdapterPortError::NotSupported.into()),
+            None => Err(ControllerError::OutsideScope),
+        }
+    }
+
+    /// The session's durable pin. A stored pin naming another harness's profile is
+    /// refused, never honoured.
+    async fn harness_pin(
+        &self,
+        session: &SessionRef,
+    ) -> Result<Option<AccountProfileId>, ControllerError> {
+        let Some(pin) = self.pins.pinned_profile(session).await? else {
+            return Ok(None);
+        };
+        let harness = self.pins.session_harness(session).await?;
+        self.require_profile_harness(pin, harness).await?;
+        Ok(Some(pin))
+    }
+
     pub async fn select_and_pin_new_session(
         &self,
         request: &PoolRequest<'_>,
@@ -320,12 +353,82 @@ impl<
         if session.machine_id != request.scope.machine_id || !request.authorized() {
             return Err(ControllerError::OutsideScope);
         }
-        if let Some(pin) = self.pins.pinned_profile(session).await? {
+        self.require_session_harness(session, request.scope.harness)
+            .await?;
+        if let Some(pin) = self.harness_pin(session).await? {
             return self.acquire(request, session, pin, is_load_bearing).await;
         }
+        let Selected {
+            id,
+            guard,
+            pool,
+            now,
+            previous: _,
+        } = self.select_reserved(request, is_load_bearing).await?;
+        let winner = self.pins.pin_if_absent(session, id).await?;
+        if winner != id {
+            // A competing writer won: its profile must also run this session's harness.
+            self.require_profile_harness(winner, request.scope.harness)
+                .await?;
+        }
+        let result = if winner != id {
+            drop(guard);
+            self.acquire(request, session, winner, is_load_bearing)
+                .await?
+        } else {
+            self.activate(&guard)?;
+            (id, guard)
+        };
+        let healthy = pool
+            .iter()
+            .filter(|c| request.health(c, now).is_ok())
+            .count();
+        let _ = self.emit_recovery_if_exhausted(request, healthy, now).await;
+        if winner == id {
+            self.emit_failover(request, &pool, previous, id, now).await;
+        }
+        Ok(result)
+    }
+
+    /// New sessions stopped going to `from` because it cannot serve them.
+    async fn emit_failover(
+        &self,
+        request: &PoolRequest<'_>,
+        pool: &[SelectionCandidate],
+        from: Option<AccountProfileId>,
+        to: AccountProfileId,
+        now: i64,
+    ) {
+        if let Some(from) = from
+            && let Some(old) = pool.iter().find(|c| c.profile_id == from)
+            && let Err(reason) = request.health(old, now)
+            && let Ok(event_id) = self.event_id(now)
+        {
+            // A failed notice never undoes the selection.
+            let _ = self
+                .hooks
+                .emit(Event::AccountFailoverTriggered {
+                    event_id,
+                    harness: request.scope.harness,
+                    from_profile_id: from,
+                    to_profile_id: to,
+                    reason,
+                    load_snapshot: loads(pool),
+                    observed_at_ms: now,
+                })
+                .await;
+        }
+    }
+
+    /// Choose and reserve a healthy profile. Selection and reservation share one
+    /// critical section; no I/O holds the lock. An empty pool reports exhaustion.
+    async fn select_reserved(
+        &self,
+        request: &PoolRequest<'_>,
+        is_load_bearing: bool,
+    ) -> Result<Selected, ControllerError> {
         let now = self.now();
         let mut pool = self.pool(request, now).await?;
-        // Selection and reservation share a critical section. No I/O holds this lock.
         let selected = {
             let mut balancer = self.lock()?;
             Self::sample_load(&mut balancer, &mut pool, now);
@@ -343,51 +446,94 @@ impl<
                 request.limit_id,
                 selector,
             ) {
-                Ok(id) => Ok((id, self.reserve(&mut balancer, id, now, is_load_bearing)?)),
+                Ok(id) => {
+                    let guard = self.reserve(&mut balancer, id, now, is_load_bearing)?;
+                    let previous = if is_load_bearing {
+                        balancer.last_selected.insert(request.scope.clone(), id)
+                    } else {
+                        None
+                    };
+                    Ok((id, guard, previous))
+                }
                 Err(error) => Err(error),
             }
         };
-        let (id, guard) = match selected {
-            Ok(winner) => winner,
+        match selected {
+            Ok((id, guard, previous)) => Ok(Selected {
+                id,
+                guard,
+                previous,
+                pool,
+                now,
+            }),
             Err(error) => {
                 // A failed notice must preserve the selection refusal and its reset details.
                 let _ = self.exhausted(request, &pool, &error, now).await;
-                return Err(error.into());
+                Err(error.into())
             }
-        };
-        let winner = self.pins.pin_if_absent(session, id).await?;
-        let result = if winner != id {
-            drop(guard);
-            self.acquire(request, session, winner, is_load_bearing)
-                .await?
-        } else {
-            self.activate(&guard)?;
-            (id, guard)
-        };
+        }
+    }
+
+    /// The profile a session the harness has not named yet will be created under.
+    /// The returned selection reserves its load until it is settled or dropped.
+    pub async fn select_for_new_session(
+        &self,
+        request: &PoolRequest<'_>,
+    ) -> Result<PendingSessionReservation, ControllerError> {
+        if !request.authorized() {
+            return Err(ControllerError::OutsideScope);
+        }
+        let selected = self.select_reserved(request, true).await?;
+        let (pool, now) = (&selected.pool, selected.now);
         let healthy = pool
             .iter()
             .filter(|c| request.health(c, now).is_ok())
             .count();
         let _ = self.emit_recovery_if_exhausted(request, healthy, now).await;
-        if winner == id
-            && let Some(from) = previous
-            && let Some(old) = pool.iter().find(|c| c.profile_id == from)
-            && let Err(reason) = request.health(old, now)
+        self.emit_failover(request, pool, selected.previous, selected.id, now)
+            .await;
+        Ok(PendingSessionReservation {
+            scope: request.scope.clone(),
+            requester: request.requester.clone(),
+            profile_id: selected.id,
+            guard: selected.guard,
+        })
+    }
+
+    /// Pin a session just created on the selected profile's worker, spending the
+    /// selection. The returned guard is the session's active load: hold it for as
+    /// long as the session lives. Refused, with the reserved load released, unless
+    /// this controller selected it for the same pool and person, the session runs
+    /// the pool's harness, the profile still belongs to the pool, and no other
+    /// profile already holds the session: a created session never moves.
+    pub async fn pin_created_session(
+        &self,
+        request: &PoolRequest<'_>,
+        session: &SessionRef,
+        pending: PendingSessionReservation,
+    ) -> Result<ReservationGuard, ControllerError> {
+        if session.machine_id != request.scope.machine_id
+            || !request.authorized()
+            || !pending.belongs_to(&self.balancer)
+            || pending.scope != *request.scope
+            || pending.requester != *request.requester
         {
-            let _ = self
-                .hooks
-                .emit(Event::AccountFailoverTriggered {
-                    event_id: self.event_id(now)?,
-                    harness: request.scope.harness,
-                    from_profile_id: from,
-                    to_profile_id: id,
-                    reason,
-                    load_snapshot: loads(&pool),
-                    observed_at_ms: now,
-                })
-                .await;
+            return Err(ControllerError::OutsideScope);
         }
-        Ok(result)
+        self.require_session_harness(session, request.scope.harness)
+            .await?;
+        let id = pending.profile_id;
+        self.store
+            .load_profile(id)
+            .await?
+            .filter(|profile| request.allows(profile))
+            .ok_or(ControllerError::OutsideScope)?;
+        if self.pins.pin_if_absent(session, id).await? != id {
+            return Err(AdapterPortError::NotSupported.into());
+        }
+        let guard = pending.guard;
+        self.activate(&guard)?;
+        Ok(guard)
     }
 
     pub async fn acquire_pinned_session(
@@ -399,9 +545,10 @@ impl<
         if session.machine_id != request.scope.machine_id || !request.authorized() {
             return Err(ControllerError::OutsideScope);
         }
+        self.require_session_harness(session, request.scope.harness)
+            .await?;
         let pin = self
-            .pins
-            .pinned_profile(session)
+            .harness_pin(session)
             .await?
             .ok_or(ControllerError::OutsideScope)?;
         self.acquire(request, session, pin, is_load_bearing).await
@@ -416,9 +563,10 @@ impl<
         if session.machine_id != request.scope.machine_id || !request.authorized() {
             return Err(ControllerError::OutsideScope);
         }
+        self.require_session_harness(session, request.scope.harness)
+            .await?;
         let id = self
-            .pins
-            .pinned_profile(session)
+            .harness_pin(session)
             .await?
             .ok_or(ControllerError::OutsideScope)?;
         let profile = self
@@ -438,7 +586,7 @@ impl<
         if &session.machine_id != machine_id {
             return Err(ControllerError::OutsideScope);
         }
-        let Some(pin) = self.pins.pinned_profile(session).await? else {
+        let Some(pin) = self.harness_pin(session).await? else {
             return Ok(None);
         };
         let profile = self
@@ -554,10 +702,16 @@ impl<
         } = error;
         let mut affected = BTreeSet::new();
         for session in request.active_sessions {
-            if session.machine_id == request.scope.machine_id
-                && let Some(pin) = self.pins.pinned_profile(session).await?
-                && pool.iter().any(|c| c.profile_id == pin)
-            {
+            if session.machine_id != request.scope.machine_id {
+                continue;
+            }
+            // A stray pin naming another harness's profile is not this pool's session.
+            let pin = match self.harness_pin(session).await {
+                Ok(pin) => pin,
+                Err(ControllerError::Port(AdapterPortError::NotSupported)) => None,
+                Err(error) => return Err(error),
+            };
+            if pin.is_some_and(|pin| pool.iter().any(|c| c.profile_id == pin)) {
                 affected.insert(session.clone());
             }
         }

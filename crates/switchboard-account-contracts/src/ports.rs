@@ -115,6 +115,12 @@ pub trait SessionPinStorePort {
         session: &SessionRef,
         profile: AccountProfileId,
     ) -> impl Future<Output = Result<AccountProfileId, AdapterPortError>> + Send;
+    /// The harness whose sessions this session's endpoint runs. A session that is
+    /// not this machine's, or whose endpoint holds no account sessions, is refused.
+    fn session_harness(
+        &self,
+        session: &SessionRef,
+    ) -> impl Future<Output = Result<AccountHarnessKind, AdapterPortError>> + Send;
 }
 
 pub trait AccountDirectoryLockPort {

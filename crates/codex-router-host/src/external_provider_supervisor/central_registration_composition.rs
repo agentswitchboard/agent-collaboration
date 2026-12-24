@@ -143,6 +143,7 @@ impl ExternalProviderSupervisor {
                                 binding.owners.retire_approval_binding(&target);
                                 binding.owners.retire_centrally_settled(&target).await;
                             }
+                            inner.on_session_closed(&target);
                         }
                     }
                 },

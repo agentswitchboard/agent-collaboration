@@ -1165,6 +1165,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
+name = "claude-account-adapter"
+version = "0.1.254"
+dependencies = [
+ "chrono",
+ "fs2",
+ "hegeltest",
+ "reach-test-support",
+ "router-clock",
+ "rustix",
+ "serde",
+ "serde_json",
+ "state-machine-core",
+ "switchboard-account-contracts",
+ "switchboard-account-machines",
+ "switchboard-credential-custody",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "workspace-ids",
+ "zeroize",
+]
+
+[[package]]
 name = "claude-code-peer-messaging"
 version = "0.1.254"
 dependencies = [
@@ -1476,6 +1499,7 @@ dependencies = [
  "central-storage",
  "central-tool-port",
  "chrono",
+ "claude-account-adapter",
  "claude-code-peer-messaging",
  "codex-account-adapter",
  "codex-acp-adapter",

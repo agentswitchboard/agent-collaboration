@@ -44,8 +44,9 @@ impl CollaborationLifecycle {
         let preparation_started_at = clock.monotonic_now();
         let router_secret_root = config.coordination_paths().router_secret_root();
         let external_provider_startups =
-            crate::claude_provider_launch_environment::configure_claude_provider_launches(
+            crate::claude_provider_launch_environment::provider_launches_for_accounts_mode(
                 config.external_provider_startups().to_vec(),
+                config.harness_accounts_v2(),
                 config.router_endpoint(),
                 router_secret_root.as_deref(),
             )

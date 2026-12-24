@@ -9,6 +9,8 @@ pub(super) struct SessionInventoryMetadata {
     /// The name changed since the hub last told its title observer.
     name_changed: bool,
     latest_activity_at_seconds: Option<i64>,
+    /// Usage reports seen since the hub last told its usage observer.
+    pending_usage: Vec<String>,
 }
 
 impl SessionInventoryMetadata {
@@ -51,6 +53,11 @@ impl SessionInventoryMetadata {
                     }
                 }
             }
+            SessionItemKind::Usage => {
+                if let Some(text) = &item.text {
+                    self.pending_usage.push(text.clone());
+                }
+            }
             _ => {}
         }
     }
@@ -70,6 +77,11 @@ impl SessionInventoryMetadata {
     /// when the provider cleared it).
     pub(super) fn take_name_change(&mut self) -> Option<Option<&str>> {
         std::mem::take(&mut self.name_changed).then_some(self.session_name.as_deref())
+    }
+
+    /// Every usage report seen since the last call, oldest first.
+    pub(super) fn take_usage(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_usage)
     }
 }
 

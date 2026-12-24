@@ -116,6 +116,7 @@ impl AccountHarnessKind {
         }
     }
 
+    /// The harness whose sessions a Router endpoint holds, by its canonical id.
     pub fn from_canonical_endpoint_id(endpoint_id: &str) -> Option<Self> {
         [
             Self::Codex,

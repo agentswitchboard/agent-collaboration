@@ -1,11 +1,24 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 use crate::{AccountExhaustionNoticeBridge, ProviderSessionAccountPinStore};
+use claude_account_adapter::{
+    ClaudeAccountAdapter, ClaudeAdapterError, ClaudeSessionCoordinator, NativeClaudeCli,
+};
 use codex_account_adapter::{
     AppServerLifecycleOwner, CodexAccountAdapter, CodexAdapterError, CodexHomeManager,
     CodexLaunchSpec, UnixSocketCodexConnector,
 };
+use cursor_account_adapter::{
+    CursorAccountAdapter, CursorProfileHomeManager, CursorSessionCoordinator, SystemCursorCliPort,
+};
+use grok_account_adapter::{
+    GrokAccountAdapter, GrokProfileHomeManager, GrokSessionCoordinator, SystemGrokCliPort,
+};
 use router_clock::RuntimeClock;
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
     AccountRouterHookPort, AdapterPortError, AuthProbeResult, DoorEpoch, HarnessAccountAdapter,
@@ -16,22 +29,21 @@ use switchboard_account_controller::{
     PrincipalHealth, ReservationGuard, RuntimeStatus, format_human_exhaustion_refusal,
 };
 use switchboard_account_store::{AccountStore, HARNESS_ACCOUNTS_DATABASE};
+use switchboard_credential_custody::{
+    CoreDataKeyCustody, CustodyError, CustodyStoreId, DataKeyCreation, HarnessTokenSealer,
+    HeldVaultCustodyPort, SecretCustodyBackend,
+};
 use tokio::sync::Mutex;
 use workspace_ids::SessionRef;
 
 type Adapter = CodexAccountAdapter<UnixSocketCodexConnector>;
-use cursor_account_adapter::{
-    CursorAccountAdapter, CursorProfileHomeManager, CursorSessionCoordinator, SystemCursorCliPort,
-};
-use grok_account_adapter::{
-    GrokAccountAdapter, GrokProfileHomeManager, GrokSessionCoordinator, SystemGrokCliPort,
-};
-use switchboard_credential_custody::{
-    CoreDataKeyCustody, CustodyError, DataKeyCreation, HarnessTokenSealer, HeldVaultCustodyPort,
-    SecretCustodyBackend,
-};
-
+pub(crate) type ClaudeAdapter = ClaudeAccountAdapter<NativeClaudeCli, HeldVaultCustodyPort>;
+pub(crate) type ClaudeCoordinator = ClaudeSessionCoordinator<NativeClaudeCli, HeldVaultCustodyPort>;
 type Hooks = Arc<StartupNoticeBridge>;
+
+/// The account runtime is composed before the providers start, but its notices go
+/// through delivery routes built after them. Until the bridge is attached, a
+/// notice is refused as unavailable.
 #[derive(Default)]
 pub struct StartupNoticeBridge(
     std::sync::OnceLock<ExhaustionDispatch<AccountExhaustionNoticeBridge>>,
@@ -55,25 +67,11 @@ impl AccountRouterHookPort for StartupNoticeBridge {
             .await
     }
 }
-
-fn open_token_custody(
-    root: &Path,
-    now_ms: i64,
-) -> Result<(Arc<dyn SecretCustodyBackend>, Arc<HarnessTokenSealer>), CustodyError> {
-    let directory = root.join("harness-token-custody");
-    #[cfg(all(target_os = "macos", not(any(test, feature = "runtime-test-support"))))]
-    let (backend, id) = switchboard_credential_custody::open_harness_keychain(&directory, now_ms)?;
-    #[cfg(any(not(target_os = "macos"), test, feature = "runtime-test-support"))]
-    let (backend, id) = {
-        let sealed =
-            switchboard_credential_custody::SealedFileCustodyBackend::open(directory, now_ms)?;
-        let id = sealed.store_id();
-        (Arc::new(sealed) as Arc<dyn SecretCustodyBackend>, id)
-    };
-    let key = CoreDataKeyCustody::new(backend.as_ref(), id).load(DataKeyCreation::MayCreate)?;
-    Ok((backend, Arc::new(HarnessTokenSealer::from_key(key))))
-}
 type Launch = (AccountProfileId, CodexLaunchSpec, ReservationGuard);
+
+/// Sealed harness tokens live in their own private directory under the Router root.
+const HARNESS_TOKEN_CUSTODY: &str = "harness-token-custody";
+const CLAUDE_EXECUTABLE: &str = "claude";
 
 #[derive(Debug, thiserror::Error)]
 pub enum HarnessAccountsError {
@@ -81,6 +79,8 @@ pub enum HarnessAccountsError {
     Controller(#[from] ControllerError),
     #[error(transparent)]
     Adapter(#[from] CodexAdapterError),
+    #[error(transparent)]
+    ClaudeAdapter(#[from] ClaudeAdapterError),
     #[error(transparent)]
     Port(#[from] AdapterPortError),
     #[error("{0}")]
@@ -91,39 +91,98 @@ pub enum HarnessAccountsError {
     Cursor(#[from] cursor_account_adapter::CursorAdapterError),
 }
 
-pub struct HostAccountAdapterRegistry {
-    codex: Arc<Adapter>,
-    grok: Arc<GrokSessionCoordinator>,
-    cursor: Arc<CursorSessionCoordinator>,
+pub(crate) fn selection_refusal(
+    request: &PoolRequest<'_>,
+    err: ControllerError,
+) -> HarnessAccountsError {
+    match &err {
+        ControllerError::Selection(reason) => {
+            HarnessAccountsError::Exhausted(format_human_exhaustion_refusal(request.scope, reason))
+        }
+        ControllerError::OutsideScope
+        | ControllerError::Stale
+        | ControllerError::Pinned(_)
+        | ControllerError::Floor(_)
+        | ControllerError::Port(_) => err.into(),
+    }
 }
+
+/// The harness adapters the registry dispatches to.
+#[derive(Clone)]
+pub struct HostAccountAdapters {
+    pub codex: Arc<Adapter>,
+    pub codex_lifecycle: Arc<Mutex<AppServerLifecycleOwner>>,
+    pub claude: Arc<ClaudeCoordinator>,
+    pub grok: Arc<GrokSessionCoordinator>,
+    pub cursor: Arc<CursorSessionCoordinator>,
+}
+
+#[derive(Clone)]
+pub struct HostAccountAdapterRegistry(HostAccountAdapters);
+impl HostAccountAdapterRegistry {
+    pub fn new(adapters: HostAccountAdapters) -> Self {
+        Self(adapters)
+    }
+}
+
+/// The executables each harness's sign-in probes run. `None` keeps the harness's
+/// default: `claude` from the Host's PATH, and the Grok and Cursor installs
+/// under `~/.local/bin`.
+#[derive(Debug, Clone, Default)]
+pub struct HarnessCliPaths {
+    pub claude: Option<PathBuf>,
+    pub grok: Option<PathBuf>,
+    pub cursor: Option<PathBuf>,
+}
+
+fn principal_health(probe: AuthProbeResult) -> PrincipalHealth {
+    match probe {
+        AuthProbeResult::Authenticated { .. } => PrincipalHealth::Authenticated,
+        AuthProbeResult::SignedOut => PrincipalHealth::SignedOut,
+        AuthProbeResult::ReauthRequired { .. } => PrincipalHealth::ReauthRequired,
+        AuthProbeResult::PrincipalMismatch { .. } => PrincipalHealth::PrincipalMismatch,
+        AuthProbeResult::Unavailable => PrincipalHealth::Unavailable,
+    }
+}
+
 impl AccountAdapterRegistry for HostAccountAdapterRegistry {
     async fn runtime_status(&self, p: &AccountProfile) -> Result<RuntimeStatus, AdapterPortError> {
         if p.home != ProfileHomeKind::ManagedIsolated {
             return Err(AdapterPortError::NotSupported);
         }
-        let (auth, (runtime_alive, cooldown_until_ms)) = match p.harness {
-            AccountHarnessKind::Codex => (self.codex.probe_auth(p).await?, (true, None)),
+        // Liveness and cooldown come from the profile's own door lifecycle.
+        let (probe, (runtime_alive, cooldown_until_ms)) = match p.harness {
+            AccountHarnessKind::Codex => {
+                let door = self
+                    .0
+                    .codex_lifecycle
+                    .lock()
+                    .await
+                    .door_availability(p.profile_id);
+                (
+                    self.0.codex.probe_auth(p).await?,
+                    (door.serves_new_sessions, door.cooldown_until_ms),
+                )
+            }
+            AccountHarnessKind::Claude => {
+                let door = self.0.claude.door_availability(p.profile_id)?;
+                (
+                    self.0.claude.adapter().probe_auth(p).await?,
+                    (door.serves_new_sessions, door.cooldown_until_ms),
+                )
+            }
             AccountHarnessKind::GrokBuild => (
-                self.grok.adapter().probe_auth(p).await?,
-                self.grok.runtime_status(p.profile_id)?,
+                self.0.grok.adapter().probe_auth(p).await?,
+                self.0.grok.runtime_status(p.profile_id)?,
             ),
             AccountHarnessKind::Cursor => (
-                self.cursor.adapter().probe_auth(p).await?,
-                self.cursor.runtime_status(p.profile_id)?,
+                self.0.cursor.adapter().probe_auth(p).await?,
+                self.0.cursor.runtime_status(p.profile_id)?,
             ),
-            AccountHarnessKind::Claude | AccountHarnessKind::Antigravity => {
-                return Err(AdapterPortError::NotSupported);
-            }
-        };
-        let principal = match auth {
-            AuthProbeResult::Authenticated { .. } => PrincipalHealth::Authenticated,
-            AuthProbeResult::SignedOut => PrincipalHealth::SignedOut,
-            AuthProbeResult::ReauthRequired { .. } => PrincipalHealth::ReauthRequired,
-            AuthProbeResult::PrincipalMismatch { .. } => PrincipalHealth::PrincipalMismatch,
-            AuthProbeResult::Unavailable => PrincipalHealth::Unavailable,
+            AccountHarnessKind::Antigravity => return Err(AdapterPortError::NotSupported),
         };
         Ok(RuntimeStatus {
-            principal,
+            principal: principal_health(probe),
             runtime_alive,
             cooldown_until_ms,
         })
@@ -132,13 +191,15 @@ impl AccountAdapterRegistry for HostAccountAdapterRegistry {
         &self,
         p: &AccountProfile,
     ) -> Result<ProfileQuotaHealth, AdapterPortError> {
+        if p.home != ProfileHomeKind::ManagedIsolated {
+            return Err(AdapterPortError::NotSupported);
+        }
         match p.harness {
-            AccountHarnessKind::Codex => self.codex.probe_quota(p).await,
-            AccountHarnessKind::GrokBuild => self.grok.adapter().probe_quota(p).await,
-            AccountHarnessKind::Cursor => self.cursor.adapter().probe_quota(p).await,
-            AccountHarnessKind::Claude | AccountHarnessKind::Antigravity => {
-                Err(AdapterPortError::NotSupported)
-            }
+            AccountHarnessKind::Codex => self.0.codex.probe_quota(p).await,
+            AccountHarnessKind::Claude => self.0.claude.adapter().probe_quota(p).await,
+            AccountHarnessKind::GrokBuild => self.0.grok.adapter().probe_quota(p).await,
+            AccountHarnessKind::Cursor => self.0.cursor.adapter().probe_quota(p).await,
+            AccountHarnessKind::Antigravity => Err(AdapterPortError::NotSupported),
         }
     }
 }
@@ -150,37 +211,122 @@ pub struct HarnessAccountsRuntime<R = HostAccountAdapterRegistry, H = Hooks> {
     pub(crate) pins: ProviderSessionAccountPinStore,
     homes: CodexHomeManager,
     adapter: Arc<Adapter>,
-    pub(crate) lifecycle: Mutex<AppServerLifecycleOwner>,
+    pub(crate) lifecycle: Arc<Mutex<AppServerLifecycleOwner>>,
+    pub(crate) claude: Arc<ClaudeCoordinator>,
+}
+
+/// Host environment variables a Claude child may inherit, read at the composition root.
+pub(crate) fn claude_launch_ambient() -> Vec<(String, String)> {
+    claude_account_adapter::filter_launch_allowlist(
+        std::env::vars_os().filter_map(|(name, value)| {
+            Some((name.into_string().ok()?, value.into_string().ok()?))
+        }),
+    )
+}
+
+/// One harness token store serves every harness: Claude seals its setup tokens
+/// under the store's core data key, and Grok and Cursor seal theirs with the
+/// token sealer built from that same key.
+struct HarnessTokenCustody {
+    backend: Arc<dyn SecretCustodyBackend>,
+    store: CustodyStoreId,
+    sealer: Arc<HarnessTokenSealer>,
+}
+
+/// D6: a macOS Host keeps harness tokens in the Keychain; any other Host keeps
+/// them in a sealed file store. Test builds always use the sealed file store
+/// inside their own temporary root and never reach the login Keychain.
+fn open_harness_token_custody(
+    root: PathBuf,
+    now_ms: i64,
+) -> Result<HarnessTokenCustody, CustodyError> {
+    #[cfg(all(target_os = "macos", not(any(test, feature = "runtime-test-support"))))]
+    let (backend, store) =
+        switchboard_credential_custody::open_platform_keychain_custody_for_production(
+            root, now_ms,
+        )?;
+    #[cfg(not(all(target_os = "macos", not(any(test, feature = "runtime-test-support")))))]
+    let (backend, store) = {
+        let custody = switchboard_credential_custody::SealedFileCustodyBackend::open(root, now_ms)?;
+        let store = custody.store_id();
+        (Arc::new(custody) as Arc<dyn SecretCustodyBackend>, store)
+    };
+    let key = CoreDataKeyCustody::new(backend.as_ref(), store).load(DataKeyCreation::MayCreate)?;
+    Ok(HarnessTokenCustody {
+        backend,
+        store,
+        sealer: Arc::new(HarnessTokenSealer::from_key(key)),
+    })
+}
+
+fn compose_claude(
+    root: &Path,
+    default_claude_home: PathBuf,
+    claude_cli: PathBuf,
+    clock: Arc<dyn RuntimeClock>,
+    custody: &HarnessTokenCustody,
+) -> std::io::Result<ClaudeCoordinator> {
+    let adapter = ClaudeAdapter::for_router_root(
+        root,
+        default_claude_home,
+        NativeClaudeCli::new(
+            claude_cli,
+            clock.clone(),
+            Duration::from_secs(10),
+            claude_launch_ambient(),
+        ),
+        custody.backend.clone(),
+        custody.store,
+        HeldVaultCustodyPort,
+        clock.clone(),
+    )
+    .map_err(std::io::Error::other)?;
+    Ok(ClaudeCoordinator::new(
+        adapter,
+        clock,
+        Duration::from_secs(1),
+    ))
 }
 
 impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime<R, H> {
+    /// Accounts whose sign-in probes run each harness's default executable.
     pub async fn compose(
         root: &Path,
         default_home: &Path,
+        default_claude_home: &Path,
         clock: Arc<dyn RuntimeClock>,
         pins: ProviderSessionAccountPinStore,
         hooks: H,
-        registry: impl FnOnce(HostAccountAdapterRegistry) -> R,
+        registry: impl FnOnce(HostAccountAdapters) -> R,
     ) -> std::io::Result<Self> {
         Self::compose_with_cli_paths(
             root,
             default_home,
+            default_claude_home,
             clock,
             pins,
             hooks,
             registry,
-            (None, None),
+            HarnessCliPaths::default(),
         )
         .await
     }
+
+    /// Accounts whose sign-in probes run the executables the harness workers
+    /// themselves run.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "composition passes each root, executable and port explicitly"
+    )]
     pub async fn compose_with_cli_paths(
         root: &Path,
         default_home: &Path,
+        default_claude_home: &Path,
         clock: Arc<dyn RuntimeClock>,
         pins: ProviderSessionAccountPinStore,
         hooks: H,
-        registry: impl FnOnce(HostAccountAdapterRegistry) -> R,
-        (grok_cli, cursor_cli): (Option<std::path::PathBuf>, Option<std::path::PathBuf>),
+        registry: impl FnOnce(HostAccountAdapters) -> R,
+        cli: HarnessCliPaths,
     ) -> std::io::Result<Self> {
         let store = AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
             .await
@@ -192,9 +338,10 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             GrokProfileHomeManager::new(&managed_root, &ambient).map_err(std::io::Error::other)?;
         let cursor_homes = CursorProfileHomeManager::new(&managed_root, &ambient)
             .map_err(std::io::Error::other)?;
-        let now = clock.utc_now().timestamp_millis();
-        let (backend, sealer) =
-            tokio::task::spawn_blocking(move || open_token_custody(&managed_root, now))
+        let now_ms = clock.utc_now().timestamp_millis();
+        let custody_root = managed_root.join(HARNESS_TOKEN_CUSTODY);
+        let custody =
+            tokio::task::spawn_blocking(move || open_harness_token_custody(custody_root, now_ms))
                 .await
                 .map_err(std::io::Error::other)?
                 .map_err(std::io::Error::other)?;
@@ -202,11 +349,11 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             GrokAccountAdapter::new(
                 grok_homes,
                 clock.clone(),
-                grok_cli.unwrap_or_else(|| ambient.join(".local/bin/grok")),
+                cli.grok.unwrap_or_else(|| ambient.join(".local/bin/grok")),
                 SystemGrokCliPort,
                 HeldVaultCustodyPort,
-                backend.clone(),
-                sealer.clone(),
+                custody.backend.clone(),
+                custody.sealer.clone(),
             ),
             Duration::from_secs(1),
         ));
@@ -214,11 +361,12 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             CursorAccountAdapter::new(
                 cursor_homes,
                 clock.clone(),
-                cursor_cli.unwrap_or_else(|| ambient.join(".local/bin/agent")),
+                cli.cursor
+                    .unwrap_or_else(|| ambient.join(".local/bin/agent")),
                 SystemCursorCliPort,
                 HeldVaultCustodyPort,
-                backend,
-                sealer,
+                custody.backend.clone(),
+                custody.sealer.clone(),
             ),
             Duration::from_secs(1),
         ));
@@ -233,25 +381,33 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             false,
             Duration::from_secs(900),
         ));
-        let lifecycle = Mutex::new(AppServerLifecycleOwner::new(
+        let claude = Arc::new(compose_claude(
+            root,
+            default_claude_home.to_owned(),
+            cli.claude
+                .unwrap_or_else(|| PathBuf::from(CLAUDE_EXECUTABLE)),
+            clock.clone(),
+            &custody,
+        )?);
+        let lifecycle = Arc::new(Mutex::new(AppServerLifecycleOwner::new(
             clock.clone(),
             Duration::from_secs(1),
-        ));
+        )));
         let controller = AccountController::new(
             clock,
             entropy,
             store,
             pins.clone(),
             hooks,
-            registry(HostAccountAdapterRegistry {
+            registry(HostAccountAdapters {
                 codex: adapter.clone(),
-                cursor: cursor.clone(),
+                codex_lifecycle: lifecycle.clone(),
+                claude: claude.clone(),
                 grok: grok.clone(),
+                cursor: cursor.clone(),
             }),
             300_000,
         );
-        pins.bind_accounts(controller.store_handle())
-            .map_err(std::io::Error::other)?;
         Ok(Self {
             controller,
             grok,
@@ -260,12 +416,20 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             homes,
             adapter,
             lifecycle,
+            claude,
         })
     }
 
     #[cfg(feature = "runtime-test-support")]
     pub fn enrolled_machine_for_test(&self) -> &workspace_ids::MachineId {
         &self.pins.machine
+    }
+
+    /// The profile a session is durably pinned to, as a test reads it.
+    #[cfg(feature = "runtime-test-support")]
+    pub async fn pinned_profile_for_test(&self, session: &SessionRef) -> Option<AccountProfileId> {
+        use switchboard_account_contracts::SessionPinStorePort;
+        self.pins.pinned_profile(session).await.ok().flatten()
     }
 
     pub fn controller(
@@ -287,16 +451,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .controller
             .select_and_pin_new_session(request, session, previous, true)
             .await
-            .map_err(|err| match &err {
-                ControllerError::Selection(reason) => HarnessAccountsError::Exhausted(
-                    format_human_exhaustion_refusal(request.scope, reason),
-                ),
-                ControllerError::OutsideScope
-                | ControllerError::Stale
-                | ControllerError::Pinned(_)
-                | ControllerError::Floor(_)
-                | ControllerError::Port(_) => err.into(),
-            })?;
+            .map_err(|err| selection_refusal(request, err))?;
         let spec = self.launch(id, session, LaunchMode::Create).await?;
         Ok((id, spec, guard))
     }
@@ -357,6 +512,8 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         self.validate_warm_dispatch(session, id).await?;
         Ok((id, guard))
     }
+
+    /// Each harness keeps its own door fence; a warm turn checks the pinned profile's.
     pub(crate) async fn validate_warm_dispatch(
         &self,
         session: &SessionRef,
@@ -375,9 +532,10 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
                 .lock()
                 .await
                 .validate_warm_dispatch(session, id)?,
+            AccountHarnessKind::Claude => self.claude.validate_warm_dispatch(session, id)?,
             AccountHarnessKind::GrokBuild => self.grok.validate_warm_dispatch(session, id)?,
             AccountHarnessKind::Cursor => self.cursor.validate_warm_dispatch(session, id)?,
-            AccountHarnessKind::Claude | AccountHarnessKind::Antigravity => {
+            AccountHarnessKind::Antigravity => {
                 return Err(AdapterPortError::NotSupported.into());
             }
         }
@@ -418,31 +576,31 @@ fn entropy() -> Result<[u8; 10], AdapterPortError> {
     Ok(bytes)
 }
 
+/// Claude's default home sits beside Codex's: `~/.codex` pairs with `~/.claude`.
+fn default_claude_home_beside(codex_home: &Path) -> std::io::Result<PathBuf> {
+    codex_home
+        .parent()
+        .map(|home| home.join(".claude"))
+        .ok_or_else(|| std::io::Error::other("Codex home has no parent for the Claude home"))
+}
+
 pub(crate) async fn compose_host_accounts(
     root: &Path,
     default_home: &Path,
     clock: Arc<dyn RuntimeClock>,
     pins: ProviderSessionAccountPinStore,
     hooks: Hooks,
-    providers: &mut [crate::ExternalProviderStartup],
+    cli: HarnessCliPaths,
 ) -> std::io::Result<Arc<HarnessAccountsRuntime>> {
-    let mut cursor_cli = None;
-    for provider in providers {
-        provider.resolve_managed_cursor()?;
-        if let crate::ExternalProviderStartup::Launch(binding) = provider
-            && binding.provider == collaboration_protocol::ProviderKind::Cursor
-        {
-            cursor_cli = Some(binding.launch.executable.clone());
-        }
-    }
     HarnessAccountsRuntime::compose_with_cli_paths(
         root,
         default_home,
+        &default_claude_home_beside(default_home)?,
         clock,
         pins,
         hooks,
-        std::convert::identity,
-        (None, cursor_cli),
+        HostAccountAdapterRegistry::new,
+        cli,
     )
     .await
     .map(Arc::new)

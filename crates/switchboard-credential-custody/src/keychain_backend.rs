@@ -101,7 +101,7 @@ pub fn with_platform_keychain_for_production<T>(
 }
 
 #[cfg(not(any(test, feature = "keychain-test-guard")))]
-struct PlatformKeychainAccess;
+pub(crate) struct PlatformKeychainAccess;
 
 pub fn production_platform_keychain_backend()
 -> Result<std::sync::Arc<dyn SecretCustodyBackend>, CustodyError> {
@@ -124,6 +124,8 @@ pub fn production_platform_keychain_backend()
     }
 }
 
+/// The harness token store in the Keychain, scoped by the store id under `root`.
+/// The store-id marker has one owner: `open_platform_keychain_custody_for_production`.
 #[cfg(target_os = "macos")]
 pub fn open_harness_keychain(
     root: &std::path::Path,
@@ -135,32 +137,7 @@ pub fn open_harness_keychain(
     ),
     CustodyError,
 > {
-    #[cfg(any(test, feature = "keychain-test-guard"))]
-    {
-        let _ = (root, now_ms);
-        Err(CustodyError::TestKeychainAccessForbidden)
-    }
-    #[cfg(not(any(test, feature = "keychain-test-guard")))]
-    {
-        use crate::{CustodyStoreId, DataKeyCreation, private_directory::PrivateDirectory};
-        let directory = PrivateDirectory::open(root, now_ms, DataKeyCreation::MayCreate)?;
-        let _lock = directory.lock(DataKeyCreation::MayCreate)?;
-        let id = match directory.read("store-id")? {
-            Some(bytes) => CustodyStoreId::parse_canonical(
-                std::str::from_utf8(&bytes).map_err(|_| CustodyError::InvalidStoreId)?,
-            )?,
-            None => {
-                let id = CustodyStoreId::generate(now_ms)?;
-                if directory.publish("store-id", id.to_string().as_bytes(), false)?
-                    != WriteOutcome::Created
-                {
-                    return Err(CustodyError::StorageFailure);
-                }
-                id
-            }
-        };
-        Ok((production_platform_keychain_backend()?, id))
-    }
+    crate::keychain_custody_store::open_platform_keychain_custody_for_production(root, now_ms)
 }
 
 #[cfg(all(

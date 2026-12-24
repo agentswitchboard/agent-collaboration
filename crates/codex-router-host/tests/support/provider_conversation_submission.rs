@@ -46,6 +46,17 @@ pub(crate) async fn submit_provider_create(
     client: &CollaborationClient,
     request: ConversationCreateRequest,
 ) -> Result<(), ConversationClientError> {
+    create_provider_conversation(client, request)
+        .await
+        .map(|_| ())
+}
+
+/// Creates the provider conversation `request` names, waits for it to settle and
+/// answers the outcome, which names the new session.
+pub(crate) async fn create_provider_conversation(
+    client: &CollaborationClient,
+    request: ConversationCreateRequest,
+) -> Result<collaboration_protocol::ConversationCreateOutcome, ConversationClientError> {
     let (model, mode, effort) = request.settings.map_or((None, None, None), |settings| {
         (settings.model, settings.mode, settings.effort)
     });
@@ -74,7 +85,6 @@ pub(crate) async fn submit_provider_create(
         .await?
         .create(input, COMPOSITE_WAIT)
         .await
-        .map(|_| ())
 }
 
 /// Loads the provider conversation `request` names and waits for it to settle.

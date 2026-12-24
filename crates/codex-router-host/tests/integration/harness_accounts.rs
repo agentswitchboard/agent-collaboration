@@ -15,6 +15,12 @@ use switchboard_account_controller::*;
 use switchboard_account_store::HARNESS_ACCOUNTS_DATABASE;
 use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
 use workspace_ids::SessionRef;
+mod claude_accounts;
+mod claude_launch_environment;
+mod claude_provider_binding;
+mod claude_session_life;
+mod claude_startup;
+mod claude_usage_notice;
 mod cursor_startup;
 mod delivery;
 mod managed_profiles;
@@ -152,6 +158,7 @@ impl Fixture {
         HarnessAccountsRuntime::compose(
             &self.root,
             &self.root.join("default"),
+            &self.root.join(".claude"),
             self.clock.clone(),
             self.pins.clone(),
             hooks,
@@ -160,7 +167,18 @@ impl Fixture {
         .await
         .unwrap()
     }
+    /// A session on the endpoint of the fixture's own harness.
     async fn record(&self, name: &str, parent: Option<&str>) -> SessionRef {
+        let endpoint = match self.scope.harness {
+            AccountHarnessKind::Codex => "codex-local",
+            AccountHarnessKind::Claude => "claude-local",
+            AccountHarnessKind::Cursor => "cursor-local",
+            AccountHarnessKind::Antigravity => "antigravity-local",
+            AccountHarnessKind::GrokBuild => "grok-local",
+        };
+        self.record_on(endpoint, name, parent).await
+    }
+    async fn record_on(&self, endpoint: &str, name: &str, parent: Option<&str>) -> SessionRef {
         let human = ProviderIdentity::try_human("human".into()).unwrap();
         let target = |id: &str| collaboration_protocol::SessionRef {
             endpoint: collaboration_protocol::EndpointRef {
@@ -171,16 +189,7 @@ impl Fixture {
                     .to_owned()
                     .try_into()
                     .unwrap(),
-                endpoint_id: match self.scope.harness {
-                    AccountHarnessKind::Codex => "codex-local",
-                    AccountHarnessKind::GrokBuild => "grok-local",
-                    AccountHarnessKind::Cursor => "cursor-local",
-                    AccountHarnessKind::Claude => "claude-local",
-                    AccountHarnessKind::Antigravity => "antigravity-local",
-                }
-                .to_owned()
-                .try_into()
-                .unwrap(),
+                endpoint_id: endpoint.to_owned().try_into().unwrap(),
             },
             session_id: id.to_owned().try_into().unwrap(),
         };
