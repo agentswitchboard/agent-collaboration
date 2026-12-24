@@ -20,7 +20,7 @@ async fn unloaded_prompt_answers_at_l_with_its_terminal_store_held() {
     )
     .expect("valid prompt");
     let mut admitted = host
-        .inner
+        .services
         .fixture_store
         .lock()
         .await
@@ -33,7 +33,7 @@ async fn unloaded_prompt_answers_at_l_with_its_terminal_store_held() {
 
     // Register this guard before the commit can hand back admission, so
     // the immediate snapshot refusal will have no terminal write slot.
-    let store_claim = host.inner.store.lock();
+    let store_claim = host.services.store.lock();
     tokio::pin!(store_claim);
     assert!(futures_util::poll!(&mut store_claim).is_pending());
     admitted.release();
@@ -72,7 +72,7 @@ async fn unloaded_prompt_answers_at_l_with_its_terminal_store_held() {
         .await
         .expect("drain the retained refusal writer");
     let row = host
-        .inner
+        .services
         .store
         .lock()
         .await
@@ -196,7 +196,7 @@ async fn immediate_prompt_owner_refusal_answers_at_l_with_terminal_storage_held(
         answer = &mut submit => panic!("submission answered before owner acknowledgement: {answer:?}"),
     }
 
-    let mut store = host.inner.store.lock().await;
+    let mut store = host.services.store.lock().await;
     let admitted = store
         .inspect(&operation_id)
         .await
@@ -241,7 +241,7 @@ async fn immediate_prompt_owner_refusal_answers_at_l_with_terminal_storage_held(
         .await
         .expect("drain the actual terminal writer");
     let terminal = host
-        .inner
+        .services
         .store
         .lock()
         .await

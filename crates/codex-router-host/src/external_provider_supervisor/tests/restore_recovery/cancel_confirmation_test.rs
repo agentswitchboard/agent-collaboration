@@ -219,7 +219,7 @@ async fn late_cancel_repair_and_reconcile_follow_store_guard_order() {
         });
         if repair_first {
             let mut commit = host
-                .inner
+                .services
                 .fixture_store
                 .lock()
                 .await
@@ -270,7 +270,8 @@ fn release_late_cancel(
     host: &ExternalProviderSupervisor,
 ) -> tokio::sync::oneshot::Receiver<()> {
     let finished = host
-        .inner
+        .controller
+        .test_state()
         .uncertainty
         .slot(&rig.target.endpoint)
         .fixture

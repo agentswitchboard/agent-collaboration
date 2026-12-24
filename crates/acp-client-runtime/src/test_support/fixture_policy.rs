@@ -14,12 +14,12 @@ use switchboard_harness_contracts::{
     RequestFuture, RequestPolicy, StopRequestsCause,
 };
 
-pub(crate) type FixturePayloads<Port> = CanonicalRequestPayloads<
+pub type FixturePayloads<Port> = CanonicalRequestPayloads<
     <Port as InteractionPort>::Context,
     <Port as InteractionPort>::OperationId,
 >;
 
-pub(crate) struct FixturePolicy<Port>(pub(crate) Arc<Port>);
+pub struct FixturePolicy<Port>(pub Arc<Port>);
 
 impl<Port: InteractionPort> RequestPolicy<FixturePayloads<Port>> for FixturePolicy<Port> {
     fn decide_approval(

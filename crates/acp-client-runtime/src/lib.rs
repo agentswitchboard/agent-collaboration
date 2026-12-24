@@ -33,10 +33,10 @@
 //! ```
 
 #[cfg(feature = "test-support")]
-pub mod acp_owner_fixture {
-    pub use crate::fixture_legacy_client::FixtureClient;
-    pub use crate::policy_fixture_client::PolicyFixtureClient;
-}
+#[path = "test_support/approval_bridge_support.rs"]
+pub mod approval_bridge_support;
+#[cfg(feature = "test-support")]
+pub use fixture_policy::{FixturePayloads, FixturePolicy};
 #[cfg(feature = "test-support")]
 #[path = "test_support/acp_projection_fixture.rs"]
 pub mod acp_projection_fixture;
@@ -52,9 +52,6 @@ mod approval_response_barrier;
 mod approval_turn_cancellation;
 mod callback_router;
 mod external_permission_options;
-#[cfg(feature = "test-support")]
-#[path = "test_support/fixture_legacy_client.rs"]
-mod fixture_legacy_client;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "test_support/fixture_policy.rs"]
 mod fixture_policy;
@@ -70,9 +67,6 @@ mod owner_restore_updates;
 pub mod owner_session_creation;
 mod owner_session_replay;
 pub mod owner_wire;
-#[cfg(feature = "test-support")]
-#[path = "test_support/acp_owner_fixture.rs"]
-mod policy_fixture_client;
 mod provisional_permission_routes;
 mod router_mcp_tool_allowance;
 #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
@@ -99,20 +93,19 @@ mod provider_settings_catalog_codec;
 mod provider_transport_diagnostics;
 mod provider_update_kind;
 mod session_event_sink;
-pub mod session_owner_task;
 mod session_start_folders;
 #[cfg(feature = "test-support")]
 pub mod sim_points;
 mod transport_run;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 extern crate self as acp_client_runtime;
 #[cfg(test)]
 #[path = "lib_test.rs"]
 mod public_type_exports_test;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "../tests/support/provider_behavior.rs"]
-mod test_behavior;
+pub mod test_behavior;
 
 pub use acp_protocol_version::AcpProtocolVersion;
 mod mcp_http_server;

@@ -293,7 +293,7 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
 
     let board_parent = ProviderIdentity::session_to_board(&parent).unwrap();
     let hub = collaboration_service::JoinedSessionEventHub::new(
-        host.supervisor.inner.owner_hub.clone(),
+        host.supervisor.services.owner_hub.clone(),
         std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
             host.store.clone(),
         )),
@@ -417,7 +417,7 @@ async fn submit_start(
     let operation_id = request.operation_id.clone();
     let admitted = host
         .supervisor
-        .inner
+        .services
         .central_start_admission
         .get()
         .unwrap()

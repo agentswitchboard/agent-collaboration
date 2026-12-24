@@ -6,31 +6,11 @@ use super::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{CloseAttempt, CloseFact, CloseSessionRequest, OwnerWireRefusal, TransportRun};
-#[cfg(feature = "test-support")]
-use super::{OwnerCompletion, owner_event_for_close, owner_event_for_restore_setting};
 #[cfg(any(test, feature = "test-support"))]
 use agent_client_protocol::JsonRpcMessage as _;
 impl OwnerAcpWire {
     #[cfg(feature = "test-support")]
-    pub fn reapply_setting(
-        &self,
-        owner: OwnerIncarnation,
-        run: RunAttempt<LoadAttempt>,
-        setting: OwnerSetting,
-        plan: OwnerSettingWirePlan,
-        completion: OwnerCompletion,
-    ) -> Result<(), TransportRefusal> {
-        self.reapply_lifecycle_setting(
-            owner,
-            run,
-            setting,
-            plan,
-            completion.map(owner_event_for_restore_setting),
-        )
-    }
-
-    #[cfg(feature = "test-support")]
-    pub(crate) fn reapply_lifecycle_setting(
+    pub fn reapply_lifecycle_setting(
         &self,
         owner: OwnerIncarnation,
         run: RunAttempt<LoadAttempt>,
@@ -147,19 +127,8 @@ impl OwnerAcpWire {
         evidence
     }
 
-    #[cfg(feature = "test-support")]
-    pub fn enqueue_close(
-        &self,
-        owner: OwnerIncarnation,
-        run: RunAttempt<CloseAttempt>,
-        session: String,
-        completion: OwnerCompletion,
-    ) -> Result<(), OwnerWireRefusal> {
-        self.enqueue_lifecycle_close(owner, run, session, completion.map(owner_event_for_close))
-    }
-
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn enqueue_lifecycle_close(
+    pub fn enqueue_lifecycle_close(
         &self,
         owner: OwnerIncarnation,
         run: RunAttempt<CloseAttempt>,

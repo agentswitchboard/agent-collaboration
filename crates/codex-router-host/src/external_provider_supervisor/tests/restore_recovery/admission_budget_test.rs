@@ -28,9 +28,9 @@ async fn restore_admission_expires_with_no_row_or_owner_while_store_is_held() {
     let (free, free_host) = free_restore_rig().await;
 
     let operation = OperationId::generate();
-    let mut held_store = host.inner.store.lock().await;
-    let admission = host.prepare_operation(
-        host.admission_deadline(),
+    let mut held_store = host.services.store.lock().await;
+    let admission = host.prepare_operation_for_test(
+        host.admission_deadline_for_test(),
         operation.clone(),
         ProviderOperationKind::ConversationLoad,
         binding(),
@@ -75,14 +75,14 @@ async fn restore_admission_deadline_settles_an_unacknowledged_commit_without_dis
     let (free, free_host) = free_restore_rig().await;
 
     let mut commit = host
-        .inner
+        .services
         .fixture_store
         .lock()
         .await
         .pause_next_admission_after_commit_for_test();
     let operation = OperationId::generate();
-    let admission = host.prepare_operation(
-        host.admission_deadline(),
+    let admission = host.prepare_operation_for_test(
+        host.admission_deadline_for_test(),
         operation.clone(),
         ProviderOperationKind::ConversationLoad,
         binding(),
@@ -131,12 +131,12 @@ async fn late_restore_admission_stays_known_unsent_if_its_terminal_write_fails()
     let host = rig.open_host("restored-in-auto").await;
     let operation = OperationId::generate();
     let mut commit = {
-        let mut store = host.inner.fixture_store.lock().await;
+        let mut store = host.services.fixture_store.lock().await;
         store.fail_next_terminal_write_of(&operation);
         store.pause_next_admission_after_commit_for_test()
     };
-    let admission = host.prepare_operation(
-        host.admission_deadline(),
+    let admission = host.prepare_operation_for_test(
+        host.admission_deadline_for_test(),
         operation.clone(),
         ProviderOperationKind::ConversationLoad,
         binding(),
@@ -205,7 +205,8 @@ fn pause_dispatch_mark(
     let (entered, mark_waiting) = tokio::sync::oneshot::channel();
     let (finish_mark, release) = tokio::sync::oneshot::channel();
     *host
-        .inner
+        .controller
+        .test_state()
         .dispatch_mark_test_pause
         .lock()
         .expect("mark pause") = Some(AdmissionTestPause { entered, release });
@@ -226,7 +227,7 @@ async fn restore_never_enters_the_owner_after_its_dispatch_mark_expires() {
         .expect("admitted restore");
     mark_waiting.await.expect("dispatch mark is waiting");
     let mut commit = host
-        .inner
+        .services
         .fixture_store
         .lock()
         .await
@@ -301,7 +302,7 @@ async fn a_failed_or_expired_restore_dispatch_mark_never_enters_the_owner() {
         let paused = if expired {
             Some(pause_dispatch_mark(&host))
         } else {
-            host.inner
+            host.services
                 .fixture_store
                 .lock()
                 .await
@@ -418,8 +419,8 @@ async fn restore_refusal_with_terminal_held(fail_terminal: bool) {
     rig.assert_loads(&host).await;
     let operation = OperationId::generate();
     let PreparedOperation::Admitted { live, .. } = host
-        .prepare_operation(
-            host.admission_deadline(),
+        .prepare_operation_for_test(
+            host.admission_deadline_for_test(),
             operation.clone(),
             ProviderOperationKind::ConversationLoad,
             binding(),
@@ -430,11 +431,11 @@ async fn restore_refusal_with_terminal_held(fail_terminal: bool) {
     else {
         panic!("fresh operation must be admitted");
     };
-    host.inner
+    host.services
         .store
         .lock()
         .await
-        .mark_may_have_dispatched(&operation, host.inner.now_ms())
+        .mark_may_have_dispatched(&operation, host.controller.test_state().now_ms())
         .await
         .expect("mark before owner handoff");
     live.dispatch_marked();
@@ -447,7 +448,7 @@ async fn restore_refusal_with_terminal_held(fail_terminal: bool) {
         request.requested_by,
         request.approver,
         switchboard_session_store_contracts::ProviderSessionResumeInputs::default(),
-        host.inner.now_ms(),
+        host.controller.test_state().now_ms(),
     ));
     let completion = crate::external_provider_supervisor::provider_owner_operations::restore(
         &host,
@@ -464,20 +465,25 @@ async fn restore_refusal_with_terminal_held(fail_terminal: bool) {
     assert_eq!(refusal.effect, ProviderOperationEffect::None);
     let expected = refusal.clone();
 
-    let mut held = host.inner.fixture_store.lock().await;
+    let mut held = host.services.fixture_store.lock().await;
     let residue_pause = fail_terminal.then(|| {
         held.fail_next_terminal_write_of(&operation);
-        host.inner
+        host.controller
+            .test_state()
             .uncertainty
             .slot(&rig.target.endpoint)
             .fixture
             .pause_residue_read(operation.clone())
     });
-    let mut finish = Box::pin(host.inner.operation_tasks.track_future(host.inner.finish(
-        operation.clone(),
-        live.clone(),
-        completion,
-    )));
+    let mut finish = Box::pin(
+        host.services
+            .operation_tasks
+            .track_future(host.controller.test_state().finish(
+                operation.clone(),
+                live.clone(),
+                completion,
+            )),
+    );
     assert!(futures_util::poll!(&mut finish).is_pending());
     rig.clock
         .advance(Duration::from_secs(10))
@@ -505,7 +511,7 @@ async fn restore_refusal_with_terminal_held(fail_terminal: bool) {
             () = &mut finish => panic!("late writer settled before the inspection was held"),
         }
         assert!(
-            host.inner.fixture_store.try_lock().is_err(),
+            host.services.fixture_store.try_lock().is_err(),
             "the inspection owns the store"
         );
         assert!(live.holds_custody());
@@ -529,10 +535,10 @@ async fn restore_refusal_with_terminal_held(fail_terminal: bool) {
             "the second inspection must obey cleanup cancellation"
         );
         assert!(!live.holds_custody());
-        assert!(host.inner.fixture_store.try_lock().is_ok());
+        assert!(host.services.fixture_store.try_lock().is_ok());
         assert!(release_residue.is_closed());
         drop(finish);
-        assert!(host.inner.operation_tasks.is_empty());
+        assert!(host.services.operation_tasks.is_empty());
         return;
     }
     finish.await;

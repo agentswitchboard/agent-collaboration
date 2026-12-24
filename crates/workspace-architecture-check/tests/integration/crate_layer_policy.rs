@@ -1,7 +1,11 @@
 //! Allowed normal/build edges between workspace packages.
-use super::{session_owner_layers, workspace_boundaries};
+use super::{controller_boundary_policy, session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 80] = [
+const LAYER_POLICY: [(&str, &[&str]); 81] = [
+    (
+        controller_boundary_policy::CONTROLLER,
+        controller_boundary_policy::NORMAL,
+    ),
     workspace_boundaries::GROK_ACCOUNT_ADAPTER,
     workspace_boundaries::CURSOR_ACCOUNT_ADAPTER,
     workspace_boundaries::CREDENTIAL_CUSTODY,
@@ -549,6 +553,8 @@ const LAYER_POLICY: [(&str, &[&str]); 80] = [
     (
         "codex-router-host",
         &[
+            controller_boundary_policy::CONTROLLER,
+            workspace_boundaries::HARNESS_SHARED_MECHANICS.0,
             session_owner_layers::SESSION_STORE_CONTRACTS.0,
             "switchboard-account-contracts",
             "switchboard-account-store",

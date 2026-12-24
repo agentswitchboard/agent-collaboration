@@ -321,7 +321,7 @@ async fn check_owner(
     steps: &[Step],
 ) {
     let snapshot = owner.snapshots().borrow().clone();
-    assert_eq!(snapshot.owner, owner.owner.address);
+    assert_eq!(snapshot.owner, owner.registered_for_test().address);
     assert_eq!(
         snapshot.lifecycle,
         if model.live {
@@ -370,7 +370,7 @@ async fn exercise(steps: &[Step], reach: &Mutex<ReachTracker>) {
     let mut completed = None;
     let mut applied = BTreeSet::new();
     let mut cleared = BTreeSet::new();
-    let mut identities = BTreeSet::from([rig.owner().owner.address.incarnation]);
+    let mut identities = BTreeSet::from([rig.owner().registered_for_test().address.incarnation]);
     for (index, &step) in steps.iter().enumerate() {
         let old = rig.owner();
         let mut next = model.clone();
@@ -379,10 +379,10 @@ async fn exercise(steps: &[Step], reach: &Mutex<ReachTracker>) {
         let mut labels = Vec::new();
         if replacing {
             late_reports.push(
-                old.owner
+                old.registered_for_test()
                     .handle
                     .completion_port()
-                    .reserve(old.owner.address)
+                    .reserve(old.registered_for_test().address)
                     .unwrap(),
             );
         }
@@ -495,12 +495,15 @@ async fn exercise(steps: &[Step], reach: &Mutex<ReachTracker>) {
         }
         let owner = rig.owner();
         if replacing {
-            assert!(identities.insert(owner.owner.address.incarnation));
+            assert!(identities.insert(owner.registered_for_test().address.incarnation));
             // A second replacement may still have its seeds queued. Fence them
             // with an invalid generation before checking the published state.
             histories::assert_stale_generation(&owner).await;
         } else {
-            assert_eq!(owner.owner.address, old.owner.address);
+            assert_eq!(
+                owner.registered_for_test().address,
+                old.registered_for_test().address
+            );
         }
         owner.preparation_fixture.assert_panics_consumed();
         owner

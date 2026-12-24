@@ -27,7 +27,7 @@ async fn supervisor_with_no_bindings_starts_at_the_injected_time() {
     )
     .expect("empty supervisor");
 
-    assert_eq!(supervisor.inner.started_at_ms, started_at);
+    assert_eq!(supervisor.controller.test_state().started_at_ms, started_at);
 }
 
 #[tokio::test]
@@ -68,7 +68,7 @@ async fn fallback_hub_uses_the_injected_time_for_activity() {
         clock.clone(),
     )
     .expect("empty supervisor");
-    let hub = &supervisor.inner.owner_hub;
+    let hub = &supervisor.services.owner_hub;
     let observed_at = 1_700_012_346;
     clock.set_utc(chrono::DateTime::from_timestamp(observed_at, 0).unwrap());
     let event = SessionEvent::StateChanged {
@@ -80,9 +80,9 @@ async fn fallback_hub_uses_the_injected_time_for_activity() {
         .await
         .expect("publish");
     let sessions = collaboration_service::JoinedSessionEventHub::new(
-        supervisor.inner.owner_hub.clone(),
+        supervisor.services.owner_hub.clone(),
         std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
-            supervisor.inner.fixture_store.clone(),
+            supervisor.services.fixture_store.clone(),
         )),
     )
     .sessions(board.endpoint.clone())

@@ -18,17 +18,20 @@ async fn real_mixed_failure_after_take_settles_taken_unknown_never_taken_unsent_
         },
         session_store_lane::{MarkedInput, SessionStoreSettlement, SessionStoreWrite},
     };
-    use acp_client_runtime::{
-        owner_wire::recovery_fixture::{offer_prompt, recovery_wire, take_prompt},
-        session_owner_task::OwnerMailboxUnavailable,
+    use acp_client_runtime::owner_wire::recovery_fixture::{
+        offer_prompt, recovery_wire, take_prompt,
     };
     use provider_session_machines::{
         harness_lifecycle::SlotEvidence,
         session_owner::{AuthorizationTarget, DispatchAuthorization, DispatchResult},
     };
     use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    use switchboard_harness_controller::session_owner_task::OwnerMailboxUnavailable;
 
-    let fixture = StoreFixture::new().await;
+    let fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+    .await;
     let target = fixture.record_session("mixed-kept-ledger").await;
     let registry = SessionOwnerRegistry::new(
         std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(

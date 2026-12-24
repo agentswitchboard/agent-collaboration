@@ -39,6 +39,9 @@ mod session_owner_layers;
 #[path = "workspace_boundaries.rs"]
 mod workspace_boundaries;
 
+#[path = "controller_boundary_policy.rs"]
+mod controller_boundary_policy;
+
 #[path = "crate_layer_policy.rs"]
 mod crate_layer_policy;
 use crate_layer_policy::layer_policy;
@@ -231,6 +234,7 @@ fn collaboration_crate_layers_point_downward() -> Result<(), Box<dyn std::error:
     enrollment_dependency_policy::check_declared(&metadata)?;
     enrollment_dependency_policy::check_resolved(&metadata)?;
     enrollment_shipping_policy::check_shipping(&root, &metadata)?;
+    controller_boundary_policy::check_metadata(&metadata)?;
     harness_stage_policy::check_declared(&metadata)?;
     harness_stage_policy::check_resolved(&metadata)?;
     central_link_dependency_policy::check(&metadata)?;
@@ -267,6 +271,7 @@ fn collaboration_crate_layers_point_downward() -> Result<(), Box<dyn std::error:
     // Cargo features are additive. This resolution includes selectable optional edges.
     let enabled_metadata = read_metadata(&root, &["--all-features"])?;
     enrollment_dependency_policy::check_resolved(&enabled_metadata)?;
+    controller_boundary_policy::check_metadata(&enabled_metadata)?;
     harness_stage_policy::check_resolved(&enabled_metadata)?;
     approval_holder_policy::check_resolved(&enabled_metadata)?;
     approval_ports_policy::check_resolved(&enabled_metadata)?;

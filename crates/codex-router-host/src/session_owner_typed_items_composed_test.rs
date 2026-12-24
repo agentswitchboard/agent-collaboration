@@ -3,12 +3,13 @@
 //! admission, the production session owner and publisher, into the real stamped hub.
 //! Only the SDK transport is left out (no agent process starts).
 
+use super::acp_replay::AcpTurns;
 use super::*;
 use provider_session_machines::{
     SessionGeneration,
     harness_lifecycle::{EventRefusal, SessionLifecycleFact, SessionObservation, StreamTurn},
 };
-use script::{AcpTurns, ScriptControls};
+use script::ScriptControls;
 use serde_json::{Value, json};
 use session_event_model::{
     DraftItemBody, ItemCorrelation, ItemFamily, SourceItemKey, TypedItemFact,
@@ -44,7 +45,7 @@ async fn start(turns: AcpTurns) -> (ScriptedRestore, Arc<ScriptedHarness>) {
     ScriptedRestore::start_with_controls(
         ReplayCapture::Complete,
         ScriptControls {
-            acp_turns: Some(Arc::new(turns)),
+            history: Some(Arc::new(turns)),
             ..Default::default()
         },
     )

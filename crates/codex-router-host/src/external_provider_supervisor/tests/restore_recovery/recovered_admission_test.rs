@@ -130,7 +130,7 @@ async fn recovered_prompt_failure(taken: bool, recovery_first: bool) {
         let reopened_hub = collaboration_service::JoinedSessionEventHub::new(
             reopened_hub,
             Arc::new(switchboard_session_store::SharedSessionStore::new(
-                reopened.inner.fixture_store.clone(),
+                reopened.services.fixture_store.clone(),
             )),
         );
         let history = reopened_hub
@@ -296,7 +296,7 @@ async fn assert_unsent_row(host: &ExternalProviderSupervisor, operation: &Operat
     assert!(shown.queue_state.is_none());
     assert!(
         !host
-            .inner
+            .services
             .store
             .lock()
             .await

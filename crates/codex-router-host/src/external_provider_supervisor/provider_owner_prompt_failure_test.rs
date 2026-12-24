@@ -1,8 +1,12 @@
-use super::prompt_failure_mapping::message_size_failure;
+use super::prompt_failure_mapping::{
+    message_size_failure, permission_rejected_failure, reported_prompt_failure,
+    unsettled_prompt_failure,
+};
 use super::*;
 use crate::external_provider_runtime::acp_scripted_fixture::{launch_fixture_agent, manual_clock};
 use crate::session_owner_calls::OwnedSettlement;
 use acp_client_runtime::ProviderTurnInput;
+use collaboration_protocol::MessageDelivery;
 use collaboration_protocol::SessionId;
 use provider_session_machines::session_owner::{
     PromptCompletion, ProviderWireFailure, ProviderWireFailureKind,
@@ -113,7 +117,7 @@ async fn retained_prompt_converts_coded_and_local_causes_to_exact_failures() {
     let (supervisor, target) = fixture_backend(&root.path().join("operations.sqlite")).await;
     let operation = OperationId::generate();
     let (_, binding) = supervisor
-        .runtime_binding(&target.endpoint, &operation, Some(target.clone()))
+        .runtime_binding_for_test(&target.endpoint, &operation, Some(target.clone()))
         .expect("fixture binding");
     let coded = ProviderWireFailure {
         kind: ProviderWireFailureKind::InvalidParams,

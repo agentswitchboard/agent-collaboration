@@ -115,20 +115,7 @@ struct NoticeDelivery {
 #[derive(Clone)]
 struct ApprovalNoticeAdapter(Arc<NoticeDelivery>);
 
-impl ExternalProviderSupervisor {
-    /// Revisions of `endpoint`'s dispatch eligibility. They move whenever an earlier operation
-    /// on it releases its hold: an admission refused because an earlier send is still in flight
-    /// can be tried again then. The owner's snapshot does not show that hold.
-    fn dispatch_eligibility(
-        &self,
-        endpoint: &collaboration_protocol::EndpointRef,
-    ) -> watch::Receiver<u64> {
-        self.inner
-            .uncertainty
-            .slot(endpoint)
-            .subscribe_eligibility()
-    }
-
+impl crate::external_provider_supervisor::HostSupervisor {
     pub(crate) fn approval_notice_delivery_port(
         self: &Arc<Self>,
         credentials: NoticeCredentials,
@@ -151,7 +138,7 @@ enum RunDelivery {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-impl ExternalProviderSupervisor {
+impl crate::external_provider_supervisor::HostSupervisor {
     /// The notice port a Host composes, reading `credentials.sqlite` through `credentials`
     /// once it is installed: for the joined suites, which start the message system first.
     pub fn approval_notice_delivery_port_for_test(
@@ -491,7 +478,7 @@ impl ApprovalNoticeAdapter {
     }
 }
 
-impl ExternalProviderSupervisor {
+impl crate::external_provider_supervisor::HostSupervisor {
     pub(crate) async fn write_exhaustion_notice(
         &self,
         target: &SessionRef,
@@ -526,8 +513,7 @@ impl ExternalProviderSupervisor {
         let definite = SubmissionEnding::before_submission(DrainSettlement::Definite);
         let supervisor = self;
         let Ok(Some(record)) = supervisor
-            .inner
-            .store
+            .schedule_store()
             .lock()
             .await
             .session_record(target)
@@ -538,7 +524,7 @@ impl ExternalProviderSupervisor {
         let Ok(content) = session_event_model::PromptContent::text(text) else {
             return definite;
         };
-        let attempt = String::from(NoticeAttemptId::mint(supervisor.inner.clock.utc_now()));
+        let attempt = String::from(NoticeAttemptId::mint(supervisor.clock().utc_now()));
         let (Ok(operation_id), Ok(input_id)) = (
             OperationId::try_from(attempt.clone()),
             session_event_model::InputId::new(attempt),
@@ -551,7 +537,7 @@ impl ExternalProviderSupervisor {
             target: target.clone(),
             requested_by: record.created_by,
             approver: record.approver,
-            input: acp_client_runtime::ProviderTurnInput::Prompt(
+            input: session_event_model::ProviderTurnInput::Prompt(
                 session_event_model::ProviderSubmission::plain(vec![content]),
             ),
             busy: PromptBusyPolicy::RefuseBusy,

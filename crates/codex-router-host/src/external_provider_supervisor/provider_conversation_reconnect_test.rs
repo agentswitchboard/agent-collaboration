@@ -304,7 +304,7 @@ async fn provisionally_launched_start_sends_one_initial_on_replacement_after_bef
     let original_link = port.registered_link().unwrap();
     let (launched, release_initial) = host
         .supervisor
-        .inner
+        .services
         .central_start_admission
         .get()
         .unwrap()
@@ -504,7 +504,7 @@ pub(super) async fn start_admitted_fixture(
     };
     let admitted_start = host
         .supervisor
-        .inner
+        .services
         .central_start_admission
         .get()
         .unwrap()

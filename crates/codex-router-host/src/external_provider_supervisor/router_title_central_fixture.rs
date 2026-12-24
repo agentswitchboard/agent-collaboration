@@ -194,7 +194,7 @@ impl TitleCentral {
             self.root(),
         );
         let registrar = supervisor
-            .inner
+            .services
             .central_start_admission
             .get()
             .cloned()
@@ -398,7 +398,7 @@ pub(super) async fn scheduler_turns(turns: usize) {
 
 /// The title producer the supervisor composed.
 pub(super) fn title_producer(supervisor: &ExternalProviderSupervisor) -> &SessionTitleProducer {
-    supervisor.inner.title_producer.get().unwrap()
+    supervisor.services.title_producer.get().unwrap()
 }
 
 /// Waits, bounded by scheduler turns, until `target` has no title lane.

@@ -30,7 +30,7 @@ tokio-tungstenite.workspace = true
 rustls.workspace = true
 
 [dev-dependencies]
-codex-router-test-support = { path = "../codex-router-test-support", version = "0.1.4" }
+codex-router-test-support = { default-features = false, path = "../codex-router-test-support", version = "0.1.4" }
 tempfile = "3.27.0"
 
 [[test]]

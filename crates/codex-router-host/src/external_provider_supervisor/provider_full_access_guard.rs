@@ -9,11 +9,33 @@ use collaboration_protocol::{
     ConversationOperationFailureStage, ProviderOperationEffect, ProviderSettingsFailure,
     ProviderSettingsFailureKind, SessionRef,
 };
-use switchboard_session_registration::{FullAccessRequest, PreparedRegistration};
+use switchboard_session_registration::FullAccessRequest;
 use switchboard_session_store_contracts::ProviderRegistrationState;
 use workspace_ids::SessionApprovalId;
 
-use super::ExternalProviderSupervisor;
+use super::HostServices;
+use futures_util::future::BoxFuture;
+impl super::core::controller_ports::FullAccessGuardPort for HostServices {
+    fn registration_required(&self) -> bool {
+        self.central_start_admission.get().is_some()
+    }
+    fn use_elevation_approval<'a>(
+        &'a self,
+        target: &'a SessionRef,
+        id: &'a SessionApprovalId,
+        mode: &'a str,
+    ) -> BoxFuture<'a, Result<(), ProviderSettingsFailure>> {
+        Box::pin(use_elevation_approval(self, target, id, mode))
+    }
+    fn use_create_approval<'a>(
+        &'a self,
+        request: &'a ConversationCreateRequest,
+        workspace: Option<&'a workspace_ids::WorkspaceId>,
+        mode: &'a str,
+    ) -> BoxFuture<'a, Result<(), ConversationOperationFailure>> {
+        Box::pin(use_create_approval(self, request, workspace, mode))
+    }
+}
 
 /// Why full access waits for Central: this Host has no Central registration.
 const NO_CENTRAL_FULL_ACCESS: &str =
@@ -32,9 +54,9 @@ const NO_REGISTERED_WORKSPACE: &str =
     reason = "The typed failure retains the full published operation payload."
 )]
 pub(super) async fn use_create_approval(
-    backend: &ExternalProviderSupervisor,
+    backend: &HostServices,
     request: &ConversationCreateRequest,
-    registration: Option<&PreparedRegistration>,
+    registration: Option<&workspace_ids::WorkspaceId>,
     mode: &str,
 ) -> Result<(), ConversationOperationFailure> {
     let refuse = |message: &str| {
@@ -50,7 +72,7 @@ pub(super) async fn use_create_approval(
     let Some(approval_id) = &request.full_access_approval_id else {
         return Err(refuse(FULL_ACCESS_REFUSAL));
     };
-    let Some(registrar) = backend.inner.central_start_admission.get() else {
+    let Some(registrar) = backend.central_start_admission.get() else {
         return Err(refuse(NO_CENTRAL_FULL_ACCESS));
     };
     let Some(registration) = registration else {
@@ -60,7 +82,7 @@ pub(super) async fn use_create_approval(
     registrar
         .consume_full_access(
             approval_id,
-            registration.workspace_id(),
+            registration,
             FullAccessRequest::Create {
                 endpoint_id: &endpoint_id,
                 operation_id: request.operation_id.as_str(),
@@ -78,7 +100,7 @@ pub(super) async fn use_create_approval(
     reason = "The typed failure retains the full published operation payload."
 )]
 pub(super) async fn use_elevation_approval(
-    supervisor: &ExternalProviderSupervisor,
+    supervisor: &HostServices,
     target: &SessionRef,
     approval_id: &SessionApprovalId,
     mode: &str,
@@ -90,11 +112,10 @@ pub(super) async fn use_elevation_approval(
             message,
         )
     };
-    let Some(registrar) = supervisor.inner.central_start_admission.get() else {
+    let Some(registrar) = supervisor.central_start_admission.get() else {
         return Err(refuse(NO_CENTRAL_FULL_ACCESS));
     };
     let registered = supervisor
-        .inner
         .store
         .lock()
         .await

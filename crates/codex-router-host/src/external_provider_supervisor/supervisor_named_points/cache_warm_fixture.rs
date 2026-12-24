@@ -206,7 +206,9 @@ impl CacheWarmFixture {
     pub fn table(
         &self,
     ) -> &AccountSlotTable<impl Send + Sync + 'static, impl Send + Sync + 'static> {
-        self.supervisor.inner.endpoints[&self.endpoint]
+        self.supervisor
+            .pool_for_test(&self.endpoint)
+            .expect("account pool")
             .table()
             .expect("fixture slot table")
     }
@@ -217,14 +219,18 @@ impl CacheWarmFixture {
     }
 
     pub fn owner_observer_count(&self, account: Uuid) -> Option<usize> {
-        let door = self.supervisor.inner.endpoints[&self.endpoint]
-            .table()?
+        let door = self
+            .supervisor
+            .pool_for_test(&self.endpoint)
+            .and_then(|pool| pool.table())?
             .get(account)?;
         Some(door.observers_installed.load(Ordering::Acquire))
     }
 
     pub fn on_exit(&self, account: Uuid) {
-        self.supervisor.inner.endpoints[&self.endpoint]
+        self.supervisor
+            .pool_for_test(&self.endpoint)
+            .expect("account pool")
             .table()
             .expect("fixture table")
             .get(account)
@@ -243,7 +249,7 @@ impl CacheWarmFixture {
             provider_admission_policy::{AdmissionClass, AdmissionMode},
         };
         use crate::provider_operation_custody::CustodyEnd;
-        let binding = &self.supervisor.inner.endpoints[&self.endpoint].identity;
+        let binding = &self.supervisor.controller.test_state().endpoints[&self.endpoint].identity;
         let live = Arc::new(LiveOperation::reserving(
             binding,
             Some(target.clone()),
@@ -256,7 +262,9 @@ impl CacheWarmFixture {
             .dispatch_lease(account)
             .await
             .expect("real shared profile lease");
-        *live.lease.lock().expect("lease slot") = Some(lease);
+        *live.lease.lock().expect("lease slot") = Some(Box::new(
+            crate::external_provider_supervisor::account_doors::Lease { _lease: lease },
+        ));
         let lane = live
             .begin_lane_write(&binding.generation, target, Arc::new(|| {}))
             .expect("store write");
@@ -318,18 +326,23 @@ impl CacheWarmFixture {
 
     pub fn attach_approval_probe(&self) {
         let approved = self.approved_doors.clone();
-        self.supervisor.inner.endpoints[&self.endpoint].install_attachment(|hooks| {
-            hooks.approval_hook = Some(Arc::new(move |door| {
-                approved
-                    .lock()
-                    .expect("approval hook probe")
-                    .push(Arc::downgrade(&door.connection));
-            }));
-        });
+        self.supervisor.controller.test_state().endpoints[&self.endpoint].install_attachment(
+            |hooks| {
+                hooks.approval_hook = Some(Arc::new(move |door| {
+                    approved
+                        .lock()
+                        .expect("approval hook probe")
+                        .push(Arc::downgrade(&door.connection));
+                }));
+            },
+        );
     }
 
     pub fn received_approval_hook(&self, account: Uuid) -> bool {
-        let Some(door) = self.supervisor.inner.endpoints[&self.endpoint]
+        let Some(door) = self
+            .supervisor
+            .pool_for_test(&self.endpoint)
+            .expect("account pool")
             .table()
             .and_then(|table| table.get(account))
         else {
@@ -344,7 +357,7 @@ impl CacheWarmFixture {
     }
 
     pub fn remember_requested_mode(&self, target: &SessionRef, mode: &str) {
-        self.supervisor.inner.endpoints[&self.endpoint]
+        self.supervisor.controller.test_state().endpoints[&self.endpoint]
             .requested_modes
             .record_requested_mode(
                 &String::from(target.session_id.clone()),
@@ -366,7 +379,7 @@ impl CacheWarmFixture {
     }
 
     pub fn requested_mode(&self, target: &SessionRef) -> Option<String> {
-        self.supervisor.inner.endpoints[&self.endpoint]
+        self.supervisor.controller.test_state().endpoints[&self.endpoint]
             .requested_modes
             .requested_mode(&String::from(target.session_id.clone()))
             .requested_mode

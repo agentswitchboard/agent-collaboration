@@ -61,20 +61,27 @@ async fn cancelled_admission_releases_held_account_before_sql() {
     let host = &rig.supervisor;
     let id = OperationId::generate();
     let (hold, reached, resume) = pause();
-    *host.inner.admission_test_pause.lock().unwrap() = Some(hold);
+    *host
+        .controller
+        .test_state()
+        .admission_test_pause
+        .lock()
+        .unwrap() = Some(hold);
     let guard = rig
         .pool
         .select_and_reserve(ModelFamily::Gemini)
         .await
         .unwrap();
-    let mut pending = Box::pin(host.admit_scoped(
-        host.admission_deadline(),
+    let mut pending = Box::pin(host.admit_scoped_for_test(
+        host.admission_deadline_for_test(),
         id.clone(),
         ProviderOperationKind::ConversationCreate,
         rig.binding.clone(),
         None,
         AdmissionMode::HANDOFF,
-        Some(Arc::new(guard)),
+        Some(Arc::new(
+            crate::session_authority_adapters::PoolReservation(guard),
+        )),
     ));
     tokio::select! {
         result=reached=>result.unwrap(),
@@ -83,9 +90,9 @@ async fn cancelled_admission_releases_held_account_before_sql() {
     assert_eq!(rig.pool.active_reservations(), 1);
     drop(pending);
     resume.send(()).unwrap();
-    host.wait_for_reservation(&id).await;
+    host.wait_for_reservation_for_test(&id).await;
     assert!(
-        host.inner
+        host.services
             .store
             .lock()
             .await
@@ -105,7 +112,7 @@ async fn dispatch_persistence_error_releases_selected_account() {
     let rig = two_accounts(root.path()).await;
     let host = &rig.supervisor;
     let id = OperationId::generate();
-    host.inner
+    host.services
         .fixture_store
         .lock()
         .await
@@ -133,7 +140,8 @@ async fn same_id_loser_returns_only_its_reservation() {
     let id = OperationId::generate();
     let (hold, reached, resume) = pause();
     *host
-        .inner
+        .controller
+        .test_state()
         .admission_before_reservation_test_pause
         .lock()
         .unwrap() = Some(hold);
@@ -144,7 +152,12 @@ async fn same_id_loser_returns_only_its_reservation() {
     }
     assert_eq!(rig.pool.active_reservations(), 1);
     let (dispatch, marked, finish) = pause();
-    *host.inner.dispatch_mark_test_pause.lock().unwrap() = Some(dispatch);
+    *host
+        .controller
+        .test_state()
+        .dispatch_mark_test_pause
+        .lock()
+        .unwrap() = Some(dispatch);
     let winner = host
         .create(rig.request(id.clone(), root.path()))
         .await

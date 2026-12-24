@@ -299,7 +299,7 @@ async fn a_reserved_notice_refuses_the_ended_turn_holder_at_the_lane() {
     assert!(String::from(refusal.message).contains(human.as_str()));
     let row = rig
         .supervisor
-        .inner
+        .services
         .store
         .lock()
         .await
@@ -410,7 +410,8 @@ fn pause_before_owner(
     let (entered, wait_for_entry) = tokio::sync::oneshot::channel();
     let (release_owner, release) = tokio::sync::oneshot::channel();
     *rig.supervisor
-        .inner
+        .controller
+        .test_state()
         .before_owner_prompt_test_pause
         .lock()
         .unwrap() = Some((operation, AdmissionTestPause { entered, release }));

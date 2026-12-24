@@ -235,7 +235,12 @@ async fn managed_child() {
         match stage.as_str() {
             "admitted" => {
                 let (hold, reached, _release) = pause();
-                *supervisor.inner.dispatch_mark_test_pause.lock().unwrap() = Some(hold);
+                *supervisor
+                    .controller
+                    .test_state()
+                    .dispatch_mark_test_pause
+                    .lock()
+                    .unwrap() = Some(hold);
                 supervisor.create_admitted(admitted).await.unwrap();
                 reached.await.unwrap();
                 assert_eq!(pool.active_reservations(), 1);

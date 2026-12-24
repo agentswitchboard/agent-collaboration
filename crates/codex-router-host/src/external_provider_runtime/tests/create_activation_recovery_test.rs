@@ -36,7 +36,7 @@ async fn a_refused_create_activation_keeps_the_applied_session_for_public_restor
             .expect("provider endpoint");
     let binding = collaboration_protocol::ProviderBindingIdentity {
         endpoint,
-        ..crate::session_store_lane::tests::mock_binding()
+        ..switchboard_session_store::store_fixture::mock_binding()
     };
     let target = SessionRef {
         endpoint: binding.endpoint.clone(),
@@ -211,7 +211,7 @@ async fn adopted_create_configure_failure_settles_as_created_with_configuring_fa
     let binding = collaboration_protocol::ProviderBindingIdentity {
         endpoint: serde_json::from_value(serde_json::to_value(hub_target.endpoint).unwrap())
             .expect("provider endpoint"),
-        ..crate::session_store_lane::tests::mock_binding()
+        ..switchboard_session_store::store_fixture::mock_binding()
     };
     let target = SessionRef {
         endpoint: binding.endpoint.clone(),

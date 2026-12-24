@@ -108,12 +108,12 @@ pub struct AgentSessionClient<P: AcpRequestPayloads> {
 
 impl<P: AcpRequestPayloads> AgentSessionClient<P> {
     #[cfg(feature = "test-support")]
-    pub(crate) fn policy_operation_id(&self, context: &P::Context) -> P::OperationId {
+    pub fn policy_operation_id(&self, context: &P::Context) -> P::OperationId {
         self.approval_bindings.policy_operation_id(context)
     }
 
     #[cfg(feature = "test-support")]
-    pub(crate) fn observe_malformed_approval_offers(
+    pub fn observe_malformed_approval_offers(
         &self,
         observer: external_approval_dispatch::MalformedApprovalCallback<P::Context>,
     ) {
