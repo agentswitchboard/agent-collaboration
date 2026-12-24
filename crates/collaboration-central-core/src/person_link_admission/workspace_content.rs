@@ -237,6 +237,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::RevokeMachineEnrollment { .. }
             | PersonFrame::SetMachineWorkspaceAllowance { .. }
             | PersonFrame::ListMachines { .. }
+            | PersonFrame::ListMachineHarnessSnapshots { .. }
+            | PersonFrame::SetMachineProfilePolicy { .. }
+            | PersonFrame::MachineOnboarding { .. }
+            | PersonFrame::ReadWorkspaceHarnessUsage { .. }
+            | PersonFrame::WorkspaceExtensions { .. }
             | PersonFrame::ListWorkspaces { .. }
             | PersonFrame::LookupWorkspace { .. }
             | PersonFrame::ReadChangeRecords { .. }

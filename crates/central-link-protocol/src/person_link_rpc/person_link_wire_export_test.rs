@@ -5,6 +5,12 @@ mod machine_wire_fixtures;
 use compiler::compile_specimens;
 
 use super::closed_wire_test_support::{OPERATION, PERSON, WORKSPACE};
+use super::harness_accounts::{
+    ListMachineHarnessSnapshots, ListMachineHarnessSnapshotsReply, MachineOnboardingOp,
+    MachineOnboardingReply, ReadWorkspaceHarnessUsage, ReadWorkspaceHarnessUsageReply,
+    SetMachineProfilePolicy, SetMachineProfilePolicyReply, WorkspaceExtensionsOp,
+    WorkspaceExtensionsReply,
+};
 use super::{
     CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult, DecidePersonApproval,
     FetchPersonInbox, ListOrganizationMachines, ListOrganizationWorkspaces, ListPersonApprovals,
@@ -66,7 +72,7 @@ macro_rules! person_link_calls {
             $($call(PersonLinkBody<Box<$reply>>)),+
         }
 
-        const RPC_ROOTS: [(&str, &str); 19] = [
+        const RPC_ROOTS: [(&str, &str); 24] = [
             $((stringify!($request), stringify!($reply))),+
         ];
     };
@@ -78,6 +84,11 @@ person_link_calls! {
     LookupOrganizationWorkspace => (LookupOrganizationWorkspace, LookupOrganizationWorkspaceResult),
     OrganizationTicketSigningKeys => (OrganizationTicketSigningKeysRequest, OrganizationTicketSigningKeysReply),
     ReadOrganizationChangeRecords => (ReadOrganizationChangeRecords, ReadOrganizationChangeRecordsResult),
+    ListMachineHarnessSnapshots => (ListMachineHarnessSnapshots, ListMachineHarnessSnapshotsReply),
+    SetMachineProfilePolicy => (SetMachineProfilePolicy, SetMachineProfilePolicyReply),
+    MachineOnboarding => (MachineOnboardingOp, MachineOnboardingReply),
+    ReadWorkspaceHarnessUsage => (ReadWorkspaceHarnessUsage, ReadWorkspaceHarnessUsageReply),
+    WorkspaceExtensions => (WorkspaceExtensionsOp, WorkspaceExtensionsReply),
     ListOrganizationMachines => (ListOrganizationMachines, OrganizationMachinePage),
     SetMachineWorkspaceAllowance => (SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult),
     RevokeOrganizationMachineEnrollment => (RevokeOrganizationMachineEnrollment, RevokeOrganizationMachineEnrollmentResult),
@@ -291,6 +302,31 @@ fn rpc_fixtures() -> [(&'static str, Value, Value); RPC_ROOTS.len()] {
             "organizationTicketSigningKeys",
             json!({"operation":"activate","operationId":OPERATION,"kid":MACHINE}),
             json!({"result":"refused","reason":{"kind":"stageIntervalNotElapsed","kid":MACHINE,"earliestActivateAtMs":600000}}),
+        ),
+        (
+            "listMachineHarnessSnapshots",
+            json!({"operationId":OPERATION,"machineId":MACHINE,"harness":null,"after":null,"limit":5}),
+            json!({"result":"page","snapshots":[],"next":null}),
+        ),
+        (
+            "setMachineProfilePolicy",
+            json!({"operationId":OPERATION,"machineId":MACHINE,"harness":"codex","profileId":POST,"weeklyQuotaFloorBps":null}),
+            json!({"result":"refused","reason":{"kind":"secondFactorRequired","withinSeconds":900}}),
+        ),
+        (
+            "machineOnboarding",
+            json!({"operation":"begin","operationId":OPERATION,"machineId":MACHINE,"harness":"claude","method":"setupToken","profileLabel":"Work","targetProfileId":null,"expiresInSeconds":300}),
+            json!({"result":"refused","reason":{"kind":"machineCapabilityUnsupported"}}),
+        ),
+        (
+            "readWorkspaceHarnessUsage",
+            json!({"operationId":OPERATION,"workspaceId":WORKSPACE,"after":null,"limit":10}),
+            json!({"result":"refused","reason":{"kind":"authorityLapsed"}}),
+        ),
+        (
+            "workspaceExtensions",
+            json!({"operation":"readBundle","workspaceId":WORKSPACE}),
+            json!({"result":"refused","reason":{"kind":"notPermitted"}}),
         ),
         machine_wire_fixtures::list_machines(),
         machine_wire_fixtures::withdraw_allowance(),

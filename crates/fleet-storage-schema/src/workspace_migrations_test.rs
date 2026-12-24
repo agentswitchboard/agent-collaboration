@@ -1,7 +1,7 @@
 use super::{central_migrator, kek_ledger_migrator};
 
 /// A non-test-support build returns `migrations/central` unchanged, so that
-/// directory must hold exactly 0001–0038. test-support appends only the probe
+/// directory must hold exactly 0001–0039. test-support appends only the probe
 /// fixture after it, so no probe migration can ship.
 #[test]
 fn production_history_matches_the_approved_catalog_and_test_support_appends_the_probe() {
@@ -14,7 +14,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
             .iter()
             .map(|(version, _)| *version)
             .collect::<Vec<_>>(),
-        (1..=38).collect::<Vec<_>>(),
+        (1..=39).collect::<Vec<_>>(),
         "{production:?}"
     );
     assert_eq!(production[0].1, "workspace requests");
@@ -66,6 +66,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
     assert_eq!(production[35].1, "mail and machine lookup indexes");
     assert_eq!(production[36].1, "ticket genesis key provenance");
     assert_eq!(production[37].1, "mcp connect grant redemptions");
+    assert_eq!(production[38].1, "machine harness snapshots");
     assert!(
         production
             .iter()
@@ -83,7 +84,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         production
             .iter()
             .cloned()
-            .chain([(39, "engine probe fixture".to_owned())])
+            .chain([(40, "engine probe fixture".to_owned())])
             .collect::<Vec<_>>()
     );
     #[cfg(not(feature = "test-support"))]
@@ -129,7 +130,7 @@ async fn workspace_activity_on_empty_and_populated_workspaces() {
     let migrations = super::workspace_migrator();
     assert_eq!(
         migrations.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4]
+        [1, 2, 3, 4, 5]
     );
     let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
     migrations.run(&mut db).await.unwrap();
@@ -536,4 +537,81 @@ async fn kek_ledger_creates_all_three_tables_on_an_empty_store() {
             "organization_roster"
         ]
     );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn enrollment_keys_snapshot_scopes_and_active_ceremonies_have_distinct_uniqueness_rules() {
+    let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    central_migrator().run(&mut db).await.unwrap();
+    let id = |n: u8| format!("019ac19f-aa00-7000-8000-{n:012x}");
+    for (key, enrollment, accepted) in [(1, 11, true), (2, 11, false), (3, 12, true)] {
+        let inserted=sqlx::query("INSERT INTO machine_handoff_keys
+            (key_id,organization_id,machine_id,enrollment_id,kid,ml_dsa_65_public_key_b64,created_at,updated_at)
+            VALUES(?, ?, ?, ?, 'test', 'public', 't', 't')")
+            .bind(id(key)).bind(id(20)).bind(id(21)).bind(id(enrollment)).execute(&mut db).await;
+        if accepted {
+            inserted.unwrap();
+        } else {
+            assert!(
+                inserted
+                    .unwrap_err()
+                    .as_database_error()
+                    .unwrap()
+                    .is_unique_violation()
+            );
+        }
+    }
+    for (key, scope, owner) in [(4, "personal", Some(id(22))), (5, "org_commercial", None)] {
+        sqlx::query(
+            "INSERT INTO machine_harness_snapshots
+            (snapshot_id,organization_id,machine_id,enrollment_id,router_run_id,harness,scope_key,
+            owner_person_id,snapshot_revision,observed_at_ms,snapshot_json,created_at,updated_at)
+            VALUES (?, ?, ?, ?, ?, 'claude', ?, ?, 1, 100, '{}', 't', 't')",
+        )
+        .bind(id(key))
+        .bind(id(20))
+        .bind(id(21))
+        .bind(id(12))
+        .bind(id(23))
+        .bind(format!("{scope}:{}", owner.as_ref().unwrap_or(&id(20))))
+        .bind(owner)
+        .execute(&mut db)
+        .await
+        .unwrap();
+    }
+    for (key, state) in [
+        (6, "pending_challenge"),
+        (7, "challenge_ready"),
+        (8, "envelope_relayed"),
+        (9, "expired"),
+    ] {
+        let inserted=sqlx::query("INSERT INTO machine_onboarding_ceremonies
+            (ceremony_id,organization_id,machine_id,enrollment_id,owner_person_id,harness,method,profile_label,
+            state,expires_at_ms,created_at,updated_at) VALUES (?, ?, ?, ?, ?, 'claude','setup_token','test', ?, 500,'t','t')")
+            .bind(id(key)).bind(id(20)).bind(id(21)).bind(id(12)).bind(id(22)).bind(state).execute(&mut db).await;
+        if key == 6 || key == 9 {
+            inserted.unwrap();
+        } else {
+            assert!(
+                inserted
+                    .unwrap_err()
+                    .as_database_error()
+                    .unwrap()
+                    .is_unique_violation()
+            );
+        }
+    }
+    sqlx::query("UPDATE machine_onboarding_ceremonies SET state='completed' WHERE ceremony_id=?")
+        .bind(id(6))
+        .execute(&mut db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE machine_onboarding_ceremonies SET state='pending_challenge' WHERE ceremony_id=?",
+    )
+    .bind(id(9))
+    .execute(&mut db)
+    .await
+    .unwrap();
 }

@@ -22,12 +22,13 @@ use central_link_protocol::{
     owner_decision_rpc::OwnerDecisionRequest,
     person_link_rpc::{
         CreateOrganizationWorkspace, FetchPersonInbox, IssueMachineCapabilityTicket,
-        ListOrganizationMachines, ListOrganizationWorkspaces, ListPersonSessions, ListThreadPosts,
-        ListWorkspaceThreads, LookupOrganizationWorkspace, OrganizationEngineRepairRequest,
-        OrganizationTicketSigningKeysRequest, PersonSessionApprovalOp, PostToThread,
-        ReadOrganizationChangeRecords, RevokeOrganizationMachineEnrollment, SendPersonDirectNudge,
-        SetMachineWorkspaceAllowance, UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp,
-        WorkspaceMembershipRequest,
+        ListMachineHarnessSnapshots, ListOrganizationMachines, ListOrganizationWorkspaces,
+        ListPersonSessions, ListThreadPosts, ListWorkspaceThreads, LookupOrganizationWorkspace,
+        MachineOnboardingOp, OrganizationEngineRepairRequest, OrganizationTicketSigningKeysRequest,
+        PersonSessionApprovalOp, PostToThread, ReadOrganizationChangeRecords,
+        ReadWorkspaceHarnessUsage, RevokeOrganizationMachineEnrollment, SendPersonDirectNudge,
+        SetMachineProfilePolicy, SetMachineWorkspaceAllowance, UpdateOrgWorkspaceSettings,
+        WorkspaceExtensionsOp, WorkspaceJoinRequestOp, WorkspaceMembershipRequest,
     },
     session_create_rpc::CreateRemoteSessionRequest,
     ticket_authority_feed::{
@@ -64,6 +65,26 @@ pub enum PersonFrame {
     RevokeMachineEnrollment {
         correlation: CorrelationId,
         request: Envelope<OrganizationId, RevokeOrganizationMachineEnrollment>,
+    },
+    ListMachineHarnessSnapshots {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, ListMachineHarnessSnapshots>,
+    },
+    SetMachineProfilePolicy {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, SetMachineProfilePolicy>,
+    },
+    MachineOnboarding {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, MachineOnboardingOp>,
+    },
+    ReadWorkspaceHarnessUsage {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, ReadWorkspaceHarnessUsage>,
+    },
+    WorkspaceExtensions {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, WorkspaceExtensionsOp>,
     },
     ListMachines {
         correlation: CorrelationId,
@@ -369,6 +390,46 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             }
             // Permission and second factor are decided with the floors, so the
             // person gets a typed refusal.
+            CentralCall::ListMachineHarnessSnapshots(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::ListMachineHarnessSnapshots {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
+            CentralCall::SetMachineProfilePolicy(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::SetMachineProfilePolicy {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
+            CentralCall::MachineOnboarding(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::MachineOnboarding {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
+            CentralCall::ReadWorkspaceHarnessUsage(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::ReadWorkspaceHarnessUsage {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
+            CentralCall::WorkspaceExtensions(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::WorkspaceExtensions {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
             CentralCall::SetMachineWorkspaceAllowance(request)
                 if &request.target == connection.organization() =>
             {
@@ -556,6 +617,16 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::EngineRepair(_)
             | CentralCall::ListOrganizationMachines(_)
             | CentralCall::SetMachineWorkspaceAllowance(_)
+            | CentralCall::ListMachineHarnessSnapshots(_)
+            | CentralCall::SetMachineProfilePolicy(_)
+            | CentralCall::MachineOnboarding(_)
+            | CentralCall::ReadWorkspaceHarnessUsage(_)
+            | CentralCall::WorkspaceExtensions(_)
+            | CentralCall::RegisterMachineHandoffKey(_)
+            | CentralCall::PublishMachineHarnessSnapshot(_)
+            | CentralCall::ReportMachineOnboardingChallenge(_)
+            | CentralCall::SettleMachineOnboardingCeremony(_)
+            | CentralCall::ReportWorkspaceExtensionProjection(_)
             | CentralCall::WorkspaceCollaboration(_)
             | CentralCall::WorkspaceBot(_)
             | CentralCall::WorkspaceMembership(_)

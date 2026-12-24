@@ -74,6 +74,11 @@ pub async fn call_machine<R: MacLinkRpc>(
             | MacCall::ApprovalNotice(_)
             | MacCall::StartScheduleRun(_)
             | MacCall::SessionAdmissionApproved(_)
+            | MacCall::ApplyMachineProfilePolicy(_)
+            | MacCall::BeginMachineOnboarding(_)
+            | MacCall::SubmitMachineOnboardingEnvelope(_)
+            | MacCall::CancelMachineOnboarding(_)
+            | MacCall::SyncWorkspaceExtensions(_)
     ) {
         return Err(CallFailure::NeverReached);
     }
@@ -392,6 +397,11 @@ impl CentralObject {
             MacCall::ApprovalNotice(_)
                 | MacCall::StartScheduleRun(_)
                 | MacCall::SessionAdmissionApproved(_)
+                | MacCall::ApplyMachineProfilePolicy(_)
+                | MacCall::BeginMachineOnboarding(_)
+                | MacCall::SubmitMachineOnboardingEnvelope(_)
+                | MacCall::CancelMachineOnboarding(_)
+                | MacCall::SyncWorkspaceExtensions(_)
         );
         let result = if is_service_owned || is_raw_ending && !fixture_ending {
             Err(CallFailure::NeverReached)

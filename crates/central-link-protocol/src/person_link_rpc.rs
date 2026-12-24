@@ -4,6 +4,12 @@ mod change_records;
 #[cfg(test)]
 mod closed_wire_test_support;
 mod engine_repair;
+pub mod harness_accounts;
+pub use harness_accounts::*;
+#[cfg(all(test, feature = "wire-export", not(target_arch = "wasm32")))]
+mod harness_accounts_typescript_compile_test;
+#[cfg(all(test, feature = "wire-export", not(target_arch = "wasm32")))]
+mod harness_accounts_typescript_test;
 mod machine_management;
 mod machine_revocation;
 mod machine_ticket_issuance;

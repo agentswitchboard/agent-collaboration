@@ -541,6 +541,11 @@ impl TokioWorkspaceHost {
         if matches!(
             call,
             central_link_protocol::MacCall::SessionAdmissionApproved(_)
+                | central_link_protocol::MacCall::ApplyMachineProfilePolicy(_)
+                | central_link_protocol::MacCall::BeginMachineOnboarding(_)
+                | central_link_protocol::MacCall::SubmitMachineOnboardingEnvelope(_)
+                | central_link_protocol::MacCall::CancelMachineOnboarding(_)
+                | central_link_protocol::MacCall::SyncWorkspaceExtensions(_)
         ) {
             return Err(CallFailure::NeverReached);
         }

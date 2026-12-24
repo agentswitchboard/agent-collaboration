@@ -54,7 +54,14 @@ impl MacCallDemuxFeeders {
             Some(MacCallKind::SessionAdmissionApproved) => self.session_admission_approved.as_ref(),
             Some(MacCallKind::StartScheduleRun) => self.schedules.as_ref(),
             Some(MacCallKind::CreateSession) => self.remote_create.as_ref(),
-            None => None,
+            Some(
+                MacCallKind::ApplyMachineProfilePolicy
+                | MacCallKind::BeginMachineOnboarding
+                | MacCallKind::SubmitMachineOnboardingEnvelope
+                | MacCallKind::CancelMachineOnboarding
+                | MacCallKind::SyncWorkspaceExtensions,
+            )
+            | None => None,
         }
     }
 }

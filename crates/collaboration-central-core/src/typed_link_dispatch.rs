@@ -551,6 +551,11 @@ fn person_only_refusal(request: Option<&CentralCall>) -> Option<TypedCentralCall
         request,
         Some(
             CentralCall::OrganizationTicketSigningKeys(_)
+                | CentralCall::ListMachineHarnessSnapshots(_)
+                | CentralCall::SetMachineProfilePolicy(_)
+                | CentralCall::MachineOnboarding(_)
+                | CentralCall::ReadWorkspaceHarnessUsage(_)
+                | CentralCall::WorkspaceExtensions(_)
                 | CentralCall::WorkspaceCollaboration(_)
                 | CentralCall::WorkspaceBot(_)
                 | CentralCall::WorkspaceMembership(_)

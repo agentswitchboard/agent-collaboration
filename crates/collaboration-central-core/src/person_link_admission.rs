@@ -349,6 +349,16 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             return Ok(PersonLinkReply::Reconnect);
         };
         Ok(match request {
+            PersonFrame::ListMachineHarnessSnapshots { correlation, .. }
+            | PersonFrame::SetMachineProfilePolicy { correlation, .. }
+            | PersonFrame::MachineOnboarding { correlation, .. }
+            | PersonFrame::ReadWorkspaceHarnessUsage { correlation, .. }
+            | PersonFrame::WorkspaceExtensions { correlation, .. } => person_call_reply(
+                correlation,
+                TypedCallResult::Refused {
+                    reason: LinkCallRefusal::UnknownCall,
+                },
+            ),
             PersonFrame::Reply(frames) => PersonLinkReply::Frames(frames),
             PersonFrame::ProtocolViolation { reason } => {
                 PersonLinkReply::ProtocolViolation { reason }

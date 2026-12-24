@@ -26,7 +26,7 @@ async fn workspace_positions_backfill_empty_and_populated_all_14_tables() {
             .fetch_all(&mut empty)
             .await
             .unwrap(),
-        [1, 2, 3, 4]
+        [1, 2, 3, 4, 5]
     );
 
     let mut db = before_positions().await;

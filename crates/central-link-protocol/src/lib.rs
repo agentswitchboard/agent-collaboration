@@ -4,6 +4,7 @@ mod central_egress;
 mod correlation_id;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixture_central_probe;
+pub mod harness_accounts_mac_rpc;
 pub mod keep_warm_rpc;
 mod link_close;
 mod link_codec;

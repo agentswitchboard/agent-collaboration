@@ -357,6 +357,19 @@ where
                     reason: LinkCallRefusal::WrongTarget,
                 }
                 .into()),
+                CentralCall::ListMachineHarnessSnapshots(_)
+                | CentralCall::SetMachineProfilePolicy(_)
+                | CentralCall::MachineOnboarding(_)
+                | CentralCall::ReadWorkspaceHarnessUsage(_)
+                | CentralCall::WorkspaceExtensions(_)
+                | CentralCall::RegisterMachineHandoffKey(_)
+                | CentralCall::PublishMachineHarnessSnapshot(_)
+                | CentralCall::ReportMachineOnboardingChallenge(_)
+                | CentralCall::SettleMachineOnboardingCeremony(_)
+                | CentralCall::ReportWorkspaceExtensionProjection(_) => Ok(TypedCallResult::Refused {
+                    reason: LinkCallRefusal::UnknownCall,
+                }
+                .into()),
                 CentralCall::ReadMachineWorkspaces(_) => Ok(TypedCallResult::Refused {reason:LinkCallRefusal::WrongTarget}.into()),
                 CentralCall::CheckSessionStartEligibility(request) => {
                     use central_link_protocol::session_lifecycle_rpc::CheckSessionStartEligibilityRpc;
