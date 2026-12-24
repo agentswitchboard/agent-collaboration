@@ -48,14 +48,35 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         } else {
             None
         };
-        let turn = if mutates {
-            Some(self.execution.take_central_turn().await)
-        } else {
-            None
+        // A stamp that needs checking may fetch issuer keys too: settle it first.
+        self.prepare_signin_authority().await?;
+        let take_turn = async || {
+            if mutates {
+                Some(self.execution.take_central_turn().await)
+            } else {
+                None
+            }
         };
-        if self.current_person_link_floors(connection).await?.is_none() {
-            return Ok(PersonLinkReply::Reconnect);
+        let mut turn = take_turn().await;
+        if self
+            .current_stored_person_link_floors(connection)
+            .await?
+            .is_none()
+        {
+            // The standing may have been invalidated while this call waited.
+            // Settle it once more outside the turn, then judge stored state only.
+            drop(turn);
+            self.prepare_signin_authority().await?;
+            turn = take_turn().await;
+            if self
+                .current_stored_person_link_floors(connection)
+                .await?
+                .is_none()
+            {
+                return Ok(PersonLinkReply::Reconnect);
+            }
         }
+        // Sampled after the last turn, so the grant's expiry is judged on it.
         let now = self.execution.now()?;
         if !connection.is_current(now.timestamp_millis()) {
             return Ok(PersonLinkReply::Reconnect);

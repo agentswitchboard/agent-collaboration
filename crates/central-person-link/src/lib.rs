@@ -145,7 +145,10 @@ pub enum PersonFrame {
         correlation: CorrelationId,
         request: Envelope<OrganizationId, McpPersonOp>,
     },
-    ProtocolViolation,
+    /// A frame central will not serve; the socket closes with `reason`.
+    ProtocolViolation {
+        reason: &'static str,
+    },
 }
 
 /// The Board reads and writes and the private nudge a person may send over
@@ -228,13 +231,28 @@ fn approval(
     }
 }
 
+/// The close reason for a frame central will not serve.
+pub const UNSUPPORTED_PERSON_FRAME: &str = "unsupported person frame";
 pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame {
     let frame = match decode_text(text, FrameDirection::ToCentral) {
         Ok(frame) => frame,
         Err(ProtocolError::UnknownTypedCall { correlation_id }) => {
             return refusal(correlation_id, LinkCallRefusal::UnknownCall);
         }
-        Err(_) => return PersonFrame::ProtocolViolation,
+        Err(ProtocolError::Json(_)) => {
+            return PersonFrame::ProtocolViolation {
+                reason: if McpPersonOp::frame_omits_connect_grant(text) {
+                    McpPersonOp::MISSING_CONNECT_GRANT
+                } else {
+                    UNSUPPORTED_PERSON_FRAME
+                },
+            };
+        }
+        Err(_) => {
+            return PersonFrame::ProtocolViolation {
+                reason: UNSUPPORTED_PERSON_FRAME,
+            };
+        }
     };
     if connection.client_type() == PersonClientType::TuiGateway {
         match &frame {
@@ -620,7 +638,9 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | DataFrame::RevocationSyncChunk(_)
             | DataFrame::RevocationPush(_)
             | DataFrame::RevocationSyncReady(_),
-        ) => PersonFrame::ProtocolViolation,
+        ) => PersonFrame::ProtocolViolation {
+            reason: UNSUPPORTED_PERSON_FRAME,
+        },
     }
 }
 

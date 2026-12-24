@@ -489,3 +489,46 @@ async fn person_socket_redeems_one_grant_and_replays_only_with_standing() {
     drop(socket);
     f.close().await;
 }
+
+#[tokio::test]
+async fn an_old_connect_without_its_grant_closes_naming_the_field() {
+    use collaboration_central_core::mcp_control_plane::connect_grant_scenario::{
+        PRIVATE_CONNECTOR, check_old_connect_is_refused_naming_the_grant, old_start_account_connect,
+    };
+    use futures_util::{SinkExt, StreamExt};
+    use reqwest_websocket::Message;
+    let f = Fixture::new().await;
+    assert_eq!(f.provision().await.0, 200);
+    f.floors().await;
+    seed_tools(&f).await;
+    f.execute(PRIVATE_CONNECTOR, vec![]).await;
+    let url = format!("{}/v1/organizations/{ORG}/ws/web", f.host.public_origin());
+    let client = crate::workspace_requests::support::http_client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
+    let owner = signed::Person::owner(ORG, f.clock_time()).unwrap();
+    let bearer = signed::person_link::person_link_bearer(&owner, f.clock_time(), 180, 200).unwrap();
+    let mut socket = signed::person_link::dial(&client, &url, &bearer)
+        .await
+        .unwrap();
+    let correlation = signed::fresh_request_id(f.clock_time()).unwrap();
+    check_old_connect_is_refused_naming_the_grant(
+        old_start_account_connect(&correlation, ORG),
+        async |frame| {
+            socket.send(Message::Text(frame)).await.unwrap();
+            loop {
+                match socket.next().await {
+                    Some(Ok(Message::Close { code, reason })) => return (code.into(), reason),
+                    Some(Ok(_)) => {}
+                    other => panic!("socket ended without a close frame: {other:?}"),
+                }
+            }
+        },
+        || f.keys.fetches(),
+        async |sql| f.read(sql).await.rows,
+    )
+    .await;
+    drop(socket);
+    f.close().await;
+}

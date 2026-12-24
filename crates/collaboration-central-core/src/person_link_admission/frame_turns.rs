@@ -9,7 +9,7 @@ use workspace_model::workspace_collaboration_wire::WorkspaceCollaborationOperati
 pub(super) fn person_frame_needs_central_turn(frame: &PersonFrame) -> bool {
     match frame {
         PersonFrame::Reply(_)
-        | PersonFrame::ProtocolViolation
+        | PersonFrame::ProtocolViolation { .. }
         | PersonFrame::ListMachines { .. }
         | PersonFrame::ListWorkspaces { .. }
         | PersonFrame::LookupWorkspace { .. }

@@ -39,7 +39,9 @@ use central_link_protocol::{
     },
     session_lifecycle_rpc::AuthorizeSessionReattachmentRpc,
 };
-use central_person_link::{PersonFrame, PersonSocketAttachment, dispatch};
+use central_person_link::{
+    PersonFrame, PersonSocketAttachment, UNSUPPORTED_PERSON_FRAME, dispatch,
+};
 use central_storage::{AlarmUpdate, BatchOutcome, StatementBatch, StoreFailure};
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_signin::{
@@ -61,7 +63,10 @@ pub enum PersonSocketRegistration<T> {
 pub enum PersonLinkReply {
     Frames(Vec<LinkFrame>),
     Reconnect,
-    ProtocolViolation,
+    /// Close the socket with `reason`: the frame is one central will not serve.
+    ProtocolViolation {
+        reason: &'static str,
+    },
     /// The daemon asked for a ticket authority sync session: the host registers the session's
     /// wake, then opens it (`sessions/DEL-23`).
     OpenTicketAuthority {
@@ -181,6 +186,21 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             return Ok(PersonLinkFloors::PersonRefused);
         }
         self.prepare_signin_authority().await?;
+        self.stored_person_link_floors(organization, person_id)
+            .await
+    }
+
+    /// The floors from stored rows and the cached stamp standing only. It never
+    /// reaches the issuer, so it may run under the central turn; a stamp that
+    /// still needs checking reads as unavailable.
+    async fn stored_person_link_floors(
+        &self,
+        organization: &fleet_identity_protocol::OrganizationId,
+        person_id: &workspace_ids::PersonId,
+    ) -> Result<PersonLinkFloors, StoreFailure> {
+        if organization != self.execution.organization() {
+            return Ok(PersonLinkFloors::PersonRefused);
+        }
         let store = self.execution.statement_host();
         let organization_floor = read_organization_floor(store, organization.as_str()).await?;
         let person_floor =
@@ -202,10 +222,23 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         if !attachment.is_current(self.execution.clock().now().unix_millis()) {
             return Ok(None);
         }
+        self.prepare_signin_authority().await?;
+        self.current_stored_person_link_floors(attachment).await
+    }
+
+    /// `current_person_link_floors` without issuer I/O, for a caller that
+    /// prepared the stamp standing before taking the central turn.
+    async fn current_stored_person_link_floors(
+        &self,
+        attachment: &PersonSocketAttachment,
+    ) -> Result<Option<(OrganizationFloor, PersonFloor)>, StoreFailure> {
+        if !attachment.is_current(self.execution.clock().now().unix_millis()) {
+            return Ok(None);
+        }
         // A registered socket is stale unless central can still admit it now.
         Ok(
             match self
-                .person_link_floors(attachment.organization(), attachment.person())
+                .stored_person_link_floors(attachment.organization(), attachment.person())
                 .await?
             {
                 PersonLinkFloors::Ready(organization, person)
@@ -306,14 +339,18 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         };
         Ok(match request {
             PersonFrame::Reply(frames) => PersonLinkReply::Frames(frames),
-            PersonFrame::ProtocolViolation
-            | PersonFrame::OwnerDecision { .. }
+            PersonFrame::ProtocolViolation { reason } => {
+                PersonLinkReply::ProtocolViolation { reason }
+            }
+            PersonFrame::OwnerDecision { .. }
             | PersonFrame::CreateSession { .. }
             | PersonFrame::OrganizationTicketSigningKeys { .. }
             | PersonFrame::IssueMachineCapabilityTicket { .. }
             | PersonFrame::SubscribeTicketAuthority(_)
             | PersonFrame::McpPerson { .. }
-            | PersonFrame::Board { .. } => PersonLinkReply::ProtocolViolation,
+            | PersonFrame::Board { .. } => PersonLinkReply::ProtocolViolation {
+                reason: UNSUPPORTED_PERSON_FRAME,
+            },
             PersonFrame::CreateWorkspace {
                 correlation,
                 request,

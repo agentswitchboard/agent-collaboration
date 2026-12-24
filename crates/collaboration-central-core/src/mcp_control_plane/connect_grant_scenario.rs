@@ -173,3 +173,36 @@ pub async fn check_connect_grant(
     assert_eq!(call(request).await, refused("notPermitted"));
     assert_eq!(snapshot(&read).await, committed);
 }
+
+/// The old `startAccountConnect` form: everything but `connectGrantToken`.
+#[must_use]
+pub fn old_start_account_connect(correlation: &str, organization: &str) -> String {
+    json!({"kind":"callCentral","correlationId":correlation,
+        "request":{"call":"mcpPerson","envelope":{"target":organization,
+            "body":{"operation":"startAccountConnect","operationId":OP,
+                "connectorId":"019f0000-0000-7000-8000-00000000c7a6",
+                "ownership":{"kind":"personalOwnerOnly","ownerPersonId":OWNER}}}}})
+    .to_string()
+}
+
+/// AGENTS.md: the old form is refused, and the refusal says what to send. The
+/// host sends `frame` raw on an admitted `/ws/web` socket and returns the close
+/// it observed. No issuer key is fetched and nothing is written.
+pub async fn check_old_connect_is_refused_naming_the_grant(
+    frame: String,
+    send_raw: impl AsyncFnOnce(String) -> (u16, String),
+    fetches: impl Fn() -> usize,
+    read: impl AsyncFn(&'static str) -> Rows,
+) {
+    let before = snapshot(&read).await;
+    let fetched = fetches();
+    assert_eq!(
+        send_raw(frame).await,
+        (
+            1008,
+            "startAccountConnect requires connectGrantToken".to_owned()
+        )
+    );
+    assert_eq!(fetches(), fetched);
+    assert_eq!(snapshot(&read).await, before);
+}

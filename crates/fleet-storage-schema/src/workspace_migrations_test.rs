@@ -468,6 +468,57 @@ async fn connect_grant_receipts_seek_by_jti_and_prune_a_bounded_expiry_prefix() 
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn prune_floor_and_request_log_prune_seek_indexed_rows() {
+    let mut central = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    central_migrator().run(&mut central).await.unwrap();
+    let watermark = "SEARCH mcp_connect_grant_prune_watermark USING INDEX sqlite_autoindex_mcp_connect_grant_prune_watermark_2 (singleton_slot=?)";
+    for (query, seeks) in [
+        (
+            "EXPLAIN QUERY PLAN SELECT pruned_through FROM mcp_connect_grant_prune_watermark WHERE singleton_slot = 'org'",
+            vec![watermark],
+        ),
+        (
+            "EXPLAIN QUERY PLAN INSERT INTO mcp_connect_grant_redemptions(jti,person_id,operation_id,ceremony_id,expires_at,redeemed_at) SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM mcp_connect_grant_prune_watermark WHERE singleton_slot = 'org' AND pruned_through >= ?) ON CONFLICT(jti) DO NOTHING",
+            vec![watermark],
+        ),
+        (
+            concat!(
+                "EXPLAIN QUERY PLAN ",
+                include_str!("../../fleet-request-log/src/queries/prune_central_requests.sql")
+            ),
+            vec![
+                "SEARCH runtime_request_log USING INTEGER PRIMARY KEY (rowid=?)",
+                "SEARCH runtime_request_log USING COVERING INDEX request_log_age (created_at<?)",
+            ],
+        ),
+    ] {
+        let details = sqlx::query(query)
+            .fetch_all(&mut central)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>();
+        eprintln!("{details:?}");
+        for seek in seeks {
+            assert!(
+                details.iter().any(|line| line == seek),
+                "{seek}: {details:?}"
+            );
+        }
+        // The guarded insert reads one literal row; no table is scanned or sorted.
+        assert!(
+            !details.iter().any(
+                |line| (line.starts_with("SCAN ") && line != "SCAN CONSTANT ROW")
+                    || line.contains("TEMP B-TREE")
+            ),
+            "{details:?}"
+        );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "workspace_positions_test.rs"]
 mod workspace_positions_test;
 

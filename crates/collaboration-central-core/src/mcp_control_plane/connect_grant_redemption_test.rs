@@ -43,12 +43,30 @@ async fn start_grant(
     scope: Option<&str>,
     elapsed_ms: i64,
 ) -> Result<McpPersonReply, StoreFailure> {
+    let expires_at = at(0).timestamp() + 60;
+    start_expiring(
+        world, connector, operation, jti, scope, expires_at, elapsed_ms,
+    )
+    .await
+}
+
+/// Present a verified grant for `jti` that expires at `expires_at` (Unix
+/// seconds), on a plane whose clock reads `at(elapsed_ms)`.
+async fn start_expiring(
+    world: &World,
+    connector: &McpConnectorId,
+    operation: &str,
+    jti: &str,
+    scope: Option<&str>,
+    expires_at: i64,
+    elapsed_ms: i64,
+) -> Result<McpPersonReply, StoreFailure> {
     let proof = VerifiedMcpConnectGrant::for_test(
         jti.parse().unwrap(),
         person(QUINN),
         world.organization.clone(),
         scope.map(workspace),
-        UnixSeconds(at(0).timestamp() + 60),
+        UnixSeconds(expires_at),
     );
     let actor = ActorIdentityPlan {
         actor: "019f0000-0000-7000-8000-0000000ac701".parse().unwrap(),
@@ -286,6 +304,118 @@ async fn redemption_prunes_at_most_64_dead_receipts_oldest_first() {
     );
 }
 
+/// A clock that steps back after a prune cannot reopen a spent grant. G1's
+/// receipt is pruned once the clock reaches G1's expiry. With the clock back
+/// one second, a fresh plane (as after a runtime restart) must still refuse
+/// G1 under a new operation, write nothing, and keep the floor where it was.
+#[tokio::test]
+async fn a_backward_clock_after_a_prune_cannot_reopen_a_spent_grant() {
+    let world = World::new().await;
+    let expiry = at(0).timestamp() + 60;
+    let g1 = "019f0000-0000-7000-8000-00000000cd01";
+    let prepared = |reply: McpPersonReply| matches!(reply, McpPersonReply::CeremonyPrepared { .. });
+    let floor = "SELECT pruned_through FROM mcp_connect_grant_prune_watermark";
+
+    // 1. G1 (expires at T) is redeemed one second before T.
+    let first = world.org_connector().await;
+    assert!(prepared(
+        start_expiring(&world, &first, OP, g1, None, expiry, 59_000)
+            .await
+            .unwrap()
+    ));
+    // 2. G2 (expires at T + 60) is redeemed at T; G1's receipt is pruned.
+    let second = world.org_connector().await;
+    assert!(prepared(
+        start_expiring(
+            &world,
+            &second,
+            OTHER_OP,
+            "019f0000-0000-7000-8000-00000000cd02",
+            None,
+            expiry + 60,
+            60_000,
+        )
+        .await
+        .unwrap()
+    ));
+    assert_eq!(
+        world
+            .store
+            .count(&format!(
+                "SELECT count(*) FROM mcp_connect_grant_redemptions WHERE jti='{g1}'"
+            ))
+            .await,
+        0
+    );
+    assert_eq!(world.store.count(floor).await, expiry);
+    let spent = (
+        world
+            .store
+            .count("SELECT count(*) FROM mcp_connect_grant_redemptions")
+            .await,
+        world
+            .store
+            .count("SELECT count(*) FROM mcp_connected_accounts")
+            .await,
+        world
+            .store
+            .count("SELECT count(*) FROM runtime_request_log")
+            .await,
+    );
+
+    // 3 and 4. A new plane whose clock reads T - 1: G1 under a new operation,
+    // on a connector with no account yet, is refused and writes nothing.
+    let third = world.org_connector().await;
+    assert_eq!(
+        start_expiring(
+            &world,
+            &third,
+            "019f0000-0000-7000-8000-00000000cd03",
+            g1,
+            None,
+            expiry,
+            59_000,
+        )
+        .await
+        .unwrap(),
+        INVALID
+    );
+    assert_eq!(
+        (
+            world
+                .store
+                .count("SELECT count(*) FROM mcp_connect_grant_redemptions")
+                .await,
+            world
+                .store
+                .count("SELECT count(*) FROM mcp_connected_accounts")
+                .await,
+            world
+                .store
+                .count("SELECT count(*) FROM runtime_request_log")
+                .await,
+        ),
+        spent
+    );
+
+    // 5. A fresh G3 (expires at T + 59) still redeems at T - 1, and the floor
+    // stays at T rather than following the clock back.
+    assert!(prepared(
+        start_expiring(
+            &world,
+            &third,
+            "019f0000-0000-7000-8000-00000000cd04",
+            "019f0000-0000-7000-8000-00000000cd05",
+            None,
+            expiry + 59,
+            59_000,
+        )
+        .await
+        .unwrap()
+    ));
+    assert_eq!(world.store.count(floor).await, expiry);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod query_cost {
     use super::super::connect_grant_redemption::{
@@ -464,6 +594,49 @@ mod query_cost {
             .await;
     }
 
+    /// `size` request-log answers past the 24-hour retention, oldest first, and
+    /// three retained ones, so the request-log prune also faces a backlog.
+    async fn seed_request_log_backlog(world: &World, size: usize) {
+        let row =
+            |id: String, at: String| format!("('{id}','{QUINN}','digest','{{}}','{at}','{at}')");
+        let rows = (0..size)
+            .map(|n| {
+                let at = format!(
+                    "2026-12-08T{:02}:{:02}:{:02}.000Z",
+                    n / 3600,
+                    n / 60 % 60,
+                    n % 60
+                );
+                row(format!("019f0000-0000-7000-9000-{n:012x}"), at)
+            })
+            .chain((0..3).map(|n| {
+                row(
+                    format!("019f0000-0000-7000-9001-{n:012x}"),
+                    format!("2026-12-10T09:3{n}:00.000Z"),
+                )
+            }))
+            .collect::<Vec<_>>();
+        for chunk in rows.chunks(500) {
+            world
+                .store
+                .seed(&format!(
+                    "INSERT INTO runtime_request_log(request_id,caller,content_digest,answer,created_at,updated_at) VALUES {}",
+                    chunk.join(",")
+                ))
+                .await;
+        }
+    }
+
+    /// Expired and retained request-log answers, by the 24-hour cutoff.
+    async fn request_log_ages(world: &World) -> (i64, i64) {
+        let expired = "SELECT count(*) FROM runtime_request_log WHERE created_at < '2026-12-09'";
+        let retained = "SELECT count(*) FROM runtime_request_log WHERE created_at > '2026-12-09'";
+        (
+            world.store.count(expired).await,
+            world.store.count(retained).await,
+        )
+    }
+
     async fn written_rows(world: &World) -> (i64, i64, i64) {
         (
             world
@@ -483,8 +656,9 @@ mod query_cost {
 
     /// The whole person write, from live authority through replay lookup,
     /// connector and receipt reads to the one committed batch, costs the same
-    /// with 100 or 5,000 dead receipts behind it. So does a replay refused
-    /// against the late live receipt, which writes nothing.
+    /// with 100 or 5,000 dead receipts and 100 or 5,000 expired request-log
+    /// answers behind it. Each prune removes at most 64 and never a live row.
+    /// A replay refused against the late live receipt writes nothing.
     #[tokio::test]
     async fn whole_connect_call_cost_does_not_grow_with_the_backlog() {
         let now = at(0).timestamp();
@@ -493,7 +667,18 @@ mod query_cost {
             let world = World::new().await;
             let connector = world.org_connector().await;
             seed_backlog(&world, size, now).await;
+            seed_request_log_backlog(&world, size).await;
             let (seeded, _, _) = written_rows(&world).await;
+            let live_receipts = world
+                .store
+                .count(&format!(
+                    "SELECT count(*) FROM mcp_connect_grant_redemptions WHERE expires_at > {now}"
+                ))
+                .await;
+            assert_eq!(
+                request_log_ages(&world).await,
+                (i64::try_from(size).unwrap(), 3)
+            );
 
             let (work, reply) = Box::pin(
                 world
@@ -505,8 +690,22 @@ mod query_cost {
                 matches!(reply.unwrap(), McpPersonReply::CeremonyPrepared { .. }),
                 "{size}"
             );
-            // 64 dead receipts pruned, one redeemed, in the same batch.
+            // 64 dead receipts and 64 expired answers pruned in the same batch
+            // that redeems one receipt and retains one answer; live rows stay.
             assert_eq!(written_rows(&world).await.0, seeded - 64 + 1);
+            assert_eq!(
+                world
+                    .store
+                    .count(&format!(
+                        "SELECT count(*) FROM mcp_connect_grant_redemptions WHERE expires_at > {now}"
+                    ))
+                    .await,
+                live_receipts + 1
+            );
+            assert_eq!(
+                request_log_ages(&world).await,
+                (i64::try_from(size).unwrap() - 64, 3 + 1)
+            );
             redeem.push(work);
 
             let batches = world.store.committed_batches.load(Ordering::SeqCst);

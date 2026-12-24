@@ -11,3 +11,14 @@ CREATE TABLE mcp_connect_grant_redemptions (
 );
 CREATE INDEX mcp_connect_grant_redemptions_expiry
     ON mcp_connect_grant_redemptions (expires_at);
+
+-- One monotone floor per org store (`singleton_slot = 'org'`): a grant expiring
+-- at or before `pruned_through` (Unix seconds) is refused even if its receipt
+-- was pruned, so a clock that steps back cannot reopen a spent grant.
+CREATE TABLE mcp_connect_grant_prune_watermark (
+    id TEXT PRIMARY KEY,
+    singleton_slot TEXT NOT NULL UNIQUE,
+    pruned_through INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);

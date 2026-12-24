@@ -229,7 +229,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 committed_write_reply::<WorkspaceBotRpc>(correlation, request.target, answer)
             }
             PersonFrame::Reply(_)
-            | PersonFrame::ProtocolViolation
+            | PersonFrame::ProtocolViolation { .. }
             | PersonFrame::OwnerDecision { .. }
             | PersonFrame::CreateSession { .. }
             | PersonFrame::CreateWorkspace { .. }
@@ -251,7 +251,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::SubscribeTicketAuthority(_)
             | PersonFrame::Board { .. }
             | PersonFrame::McpPerson { .. }
-            | PersonFrame::Approval { .. } => Ok(PersonLinkReply::ProtocolViolation),
+            | PersonFrame::Approval { .. } => Ok(PersonLinkReply::ProtocolViolation {
+                reason: central_person_link::UNSUPPORTED_PERSON_FRAME,
+            }),
         }
     }
 

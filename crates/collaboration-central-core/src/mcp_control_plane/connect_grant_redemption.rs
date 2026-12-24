@@ -1,6 +1,6 @@
 //! One grant funds one ceremony. The pre-read gives a typed refusal and the
 //! guarded insert closes the race between that read and the account batch.
-use super::sql_columns::{integer_value, text_value, time_value};
+use super::sql_columns::{decode_one, integer_value, text_value, time_value};
 use central_link_protocol::mcp_control_plane_rpc::AccountOwnership;
 use central_storage::{GuardedStatement, Statement, StoreFailure};
 use fleet_runtime_ports::{
@@ -54,24 +54,70 @@ pub(super) fn plan_prune_expired_redemptions(
     ))
 }
 
+/// The organization's prune floor: the time through which receipts may have
+/// been discarded.
+pub(super) fn pruned_through_lookup() -> Statement {
+    Statement {
+        sql: "SELECT pruned_through FROM mcp_connect_grant_prune_watermark WHERE singleton_slot = 'org'",
+        args: Vec::new(),
+    }
+}
+
+/// Whether the grant expires at or before the prune floor. Its receipt may be
+/// gone, so it is refused as spent whatever the clock now reads.
+pub(super) async fn grant_covered_by_prune_watermark(
+    host: &impl CentralStore,
+    grant: &VerifiedMcpConnectGrant,
+) -> Result<bool, StoreFailure> {
+    let rows = host.read(pruned_through_lookup()).await?;
+    let pruned_through = decode_one(&rows, "mcp_connect_grant_prune_watermark", |row| {
+        row.integer("pruned_through")
+    })?;
+    Ok(pruned_through.is_some_and(|through| grant.expires_at().0 <= through))
+}
+
+/// Raise the prune floor to `now`; it never moves back.
+pub(super) fn plan_advance_prune_watermark(
+    id: String,
+    now: Timestamp,
+) -> Result<GuardedStatement, StoreFailure> {
+    Ok(exact(
+        "INSERT INTO mcp_connect_grant_prune_watermark(id,singleton_slot,pruned_through,created_at,updated_at) VALUES (?,'org',?,?,?) ON CONFLICT(singleton_slot) DO UPDATE SET pruned_through=MAX(pruned_through,excluded.pruned_through),updated_at=excluded.updated_at",
+        vec![
+            text_value(id),
+            integer_value(
+                now.timestamp(),
+                "mcp_connect_grant_prune_watermark.pruned_through",
+            )?,
+            time_value(now),
+            time_value(now),
+        ],
+    ))
+}
+
+/// The one receipt for this grant. It inserts nothing, and so fails the batch,
+/// when the grant was already redeemed or a concurrent batch raised the prune
+/// floor to its expiry.
 pub(super) fn plan_redemption(
     grant: &VerifiedMcpConnectGrant,
     operation: &RequestId,
     ceremony: &McpCeremonyId,
     now: Timestamp,
 ) -> Result<GuardedStatement, StoreFailure> {
+    let expires_at = integer_value(
+        grant.expires_at().0,
+        "mcp_connect_grant_redemptions.expires_at",
+    )?;
     Ok(exact(
-        "INSERT INTO mcp_connect_grant_redemptions(jti,person_id,operation_id,ceremony_id,expires_at,redeemed_at) VALUES (?,?,?,?,?,?) ON CONFLICT(jti) DO NOTHING",
+        "INSERT INTO mcp_connect_grant_redemptions(jti,person_id,operation_id,ceremony_id,expires_at,redeemed_at) SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM mcp_connect_grant_prune_watermark WHERE singleton_slot = 'org' AND pruned_through >= ?) ON CONFLICT(jti) DO NOTHING",
         vec![
             text_value(grant.jti()),
             text_value(grant.person_id()),
             text_value(operation),
             text_value(ceremony),
-            integer_value(
-                grant.expires_at().0,
-                "mcp_connect_grant_redemptions.expires_at",
-            )?,
+            expires_at.clone(),
             time_value(now),
+            expires_at,
         ],
     ))
 }

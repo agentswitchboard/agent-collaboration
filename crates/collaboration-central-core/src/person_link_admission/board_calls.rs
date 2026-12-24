@@ -167,7 +167,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     answer,
                 )?
             }
-            PersonBoardCall::PostToThread(_) => PersonLinkReply::ProtocolViolation,
+            PersonBoardCall::PostToThread(_) => PersonLinkReply::ProtocolViolation {
+                reason: central_person_link::UNSUPPORTED_PERSON_FRAME,
+            },
         })
     }
 

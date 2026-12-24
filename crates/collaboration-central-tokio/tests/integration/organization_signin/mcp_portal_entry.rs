@@ -594,3 +594,214 @@ async fn grant_key_fetch_precedes_the_turn_and_expiry_is_checked_inside_it() {
     public.close().await.unwrap();
     f.close().await.unwrap();
 }
+
+/// Reads the socket until central closes it, returning the close code and reason.
+async fn close_after_raw(
+    socket: &mut reqwest_websocket::WebSocket,
+    frame: String,
+) -> Result<(u16, String)> {
+    use futures_util::{SinkExt, StreamExt};
+    use reqwest_websocket::Message;
+    socket.send(Message::Text(frame)).await?;
+    loop {
+        match socket.next().await {
+            Some(Ok(Message::Close { code, reason })) => return Ok((code.into(), reason)),
+            Some(Ok(_)) => {}
+            other => return Err(format!("socket ended without a close frame: {other:?}").into()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_old_connect_without_its_grant_closes_naming_the_field() {
+    use collaboration_central_core::mcp_control_plane::connect_grant_scenario::{
+        check_old_connect_is_refused_naming_the_grant, old_start_account_connect,
+    };
+    let (f, public, mut socket) = connect_socket().await.unwrap();
+    let correlation = signed::fresh_request_id(f.clock_time()).unwrap();
+    check_old_connect_is_refused_naming_the_grant(
+        old_start_account_connect(&correlation, A),
+        async |frame| close_after_raw(&mut socket, frame).await.unwrap(),
+        || f.keys.fetches(),
+        async |sql| f.rows(A, sql, vec![]).await.unwrap(),
+    )
+    .await;
+    drop(socket);
+    public.close().await.unwrap();
+    f.close().await.unwrap();
+}
+
+/// What the issuer or the clock does while the stamp's key fetch is held open.
+#[derive(Clone, Copy, Debug)]
+enum HeldStampOutcome {
+    Verified,
+    GrantExpired,
+    IssuerUnavailable,
+}
+
+fn connect_with_grant(kid: &str, now: i64) -> Result<Value> {
+    let grant = signed::sign(
+        &json!({"typ":"at+jwt","alg":"EdDSA","kid":kid}),
+        &json!({"iss":signed::ISSUER,"aud":"switchboard-mcp-connect",
+            "token_profile":"mcp-connect-grant","sub":signed::OWNER,"sid":signed::SESSION,
+            "organization_id":A,"workspace_id":SPACE,"jti":OTHER,"iat":now,"exp":now+60}),
+        8,
+    )?;
+    Ok(
+        json!({"operation":"startAccountConnect","operationId":UNKNOWN_OPERATION,
+        "connectorId":"019f0000-0000-7000-8000-00000000c7a6",
+        "ownership":{"kind":"personalOwnerOnly","ownerPersonId":signed::OWNER},
+        "connectGrantToken":grant}),
+    )
+}
+
+async fn connect_writes(f: &Fixture) -> Result<Vec<Vec<SqlValue>>> {
+    f.rows(
+        A,
+        "SELECT (SELECT count(*) FROM mcp_connect_grant_redemptions),
+                (SELECT count(*) FROM mcp_connected_accounts),
+                (SELECT count(*) FROM runtime_request_log)",
+        vec![],
+    )
+    .await
+}
+
+/// A stamp whose standing is unchecked may need issuer keys. That fetch runs
+/// before the central turn, so another writer is served while it is open.
+#[tokio::test]
+async fn a_cold_stamp_key_fetch_never_holds_the_central_turn() {
+    use futures_util::FutureExt;
+    use signed::approval_socket::SocketApprovalReply;
+    use std::time::Duration;
+    for outcome in [
+        HeldStampOutcome::Verified,
+        HeldStampOutcome::GrantExpired,
+        HeldStampOutcome::IssuerUnavailable,
+    ] {
+        let (f, public, mut socket) = connect_socket().await.unwrap();
+        // Replaying the stored statement invalidates the cached standing.
+        let stamp = signed::stamp(A, signed::NOW_SECONDS).unwrap();
+        assert_eq!(f.provision(A, &stamp).await.unwrap().status, 200);
+        let before = connect_writes(&f).await.unwrap();
+        let now = f.clock_time();
+        let body = connect_with_grant("rotated-grant", now).unwrap();
+        let correlation = signed::fresh_request_id(now).unwrap();
+        let mut keys = signed::published_keys().unwrap();
+        keys["keys"][1]["kid"] = json!("rotated-grant");
+        let grant_key_only = json!({"keys":[keys["keys"][1]]});
+        let mut grant_fetch = f.keys.hold_next_fetch();
+        let mut stamp_fetch = f.keys.hold_next_fetch();
+        let runtime = f.runtime(A).await.unwrap();
+        let mut request = Box::pin(signed::approval_socket::exchange(
+            &mut socket,
+            &correlation,
+            "mcpPerson",
+            A,
+            &body,
+        ));
+        tokio::select! {
+            result = grant_fetch.until_requested() => result.unwrap(),
+            result = &mut request => panic!("answered before the grant fetch {result:?}"),
+        }
+        // Past the refresh cooldown, so the missing stamp key is fetched again.
+        f.clock.advance(Duration::from_secs(31)).await.unwrap();
+        grant_fetch
+            .send_issuer_reply(signed::IssuerReply::Document(grant_key_only))
+            .unwrap();
+        tokio::select! {
+            result = stamp_fetch.until_requested() => result.unwrap(),
+            result = &mut request => panic!("answered before the stamp fetch {result:?}"),
+        }
+
+        // With the stamp fetch open, a second writer takes and finishes a turn.
+        let turn = runtime
+            .runtime()
+            .take_central_turn()
+            .now_or_never()
+            .expect("the stamp key fetch held the central turn");
+        f.apply(
+            A,
+            "UPDATE mcp_connector_catalog SET updated_at=updated_at",
+            vec![],
+        )
+        .await
+        .unwrap();
+        drop(turn);
+        assert_eq!(connect_writes(&f).await.unwrap(), before, "{outcome:?}");
+
+        let reply = match outcome {
+            HeldStampOutcome::IssuerUnavailable => signed::IssuerReply::Unavailable,
+            HeldStampOutcome::GrantExpired => {
+                f.clock.advance(Duration::from_secs(29)).await.unwrap();
+                signed::IssuerReply::Document(keys)
+            }
+            HeldStampOutcome::Verified => signed::IssuerReply::Document(keys),
+        };
+        stamp_fetch.send_issuer_reply(reply).unwrap();
+        let answer = request.await.unwrap();
+        match outcome {
+            HeldStampOutcome::Verified => {
+                let reply: Value = serde_json::from_slice(&answer.answer().unwrap()).unwrap();
+                assert_eq!(reply["result"], "ceremonyPrepared", "{reply}");
+                assert_ne!(connect_writes(&f).await.unwrap(), before);
+            }
+            HeldStampOutcome::GrantExpired => {
+                let reply: Value = serde_json::from_slice(&answer.answer().unwrap()).unwrap();
+                assert_eq!(
+                    reply,
+                    json!({"result":"refused","reason":{"kind":"invalidConnectGrant"}})
+                );
+                assert_eq!(connect_writes(&f).await.unwrap(), before);
+            }
+            HeldStampOutcome::IssuerUnavailable => {
+                assert_eq!(
+                    answer,
+                    SocketApprovalReply::Closed {
+                        code: central_link_protocol::PersonLinkCloseCode::Reconnect.code()
+                    }
+                );
+                assert_eq!(connect_writes(&f).await.unwrap(), before);
+            }
+        }
+        drop(socket);
+        public.close().await.unwrap();
+        f.close().await.unwrap();
+    }
+}
+
+/// A stamp write queued ahead of the connect invalidates the standing while the
+/// connect waits. The connect settles it outside the turn and then proceeds.
+#[tokio::test]
+async fn standing_invalidated_while_waiting_is_settled_again_outside_the_turn() {
+    let (f, public, mut socket) = connect_socket().await.unwrap();
+    let now = f.clock_time();
+    let body = connect_with_grant("stamp-b", now).unwrap();
+    let correlation = signed::fresh_request_id(now).unwrap();
+    let stamp = signed::stamp(A, signed::NOW_SECONDS).unwrap();
+    let runtime = f.runtime(A).await.unwrap();
+    let turn = runtime.runtime().take_central_turn().await;
+    let mut provision = Box::pin(f.provision(A, &stamp));
+    tokio::select! {
+        () = runtime.runtime().until_central_waiting(1) => (),
+        _ = &mut provision => panic!("provisioned outside the turn"),
+    }
+    let mut request = Box::pin(signed::approval_socket::exchange(
+        &mut socket,
+        &correlation,
+        "mcpPerson",
+        A,
+        &body,
+    ));
+    tokio::select! {
+        () = runtime.runtime().until_central_waiting(2) => (),
+        result = &mut request => panic!("connected outside the turn {result:?}"),
+    }
+    drop(turn);
+    let (provisioned, answer) = tokio::join!(provision, request);
+    assert_eq!(provisioned.unwrap().status, 200);
+    let reply: Value = serde_json::from_slice(&answer.unwrap().answer().unwrap()).unwrap();
+    assert_eq!(reply["result"], "ceremonyPrepared", "{reply}");
+    drop(socket);
+    public.close().await.unwrap();
+    f.close().await.unwrap();
+}

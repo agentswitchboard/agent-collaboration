@@ -9,7 +9,8 @@ use super::catalog_rows::{
     read_accounts_visible_to, read_connector, read_live_connectors,
 };
 use super::connect_grant_redemption::{
-    GrantedConnect, grant_redeemed, plan_prune_expired_redemptions, plan_redemption,
+    GrantedConnect, grant_covered_by_prune_watermark, grant_redeemed, plan_advance_prune_watermark,
+    plan_prune_expired_redemptions, plan_redemption,
 };
 use super::control_plane::{Committed, McpControlPlane};
 use super::person_write_authority::may_write_account;
@@ -279,6 +280,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         if proof.person_id() != person
             || proof.organization_id() != self.organization
             || now.timestamp() >= proof.expires_at().0
+            || grant_covered_by_prune_watermark(self.host, &proof).await?
         {
             return Ok(refused(McpPersonRefusal::InvalidConnectGrant));
         }
@@ -369,6 +371,9 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
                 now,
             )?,
         };
+        // The floor rises before the prune, so a receipt is only discarded once
+        // the floor refuses its grant. The guarded insert rechecks the floor.
+        let advance = plan_advance_prune_watermark(self.mint()?, now)?;
         let prune = plan_prune_expired_redemptions(now)?;
         let redeem = plan_redemption(&proof, &operation_id, &ceremony, now)?;
         let answer = McpPersonReply::CeremonyPrepared {
@@ -380,8 +385,14 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             },
         };
         self.stage_person_answer(&answer)?;
-        if self.commit(vec![prune, redeem, statement], false).await? == Committed::Raced {
-            if grant_redeemed(self.host, &proof).await? {
+        if self
+            .commit(vec![advance, prune, redeem, statement], false)
+            .await?
+            == Committed::Raced
+        {
+            if grant_redeemed(self.host, &proof).await?
+                || grant_covered_by_prune_watermark(self.host, &proof).await?
+            {
                 return Ok(refused(McpPersonRefusal::InvalidConnectGrant));
             }
             return Ok(refused(McpPersonRefusal::StaleRevision));

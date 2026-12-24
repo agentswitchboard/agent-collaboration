@@ -341,6 +341,52 @@ fn mcp_person_calls_dispatch_on_both_routes_and_refuse_another_organization() {
     }
 }
 
+/// An old `startAccountConnect` without `connectGrantToken` is still refused,
+/// and only that form is told which field to send. Other undecodable frames,
+/// a different operation missing a field, and a grant-carrying call with a
+/// bad field keep the generic reason. The reason never repeats the frame.
+#[test]
+fn a_connect_without_its_grant_is_refused_with_the_field_to_send() {
+    let connect = json!({"operation":"startAccountConnect",
+        "operationId":"019f0000-0000-7000-8000-00000000f020",
+        "connectorId":"019f0000-0000-7000-8000-00000000f021",
+        "ownership":{"kind":"orgShared"},"reconnectAccountId":null});
+    let mut granted = connect.clone();
+    granted["connectGrantToken"] = json!("eyJ.secret.grant");
+    granted["unexpected"] = json!(true);
+    for client in [PersonClientType::Web, PersonClientType::Cli] {
+        let connection = attachment(client);
+        let reason = |text: &str| match dispatch(&connection, text) {
+            PersonFrame::ProtocolViolation { reason } => reason,
+            _ => panic!("dispatched {text}"),
+        };
+        assert_eq!(
+            reason(&call(1, "mcpPerson", connect.clone())),
+            "startAccountConnect requires connectGrantToken"
+        );
+        let mut complete = connect.clone();
+        complete["connectGrantToken"] = json!("eyJ.secret.grant");
+        assert!(matches!(
+            dispatch(&connection, &call(4, "mcpPerson", complete)),
+            PersonFrame::McpPerson { .. }
+        ));
+        for other in [
+            "not json".to_owned(),
+            call(2, "mcpPerson", granted.clone()),
+            call(
+                3,
+                "mcpPerson",
+                json!({"operation":"disconnectAccount",
+                    "operationId":"019f0000-0000-7000-8000-00000000f022"}),
+            ),
+        ] {
+            let refused = reason(&other);
+            assert_eq!(refused, "unsupported person frame", "{other}");
+            assert!(!refused.contains("secret"));
+        }
+    }
+}
+
 #[test]
 fn gateway_keeps_person_scope_and_pins_only_machine_calls() {
     use central_link_protocol::{
