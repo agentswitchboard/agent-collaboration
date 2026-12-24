@@ -1,8 +1,8 @@
 //! A cold managed pool has durable pins and no worker placements.
 use super::{
-    Action, Arc, Ending, ExternalProviderRuntime, ExternalProviderSupervisor, ManualClock,
-    McpHttpServer, Mutex, PromptPart, PromptSettings, ProviderModelPicker, ProviderOperationStore,
-    Scenario, SessionMcpTokenRegistry, faults::Case, run,
+    Action, Arc, DriverScenario, Ending, ExternalProviderRuntime, ExternalProviderSupervisor,
+    ManualClock, McpHttpServer, Mutex, PromptPart, PromptSettings, ProviderModelPicker,
+    ProviderOperationStore, Scenario, SessionMcpTokenRegistry, faults::Case, run,
 };
 use crate::claude_managed_workers::{ClaudeWorkerTemplate, managed_claude_endpoint};
 use crate::external_provider_runtime::acp_scripted_fixture::AcpFixtureScript;
@@ -28,14 +28,14 @@ async fn managed_claude_after_restart_restores_before_compact() {
 fn profile() -> AccountProfileId {
     AccountProfileId::new_v7(1, [7; 10])
 }
-fn restored_script(path: &Path, scenario: Scenario) -> crate::ExternalProviderLaunch {
+fn restored_script(path: &Path, scenario: DriverScenario) -> crate::ExternalProviderLaunch {
     let modes = json!({"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"}]});
     let start=AcpFixtureScript::new()
         .expect_request("init","initialize",json!({}))
         .respond("init",json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"fork":{},"close":{},"additionalDirectories":{}}}}))
         .expect_recorded_request("load","session/load",json!({"sessionId":"main-session"}),path)
         .respond("load",json!({"modes":modes}));
-    let (script, target) = if matches!(scenario, Scenario::ManagedFork) {
+    let (script, target) = if matches!(scenario, DriverScenario::Case(Scenario::ManagedFork)) {
         (
             start
                 .expect_recorded_request(
@@ -83,7 +83,7 @@ pub(super) struct Boot<'a> {
 impl Boot<'_> {
     pub async fn start(
         &self,
-        scenario: Scenario,
+        scenario: DriverScenario,
         restart: bool,
         tokens: Arc<SessionMcpTokenRegistry>,
     ) -> Arc<ExternalProviderSupervisor> {
@@ -98,7 +98,7 @@ impl Boot<'_> {
             serde_json::to_value(&self.binding.endpoint)
                 .and_then(serde_json::from_value)
                 .unwrap();
-        let managed = matches!(scenario, Scenario::ManagedFork | Scenario::ManagedCompact);
+        let managed = scenario.uses_managed_account();
         let workers = if managed {
             let owner: workspace_ids::PersonId =
                 "019abcde-f001-7a23-8b45-6789abcdef20".parse().unwrap();

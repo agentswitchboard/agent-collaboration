@@ -149,7 +149,7 @@ async fn expect_unsettled_end(
 async fn an_unsettled_end_makes_69_calls_in_an_hour_and_keeps_the_fork_hidden() {
     let fixture = RegistrationFixture::new().await;
     let registrar = fixture.open_registrar().await;
-    let child = registered_fork(&fixture, &registrar).await;
+    let child = Box::pin(registered_fork(&fixture, &registrar)).await;
     let stopped = CancellationToken::new();
     let mut duty = pin!(child.give_up(&stopped));
 
@@ -184,7 +184,7 @@ async fn an_unsettled_end_makes_69_calls_in_an_hour_and_keeps_the_fork_hidden() 
 async fn a_new_link_wakes_a_capped_end_immediately_and_restarts_at_100_ms() {
     let mut fixture = RegistrationFixture::new().await;
     let registrar = fixture.open_registrar().await;
-    let child = registered_fork(&fixture, &registrar).await;
+    let child = Box::pin(registered_fork(&fixture, &registrar)).await;
     let stopped = CancellationToken::new();
     let mut duty = pin!(child.give_up(&stopped));
     for millis in RAMP_MS {

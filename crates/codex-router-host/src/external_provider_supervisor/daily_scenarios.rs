@@ -1,6 +1,24 @@
 #[derive(Clone, Copy)]
-pub(super) enum Scenario {
+pub(super) enum DriverScenario {
     Fork,
+    Archive,
+    InterruptedArchive,
+    RefuseClose,
+    Case(Scenario),
+}
+
+impl DriverScenario {
+    pub(super) fn uses_managed_account(self) -> bool {
+        matches!(
+            self,
+            Self::Case(Scenario::ManagedFork | Scenario::ManagedCompact)
+        )
+    }
+}
+
+/// Scenarios exercised through the shared Case fixture.
+#[derive(Clone, Copy)]
+pub(super) enum Scenario {
     ManagedFork,
     ManagedCompact,
     ForkAfterClose,
@@ -24,7 +42,4 @@ pub(super) enum Scenario {
     LostEnd,
     PromptTrace,
     CompactFailure,
-    Archive,
-    InterruptedArchive,
-    RefuseClose,
 }

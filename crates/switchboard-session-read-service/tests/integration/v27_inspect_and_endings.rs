@@ -33,7 +33,7 @@ fn inspect_request(address: &SessionReadAddress) -> InspectRequest {
 }
 
 fn unserved_version() -> ReadContractVersion {
-    ReadContractVersion::try_from(1_u64).expect("version")
+    ReadContractVersion::try_from(3_u64).expect("version")
 }
 
 #[tokio::test]

@@ -1,7 +1,8 @@
 //! Joined command cases over the enrolled Mac, real local Central and scripted ACP peer.
 use super::{
-    Action, CommandResponse, Ending, ManualClock, PromptPart, PromptSettings, ReadSessionDirectory,
-    Reason, Scenario, SessionCommandPort, SessionLogWriter, daily_driver_fixture as fixture,
+    Action, CommandResponse, DriverScenario, Ending, ManualClock, PromptPart, PromptSettings,
+    ReadSessionDirectory, Reason, Scenario, SessionCommandPort, SessionLogWriter,
+    daily_driver_fixture as fixture,
     faults::{Case, await_reconnect, central_rows},
     run,
 };
@@ -87,12 +88,12 @@ impl ForkSteps {
         self: &Arc<Self>,
         root: &Path,
         clock: Arc<ManualClock>,
-        scenario: Scenario,
+        scenario: DriverScenario,
     ) -> Arc<SessionLogWriter> {
         let path = root.join("history.sqlite");
         if !matches!(
             scenario,
-            Scenario::FinalSaveDeadline | Scenario::FinalSaveDropped
+            DriverScenario::Case(Scenario::FinalSaveDeadline | Scenario::FinalSaveDropped)
         ) {
             return SessionLogWriter::open_running_for_test(&path, clock)
                 .await

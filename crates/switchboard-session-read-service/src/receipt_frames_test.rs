@@ -1,3 +1,4 @@
+use switchboard_session_calls::ReadContractVersion;
 use switchboard_session_log::{
     AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb, QueuedAuthority,
     ReceiptAction, SessionLogEventPayload, WaitingState,
@@ -52,7 +53,12 @@ fn a_reader_who_may_only_read_sees_a_receipt_as_a_step_with_no_content() {
 
 #[test]
 fn a_reader_who_may_drive_sees_the_status_and_request_id_but_never_the_prompt() {
-    let record = published_record(REQUEST, &queued(), ReceiptDetail::Status).unwrap();
+    let record = published_record(
+        REQUEST,
+        &queued(),
+        ReceiptDetail::Status(ReadContractVersion::SERVED),
+    )
+    .unwrap();
     let SessionEventPayload::ReceiptStatus { status } = &record.payload else {
         panic!("{record:?}");
     };
@@ -81,5 +87,35 @@ fn a_title_change_is_published_and_turn_events_advance_silently() {
     let turn = SessionLogEventPayload::TurnStarted {
         turn_id: "turn-1".parse().unwrap(),
     };
-    assert_eq!(published_record("", &turn, ReceiptDetail::Status), None);
+    assert_eq!(
+        published_record(
+            "",
+            &turn,
+            ReceiptDetail::Status(ReadContractVersion::SERVED)
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_failed_claim_keeps_its_state_when_the_old_follower_cannot_read_the_reason() {
+    use switchboard_session_log::CommandEndOutcome;
+    use switchboard_session_payloads::CommandRefusalCode;
+    let reason = CommandRefusalCode::SessionArchived;
+    let event = SessionLogEventPayload::Command {
+        command: CommandEvent::Ended {
+            outcome: CommandEndOutcome::FailedBeforeEffect { reason },
+        },
+    };
+    for (version, expected) in [
+        (ReadContractVersion::V1, None),
+        (ReadContractVersion::V2, Some(reason)),
+    ] {
+        let record = published_record(REQUEST, &event, ReceiptDetail::Status(version)).unwrap();
+        let SessionEventPayload::ReceiptStatus { status } = record.payload else {
+            panic!("expected receipt status")
+        };
+        assert_eq!(status.state, CommandReceiptState::FailedBeforeEffect);
+        assert_eq!(status.refusal, expected);
+    }
 }

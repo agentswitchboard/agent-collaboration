@@ -48,7 +48,7 @@ impl LiveSessionOwnershipCheck for NoPeer {
 
 #[path = "daily_scenarios.rs"]
 mod scenarios;
-use scenarios::Scenario;
+use scenarios::{DriverScenario, Scenario};
 #[path = "daily_compaction.rs"]
 mod compaction;
 #[path = "daily_driver_fixture.rs"]
@@ -66,22 +66,26 @@ async fn timed_out_saved_fork_is_given_up_before_agent_discard() {
 }
 #[tokio::test]
 async fn archive_reopens_after_erasure_and_retries_without_a_second_end() {
-    Box::pin(run(Scenario::InterruptedArchive)).await
+    Box::pin(run_driver(DriverScenario::InterruptedArchive)).await
 }
 #[tokio::test]
 async fn refused_close_is_not_reported_as_closed() {
-    Box::pin(run(Scenario::RefuseClose)).await
+    Box::pin(run_driver(DriverScenario::RefuseClose)).await
 }
 #[tokio::test]
 async fn whole_fork_registers_once_and_the_child_takes_a_prompt() {
-    Box::pin(run(Scenario::Fork)).await
+    Box::pin(run_driver(DriverScenario::Fork)).await
 }
 #[tokio::test]
 async fn close_then_archive_preserves_read_only_history() {
-    Box::pin(run(Scenario::Archive)).await
+    Box::pin(run_driver(DriverScenario::Archive)).await
 }
 
-async fn run(scenario: Scenario) {
+fn run(scenario: Scenario) -> impl Future<Output = ()> {
+    run_driver(DriverScenario::Case(scenario))
+}
+
+async fn run_driver(scenario: DriverScenario) {
     let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
     let (mut central, enrolled, mac) = daily_driver_fixture::enroll(&clock).await;
     let host_root = collaboration_central_tokio::test_support::socket_root().expect("host root");
@@ -152,7 +156,7 @@ async fn run(scenario: Scenario) {
         &workspace_id,
     )
     .await;
-    if matches!(scenario, Scenario::ManagedFork | Scenario::ManagedCompact) {
+    if scenario.uses_managed_account() {
         supervisor.shutdown().await.unwrap();
         drop(supervisor);
         let reopened = ProviderOperationStore::open(&host_root.path().join("provider.sqlite"))
@@ -261,7 +265,10 @@ async fn run(scenario: Scenario) {
         limits: CommandLimits::default(),
         steps: steps.clone(),
     });
-    let generation = if matches!(scenario, Scenario::Archive | Scenario::InterruptedArchive) {
+    let generation = if matches!(
+        scenario,
+        DriverScenario::Archive | DriverScenario::InterruptedArchive
+    ) {
         reattach_at_seven(&central, &credentials, &parent_central_id).await;
         workspace_ids::AttachmentGeneration::try_from(7_u64).unwrap()
     } else {
@@ -286,7 +293,7 @@ async fn run(scenario: Scenario) {
     };
     let frames = || daily_driver_fixture::frames(&capture_path);
     match scenario {
-        Scenario::Fork => {
+        DriverScenario::Fork => {
             let request = command(Action::ForkSession { cut_item_id: None });
             let outsider = principal("019abcde-f001-7a23-8b45-6789abcdef21".parse().unwrap());
             assert!(matches!(
@@ -378,7 +385,9 @@ async fn run(scenario: Scenario) {
             .await;
             faults::pinned_parent(&supervisor, &directory, &session_id).await;
         }
-        Scenario::Archive | Scenario::InterruptedArchive | Scenario::RefuseClose => {
+        DriverScenario::Archive
+        | DriverScenario::InterruptedArchive
+        | DriverScenario::RefuseClose => {
             let socket =
                 tokio::net::UnixListener::bind(capture_path.with_extension("sock")).unwrap();
             let close = send(command(Action::CloseSession));
@@ -389,7 +398,7 @@ async fn run(scenario: Scenario) {
             };
             drop(peer);
             let closed = close.await;
-            if matches!(scenario, Scenario::RefuseClose) {
+            if matches!(scenario, DriverScenario::RefuseClose) {
                 assert!(
                     matches!(
                         closed,
@@ -408,7 +417,7 @@ async fn run(scenario: Scenario) {
             assert!(matches!(closed, Ending::Closed { .. }), "{closed:?}");
             assert!(directory.locate(&session_id).await.is_some());
             let request = command(Action::ArchiveSession);
-            if matches!(scenario, Scenario::InterruptedArchive) {
+            if matches!(scenario, DriverScenario::InterruptedArchive) {
                 let slot = supervisor.registration_slot();
                 let registrar = slot.get().unwrap();
                 let (deleted, _release) = registrar.hold_after_credential_delete_for_test();
@@ -500,7 +509,7 @@ async fn run(scenario: Scenario) {
                 }
             ));
         }
-        _ => {
+        DriverScenario::Case(scenario) => {
             let mut case = faults::Case {
                 steps: &steps,
                 adapter: &adapter,

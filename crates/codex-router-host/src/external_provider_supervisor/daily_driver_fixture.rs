@@ -1,4 +1,4 @@
-use super::Scenario;
+use super::{DriverScenario, Scenario};
 use crate::external_provider_runtime::acp_scripted_fixture::AcpFixtureScript;
 use central_storage::{
     AlarmUpdate, GuardedStatement, RowExpectation, SqlValue, Statement, StatementBatch,
@@ -11,7 +11,10 @@ use switchboard_message_system::test_support::{
     EnrolledFixtureMac, KnownRecipient, RunningFixtureMac,
 };
 
-pub(super) fn script(path: &std::path::Path, scenario: Scenario) -> crate::ExternalProviderLaunch {
+pub(super) fn script(
+    path: &std::path::Path,
+    scenario: DriverScenario,
+) -> crate::ExternalProviderLaunch {
     let modes = json!({"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"}]});
     let setup=AcpFixtureScript::new().expect_request("init","initialize",json!({"protocolVersion":1})).respond("init",json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"close":{},"fork":{},"additionalDirectories":{}}}}))
         .expect_recorded_request("parent","session/new",json!({}),path)
@@ -19,9 +22,10 @@ pub(super) fn script(path: &std::path::Path, scenario: Scenario) -> crate::Exter
         .expect_request("parentMode","session/set_mode",json!({"sessionId":"main-session","modeId":"plan"}))
         .respond("parentMode",json!({}));
     // The scripted child is not loaded until its first input.
+    use DriverScenario::Case;
     let steps=match scenario{
-        Scenario::ManagedFork|Scenario::ManagedCompact=>setup,
-        Scenario::Fork=>setup.expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
+        Case(Scenario::ManagedFork|Scenario::ManagedCompact)=>setup,
+        DriverScenario::Fork=>setup.expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
             .respond("fork",json!({"sessionId":"child-session","modes":modes}))
             .expect_request("childMode","session/set_mode",json!({"sessionId":"child-session","modeId":"auto"}))
             .respond("childMode",json!({}))
@@ -29,28 +33,28 @@ pub(super) fn script(path: &std::path::Path, scenario: Scenario) -> crate::Exter
             .respond("load",json!({"modes":{"currentModeId":"auto","availableModes":[{"id":"auto","name":"Auto"}]}}))
             .expect_recorded_request("prompt","session/prompt",json!({"sessionId":"child-session"}),path)
             .respond("prompt",json!({"stopReason":"end_turn"})),
-        Scenario::HeldFork|Scenario::LateAgent=>{
+        Case(Scenario::HeldFork|Scenario::LateAgent)=>{
             let waiting=setup.expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
                 .wait_for_socket_signal(&path.with_extension("sock"));
-            if matches!(scenario, Scenario::HeldFork) { waiting.respond_error("fork",-32602) } else {
+            if matches!(scenario, Case(Scenario::HeldFork)) { waiting.respond_error("fork",-32602) } else {
                 waiting.respond("fork",json!({"sessionId":"child-session"}))
                     .expect_recorded_request("discard","session/close",json!({"sessionId":"child-session"}),path)
                     .wait_for_socket_signal(&path.with_extension("sock"))
                     .respond_error("discard",-32602)
             }
         },
-        Scenario::LateFork|Scenario::RefusedFork|Scenario::DroppedLink|Scenario::LostRegister|Scenario::ChildBindingDeadline|Scenario::FinalSaveFailed=>setup.expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
+        Case(Scenario::LateFork|Scenario::RefusedFork|Scenario::DroppedLink|Scenario::LostRegister|Scenario::ChildBindingDeadline|Scenario::FinalSaveFailed)=>setup.expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
             .respond("fork",json!({"sessionId":"child-session"}))
             .expect_recorded_request("discard","session/close",json!({"sessionId":"child-session"}),path)
             .wait_for_socket_signal(&path.with_extension("sock"))
             .respond_error("discard",-32602),
-        Scenario::Archive|Scenario::InterruptedArchive|Scenario::RefuseClose|Scenario::HeldClose|Scenario::ArchiveOffline|Scenario::LostEnd=>{
+        DriverScenario::Archive|DriverScenario::InterruptedArchive|DriverScenario::RefuseClose|Case(Scenario::HeldClose|Scenario::ArchiveOffline|Scenario::LostEnd)=>{
             let close=setup.expect_recorded_request("close","session/close",json!({"sessionId":"main-session"}),path)
                 .wait_for_socket_signal(&path.with_extension("sock"));
-            if matches!(scenario,Scenario::RefuseClose){close.respond_error("close",-32602)}else{close.respond("close",json!({}))}
+            if matches!(scenario,DriverScenario::RefuseClose){close.respond_error("close",-32602)}else{close.respond("close",json!({}))}
         },
-        Scenario::ForkAfterClose | Scenario::ForkAfterDisconnect | Scenario::CloseDrain | Scenario::FinalSaveDropped | Scenario::FinalSaveDeadline | Scenario::RevokedArchive | Scenario::CompactRefusal | Scenario::NativeFork => super::settlement::script(setup,scenario,path),
-        Scenario::CompactFailure | Scenario::PromptTrace => super::compaction::script(setup, scenario, path),
+        Case(scenario @ (Scenario::ForkAfterClose | Scenario::ForkAfterDisconnect | Scenario::CloseDrain | Scenario::FinalSaveDropped | Scenario::FinalSaveDeadline | Scenario::RevokedArchive | Scenario::CompactRefusal | Scenario::NativeFork)) => super::settlement::script(setup,scenario,path),
+        Case(scenario @ (Scenario::CompactFailure | Scenario::PromptTrace)) => super::compaction::script(setup, scenario, path),
     };
     steps
         .record_diagnostics(path.with_extension("error"))

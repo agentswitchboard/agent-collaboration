@@ -235,6 +235,46 @@ wire_string_enum! {
     }
 }
 
+impl CommandRefusalCode {
+    /// The version 1 follower rejects a receipt containing an unknown refusal.
+    #[must_use]
+    pub const fn known_to_v1(self) -> bool {
+        match self {
+            Self::CompactUnsupported
+            | Self::CloseRefused
+            | Self::SessionEnded
+            | Self::SessionArchived => false,
+            Self::RequestIdConflict
+            | Self::RequestRetired
+            | Self::RequestExpired
+            | Self::OutOfOrder
+            | Self::StateExpired
+            | Self::SessionStateChanged
+            | Self::TurnRunning
+            | Self::NoRunningTurn
+            | Self::TurnEnded
+            | Self::SteerUnsupported
+            | Self::QueueFull
+            | Self::VersionMismatch
+            | Self::TurnAlreadyEnded
+            | Self::RecordingBehind
+            | Self::StopNotSettled
+            | Self::PermissionWithdrawn
+            | Self::ForkUnsupported
+            | Self::RewindUnsupported
+            | Self::EmptyTitle
+            | Self::AgentRenameUnsupported
+            | Self::ContentUnsupported
+            | Self::PromptTooLarge
+            | Self::StageRetired
+            | Self::StageMismatch
+            | Self::HistoryNotRestored
+            | Self::BodyHashMismatch
+            | Self::UnknownEntry => true,
+        }
+    }
+}
+
 wire_object! {
     /// What a reader who may drive the session is told of one receipt event (R71): its
     /// state, the turn it named and, for a refusal, why. Never the prompt itself.

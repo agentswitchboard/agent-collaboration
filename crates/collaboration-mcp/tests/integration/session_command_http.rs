@@ -10,7 +10,7 @@ use reqwest::header::AUTHORIZATION;
 use serde_json::{Value, json};
 use switchboard_session_calls::{
     AppendStagePieceRequest, BeginStageRequest, BodyRangeRequest, CancelStageRequest,
-    CommandRequest, FinalizeStageRequest, RequestStatusRequest,
+    CommandRequest, FinalizeStageRequest, ReadContractVersion, RequestStatusRequest,
 };
 use workspace_capability_ticket::WorkspacePermissions;
 
@@ -131,8 +131,14 @@ async fn a_read_only_ticket_is_refused_a_command_and_reads_a_body_range() {
 #[tokio::test]
 async fn the_local_owner_drives_an_unbound_session_through_every_command_tool() {
     let rig = CommandRig::open(ReadTicketFixture::synced(2), None).await;
-    let owner = [local_owner(&rig)];
-    let call = async |tool: &str, arguments: Value| -> Value {
+    exercise_commands(&rig, ReadContractVersion::SERVED).await;
+}
+
+async fn exercise_commands(rig: &CommandRig, version: ReadContractVersion) {
+    let owner = [local_owner(rig)];
+    let call = async |tool: &str, mut arguments: Value| -> Value {
+        assert_eq!(arguments["readVersion"], 2);
+        arguments["readVersion"] = json!(version);
         let (status, content_type, reply) = rig.call(tool, &arguments, &owner).await;
         assert_eq!(
             (status, content_type.as_str()),
@@ -144,7 +150,7 @@ async fn the_local_owner_drives_an_unbound_session_through_every_command_tool() 
 
     let renamed = call(
         "session_command_submit",
-        rename(&rig, 0x5201, "dunlin notes"),
+        rename(rig, 0x5201, "dunlin notes"),
     )
     .await;
     assert_eq!(renamed["kind"], "answered", "{renamed}");
@@ -160,37 +166,33 @@ async fn the_local_owner_drives_an_unbound_session_through_every_command_tool() 
     let validator = jsonschema::validator_for(&submit_output).expect("output schema");
     assert!(validator.is_valid(&renamed), "{renamed}");
 
-    let asked = call("session_command_status", status(&rig, 0x5201)).await;
+    let asked = call("session_command_status", status(rig, 0x5201)).await;
     assert_eq!(asked["kind"], "answered", "{asked}");
     assert_eq!(asked["outcome"]["kind"], "onRecord", "{asked}");
     assert_eq!(asked["outcome"]["standing"], "ended", "{asked}");
 
-    let staging = call("session_command_stage_begin", begin_stage(&rig, 0x5202)).await;
+    let staging = call("session_command_stage_begin", begin_stage(rig, 0x5202)).await;
     assert_eq!(staging["kind"], "staging", "{staging}");
     assert_eq!(staging["receivedBytes"], 0, "{staging}");
     let stage_id = staging["stageId"].as_str().expect("stage id").to_owned();
-    let appended = call(
-        "session_command_stage_append",
-        append_piece(&rig, &stage_id),
-    )
-    .await;
+    let appended = call("session_command_stage_append", append_piece(rig, &stage_id)).await;
     assert_eq!(appended["kind"], "staging", "{appended}");
     assert_eq!(appended["receivedBytes"], STAGED_TEXT.len(), "{appended}");
     let finalized = call(
         "session_command_stage_finalize",
-        finalize_stage(&rig, &stage_id),
+        finalize_stage(rig, &stage_id),
     )
     .await;
     assert_eq!(finalized["kind"], "answered", "{finalized}");
     assert_eq!(finalized["ending"]["kind"], "queued", "{finalized}");
-    let queued = call("session_command_status", status(&rig, 0x5202)).await;
+    let queued = call("session_command_status", status(rig, 0x5202)).await;
     assert_eq!(queued["outcome"]["standing"], "queued", "{queued}");
 
-    let abandoned = call("session_command_stage_begin", begin_stage(&rig, 0x5203)).await;
+    let abandoned = call("session_command_stage_begin", begin_stage(rig, 0x5203)).await;
     let abandoned_id = abandoned["stageId"].as_str().expect("stage id").to_owned();
     let cancelled = call(
         "session_command_stage_cancel",
-        cancel_stage(&rig, &abandoned_id),
+        cancel_stage(rig, &abandoned_id),
     )
     .await;
     assert_eq!(cancelled["kind"], "cancelled", "{cancelled}");
@@ -198,61 +200,139 @@ async fn the_local_owner_drives_an_unbound_session_through_every_command_tool() 
 
     let range = call(
         "session_command_body_range",
-        body_range(&rig, &unknown_blob()),
+        body_range(rig, &unknown_blob()),
     )
     .await;
     assert_eq!(range["kind"], "ok", "{range}");
 }
 
-#[tokio::test]
-async fn session_tools_require_the_served_read_version_before_lookup() {
-    use switchboard_session_calls::{FollowRequest, FollowStart, ReadContractVersion};
-    let rig = CommandRig::open(ReadTicketFixture::synced(2), None).await;
-    let owner = [local_owner(&rig)];
-    let current = ReadContractVersion::SERVED;
-    assert_eq!(current.get(), 2);
-    let follow = serde_json::to_value(FollowRequest {
-        address: rig.session.address().clone(),
-        start: FollowStart::BaselineAsOf { as_of: None },
-        max_bytes: (1_u32 << 20).try_into().expect("bytes"),
-        read_version: current,
-    })
-    .expect("follow");
-    let inspect = json!({"address":rig.session.address(),"readVersion":current});
-    let mut calls = every_tool_call(&rig);
-    calls.extend([
-        ("session_read_inspect", inspect.clone()),
-        ("session_read_follow", follow),
-    ]);
+// Load and load_query carry no readVersion. These five reads and all seven
+// command tools pass through the version check on the same listener.
+fn versioned_reads(rig: &CommandRig) -> [(&'static str, Value); 5] {
+    let address = rig.session.address();
+    [
+        ("session_read_inspect", json!({"address":address})),
+        (
+            "session_read_page",
+            json!({"address":address,"selector":{"kind":"newest"},"limit":5,"maxBytes":524288}),
+        ),
+        (
+            "session_read_waiting_approvals",
+            json!({"address":address,"pinId":crate::read_ticket_fixture::v7(0x5501)}),
+        ),
+        (
+            "session_read_search",
+            json!({"machineId":address.machine_id,"selector":{"kind":"words","words":"dunlin"},"limit":5}),
+        ),
+        (
+            "session_read_follow",
+            json!({"address":address,"start":{"kind":"baselineAsOf"},"maxBytes":1048576}),
+        ),
+    ]
+}
+
+async fn assert_rejected_before_lookup(rig: &CommandRig) {
+    let owner = [local_owner(rig)];
+    let before = rig.session.directory_lookups();
+    let mut calls = every_tool_call(rig);
+    calls.extend(versioned_reads(rig));
     for (tool, mut body) in calls {
-        for version in [1, 99] {
-            body["readVersion"] = json!(version);
+        for version in [
+            json!(0),
+            json!(3),
+            json!(99),
+            json!("1"),
+            json!(4294967296_u64),
+        ] {
+            body["readVersion"] = version;
             let mut missing = body.clone();
-            missing["address"]["sessionId"] = json!("missing");
+            if tool == "session_read_search" {
+                missing["machineId"] = json!(crate::read_ticket_fixture::v7(0x5502));
+            } else {
+                missing["address"]["sessionId"] = json!("missing");
+            }
             for args in [&body, &missing] {
                 let response = rig
                     .tool_request(tool, args, &owner)
                     .send()
                     .await
                     .expect("POST");
-                let wire: Value =
-                    serde_json::from_str(&response.text().await.expect("body")).expect("RPC");
+                assert_eq!(
+                    response.headers()[reqwest::header::CONTENT_TYPE],
+                    "application/json",
+                    "{tool}"
+                );
+                let wire: Value = response.json().await.expect("RPC");
                 assert_eq!(
                     wire,
                     json!({"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"send readVersion 2"}}),
-                    "{tool}"
+                    "{tool} version {}",
+                    body["readVersion"]
                 );
+                assert_eq!(rig.session.directory_lookups(), before, "{tool}");
             }
         }
     }
-    let (_, _, served) = rig.call("session_read_inspect", &inspect, &owner).await;
-    assert_eq!(served["kind"], "ok", "{served}");
-    let (_, _, reply) = rig
-        .call(
-            "session_command_submit",
-            &rename(&rig, 0x5201, "version two"),
-            &owner,
-        )
-        .await;
-    assert_eq!(reply["ending"]["kind"], "renamed", "{reply}");
+    assert!(rig.central.published().is_empty());
+}
+
+async fn exercise_reads(rig: &CommandRig, version: ReadContractVersion) {
+    let owner = [local_owner(rig)];
+    let mut pin = Value::Null;
+    for (tool, mut body) in versioned_reads(rig) {
+        body["readVersion"] = json!(version);
+        if tool == "session_read_waiting_approvals" {
+            body["pinId"] = pin.clone();
+        }
+        if tool == "session_read_follow" {
+            let mut response = rig
+                .tool_request(tool, &body, &owner)
+                .send()
+                .await
+                .expect("follow");
+            assert_eq!(
+                response.headers()[reqwest::header::CONTENT_TYPE],
+                "text/event-stream"
+            );
+            let mut bytes = Vec::new();
+            while !bytes.windows(2).any(|pair| pair == b"\n\n") {
+                bytes.extend_from_slice(&response.chunk().await.expect("stream").expect("frame"));
+            }
+            let data = std::str::from_utf8(&bytes)
+                .expect("UTF-8")
+                .split_once("\n\n")
+                .expect("SSE event")
+                .0
+                .strip_prefix("data: ")
+                .expect("data");
+            let notification: Value = serde_json::from_str(data).expect("notification");
+            assert_eq!(notification["params"]["frame"]["kind"], "baseline");
+            continue;
+        }
+        let (_, _, answer) = rig.call(tool, &body, &owner).await;
+        assert_eq!(answer["kind"], "ok", "{tool} {version:?}: {answer}");
+        if tool == "session_read_page" {
+            pin = answer["body"]["pinId"].clone();
+            assert!(pin.is_string());
+        }
+    }
+}
+
+#[tokio::test]
+async fn session_tools_require_the_served_read_version_before_lookup() {
+    assert_eq!(ReadContractVersion::V1.get(), 1);
+    assert_eq!(ReadContractVersion::V2.get(), 2);
+    assert_eq!(ReadContractVersion::SERVED, ReadContractVersion::V2);
+    let rig = CommandRig::open(ReadTicketFixture::synced(2), None).await;
+    assert_rejected_before_lookup(&rig).await;
+    drop(rig);
+    for version in [ReadContractVersion::V1, ReadContractVersion::V2] {
+        let rig = CommandRig::open(ReadTicketFixture::synced(2), None).await;
+        let before = rig.session.directory_lookups();
+        exercise_reads(&rig, version).await;
+        assert!(rig.session.directory_lookups() > before);
+        let before = rig.session.directory_lookups();
+        exercise_commands(&rig, version).await;
+        assert!(rig.session.directory_lookups() > before);
+    }
 }

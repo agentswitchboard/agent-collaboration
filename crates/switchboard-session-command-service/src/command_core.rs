@@ -221,7 +221,7 @@ impl CommandCore {
         version: ReadContractVersion,
         needed: &[WorkspaceSessionPermission],
     ) -> Result<Admitted, NotAdmitted> {
-        if version != ReadContractVersion::SERVED || address.machine_id != self.machine_id {
+        if !version.is_served() || address.machine_id != self.machine_id {
             return Err(NotAdmitted::Refused);
         }
         if !self.writer.readiness().is_ready() {

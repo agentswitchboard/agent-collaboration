@@ -90,10 +90,6 @@ impl Case<'_> {
             Scenario::CompactFailure | Scenario::PromptTrace => {
                 super::compaction::check(self, scenario).await
             }
-            Scenario::Archive
-            | Scenario::InterruptedArchive
-            | Scenario::RefuseClose
-            | Scenario::Fork => unreachable!("handled by the main case"),
         }
     }
 

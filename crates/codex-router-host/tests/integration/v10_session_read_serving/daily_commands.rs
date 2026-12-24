@@ -85,7 +85,7 @@ fn auto() -> Action {
 
 #[tokio::test]
 async fn fork_adds_one_central_session_and_its_first_prompt_loads_it() {
-    let (mut stack, ticket, parent) = live().await;
+    let (mut stack, ticket, parent) = Box::pin(live()).await;
     let before = count(&stack).await;
     let fork = Action::ForkSession { cut_item_id: None };
     let answer = submit(&stack, &ticket, &parent, 1, fork.clone()).await;
@@ -101,7 +101,7 @@ async fn fork_adds_one_central_session_and_its_first_prompt_loads_it() {
 
 #[tokio::test]
 async fn close_is_reloadable_and_archive_replays_across_host_restart() {
-    let (mut stack, ticket, parent) = live().await;
+    let (mut stack, ticket, parent) = Box::pin(live()).await;
     let before = count(&stack).await;
     let close = submit(&stack, &ticket, &parent, 3, Action::CloseSession).await;
     assert_eq!(close["kind"], "closed", "{close}");
@@ -154,7 +154,7 @@ async fn close_is_reloadable_and_archive_replays_across_host_restart() {
 
 #[tokio::test]
 async fn claude_without_a_skill_source_refuses_compact() {
-    let (mut stack, ticket, parent) = live().await;
+    let (mut stack, ticket, parent) = Box::pin(live()).await;
     let before = count(&stack).await;
     let compact = submit(&stack, &ticket, &parent, 12, Action::CompactSession).await;
     assert_eq!(
@@ -167,7 +167,7 @@ async fn claude_without_a_skill_source_refuses_compact() {
 
 #[tokio::test]
 async fn a_stalled_fork_releases_the_parent_and_never_publishes_an_orphan() {
-    let (mut stack, ticket, parent) = live().await;
+    let (mut stack, ticket, parent) = Box::pin(live()).await;
     let before = count(&stack).await;
     let running = submit(
         &stack,
