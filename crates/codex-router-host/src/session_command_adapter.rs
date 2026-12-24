@@ -274,7 +274,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                 owner_turn(turn),
                 self.requested_by(&sender),
             ) else {
-                return CompactOutcome::Unsupported;
+                return CompactOutcome::Refused(CommandRefusalCode::ContentUnsupported);
             };
             let Ok(Some(record)) = self.store.session_record(&target).await else {
                 return CompactOutcome::Lost;
@@ -298,8 +298,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                         turn_id: turn.clone(),
                     }
                 }
-                Taken::Refused(CommandRefusalCode::TurnRunning) => CompactOutcome::Busy,
-                Taken::Refused(_) => CompactOutcome::Unsupported,
+                Taken::Refused(reason) => CompactOutcome::Refused(reason),
                 _ => CompactOutcome::Lost,
             }
         })
@@ -501,10 +500,10 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                 return ForkOutcome::Unsupported;
             };
             let Ok(Some(record)) = self.store.session_record(&target).await else {
-                return ForkOutcome::Unsupported;
+                return ForkOutcome::Lost;
             };
             let Some(record) = self.supervisor.bounded_fork_record(record) else {
-                return ForkOutcome::Unsupported;
+                return ForkOutcome::Lost;
             };
             let slot = self.supervisor.registration_slot();
             let Some(registrar) = slot.get() else {

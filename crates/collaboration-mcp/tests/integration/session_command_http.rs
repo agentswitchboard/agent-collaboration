@@ -203,3 +203,56 @@ async fn the_local_owner_drives_an_unbound_session_through_every_command_tool() 
     .await;
     assert_eq!(range["kind"], "ok", "{range}");
 }
+
+#[tokio::test]
+async fn session_tools_require_the_served_read_version_before_lookup() {
+    use switchboard_session_calls::{FollowRequest, FollowStart, ReadContractVersion};
+    let rig = CommandRig::open(ReadTicketFixture::synced(2), None).await;
+    let owner = [local_owner(&rig)];
+    let current = ReadContractVersion::SERVED;
+    assert_eq!(current.get(), 2);
+    let follow = serde_json::to_value(FollowRequest {
+        address: rig.session.address().clone(),
+        start: FollowStart::BaselineAsOf { as_of: None },
+        max_bytes: (1_u32 << 20).try_into().expect("bytes"),
+        read_version: current,
+    })
+    .expect("follow");
+    let inspect = json!({"address":rig.session.address(),"readVersion":current});
+    let mut calls = every_tool_call(&rig);
+    calls.extend([
+        ("session_read_inspect", inspect.clone()),
+        ("session_read_follow", follow),
+    ]);
+    for (tool, mut body) in calls {
+        for version in [1, 99] {
+            body["readVersion"] = json!(version);
+            let mut missing = body.clone();
+            missing["address"]["sessionId"] = json!("missing");
+            for args in [&body, &missing] {
+                let response = rig
+                    .tool_request(tool, args, &owner)
+                    .send()
+                    .await
+                    .expect("POST");
+                let wire: Value =
+                    serde_json::from_str(&response.text().await.expect("body")).expect("RPC");
+                assert_eq!(
+                    wire,
+                    json!({"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"send readVersion 2"}}),
+                    "{tool}"
+                );
+            }
+        }
+    }
+    let (_, _, served) = rig.call("session_read_inspect", &inspect, &owner).await;
+    assert_eq!(served["kind"], "ok", "{served}");
+    let (_, _, reply) = rig
+        .call(
+            "session_command_submit",
+            &rename(&rig, 0x5201, "version two"),
+            &owner,
+        )
+        .await;
+    assert_eq!(reply["ending"]["kind"], "renamed", "{reply}");
+}

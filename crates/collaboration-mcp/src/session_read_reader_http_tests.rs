@@ -36,7 +36,7 @@ fn continuation(rig: &ReadRig, page: &Value) -> Value {
         },
         limit: 5.try_into().expect("limit"),
         max_bytes: (1_u32 << 20).try_into().expect("bytes"),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("continuation")
 }
@@ -127,7 +127,7 @@ async fn a_follow_the_authority_cannot_check_now_is_unavailable_not_refused() {
         address: rig.session.address().clone(),
         start: FollowStart::BaselineAsOf { as_of: None },
         max_bytes: (1_u32 << 20).try_into().expect("bytes"),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("follow request");
 

@@ -9,18 +9,13 @@ use crate::{
 };
 use acp_client_runtime::{McpHttpServer, ProviderModelPicker};
 use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
-use collaboration_central_tokio::test_support::start_session_link_fixture;
 use collaboration_contracts::DeliveryFuture;
-use collaboration_protocol::{
-    ConversationCreateRequest, ConversationOperationSettlement, ConversationOperationWaitOutput,
-    ConversationOperationWaitRequest, OperationId, ProviderIdentity, ProviderRequestedPolicy,
-    ProviderRequestedSettings, ProviderWorkingDirectory, RouterAccess, SessionRef,
-};
+use collaboration_protocol::{ProviderIdentity, RouterAccess, SessionRef};
 use collaboration_service::SessionMcpTokenRegistry;
 use router_clock::ManualClock;
 use serde_json::json;
 use std::sync::Arc;
-use switchboard_message_system::test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient};
+use switchboard_message_system::test_support::EPOCH;
 use switchboard_session_calls::{
     CommandAction as Action, CommandEnding as Ending, CommandRefusalCode as Reason, CommandRequest,
     CommandResponse, PromptPart, PromptSettings, ReadContractVersion,
@@ -34,9 +29,7 @@ use switchboard_session_ports::{
     test_support::{drive_grant, fixture_feed_epoch, workspace_ticket_reader},
 };
 use switchboard_session_read_service::{ReadSessionDirectory, RevocationGate};
-use switchboard_session_registration::{
-    LiveSessions, OperatorWorkspaceSelection, ProviderStartAuthority, StoredSessionReadDirectory,
-};
+use switchboard_session_registration::{LiveSessions, StoredSessionReadDirectory};
 use switchboard_session_store::{ProviderOperationStore, SharedSessionStore};
 use switchboard_session_store_contracts::ProviderRegistrationState;
 use tokio::sync::Mutex;
@@ -56,13 +49,40 @@ impl LiveSessionOwnershipCheck for NoPeer {
 #[derive(Clone, Copy)]
 enum Scenario {
     Fork,
+    LateFork,
+    RefusedFork,
+    DroppedLink,
+    HeldFork,
+    LateAgent,
+    HeldClose,
+    ArchiveOffline,
+    LostEnd,
+    SideTimeout,
+    SideShutdown,
+    SideEviction,
+    SideArchive,
+    SideStreaming,
+    CompactFailure,
     Archive,
+    InterruptedArchive,
     RefuseClose,
     Side,
 }
 #[path = "daily_driver_fixture.rs"]
 mod daily_driver_fixture;
+#[path = "daily_fault_cases.rs"]
+mod faults;
+#[path = "daily_side_cases.rs"]
+mod side_cases;
 use daily_driver_fixture::{reattach_at_seven, script};
+#[tokio::test]
+async fn timed_out_saved_fork_is_given_up_before_agent_discard() {
+    Box::pin(run(Scenario::LateFork)).await
+}
+#[tokio::test]
+async fn archive_reopens_after_erasure_and_retries_without_a_second_end() {
+    Box::pin(run(Scenario::InterruptedArchive)).await
+}
 #[tokio::test]
 async fn refused_close_is_not_reported_as_closed() {
     Box::pin(run(Scenario::RefuseClose)).await
@@ -82,48 +102,9 @@ async fn private_turn_uses_no_router_credentials_or_registration() {
 
 async fn run(scenario: Scenario) {
     let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
-    let central = start_session_link_fixture(clock.clone())
-        .await
-        .expect("central fixture");
-    let central_ref = &central;
-    let enrolled = EnrolledFixtureMac::enroll(
-        central.root_path(),
-        "daily-commands",
-        clock.clone(),
-        central.organization_id.as_str().parse().expect("org id"),
-        |machine| async move {
-            let (enrollment, token) = central_ref
-                .grant_machine(machine.as_str(), "019f0000-0000-7000-8000-00000000cf99")
-                .await
-                .expect("grant machine");
-            (
-                enrollment.parse().expect("enrollment id"),
-                switchboard_machine_enrollment::SecretValue::new(token).expect("secret"),
-            )
-        },
-    )
-    .await;
-    central
-        .allow_session_workspace(enrolled.address.machine_id.as_str())
-        .await
-        .expect("allow session workspace");
-    let dial = switchboard_central_link::DialAddress::test_loopback(
-        &central
-            .url(central.organization_id.as_str())
-            .replacen("http://", "ws://", 1),
-    )
-    .expect("loopback dial address");
-    let mac = enrolled
-        .start(
-            dial,
-            clock.clone(),
-            Arc::new(KnownRecipient(enrolled.address.session_id.clone())),
-            None,
-        )
-        .await;
-
-    let host_root = tempfile::tempdir().expect("host root");
-    let capture_path = host_root.path().join("acp-capture.jsonl");
+    let (mut central, enrolled, mac) = daily_driver_fixture::enroll(&clock).await;
+    let host_root = collaboration_central_tokio::test_support::socket_root().expect("host root");
+    let capture_path = host_root.path().join("a.jsonl");
     let binding = claude_binding(
         "019c0000-0000-7000-8000-00000000a001",
         "019c0000-0000-7000-8000-00000000a002",
@@ -202,70 +183,16 @@ async fn run(scenario: Scenario) {
     // Step 1: Bootstrap one registered live Parent session via Operator admission.
     let operator: ProviderIdentity =
         serde_json::from_value(json!({ "humanId": "bootstrap-operator" })).expect("operator");
-    let parent_op =
-        OperationId::try_from("019c0000-0000-7000-8000-00000000b001".to_owned()).expect("op");
-    std::fs::create_dir(host_root.path().join("additional")).unwrap();
-    let parent_req = ConversationCreateRequest {
-        operation_id: parent_op.clone(),
-        endpoint: binding.endpoint.clone(),
-        generation: None,
-        working_directory: ProviderWorkingDirectory::try_from(
-            host_root.path().display().to_string(),
-        )
-        .expect("cwd"),
-        created_by: operator.clone(),
-        approver: operator.clone(),
-        requested_policy: ProviderRequestedPolicy {
-            access: RouterAccess::WriteRestricted,
-        },
-        settings: Some(ProviderRequestedSettings {
-            mode: Some("plan".to_owned()),
-            ..Default::default()
-        }),
-        work_roots: vec![
-            host_root
-                .path()
-                .join("additional")
-                .display()
-                .to_string()
-                .try_into()
-                .unwrap(),
-        ],
-
-        target_machine_id: None,
-        full_access_approval_id: None,
-    };
     let workspace_id: collaboration_protocol::WorkspaceId =
         SESSION_WORKSPACE.parse().expect("workspace id");
-    let admitted_parent = supervisor
-        .services
-        .central_start_admission
-        .get()
-        .expect("registrar")
-        .admit_fixture_start(
-            parent_req,
-            ProviderStartAuthority::Operator {
-                workspace: OperatorWorkspaceSelection::Named(workspace_id.clone()),
-            },
-        )
-        .unwrap_or_else(|error| panic!("admit parent: {}", error.message()));
-    supervisor
-        .create_admitted(admitted_parent)
-        .await
-        .expect("create parent");
-    let parent_wait = supervisor
-        .wait(ConversationOperationWaitRequest {
-            operation_id: parent_op,
-            timeout_seconds: 15.try_into().expect("timeout"),
-        })
-        .await
-        .expect("wait parent");
-    let parent_session = match parent_wait.output {
-        ConversationOperationWaitOutput::Available {
-            settlement: ConversationOperationSettlement::Created { target, .. },
-        } => target,
-        other => panic!("expected parent Created settlement, got {other:?}"),
-    };
+    let parent_session = daily_driver_fixture::create_parent(
+        &supervisor,
+        binding.endpoint.clone(),
+        host_root.path(),
+        &operator,
+        &workspace_id,
+    )
+    .await;
     let parent_central_id = match store
         .lock()
         .await
@@ -342,7 +269,7 @@ async fn run(scenario: Scenario) {
         limits: CommandLimits::default(),
         steps: Arc::new(NoCommandSteps),
     });
-    let generation = if matches!(scenario, Scenario::Archive) {
+    let generation = if matches!(scenario, Scenario::Archive | Scenario::InterruptedArchive) {
         reattach_at_seven(&central, &credentials, &parent_central_id).await;
         workspace_ids::AttachmentGeneration::try_from(7_u64).unwrap()
     } else {
@@ -354,7 +281,7 @@ async fn run(scenario: Scenario) {
             session_id: session_id.clone(),
             attachment_generation: generation,
         },
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         request_id: writer.mint_event_id().as_str().parse().unwrap(),
         expires_at_ms: u64::MAX,
         sender_sequence: None,
@@ -365,13 +292,7 @@ async fn run(scenario: Scenario) {
         CommandResponse::Answered { ending, .. } => ending,
         other => panic!("{other:?}"),
     };
-    let frames = || {
-        std::fs::read_to_string(&capture_path)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>()
-    };
+    let frames = || daily_driver_fixture::frames(&capture_path);
     match scenario {
         Scenario::Fork => {
             let request = command(Action::ForkSession { cut_item_id: None });
@@ -423,7 +344,7 @@ async fn run(scenario: Scenario) {
                     .unwrap()
                     .unwrap()
                     .central_session_id,
-                Some(child.central_session_id)
+                Some(child.central_session_id.clone())
             );
             let child_record = directory
                 .saved_session(&child.session_id)
@@ -434,48 +355,38 @@ async fn run(scenario: Scenario) {
                 child_record.requested_policy.access,
                 RouterAccess::WriteRestricted
             );
-            let wire = frames();
-            assert_eq!(wire.len(), 2);
-            let tokens = |i: usize| {
-                wire[i]["params"]["mcpServers"][0]["headers"][0]["value"]
-                    .as_str()
-                    .unwrap()
-            };
-            assert!(tokens(0) != tokens(1));
-            let mut prompt = command(Action::AutoPrompt {
-                parts: vec![PromptPart::Text {
-                    text: "next".into(),
-                }],
-                settings: PromptSettings::unchanged(),
-            });
-            prompt.address.session_id = child.session_id;
-            let placed = send(prompt).await;
-            let restored = frames();
-            for frame in [&restored[1], &restored[2]] {
-                assert_eq!(frame["params"]["_meta"]["codexRouter"]["startMode"], "auto");
-                assert!(
-                    frame["params"]["additionalDirectories"]
-                        .as_array()
-                        .is_some_and(|paths| paths
-                            .iter()
-                            .any(|path| path.as_str().is_some_and(|p| p.ends_with("/additional"))))
-                );
-            }
-            assert!(
-                restored[2]["params"]["mcpServers"][0]["headers"][0]["value"]
-                    .as_str()
-                    .is_some_and(|value| !value.is_empty() && value != tokens(0))
-            );
-            assert!(matches!(placed, Ending::Started { .. }), "{placed:?}");
-            assert_eq!(
-                frames()
-                    .iter()
-                    .filter(|f| f["method"] == "session/prompt")
-                    .count(),
-                1
-            );
+            faults::check_child(
+                &central,
+                &child.central_session_id,
+                &mcp_tokens,
+                &capture_path,
+                None,
+            )
+            .await;
+            daily_driver_fixture::prompt_fork(
+                &capture_path,
+                &service,
+                &driver,
+                command(Action::AutoPrompt {
+                    parts: vec![PromptPart::Text {
+                        text: "next".into(),
+                    }],
+                    settings: PromptSettings::unchanged(),
+                }),
+                child.session_id,
+            )
+            .await;
+            faults::check_child(
+                &central,
+                &child.central_session_id,
+                &mcp_tokens,
+                &capture_path,
+                Some(&child_record.target),
+            )
+            .await;
+            faults::pinned_parent(&supervisor, &directory, &session_id).await;
         }
-        Scenario::Archive | Scenario::RefuseClose => {
+        Scenario::Archive | Scenario::InterruptedArchive | Scenario::RefuseClose => {
             let socket =
                 tokio::net::UnixListener::bind(capture_path.with_extension("sock")).unwrap();
             let close = send(command(Action::CloseSession));
@@ -502,6 +413,62 @@ async fn run(scenario: Scenario) {
             assert!(matches!(closed, Ending::Closed { .. }), "{closed:?}");
             assert!(directory.locate(&session_id).await.is_some());
             let request = command(Action::ArchiveSession);
+            if matches!(scenario, Scenario::InterruptedArchive) {
+                let slot = supervisor.registration_slot();
+                let registrar = slot.get().unwrap();
+                let (deleted, _release) = registrar.hold_after_credential_delete_for_test();
+                tokio::select! {
+                    result = send(request.clone()) => panic!("archive returned before the cut: {result:?}"),
+                    arrived = deleted => arrived.unwrap(),
+                }
+                supervisor.shutdown().await.unwrap();
+                daily_driver_fixture::reopen_after_erasure(
+                    host_root.path(),
+                    &store,
+                    &credentials,
+                    &parent_session,
+                    &parent_central_id,
+                )
+                .await;
+                let restarted = switchboard_session_registration::ProviderSessionRegistration::new(
+                    mac.system.central_calls(),
+                    custody,
+                    store.clone(),
+                    credentials.clone(),
+                    clock.clone(),
+                    None,
+                );
+                daily_driver_fixture::recover_archive(
+                    &restarted,
+                    mac.system.status(),
+                    &parent_session,
+                )
+                .await;
+                assert!(matches!(
+                    store
+                        .lock()
+                        .await
+                        .provider_registration_state(&parent_session)
+                        .await
+                        .unwrap(),
+                    Some(ProviderRegistrationState::Ended { .. })
+                ));
+                assert_eq!(
+                    directory
+                        .history(&session_id)
+                        .await
+                        .unwrap()
+                        .attachment_generation
+                        .get(),
+                    7
+                );
+                let retry = send(request).await;
+                assert!(matches!(retry, Ending::Archived { .. }), "{retry:?}");
+                assert_eq!(registrar.end_calls_for_test(), 1);
+                assert_eq!(restarted.end_calls_for_test(), 0);
+                let _ = mac.system.close().await;
+                return;
+            }
             let archived = send(request.clone()).await;
             assert!(matches!(archived, Ending::Archived { .. }), "{archived:?}");
             assert!(directory.locate(&session_id).await.is_none());
@@ -522,19 +489,25 @@ async fn run(scenario: Scenario) {
                     switchboard_session_calls::RequestStatusRequest {
                         address: request.address,
                         request_id: request.request_id,
-                        read_version: ReadContractVersion::FIRST,
+                        read_version: ReadContractVersion::SERVED,
                     },
                 )
                 .await;
             assert!(matches!(
                 status,
                 switchboard_session_calls::RequestStatusResponse::Answered {
-                    outcome: switchboard_session_calls::RequestStatusOutcome::Archived { .. },
+                    outcome: switchboard_session_calls::RequestStatusOutcome::OnRecord {
+                        standing: switchboard_session_calls::RequestStanding::Ended,
+                        refusal: None,
+                        ..
+                    },
                     ..
                 }
             ));
         }
         Scenario::Side => {
+            let socket =
+                tokio::net::UnixListener::bind(capture_path.with_extension("sock")).unwrap();
             let request = command(Action::SideChat {
                 question: "private question".into(),
                 side_chat_id: None,
@@ -581,6 +554,8 @@ async fn run(scenario: Scenario) {
                 send(command(Action::CloseSideChat { side_chat_id })).await,
                 Ending::SideChatClosed { .. }
             ));
+            drop(socket.accept().await.unwrap());
+            assert_eq!(frames().last().unwrap()["method"], "session/close");
             assert_eq!(
                 store
                     .lock()
@@ -591,6 +566,25 @@ async fn run(scenario: Scenario) {
                     .len(),
                 1
             );
+        }
+        _ => {
+            let mut case = faults::Case {
+                central: &mut central,
+                mac: &mac,
+                clock: &clock,
+                store: &store,
+                credentials: &credentials,
+                parent: &parent_session,
+                directory: &directory,
+                path: &capture_path,
+                supervisor: &supervisor,
+                service: &service,
+                writer: &writer,
+                driver: &driver,
+                key: &key,
+                command: &command,
+            };
+            Box::pin(case.check(scenario)).await;
         }
     }
     assert!(!capture_path.with_extension("error").exists());

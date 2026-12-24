@@ -424,7 +424,7 @@ impl Rig {
     ) -> CommandRequest {
         CommandRequest {
             address: session.address.clone(),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
             request_id: request_id.clone(),
             display_alias: Some(format!("row-{request_id}")),
             sender_sequence: None,
@@ -464,7 +464,7 @@ impl Rig {
                 principal,
                 RequestStatusRequest {
                     address: session.address.clone(),
-                    read_version: ReadContractVersion::FIRST,
+                    read_version: ReadContractVersion::SERVED,
                     request_id: request_id.clone(),
                 },
             )

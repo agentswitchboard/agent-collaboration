@@ -124,11 +124,22 @@ async fn ask(
                 if notification.method()!="session/update"{continue}
                 let event=serde_json::from_value::<SessionNotification>(notification.params().clone()).ok()?;
                 if let SessionUpdate::AgentMessageChunk(chunk)=event.update && let ContentBlock::Text(block)=chunk.content{
-                    if output.len()+block.text.len()>128*1024{return None}
-                    output.push_str(&block.text);
+                    append_answer(&mut output,&block.text)?;
                 }
             }
             answer=&mut prompt=>return (answer.ok()?.stop_reason==StopReason::EndTurn).then_some(output)
         }
     }
 }
+
+fn append_answer(output: &mut String, chunk: &str) -> Option<()> {
+    if chunk.len() > (128 * 1024_usize).saturating_sub(output.len()) {
+        return None;
+    }
+    output.push_str(chunk);
+    Some(())
+}
+
+#[cfg(test)]
+#[path = "private_conversation_test.rs"]
+mod tests;

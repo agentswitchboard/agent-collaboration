@@ -143,7 +143,7 @@ fn live_address(stack: &V10Stack, target: &SessionRef) -> workspace_ids::Session
 async fn readiness_of(stack: &V10Stack, ticket: &str, target: &SessionRef) -> serde_json::Value {
     let request = serde_json::to_value(switchboard_session_calls::InspectRequest {
         address: live_address(stack, target),
-        read_version: switchboard_session_calls::ReadContractVersion::FIRST,
+        read_version: switchboard_session_calls::ReadContractVersion::SERVED,
     })
     .expect("inspect request");
     stack
@@ -202,7 +202,7 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
     let address_json = serde_json::to_value(&address).expect("address");
     let inspect_request = serde_json::to_value(InspectRequest {
         address: address.clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("inspect request");
     let readiness = |answer: Value| answer["body"]["readiness"].clone();
@@ -232,7 +232,7 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
             as_of: 0_u64.into(),
         },
         max_bytes: (1_u32 << 20).try_into().expect("bytes"),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("drain follow request");
     drain_request["address"] = address_json.clone();
@@ -354,7 +354,7 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
         address,
         start: FollowStart::BaselineAsOf { as_of: None },
         max_bytes: (1_u32 << 20).try_into().expect("bytes"),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("follow request");
     follow["address"] = address_json;
@@ -465,7 +465,7 @@ async fn real_positions_from_a_run_before_a_restart_or_another_session_start_aga
             address: live_address(&stack, &first),
             start: FollowStart::BaselineAsOf { as_of: None },
             max_bytes: (1_u32 << 20).try_into().expect("bytes"),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
         })
         .expect("follow request");
         request["start"] = json!({"kind": "afterPosition", "position": position});

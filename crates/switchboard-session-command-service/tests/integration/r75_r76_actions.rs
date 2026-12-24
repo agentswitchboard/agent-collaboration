@@ -324,3 +324,43 @@ async fn a_fork_whose_answer_is_lost_is_unknown_and_never_retried() {
         "nothing registered or shown"
     );
 }
+
+#[tokio::test]
+async fn the_fork_deadline_includes_binding_the_child_log_after_the_agent_answers() {
+    use crate::support::made_up_agent::CallHold;
+    use std::sync::Arc;
+
+    let rig = Rig::open().await;
+    let sender = driver(person(1), &workspace(1));
+    let session = rig.add_session("deadline", Some(&workspace(1))).await;
+    rig.agent.script_fork(ForkOutcome::Forked {
+        child_session_id: "late-binding".parse().expect("child"),
+    });
+    let hold = Arc::new(CallHold::default());
+    *rig.central.fork_binding_hold.lock().expect("binding") = Some(hold.clone());
+    let request = rig.command(&session, &rig.new_request_id(), fork());
+    let (answer, ()) = tokio::join!(rig.ending(&sender, request.clone()), async {
+        hold.arrived().await;
+        rig.clock
+            .advance(std::time::Duration::from_secs(60))
+            .expect("advance");
+    });
+    assert!(matches!(answer, CommandEnding::MayHaveHappened { .. }));
+    assert_eq!(rig.ending(&sender, request).await, answer);
+    assert_eq!(rig.agent.forks(), 1);
+}
+
+#[tokio::test]
+async fn connection_lost_before_send_is_uncertain_and_never_reissues_the_fork() {
+    let rig = Rig::open().await;
+    let sender = driver(person(1), &workspace(1));
+    let session = rig.add_session("disconnected", Some(&workspace(1))).await;
+    rig.agent.set_capabilities(true, true);
+    rig.agent.disconnect();
+    let request = rig.command(&session, &rig.new_request_id(), fork());
+    let answer = rig.ending(&sender, request.clone()).await;
+    assert!(matches!(answer, CommandEnding::MayHaveHappened { .. }));
+    assert_eq!(rig.ending(&sender, request).await, answer);
+    assert_eq!(rig.agent.forks(), 0);
+    assert!(rig.central.registrations().is_empty());
+}

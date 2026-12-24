@@ -366,6 +366,30 @@ async fn archive_reopens_generation_seven_for_scoped_history_only() -> TestResul
     store
         .save_provider_registration(&record.target, &attachment, &binding, 20)
         .await?;
+    let mut wrong = attachment.clone();
+    wrong.workspace_id = "019abcde-f001-7a23-8b45-6789abcdef25".parse()?;
+    assert!(matches!(
+        store
+            .save_attachment_generation(
+                &record.target,
+                &wrong,
+                &binding.central_session_id,
+                generation,
+                21
+            )
+            .await,
+        Err(ProviderOperationStoreError::TransitionConflict)
+    ));
+    store
+        .save_attachment_generation(
+            &record.target,
+            &attachment,
+            &binding.central_session_id,
+            generation,
+            22,
+        )
+        .await?;
+    assert!(store.archived_session(&id).await?.is_none());
     let ending = ProviderSessionEnding::Settled {
         central_session_id: binding.central_session_id,
         settlement: StoredSessionSettlement::Ended {
@@ -375,7 +399,7 @@ async fn archive_reopens_generation_seven_for_scoped_history_only() -> TestResul
     };
     assert!(
         store
-            .settle_at_generation(&record.target, &attachment, &ending, Some(generation), 25)
+            .settle_provider_registration(&record.target, &attachment, &ending, 25)
             .await?
     );
     store.close().await?;

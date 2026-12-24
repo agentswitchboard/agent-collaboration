@@ -58,20 +58,18 @@ pub(super) enum FixtureAgent {
     /// prompt's turn runs until `<receipt>.release`; later prompts end at once; a cancel ends
     /// the running turn as cancelled. It never echoes the user message back.
     Steering,
+    Cursor,
     /// The same agent with `no-steering`: it advertises no steering.
     NoSteering,
     /// `antigravity-acp-agent.ts reactive`: steers by a concurrent second `session/prompt`, as
     /// `agy acp` does. Its first prompt's turn runs until `<receipt>.release`. It never echoes
     /// the user message back.
     Antigravity,
-    /// `scripted-acp-agent.ts` playing one prompt's turn: it holds the turn's output until the
-    /// rig signals it over [`Rig::output_signal_path`], then answers and ends the turn. With
-    /// `echo_prompt` it first echoes that text back as a `user_message_chunk`, as real agents
-    /// do. It records no frames.
-    HeldOutput { echo_prompt: Option<&'static str> },
+    HeldOutput {
+        echo_prompt: Option<&'static str>,
+    },
 }
 
-/// Where a [`FixtureAgent::HeldOutput`] agent waits to be told to output.
 fn output_signal_path(receipt: &Path) -> PathBuf {
     receipt.with_file_name("output.sock")
 }
@@ -86,14 +84,21 @@ impl FixtureAgent {
     ) {
         let receipt = receipt.display().to_string();
         match self {
-            Self::Steering | Self::NoSteering => {
+            Self::Steering | Self::NoSteering | Self::Cursor => {
                 let mut arguments = vec!["send-race".to_owned(), receipt];
+                if matches!(self, Self::Cursor) {
+                    arguments.push("cursor-login".into());
+                }
                 if matches!(self, Self::NoSteering) {
                     arguments.push("no-steering".to_owned());
                 }
                 (
                     provider_fixture_launch::launch("provider-steering-agent.ts", arguments),
-                    Arc::new(acp_provider_adapters::StandardAcpBehavior),
+                    if matches!(self, Self::Cursor) {
+                        Arc::new(acp_provider_adapters::CursorAcpBehavior)
+                    } else {
+                        Arc::new(acp_provider_adapters::StandardAcpBehavior)
+                    },
                 )
             }
             Self::Antigravity => (

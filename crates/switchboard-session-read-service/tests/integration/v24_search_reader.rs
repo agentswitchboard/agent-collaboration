@@ -37,7 +37,7 @@ async fn search(
                 machine_id,
                 selector,
                 limit: limit(10),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await
@@ -240,7 +240,7 @@ async fn around(
                 },
                 limit: limit(3),
                 max_bytes: limit(1 << 20),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await

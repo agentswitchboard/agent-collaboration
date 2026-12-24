@@ -490,7 +490,7 @@ pub async fn newest_page(
                 selector: PageSelector::Newest,
                 limit: limit(count),
                 max_bytes: limit(1 << 20),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await

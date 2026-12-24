@@ -63,7 +63,7 @@ impl EndingSessions {
                 selector,
                 limit: limit(5),
                 max_bytes: limit(1_000),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             };
             (
                 what,
@@ -169,7 +169,7 @@ async fn an_addressed_deadline_ending_after_an_advance_is_refused() {
                     &reader,
                     InspectRequest {
                         address,
-                        read_version: ReadContractVersion::FIRST,
+                        read_version: ReadContractVersion::SERVED,
                     },
                 )
                 .await

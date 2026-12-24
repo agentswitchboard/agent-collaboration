@@ -27,7 +27,7 @@ async fn a_central_issued_ticket_drives_a_workspace_session_through_the_host() {
 
     let rename = serde_json::to_value(CommandRequest {
         address: address.clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         request_id: RENAME_REQUEST.parse().expect("request id"),
         display_alias: None,
         sender_sequence: None,
@@ -52,7 +52,7 @@ async fn a_central_issued_ticket_drives_a_workspace_session_through_the_host() {
 
     let status = serde_json::to_value(RequestStatusRequest {
         address: address.clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         request_id: RENAME_REQUEST.parse().expect("request id"),
     })
     .expect("status request");
@@ -69,7 +69,7 @@ async fn a_central_issued_ticket_drives_a_workspace_session_through_the_host() {
 
     let range = serde_json::to_value(BodyRangeRequest {
         address,
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         blob_id: "019f0000-0000-7000-8000-00000000b10b"
             .parse()
             .expect("blob id"),

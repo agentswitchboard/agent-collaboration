@@ -19,11 +19,11 @@ impl ProviderSessionRegistration {
         &self,
         target: &SessionRef,
         attachment: &ProviderRegistrationAttachment,
-        registration: Result<(), RegisterFailure>,
+        registration: Result<workspace_ids::CentralSessionId, RegisterFailure>,
         stopped: &CancellationToken,
-    ) -> Result<(), RegistrationFailure> {
+    ) -> Result<workspace_ids::CentralSessionId, RegistrationFailure> {
         let duty = match registration {
-            Ok(()) => return Ok(()),
+            Ok(id) => return Ok(id),
             Err(RegisterFailure::Refused(failure)) => return Err(failure),
             Err(RegisterFailure::KeyUnavailableBeforeSend) => {
                 return Err(RegistrationFailure::Store);
@@ -58,7 +58,7 @@ impl ProviderSessionRegistration {
                             .reopen_session_credential_by_central_id(&expected.central_session_id)
                             .await;
                         match cred {
-                            Ok(Some(_)) => return Ok(()),
+                            Ok(Some(_)) => return Ok(expected.central_session_id),
                             Ok(None) => {
                                 break RegistrationEndDuty::UncommittedBinding(
                                     expected.central_session_id,
@@ -89,7 +89,7 @@ impl ProviderSessionRegistration {
         Err(failure)
     }
 
-    async fn finish_live_end(
+    pub(super) async fn finish_live_end(
         &self,
         target: &SessionRef,
         attachment: &ProviderRegistrationAttachment,

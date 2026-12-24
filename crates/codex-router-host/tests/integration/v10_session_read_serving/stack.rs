@@ -569,7 +569,7 @@ impl V10Stack {
     pub(super) async fn inspect(&self, credential: Option<&str>) -> ReadAnswer {
         let request = InspectRequest {
             address: self.address(),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
         };
         self.reader
             .call(

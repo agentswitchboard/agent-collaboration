@@ -216,6 +216,8 @@ for (;;) {
   const request = await agent.readRequest();
   if (!request) break;
   const params = request.params;
+  if (dailyCommands && String(request.method).startsWith("session/"))
+    appendFileSync(receipt, `${JSON.stringify({ method: request.method, sessionId: field(params, "sessionId") })}\n`);
   if (dailyCommands && request.method === "session/fork") {
     const parent = knownSessions.get(readSessionText(params, "sessionId") ?? "");
     if (!parent || parent.cwd !== readSessionText(params, "cwd")) {
@@ -447,6 +449,14 @@ for (;;) {
         throw new Error("admitted fixture Session prompt missing");
       for (const content of prompt)
         session.history.push({ sessionUpdate: "user_message_chunk", content });
+    }
+    if (dailyCommands && typeof text === "string" && text.endsWith("Question: privatequestioncanary")) {
+      publishUpdate(
+        { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "privateanswercanary" } },
+        sessionId,
+      );
+      agent.endTurn(request);
+      continue;
     }
     if (text === "hold") {
       held = request;

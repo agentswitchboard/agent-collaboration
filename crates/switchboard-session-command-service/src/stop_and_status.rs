@@ -235,6 +235,10 @@ impl CommandCore {
                 refusal: receipt.refusal,
             });
         }
+        if state.archived || admitted.archived {
+            // An archive cannot acquire a retirement event for an unknown request.
+            return Some(RequestStatusOutcome::CannotTellYet);
+        }
         // No receipt: "not admitted" only after reading the log to its confirmed end with
         // recording not behind, and only once the retirement itself is flushed.
         if self.writer.recording_health(&admitted.log_key).is_behind() {

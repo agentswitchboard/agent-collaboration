@@ -206,7 +206,6 @@ wire_string_enum! {
 wire_enum! {
     /// One of the four honest answers (R62). Unreachable is the asker's own: no answer came.
     pub enum RequestStatusOutcome {
-        Archived { event_number: u64 },
         /// The receipt's event number and the request's state. A claim with nothing after it
         /// reads as `may_have_happened`; placed never reads as ran.
         OnRecord {

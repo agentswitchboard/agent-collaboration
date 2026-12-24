@@ -66,6 +66,7 @@ enum ProviderCommand {
     Fork(
         Box<switchboard_harness_contracts::ForkOpening>,
         tokio::sync::oneshot::Sender<switchboard_harness_contracts::ForkReply>,
+        tokio::sync::oneshot::Receiver<()>,
     ),
     Discard(String, tokio::sync::oneshot::Sender<()>),
     Private(

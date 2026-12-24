@@ -148,7 +148,7 @@ impl RouterRun {
                 session_id: READ_SESSION.parse().unwrap(),
                 attachment_generation: AttachmentGeneration::INITIAL,
             },
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
             request_id: request_id.parse().unwrap(),
             display_alias: None,
             sender_sequence: None,

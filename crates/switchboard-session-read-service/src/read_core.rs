@@ -58,7 +58,7 @@ pub(crate) struct ReadCore {
 
 /// The read contract versions this Router serves.
 pub(crate) fn serves(version: ReadContractVersion) -> bool {
-    version == ReadContractVersion::FIRST
+    version == ReadContractVersion::SERVED
 }
 
 /// A session-targeted call that ended without a body.

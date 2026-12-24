@@ -134,8 +134,8 @@ impl CommandCore {
             .agent
             .live_state(&admitted.log_key)
             .await
-            .is_some_and(|live| live.capabilities.fork);
-        if !can_fork {
+            .map(|live| live.capabilities.fork);
+        if can_fork == Some(false) {
             return self
                 .refuse(
                     admitted,
@@ -177,9 +177,6 @@ impl CommandCore {
         };
         self.step(CommandStep::ClaimFlushed);
         let claim_number = claim.last().copied().unwrap_or_default();
-        let may_have_happened = CommandEnding::MayHaveHappened {
-            event_number: claim_number,
-        };
         // Check 2 (R70) once more right before the agent is asked: the claim's save may have
         // outlasted the sender's permission.
         if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
@@ -192,6 +189,33 @@ impl CommandCore {
                 .await;
         }
         drop(guard);
+        if can_fork.is_none() {
+            return CommandEnding::MayHaveHappened {
+                event_number: claim_number,
+            };
+        }
+        // One deadline covers the agent, registration and the local receipt.
+        router_clock::timeout(
+            self.clock.as_ref(),
+            std::time::Duration::from_secs(60),
+            self.run_claimed_fork(admitted, request_id, cut, claim_number),
+        )
+        .await
+        .unwrap_or(CommandEnding::MayHaveHappened {
+            event_number: claim_number,
+        })
+    }
+
+    async fn run_claimed_fork(
+        &self,
+        admitted: &Admitted,
+        request_id: &str,
+        cut: Option<&ItemId>,
+        claim_number: u64,
+    ) -> CommandEnding {
+        let may_have_happened = CommandEnding::MayHaveHappened {
+            event_number: claim_number,
+        };
         let child_session_id = match self
             .agent
             .fork_session(&admitted.person, &admitted.log_key, cut)

@@ -45,7 +45,7 @@ fn page_request(stack: &V10Stack) -> Value {
         selector: PageSelector::Newest,
         limit: 5.try_into().expect("limit"),
         max_bytes: (1_u32 << 20).try_into().expect("bytes"),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("page request")
 }
@@ -55,7 +55,7 @@ fn follow_request(stack: &V10Stack, start: FollowStart) -> Value {
         address: stack.address(),
         start,
         max_bytes: (1_u32 << 20).try_into().expect("bytes"),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("follow request")
 }

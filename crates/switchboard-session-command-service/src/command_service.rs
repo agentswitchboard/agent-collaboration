@@ -532,23 +532,6 @@ impl SessionCommandPort for SessionCommandService {
         };
         let owner = self.core.owner(&admitted.log_key);
         let mut state = owner.lock().await;
-        if state.archived || admitted.archived {
-            let id = request.request_id.as_str();
-            if let Ok(Some(receipt)) = self.core.writer.receipt(&admitted.log_key, id).await
-                && receipt.sender_person_id == admitted.person.as_str()
-                && let Ok(events) = self.core.writer.request_events(&admitted.log_key, id).await
-                && let Some(CommandEnding::Archived { event_number }) =
-                    saved_answer(&events, &[], None)
-            {
-                return RequestStatusResponse::Answered {
-                    address: request.address,
-                    outcome: switchboard_session_calls::RequestStatusOutcome::Archived {
-                        event_number,
-                    },
-                };
-            }
-            return RequestStatusResponse::Refused;
-        }
         match self
             .core
             .request_status(&mut state, &admitted, request.request_id.as_str())

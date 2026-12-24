@@ -285,7 +285,7 @@ impl OneSessionReader {
             selector: PageSelector::Newest,
             limit: 5.try_into()?,
             max_bytes: (1_u32 << 20).try_into()?,
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
         })
     }
 
@@ -324,7 +324,7 @@ impl OneSessionReader {
                         as_of: body.as_of,
                     },
                     max_bytes: (1_u32 << 22).try_into()?,
-                    read_version: ReadContractVersion::FIRST,
+                    read_version: ReadContractVersion::SERVED,
                 },
             )
             .await;

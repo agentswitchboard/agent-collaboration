@@ -1,10 +1,6 @@
-//! V23 (R37, D22, D39): live text is coalesced, never saved, and joins without a loss or a
-//! repeat. One reader follows from before the item opened; a second joins mid-item after a
-//! page while text arrives before, inside and after its join. Both rebuild exactly the source
-//! text under the right item and part, the page never shows text in progress, and the finish
-//! carries the whole body. A running tool's output keeps its newest 16 KiB, for a reader
-//! attached throughout and one joining after the cap. Saves of other items, and approval waits
-//! naming the still-open item, never send an open part's text ahead of its cadence.
+//! V23 (R37, D22, D39): live text coalesces without being saved. Readers joining
+//! at different times reconstruct each part once, with a 16 KiB tool window.
+//! Neither saves nor approval waits may advance the live text cadence.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,7 +42,7 @@ async fn follow_after(
                     as_of: as_of.into(),
                 },
                 max_bytes: limit(1 << 20),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await

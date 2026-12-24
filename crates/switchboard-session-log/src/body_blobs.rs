@@ -56,7 +56,7 @@ pub(crate) async fn insert_body(
         return Ok(false);
     };
     sqlx::query(
-        "INSERT INTO session_body_blobs (blob_id, session_log_id, request_id, sha256_hex, media_type, name, \
+        "INSERT INTO session_body_blobs (blob_id, session_log_id, request_id, body_digest_hex, media_type, name, \
          full_bytes, is_text, body, released, created_at, updated_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
     )

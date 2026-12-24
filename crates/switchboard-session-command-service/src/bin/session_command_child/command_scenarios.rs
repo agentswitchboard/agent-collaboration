@@ -50,7 +50,7 @@ pub(super) async fn ask(
                 sender,
                 RequestStatusRequest {
                     address: address.clone(),
-                    read_version: ReadContractVersion::FIRST,
+                    read_version: ReadContractVersion::SERVED,
                     request_id: request_id(1),
                 },
             )
@@ -77,7 +77,7 @@ pub(super) async fn stage(
             sender,
             BeginStageRequest {
                 address: address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 request_id: request_id(1),
                 display_alias: None,
                 sender_sequence: None,
@@ -101,7 +101,7 @@ pub(super) async fn stage(
             sender,
             AppendStagePieceRequest {
                 address: address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id: stage_id.clone(),
                 offset: 0,
                 piece: BODY.into(),
@@ -113,7 +113,7 @@ pub(super) async fn stage(
             sender,
             FinalizeStageRequest {
                 address: address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id,
             },
         )

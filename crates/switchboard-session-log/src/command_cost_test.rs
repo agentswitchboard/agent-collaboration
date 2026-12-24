@@ -102,7 +102,7 @@ async fn command_cost_is_bounded_by_visible_results() {
             .expect("seed");
         let head = store.head(&key).await.expect("head").expect("session");
         assert_eq!(head.newest_event_number, n * 3 + 3);
-        sqlx::query("INSERT INTO session_body_blobs (blob_id,session_log_id,request_id,sha256_hex,media_type,name,full_bytes,is_text,body,released,created_at,updated_at,private_answer)
+        sqlx::query("INSERT INTO session_body_blobs (blob_id,session_log_id,request_id,body_digest_hex,media_type,name,full_bytes,is_text,body,released,created_at,updated_at,private_answer)
             SELECT receipt_row_id,session_log_id,request_id,?,'text/markdown','',1,0,x'61',0,1,1,1 FROM session_command_receipts WHERE request_id<>?")
             .bind(&digest).bind(&request).execute(&mut store.connection).await.expect("other answers");
         let window = PlaceWindow::Older {

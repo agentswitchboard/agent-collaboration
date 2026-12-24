@@ -34,7 +34,7 @@ async fn begin(
             principal,
             BeginStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 request_id: request_id.clone(),
                 display_alias: Some("row-big".into()),
                 sender_sequence: None,
@@ -69,7 +69,7 @@ async fn append(
             principal,
             AppendStagePieceRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id: stage_id.clone(),
                 offset,
                 piece: piece.to_owned(),
@@ -90,7 +90,7 @@ async fn finalize(
             principal,
             FinalizeStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id: stage_id.clone(),
             },
         )
@@ -175,7 +175,7 @@ async fn a_body_is_read_by_range_by_a_reader_and_refused_to_anyone_else() {
     let range = |principal: VerifiedReadPrincipal| {
         let request = BodyRangeRequest {
             address: session.address.clone(),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
             blob_id: blob_id.parse().expect("blob id"),
             offset: 2,
             max_bytes: NonZeroU32::new(6).expect("positive"),

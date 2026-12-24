@@ -120,7 +120,7 @@ async fn a_160_workspace_ticket_reads_a_page_through_the_tailscale_authority() {
 
 /// R43: a caller who may not read the session learns nothing. No credential, another person's
 /// ticket, a nonexistent session, the old three-part address at the top and nested inside a
-/// follow position, malformed arguments, an unserved read version and a token one byte over
+/// follow position, malformed arguments and a token one byte over
 /// the cap are all the same status, content type and bytes for the same request id.
 #[tokio::test]
 async fn every_refused_read_is_the_same_bytes() {
@@ -133,8 +133,6 @@ async fn every_refused_read_is_the_same_bytes() {
     nonexistent["address"]["sessionId"] = json!("no-such-session");
     let mut three_part = page.clone();
     three_part["address"]["endpointId"] = json!("claude-local");
-    let mut unserved = page.clone();
-    unserved["readVersion"] = json!(99);
     let mut malformed = page.clone();
     malformed["limit"] = json!("five");
     let cases: Vec<RefusalCase<'_>> = vec![
@@ -147,7 +145,6 @@ async fn every_refused_read_is_the_same_bytes() {
         ("over the cap", page.clone(), vec![ticket(&over_cap)]),
         ("nonexistent", nonexistent, vec![ticket(&owner)]),
         ("three-part address", three_part, vec![ticket(&owner)]),
-        ("unserved version", unserved, vec![ticket(&owner)]),
         ("malformed", malformed, vec![ticket(&owner)]),
     ];
     let mut answers = Vec::new();
@@ -173,7 +170,7 @@ async fn every_refused_read_is_the_same_bytes() {
             address: rig.session.address().clone(),
             start: FollowStart::BaselineAsOf { as_of: None },
             max_bytes: (1_u32 << 20).try_into().expect("bytes"),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
         })
         .expect("follow request");
         arguments["start"] = start;
@@ -352,7 +349,7 @@ async fn a_follow_streams_frames_and_ends_refused_when_its_workspace_is_revoked(
         address: rig.session.address().clone(),
         start: FollowStart::BaselineAsOf { as_of: None },
         max_bytes: (1_u32 << 20).try_into().expect("bytes"),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("follow request");
     let response = rig
@@ -506,7 +503,7 @@ async fn daemon_session_accepts_only_ticket_posts_and_reader_close_and_cuts_off_
         address: rig.session.address().clone(),
         start: FollowStart::BaselineAsOf { as_of: None },
         max_bytes: (1_u32 << 20).try_into().unwrap(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .unwrap();
     let mut follow = post("session_read_follow", &args).await.unwrap();

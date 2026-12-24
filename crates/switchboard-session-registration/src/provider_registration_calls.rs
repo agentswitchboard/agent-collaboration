@@ -40,7 +40,7 @@ impl ProviderSessionRegistration {
         launch: ProviderRegistrationLaunch,
         creator: SessionCreator,
         attempt: RegistrationAttempt<'_>,
-    ) -> Result<(), RegisterFailure> {
+    ) -> Result<workspace_ids::CentralSessionId, RegisterFailure> {
         let initial = matches!(attempt, RegistrationAttempt::Initial(_));
         let agent_session_id: workspace_ids::SessionId = String::from(target.session_id.clone())
             .try_into()
@@ -235,7 +235,7 @@ impl ProviderSessionRegistration {
         {
             self.local_records
                 .record_registered(target, attachment, &binding.central_session_id);
-            return Ok(());
+            return Ok(central_id);
         }
         match store.reopen_registration_state(target).await {
             Ok(state) => match save_disposition(state, attachment, &binding) {
@@ -245,7 +245,7 @@ impl ProviderSessionRegistration {
                         attachment,
                         &binding.central_session_id,
                     );
-                    return Ok(());
+                    return Ok(central_id);
                 }
                 SaveDisposition::Other => {
                     drop(store);
@@ -421,17 +421,13 @@ impl ProviderSessionRegistration {
         if !attachment_uses_link(attachment, link) {
             return Err(RegistrationFailure::LinkChanged);
         }
-        let archive = match (&end_target, &cause) {
-            (
-                EndSessionTarget::CentralId {
-                    session_id,
-                    attachment_generation,
-                },
-                RouterEndCause::EndedForGood {},
-            ) => Some((session_id.clone(), *attachment_generation)),
-            _ => None,
+        let expected_id = match &end_target {
+            EndSessionTarget::CentralId { session_id, .. } => Some(session_id.clone()),
+            EndSessionTarget::Address { .. } => None,
         };
-        let by_address = matches!(&end_target, EndSessionTarget::Address { .. });
+        #[cfg(any(test, feature = "test-support"))]
+        self.end_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let result = self
             .calls
             .call_on::<EndFleetSessionRpc>(
@@ -444,6 +440,8 @@ impl ProviderSessionRegistration {
                 self.clock.monotonic_now().after(CALL_BUDGET),
             )
             .await;
+        #[cfg(any(test, feature = "test-support"))]
+        self.before_end_delivery.reached().await;
         let ending = match result {
             CentralWorkOutcome::Answered(
                 EndFleetSessionReply::Settled {
@@ -459,52 +457,27 @@ impl ProviderSessionRegistration {
             ) if address.machine_id == attachment.machine_id
                 && address.session_id.as_str() == String::from(target.session_id.clone()) =>
             {
+                if expected_id
+                    .as_ref()
+                    .is_some_and(|expected| expected != &central_session_id)
+                {
+                    return Err(RegistrationFailure::Authority);
+                }
                 ProviderSessionEnding::Settled {
                     central_session_id,
                     settlement: stored_settlement(settlement)?,
                 }
             }
-            CentralWorkOutcome::Answered(EndFleetSessionReply::NoSuchSession {}) if by_address => {
+            CentralWorkOutcome::Answered(EndFleetSessionReply::NoSuchSession {})
+                if expected_id.is_none() =>
+            {
                 ProviderSessionEnding::Unbound
             }
             _ => return Err(RegistrationFailure::PossiblySent),
         };
-        let central_for_delete = match &ending {
-            ProviderSessionEnding::Unbound => None,
-            ProviderSessionEnding::EnrollmentEnded { central_session_id }
-            | ProviderSessionEnding::Settled {
-                central_session_id, ..
-            } => Some(central_session_id),
-        };
-        if let Some((id, _)) = &archive
-            && central_for_delete != Some(id)
-        {
-            return Err(RegistrationFailure::Authority);
-        }
-        // The existing revocation paths publish an ending only after secret erasure.
-        if archive.is_none() {
-            self.delete_credential_for(target, central_for_delete).await;
-        }
-        let mut store = self.store.lock().await;
-        let saved = store
-            .settle_at_generation(
-                target,
-                attachment,
-                &ending,
-                archive.as_ref().map(|(_, generation)| *generation),
-                self.now_ms(),
-            )
+        self.settle_central_ending(target, attachment, &ending)
             .await
-            .map_err(|_| RegistrationFailure::Store)?;
-        if archive.is_some() {
-            if !saved {
-                return Err(RegistrationFailure::Store);
-            }
-            self.delete_credential_for(target, central_for_delete).await;
-        }
-        drop(store);
-        self.forget_registration(target);
-        Ok(())
+            .map(|_| ())
     }
 
     pub(super) async fn finish_unbound(

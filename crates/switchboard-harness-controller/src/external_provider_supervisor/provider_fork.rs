@@ -39,15 +39,15 @@ impl ExternalProviderSupervisor {
     ) -> ForkReply {
         let parent = record.target;
         let Some(runtime) = self.inner.for_session(&parent) else {
-            return ForkReply::Unsupported;
+            return ForkReply::Lost;
         };
         let Some(tokens) = &self.inner.mcp_tokens else {
-            return ForkReply::Unsupported;
+            return ForkReply::Lost;
         };
         let Ok((auth, pending)) =
             tokens.mint_for_create(parent.endpoint.clone(), OperationId::generate())
         else {
-            return ForkReply::Unsupported;
+            return ForkReply::Lost;
         };
         let mut setup = crate::provider_session_setup::restore_setup(
             &self.work_roots_for(&parent.endpoint),
@@ -56,7 +56,7 @@ impl ExternalProviderSupervisor {
         );
         setup.mcp_session_auth = Some(auth);
         let Some(mode) = record.resume.requested_mode else {
-            return ForkReply::Unsupported;
+            return ForkReply::Lost;
         };
         let opening = ForkOpening {
             parent: HarnessSessionId(String::from(parent.session_id)),
@@ -67,8 +67,18 @@ impl ExternalProviderSupervisor {
             return ForkReply::Lost;
         }
         let connection = runtime.connection.clone();
-        let ForkReply::Created(child) = connection.fork_session(opening).await else {
+        // ACP owns disposal if the fork or its mode change answers after this wait.
+        let Ok(reply) = router_clock::timeout(
+            self.inner.clock.as_ref(),
+            Duration::from_secs(50),
+            connection.fork_session(opening),
+        )
+        .await
+        else {
             return ForkReply::Lost;
+        };
+        let ForkReply::Created(child) = reply else {
+            return reply;
         };
         let Ok(session_id) = child.0.clone().try_into() else {
             connection.discard_fork(child.0).await;
@@ -79,24 +89,35 @@ impl ExternalProviderSupervisor {
             session_id,
         };
         let stop = self.inner.central_registration_stop.child_token();
-        let cancelled = abandoned.clone().drop_guard();
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _cancel_on_drop = abandoned.drop_guard();
+        let (offer, receive) = tokio::sync::oneshot::channel();
         self.inner.operation_tasks.spawn(async move {
-            let registered = registration.register_opening(target.clone(), &stop).await;
-            if registered.is_err()
-                || abandoned.is_cancelled()
-                || stop.is_cancelled()
-                || pending(target, 1).is_none()
-            {
-                let _ = tx.send(ForkReply::Lost);
+            let Ok(give_up) = registration.register_fork(target.clone(), &stop).await else {
+                drop(offer);
                 connection.discard_fork(child.0).await;
+                return;
+            };
+            // A queued offer can still be dropped by a timing-out receiver.
+            // Only its acknowledgement transfers ownership to the caller.
+            let (accept, accepted) = tokio::sync::oneshot::channel();
+            if !stop.is_cancelled() && !offer.is_closed() && pending(target, 1).is_some() {
+                if offer.send((child.clone(), accept)).is_ok() && accepted.await.is_ok() {
+                    return;
+                }
             } else {
-                let _ = tx.send(ForkReply::Created(child));
+                drop(offer);
             }
+            give_up.await;
+            connection.discard_fork(child.0).await;
         });
-        let result =
-            router_clock::timeout(self.inner.clock.as_ref(), Duration::from_secs(10), rx).await;
-        drop(cancelled);
-        result.ok().and_then(Result::ok).unwrap_or(ForkReply::Lost)
+        match router_clock::timeout(self.inner.clock.as_ref(), Duration::from_secs(10), receive)
+            .await
+        {
+            Ok(Ok((child, accept))) => match accept.send(()) {
+                Ok(()) => ForkReply::Created(child),
+                Err(()) => ForkReply::Lost,
+            },
+            _ => ForkReply::Lost,
+        }
     }
 }

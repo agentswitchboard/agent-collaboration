@@ -18,7 +18,7 @@ async fn submit(
 ) -> Value {
     let body = serde_json::to_value(CommandRequest {
         address: stack.address_of(session),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         request_id: format!("019f0000-0000-7000-8000-{number:012x}")
             .parse()
             .expect("request"),
@@ -117,8 +117,38 @@ async fn close_is_reloadable_and_archive_replays_across_host_restart() {
         submit(&stack, &ticket, &parent, 5, Action::ArchiveSession).await,
         archive
     );
+    let page = serde_json::to_value(switchboard_session_calls::PageRequest {
+        address: stack.address_of(&parent),
+        selector: switchboard_session_calls::PageSelector::Newest,
+        limit: 20.try_into().expect("items"),
+        max_bytes: (1_u32 << 20).try_into().expect("bytes"),
+        read_version: ReadContractVersion::SERVED,
+    })
+    .expect("page");
+    let allowed = stack
+        .reader
+        .call("session_read_page", &page, Some(&ticket))
+        .await
+        .expect("page")
+        .structured();
+    assert!(
+        allowed["body"]["items"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "{allowed}"
+    );
+    let proof = format!("LocalOwner {}", stack.owner_proof());
+    let refused = stack
+        .reader
+        .call("session_read_page", &page, Some(&proof))
+        .await
+        .expect("owner without a workspace ticket")
+        .structured();
+    assert_eq!(refused["ending"]["kind"], "refused", "{refused}");
+    let before = agent_methods(&stack);
     let denied = submit(&stack, &ticket, &parent, 6, auto()).await;
     assert_eq!(denied["reason"], "sessionEnded", "{denied}");
+    assert_eq!(before, agent_methods(&stack));
     stack.stop().await;
 }
 
@@ -132,17 +162,51 @@ async fn a_private_question_creates_no_central_session() {
         "unqualified Claude fixture has no skill source: {compact}"
     );
     let question = Action::SideChat {
-        question: "summary?".into(),
+        question: "privatequestioncanary".into(),
         side_chat_id: None,
     };
+    let local = local_sessions(&stack).await;
     let reply = submit(&stack, &ticket, &parent, 7, question.clone()).await;
     assert_eq!(reply["kind"], "sideChatAnswered", "{reply}");
-    assert_eq!(reply["answerMarkdown"], "beforeafter");
+    assert_eq!(reply["answerMarkdown"], "privateanswercanary");
+    let follow = serde_json::to_value(switchboard_session_calls::FollowRequest {
+        address: stack.address_of(&parent),
+        start: switchboard_session_calls::FollowStart::BaselineAsOf { as_of: None },
+        max_bytes: (1_u32 << 20).try_into().expect("bytes"),
+        read_version: ReadContractVersion::SERVED,
+    })
+    .expect("follow");
+    let baseline = stack
+        .reader
+        .follow_events(&follow, &ticket, 1)
+        .await
+        .expect("baseline");
+    assert_eq!(baseline[0]["params"]["frame"]["kind"], "baseline");
+    for marker in ["privatequestioncanary", "privateanswercanary"] {
+        assert!(!format!("{baseline:?}").contains(marker));
+        let search = serde_json::to_value(switchboard_session_calls::SearchRequest {
+            machine_id: stack.machine.clone(),
+            selector: switchboard_session_calls::SearchSelector::Words {
+                words: marker.parse().expect("words"),
+            },
+            limit: 10.try_into().expect("limit"),
+            read_version: ReadContractVersion::SERVED,
+        })
+        .expect("search");
+        let answer = stack
+            .reader
+            .call("session_read_search", &search, Some(&ticket))
+            .await
+            .expect("search")
+            .structured();
+        assert_eq!(answer["body"]["hits"], serde_json::json!([]), "{answer}");
+    }
     assert_eq!(count(&stack).await, before);
     stack.restart().await;
     let ticket = ticket_credential(&stack.owner_ticket().await);
     stack.inspect_when_ready(&ticket).await;
     assert_eq!(submit(&stack, &ticket, &parent, 7, question).await, reply);
+    assert_eq!(local_sessions(&stack).await, local);
     assert_eq!(count(&stack).await, before);
     stack.stop().await;
 }
@@ -212,6 +276,45 @@ async fn a_stalled_fork_releases_the_parent_and_never_publishes_an_orphan() {
     });
     assert_eq!(answer["kind"], "mayHaveHappened", "{answer}");
     release.send(()).expect("registered task is still owned");
+    for _ in 0..100_000 {
+        if agent_methods(&stack)
+            .iter()
+            .any(|f| f["method"] == "session/close" && f["sessionId"] == "session-2")
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        agent_methods(&stack)
+            .iter()
+            .any(|f| f["method"] == "session/close" && f["sessionId"] == "session-2")
+    );
     assert_eq!(count(&stack).await, before);
     stack.stop().await;
+}
+
+fn agent_methods(stack: &V10Stack) -> Vec<Value> {
+    let receipt = stack
+        .work_directory()
+        .parent()
+        .expect("root")
+        .join("daily-commands");
+    std::fs::read_to_string(receipt)
+        .expect("agent frames")
+        .lines()
+        .map(|row| serde_json::from_str(row).expect("frame"))
+        .collect()
+}
+
+async fn local_sessions(stack: &V10Stack) -> std::collections::BTreeSet<String> {
+    let mut store = switchboard_session_store::ProviderOperationStore::open(
+        &stack.work_directory().join("c/provider-operations.sqlite"),
+    )
+    .await
+    .expect("store");
+    let ids = store.managed_session_ids().await.expect("session ids");
+    store.close().await.expect("close");
+    assert!(!ids.is_empty());
+    ids
 }

@@ -93,13 +93,13 @@ async fn close_and_failed_archive_keep_the_queue_until_central_confirms() {
     let sender = driver(person(1), &workspace(1));
     let session = rig.add_session("archive", Some(&workspace(1))).await;
     rig.agent.begin_turn(turn("open"));
+    let mut queued = Vec::new();
     for question in ["one", "two", "three"] {
+        let id = rig.new_request_id();
+        queued.push(id.clone());
         assert!(matches!(
-            rig.ending(
-                &sender,
-                rig.command(&session, &rig.new_request_id(), queue(question))
-            )
-            .await,
+            rig.ending(&sender, rig.command(&session, &id, queue(question)))
+                .await,
             Ending::Queued { .. }
         ));
     }
@@ -128,6 +128,15 @@ async fn close_and_failed_archive_keep_the_queue_until_central_confirms() {
     assert!(matches!(archived, Ending::Archived { .. }), "{archived:?}");
     assert_eq!(archived, rig.ending(&sender, request).await);
     assert!(rig.waiting(&session).await.is_empty());
+    for id in queued {
+        let row = rig
+            .writer
+            .receipt(&session.key, id.as_str())
+            .await
+            .expect("read")
+            .expect("receipt");
+        assert_eq!(row.refusal, Some(Reason::SessionArchived));
+    }
     for action in [
         Action::CompactSession,
         ask("ask", None),
@@ -162,10 +171,20 @@ async fn private_answers_join_replay_and_leave_explicit_start_valid() {
         &rig.new_request_id(),
         ask("private question", None),
     );
-    let (answer, repeat) = tokio::join!(
-        rig.ending(&sender, request.clone()),
-        rig.ending(&sender, request.clone())
-    );
+    let hold = Arc::new(CallHold::default());
+    *rig.agent.daily.hold.lock().expect("hold") = Some(hold.clone());
+    let (answer, repeat) = tokio::join!(rig.ending(&sender, request.clone()), async {
+        hold.arrived().await;
+        let repeat = rig.ending(&sender, request.clone());
+        tokio::pin!(repeat);
+        tokio::select! {
+            biased;
+            result = &mut repeat => panic!("repeat did not join: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+        hold.release();
+        repeat.await
+    });
     assert_eq!(answer, repeat);
     let Ending::SideChatAnswered {
         ref side_chat_id,
@@ -186,20 +205,31 @@ async fn private_answers_join_replay_and_leave_explicit_start_valid() {
     assert!(!receipt.contains("private question") && !receipt.contains("private answer"));
     let follow = ask("next", Some(side_chat_id));
     for (target, who) in [(&other, 1), (&parent, 2)] {
-        let result = rig
-            .submit(
-                &driver(person(who), &workspace(1)),
-                rig.command(target, &rig.new_request_id(), follow.clone()),
-            )
-            .await;
-        assert!(matches!(
-            result,
-            CommandResponse::Refused
-                | CommandResponse::Answered {
-                    ending: Ending::Refused { .. },
-                    ..
-                }
-        ));
+        let caller = driver(person(who), &workspace(1));
+        for id in [side_chat_id.as_str(), "never-existed"] {
+            for action in [
+                ask("next", Some(id)),
+                Action::CloseSideChat {
+                    side_chat_id: id.into(),
+                },
+            ] {
+                let reply = rig
+                    .ending(&caller, rig.command(target, &rig.new_request_id(), action))
+                    .await;
+                assert!(
+                    matches!(
+                        reply,
+                        Ending::Refused {
+                            reason: Reason::SideChatUnsupported,
+                            event_number: Some(_),
+                            expected_sequence: None,
+                            ..
+                        }
+                    ),
+                    "{reply:?}"
+                );
+            }
+        }
     }
     let next = rig
         .ending(
@@ -322,6 +352,7 @@ async fn timeout_releases_the_slot_and_invalid_questions_never_reach_the_agent()
 async fn after_catch_up_settles_a_lost_end_retry_completes_only_local_work() {
     for fresh in [false, true] {
         let rig = Rig::open().await;
+        let other = driver(person(2), &workspace(1));
         let driver = driver(person(1), &workspace(1));
         let session = rig.add_session("catch-up", Some(&workspace(1))).await;
         rig.agent.begin_turn(turn("working"));
@@ -357,16 +388,36 @@ async fn after_catch_up_settles_a_lost_end_retry_completes_only_local_work() {
         assert_eq!(rig.ending(&driver, request.clone()).await, reply);
         assert!(matches!(
             rig.outcome(&driver, &session, &request.request_id).await,
-            switchboard_session_calls::RequestStatusOutcome::Archived { .. }
+            switchboard_session_calls::RequestStatusOutcome::OnRecord {
+                standing: switchboard_session_calls::RequestStanding::Ended,
+                refusal: None,
+                ..
+            }
         ));
-        assert_eq!(
-            rig.submit(
-                &driver,
-                rig.command(&session, &rig.new_request_id(), Action::ArchiveSession)
-            )
-            .await,
-            CommandResponse::Refused
-        );
+        let before = rig.event_rows().await;
+        let fresh = rig.command(&session, &rig.new_request_id(), Action::ArchiveSession);
+        assert!(matches!(
+            rig.ending(&driver, fresh).await,
+            Ending::Refused {
+                reason: Reason::SessionEnded,
+                ..
+            }
+        ));
+        let changed = rig.command(&session, &request.request_id, Action::CompactSession);
+        for answer in [
+            rig.ending(&other, request.clone()).await,
+            rig.ending(&driver, changed).await,
+        ] {
+            assert!(matches!(
+                answer,
+                Ending::Refused {
+                    reason: Reason::RequestIdConflict,
+                    event_number: None,
+                    ..
+                }
+            ));
+        }
+        assert_eq!(rig.event_rows().await, before);
         assert_eq!(rig.central.ends.load(SeqCst), 1);
     }
 }

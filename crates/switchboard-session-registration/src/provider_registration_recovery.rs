@@ -294,6 +294,13 @@ impl ProviderSessionRegistration {
                 }
             }
             StartupDuty::Validate(binding) => {
+                // If a previous run already received the settlement, catch-up
+                // owns the remaining local work, even if the secret is gone.
+                match self.store.lock().await.awaiting_settlement(target).await {
+                    Ok(true) => return None,
+                    Err(_) => return Some(duty.clone()),
+                    Ok(false) => {}
+                }
                 match self.open_binding(target, attachment, binding).await {
                     Ok(_) => {
                         self.read_custody.checked(target);
@@ -468,39 +475,11 @@ impl ProviderSessionRegistration {
                         central_session_id: session.central_session_id.clone(),
                         settlement,
                     };
-                    let mut store = self.store.lock().await;
-                    let generation = self
-                        .credentials
-                        .lock()
-                        .await
-                        .lookup_session_credential_by_central_id(&session.central_session_id)
-                        .await
-                        .ok()
-                        .flatten()
-                        .filter(|row| super::attachment_matches_credential(row, target, attachment))
-                        .and_then(|row| u64::try_from(row.attachment_generation).ok())
-                        .and_then(|value| {
-                            workspace_ids::AttachmentGeneration::try_from(value).ok()
-                        });
-                    if generation.is_none() {
-                        // Generation is required to release archived history. Do not
-                        // expose an archive if custody could not be verified.
-                        tracing::debug!("settling without a readable archive generation");
-                    }
-                    let settled = store
-                        .settle_at_generation(
-                            target,
-                            attachment,
-                            &ending,
-                            generation,
-                            self.now_ms(),
-                        )
-                        .await;
-                    if matches!(settled, Ok(true)) {
-                        self.delete_credential_for(target, Some(&session.central_session_id))
-                            .await;
-                        drop(store);
-                        self.forget_registration(target);
+                    if matches!(
+                        self.settle_central_ending(target, attachment, &ending)
+                            .await,
+                        Ok(true)
+                    ) {
                         close_local(target.clone()).await;
                     }
                     candidates.remove(&session.central_session_id);

@@ -62,7 +62,7 @@ async fn waiting_ids(
             principal,
             InspectRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await;
@@ -136,7 +136,7 @@ async fn the_waiting_list_rides_every_reply_at_that_reply_s_own_cut() {
             &stranger,
             InspectRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await;
@@ -172,7 +172,7 @@ async fn replayed(
                     },
                 },
                 max_bytes: limit(1 << 20),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await;

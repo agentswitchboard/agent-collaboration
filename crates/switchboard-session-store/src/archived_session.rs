@@ -1,7 +1,8 @@
 //! Separate from the live session resolver so a read cannot enable a restore.
 use super::{
-    ProviderOperationStore, ProviderOperationStoreError, StoredProviderRegistration,
-    decode_provider_target,
+    OneStatementWrite, ProviderOperationStore, ProviderOperationStoreError,
+    ProviderRegistrationAttachment, SessionRef, StoredProviderRegistration, decode_provider_target,
+    encode_json,
 };
 
 use switchboard_session_store_contracts::{
@@ -9,11 +10,59 @@ use switchboard_session_store_contracts::{
     StoredSessionSettlement,
 };
 impl ProviderOperationStore {
-    pub async fn archived_session(
+    /// Persist the last verified generation before erasing the credential. Only
+    /// the same registered binding may acquire this recovery marker.
+    pub async fn save_attachment_generation(
         &mut self,
-        session_id: &workspace_ids::SessionId,
-    ) -> Result<Option<ArchivedSession>, ProviderOperationStoreError> {
-        let target_session_id = session_id.as_str();
+        target: &SessionRef,
+        attachment: &ProviderRegistrationAttachment,
+        central_id: &workspace_ids::CentralSessionId,
+        generation: workspace_ids::AttachmentGeneration,
+        now_ms: i64,
+    ) -> Result<(), ProviderOperationStoreError> {
+        if now_ms < 0 {
+            return Err(ProviderOperationStoreError::InvalidRecord);
+        }
+        let generation = i64::try_from(generation.get())
+            .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
+        let service_id = String::from(target.endpoint.service_id.clone());
+        let endpoint_id = String::from(target.endpoint.endpoint_id.clone());
+        let agent_id = String::from(target.session_id.clone());
+        let attachment = encode_json(attachment)?;
+        let central_id = central_id.as_str();
+        let saved = sqlx::query!(
+            "UPDATE provider_session_records SET
+                attachment_generation=?,updated_at_ms=MAX(updated_at_ms,?)
+             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?
+               AND registration_phase='registered' AND registration_attachment_json=?
+               AND central_session_id=?",
+            generation,
+            now_ms,
+            service_id,
+            endpoint_id,
+            agent_id,
+            attachment,
+            central_id,
+        )
+        .execute_as_transaction(self)
+        .await?;
+        if saved.rows_affected() != 1 {
+            return Err(ProviderOperationStoreError::TransitionConflict);
+        }
+        Ok(())
+    }
+
+    async fn settlement_with_generation(
+        &mut self,
+        target_session_id: &str,
+    ) -> Result<
+        Option<(
+            SessionRef,
+            ProviderRegistrationState,
+            workspace_ids::AttachmentGeneration,
+        )>,
+        ProviderOperationStoreError,
+    > {
         let rows = sqlx::query!(
             "SELECT target_service_id,target_endpoint_id,
                     registration_phase,registration_attachment_json,registration_launch_json,
@@ -48,6 +97,30 @@ impl ProviderOperationStore {
             central_settlement_json: row.central_settlement_json,
         }
         .decode(&target)?;
+        Ok(Some((target, state, generation)))
+    }
+
+    /// A registered row with a saved generation already has a Central ending.
+    /// Startup must wait for EndedSessionsSince instead of issuing a second End.
+    pub async fn awaiting_settlement(
+        &mut self,
+        target: &SessionRef,
+    ) -> Result<bool, ProviderOperationStoreError> {
+        Ok(matches!(
+            self.settlement_with_generation(&String::from(target.session_id.clone())).await?,
+            Some((saved, ProviderRegistrationState::Registered { .. }, _)) if saved == *target
+        ))
+    }
+
+    pub async fn archived_session(
+        &mut self,
+        session_id: &workspace_ids::SessionId,
+    ) -> Result<Option<ArchivedSession>, ProviderOperationStoreError> {
+        let Some((target, state, generation)) =
+            self.settlement_with_generation(session_id.as_str()).await?
+        else {
+            return Ok(None);
+        };
         let ProviderRegistrationState::Ended {
             attachment,
             ending:

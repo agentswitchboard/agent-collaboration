@@ -173,6 +173,10 @@ impl MadeUpAgent {
         self.script.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub fn disconnect(&self) {
+        self.script().reachable = false;
+    }
+
     pub fn set_capabilities(&self, steer: bool, fork: bool) {
         self.script().capabilities = AgentCapabilities {
             steer,
@@ -309,41 +313,9 @@ fn ready<'call, Answer: Send + 'call>(answer: Answer) -> PortCall<'call, Answer>
     Box::pin(std::future::ready(answer))
 }
 
-#[derive(Default)]
-pub struct DailyCommands {
-    pub compact: std::sync::atomic::AtomicUsize,
-    pub side: std::sync::atomic::AtomicUsize,
-    pub dropped: std::sync::atomic::AtomicUsize,
-    pub hold: Mutex<Option<Arc<CallHold>>>,
-}
-struct Chat(Arc<DailyCommands>, usize);
-impl Drop for Chat {
-    fn drop(&mut self) {
-        self.0.dropped.fetch_add(1, Ordering::SeqCst);
-    }
-}
-impl switchboard_session_command_service::SideSession for Chat {
-    fn ask(&mut self, text: String) -> PortCall<'_, Option<String>> {
-        Box::pin(async move {
-            self.0.side.fetch_add(1, Ordering::SeqCst);
-            let hold = self
-                .0
-                .hold
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            if let Some(hold) = hold {
-                hold.hold().await
-            }
-            self.1 += 1;
-            Some(format!(
-                "private answer {}: {}",
-                self.1,
-                text.lines().last()?
-            ))
-        })
-    }
-}
+#[path = "daily_agent.rs"]
+mod daily_agent;
+use daily_agent::{Chat, DailyCommands};
 impl MadeUpAgent {
     pub fn enable_compact(&self) {
         self.script().capabilities.compact = true
@@ -356,6 +328,9 @@ impl CommandAgentPort for MadeUpAgent {
         turn: &'a TurnId,
         _: switchboard_session_command_service::CommandSender,
     ) -> PortCall<'a, switchboard_session_command_service::CompactOutcome> {
+        if let Some(reason) = self.daily.compact_refusal.lock().expect("compact").take() {
+            return ready(switchboard_session_command_service::CompactOutcome::Refused(reason));
+        }
         self.daily.compact.fetch_add(1, Ordering::SeqCst);
         self.begin_turn(turn.clone());
         ready(
@@ -369,6 +344,9 @@ impl CommandAgentPort for MadeUpAgent {
         _: &'a SessionLogKey,
         _: switchboard_session_command_service::CommandSender,
     ) -> PortCall<'a, switchboard_session_command_service::CloseOutcome> {
+        if let Some(answer) = self.daily.close.lock().expect("close").take() {
+            return ready(answer);
+        }
         self.end_turn();
         self.set_loaded(false);
         ready(switchboard_session_command_service::CloseOutcome::Closed)
@@ -505,6 +483,7 @@ impl CommandAgentPort for MadeUpAgent {
 #[derive(Default)]
 pub struct StandInCentral {
     pub ends: std::sync::atomic::AtomicUsize,
+    pub fork_binding_hold: Mutex<Option<Arc<CallHold>>>,
     state: Mutex<CentralState>,
 }
 
@@ -594,6 +573,16 @@ impl CentralSessionCommandPort for StandInCentral {
                 .parse()
                 .map_err(|_| CentralRefused("no id".to_owned()))
         };
-        ready(answer)
+        let hold = self
+            .fork_binding_hold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.hold().await;
+            }
+            answer
+        })
     }
 }

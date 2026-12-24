@@ -322,7 +322,7 @@ fn command(address: &SessionReadAddress, number: u64, action: CommandAction) -> 
     let request_id = request_id(number);
     CommandRequest {
         address: address.clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         display_alias: Some(format!("row-{request_id}")),
         request_id,
         sender_sequence: None,

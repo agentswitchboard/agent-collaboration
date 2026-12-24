@@ -6,6 +6,7 @@ use crate::command_values::{command, unrecorded};
 use switchboard_session_calls::CommandEnding;
 use switchboard_session_log::{
     CommandEndOutcome, CommandEvent, CommandReceipt, QueuePauseReason, ReceiptAction,
+    WaitingEntryChange, WaitingState,
 };
 use switchboard_session_payloads::{CommandRefusalCode as Reason, Sha256Hex, TurnId};
 
@@ -142,9 +143,8 @@ impl CommandCore {
                 self.end_claimed_before_effect(admitted, id, Reason::CompactUnsupported)
                     .await
             }
-            CompactOutcome::Busy => {
-                self.end_claimed_before_effect(admitted, id, Reason::TurnRunning)
-                    .await
+            CompactOutcome::Refused(reason) => {
+                self.end_claimed_before_effect(admitted, id, reason).await
             }
             _ => unknown,
         }
@@ -171,33 +171,61 @@ impl CommandCore {
         let unknown = CommandEnding::MayHaveHappened {
             event_number: claim,
         };
-        if self
-            .save(
-                key,
-                "",
-                vec![command(CommandEvent::QueuePaused {
-                    reason: QueuePauseReason::UserInterrupt,
-                })],
-            )
-            .await
-            .is_err()
+        let Ok(waiting) = self.writer.waiting_prompts(key).await else {
+            return unknown;
+        };
+        let paused_here: Vec<_> = waiting
+            .into_iter()
+            .filter(|entry| entry.state == WaitingState::Queued)
+            .map(|entry| entry.request_id)
+            .collect();
+        if !paused_here.is_empty()
+            && self
+                .save(
+                    key,
+                    "",
+                    vec![command(CommandEvent::QueuePaused {
+                        reason: QueuePauseReason::UserInterrupt,
+                    })],
+                )
+                .await
+                .is_err()
         {
             return unknown;
         }
-        if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
-            return self
-                .end_claimed_before_effect(admitted, id, Reason::PermissionWithdrawn)
-                .await;
+        if !paused_here.is_empty() {
+            self.step(CommandStep::QueueChangeFlushed);
         }
-        match self.agent.close_session(key, admitted.sender()).await {
-            CloseOutcome::Lost => return unknown,
-            CloseOutcome::Refused => {
-                return self
-                    .end_claimed_before_effect(admitted, id, Reason::CloseRefused)
-                    .await;
+        let refused = if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
+            Some(Reason::PermissionWithdrawn)
+        } else {
+            match self.agent.close_session(key, admitted.sender()).await {
+                CloseOutcome::Lost => return unknown,
+                CloseOutcome::Refused => Some(Reason::CloseRefused),
+                CloseOutcome::Closed | CloseOutcome::AlreadyClosed => None,
             }
-            CloseOutcome::Closed | CloseOutcome::AlreadyClosed => state.stop_fence = None,
+        };
+        if let Some(reason) = refused {
+            if !paused_here.is_empty() {
+                // A send-now can leave queued and paused entries together.
+                // Restore only the entries changed by this particular pause.
+                let releases = paused_here
+                    .into_iter()
+                    .map(|target_request_id| {
+                        command(CommandEvent::EntryChanged {
+                            target_request_id,
+                            change: WaitingEntryChange::Released,
+                        })
+                    })
+                    .collect();
+                if self.save(key, id, releases).await.is_err() {
+                    return unknown;
+                }
+                self.dispatch_named(state, key, None).await;
+            }
+            return self.end_claimed_before_effect(admitted, id, reason).await;
         }
+        state.stop_fence = None;
         if archive {
             if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed
                 || self
@@ -229,6 +257,7 @@ impl CommandCore {
         };
         let key = &admitted.log_key;
         state.archived = true;
+        self.chats.close_parent(key);
         let Ok(entries) = self.writer.waiting_prompts(key).await else {
             return unknown;
         };

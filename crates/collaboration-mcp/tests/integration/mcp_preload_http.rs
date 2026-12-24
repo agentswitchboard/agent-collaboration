@@ -104,7 +104,7 @@ async fn pending_http_preload_finishes_while_tool_calls_wait_for_the_bound_actor
     .await;
     let initialize_request = initialize();
     let list_request = list_tools();
-    let read = json!({"address": rig.session.address(), "readVersion": 1});
+    let read = json!({"address": rig.session.address(), "readVersion": 2});
     let command = rename(&rig, 0x5102, "must stay private");
     let close = reqwest::Client::new()
         .delete(rig.url(McpEndpoint::Session))

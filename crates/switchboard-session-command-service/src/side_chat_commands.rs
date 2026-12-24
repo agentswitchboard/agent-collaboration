@@ -65,6 +65,7 @@ impl CommandCore {
                             if !rows.iter().any(|row|matches!(&row.record.payload,Payload::Command{command:CommandEvent::Received{receipt}} if matches!(receipt.action,ReceiptAction::SideChat{..}|ReceiptAction::CloseSideChat{..}))){return false}
                         }
                     }
+                    CommandEvent::Refused { .. } => {}
                     _ => return false,
                 }
                 after = event.event_number;
@@ -100,8 +101,7 @@ impl CommandCore {
                 } => ("Assistant", text),
                 _ => continue,
             };
-            let mut line = format!("{speaker}: {}\n", text.text());
-            line.truncate(line.floor_char_boundary(remaining));
+            let line = context_line(speaker, text.text(), remaining);
             remaining -= line.len();
             lines.push(line);
             if remaining == 0 {
@@ -172,7 +172,9 @@ impl CommandCore {
                         .chars()
                         .any(|ch| ch < ' ' && !matches!(ch, '\t' | '\n'))
                 {
-                    return unrecorded(Reason::ContentUnsupported);
+                    return self
+                        .refuse(admitted, id, digest, Reason::ContentUnsupported)
+                        .await;
                 }
                 (
                     side_chat_id.clone(),
@@ -185,10 +187,16 @@ impl CommandCore {
                 None,
                 ReceiptAction::CloseSideChat { side_chat_id },
             ),
-            _ => return unrecorded(Reason::ContentUnsupported),
+            _ => {
+                return self
+                    .refuse(admitted, id, digest, Reason::ContentUnsupported)
+                    .await;
+            }
         };
         if admitted.fence.ticket.is_none() || admitted.head.workspace_id.is_none() {
-            return unrecorded(Reason::SideChatUnsupported);
+            return self
+                .refuse(admitted, id, digest, Reason::SideChatUnsupported)
+                .await;
         }
         let key = &admitted.log_key;
         let mut slot = match self.chats.reserve(
@@ -197,7 +205,7 @@ impl CommandCore {
             self.mint(),
         ) {
             Ok(slot) => slot,
-            Err(reason) => return unrecorded(reason),
+            Err(reason) => return self.refuse(admitted, id, digest, reason).await,
         };
         let context = if requested.is_none() {
             let Some(text) = self.context_excerpt(admitted).await else {
@@ -239,11 +247,16 @@ impl CommandCore {
             }
             Ok(handle.ask(prompt).await)
         };
-        let result =
-            router_clock::timeout(self.clock.as_ref(), Duration::from_secs(60), turn).await;
+        let result = tokio::select! {
+            _ = &mut slot.closed => return unknown,
+            result = router_clock::timeout(self.clock.as_ref(), Duration::from_secs(60), turn) => result,
+        };
         let owner = self.owner(key);
         let state = owner.lock().await;
-        if state.archived || self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
+        if state.archived {
+            return unknown;
+        }
+        if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
             return unrecorded(Reason::PermissionWithdrawn);
         }
         let answer_markdown = match result {
@@ -289,3 +302,13 @@ impl CommandCore {
         }
     }
 }
+
+fn context_line(speaker: &str, text: &str, remaining: usize) -> String {
+    let mut line = format!("{speaker}: {text}\n");
+    line.truncate(line.floor_char_boundary(remaining));
+    line
+}
+
+#[cfg(test)]
+#[path = "side_chat_commands_test.rs"]
+mod tests;

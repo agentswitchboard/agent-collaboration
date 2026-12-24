@@ -51,7 +51,7 @@ impl SessionLogStore {
 }
 
 pub(crate) const ANSWER_SQL:&str="SELECT b.body FROM session_body_blobs b JOIN session_headers h ON h.session_log_id=b.session_log_id
-            WHERE b.blob_id=? AND h.session_key=? AND b.request_id=? AND b.sha256_hex=? AND b.private_answer=1 AND b.released=0 AND length(b.body)<=131072";
+            WHERE b.blob_id=? AND h.session_key=? AND b.request_id=? AND b.body_digest_hex=? AND b.private_answer=1 AND b.released=0 AND length(b.body)<=131072";
 
-pub(crate) const SAVE_SQL:&str="INSERT INTO session_body_blobs (blob_id,session_log_id,request_id,sha256_hex,media_type,name,full_bytes,is_text,body,released,created_at,updated_at,private_answer)
+pub(crate) const SAVE_SQL:&str="INSERT INTO session_body_blobs (blob_id,session_log_id,request_id,body_digest_hex,media_type,name,full_bytes,is_text,body,released,created_at,updated_at,private_answer)
             SELECT ?,session_log_id,?,?,'text/markdown','',length(?),0,?,0,?,?,1 FROM session_headers WHERE session_key=?";

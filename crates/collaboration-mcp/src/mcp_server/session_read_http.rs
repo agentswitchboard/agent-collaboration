@@ -87,6 +87,21 @@ pub(crate) async fn serve_session_reads(
     if let Some(refusal) = transport_refusal(&parts.headers) {
         return refusal;
     }
+    // Both tool families enter here, before a reader, session, or receipt is looked up.
+    let (id, arguments) = match &call {
+        InterceptedCall::Read(call) => (&call.id, &call.arguments),
+        InterceptedCall::Command { call, .. } => (&call.id, &call.arguments),
+    };
+    let served = switchboard_session_calls::ReadContractVersion::SERVED;
+    if let Some(version) = arguments.get("readVersion")
+        && version.as_u64() != Some(u64::from(served.get()))
+    {
+        return axum::Json(serde_json::json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": {"code": -32602, "message": format!("send readVersion {}", served.get())}
+        }))
+        .into_response();
+    }
     let caller = parts.extensions.get::<VerifiedHttpCaller>();
     match call {
         InterceptedCall::Read(call) => {

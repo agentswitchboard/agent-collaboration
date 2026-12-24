@@ -36,7 +36,7 @@ fn manifest(
 ) -> BeginStageRequest {
     BeginStageRequest {
         address: session.address.clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         request_id: request_id.clone(),
         display_alias: Some("row-staged".into()),
         sender_sequence: sender_sequence.and_then(NonZeroU64::new),
@@ -105,7 +105,7 @@ async fn append(
             principal,
             AppendStagePieceRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id: stage_id.clone(),
                 offset,
                 piece: piece.to_owned(),
@@ -130,7 +130,7 @@ async fn finalize(
             principal,
             FinalizeStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id: stage_id.clone(),
             },
         )
@@ -153,7 +153,7 @@ async fn cancel(
             principal,
             CancelStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id: stage_id.clone(),
             },
         )

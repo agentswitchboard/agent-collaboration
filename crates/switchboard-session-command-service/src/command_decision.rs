@@ -189,27 +189,25 @@ impl SessionCommandService {
         admitted: &Admitted,
         request: &CommandRequest,
     ) -> Option<CommandEnding> {
-        if !matches!(request.action, CommandAction::ArchiveSession) {
-            return Some(unrecorded(CommandRefusalCode::SessionEnded));
-        }
         let id = request.request_id.as_str();
         let digest = command_digest(request);
-        let saved = self
-            .core
-            .writer
-            .completed_archive(&admitted.head.session_log_id)
-            .await
-            .ok()?;
-        if saved.as_deref().is_some_and(|saved| saved != id) {
-            return None;
-        }
         let previous = self.repeat(state, admitted, id, &digest).await;
+        // Only the local completion of an interrupted archive may write again.
+        if !matches!(request.action, CommandAction::ArchiveSession)
+            || self
+                .core
+                .writer
+                .completed_archive(&admitted.head.session_log_id)
+                .await
+                .ok()?
+                .is_some()
+        {
+            return Some(previous.unwrap_or_else(|| unrecorded(CommandRefusalCode::SessionEnded)));
+        }
         let claim = match previous {
-            Some(ending @ CommandEnding::Archived { .. }) => return Some(ending),
-            Some(CommandEnding::MayHaveHappened { event_number }) if saved.is_none() => {
-                event_number
-            }
-            None if saved.is_none() && request.expires_at_ms > self.core.now_ms() => match self
+            Some(CommandEnding::MayHaveHappened { event_number }) => event_number,
+            Some(answer) => return Some(answer),
+            None if request.expires_at_ms > self.core.now_ms() => match self
                 .core
                 .claim_action(
                     admitted,

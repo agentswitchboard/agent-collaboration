@@ -12,6 +12,7 @@ struct Slot {
     owner: ChatKey,
     id: String,
     handle: Option<Box<dyn SideSession>>,
+    _lifetime: tokio::sync::oneshot::Sender<()>,
 }
 #[derive(Default)]
 pub(crate) struct SideChatManager {
@@ -68,17 +69,27 @@ impl SideChatManager {
             None
         };
         let id = requested.map_or(fresh, str::to_owned);
+        let (lifetime, closed) = tokio::sync::oneshot::channel();
         slots.push_back(Slot {
+            _lifetime: lifetime,
             owner,
             id: id.clone(),
             handle: None,
         });
         Ok(Reservation {
             manager: self,
+            closed,
             id,
             handle,
             keep: false,
         })
+    }
+
+    pub(crate) fn close_parent(&self, parent: &SessionLogKey) {
+        self.slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|slot| &slot.owner.0 != parent);
     }
 
     pub(crate) fn close_all(&self) {
@@ -94,6 +105,7 @@ pub(crate) struct Reservation<'a> {
     pub(crate) id: String,
     pub(crate) handle: Option<Box<dyn SideSession>>,
     pub(crate) keep: bool,
+    pub(crate) closed: tokio::sync::oneshot::Receiver<()>,
 }
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {

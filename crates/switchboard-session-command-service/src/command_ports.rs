@@ -126,7 +126,7 @@ pub enum ForkOutcome {
 pub enum CompactOutcome {
     Started { turn_id: TurnId },
     Unsupported,
-    Busy,
+    Refused(CommandRefusalCode),
     Lost,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

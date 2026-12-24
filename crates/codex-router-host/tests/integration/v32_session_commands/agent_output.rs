@@ -134,7 +134,7 @@ impl Rig {
                 principal,
                 RequestStatusRequest {
                     address: address(index),
-                    read_version: ReadContractVersion::FIRST,
+                    read_version: ReadContractVersion::SERVED,
                     request_id: request_id.clone(),
                 },
             )

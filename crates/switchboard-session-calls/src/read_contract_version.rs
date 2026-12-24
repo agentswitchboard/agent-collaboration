@@ -30,8 +30,8 @@ pub enum ReadContractVersionError {
 }
 
 impl ReadContractVersion {
-    /// The first published read contract.
-    pub const FIRST: Self = Self(NonZeroU32::MIN);
+    /// The only read contract this Router serves (version 2).
+    pub const SERVED: Self = Self(NonZeroU32::MIN.saturating_add(1));
 
     #[must_use]
     pub const fn get(self) -> u32 {
