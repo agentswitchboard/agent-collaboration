@@ -36,6 +36,15 @@ wire_object! {
 wire_enum! {
     /// What the command asks the session to do.
     pub enum CommandAction {
+        CompactSession,
+        CloseSession,
+        ArchiveSession,
+        SideChat {
+            question: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            side_chat_id: Option<String>,
+        },
+        CloseSideChat { side_chat_id: String },
         /// Start a turn if idle, steer the running turn if one runs (R74, daemon-gateway-tui
         /// D20). Never queued unless asked.
         AutoPrompt { parts: Vec<PromptPart>, settings: PromptSettings },

@@ -196,3 +196,7 @@ mod authenticated_create_intake_fixture;
 #[cfg(test)]
 #[path = "authenticated_create_intake_test.rs"]
 mod authenticated_create_intake_tests;
+
+#[cfg(test)]
+#[path = "daily_driver_test.rs"]
+mod daily_driver_tests;

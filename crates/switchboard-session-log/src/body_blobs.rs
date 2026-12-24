@@ -106,7 +106,7 @@ pub(crate) async fn read_body(
     let row = sqlx::query(
         "SELECT blobs.released, blobs.full_bytes, blobs.body FROM session_body_blobs AS blobs \
          JOIN session_headers AS headers ON headers.session_log_id = blobs.session_log_id \
-         WHERE blobs.blob_id = ? AND headers.session_key = ?",
+         WHERE blobs.blob_id = ? AND headers.session_key = ? AND blobs.private_answer = 0",
     )
     .bind(blob_id.as_str())
     .bind(session_key.as_str())
@@ -152,11 +152,13 @@ pub(crate) async fn full_text_words(
     else {
         return Ok(None);
     };
-    let row = sqlx::query("SELECT is_text, body FROM session_body_blobs WHERE blob_id = ?")
-        .bind(body_ref.blob_id.as_str())
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+    let row = sqlx::query(
+        "SELECT is_text, body FROM session_body_blobs WHERE blob_id = ? AND private_answer = 0",
+    )
+    .bind(body_ref.blob_id.as_str())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(SessionLogStoreError::from_sqlx)?;
     let Some(row) = row else {
         return Ok(None);
     };

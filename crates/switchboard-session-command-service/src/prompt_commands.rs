@@ -148,7 +148,9 @@ impl CommandCore {
             return Some(CommandRefusalCode::RecordingBehind);
         };
         let unchanged = head.history_id.as_str() == expected.history_id.as_str()
-            && head.newest_event_number == expected.last_event_number
+            && self
+                .only_side_activity(&admitted.log_key, &head, expected.last_event_number)
+                .await
             && last_turn.as_ref().map(|turn| turn.as_str())
                 == expected.last_turn_id.as_ref().map(|turn| turn.as_str());
         (!unchanged).then_some(CommandRefusalCode::SessionStateChanged)
@@ -156,7 +158,7 @@ impl CommandCore {
 
     /// R64: an idle saved session that is not loaded is restored for the prompt; when the exact
     /// history cannot be restored the prompt is refused before it is sent.
-    async fn restore_if_unloaded(
+    pub(crate) async fn restore_if_unloaded(
         &self,
         admitted: &Admitted,
         live: Option<&AgentLiveState>,

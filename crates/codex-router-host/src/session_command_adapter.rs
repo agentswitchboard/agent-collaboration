@@ -37,6 +37,7 @@ use switchboard_session_command_service::TurnEndWatches;
 
 /// The Host's half of the command owner's ports.
 pub(crate) struct HostSessionCommandAdapter {
+    pub(crate) owner_person: Option<workspace_ids::PersonId>,
     pub(crate) supervisor: Arc<ExternalProviderSupervisor>,
     pub(crate) hub: Arc<collaboration_service::JoinedSessionEventHub>,
     pub(crate) restore_store: Arc<Mutex<ProviderOperationStore>>,
@@ -227,7 +228,153 @@ impl HostSessionCommandAdapter {
     }
 }
 
+use switchboard_harness_controller::external_provider_supervisor::harness_connection::{
+    ForkReply, PrivateConversation,
+};
+struct PrivateHandle(Box<dyn PrivateConversation>);
+impl switchboard_session_command_service::SideSession for PrivateHandle {
+    fn ask(&mut self, question: String) -> PortCall<'_, Option<String>> {
+        self.0.question(question)
+    }
+}
+
 impl CommandAgentPort for HostSessionCommandAdapter {
+    fn open_side_session<'a>(
+        &'a self,
+        session: &'a SessionLogKey,
+    ) -> PortCall<'a, Option<Box<dyn switchboard_session_command_service::SideSession>>> {
+        Box::pin(async move {
+            let target = provider_session(session)?;
+            let record = self.store.session_record(&target).await.ok()??;
+            if !matches!(
+                self.store
+                    .provider_registration_state(&target)
+                    .await
+                    .ok()??,
+                switchboard_session_store_contracts::ProviderRegistrationState::Registered { .. }
+            ) {
+                return None;
+            }
+            let handle = self.supervisor.private_conversation(&record).await?;
+            Some(Box::new(PrivateHandle(handle))
+                as Box<dyn switchboard_session_command_service::SideSession>)
+        })
+    }
+
+    fn compact_session<'a>(
+        &'a self,
+        session: &'a SessionLogKey,
+        turn: &'a TurnId,
+        sender: CommandSender,
+    ) -> PortCall<'a, switchboard_session_command_service::CompactOutcome> {
+        use switchboard_session_command_service::CompactOutcome;
+        Box::pin(async move {
+            let (Some(target), Some(named), Some(requested_by)) = (
+                provider_session(session),
+                owner_turn(turn),
+                self.requested_by(&sender),
+            ) else {
+                return CompactOutcome::Unsupported;
+            };
+            let Ok(Some(record)) = self.store.session_record(&target).await else {
+                return CompactOutcome::Lost;
+            };
+            let request = ProviderPromptContentsRequest {
+                operation_id: OperationId::generate(),
+                input_id: session_event_model::InputId::generate(),
+                target,
+                requested_by,
+                approver: record.approver,
+                input: session_event_model::ProviderTurnInput::Compact,
+                busy: PromptBusyPolicy::RefuseBusy,
+            };
+            match taken(
+                named,
+                self.supervisor.owner_prompt_on_turn(request, named).await,
+            ) {
+                Taken::Into(actual) if actual == named => {
+                    self.turn_ends.watch(session);
+                    CompactOutcome::Started {
+                        turn_id: turn.clone(),
+                    }
+                }
+                Taken::Refused(CommandRefusalCode::TurnRunning) => CompactOutcome::Busy,
+                Taken::Refused(_) => CompactOutcome::Unsupported,
+                _ => CompactOutcome::Lost,
+            }
+        })
+    }
+
+    fn close_session<'a>(
+        &'a self,
+        session: &'a SessionLogKey,
+        sender: CommandSender,
+    ) -> PortCall<'a, switchboard_session_command_service::CloseOutcome> {
+        use collaboration_protocol::{
+            ConversationCloseRequest, ConversationOperationSettlement,
+            ConversationOperationWaitOutput, ConversationOperationWaitRequest, PositiveSeconds,
+        };
+        use switchboard_session_command_service::CloseOutcome;
+        Box::pin(async move {
+            let (Some(target), Some(requested_by)) =
+                (provider_session(session), self.requested_by(&sender))
+            else {
+                return CloseOutcome::Refused;
+            };
+            let Ok(Some(record)) = self.store.session_record(&target).await else {
+                return CloseOutcome::Refused;
+            };
+            if !self.supervisor.has_binding(&target.endpoint) {
+                return CloseOutcome::Refused;
+            }
+            if self
+                .supervisor
+                .owner_session_snapshot(&target)
+                .is_none_or(|snapshot| {
+                    matches!(snapshot.lifecycle, SessionLifecycle::NotLoaded { .. })
+                })
+            {
+                return CloseOutcome::AlreadyClosed;
+            }
+            let operation_id = OperationId::generate();
+            let request = ConversationCloseRequest {
+                operation_id: operation_id.clone(),
+                target: target.clone(),
+                generation: None,
+                requested_by,
+                approver: record.approver,
+            };
+            if let Err(error) = self.supervisor.close(request).await {
+                return if error.effect == collaboration_protocol::ProviderOperationEffect::None {
+                    CloseOutcome::Refused
+                } else {
+                    CloseOutcome::Lost
+                };
+            }
+            let Ok(timeout_seconds) = PositiveSeconds::try_from(30_u32) else {
+                return CloseOutcome::Lost;
+            };
+            match self
+                .supervisor
+                .wait(ConversationOperationWaitRequest {
+                    operation_id,
+                    timeout_seconds,
+                })
+                .await
+            {
+                Ok(reply) if matches!(reply.output,ConversationOperationWaitOutput::Available{settlement:ConversationOperationSettlement::Closed{target:ref closed,..}} if closed==&target) => {
+                    CloseOutcome::Closed
+                }
+                Err(error)
+                    if error.effect == collaboration_protocol::ProviderOperationEffect::None =>
+                {
+                    CloseOutcome::Refused
+                }
+                _ => CloseOutcome::Lost,
+            }
+        })
+    }
+
     fn live_state<'call>(
         &'call self,
         session: &'call SessionLogKey,
@@ -255,9 +402,9 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                 }),
                 running_turn,
                 capabilities: AgentCapabilities {
-                    steer: capabilities.is_some_and(|report| report.steer),
-                    // No agent this Router drives forks natively (R76).
-                    fork: false,
+                    steer: capabilities.as_ref().is_some_and(|report| report.steer),
+                    fork: capabilities.as_ref().is_some_and(|report| report.fork),
+                    compact: self.supervisor.supports_compaction(&target).await,
                 },
             })
         })
@@ -342,14 +489,76 @@ impl CommandAgentPort for HostSessionCommandAdapter {
 
     fn fork_session<'call>(
         &'call self,
-        _session: &'call SessionLogKey,
-        _cut: Option<&'call ItemId>,
+        person: &'call workspace_ids::PersonId,
+        session: &'call SessionLogKey,
+        cut: Option<&'call ItemId>,
     ) -> PortCall<'call, ForkOutcome> {
-        Box::pin(std::future::ready(ForkOutcome::Unsupported))
+        Box::pin(async move {
+            if cut.is_some() || self.owner_person.as_ref() != Some(person) {
+                return ForkOutcome::Unsupported;
+            }
+            let Some(target) = provider_session(session) else {
+                return ForkOutcome::Unsupported;
+            };
+            let Ok(Some(record)) = self.store.session_record(&target).await else {
+                return ForkOutcome::Unsupported;
+            };
+            let Some(record) = self.supervisor.bounded_fork_record(record) else {
+                return ForkOutcome::Unsupported;
+            };
+            let slot = self.supervisor.registration_slot();
+            let Some(registrar) = slot.get() else {
+                return ForkOutcome::Lost;
+            };
+            let abandoned = tokio_util::sync::CancellationToken::new();
+            let Ok(registration) = registrar
+                .prepare_owner_fork(&record, abandoned.clone())
+                .await
+            else {
+                return ForkOutcome::Lost;
+            };
+            match self
+                .supervisor
+                .fork_provider_session(
+                    record,
+                    Box::new(crate::session_authority_adapters::LaunchRegistration(
+                        registration,
+                    )),
+                    abandoned,
+                )
+                .await
+            {
+                ForkReply::Created(child) => match child.0.parse() {
+                    Ok(child_session_id) => ForkOutcome::Forked { child_session_id },
+                    Err(_) => ForkOutcome::Lost,
+                },
+                ForkReply::Unsupported => ForkOutcome::Unsupported,
+                ForkReply::Lost => ForkOutcome::Lost,
+            }
+        })
     }
 }
 
 impl CentralSessionCommandPort for HostSessionCommandAdapter {
+    fn end_session<'a>(
+        &'a self,
+        session: &'a SessionLogKey,
+        generation: workspace_ids::AttachmentGeneration,
+    ) -> PortCall<'a, Result<(), CentralRefused>> {
+        Box::pin(async move {
+            let target = provider_session(session)
+                .ok_or_else(|| CentralRefused("invalid session".into()))?;
+            let slot = self.supervisor.registration_slot();
+            let registration = slot
+                .get()
+                .ok_or_else(|| CentralRefused("registration unavailable".into()))?;
+            registration
+                .archive_session(&target, generation)
+                .await
+                .map_err(|_| CentralRefused("archive not settled".into()))
+        })
+    }
+
     fn publish_title<'call>(
         &'call self,
         session: &'call SessionLogKey,
@@ -367,10 +576,24 @@ impl CentralSessionCommandPort for HostSessionCommandAdapter {
 
     fn register_forked_session<'call>(
         &'call self,
-        _child: &'call ForkedChild,
+        child: &'call ForkedChild,
     ) -> PortCall<'call, Result<CentralSessionId, CentralRefused>> {
-        Box::pin(std::future::ready(Err(CentralRefused(
-            "no agent this Router drives forks natively".to_owned(),
-        ))))
+        Box::pin(async move {
+            let Some((target, attachment, id)) = self
+                .store
+                .lookup_registered_scope(&child.child_session_id)
+                .await
+                .ok()
+                .flatten()
+            else {
+                return Err(CentralRefused("child registration unavailable".into()));
+            };
+            if Some(target) != provider_session(&child.child)
+                || Some(&attachment.workspace_id) != child.workspace_id.as_ref()
+            {
+                return Err(CentralRefused("child binding changed".into()));
+            }
+            Ok(id)
+        })
     }
 }

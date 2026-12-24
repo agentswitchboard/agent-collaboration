@@ -55,6 +55,11 @@ wire_string_enum! {
 wire_enum! {
     /// How a command was decided.
     pub enum CommandEnding {
+        CompactionStarted { event_number: u64, turn_id: TurnId },
+        Closed { event_number: u64 },
+        Archived { event_number: u64 },
+        SideChatAnswered { event_number: u64, side_chat_id: String, answer_markdown: String },
+        SideChatClosed { event_number: u64 },
         /// Saved as received; it acts at once (R61).
         Received { event_number: u64 },
         /// Saved in the waiting list (R66).
@@ -201,6 +206,7 @@ wire_string_enum! {
 wire_enum! {
     /// One of the four honest answers (R62). Unreachable is the asker's own: no answer came.
     pub enum RequestStatusOutcome {
+        Archived { event_number: u64 },
         /// The receipt's event number and the request's state. A claim with nothing after it
         /// reads as `may_have_happened`; placed never reads as ran.
         OnRecord {

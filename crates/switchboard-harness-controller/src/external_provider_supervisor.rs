@@ -55,6 +55,7 @@ mod provider_conversation_create;
 pub mod provider_create_result;
 #[cfg(not(any(test, feature = "test-support")))]
 pub(crate) mod provider_create_result;
+mod provider_fork;
 pub mod supervisor_builder;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_create_result::provider_create_failure;

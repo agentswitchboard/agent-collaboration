@@ -19,6 +19,7 @@
     reason = "replies are read by indexing serde_json values; a missing key reads as null and fails the assertion that names it"
 )]
 
+mod daily_commands;
 mod harness_accounts_enrollment;
 mod host_socket_owner_proof;
 mod live_session;

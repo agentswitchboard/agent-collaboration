@@ -8,11 +8,13 @@ mod agent_output_correlation;
 mod agent_output_watch;
 mod body_range_read;
 mod command_core;
+mod command_observation;
 mod command_ports;
 mod command_service;
 mod command_steps;
 mod command_values;
 mod content_digest;
+mod lifecycle_commands;
 mod prompt_commands;
 mod prompt_delivery;
 mod queue_commands;
@@ -20,6 +22,8 @@ mod queued_authority;
 mod refusals;
 mod saved_answer;
 mod session_actions;
+mod side_chat_commands;
+mod side_chat_manager;
 mod stage_flow;
 mod stage_reservations;
 mod stop_and_status;
@@ -28,8 +32,9 @@ mod turn_end_watches;
 pub use command_core::{CommandLimits, CommandServiceParts};
 pub use command_ports::{
     AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
-    CommandAgentPort, CommandSender, ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome,
-    PortCall, PromptUserMessage, RestoreOutcome, StopOutcome,
+    CloseOutcome, CommandAgentPort, CommandSender, CompactOutcome, ForkOutcome, ForkedChild,
+    HubPlacement, PlacementOutcome, PortCall, PromptUserMessage, RestoreOutcome, SideSession,
+    StopOutcome,
 };
 pub use command_service::SessionCommandService;
 pub use command_steps::{CommandStep, CommandStepProbe, NoCommandSteps};

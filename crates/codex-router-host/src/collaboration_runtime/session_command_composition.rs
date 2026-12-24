@@ -61,6 +61,7 @@ impl SessionCommandRuntime {
     /// and lets the command owner and its adapter go.
     pub async fn stop(self) {
         self.stop.cancel();
+        self.service.shutdown_side_chats();
         self.tasks.close();
         self.tasks.wait().await;
     }
@@ -70,6 +71,13 @@ impl SessionCommandRuntime {
 /// until it stops or the Host shuts down.
 #[must_use]
 pub fn compose_session_commands(inputs: CommandInputs) -> SessionCommandRuntime {
+    compose_for_owner(inputs, None)
+}
+
+pub(super) fn compose_for_owner(
+    inputs: CommandInputs,
+    owner_person: Option<workspace_ids::PersonId>,
+) -> SessionCommandRuntime {
     let (turn_ends, turn_end_requests) = turn_end_channel();
     // The hub's typed items carry the agent's output a placed prompt is seen at (R62).
     let store = Arc::new(switchboard_session_store::SharedSessionStore::new(
@@ -83,6 +91,7 @@ pub fn compose_session_commands(inputs: CommandInputs) -> SessionCommandRuntime 
     #[cfg(test)]
     let watches = turn_ends.clone();
     let adapter = Arc::new(HostSessionCommandAdapter {
+        owner_person,
         supervisor: inputs.providers.supervisor,
         hub,
         store,

@@ -71,6 +71,15 @@ impl BindingChanges {
 /// The Router's own map from a session's read address to its log. Looking a session up never
 /// loads or starts it.
 pub trait ReadSessionDirectory: Send + Sync {
+    fn archived<'a>(&'a self, id: &'a SessionId) -> DirectoryLookup<'a, SessionDirectoryEntry>;
+    fn history<'a>(&'a self, id: &'a SessionId) -> DirectoryLookup<'a, SessionDirectoryEntry> {
+        Box::pin(async move {
+            match self.locate(id).await {
+                Some(live) => Some(live),
+                None => self.archived(id).await,
+            }
+        })
+    }
     /// The session with this provider session id on this Router, if it has one.
     fn locate<'call>(
         &'call self,

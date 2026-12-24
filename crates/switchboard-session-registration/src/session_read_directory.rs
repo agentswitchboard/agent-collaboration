@@ -267,7 +267,25 @@ impl crate::ProviderSessionRegistration {
     }
 }
 
+async fn archived_history(
+    sessions: &mut ProviderOperationStore,
+    id: &SessionId,
+) -> Option<SessionDirectoryEntry> {
+    let row = sessions.archived_session(id).await.ok()??;
+    let mut entry = SessionDirectoryEntry::for_hub_session(
+        &String::from(row.target.endpoint.service_id),
+        &String::from(row.target.endpoint.endpoint_id),
+        id.as_str(),
+        row.generation,
+        false,
+    );
+    entry.workspace_id = Some(row.attachment.workspace_id);
+    Some(entry)
+}
 impl ReadSessionDirectory for StoredSessionReadDirectory {
+    fn archived<'a>(&'a self, id: &'a SessionId) -> DirectoryLookup<'a, SessionDirectoryEntry> {
+        Box::pin(async move { archived_history(&mut *self.sessions.lock().await, id).await })
+    }
     fn locate<'call>(
         &'call self,
         session_id: &'call SessionId,
@@ -292,7 +310,10 @@ impl ReadSessionDirectory for StoredSessionReadDirectory {
         Box::pin(async move {
             let mut sessions = self.sessions.lock().await;
             let mut credentials = self.credentials.lock().await;
-            let actual = self.lookup(&mut sessions, &mut credentials, id).await?;
+            let actual = match self.lookup(&mut sessions, &mut credentials, id).await {
+                Some(entry) => entry,
+                None => archived_history(&mut sessions, id).await?,
+            };
             actual
                 .same_binding(expected)
                 .then(|| Box::new((sessions, credentials)) as BindingLease<'a>)
@@ -306,7 +327,7 @@ impl ReadSessionDirectory for StoredSessionReadDirectory {
         Box::pin(async move {
             let (_, _, session_id) = log_key.hub_session()?;
             let session_id: SessionId = session_id.parse().ok()?;
-            let located = self.locate(&session_id).await?;
+            let located = self.history(&session_id).await?;
             // The log key must be the one the directory names the session's log by now.
             (located.log_key == *log_key).then_some((session_id, located.attachment_generation))
         })

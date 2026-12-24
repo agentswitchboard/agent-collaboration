@@ -36,6 +36,19 @@ impl SessionStore for SharedSessionStore {
 }
 
 impl SessionStoreReadPort for SharedSessionStore {
+    fn archived_session<'a>(
+        &'a self,
+        id: &'a SessionId,
+    ) -> StoreFuture<'a, Option<switchboard_session_store_contracts::ArchivedSession>> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .await
+                .archived_session(id)
+                .await
+                .map_err(Into::into)
+        })
+    }
     fn session_record<'call>(
         &'call self,
         target: &'call SessionRef,
@@ -109,6 +122,12 @@ impl SessionStoreReadPort for SharedSessionStore {
 }
 
 impl SessionStoreGuard for LockedProviderOperationStore {
+    fn archived_session<'a>(
+        &'a mut self,
+        id: &'a SessionId,
+    ) -> StoreFuture<'a, Option<switchboard_session_store_contracts::ArchivedSession>> {
+        Box::pin(async move { self.0.archived_session(id).await.map_err(Into::into) })
+    }
     fn admit<'call>(
         &'call mut self,
         admission: ProviderOperationAdmission,

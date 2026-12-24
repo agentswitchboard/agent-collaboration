@@ -75,6 +75,7 @@ pub enum SessionLogEventPayload {
     /// A new session forked from this one (R76): its Router-made key and history, and the
     /// user message it was cut at, if any.
     Forked {
+        actor: workspace_ids::PersonId,
         child_session_key: String,
         child_history_id: String,
         /// The agent's own session id for the new session.

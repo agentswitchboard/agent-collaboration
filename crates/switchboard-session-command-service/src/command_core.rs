@@ -89,6 +89,7 @@ pub struct CommandServiceParts {
 /// second record: it is lost on restart, and the log alone decides every answer after one.
 #[derive(Default)]
 pub(crate) struct OwnerState {
+    pub(crate) archived: bool,
     /// R68: the turn a stop was sent for; no next turn starts until it settles.
     pub(crate) stop_fence: Option<TurnId>,
     /// D46: stops sent once while the disk could not write, by request id.
@@ -124,11 +125,14 @@ pub(crate) struct CommandCore {
     pub(crate) outputs: AgentOutputCorrelation,
     /// The room every open stage holds (R60, M19).
     pub(crate) stage_reservations: StageReservations,
+    pub(crate) chats: crate::side_chat_manager::SideChatManager,
     owners: Mutex<BTreeMap<SessionLogKey, Arc<tokio::sync::Mutex<OwnerState>>>>,
 }
 
 /// A command for a session the caller may act on, admitted in the one order.
 pub(crate) struct Admitted {
+    pub(crate) generation: workspace_ids::AttachmentGeneration,
+    pub(crate) archived: bool,
     pub(crate) log_key: SessionLogKey,
     pub(crate) head: SessionLogHead,
     pub(crate) fence: ReleaseFence,
@@ -166,6 +170,7 @@ impl CommandCore {
             ids: SessionLogIdMint::new(),
             outputs: AgentOutputCorrelation::default(),
             stage_reservations: StageReservations::default(),
+            chats: Default::default(),
             owners: Mutex::default(),
         }
     }
@@ -224,11 +229,16 @@ impl CommandCore {
         if !self.writer.readiness().is_ready() {
             return Err(NotAdmitted::Unavailable(UnavailableReason::Recovering));
         }
-        let entry = self
-            .directory
-            .locate(&address.session_id)
-            .await
-            .ok_or(NotAdmitted::Refused)?;
+        let (entry, archived) = match self.directory.locate(&address.session_id).await {
+            Some(entry) => (entry, false),
+            None => (
+                self.directory
+                    .archived(&address.session_id)
+                    .await
+                    .ok_or(NotAdmitted::Refused)?,
+                true,
+            ),
+        };
         let head = match self.writer.head(&entry.log_key).await {
             Ok(Some(head)) => head,
             Ok(None) => return Err(NotAdmitted::Refused),
@@ -238,6 +248,9 @@ impl CommandCore {
                 ));
             }
         };
+        if archived && (entry.workspace_id.is_none() || entry.workspace_id != head.workspace_id) {
+            return Err(NotAdmitted::Refused);
+        }
         let fence =
             authorize_session_for(principal, head.workspace_id.as_ref(), &self.gate, needed)
                 .ok_or(NotAdmitted::Refused)?;
@@ -245,6 +258,8 @@ impl CommandCore {
             return Err(NotAdmitted::Refused);
         }
         Ok(Admitted {
+            generation: entry.attachment_generation,
+            archived,
             log_key: entry.log_key,
             head,
             fence,

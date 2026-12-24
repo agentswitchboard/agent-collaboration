@@ -1,0 +1,217 @@
+//! Central ticket through /mcp/session and the enrolled Host's live ACP binding.
+use super::{
+    live_session::{create_live_session, prompt},
+    read_client::ticket_credential,
+    stack::V10Stack,
+};
+use serde_json::Value;
+use switchboard_session_calls::{
+    CommandAction as Action, CommandRequest, PromptPart, PromptSettings, ReadContractVersion,
+};
+
+async fn submit(
+    stack: &V10Stack,
+    ticket: &str,
+    session: &str,
+    number: u32,
+    action: Action,
+) -> Value {
+    let body = serde_json::to_value(CommandRequest {
+        address: stack.address_of(session),
+        read_version: ReadContractVersion::FIRST,
+        request_id: format!("019f0000-0000-7000-8000-{number:012x}")
+            .parse()
+            .expect("request"),
+        display_alias: None,
+        sender_sequence: None,
+        expires_at_ms: u64::MAX,
+        action,
+    })
+    .expect("command");
+    let response = stack
+        .reader
+        .call("session_command_submit", &body, Some(ticket))
+        .await
+        .expect("submit");
+    let reply = response.structured();
+    if reply.is_null() {
+        let envelope = serde_json::from_str::<Value>(&response.body).unwrap_or_default();
+        panic!(
+            "command {number}, HTTP {}, RPC error {}",
+            response.status, envelope["error"]
+        );
+    }
+    assert_eq!(reply["kind"], "answered", "{reply}");
+    reply["ending"].clone()
+}
+
+async fn count(stack: &V10Stack) -> usize {
+    stack
+        .central
+        .host
+        .list_registered_sessions_for_test(&stack.central.organization_id)
+        .await
+        .expect("Central inventory")
+        .len()
+}
+
+async fn live() -> (V10Stack, String, String) {
+    let mut stack = V10Stack::start_daily().await;
+    let ticket = ticket_credential(&stack.owner_ticket().await);
+    // Owner enrollment enables the broker. Ticketed direct calls use the control socket.
+    assert_eq!(stack.inspect(Some(&ticket)).await.status, 401);
+    stack.reader = super::read_client::DirectReader::unix_socket(
+        &stack.work_directory().join("c/control.sock"),
+    );
+    assert_eq!(stack.inspect_when_ready(&ticket).await.status, 200);
+    let target = create_live_session(&stack, "019f0000-0000-7000-8000-00000000df10").await;
+    prompt(
+        &stack,
+        &target,
+        "019f0000-0000-7000-8000-00000000df11",
+        "first exchange",
+    )
+    .await;
+    (stack, ticket, String::from(target.session_id))
+}
+fn auto() -> Action {
+    Action::AutoPrompt {
+        parts: vec![PromptPart::Text {
+            text: "after load".into(),
+        }],
+        settings: PromptSettings::unchanged(),
+    }
+}
+
+#[tokio::test]
+async fn fork_adds_one_central_session_and_its_first_prompt_loads_it() {
+    let (mut stack, ticket, parent) = live().await;
+    let before = count(&stack).await;
+    let fork = Action::ForkSession { cut_item_id: None };
+    let answer = submit(&stack, &ticket, &parent, 1, fork.clone()).await;
+    assert_eq!(answer["kind"], "forked", "{answer}");
+    assert_eq!(submit(&stack, &ticket, &parent, 1, fork).await, answer);
+    assert_eq!(count(&stack).await, before + 1);
+    let child = answer["child"]["sessionId"].as_str().expect("child");
+    assert_ne!(parent, child);
+    let placed = submit(&stack, &ticket, child, 2, auto()).await;
+    assert_eq!(placed["kind"], "started", "{placed}");
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn close_is_reloadable_and_archive_replays_across_host_restart() {
+    let (mut stack, ticket, parent) = live().await;
+    let before = count(&stack).await;
+    let close = submit(&stack, &ticket, &parent, 3, Action::CloseSession).await;
+    assert_eq!(close["kind"], "closed", "{close}");
+    assert_eq!(count(&stack).await, before);
+    let placed = submit(&stack, &ticket, &parent, 4, auto()).await;
+    assert_eq!(placed["kind"], "started", "{placed}");
+    let archive = submit(&stack, &ticket, &parent, 5, Action::ArchiveSession).await;
+    assert_eq!(archive["kind"], "archived", "{archive}");
+    stack.restart().await;
+    let ticket = ticket_credential(&stack.owner_ticket().await);
+    stack.inspect_when_ready(&ticket).await;
+    assert_eq!(
+        submit(&stack, &ticket, &parent, 5, Action::ArchiveSession).await,
+        archive
+    );
+    let denied = submit(&stack, &ticket, &parent, 6, auto()).await;
+    assert_eq!(denied["reason"], "sessionEnded", "{denied}");
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_private_question_creates_no_central_session() {
+    let (mut stack, ticket, parent) = live().await;
+    let before = count(&stack).await;
+    let compact = submit(&stack, &ticket, &parent, 12, Action::CompactSession).await;
+    assert_eq!(
+        compact["reason"], "compactUnsupported",
+        "unqualified Claude fixture has no skill source: {compact}"
+    );
+    let question = Action::SideChat {
+        question: "summary?".into(),
+        side_chat_id: None,
+    };
+    let reply = submit(&stack, &ticket, &parent, 7, question.clone()).await;
+    assert_eq!(reply["kind"], "sideChatAnswered", "{reply}");
+    assert_eq!(reply["answerMarkdown"], "beforeafter");
+    assert_eq!(count(&stack).await, before);
+    stack.restart().await;
+    let ticket = ticket_credential(&stack.owner_ticket().await);
+    stack.inspect_when_ready(&ticket).await;
+    assert_eq!(submit(&stack, &ticket, &parent, 7, question).await, reply);
+    assert_eq!(count(&stack).await, before);
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_stalled_fork_releases_the_parent_and_never_publishes_an_orphan() {
+    let (mut stack, ticket, parent) = live().await;
+    let before = count(&stack).await;
+    let running = submit(
+        &stack,
+        &ticket,
+        &parent,
+        10,
+        Action::AutoPrompt {
+            parts: vec![PromptPart::Text {
+                text: "hold".into(),
+            }],
+            settings: PromptSettings::unchanged(),
+        },
+    )
+    .await;
+    assert_eq!(running["kind"], "started", "{running}");
+    let turn = running["turnId"]
+        .as_str()
+        .expect("turn")
+        .parse()
+        .expect("turn ID");
+    let (held, release) = stack
+        .supervisor()
+        .hold_before_initial_register_for_test()
+        .expect("registrar");
+    let fork = submit(
+        &stack,
+        &ticket,
+        &parent,
+        8,
+        Action::ForkSession { cut_item_id: None },
+    );
+    let (answer, ()) = tokio::join!(fork, async {
+        held.await.expect("child has launched");
+        let stopped = submit(
+            &stack,
+            &ticket,
+            &parent,
+            11,
+            Action::InterruptTurn {
+                target_turn_id: turn,
+            },
+        )
+        .await;
+        assert_eq!(stopped["kind"], "stopRequested", "{stopped}");
+        let renamed = submit(
+            &stack,
+            &ticket,
+            &parent,
+            9,
+            Action::RenameSession {
+                title: "during fork".into(),
+            },
+        )
+        .await;
+        assert_eq!(renamed["kind"], "renamed", "{renamed}");
+        stack
+            .clock
+            .advance(std::time::Duration::from_secs(10))
+            .expect("deadline");
+    });
+    assert_eq!(answer["kind"], "mayHaveHappened", "{answer}");
+    release.send(()).expect("registered task is still owned");
+    assert_eq!(count(&stack).await, before);
+    stack.stop().await;
+}

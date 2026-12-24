@@ -344,3 +344,54 @@ async fn central_and_provider_pins_share_one_winner_across_reopen() -> TestResul
     ));
     Ok(())
 }
+
+#[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "A reopened registration must satisfy every read and drive assertion."
+)]
+async fn archive_reopens_generation_seven_for_scoped_history_only() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("archive.sqlite");
+    let mut store = ProviderOperationStore::open(&path).await?;
+    let record = record("claude-local", "archived")?;
+    let attachment = attachment()?;
+    let binding = ProviderSessionBinding::new(CENTRAL_ID.parse()?);
+    let generation = workspace_ids::AttachmentGeneration::try_from(7_u64)?;
+    store
+        .record_provider_launch(&record, &attachment, &launch(StoredHarness::Claude))
+        .await?;
+    let id = "archived".parse()?;
+    assert!(store.archived_session(&id).await?.is_none());
+    store
+        .save_provider_registration(&record.target, &attachment, &binding, 20)
+        .await?;
+    let ending = ProviderSessionEnding::Settled {
+        central_session_id: binding.central_session_id,
+        settlement: StoredSessionSettlement::Ended {
+            cause: StoredEndCause::EndedForGood {},
+            time: StoredSessionTime::try_from("2026-12-24T11:20:00.000Z".to_owned())?,
+        },
+    };
+    assert!(
+        store
+            .settle_at_generation(&record.target, &attachment, &ending, Some(generation), 25)
+            .await?
+    );
+    store.close().await?;
+    let mut store = ProviderOperationStore::open(&path).await?;
+    assert!(store.session_record(&record.target).await?.is_none());
+    assert!(store.session_target(&id).await?.is_none());
+    store.restrict_registered_reads(|_, _| false);
+    assert!(store.archived_session(&id).await?.is_none());
+    let expected = attachment.clone();
+    store.restrict_registered_reads(move |_, actual| actual == &expected);
+    let archived = store
+        .archived_session(&id)
+        .await?
+        .ok_or("settled history missing")?;
+    assert_eq!(archived.generation, generation);
+    assert_eq!(archived.target, record.target);
+    assert_eq!(archived.attachment, attachment);
+    Ok(())
+}

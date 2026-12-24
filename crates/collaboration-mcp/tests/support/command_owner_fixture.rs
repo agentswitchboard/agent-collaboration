@@ -22,6 +22,32 @@ use crate::read_ticket_fixture::{MACHINE, ReadTicketFixture, v7};
 struct AgentWithRunningTurn;
 
 impl CommandAgentPort for AgentWithRunningTurn {
+    fn open_side_session<'a>(
+        &'a self,
+        _parent: &'a SessionLogKey,
+    ) -> PortCall<'a, Option<Box<dyn switchboard_session_command_service::SideSession>>> {
+        Box::pin(std::future::ready(None))
+    }
+    fn compact_session<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _turn: &'a TurnId,
+        _sender: switchboard_session_command_service::CommandSender,
+    ) -> PortCall<'a, switchboard_session_command_service::CompactOutcome> {
+        Box::pin(std::future::ready(
+            switchboard_session_command_service::CompactOutcome::Unsupported,
+        ))
+    }
+    fn close_session<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _sender: switchboard_session_command_service::CommandSender,
+    ) -> PortCall<'a, switchboard_session_command_service::CloseOutcome> {
+        Box::pin(std::future::ready(
+            switchboard_session_command_service::CloseOutcome::Refused,
+        ))
+    }
+
     fn live_state<'call>(
         &'call self,
         _session: &'call SessionLogKey,
@@ -70,6 +96,7 @@ impl CommandAgentPort for AgentWithRunningTurn {
 
     fn fork_session<'call>(
         &'call self,
+        _person: &'call workspace_ids::PersonId,
         _session: &'call SessionLogKey,
         _cut: Option<&'call ItemId>,
     ) -> PortCall<'call, ForkOutcome> {
@@ -91,6 +118,16 @@ impl CentralTitles {
 }
 
 impl CentralSessionCommandPort for CentralTitles {
+    fn end_session<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _generation: workspace_ids::AttachmentGeneration,
+    ) -> PortCall<'a, Result<(), CentralRefused>> {
+        Box::pin(std::future::ready(Err(CentralRefused(
+            "end unavailable".into(),
+        ))))
+    }
+
     fn publish_title<'call>(
         &'call self,
         _session: &'call SessionLogKey,

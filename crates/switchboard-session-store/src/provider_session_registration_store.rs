@@ -13,6 +13,8 @@ use switchboard_session_store_contracts::{
     ReadableProviderRegistration,
 };
 
+#[path = "archived_session.rs"]
+mod archived_session;
 impl ProviderOperationStore {
     #[cfg(any(test, feature = "test-support"))]
     pub fn lose_next_registration_receipt_for_test(&mut self) {
@@ -524,6 +526,17 @@ impl ProviderOperationStore {
         ending: &ProviderSessionEnding,
         now_ms: i64,
     ) -> Result<bool, ProviderOperationStoreError> {
+        self.settle_at_generation(target, attachment, ending, None, now_ms)
+            .await
+    }
+    pub async fn settle_at_generation(
+        &mut self,
+        target: &SessionRef,
+        attachment: &ProviderRegistrationAttachment,
+        ending: &ProviderSessionEnding,
+        generation: Option<workspace_ids::AttachmentGeneration>,
+        now_ms: i64,
+    ) -> Result<bool, ProviderOperationStoreError> {
         if now_ms < 0 {
             return Err(ProviderOperationStoreError::InvalidRecord);
         }
@@ -544,10 +557,14 @@ impl ProviderOperationStore {
                 Some(encode_json(settlement)?),
             ),
         };
+        let generation = generation
+            .map(|value| i64::try_from(value.get()))
+            .transpose()
+            .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
         let updated = sqlx::query!(
             "UPDATE provider_session_records SET
                 registration_phase='ended',registration_launch_json=NULL,
-                central_session_id=?,central_settlement_json=?,
+                central_session_id=?,central_settlement_json=?,attachment_generation=?,
                 updated_at_ms=MAX(updated_at_ms,?)
              WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?
                AND registration_attachment_json=?
@@ -555,6 +572,7 @@ impl ProviderOperationStore {
                     (registration_phase='registered' AND central_session_id=?))",
             central_id,
             settlement,
+            generation,
             now_ms,
             service_id,
             endpoint_id,

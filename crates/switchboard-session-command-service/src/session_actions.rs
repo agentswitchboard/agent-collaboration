@@ -124,6 +124,7 @@ impl CommandCore {
 
     pub(crate) async fn fork(
         &self,
+        guard: tokio::sync::MutexGuard<'_, crate::command_core::OwnerState>,
         admitted: &Admitted,
         request_id: &str,
         digest: &Sha256Hex,
@@ -183,18 +184,23 @@ impl CommandCore {
         // outlasted the sender's permission.
         if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
             return self
-                .end_claimed_fork_before_effect(
+                .end_claimed_before_effect(
                     admitted,
                     request_id,
                     CommandRefusalCode::PermissionWithdrawn,
                 )
                 .await;
         }
-        let child_session_id = match self.agent.fork_session(&admitted.log_key, cut).await {
+        drop(guard);
+        let child_session_id = match self
+            .agent
+            .fork_session(&admitted.person, &admitted.log_key, cut)
+            .await
+        {
             ForkOutcome::Forked { child_session_id } => child_session_id,
             ForkOutcome::Unsupported => {
                 return self
-                    .end_claimed_fork_before_effect(
+                    .end_claimed_before_effect(
                         admitted,
                         request_id,
                         CommandRefusalCode::ForkUnsupported,
@@ -205,11 +211,16 @@ impl CommandCore {
         };
         self.step(CommandStep::ForkAnswered);
         // D44: the new session's log is the Router's own, under a key it makes.
-        let child = SessionLogKey::new(format!(
-            "{}/fork/{}",
-            admitted.log_key.as_str(),
-            self.mint()
-        ));
+        let child = match admitted.log_key.hub_session() {
+            Some((service, endpoint, _)) => {
+                SessionLogKey::for_hub_session(service, endpoint, child_session_id.as_str())
+            }
+            None => SessionLogKey::new(format!(
+                "{}/fork/{}",
+                admitted.log_key.as_str(),
+                self.mint()
+            )),
+        };
         let Ok(child_head) = self
             .writer
             .ensure_session(&SessionLogSessionInput {
@@ -253,6 +264,7 @@ impl CommandCore {
                 request_id,
                 vec![
                     SessionLogEventPayload::Forked {
+                        actor: admitted.person.clone(),
                         child_session_key: child.as_str().to_owned(),
                         child_history_id: child_head.history_id.as_str().to_owned(),
                         child_session_id: child_session_id.as_str().to_owned(),
@@ -278,9 +290,9 @@ impl CommandCore {
         }
     }
 
-    /// A claimed fork that ends before the agent made anything: its ending is saved with
+    /// A claim that ends before any effect. Its ending is saved with
     /// `reason` and the refusal answered.
-    async fn end_claimed_fork_before_effect(
+    pub(crate) async fn end_claimed_before_effect(
         &self,
         admitted: &Admitted,
         request_id: &str,

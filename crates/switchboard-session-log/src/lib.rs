@@ -6,6 +6,8 @@
 
 mod approval_view;
 mod body_blobs;
+#[cfg(test)]
+mod command_cost_test;
 mod command_events;
 mod command_projection;
 mod command_store;
@@ -13,6 +15,7 @@ mod draft_cut;
 mod draft_journal;
 mod event_codec;
 mod pinned_reads;
+mod private_answers;
 mod restart_recovery;
 mod schema;
 mod search_index;

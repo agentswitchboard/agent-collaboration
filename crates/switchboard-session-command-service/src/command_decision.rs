@@ -1,0 +1,233 @@
+use super::{
+    Admitted, AdmittedPart, CommandAction, CommandEnding, CommandRefusalCode, CommandRequest,
+    EntryChange, INLINE_PROMPT_MAX_BYTES, NewPrompt, NewRequest, OwnerState, PromptAsk, PromptPart,
+    QueueChangeKind, SessionCommandService, command_digest, unrecorded,
+};
+impl SessionCommandService {
+    pub(super) async fn decide(
+        &self,
+        mut guard: tokio::sync::MutexGuard<'_, OwnerState>,
+        admitted: &Admitted,
+        request: CommandRequest,
+    ) -> CommandEnding {
+        let state = &mut *guard;
+        let request_id = request.request_id.to_string();
+        let digest = command_digest(&request);
+        if let Some(answer) = self.repeat(state, admitted, &request_id, &digest).await {
+            return answer;
+        }
+        let is_prompt = matches!(
+            request.action,
+            CommandAction::AutoPrompt { .. }
+                | CommandAction::ExplicitStart { .. }
+                | CommandAction::ExplicitSteer { .. }
+                | CommandAction::QueuePrompt { .. }
+        );
+        let new = NewRequest {
+            request_id: &request_id,
+            digest: &digest,
+            expires_at_ms: request.expires_at_ms,
+            sender_sequence: request
+                .sender_sequence
+                .filter(|_| is_prompt)
+                .map(std::num::NonZeroU64::get),
+            accepted_while_behind: matches!(request.action, CommandAction::InterruptTurn { .. }),
+        };
+        if let Some(refused) = self.admit_new(admitted, &new).await {
+            return refused;
+        }
+        let core = &self.core;
+        let prompt = |parts: Vec<PromptPart>,
+                      settings: Option<switchboard_session_calls::PromptSettings>,
+                      ask| {
+            let encoded_bytes = parts
+                .iter()
+                .map(|PromptPart::Text { text }| text.len())
+                .sum::<usize>();
+            let settings =
+                settings.unwrap_or_else(switchboard_session_calls::PromptSettings::unchanged);
+            NewPrompt {
+                request_id: request_id.clone(),
+                digest: digest.clone(),
+                ask,
+                parts: parts
+                    .into_iter()
+                    .map(|PromptPart::Text { text }| AdmittedPart::Text { text })
+                    .collect(),
+                model: settings.model,
+                mode: settings.mode,
+                display_alias: request.display_alias.clone(),
+                sender_sequence: new.sender_sequence,
+                expires_at_ms: request.expires_at_ms,
+                encoded_bytes,
+            }
+        };
+        let new_prompt = match request.action.clone() {
+            CommandAction::AutoPrompt { parts, settings } => {
+                Some(prompt(parts, Some(settings), PromptAsk::Auto))
+            }
+            CommandAction::ExplicitStart {
+                parts,
+                settings,
+                expected_idle_state,
+            } => Some(prompt(
+                parts,
+                Some(settings),
+                PromptAsk::Start(expected_idle_state),
+            )),
+            CommandAction::ExplicitSteer {
+                parts,
+                target_turn_id,
+            } => Some(prompt(parts, None, PromptAsk::Steer(target_turn_id))),
+            CommandAction::QueuePrompt { parts, settings } => {
+                Some(prompt(parts, Some(settings), PromptAsk::Queue))
+            }
+            _ => None,
+        };
+        if let Some(new_prompt) = new_prompt {
+            if new_prompt.encoded_bytes > INLINE_PROMPT_MAX_BYTES {
+                return unrecorded(CommandRefusalCode::PromptTooLarge);
+            }
+            return core.decide_prompt(state, admitted, new_prompt).await;
+        }
+        let named =
+            |target: workspace_ids::RequestId, version: std::num::NonZeroU32, change| EntryChange {
+                target,
+                expected_version: version.get(),
+                change,
+            };
+        match request.action {
+            CommandAction::SendQueuedNow {
+                target_request_id,
+                expected_version,
+            } => {
+                let change = named(
+                    target_request_id,
+                    expected_version,
+                    QueueChangeKind::SendNow,
+                );
+                core.change_entry(state, admitted, &request_id, &digest, change)
+                    .await
+            }
+            CommandAction::DeleteQueued {
+                target_request_id,
+                expected_version,
+            } => {
+                let change = named(target_request_id, expected_version, QueueChangeKind::Delete);
+                core.change_entry(state, admitted, &request_id, &digest, change)
+                    .await
+            }
+            CommandAction::PullBackQueued {
+                target_request_id,
+                expected_version,
+            } => {
+                let change = named(
+                    target_request_id,
+                    expected_version,
+                    QueueChangeKind::PullBack,
+                );
+                core.change_entry(state, admitted, &request_id, &digest, change)
+                    .await
+            }
+            CommandAction::ResumeQueue => {
+                core.resume_queue(state, admitted, &request_id, &digest)
+                    .await
+            }
+            CommandAction::InterruptTurn { target_turn_id } => {
+                core.interrupt(state, admitted, &request_id, &digest, &target_turn_id)
+                    .await
+            }
+            CommandAction::RenameSession { title } => {
+                core.rename(admitted, &request_id, &digest, &title).await
+            }
+            CommandAction::ForkSession { cut_item_id } => {
+                core.fork(guard, admitted, &request_id, &digest, cut_item_id.as_ref())
+                    .await
+            }
+            CommandAction::CompactSession => {
+                core.compact(state, admitted, &request_id, &digest).await
+            }
+            CommandAction::CloseSession | CommandAction::ArchiveSession => {
+                core.close_or_archive(
+                    state,
+                    admitted,
+                    &request_id,
+                    &digest,
+                    matches!(request.action, CommandAction::ArchiveSession),
+                )
+                .await
+            }
+            CommandAction::SideChat { .. } | CommandAction::CloseSideChat { .. } => {
+                core.side_chat(guard, admitted, request.action, &request_id, &digest)
+                    .await
+            }
+            CommandAction::RewindSession => {
+                core.refuse(
+                    admitted,
+                    &request_id,
+                    &digest,
+                    CommandRefusalCode::RewindUnsupported,
+                )
+                .await
+            }
+            CommandAction::AutoPrompt { .. }
+            | CommandAction::ExplicitStart { .. }
+            | CommandAction::ExplicitSteer { .. }
+            | CommandAction::QueuePrompt { .. } => {
+                unrecorded(CommandRefusalCode::ContentUnsupported)
+            }
+        }
+    }
+}
+
+impl SessionCommandService {
+    /// A lost End reply can leave a settled registration with unfinished local work.
+    /// Finish it once, without reopening a session or sending another End.
+    pub(super) async fn archived_command(
+        &self,
+        state: &mut OwnerState,
+        admitted: &Admitted,
+        request: &CommandRequest,
+    ) -> Option<CommandEnding> {
+        if !matches!(request.action, CommandAction::ArchiveSession) {
+            return Some(unrecorded(CommandRefusalCode::SessionEnded));
+        }
+        let id = request.request_id.as_str();
+        let digest = command_digest(request);
+        let saved = self
+            .core
+            .writer
+            .completed_archive(&admitted.head.session_log_id)
+            .await
+            .ok()?;
+        if saved.as_deref().is_some_and(|saved| saved != id) {
+            return None;
+        }
+        let previous = self.repeat(state, admitted, id, &digest).await;
+        let claim = match previous {
+            Some(ending @ CommandEnding::Archived { .. }) => return Some(ending),
+            Some(CommandEnding::MayHaveHappened { event_number }) if saved.is_none() => {
+                event_number
+            }
+            None if saved.is_none() && request.expires_at_ms > self.core.now_ms() => match self
+                .core
+                .claim_action(
+                    admitted,
+                    id,
+                    &digest,
+                    switchboard_session_log::ReceiptAction::Archive,
+                    None,
+                )
+                .await
+            {
+                Ok(number) => number,
+                Err(answer) => return Some(answer),
+            },
+            _ => return None,
+        };
+        if self.core.effect_allowed(&admitted.fence) != crate::command_core::EffectCheck::Allowed {
+            return None;
+        }
+        Some(self.core.finish_archive(state, admitted, id, claim).await)
+    }
+}

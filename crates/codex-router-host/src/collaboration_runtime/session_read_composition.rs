@@ -167,6 +167,7 @@ pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<Se
     let ReadEnrollment {
         machine: machine_id,
         organization: organization_id,
+        owner,
         ..
     } = inputs.enrollment?;
     let Some(provider_store) = inputs.provider_store else {
@@ -194,7 +195,7 @@ pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<Se
         human_id: owner_human_id,
     };
     let commands = inputs.command_providers.map(|providers| {
-        super::session_command_composition::compose_session_commands(
+        super::session_command_composition::compose_for_owner(
             super::session_command_composition::CommandInputs {
                 providers,
                 writer: Arc::clone(&inputs.session_log),
@@ -206,6 +207,7 @@ pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<Se
                 clock: Arc::clone(&inputs.clock),
                 shutdown: inputs.shutdown,
             },
+            owner,
         )
     });
     let service = SessionReadService::new(ReadServiceParts {

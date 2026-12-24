@@ -6,11 +6,11 @@ use super::{
     AcpRequestPayloads, AcpRequestPolicy, ActiveApprovalContext, AgentSessionClient, Arc,
     CancellationToken, Client, Duration, ExternalProviderLaunch, ExternalProviderRuntimeError,
     HashMap, Lines, MAX_ACP_FRAME_BYTES, Ordering, OwnerApprovalBindings, PermissionDispatchState,
-    ProviderAuthStatusHandler, ProviderCommand, ProviderCursorCreatePlanHandler,
-    ProviderCursorQuestionHandler, ProviderCursorTodoHandler, ProviderFormElicitationHandler,
-    ProviderFrameObservation, ProviderRequestFallback, ProviderRequestSessionGuard,
-    RequestPermissionRequest, SessionEventSink, handle_incoming_permission_request,
-    initialize_provider_connection, provider_lifecycle_requests,
+    ProviderAuthStatusHandler, ProviderCursorCreatePlanHandler, ProviderCursorQuestionHandler,
+    ProviderCursorTodoHandler, ProviderFormElicitationHandler, ProviderFrameObservation,
+    ProviderRequestFallback, ProviderRequestSessionGuard, RequestPermissionRequest,
+    SessionEventSink, handle_incoming_permission_request, initialize_provider_connection,
+    provider_lifecycle_requests,
 };
 impl<P: AcpRequestPayloads> AgentSessionClient<P> {
     #[expect(
@@ -397,6 +397,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                     let admission = initialized.and_then(|response| {
                         super::provider_client_initialization::provider_protocol_admission(response, steer_wire)
                     });
+                    let mut auxiliary = None;
                     let opened = match admission {
                         Ok((admission, capabilities)) => {
                             let mcp_tool_schema_patterns = connection_behavior.mcp_tool_schema_patterns();
@@ -417,6 +418,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                                 #[cfg(feature = "test-observation")]
                                 reply_test_wire: Some(reply_test_wire),
                             };
+                            auxiliary=Some(configuration.clone());
                             let _writer_gone = start_writer.send((connection.clone(), configuration));
                             let _reader_gone = ready_tx.send(Ok((admission, capabilities)));
                             true
@@ -424,21 +426,21 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                         Err(error) => { let _reader_gone = ready_tx.send(Err(error)); false }
                     };
                     let _reader_gone = admission_settled_tx.send(());
-                    if opened {
+                    if let (true, Some(config))=(opened,auxiliary) {
                         let mut listings = tokio::task::JoinSet::new();
                         loop {
                             tokio::select! {
                                 () = task_shutdown.cancelled() => break,
                                 command = command_rx.recv() => match command {
-                                    Some(ProviderCommand { cwd, reply }) => {
-                                        let connection = connection.clone();
-                                        let stopped = task_shutdown.clone();
+                                    Some(command) => {
+                                        let connection=connection.clone();
+                                        let config=config.clone();
+                                        let stop=task_shutdown.clone();
                                         listings.spawn(async move {
-                                            let result = tokio::select! {
-                                                () = stopped.cancelled() => Err(ExternalProviderRuntimeError::TransportFailure),
-                                                listed = provider_lifecycle_requests::list_provider_sessions(connection, cwd) => listed,
-                                            };
-                                            let _reader_gone = reply.send(result);
+                                            tokio::select!{
+                                                ()=stop.cancelled()=>{},
+                                                ()=provider_lifecycle_requests::serve(command,connection,config)=>{}
+                                            }
                                         });
                                     }
                                     None => break,

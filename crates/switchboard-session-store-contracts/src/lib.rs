@@ -21,5 +21,7 @@ pub use provider_session_registration::{
     RegistrationEnrollmentId, RegistrationOrganizationId, StoredEndCause, StoredHarness,
     StoredSessionKind, StoredSessionSettlement, StoredSessionTime,
 };
-pub use session_store::{SessionStore, SessionStoreGuard, SessionStoreReadPort, StoreFuture};
+pub use session_store::{
+    ArchivedSession, SessionStore, SessionStoreGuard, SessionStoreReadPort, StoreFuture,
+};
 pub use session_store_error::SessionStoreError;

@@ -8,11 +8,9 @@ fn private_host_directory() -> FixtureResult<(tempfile::TempDir, PathBuf)> {
     let parent = std::env::var_os("CODEX_ROUTER_E2E_PARENT")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
+    // Leave room for the Host's Unix socket names under Darwin's per-user temp root.
     let root = tempfile::Builder::new()
-        .prefix(&format!(
-            "{}-host-protected-port-",
-            chrono::Utc::now().format("%Y-%m")
-        ))
+        .prefix(&format!("{}-", chrono::Utc::now().format("%Y-%m")))
         .tempdir_in(parent)?;
     let directory = root.path().join("host");
     std::fs::DirBuilder::new().mode(0o700).create(&directory)?;

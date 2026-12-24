@@ -85,6 +85,7 @@ struct AgentScript {
 
 /// The made-up agent of one session.
 pub struct MadeUpAgent {
+    pub daily: Arc<DailyCommands>,
     script: Mutex<AgentScript>,
     /// A hold the next live-state read waits on, so the command making it stays in flight
     /// under its session's owner until the test releases it.
@@ -132,6 +133,7 @@ impl MadeUpAgent {
     /// An idle, loaded agent that can steer and fork, and gives places from `first_place`.
     pub fn with_first_place(first_place: u64) -> Self {
         Self {
+            daily: Default::default(),
             script: Mutex::new(AgentScript {
                 reachable: true,
                 loaded: true,
@@ -139,6 +141,7 @@ impl MadeUpAgent {
                 capabilities: AgentCapabilities {
                     steer: true,
                     fork: true,
+                    compact: false,
                 },
                 placement: Placement::Place,
                 steer_starts: None,
@@ -171,7 +174,11 @@ impl MadeUpAgent {
     }
 
     pub fn set_capabilities(&self, steer: bool, fork: bool) {
-        self.script().capabilities = AgentCapabilities { steer, fork };
+        self.script().capabilities = AgentCapabilities {
+            steer,
+            fork,
+            compact: false,
+        };
     }
 
     pub fn set_loaded(&self, loaded: bool) {
@@ -302,7 +309,77 @@ fn ready<'call, Answer: Send + 'call>(answer: Answer) -> PortCall<'call, Answer>
     Box::pin(std::future::ready(answer))
 }
 
+#[derive(Default)]
+pub struct DailyCommands {
+    pub compact: std::sync::atomic::AtomicUsize,
+    pub side: std::sync::atomic::AtomicUsize,
+    pub dropped: std::sync::atomic::AtomicUsize,
+    pub hold: Mutex<Option<Arc<CallHold>>>,
+}
+struct Chat(Arc<DailyCommands>, usize);
+impl Drop for Chat {
+    fn drop(&mut self) {
+        self.0.dropped.fetch_add(1, Ordering::SeqCst);
+    }
+}
+impl switchboard_session_command_service::SideSession for Chat {
+    fn ask(&mut self, text: String) -> PortCall<'_, Option<String>> {
+        Box::pin(async move {
+            self.0.side.fetch_add(1, Ordering::SeqCst);
+            let hold = self
+                .0
+                .hold
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(hold) = hold {
+                hold.hold().await
+            }
+            self.1 += 1;
+            Some(format!(
+                "private answer {}: {}",
+                self.1,
+                text.lines().last()?
+            ))
+        })
+    }
+}
+impl MadeUpAgent {
+    pub fn enable_compact(&self) {
+        self.script().capabilities.compact = true
+    }
+}
 impl CommandAgentPort for MadeUpAgent {
+    fn compact_session<'a>(
+        &'a self,
+        _: &'a SessionLogKey,
+        turn: &'a TurnId,
+        _: switchboard_session_command_service::CommandSender,
+    ) -> PortCall<'a, switchboard_session_command_service::CompactOutcome> {
+        self.daily.compact.fetch_add(1, Ordering::SeqCst);
+        self.begin_turn(turn.clone());
+        ready(
+            switchboard_session_command_service::CompactOutcome::Started {
+                turn_id: turn.clone(),
+            },
+        )
+    }
+    fn close_session<'a>(
+        &'a self,
+        _: &'a SessionLogKey,
+        _: switchboard_session_command_service::CommandSender,
+    ) -> PortCall<'a, switchboard_session_command_service::CloseOutcome> {
+        self.end_turn();
+        self.set_loaded(false);
+        ready(switchboard_session_command_service::CloseOutcome::Closed)
+    }
+    fn open_side_session<'a>(
+        &'a self,
+        _: &'a SessionLogKey,
+    ) -> PortCall<'a, Option<Box<dyn switchboard_session_command_service::SideSession>>> {
+        ready(Some(Box::new(Chat(self.daily.clone(), 0))
+            as Box<dyn switchboard_session_command_service::SideSession>))
+    }
     fn live_state<'call>(
         &'call self,
         _session: &'call SessionLogKey,
@@ -412,6 +489,7 @@ impl CommandAgentPort for MadeUpAgent {
 
     fn fork_session<'call>(
         &'call self,
+        _person: &'call workspace_ids::PersonId,
         _session: &'call SessionLogKey,
         cut: Option<&'call ItemId>,
     ) -> PortCall<'call, ForkOutcome> {
@@ -426,6 +504,7 @@ impl CommandAgentPort for MadeUpAgent {
 /// it records every title it took and every fork it registered.
 #[derive(Default)]
 pub struct StandInCentral {
+    pub ends: std::sync::atomic::AtomicUsize,
     state: Mutex<CentralState>,
 }
 
@@ -472,6 +551,18 @@ impl StandInCentral {
 }
 
 impl CentralSessionCommandPort for StandInCentral {
+    fn end_session<'a>(
+        &'a self,
+        _: &'a SessionLogKey,
+        _: workspace_ids::AttachmentGeneration,
+    ) -> PortCall<'a, Result<(), CentralRefused>> {
+        self.ends.fetch_add(1, Ordering::SeqCst);
+        ready(if self.state().refuse_registrations {
+            Err(CentralRefused("offline".into()))
+        } else {
+            Ok(())
+        })
+    }
     fn publish_title<'call>(
         &'call self,
         session: &'call SessionLogKey,

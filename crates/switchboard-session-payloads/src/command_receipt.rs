@@ -207,6 +207,12 @@ wire_string_enum! {
         PermissionWithdrawn,
         /// The agent cannot fork (R76).
         ForkUnsupported,
+        CompactUnsupported,
+        CloseRefused,
+        SessionEnded,
+        SessionArchived,
+        SideChatUnsupported,
+        SideChatBusy,
         /// No agent can rewind in M4 (R77).
         RewindUnsupported,
         /// An empty title would be made up automatically; name it (R75).

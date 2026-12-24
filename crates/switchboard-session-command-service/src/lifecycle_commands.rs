@@ -1,0 +1,258 @@
+//! Non-message commands. Only a confirmed effect earns a terminal receipt.
+use crate::command_core::{Admitted, CommandCore, EffectCheck, OwnerState};
+use crate::command_ports::{CloseOutcome, CommandSender, CompactOutcome};
+use crate::command_steps::CommandStep;
+use crate::command_values::{command, unrecorded};
+use switchboard_session_calls::CommandEnding;
+use switchboard_session_log::{
+    CommandEndOutcome, CommandEvent, CommandReceipt, QueuePauseReason, ReceiptAction,
+};
+use switchboard_session_payloads::{CommandRefusalCode as Reason, Sha256Hex, TurnId};
+
+impl Admitted {
+    fn sender(&self) -> CommandSender {
+        if self.fence.ticket.is_none() {
+            CommandSender::LocalOwner
+        } else {
+            CommandSender::Person(self.person.clone())
+        }
+    }
+}
+impl CommandCore {
+    pub(crate) async fn claim_action(
+        &self,
+        admitted: &Admitted,
+        id: &str,
+        digest: &Sha256Hex,
+        action: ReceiptAction,
+        turn_id: Option<TurnId>,
+    ) -> Result<u64, CommandEnding> {
+        if let Some(reason) = self
+            .refuse_unless_effect_allowed(admitted, id, digest)
+            .await
+        {
+            return Err(reason);
+        }
+        let receipt = CommandReceipt {
+            sender: admitted.person.clone(),
+            content_sha256: digest.clone(),
+            action,
+        };
+        let numbers = self
+            .save(
+                &admitted.log_key,
+                id,
+                vec![
+                    command(CommandEvent::Received { receipt }),
+                    command(CommandEvent::Claimed {
+                        turn_id,
+                        admission_id: self.mint(),
+                    }),
+                ],
+            )
+            .await
+            .map_err(|_| unrecorded(Reason::RecordingBehind))?;
+        self.step(CommandStep::ClaimFlushed);
+        if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
+            return Err(self
+                .end_claimed_before_effect(admitted, id, Reason::PermissionWithdrawn)
+                .await);
+        }
+        numbers
+            .last()
+            .copied()
+            .ok_or_else(|| unrecorded(Reason::RecordingBehind))
+    }
+
+    pub(crate) async fn finish_action(&self, admitted: &Admitted, id: &str) -> Option<u64> {
+        self.save(
+            &admitted.log_key,
+            id,
+            vec![command(CommandEvent::Ended {
+                outcome: CommandEndOutcome::Done,
+            })],
+        )
+        .await
+        .ok()?
+        .last()
+        .copied()
+    }
+
+    pub(crate) async fn compact(
+        &self,
+        state: &OwnerState,
+        admitted: &Admitted,
+        id: &str,
+        digest: &Sha256Hex,
+    ) -> CommandEnding {
+        let key = &admitted.log_key;
+        let live = self.agent.live_state(key).await;
+        let refusal = if state.stop_fence.is_some() {
+            Some(Reason::StopNotSettled)
+        } else if live.as_ref().is_some_and(|s| s.running_turn.is_some()) {
+            Some(Reason::TurnRunning)
+        } else if !live.as_ref().is_some_and(|s| s.capabilities.compact) {
+            Some(Reason::CompactUnsupported)
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            return self.refuse(admitted, id, digest, reason).await;
+        }
+        let Ok(turn) = self.mint().parse::<TurnId>() else {
+            return unrecorded(Reason::RecordingBehind);
+        };
+        let claim = match self
+            .claim_action(
+                admitted,
+                id,
+                digest,
+                ReceiptAction::Compact,
+                Some(turn.clone()),
+            )
+            .await
+        {
+            Ok(n) => n,
+            Err(answer) => return answer,
+        };
+        if let Some(reason) = self.restore_if_unloaded(admitted, live.as_ref()).await {
+            return self.end_claimed_before_effect(admitted, id, reason).await;
+        }
+        if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
+            return self
+                .end_claimed_before_effect(admitted, id, Reason::PermissionWithdrawn)
+                .await;
+        }
+        let unknown = CommandEnding::MayHaveHappened {
+            event_number: claim,
+        };
+        match self
+            .agent
+            .compact_session(key, &turn, admitted.sender())
+            .await
+        {
+            CompactOutcome::Started { turn_id } if turn_id == turn => self
+                .finish_action(admitted, id)
+                .await
+                .map_or(unknown, |event_number| CommandEnding::CompactionStarted {
+                    event_number,
+                    turn_id,
+                }),
+            CompactOutcome::Unsupported => {
+                self.end_claimed_before_effect(admitted, id, Reason::CompactUnsupported)
+                    .await
+            }
+            CompactOutcome::Busy => {
+                self.end_claimed_before_effect(admitted, id, Reason::TurnRunning)
+                    .await
+            }
+            _ => unknown,
+        }
+    }
+
+    pub(crate) async fn close_or_archive(
+        &self,
+        state: &mut OwnerState,
+        admitted: &Admitted,
+        id: &str,
+        digest: &Sha256Hex,
+        archive: bool,
+    ) -> CommandEnding {
+        let key = &admitted.log_key;
+        let action = if archive {
+            ReceiptAction::Archive
+        } else {
+            ReceiptAction::Close
+        };
+        let claim = match self.claim_action(admitted, id, digest, action, None).await {
+            Ok(n) => n,
+            Err(answer) => return answer,
+        };
+        let unknown = CommandEnding::MayHaveHappened {
+            event_number: claim,
+        };
+        if self
+            .save(
+                key,
+                "",
+                vec![command(CommandEvent::QueuePaused {
+                    reason: QueuePauseReason::UserInterrupt,
+                })],
+            )
+            .await
+            .is_err()
+        {
+            return unknown;
+        }
+        if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
+            return self
+                .end_claimed_before_effect(admitted, id, Reason::PermissionWithdrawn)
+                .await;
+        }
+        match self.agent.close_session(key, admitted.sender()).await {
+            CloseOutcome::Lost => return unknown,
+            CloseOutcome::Refused => {
+                return self
+                    .end_claimed_before_effect(admitted, id, Reason::CloseRefused)
+                    .await;
+            }
+            CloseOutcome::Closed | CloseOutcome::AlreadyClosed => state.stop_fence = None,
+        }
+        if archive {
+            if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed
+                || self
+                    .central
+                    .end_session(key, admitted.generation)
+                    .await
+                    .is_err()
+            {
+                return unknown;
+            }
+            return self.finish_archive(state, admitted, id, claim).await;
+        }
+        self.finish_action(admitted, id)
+            .await
+            .map_or(unknown, |event_number| CommandEnding::Closed {
+                event_number,
+            })
+    }
+
+    pub(crate) async fn finish_archive(
+        &self,
+        state: &mut OwnerState,
+        admitted: &Admitted,
+        id: &str,
+        claim: u64,
+    ) -> CommandEnding {
+        let unknown = CommandEnding::MayHaveHappened {
+            event_number: claim,
+        };
+        let key = &admitted.log_key;
+        state.archived = true;
+        let Ok(entries) = self.writer.waiting_prompts(key).await else {
+            return unknown;
+        };
+        for entry in entries {
+            let ending = command(CommandEvent::Ended {
+                outcome: CommandEndOutcome::FailedBeforeEffect {
+                    reason: Reason::SessionArchived,
+                },
+            });
+            if self
+                .save(key, entry.request_id.as_str(), vec![ending])
+                .await
+                .is_err()
+            {
+                return unknown;
+            }
+            state.queued_fences.remove(entry.request_id.as_str());
+            self.release_bodies(&entry.prompt.parts).await;
+        }
+
+        self.finish_action(admitted, id)
+            .await
+            .map_or(unknown, |event_number| CommandEnding::Archived {
+                event_number,
+            })
+    }
+}

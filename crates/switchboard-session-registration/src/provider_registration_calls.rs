@@ -154,6 +154,13 @@ impl ProviderSessionRegistration {
                 return Err(RegistrationFailure::LinkChanged.into());
             }
         };
+        // The caller timed out while Central was deciding. Keep the launch hidden and
+        // use the registration owner's normal end duty with the Host shutdown token.
+        if matches!(attempt,RegistrationAttempt::Initial(token) if token.is_cancelled()) {
+            return Err(RegisterFailure::EndPending(
+                RegistrationEndDuty::UncommittedBinding(central_id),
+            ));
+        }
         let sealed = secret_context(target, attachment, &central_id)
             .ok()
             .zip(SessionSecret::copy_from(secret.expose_secret()))
@@ -214,6 +221,13 @@ impl ProviderSessionRegistration {
             }
         }
         let mut store = self.store.lock().await;
+        if matches!(attempt,RegistrationAttempt::Initial(token) if token.is_cancelled()) {
+            drop(store);
+            self.delete_credential_for(target, Some(&central_id)).await;
+            return Err(RegisterFailure::EndPending(
+                RegistrationEndDuty::UncommittedBinding(central_id),
+            ));
+        }
         if store
             .save_provider_registration(target, attachment, &binding, now_ms)
             .await
@@ -348,6 +362,54 @@ impl ProviderSessionRegistration {
         }
     }
 
+    pub async fn archive_session(
+        &self,
+        target: &SessionRef,
+        expected: workspace_ids::AttachmentGeneration,
+    ) -> Result<(), RegistrationFailure> {
+        use switchboard_session_store_contracts::ProviderRegistrationState;
+        let link = self
+            .registered_link()
+            .map_err(|_| RegistrationFailure::LinkChanged)?;
+        let Some(ProviderRegistrationState::Registered {
+            attachment,
+            binding,
+        }) = self
+            .store
+            .lock()
+            .await
+            .provider_registration_state(target)
+            .await
+            .map_err(|_| RegistrationFailure::Store)?
+        else {
+            return Err(RegistrationFailure::Authority);
+        };
+        let credential = self
+            .credentials
+            .lock()
+            .await
+            .lookup_session_credential_by_central_id(&binding.central_session_id)
+            .await
+            .map_err(|_| RegistrationFailure::Store)?
+            .ok_or(RegistrationFailure::Authority)?;
+        if !super::credential_matches_binding(&credential, target, &attachment, &binding)
+            || u64::try_from(credential.attachment_generation).ok() != Some(expected.get())
+        {
+            return Err(RegistrationFailure::Authority);
+        }
+        self.end(
+            &link,
+            target,
+            &attachment,
+            EndSessionTarget::CentralId {
+                session_id: binding.central_session_id,
+                attachment_generation: expected,
+            },
+            RouterEndCause::EndedForGood {},
+        )
+        .await
+    }
+
     pub(super) async fn end(
         &self,
         link: &RegisteredWorkLink,
@@ -359,6 +421,16 @@ impl ProviderSessionRegistration {
         if !attachment_uses_link(attachment, link) {
             return Err(RegistrationFailure::LinkChanged);
         }
+        let archive = match (&end_target, &cause) {
+            (
+                EndSessionTarget::CentralId {
+                    session_id,
+                    attachment_generation,
+                },
+                RouterEndCause::EndedForGood {},
+            ) => Some((session_id.clone(), *attachment_generation)),
+            _ => None,
+        };
         let by_address = matches!(&end_target, EndSessionTarget::Address { .. });
         let result = self
             .calls
@@ -404,13 +476,33 @@ impl ProviderSessionRegistration {
                 central_session_id, ..
             } => Some(central_session_id),
         };
-        self.delete_credential_for(target, central_for_delete).await;
-        self.store
-            .lock()
-            .await
-            .settle_provider_registration(target, attachment, &ending, self.now_ms())
+        if let Some((id, _)) = &archive
+            && central_for_delete != Some(id)
+        {
+            return Err(RegistrationFailure::Authority);
+        }
+        // The existing revocation paths publish an ending only after secret erasure.
+        if archive.is_none() {
+            self.delete_credential_for(target, central_for_delete).await;
+        }
+        let mut store = self.store.lock().await;
+        let saved = store
+            .settle_at_generation(
+                target,
+                attachment,
+                &ending,
+                archive.as_ref().map(|(_, generation)| *generation),
+                self.now_ms(),
+            )
             .await
             .map_err(|_| RegistrationFailure::Store)?;
+        if archive.is_some() {
+            if !saved {
+                return Err(RegistrationFailure::Store);
+            }
+            self.delete_credential_for(target, central_for_delete).await;
+        }
+        drop(store);
         self.forget_registration(target);
         Ok(())
     }

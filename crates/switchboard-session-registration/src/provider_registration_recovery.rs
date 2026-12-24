@@ -468,15 +468,38 @@ impl ProviderSessionRegistration {
                         central_session_id: session.central_session_id.clone(),
                         settlement,
                     };
-                    self.delete_credential_for(target, Some(&session.central_session_id))
-                        .await;
-                    let settled = self
-                        .store
+                    let mut store = self.store.lock().await;
+                    let generation = self
+                        .credentials
                         .lock()
                         .await
-                        .settle_provider_registration(target, attachment, &ending, self.now_ms())
+                        .lookup_session_credential_by_central_id(&session.central_session_id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .filter(|row| super::attachment_matches_credential(row, target, attachment))
+                        .and_then(|row| u64::try_from(row.attachment_generation).ok())
+                        .and_then(|value| {
+                            workspace_ids::AttachmentGeneration::try_from(value).ok()
+                        });
+                    if generation.is_none() {
+                        // Generation is required to release archived history. Do not
+                        // expose an archive if custody could not be verified.
+                        tracing::debug!("settling without a readable archive generation");
+                    }
+                    let settled = store
+                        .settle_at_generation(
+                            target,
+                            attachment,
+                            &ending,
+                            generation,
+                            self.now_ms(),
+                        )
                         .await;
                     if matches!(settled, Ok(true)) {
+                        self.delete_credential_for(target, Some(&session.central_session_id))
+                            .await;
+                        drop(store);
                         self.forget_registration(target);
                         close_local(target.clone()).await;
                     }

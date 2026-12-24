@@ -206,6 +206,7 @@ pub enum OperatorWorkspaceSelection {
 }
 
 pub struct ProviderLaunchRegistration {
+    abandoned: Option<CancellationToken>,
     registrar: ProviderSessionRegistration,
     link: RegisteredWorkLink,
     attachment: ProviderRegistrationAttachment,
@@ -411,6 +412,7 @@ impl PreparedRegistration {
         record: impl FnOnce(SessionRef, i64) -> ProviderSessionRecord + Send + 'static,
     ) -> ProviderLaunchRegistration {
         ProviderLaunchRegistration {
+            abandoned: None,
             registrar: self.registrar,
             link: self.link,
             attachment: self.attachment,
@@ -459,7 +461,7 @@ impl ProviderLaunchRegistration {
                 &self.attachment,
                 self.launch,
                 self.creator,
-                RegistrationAttempt::Initial(stopped),
+                RegistrationAttempt::Initial(self.abandoned.as_ref().unwrap_or(stopped)),
             )
             .await;
         self.registrar

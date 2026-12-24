@@ -22,6 +22,7 @@ pub struct AgentCapabilities {
     pub steer: bool,
     /// It forks a session natively.
     pub fork: bool,
+    pub compact: bool,
 }
 
 /// Where the agent's session stands now.
@@ -121,8 +122,43 @@ pub enum ForkOutcome {
     Lost,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CompactOutcome {
+    Started { turn_id: TurnId },
+    Unsupported,
+    Busy,
+    Lost,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CloseOutcome {
+    Closed,
+    AlreadyClosed,
+    Refused,
+    Lost,
+}
+
+/// Dropping a handle terminates its isolated provider session.
+pub trait SideSession: Send + Sync {
+    fn ask(&mut self, question: String) -> PortCall<'_, Option<String>>;
+}
+
 /// The agent behind a session, as the command owner drives it.
 pub trait CommandAgentPort: Send + Sync {
+    fn open_side_session<'a>(
+        &'a self,
+        _parent: &'a SessionLogKey,
+    ) -> PortCall<'a, Option<Box<dyn SideSession>>>;
+    fn compact_session<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _turn: &'a TurnId,
+        _sender: CommandSender,
+    ) -> PortCall<'a, CompactOutcome>;
+    fn close_session<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _sender: CommandSender,
+    ) -> PortCall<'a, CloseOutcome>;
     /// The session's live state; `None` when no agent program could be asked.
     fn live_state<'call>(
         &'call self,
@@ -161,6 +197,7 @@ pub trait CommandAgentPort: Send + Sync {
     /// Forks natively at the user message `cut`, or whole (R76).
     fn fork_session<'call>(
         &'call self,
+        person: &'call workspace_ids::PersonId,
         session: &'call SessionLogKey,
         cut: Option<&'call ItemId>,
     ) -> PortCall<'call, ForkOutcome>;
@@ -182,6 +219,11 @@ pub struct ForkedChild {
 
 /// Central's list and registry, as the command owner changes them.
 pub trait CentralSessionCommandPort: Send + Sync {
+    fn end_session<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _generation: workspace_ids::AttachmentGeneration,
+    ) -> PortCall<'a, Result<(), CentralRefused>>;
     /// Publishes the Router's title for a session to Central's list (R75).
     fn publish_title<'call>(
         &'call self,

@@ -22,14 +22,17 @@ fn unreachable_digest() -> Sha256Hex {
     panic!("a SHA-256 digest did not print as 64 hex digits")
 }
 
-fn digest_of(value: &serde_json::Value) -> Sha256Hex {
+fn digest_of(mut value: serde_json::Value) -> Sha256Hex {
+    // Feature unification may enable serde_json's insertion order in only one
+    // of the two binaries that save and replay a command after a restart.
+    value.sort_all_objects();
     sha256_hex(value.to_string().as_bytes())
 }
 
 /// The digest of an inline command.
 #[must_use]
 pub fn command_digest(request: &CommandRequest) -> Sha256Hex {
-    digest_of(&serde_json::json!({
+    digest_of(serde_json::json!({
         "session": request.address.session_id.as_str(),
         "action": serde_json::to_value(&request.action).unwrap_or_default(),
         "displayAlias": request.display_alias,
@@ -40,7 +43,7 @@ pub fn command_digest(request: &CommandRequest) -> Sha256Hex {
 /// The digest of a staged prompt's manifest: its body by hash, its verb and settings.
 #[must_use]
 pub fn manifest_digest(request: &BeginStageRequest) -> Sha256Hex {
-    digest_of(&serde_json::json!({
+    digest_of(serde_json::json!({
         "session": request.address.session_id.as_str(),
         "verb": serde_json::to_value(&request.verb).unwrap_or_default(),
         "settings": serde_json::to_value(&request.settings).unwrap_or_default(),

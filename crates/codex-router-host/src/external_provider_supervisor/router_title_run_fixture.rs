@@ -99,6 +99,7 @@ impl RouterRun {
             crate::provider_test_support::registration_scope(Arc::clone(store)),
         ));
         let adapter = Arc::new(HostSessionCommandAdapter {
+            owner_person: None,
             supervisor: Arc::clone(&supervisor),
             hub: Arc::new(collaboration_service::JoinedSessionEventHub::new(
                 hub,
@@ -204,6 +205,15 @@ impl OneSession {
 }
 
 impl ReadSessionDirectory for OneSession {
+    fn archived<'a>(
+        &'a self,
+        _: &'a workspace_ids::SessionId,
+    ) -> switchboard_session_read_service::DirectoryLookup<
+        'a,
+        switchboard_session_read_service::SessionDirectoryEntry,
+    > {
+        Box::pin(async { None })
+    }
     fn locate<'call>(
         &'call self,
         session_id: &'call SessionId,

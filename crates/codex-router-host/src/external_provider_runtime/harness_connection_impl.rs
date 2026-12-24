@@ -22,7 +22,22 @@ use crate::{
 
 use super::ExternalProviderRuntime;
 
+use switchboard_harness_controller::external_provider_supervisor::harness_connection::{
+    ForkOpening, ForkReply, PrivateConversation,
+};
 impl HarnessConnection for ExternalProviderRuntime {
+    fn fork_session(&self, opening: ForkOpening) -> RequestFuture<'_, ForkReply> {
+        Box::pin(self.client.fork_session(opening))
+    }
+    fn discard_fork(&self, id: String) -> RequestFuture<'_, ()> {
+        Box::pin(self.client.discard_fork(id))
+    }
+    fn private_conversation(
+        &self,
+        cwd: std::path::PathBuf,
+    ) -> RequestFuture<'_, Option<Box<dyn PrivateConversation>>> {
+        Box::pin(self.client.private_conversation(cwd))
+    }
     fn session_provider(&self, tasks: TaskTracker) -> Arc<SessionHarnessProvider> {
         Arc::new(
             acp_client_runtime::owner_acp_binding::OwnerAcpProvider::new(

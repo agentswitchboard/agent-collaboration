@@ -121,6 +121,15 @@ struct MapDirectory {
 }
 
 impl ReadSessionDirectory for MapDirectory {
+    fn archived<'a>(
+        &'a self,
+        _: &'a workspace_ids::SessionId,
+    ) -> switchboard_session_read_service::DirectoryLookup<
+        'a,
+        switchboard_session_read_service::SessionDirectoryEntry,
+    > {
+        Box::pin(async { None })
+    }
     fn locate<'call>(
         &'call self,
         session_id: &'call SessionId,

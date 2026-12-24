@@ -47,37 +47,15 @@ pub(crate) async fn items_as_of(
     as_of: u64,
     window: PlaceWindow,
 ) -> Result<Vec<ItemAsOf>, SessionLogStoreError> {
-    let (place_filter, order, bound, limit) = match window {
-        PlaceWindow::Older { before, limit } => (
-            "items.place < ?",
-            "DESC",
-            before.map_or(i64::MAX, stored_number),
-            limit,
-        ),
-        PlaceWindow::Newer { after, limit } => {
-            ("items.place > ?", "ASC", stored_number(after), limit)
-        }
-    };
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT items.place, events.event_number, events.format_version, events.encoding, \
-                events.event_kind, events.request_id, events.body \
-         FROM session_items AS items \
-         JOIN session_events AS events \
-           ON events.history_id = items.history_id AND events.item_id = items.item_id \
-         WHERE items.history_id = ? AND {place_filter} \
-           AND events.event_number = ( \
-             SELECT MAX(latest.event_number) FROM session_events AS latest \
-             WHERE latest.history_id = items.history_id AND latest.item_id = items.item_id \
-               AND latest.event_number <= ? AND latest.event_kind IN {ITEM_EVENT_KINDS}) \
-         ORDER BY items.place {order} LIMIT ?"
-    )))
-    .bind(history_id.as_str())
-    .bind(bound)
-    .bind(stored_number(as_of))
-    .bind(i64::from(limit))
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(SessionLogStoreError::from_sqlx)?;
+    let (sql, bound, limit) = item_window_sql(window);
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(history_id.as_str())
+        .bind(bound)
+        .bind(stored_number(as_of))
+        .bind(i64::from(limit))
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
     rows.into_iter().map(|row| item_row(codec, &row)).collect()
 }
 
@@ -157,6 +135,34 @@ fn item_row(
 /// A count as SQLite stores it; a number past `i64::MAX` reads as the largest one.
 fn stored_number(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn item_window_sql(window: PlaceWindow) -> (String, i64, u32) {
+    let (place_filter, order, bound, limit) = match window {
+        PlaceWindow::Older { before, limit } => (
+            "items.place < ?",
+            "DESC",
+            before.map_or(i64::MAX, stored_number),
+            limit,
+        ),
+        PlaceWindow::Newer { after, limit } => {
+            ("items.place > ?", "ASC", stored_number(after), limit)
+        }
+    };
+    let statement = format!(
+        "SELECT items.place, events.event_number, events.format_version, events.encoding, \
+                events.event_kind, events.request_id, events.body \
+         FROM session_items AS items \
+         JOIN session_events AS events \
+           ON events.history_id = items.history_id AND events.item_id = items.item_id \
+         WHERE items.history_id = ? AND {place_filter} \
+           AND events.event_number = ( \
+             SELECT MAX(latest.event_number) FROM session_events AS latest \
+             WHERE latest.history_id = items.history_id AND latest.item_id = items.item_id \
+               AND latest.event_number <= ? AND latest.event_kind IN {ITEM_EVENT_KINDS}) \
+         ORDER BY items.place {order} LIMIT ?"
+    );
+    (statement, bound, limit)
 }
 
 #[cfg(test)]

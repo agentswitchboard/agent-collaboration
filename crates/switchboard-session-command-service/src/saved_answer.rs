@@ -21,6 +21,7 @@ pub(crate) fn saved_answer(
 ) -> Option<CommandEnding> {
     let mut action: Option<&ReceiptAction> = None;
     let mut answer: Option<CommandEnding> = None;
+    let mut claimed_turn = None;
     let mut forked: Option<ForkedSession> = None;
     for event in events {
         let number = event.event_number;
@@ -45,7 +46,8 @@ pub(crate) fn saved_answer(
                         })
                     });
                 }
-                CommandEvent::Claimed { .. } => {
+                CommandEvent::Claimed { turn_id, .. } => {
+                    claimed_turn = turn_id.clone();
                     answer = Some(CommandEnding::MayHaveHappened {
                         event_number: number,
                     });
@@ -76,10 +78,19 @@ pub(crate) fn saved_answer(
                 CommandEvent::Ended {
                     outcome: CommandEndOutcome::Done,
                 } => {
-                    answer =
-                        ended(action, number, forked.take(), pulled_back_parts.clone()).or(answer);
+                    answer = match action {
+                        Some(ReceiptAction::Compact) => Some(CommandEnding::CompactionStarted {
+                            event_number: number,
+                            turn_id: claimed_turn.clone()?,
+                        }),
+                        _ => ended(action, number, forked.take(), pulled_back_parts.clone())
+                            .or(answer),
+                    };
                 }
-                CommandEvent::SeenAtAgent
+                CommandEvent::Ended {
+                    outcome: CommandEndOutcome::SideChatAnswered { .. },
+                }
+                | CommandEvent::SeenAtAgent
                 | CommandEvent::EntryChanged { .. }
                 | CommandEvent::QueuePaused { .. }
                 | CommandEvent::QueueResumed
@@ -145,7 +156,18 @@ fn ended(
             event_number: number,
             child: forked?,
         },
-        ReceiptAction::Prompt { .. } => return None,
+        ReceiptAction::Close => CommandEnding::Closed {
+            event_number: number,
+        },
+        ReceiptAction::Archive => CommandEnding::Archived {
+            event_number: number,
+        },
+        ReceiptAction::CloseSideChat { .. } => CommandEnding::SideChatClosed {
+            event_number: number,
+        },
+        ReceiptAction::Compact | ReceiptAction::SideChat { .. } | ReceiptAction::Prompt { .. } => {
+            return None;
+        }
     })
 }
 

@@ -378,6 +378,10 @@ async fn apply_command(
                     None,
                 )
                 .await?;
+            if matches!(receipt.action, ReceiptAction::Archive) {
+                sqlx::query("UPDATE session_command_receipts SET archive_request=1 WHERE session_log_id=? AND request_id=?")
+                    .bind(scope.session_log_id).bind(request_id).execute(&mut *scope.connection).await.map_err(SessionLogStoreError::from_sqlx)?;
+            }
             scope.advance_sender(receipt).await
         }
         CommandEvent::Queued {
@@ -483,7 +487,9 @@ async fn apply_command(
         }
         CommandEvent::Ended { outcome } => {
             let (state, refusal) = match outcome {
-                CommandEndOutcome::Done => (CommandReceiptState::Ended, None),
+                CommandEndOutcome::Done | CommandEndOutcome::SideChatAnswered { .. } => {
+                    (CommandReceiptState::Ended, None)
+                }
                 CommandEndOutcome::FailedBeforeEffect { reason } => {
                     scope.remove_waiting(request_id).await?;
                     (

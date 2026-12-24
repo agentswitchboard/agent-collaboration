@@ -133,6 +133,15 @@ impl MapDirectory {
 }
 
 impl ReadSessionDirectory for MapDirectory {
+    fn archived<'a>(
+        &'a self,
+        _: &'a workspace_ids::SessionId,
+    ) -> switchboard_session_read_service::DirectoryLookup<
+        'a,
+        switchboard_session_read_service::SessionDirectoryEntry,
+    > {
+        Box::pin(async { None })
+    }
     fn binding_changes(
         &self,
     ) -> DirectoryLookup<'_, switchboard_session_read_service::BindingChanges> {

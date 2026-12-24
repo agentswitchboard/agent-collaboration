@@ -7,7 +7,8 @@ import { listenForHeldRelease } from "../../../../verification/fixtures/held-rel
 import { requireArgument } from "../../../../verification/fixtures/acp-stdio.ts";
 const receipt = requireArgument(2);
 const compactCase = process.argv[3] ?? "manual";
-const lifecycleProfile = compactCase === "lifecycle";
+const dailyCommands = compactCase === "daily-commands";
+const lifecycleProfile = compactCase === "lifecycle" || dailyCommands;
 const primaryEnter = [
   "primary-enter",
   "primary-enter-select",
@@ -32,6 +33,12 @@ await agent.initialize("behavior-fixture", {
   agentCapabilities: {
     loadSession: true,
     ...(lifecycleProfile ? { sessionCapabilities: { resume: {}, close: {} } } : {}),
+    ...(dailyCommands
+      ? {
+          mcpCapabilities: { http: true },
+          sessionCapabilities: { resume: {}, close: {}, fork: {}, additionalDirectories: {} },
+        }
+      : {}),
     promptCapabilities: {
       image: true,
       ...(workFramesProfile ? { audio: true, embeddedContext: true } : {}),
@@ -209,7 +216,19 @@ for (;;) {
   const request = await agent.readRequest();
   if (!request) break;
   const params = request.params;
-  if (lifecycleProfile && String(request.method).startsWith("session/"))
+  if (dailyCommands && request.method === "session/fork") {
+    const parent = knownSessions.get(readSessionText(params, "sessionId") ?? "");
+    if (!parent || parent.cwd !== readSessionText(params, "cwd")) {
+      refuseSessionRequest(request);
+      continue;
+    }
+    sequence += 1;
+    const sessionId = `session-${sequence}`;
+    knownSessions.set(sessionId, { ...parent, phase: "closed", history: [...parent.history] });
+    agent.respond(request, { sessionId });
+    continue;
+  }
+  if (lifecycleProfile && !dailyCommands && String(request.method).startsWith("session/"))
     appendFileSync(receipt, `${JSON.stringify(request)}\n`);
   if (
     lifecycleProfile &&
@@ -230,6 +249,14 @@ for (;;) {
     if (request.method === "session/cancel" || request.method === "session/close") {
       if (held !== undefined && field(held.params, "sessionId") === sessionId)
         finishHeld("cancelled");
+      if (dailyCommands && request.method === "session/close" && session.phase === "closed") {
+        agent.send({
+          jsonrpc: "2.0",
+          id: request.id,
+          error: { code: -32602, message: "Session not found" },
+        });
+        continue;
+      }
       if (request.method === "session/close") {
         session.phase = "closed";
         agent.respond(request, {});
@@ -352,6 +379,17 @@ for (;;) {
     savePrimaryEnterState();
     agent.respond(request, {
       sessionId,
+      ...(dailyCommands
+        ? {
+            modes: {
+              currentModeId: "plan",
+              availableModes: [
+                { id: "plan", name: "Plan" },
+                { id: "acceptEdits", name: "Accept edits" },
+              ],
+            },
+          }
+        : {}),
       ...(["settings", "model-catalog", "held-model-catalog"].includes(compactCase) || primaryEnter
         ? { configOptions: settingsOptions() }
         : {}),

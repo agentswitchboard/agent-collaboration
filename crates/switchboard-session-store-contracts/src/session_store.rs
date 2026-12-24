@@ -15,6 +15,13 @@ use workspace_ids::{CentralSessionId, SessionId};
 pub type StoreFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, SessionStoreError>> + Send + 'a>>;
 
+/// A settled registration can name history but cannot load an agent.
+pub struct ArchivedSession {
+    pub target: SessionRef,
+    pub attachment: ProviderRegistrationAttachment,
+    pub generation: workspace_ids::AttachmentGeneration,
+}
+
 /// Exclusive lock-acquiring session store handle for controllers and writers.
 pub trait SessionStore: Send + Sync {
     fn lock(&self) -> Pin<Box<dyn Future<Output = Box<dyn SessionStoreGuard + Send>> + Send + '_>>;
@@ -22,6 +29,10 @@ pub trait SessionStore: Send + Sync {
 
 /// Holds exclusive access across a sequence of operations until dropped.
 pub trait SessionStoreGuard: Send {
+    fn archived_session<'a>(
+        &'a mut self,
+        id: &'a SessionId,
+    ) -> StoreFuture<'a, Option<ArchivedSession>>;
     // --- Operation admission, inspection & uncertain scans (16 methods) ---
     fn admit<'call>(
         &'call mut self,
@@ -195,6 +206,10 @@ pub trait SessionStoreGuard: Send {
 
 /// Each read takes the same lock as a writer for the duration of that call.
 pub trait SessionStoreReadPort: Send + Sync {
+    fn archived_session<'a>(
+        &'a self,
+        _id: &'a SessionId,
+    ) -> StoreFuture<'a, Option<ArchivedSession>>;
     fn session_record<'call>(
         &'call self,
         target: &'call SessionRef,

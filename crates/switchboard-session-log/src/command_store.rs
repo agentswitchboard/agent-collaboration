@@ -64,7 +64,20 @@ fn waiting_part_bytes(parts: &[AdmittedPart]) -> usize {
         .fold(0, usize::saturating_add)
 }
 
+pub(crate) const ARCHIVED_SQL: &str = "SELECT request_id FROM session_command_receipts INDEXED BY completed_archive WHERE session_log_id=? AND archive_request=1 AND receipt_state='ended'";
+
 impl SessionLogStore {
+    pub async fn completed_archive(
+        &mut self,
+        log_id: &str,
+    ) -> Result<Option<String>, SessionLogStoreError> {
+        sqlx::query_scalar(ARCHIVED_SQL)
+            .bind(log_id)
+            .fetch_optional(&mut self.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)
+    }
+
     /// Flushes one body in its own forced save, before any receipt names it (R78). `false`
     /// when the session has no log.
     pub async fn write_body_blob(
@@ -123,21 +136,12 @@ impl SessionLogStore {
         session_key: &SessionLogKey,
         request_id: &str,
     ) -> Result<Option<StoredReceipt>, SessionLogStoreError> {
-        let row = sqlx::query(
-            "SELECT receipts.request_id, receipts.sender_person_id, receipts.content_sha256, \
-                    receipts.receipt_state, first.event_number, latest.event_number, \
-                    receipts.turn_id, receipts.refusal_code \
-             FROM session_command_receipts AS receipts \
-             JOIN session_headers AS headers ON headers.session_log_id = receipts.session_log_id \
-             JOIN session_events AS first ON first.event_id = receipts.receipt_event_id \
-             JOIN session_events AS latest ON latest.event_id = receipts.latest_event_id \
-             WHERE headers.session_key = ? AND receipts.request_id = ?",
-        )
-        .bind(session_key.as_str())
-        .bind(request_id)
-        .fetch_optional(&mut self.connection)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+        let row = sqlx::query(RECEIPT_SQL)
+            .bind(session_key.as_str())
+            .bind(request_id)
+            .fetch_optional(&mut self.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
         row.map(|row| {
             let refusal: Option<String> = row.get(7);
             Ok(StoredReceipt {
@@ -169,15 +173,12 @@ impl SessionLogStore {
         let Some(head) = self.head(session_key).await? else {
             return Ok(Vec::new());
         };
-        let rows = sqlx::query(
-            "SELECT event_id, event_number, format_version, encoding, event_kind, request_id, body \
-             FROM session_events WHERE history_id = ? AND request_id = ? ORDER BY event_number",
-        )
-        .bind(head.history_id.as_str())
-        .bind(request_id)
-        .fetch_all(&mut self.connection)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+        let rows = sqlx::query(EVENTS_SQL)
+            .bind(head.history_id.as_str())
+            .bind(request_id)
+            .fetch_all(&mut self.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
         rows.into_iter()
             .map(|row| {
                 Ok(crate::StoredSessionLogEvent {
@@ -200,23 +201,12 @@ impl SessionLogStore {
         &mut self,
         session_key: &SessionLogKey,
     ) -> Result<Vec<PlacedUnseenPrompt>, SessionLogStoreError> {
-        let rows = sqlx::query(
-            "SELECT receipts.request_id, \
-                    opened.format_version, opened.encoding, opened.event_kind, opened.body, \
-                    placed.format_version, placed.encoding, placed.event_kind, placed.body \
-             FROM session_command_receipts AS receipts \
-             JOIN session_headers AS headers ON headers.session_log_id = receipts.session_log_id \
-             JOIN session_events AS opened ON opened.event_id = receipts.receipt_event_id \
-             JOIN session_events AS placed ON placed.event_id = receipts.latest_event_id \
-             WHERE headers.session_key = ? AND receipts.receipt_state = ? \
-               AND placed.history_id = headers.current_history_id \
-             ORDER BY placed.event_number",
-        )
-        .bind(session_key.as_str())
-        .bind(stored_state(CommandReceiptState::Placed))
-        .fetch_all(&mut self.connection)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+        let rows = sqlx::query(PLACEMENTS_SQL)
+            .bind(session_key.as_str())
+            .bind(stored_state(CommandReceiptState::Placed))
+            .fetch_all(&mut self.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
         rows.into_iter()
             .map(|row| {
                 let request_id: String = row.get(0);
@@ -278,19 +268,11 @@ impl SessionLogStore {
     pub async fn sessions_with_placed_prompts(
         &mut self,
     ) -> Result<Vec<SessionLogKey>, SessionLogStoreError> {
-        let keys: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT headers.session_key \
-             FROM session_command_receipts AS receipts \
-             JOIN session_headers AS headers ON headers.session_log_id = receipts.session_log_id \
-             JOIN session_events AS placed ON placed.event_id = receipts.latest_event_id \
-             WHERE receipts.receipt_state = ? AND receipts.turn_id IS NOT NULL \
-               AND placed.history_id = headers.current_history_id \
-             ORDER BY headers.session_key",
-        )
-        .bind(stored_state(CommandReceiptState::Placed))
-        .fetch_all(&mut self.connection)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+        let keys: Vec<String> = sqlx::query_scalar(RECOVERY_SQL)
+            .bind(stored_state(CommandReceiptState::Placed))
+            .fetch_all(&mut self.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
         Ok(keys.into_iter().map(SessionLogKey::new).collect())
     }
 
@@ -510,3 +492,34 @@ impl SessionLogStore {
         }
     }
 }
+
+pub(crate) const RECEIPT_SQL: &str = "SELECT receipts.request_id, receipts.sender_person_id, receipts.content_sha256, \
+                    receipts.receipt_state, first.event_number, latest.event_number, \
+                    receipts.turn_id, receipts.refusal_code \
+             FROM session_command_receipts AS receipts \
+             JOIN session_headers AS headers ON headers.session_log_id = receipts.session_log_id \
+             JOIN session_events AS first ON first.event_id = receipts.receipt_event_id \
+             JOIN session_events AS latest ON latest.event_id = receipts.latest_event_id \
+             WHERE headers.session_key = ? AND receipts.request_id = ?";
+
+pub(crate) const EVENTS_SQL: &str = "SELECT event_id, event_number, format_version, encoding, event_kind, request_id, body \
+             FROM session_events WHERE history_id = ? AND request_id = ? ORDER BY event_number";
+
+pub(crate) const PLACEMENTS_SQL: &str = "SELECT receipts.request_id, \
+                    opened.format_version, opened.encoding, opened.event_kind, opened.body, \
+                    placed.format_version, placed.encoding, placed.event_kind, placed.body \
+             FROM session_command_receipts AS receipts \
+             JOIN session_headers AS headers ON headers.session_log_id = receipts.session_log_id \
+             JOIN session_events AS opened ON opened.event_id = receipts.receipt_event_id \
+             JOIN session_events AS placed ON placed.event_id = receipts.latest_event_id \
+             WHERE headers.session_key = ? AND receipts.receipt_state = ? \
+               AND placed.history_id = headers.current_history_id \
+             ORDER BY placed.event_number";
+
+pub(crate) const RECOVERY_SQL: &str = "SELECT DISTINCT headers.session_key \
+             FROM session_command_receipts AS receipts \
+             JOIN session_headers AS headers ON headers.session_log_id = receipts.session_log_id \
+             JOIN session_events AS placed ON placed.event_id = receipts.latest_event_id \
+             WHERE receipts.receipt_state = ? AND receipts.turn_id IS NOT NULL \
+               AND placed.history_id = headers.current_history_id \
+             ORDER BY headers.session_key";

@@ -43,6 +43,12 @@ struct OneSession {
 }
 
 impl ReadSessionDirectory for OneSession {
+    fn archived<'a>(
+        &'a self,
+        _: &'a workspace_ids::SessionId,
+    ) -> crate::DirectoryLookup<'a, crate::SessionDirectoryEntry> {
+        Box::pin(async { None })
+    }
     fn locate<'call>(
         &'call self,
         session_id: &'call SessionId,

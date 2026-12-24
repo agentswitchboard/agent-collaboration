@@ -145,7 +145,7 @@ pub(crate) struct OwnerOpenConfiguration {
 }
 
 impl OwnerOpenConfiguration {
-    fn mcp_servers_for_session(
+    pub(crate) fn mcp_servers_for_session(
         &self,
         auth: Option<&switchboard_harness_contracts::McpSessionAuth>,
     ) -> Vec<McpServer> {

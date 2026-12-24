@@ -181,6 +181,12 @@ pub const fn next_move(reason: CommandRefusalCode) -> CommandNextMove {
         CommandRefusalCode::QueueFull
         | CommandRefusalCode::PermissionWithdrawn
         | CommandRefusalCode::ForkUnsupported
+        | CommandRefusalCode::CompactUnsupported
+        | CommandRefusalCode::CloseRefused
+        | CommandRefusalCode::SessionEnded
+        | CommandRefusalCode::SessionArchived
+        | CommandRefusalCode::SideChatUnsupported
+        | CommandRefusalCode::SideChatBusy
         | CommandRefusalCode::RewindUnsupported
         | CommandRefusalCode::EmptyTitle
         | CommandRefusalCode::AgentRenameUnsupported

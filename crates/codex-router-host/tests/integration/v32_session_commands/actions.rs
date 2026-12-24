@@ -1,6 +1,6 @@
 //! Session actions through the command owner's port and the real adapter (R68, R75, R76,
 //! R77): an interrupt stops exactly the named running turn, a rename saves the Router's title,
-//! and fork and rewind are refused because no agent this Router drives can do them.
+//! and an agent without native fork never receives a fork request.
 
 use switchboard_session_calls::{CommandAction, CommandEnding, CommandRefusalCode};
 
@@ -109,7 +109,7 @@ async fn a_rename_saves_the_title_and_leaves_its_publish_pending_without_central
     assert_eq!(prompts, 0, "a rename calls no agent");
 }
 
-/// Oracle: R76 and R77 — no agent this Router drives forks natively, so a fork is refused
+/// Oracle: R76 and R77 — this agent does not advertise fork, so a fork is refused
 /// `ForkUnsupported`; rewind is refused `RewindUnsupported` in M4. Neither reaches the agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fork_and_rewind_are_refused_and_reach_no_agent() {
@@ -121,6 +121,17 @@ async fn fork_and_rewind_are_refused_and_reach_no_agent() {
     let (_, fork) = rig
         .send(&owner, 1, CommandAction::ForkSession { cut_item_id: None })
         .await;
+    let (_, cut) = rig
+        .send(
+            &owner,
+            1,
+            CommandAction::ForkSession {
+                cut_item_id: Some("named-item".parse().expect("item")),
+            },
+        )
+        .await;
+    assert!(refused_with(&cut, CommandRefusalCode::ForkUnsupported));
+    assert_eq!(rig.agent_read("session/fork", None), 0);
     let (_, rewind) = rig.send(&owner, 1, CommandAction::RewindSession).await;
     let prompts = rig.agent_read("session/prompt", None);
     rig.shutdown().await;
@@ -135,4 +146,71 @@ async fn fork_and_rewind_are_refused_and_reach_no_agent() {
         "{rewind:?}"
     );
     assert_eq!(prompts, 0, "nothing reached the agent");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unsupported_compaction_and_private_turn_do_not_submit_a_prompt() {
+    let rig = start(FixtureAgent::Steering, 1).await;
+    let owner = local_owner(person(1));
+    let (_, compact) = rig.send(&owner, 1, CommandAction::CompactSession).await;
+    let (_, side) = rig
+        .send(
+            &owner,
+            1,
+            CommandAction::SideChat {
+                question: "private".into(),
+                side_chat_id: None,
+            },
+        )
+        .await;
+    assert!(refused_with(
+        &compact,
+        CommandRefusalCode::CompactUnsupported
+    ));
+    assert!(refused_with(&side, CommandRefusalCode::SideChatUnsupported));
+    assert_eq!(rig.agent_read("session/prompt", None), 0);
+    rig.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compaction_is_a_single_named_turn_even_after_restarting_the_command_owner() {
+    let mut rig = start(FixtureAgent::Antigravity, 1).await;
+    let owner = local_owner(person(1));
+    let session = rig.session(1);
+    let request = rig.command(1, &rig.new_request_id(), CommandAction::CompactSession);
+    let answer = rig.ending(&owner, request.clone()).await;
+    let CommandEnding::CompactionStarted { ref turn_id, .. } = answer else {
+        panic!("{answer:?}")
+    };
+    rig.until_agent_read("session/prompt", 1).await;
+    assert!(rig.owner_runs(&session, turn_id));
+    assert_eq!(rig.prompted_texts(), vec!["/compact"]);
+    assert_eq!(rig.ending(&owner, request.clone()).await, answer);
+    let (_, busy) = rig.send(&owner, 1, CommandAction::CompactSession).await;
+    assert!(refused_with(&busy, CommandRefusalCode::TurnRunning));
+    rig.restart_command_owner().await;
+    assert_eq!(rig.ending(&owner, request).await, answer);
+    assert_eq!(rig.agent_read("session/prompt", None), 1);
+    rig.release("release");
+    rig.until_owner_idle(&session).await;
+    rig.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn confirmed_close_is_replayable_without_a_second_agent_close() {
+    let rig = start(FixtureAgent::Steering, 1).await;
+    let owner = local_owner(person(1));
+    let request = rig.command(1, &rig.new_request_id(), CommandAction::CloseSession);
+    let answer = rig.ending(&owner, request.clone()).await;
+    assert!(matches!(answer, CommandEnding::Closed { .. }), "{answer:?}");
+    let count = rig.agent_read("session/close", None);
+    assert_eq!(rig.ending(&owner, request).await, answer);
+    assert_eq!(rig.agent_read("session/close", None), count);
+    assert!(!matches!(
+        rig.supervisor
+            .owner_session_snapshot(&rig.session(1).target)
+            .map(|snapshot| snapshot.lifecycle),
+        Some(provider_session_machines::session_lifecycle_machine::SessionLifecycle::Live { .. })
+    ));
+    rig.shutdown().await;
 }
