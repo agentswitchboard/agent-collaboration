@@ -82,7 +82,7 @@ Private cloud Workers follow their owning private repository's deployment proced
 
 ## 1. Cross-Repo Compatibility & Expand-Before-Contract Gate (Mandatory Before Staging)
 
-> **Clean-start boundary (`AGENTS.md` — `Where This Repository Is Going`):** Until the owner declares the initial production change-over, the clean-start policy governs — do **not** write migrations of legacy `0.1.125` stored state, backward-compatibility shims, or old-store upgrade proofs. The expand-before-contract, mixed-version wire-parity, and live-data backfill checks below apply to ongoing releases **after** the owner-authorized initial change-over (and to staging cutovers of the new system).
+> **Existing data (`AGENTS.md`, `Upgrades And Existing Data`):** production holds the owner's real data, so every check below applies to every release. Before each Central deploy or Router release, record the counts and ids of the oldest and newest threads, posts, messages and sessions through the public reads, never their contents. Read the same items afterwards and compare. The release's risk list names what could happen to existing data, or says why nothing can.
 
 Because `switchboard` decodes Central person-link replies with `z.strictObject` (unknown fields are treated as `protocol-violation`), **producer and consumer releases must be compatibility-checked together** before touching staging or production:
 
@@ -98,7 +98,7 @@ Because `switchboard` decodes Central person-link replies with `z.strictObject` 
    - Deploy **consumer (`switchboard-auth`) FIRST**, then **Central storage (`switchboard-central`) SECOND**, then **Central private link (`switchboard-central-link`) THIRD**.
 4. **Schema, Migration & Runtime-Flag Audit:**
    - Check D1 migrations (`packages/sign-in-core/drizzle/`), Central DO SQLite migrations (`0001..N`), new Durable Object classes (additive `new_sqlite_classes` migrations only; never drop/rename live DO classes), and required Wrangler `compatibility_date` / `compatibility_flags` (e.g., `webcrypto_modern_algorithms`).
-   - Check new fail-closed authorization or standing rules against **existing production data** (for example, pre-existing workspaces or enrollments that predate a new membership table) and document any required operator action or backfill before deploying. This applies only to data the new system created after the owner-authorized initial change-over; legacy `0.1.125` stored state is left behind and is never migrated or backfilled.
+   - Check new fail-closed authorization or standing rules against **existing production data** (for example, pre-existing workspaces or enrollments that predate a new membership table) and document any required operator action or backfill before deploying. Data from `0.1.125` is never migrated or backfilled.
 
 ### 1.5 Code-derived required secrets and release receipt
 

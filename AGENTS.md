@@ -138,34 +138,37 @@ No wall-clock testing. Time comes from one injected clock, created in one place 
 - Check that driver with `cargo test -p codex-router-tailnet-verification-host`
   and `cargo clippy -p codex-router-tailnet-verification-host --all-targets -- -D warnings`.
 
+## Upgrades And Existing Data
+
+The new system has held the owner's real sessions, messages, threads and
+workspaces since 30 November 2026 (v0.1.174). Treat every store it writes as
+live, on the Mac and in Central.
+
+- **Upgrades keep existing data.** A migration never drops, hides or locks out
+  existing rows. Move what they hold first. If data really has to go, the owner
+  approves that exact removal beforehand.
+- **Prove it on a filled store.** Test every migration and every stricter read
+  of a stored row. Fill the store as the last production release leaves it,
+  using the migrations that release shipped, then upgrade it and read the rows
+  back through the real reader. When one store names records in another, such as
+  a thread's creator, fill and upgrade both.
+- **Never edit a migration that has shipped.** Add a new one.
+- **One bad record never hides the rest.** A list shows what it can read and logs
+  what it can't. Permission checks still refuse.
+- **The clean start was one time only.** It covered the move off 0.1.125. Nothing
+  reads or migrates 0.1.125 data, and that is never a reason to skip a rule
+  above.
+- The owner's words, 24 December 2026: "I need sessions to be durable, and
+  messages and threads or workspaces to be this way too".
+
 ## Where This Repository Is Going
 
-TODO: remove this section after the production change-over. It is here because
-agents kept designing and building against it.
-
-- The Router, central and sign-in are being rebuilt as one new system. In it,
-  every Router enrolls with central, nothing works without central, and a
-  session is named by machine id and session id everywhere. Production stays on
-  the released version until the owner declares one change-over. That
-  change-over is not close; build the system first.
-- The change-over is a clean start. The new system starts on empty state. The
-  old Router's and the old central's stored state is moved somewhere safe at
-  that time as a backup, and new code never reads it.
-- So do not design or write any of these: a migration of old stored data; a
-  reader for an old stored form; a remembered old identity, such as an old
-  machine id or session id; a door that still accepts an old request form; a
-  test or proof that a store made by an older build upgrades. A migration has
-  only to apply to an empty store.
+- The Router, central and sign-in are one new system. In it, every Router
+  enrolls with central, nothing works without central, and a session is named by
+  machine id and session id everywhere.
 - Wires and doors change once. The old form is refused with a message that says
-  what to send. No backward compatibility, no shim, no flag.
-- Do not design or build the change-over itself (the backup, the install, the
-  enrollment procedure) until the owner asks for it.
-- When stored data makes you want to preserve it or to ask what happens to it
-  across the change-over, the answer is already here: it is left behind.
-- The owner's production machines stay on 0.1.125 until the new system is
-  built. Nothing built here is deployed before then, so nothing here has to keep
-  0.1.125's behaviour, data or request forms working. Do not weigh a design by
-  what it costs an installed 0.1.125.
+  what to send. No backward compatibility, no shim, no flag. [RELEASE.md](RELEASE.md)
+  sets the deploy order that keeps running parts working together.
 - No stand-in for a system the owner has decided on. When work needs something
   that is decided and not yet built (the approval system, sessions in central,
   session secrets), build that thing's first complete component and hold the
@@ -185,8 +188,8 @@ agents kept designing and building against it.
 - The owner's words, 22 November 2026: "I kept saying cut over, what did you
   carry over?"; "Just build the approval system or some part to fit. Please
   don't do shortcuts"; "Don't repeat same mistakes with keeping old stuff and
-  worrying about backward compatibility. I'm gonna stay on 125 until we build
-  this."; "Build the whole thing".
+  worrying about backward compatibility"; "Build the whole thing". They were
+  about leaving 0.1.125 behind, not about data the new system holds.
 
 ## Release And Homebrew Distribution
 
