@@ -324,8 +324,10 @@ impl ConversationOperations {
     async fn codex_record(
         &self,
         operation_id: &OperationId,
-    ) -> Result<Option<switchboard_session_store::ProviderOperationRecord>, ConversationFailure>
-    {
+    ) -> Result<
+        Option<switchboard_session_store_contracts::ProviderOperationRecord>,
+        ConversationFailure,
+    > {
         let Some(store) = self.provider_operations.as_ref() else {
             return Ok(None);
         };
@@ -546,9 +548,9 @@ fn local_failure(
 
 #[expect(clippy::result_large_err, reason = "Preserve typed failure payloads.")]
 fn codex_snapshot(
-    record: switchboard_session_store::ProviderOperationRecord,
+    record: switchboard_session_store_contracts::ProviderOperationRecord,
 ) -> Result<ConversationOperationSnapshot, ConversationFailure> {
-    switchboard_session_store::conversation_operation_snapshot(record)
+    switchboard_session_store_contracts::conversation_operation_snapshot(record)
         .map_err(|_| ConversationFailure::InvalidStoredOperation)
 }
 

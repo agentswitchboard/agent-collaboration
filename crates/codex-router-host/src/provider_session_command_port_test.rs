@@ -92,8 +92,8 @@ impl StoreDeadlineFixture {
             .expect("hub session");
         let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
         let hub = Arc::new(ProviderSessionEventHub::new(
-            Arc::clone(&store),
             clock.clone(),
+            crate::provider_test_support::registration_scope(Arc::clone(&store)),
         ));
         let supervisor = Arc::new(
             ExternalProviderSupervisor::new(Vec::new(), Arc::clone(&store), clock.clone())
@@ -111,7 +111,12 @@ impl StoreDeadlineFixture {
         let port = HostSessionCommandPort::new(
             supervisor,
             delivery,
-            hub,
+            Arc::new(collaboration_service::JoinedSessionEventHub::new(
+                hub,
+                Arc::new(switchboard_session_store::SharedSessionStore::new(
+                    store.clone(),
+                )),
+            )),
             Arc::clone(&store),
             clock.clone(),
         );
@@ -225,8 +230,8 @@ async fn a_queued_input_waits_past_the_start_deadline_for_its_own_turn() {
     ));
     let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
     let hub = Arc::new(ProviderSessionEventHub::new(
-        Arc::clone(&store),
         clock.clone(),
+        crate::provider_test_support::registration_scope(Arc::clone(&store)),
     ));
     let target = target();
     let session: message_board::SessionRef =
@@ -248,7 +253,12 @@ async fn a_queued_input_waits_past_the_start_deadline_for_its_own_turn() {
     let port = Arc::new(HostSessionCommandPort::new(
         Arc::clone(&supervisor),
         delivery,
-        Arc::clone(&hub),
+        Arc::new(collaboration_service::JoinedSessionEventHub::new(
+            hub.clone(),
+            Arc::new(switchboard_session_store::SharedSessionStore::new(
+                store.clone(),
+            )),
+        )),
         store,
         Arc::clone(&clock) as Arc<dyn router_clock::RuntimeClock>,
     ));

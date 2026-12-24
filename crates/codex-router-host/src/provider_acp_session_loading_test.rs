@@ -9,7 +9,7 @@ use collaboration_protocol::{
 };
 use std::sync::Arc;
 use switchboard_session_store::ProviderOperationStore;
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 struct FixtureOwnership(LiveSessionOwnership);
 

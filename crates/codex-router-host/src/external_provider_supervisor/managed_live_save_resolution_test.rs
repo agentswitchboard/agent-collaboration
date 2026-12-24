@@ -17,7 +17,7 @@ use switchboard_message_system::{
     CloseReport, MessageSystemStatus,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
 };
-use switchboard_session_store::{
+use switchboard_session_store_contracts::{
     ProviderRegistrationState, ProviderSessionEnding, StoredEndCause, StoredSessionSettlement,
 };
 

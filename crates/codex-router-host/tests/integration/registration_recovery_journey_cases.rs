@@ -25,8 +25,8 @@ async fn mac_work_port_reaches_register_crash_recovery_end_and_ended_since() {
         workspace_id: stack.workspace.clone(),
     };
     let launch = ProviderRegistrationLaunch {
-        agent_program: switchboard_session_store::StoredHarness::Claude,
-        session_kind: switchboard_session_store::StoredSessionKind::Ordinary {},
+        agent_program: switchboard_session_store_contracts::StoredHarness::Claude,
+        session_kind: switchboard_session_store_contracts::StoredSessionKind::Ordinary {},
         creator: ProviderRegistrationCreator::RouterOperator,
     };
     let mut store = ProviderOperationStore::open(&stack.session_database)

@@ -9,7 +9,7 @@ use super::{
 use collaboration_protocol::SessionRef;
 use fleet_identity_protocol::{EndSessionTarget, RouterEndCause};
 use switchboard_message_system::RegisteredWorkLink;
-use switchboard_session_store::{
+use switchboard_session_store_contracts::{
     ProviderRegistrationAttachment, ProviderRegistrationState, ProviderSessionEnding,
 };
 use tokio_util::sync::CancellationToken;

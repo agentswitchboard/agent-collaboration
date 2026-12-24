@@ -26,7 +26,8 @@ use router_clock::ManualClock;
 use serde_json::json;
 use switchboard_message_system::test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient};
 use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
-use switchboard_session_store::{ProviderOperationStore, ProviderRegistrationState};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderRegistrationState;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -97,8 +98,8 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
             .expect("provider store"),
     ));
     let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-        store.clone(),
         clock.clone(),
+        crate::provider_test_support::registration_scope(store.clone()),
     ));
     let tcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -143,6 +144,7 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
             .expect("credentials store"),
     ));
     supervisor.require_central_start_authority(
+        store.clone(),
         mac.system.central_calls(),
         custody.clone(),
         credentials.clone(),

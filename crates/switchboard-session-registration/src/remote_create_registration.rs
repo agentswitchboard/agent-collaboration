@@ -19,7 +19,7 @@ use fleet_identity_protocol::{EndSessionTarget, HarnessKind, RouterEndCause, Ses
 use switchboard_message_system::{
     RegisteredWorkLink, remote_create_port::RemoteCreateExecutionPort,
 };
-use switchboard_session_store::ProviderRegistrationState;
+use switchboard_session_store_contracts::ProviderRegistrationState;
 use workspace_ids::{CentralSessionId, WorkspaceId};
 
 use crate::{

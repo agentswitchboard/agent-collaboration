@@ -19,7 +19,7 @@ async fn late_dispatch_acknowledgement_returns_known_unsent_before_releasing_the
     };
     let mut commit = host
         .inner
-        .store
+        .fixture_store
         .lock()
         .await
         .pause_next_admission_after_commit_for_test();
@@ -31,7 +31,7 @@ async fn late_dispatch_acknowledgement_returns_known_unsent_before_releasing_the
         request.requested_policy,
         request.requested_by,
         request.approver,
-        switchboard_session_store::ProviderSessionResumeInputs::default(),
+        switchboard_session_store_contracts::ProviderSessionResumeInputs::default(),
         host.inner.now_ms(),
     ));
     let handoff = host.run_operation_for_handoff(
@@ -42,7 +42,7 @@ async fn late_dispatch_acknowledgement_returns_known_unsent_before_releasing_the
             operation.clone(),
             record,
             provider_session_machines::session_lifecycle_machine::RestoreVia::Load,
-        None,
+            None,
         ),
     );
     tokio::pin!(handoff);

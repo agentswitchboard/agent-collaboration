@@ -14,9 +14,10 @@ use switchboard_credentials_store::CredentialsStore;
 use switchboard_message_system::{
     CentralWorkPort, CentralWorkRefusal, RegisteredWorkLink, WorkLinkEnrollment,
 };
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationLaunch,
-    ProviderSessionBinding, ProviderSessionRecord,
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderSessionBinding,
+    ProviderSessionRecord,
 };
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;

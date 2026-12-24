@@ -1,6 +1,5 @@
 use std::{sync::Arc, time::Duration};
 
-use collaboration_contracts::SessionEventHub as _;
 use collaboration_protocol::{
     ConversationBindingIdentity, OperationId, ProviderKind, ProviderOperationKind,
     ProviderRequestedPolicy, ProviderWorkingDirectory, RouterAccess, SessionId,
@@ -10,7 +9,8 @@ use router_clock::{ClockInstant, ManualClock, RuntimeClock as _};
 use serde_json::json;
 use session_event_model::SessionEvent;
 use switchboard_session_events::{ProviderSessionEventHub, SETTINGS_SYNC_WAIT};
-use switchboard_session_store::{ProviderOperationAdmission, ProviderOperationStore};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderOperationAdmission;
 use tokio::sync::Mutex;
 
 use super::*;
@@ -152,7 +152,7 @@ async fn latest_hub_model(
     board_session: message_board::SessionRef,
 ) -> Option<String> {
     let attachment = hub
-        .attach(board_session)
+        .attach_loaded_live(&board_session)
         .await
         .expect("independent hub attachment");
     attachment

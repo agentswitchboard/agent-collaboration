@@ -26,11 +26,12 @@ async fn sessions_inventory_preserves_human_approver_after_restart() -> TestResu
         .await?;
     store.close().await?;
     let reopened = ProviderOperationStore::open(&path).await?;
-    let hub = ProviderSessionEventHub::new(
+    let (_, joined) = collaboration_service::provider_hub_fixture(
         Arc::new(Mutex::new(reopened)),
         Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        256,
     );
-    let rows = hub.sessions(target.endpoint).await?;
+    let rows = joined.sessions(target.endpoint).await?;
     ensure_eq!(rows.len(), 1);
     ensure!(matches!(&rows[0].approver,
         message_board::Identity::Human { human_id } if human_id.as_str() == "owner"));
@@ -39,7 +40,7 @@ async fn sessions_inventory_preserves_human_approver_after_restart() -> TestResu
 
 #[tokio::test]
 async fn replay_reset_replaces_lost_history_and_resyncs_old_subscribers() -> TestResult {
-    let (_root, hub) = hub(8).await?;
+    let (_root, hub, joined) = hub(8).await?;
     let target = session()?;
     hub.publish(
         target.clone(),
@@ -80,7 +81,7 @@ async fn replay_reset_replaces_lost_history_and_resyncs_old_subscribers() -> Tes
         },
     )
     .await?;
-    let mut stale = hub.attach(target.clone()).await?;
+    let mut stale = joined.attach(target.clone()).await?;
 
     ensure_eq!(hub.begin_history_replay(target.clone()).await?, 2);
     ensure_eq!(
@@ -108,7 +109,7 @@ async fn replay_reset_replaces_lost_history_and_resyncs_old_subscribers() -> Tes
         },
     )
     .await?;
-    let attached = hub.attach(target).await?;
+    let attached = joined.attach(target).await?;
     ensure_eq!(attached.snapshot.len(), 3);
     ensure!(
         attached

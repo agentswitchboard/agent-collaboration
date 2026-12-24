@@ -7,7 +7,7 @@ use session_event_model::{
     InputId, PromptContent, ProviderSubmission, SelectedSkill, SkillInvocationName,
 };
 use switchboard_session_events::ProviderSessionEventHub;
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 #[tokio::test]
 async fn selected_skill_removed_while_fifo_waits_is_refused_without_a_provider_prompt() {
@@ -45,7 +45,10 @@ async fn selected_skill_removed_while_fifo_waits_is_refused_without_a_provider_p
         .await
         .expect("saved setup");
     let clock = crate::external_provider_runtime::acp_scripted_fixture::manual_clock();
-    let hub = Arc::new(ProviderSessionEventHub::new(store.clone(), clock.clone()));
+    let hub = Arc::new(ProviderSessionEventHub::new(
+        clock.clone(),
+        crate::provider_test_support::registration_scope(store.clone()),
+    ));
     let board: message_board::SessionRef =
         collaboration_protocol::ProviderIdentity::session_to_board(&target).expect("board address");
     let runtime = ExternalProviderRuntime::initialize(
@@ -87,10 +90,15 @@ async fn selected_skill_removed_while_fifo_waits_is_refused_without_a_provider_p
     let selection = SelectedSkill {
         invocation_name: SkillInvocationName::new("review").expect("selected skill"),
     };
-    let mut skills = hub
-        .skill_view(board, root.path().to_owned())
-        .await
-        .expect("skill subscription");
+    let mut skills = collaboration_service::JoinedSessionEventHub::new(
+        hub.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            store.clone(),
+        )),
+    )
+    .skill_view(board, root.path().to_owned())
+    .await
+    .expect("skill subscription");
     skills
         .receiver
         .wait_for(|view| view.contains_selection(&selection))

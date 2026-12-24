@@ -247,7 +247,7 @@ impl EndpointEntry {
 
     async fn ensure_session_pin(
         &self,
-        store: &super::Mutex<super::ProviderOperationStore>,
+        store: &Arc<dyn super::SessionStore>,
         target: &SessionRef,
     ) -> Result<Option<Uuid>, PoolError> {
         let Some(pool) = self.pool() else {
@@ -296,7 +296,7 @@ fn watch_door_exit(
 pub(super) fn compose_door(
     binding: ExternalProviderBinding,
     clock: &Arc<dyn router_clock::RuntimeClock>,
-    store: &Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
+    store: &Arc<dyn super::SessionStore>,
     owner_hub: &Arc<switchboard_session_events::ProviderSessionEventHub>,
     mcp_tokens: &Option<Arc<collaboration_service::SessionMcpTokenRegistry>>,
     owner_sequence: Arc<AtomicU64>,

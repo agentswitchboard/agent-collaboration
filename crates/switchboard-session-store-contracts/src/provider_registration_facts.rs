@@ -1,6 +1,6 @@
 //! Checked identities and facts persisted by the provider registration row.
 
-use crate::ProviderOperationStoreError;
+use crate::SessionStoreError;
 use chrono::{DateTime, SecondsFormat, Utc};
 use collaboration_protocol::ProviderKind;
 use serde::{Deserialize, Serialize, de::Visitor};
@@ -14,14 +14,14 @@ macro_rules! registration_ids {
         pub struct $name(String);
 
         impl TryFrom<String> for $name {
-            type Error = ProviderOperationStoreError;
+            type Error = SessionStoreError;
 
             fn try_from(value: String) -> Result<Self, Self::Error> {
-                let parsed = Uuid::parse_str(&value).map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
+                let parsed = Uuid::parse_str(&value).map_err(|_| SessionStoreError::InvalidRecord)?;
                 if parsed.get_version_num() != 7 || parsed.get_variant() != Variant::RFC4122
                     || parsed.hyphenated().to_string() != value
                 {
-                    return Err(ProviderOperationStoreError::InvalidRecord);
+                    return Err(SessionStoreError::InvalidRecord);
                 }
                 Ok(Self(value))
             }
@@ -32,7 +32,7 @@ macro_rules! registration_ids {
         }
 
         impl std::str::FromStr for $name {
-            type Err = ProviderOperationStoreError;
+            type Err = SessionStoreError;
 
             fn from_str(value: &str) -> Result<Self, Self::Err> { Self::try_from(value.to_owned()) }
         }
@@ -151,16 +151,16 @@ stored_facts!(StoredEndCause, "StoredEndCause", "kind", {
 pub struct StoredSessionTime(String);
 
 impl TryFrom<String> for StoredSessionTime {
-    type Error = ProviderOperationStoreError;
+    type Error = SessionStoreError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         let parsed = value
             .parse::<DateTime<Utc>>()
-            .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
+            .map_err(|_| SessionStoreError::InvalidRecord)?;
         if value.len() == 24 && parsed.to_rfc3339_opts(SecondsFormat::Millis, true) == value {
             Ok(Self(value))
         } else {
-            Err(ProviderOperationStoreError::InvalidRecord)
+            Err(SessionStoreError::InvalidRecord)
         }
     }
 }

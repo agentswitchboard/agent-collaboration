@@ -214,7 +214,7 @@ impl AcpCaller {
         let route = Box::new(ProviderAcpSessionRoute::new(
             rig.board_target.endpoint.clone(),
             rig.port.clone(),
-            rig.hub.clone(),
+            rig.port.hub.clone(),
             rig.port.clock.clone(),
         ));
         let route = tokio::spawn(route.run(
@@ -293,7 +293,7 @@ async fn literal_native_steer_reports_idle_after_the_real_take_fence() {
         rig.board_target.endpoint.clone(),
         rig.actor.clone(),
         rig.port.clone(),
-        rig.hub.clone(),
+        rig.port.hub.clone(),
         Arc::new(
             crate::provider_model_catalog_adapter::SupervisorModelCatalog::new(
                 rig.supervisor.clone(),

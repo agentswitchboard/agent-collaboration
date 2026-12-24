@@ -36,7 +36,8 @@ use switchboard_session_payloads::{Item, ItemBody, UserBody};
 use switchboard_session_read_service::{
     DirectoryLookup, ReadSessionDirectory, RevocationGate, SessionDirectoryEntry,
 };
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{AttachmentGeneration, RequestId, RouterRunId, SessionId};
 
@@ -260,8 +261,15 @@ impl Rig {
         .await
         .expect("session log");
         let hub = Arc::new(
-            ProviderSessionEventHub::new(Arc::clone(&store), runtime_clock.clone())
-                .with_session_log(Arc::clone(&writer)),
+            ProviderSessionEventHub::new(
+                runtime_clock.clone(),
+                std::sync::Arc::new(collaboration_service::StoreRegistrationScopeLookup::new(
+                    std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                        Arc::clone(&store),
+                    )),
+                )),
+            )
+            .with_session_log(Arc::clone(&writer)),
         );
         let binding = provider_binding(&target());
         let supervisor = Arc::new(
@@ -398,7 +406,7 @@ impl Rig {
     /// The user messages in the hub's typed view now, in place order.
     pub(super) async fn typed_user_items(&self, session: &RigSession) -> Vec<Item> {
         self.hub
-            .subscribe_typed_items(session.board.clone())
+            .subscribe_typed_items_live(&session.board)
             .await
             .expect("typed items")
             .snapshot

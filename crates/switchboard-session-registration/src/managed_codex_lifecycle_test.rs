@@ -10,7 +10,9 @@ use collaboration_protocol::{
 use fleet_identity_protocol::{RegisterFleetSessionReply, SessionSecret, SessionStartEligibility};
 use fleet_rpc::Envelope;
 use std::{cell::Cell, time::Duration};
-use switchboard_session_store::{ProviderOperationAdmission, ProviderOperationAdmissionResult};
+use switchboard_session_store_contracts::{
+    ProviderOperationAdmission, ProviderOperationAdmissionResult,
+};
 use tokio_util::task::TaskTracker;
 
 const TIMEOUT: Duration = Duration::from_secs(10);

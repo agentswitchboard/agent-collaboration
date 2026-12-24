@@ -24,10 +24,10 @@ use switchboard_message_system::{
     CloseReport,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
 };
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
-    ProviderRegistrationLaunch, ProviderRegistrationState, ProviderSessionEnding,
-    ProviderSessionRecord,
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+    ProviderRegistrationState, ProviderSessionEnding, ProviderSessionRecord,
 };
 
 use super::tests::{

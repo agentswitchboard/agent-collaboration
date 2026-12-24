@@ -38,10 +38,10 @@ use switchboard_coordination_ports::keep_warm_tools::{
 use switchboard_message_system::{
     CentralWorkOutcome, CentralWorkPort, test_support::EnrolledFixtureMac,
 };
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
-    ProviderRegistrationLaunch, ProviderSessionBinding, ProviderSessionRecord, StoredHarness,
-    StoredSessionKind,
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+    ProviderSessionBinding, ProviderSessionRecord, StoredHarness, StoredSessionKind,
 };
 
 use super::super::{CollaborationRuntime, message_startup::HostMessageSystemFixture};

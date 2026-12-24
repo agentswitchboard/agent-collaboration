@@ -32,11 +32,7 @@ async fn provider_fixture() -> Result<ProviderFixture, Box<dyn std::error::Error
         })
         .await?;
     let clock = Arc::new(router_clock::SystemRuntimeClock::new());
-    let hub = Arc::new(ProviderSessionEventHub::with_capacity(
-        store,
-        clock.clone(),
-        2,
-    ));
+    let (hub, joined) = collaboration_service::provider_hub_fixture(store, clock.clone(), 2);
     let board_target: message_board::SessionRef =
         serde_json::from_value(serde_json::to_value(&target)?)?;
     hub.publish(board_target.clone(), item("item-1", "first"))
@@ -50,7 +46,7 @@ async fn provider_fixture() -> Result<ProviderFixture, Box<dyn std::error::Error
             "capabilities":[{"name":"create","status":"supported","evidence":"advertised"}]}]
     }))?;
     let identity = ApplicationFixture::new(service_id, epoch)?
-        .with_provider_session_hub(hub.clone())
+        .with_live_provider_hub(hub.clone(), joined)
         .with_clock(clock);
     identity.endpoint_directory().publish(description)?;
     Ok(ProviderFixture {

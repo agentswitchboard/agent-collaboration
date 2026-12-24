@@ -79,7 +79,10 @@ pub async fn bind_scripted_provider(
     let endpoint = serde_json::to_value(&identity.endpoint)
         .and_then(serde_json::from_value)
         .map_err(|error| ExternalProviderRuntimeError::Operation(error.to_string()))?;
-    let hub = Arc::new(ProviderSessionEventHub::new(store.clone(), clock.clone()));
+    let hub = Arc::new(ProviderSessionEventHub::new(
+        clock.clone(),
+        crate::provider_test_support::registration_scope(store.clone()),
+    ));
     let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
         launch,
         acp_client_runtime::ProviderModelPicker::Standard,
@@ -93,6 +96,12 @@ pub async fn bind_scripted_provider(
         clock.clone(),
     )
     .await?;
+    #[cfg(test)]
+    let runtime = {
+        let mut runtime = runtime;
+        runtime.fixture_store = Some(Arc::clone(&store));
+        runtime
+    };
     let supervisor = ExternalProviderSupervisor::with_fixture_hub(
         vec![runtime.into_binding(identity)],
         store,
@@ -101,4 +110,14 @@ pub async fn bind_scripted_provider(
     )
     .map_err(|message| ExternalProviderRuntimeError::Operation(message.to_owned()))?;
     Ok((supervisor, hub))
+}
+
+#[must_use]
+pub(crate) fn registration_scope(
+    store: Arc<Mutex<ProviderOperationStore>>,
+) -> Arc<dyn switchboard_session_events::SessionRegistrationScopeLookup> {
+    let shared = Arc::new(switchboard_session_store::SharedSessionStore::new(store));
+    Arc::new(collaboration_service::StoreRegistrationScopeLookup::new(
+        shared,
+    ))
 }

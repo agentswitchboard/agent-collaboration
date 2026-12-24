@@ -2,7 +2,7 @@ use super::*;
 use codex_acp_adapter::bounded_acp_output;
 use router_clock::ManualClock;
 use std::{num::NonZeroUsize, time::Duration};
-use switchboard_session_events::ProviderSessionEventHub;
+
 use switchboard_session_events::owner_inbox::{
     HubHistoryAvailability, HubPublication, HubPublicationBaseline, HubPublicationFact,
     HubPublicationRefusal, HubPublicationStamp, HubSessionInbox,
@@ -91,11 +91,11 @@ async fn busy_prompt_rebase_reply_with_history(
     // case receives the marker from its original attachment.
     let subscriber_capacity = if retained.is_some() { 1 } else { 256 };
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let hub = Arc::new(ProviderSessionEventHub::with_capacity(
+    let (hub, joined) = collaboration_service::provider_hub_fixture(
         Arc::new(tokio::sync::Mutex::new(store)),
         clock.clone(),
         subscriber_capacity,
-    ));
+    );
     let session: SessionRef = serde_json::from_value(json!({
         "endpoint": {"serviceId": Uuid::now_v7(), "endpointId": "cursor-local"},
         "sessionId": Uuid::now_v7(),
@@ -110,7 +110,7 @@ async fn busy_prompt_rebase_reply_with_history(
     let worker = tokio::spawn(worker.expect("inbox worker").run(stop.clone()));
     apply(&inbox, rebase(incarnation, 1, SessionState::Idle)).await;
     let (output, mut replies) = bounded_acp_output(stop.clone());
-    let mut observers = ProviderSessionObservers::new(hub.clone(), output.clone(), false);
+    let mut observers = ProviderSessionObservers::new(joined.clone(), output.clone(), false);
     observers
         .attach(session.clone(), false, false)
         .await
@@ -127,7 +127,7 @@ async fn busy_prompt_rebase_reply_with_history(
         ),
     )
     .await;
-    let attachment = hub
+    let attachment = joined
         .attach(session.clone())
         .await
         .expect("busy prompt subscription");
@@ -140,7 +140,7 @@ async fn busy_prompt_rebase_reply_with_history(
         output,
         id: json!(4),
         turn_id: TURN.to_owned(),
-        events: hub.as_ref(),
+        events: joined.as_ref(),
         clock: clock.as_ref(),
         session: session.clone(),
         attachment,

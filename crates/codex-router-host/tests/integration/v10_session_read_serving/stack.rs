@@ -30,7 +30,7 @@ use switchboard_central_link::DialAddress;
 use switchboard_credentials_store::{CredentialsStore, StoredEnrollmentRowMetadata};
 use switchboard_message_system::test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient};
 use switchboard_session_calls::{InspectRequest, ReadContractVersion};
-use switchboard_session_store::ProviderRegistrationAttachment;
+use switchboard_session_store_contracts::ProviderRegistrationAttachment;
 use switchboard_ticket_authority::LocalOwnerProofAuthority;
 use tokio::sync::watch;
 use workspace_ids::{AttachmentGeneration, MachineId, SessionReadAddress};

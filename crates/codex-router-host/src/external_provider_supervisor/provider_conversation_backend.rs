@@ -193,7 +193,7 @@ impl ProviderConversationBackend for ExternalProviderSupervisor {
                         request.requested_policy,
                         request.requested_by,
                         request.approver,
-                        switchboard_session_store::ProviderSessionResumeInputs::default(),
+                        switchboard_session_store_contracts::ProviderSessionResumeInputs::default(),
                         backend.inner.now_ms(),
                     ));
                     let completion_backend = backend.clone();

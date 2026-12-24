@@ -19,7 +19,7 @@ use router_clock::RuntimeClock;
 use session_event_model::ItemFamily;
 use switchboard_session_log::{PlaceWindow, SessionLogFaultPoint, SessionLogKey, SessionLogStore};
 use switchboard_session_payloads::{AssistantBody, ItemBody};
-use switchboard_session_store::ProviderOperationStore;
+
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -48,9 +48,7 @@ struct ProbedFixture {
 impl ProbedFixture {
     async fn new(seed: u64) -> Self {
         let root = tempfile::tempdir().expect("tempdir");
-        let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-            .await
-            .expect("operations store");
+
         let clock: Arc<dyn RuntimeClock> =
             Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
         let group_begun_count = Arc::new(AtomicUsize::new(0));
@@ -79,8 +77,11 @@ impl ProbedFixture {
         let stop = CancellationToken::new();
         tokio::spawn(writer_task.run(stop.clone()));
         let hub = Arc::new(
-            ProviderSessionEventHub::new(Arc::new(tokio::sync::Mutex::new(store)), clock)
-                .with_session_log(Arc::clone(&writer)),
+            ProviderSessionEventHub::new(
+                clock,
+                Arc::new(crate::registration_scope_test::StubRegistrationScopeLookup),
+            )
+            .with_session_log(Arc::clone(&writer)),
         );
         let session: SessionRef = serde_json::from_value(serde_json::json!({
             "endpoint": {"serviceId": fixed_v7(seed), "endpointId": "claude-local"},

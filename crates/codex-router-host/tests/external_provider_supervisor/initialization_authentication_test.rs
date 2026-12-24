@@ -69,20 +69,22 @@ async fn initialization_authentication_precedes_models_and_is_once_per_connectio
         store
             .lock()
             .await
-            .record_session(&switchboard_session_store::ProviderSessionRecord {
-                antigravity_account_id: None,
-                target: target.clone(),
-                working_directory: ProviderWorkingDirectory::try_from(
-                    root.path().display().to_string(),
-                )?,
-                requested_policy: ProviderRequestedPolicy {
-                    access: RouterAccess::WriteRestricted,
+            .record_session(
+                &switchboard_session_store_contracts::ProviderSessionRecord {
+                    antigravity_account_id: None,
+                    target: target.clone(),
+                    working_directory: ProviderWorkingDirectory::try_from(
+                        root.path().display().to_string(),
+                    )?,
+                    requested_policy: ProviderRequestedPolicy {
+                        access: RouterAccess::WriteRestricted,
+                    },
+                    created_by: target.clone().into(),
+                    approver: target.clone().into(),
+                    updated_at_ms: 0,
+                    resume: Default::default(),
                 },
-                created_by: target.clone().into(),
-                approver: target.clone().into(),
-                updated_at_ms: 0,
-                resume: Default::default(),
-            })
+            )
             .await?;
         Some(
             backend

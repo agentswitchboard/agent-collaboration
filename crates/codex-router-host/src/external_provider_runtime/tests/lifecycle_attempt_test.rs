@@ -188,7 +188,7 @@ async fn acp_replay_completeness_reaches_the_owner_without_changing_visible_hist
         let mut publication = inbox.capacity_returned();
         let retained = loop {
             let attached = fixture
-                .hub
+                .joined
                 .attach(fixture.hub_target.clone())
                 .await
                 .expect("retained history");

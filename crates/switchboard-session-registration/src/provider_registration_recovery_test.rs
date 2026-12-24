@@ -10,7 +10,7 @@ use fleet_identity_protocol::{
 };
 use fleet_rpc::Envelope;
 use std::{cell::Cell, sync::atomic::Ordering};
-use switchboard_session_store::{
+use switchboard_session_store_contracts::{
     ProviderRegistrationCreator, ProviderRegistrationState, ProviderSessionEnding,
     StoredSessionKind,
 };

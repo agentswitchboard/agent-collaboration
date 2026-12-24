@@ -13,7 +13,8 @@ use std::{os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc, time::Duration
 use switchboard_account_contracts::*;
 use switchboard_account_controller::*;
 use switchboard_account_store::HARNESS_ACCOUNTS_DATABASE;
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use workspace_ids::SessionRef;
 mod antigravity_accounts;
 mod antigravity_launch_environment;

@@ -117,7 +117,7 @@ pub(super) async fn inspect(
 /// folder, then its work roots.
 fn effective_work_roots(
     configured: &crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
-    record: &switchboard_session_store::ProviderSessionRecord,
+    record: &switchboard_session_store_contracts::ProviderSessionRecord,
 ) -> Vec<String> {
     let setup = crate::provider_session_setup::restore_setup(
         configured,

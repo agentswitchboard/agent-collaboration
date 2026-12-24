@@ -27,10 +27,10 @@ use switchboard_message_system::{
 };
 use switchboard_session_events::{ProviderSessionEventHub, SessionLogWriter};
 use switchboard_session_registration::{ProviderSessionRegistration, SessionTitleProducer};
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
-    ProviderRegistrationLaunch, ProviderSessionBinding, ProviderSessionRecord, StoredHarness,
-    StoredSessionKind,
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+    ProviderSessionBinding, ProviderSessionRecord, StoredHarness, StoredSessionKind,
 };
 use tokio::sync::Mutex;
 use workspace_ids::CentralSessionId;
@@ -136,7 +136,10 @@ impl TitleCentral {
         &self,
         store: Arc<Mutex<ProviderOperationStore>>,
     ) -> Arc<ExternalProviderSupervisor> {
-        let hub = ProviderSessionEventHub::new(Arc::clone(&store), self.clock.clone());
+        let hub = ProviderSessionEventHub::new(
+            self.clock.clone(),
+            crate::provider_test_support::registration_scope(Arc::clone(&store)),
+        );
         let (supervisor, registrar) = self.unstarted_supervisor(store, hub).await;
         supervisor.start_session_title_producer(&registrar);
         supervisor
@@ -148,8 +151,11 @@ impl TitleCentral {
         store: Arc<Mutex<ProviderOperationStore>>,
         log: Arc<SessionLogWriter>,
     ) -> Arc<ExternalProviderSupervisor> {
-        let hub = ProviderSessionEventHub::new(Arc::clone(&store), self.clock.clone())
-            .with_session_log(log);
+        let hub = ProviderSessionEventHub::new(
+            self.clock.clone(),
+            crate::provider_test_support::registration_scope(Arc::clone(&store)),
+        )
+        .with_session_log(log);
         let (supervisor, registrar) = self.unstarted_supervisor(store, hub).await;
         supervisor.start_session_title_producer(&registrar);
         supervisor
@@ -165,7 +171,7 @@ impl TitleCentral {
         let supervisor = Arc::new(
             ExternalProviderSupervisor::new_with_hub(
                 Vec::new(),
-                store,
+                Arc::clone(&store),
                 Some(Arc::new(hub)),
                 None,
                 self.clock.clone(),
@@ -178,6 +184,7 @@ impl TitleCentral {
                 .unwrap(),
         ));
         supervisor.require_central_start_authority(
+            store,
             self.mac.system.central_calls(),
             KeychainDataKeyCustody::with_keychain(
                 self.root().join("secrets"),

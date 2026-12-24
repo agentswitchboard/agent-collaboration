@@ -101,8 +101,8 @@ impl HostConversationFixture {
                 endpoint_id: message_board::EndpointId::try_from(endpoint_id.to_owned()).unwrap(),
             };
             let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-                store.clone(),
                 clock.clone(),
+                crate::provider_test_support::registration_scope(store.clone()),
             ));
             let (provider, profile) = crate::provider_startup_composition::start_fixture_profiles(
                 &config,
@@ -136,6 +136,7 @@ impl HostConversationFixture {
                 .unwrap(),
         ));
         supervisor.require_central_start_authority(
+            store.clone(),
             system.central_calls(),
             custody,
             credentials,

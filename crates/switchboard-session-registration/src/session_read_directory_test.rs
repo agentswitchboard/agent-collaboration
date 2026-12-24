@@ -5,7 +5,7 @@ use std::{future::Future, sync::Mutex as StdMutex, task::Poll};
 use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess};
 use serde_json::json;
 use switchboard_credentials_store::{SessionCredentialWrite, StoredCredentialHarness};
-use switchboard_session_store::{
+use switchboard_session_store_contracts::{
     ProviderRegistrationCreator, ProviderRegistrationLaunch, ProviderSessionBinding,
     ProviderSessionRecord, ProviderSessionResumeInputs, StoredHarness, StoredSessionKind,
 };
@@ -453,7 +453,7 @@ async fn launched_provider_with_credential_cannot_become_interactive() {
 
 #[tokio::test]
 async fn ended_provider_with_credential_cannot_become_interactive() {
-    use switchboard_session_store::ProviderSessionEnding;
+    use switchboard_session_store_contracts::ProviderSessionEnding;
 
     let rig = Rig::open().await;
     let id = read_id("in-workspace");

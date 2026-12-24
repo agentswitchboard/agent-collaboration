@@ -510,3 +510,6 @@ async fn assert_restore_blocked(
     assert_eq!(blocked.kind, ConversationOperationFailureKind::Busy);
     assert!(String::from(blocked.message).contains(earlier.as_str()));
 }
+
+#[path = "../provider_operation_handoff_guard_test.rs"]
+mod handoff_guard_tests;

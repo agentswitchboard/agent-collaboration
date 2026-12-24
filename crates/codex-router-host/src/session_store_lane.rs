@@ -14,11 +14,11 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
-use switchboard_session_store::{
-    ProviderOperationAdmission, ProviderOperationRecord, ProviderOperationStore,
-    ProviderOperationStoreError, ProviderSessionRecord,
+use switchboard_session_store_contracts::{
+    ProviderOperationAdmission, ProviderOperationRecord, ProviderSessionRecord,
 };
-use tokio::sync::{Mutex as AsyncMutex, Notify, oneshot};
+use switchboard_session_store_contracts::{SessionStore, SessionStoreError, SessionStoreGuard};
+use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -92,11 +92,11 @@ pub enum SessionStoreWaitError {
     #[error("not sent: an earlier outcome is unknown")]
     EarlierOutcomeUnknown { operation: uuid::Uuid },
     #[error(transparent)]
-    Store(#[from] ProviderOperationStoreError),
+    Store(#[from] SessionStoreError),
 }
 
 pub struct SessionStoreTicket {
-    reply: oneshot::Receiver<Result<SessionStoreSettlement, ProviderOperationStoreError>>,
+    reply: oneshot::Receiver<Result<SessionStoreSettlement, SessionStoreError>>,
     deadline: ClockInstant,
     clock: Arc<dyn RuntimeClock>,
 }
@@ -139,7 +139,7 @@ struct LaneTermination(SessionStoreLane);
 struct SessionStoreLaneWriter {
     lane: SessionStoreLane,
     target: SessionRef,
-    store: Arc<AsyncMutex<ProviderOperationStore>>,
+    store: Arc<dyn SessionStore>,
 }
 
 struct LaneQueue {
@@ -224,14 +224,14 @@ struct LaneEntry {
     request: LaneRequest,
     custody: Option<LaneWriteCustody>,
     dispatch: Option<LaneDispatchWrite>,
-    reply: oneshot::Sender<Result<SessionStoreSettlement, ProviderOperationStoreError>>,
+    reply: oneshot::Sender<Result<SessionStoreSettlement, SessionStoreError>>,
 }
 
 impl SessionStoreLane {
     pub fn new(
         owner: OwnerIncarnation,
         target: SessionRef,
-        store: Arc<AsyncMutex<ProviderOperationStore>>,
+        store: Arc<dyn SessionStore>,
         clock: Arc<dyn RuntimeClock>,
     ) -> (Self, SessionStoreLaneTask) {
         Self::with_binding(owner, target, store, clock, Arc::default())
@@ -240,7 +240,7 @@ impl SessionStoreLane {
     pub(crate) fn with_binding(
         owner: OwnerIncarnation,
         target: SessionRef,
-        store: Arc<AsyncMutex<ProviderOperationStore>>,
+        store: Arc<dyn SessionStore>,
         clock: Arc<dyn RuntimeClock>,
         binding: Arc<std::sync::OnceLock<Arc<BindingUncertainty>>>,
     ) -> (Self, SessionStoreLaneTask) {
@@ -637,7 +637,7 @@ impl SessionStoreLaneWriter {
                     .admit_queued_prompt_at_dispatch(*admission, &self.target, offered_at_ms)
                     .await;
                 self.record_mark_result(owner, &marked, &result);
-                if matches!(result, Err(ProviderOperationStoreError::TransitionConflict))
+                if matches!(result, Err(SessionStoreError::TransitionConflict))
                     && let Some(queued) = self
                         .lane
                         .state()
@@ -746,7 +746,7 @@ impl SessionStoreLaneWriter {
         owner: OwnerIncarnation,
         request: SessionStoreWrite,
         offered_at_ms: i64,
-    ) -> Result<SessionStoreSettlement, ProviderOperationStoreError> {
+    ) -> Result<SessionStoreSettlement, SessionStoreError> {
         if let SessionStoreWrite::Terminal { operation, .. } = &request {
             let mut state = self.lane.state();
             if state.has_no_queued_row(owner, operation) {
@@ -792,7 +792,7 @@ impl SessionStoreLaneWriter {
             }
             SessionStoreWrite::ReconcileLateCancelledPrompt { operation, input } => {
                 self.repair_cancelled_prompt(
-                    &mut store,
+                    store.as_mut(),
                     operation,
                     CancelledPromptIdentity {
                         owner,
@@ -842,11 +842,11 @@ impl SessionStoreLaneWriter {
 
     async fn repair_cancelled_prompt(
         &self,
-        store: &mut ProviderOperationStore,
+        store: &mut dyn SessionStoreGuard,
         operation: OperationId,
         identity: CancelledPromptIdentity,
         offered_at_ms: i64,
-    ) -> Result<SessionStoreSettlement, ProviderOperationStoreError> {
+    ) -> Result<SessionStoreSettlement, SessionStoreError> {
         // A queued repair is only evidence. Authority starts under the store
         // guard and requires the original still-retained lifecycle.
         let binding = self
@@ -854,16 +854,16 @@ impl SessionStoreLaneWriter {
             .inner
             .binding
             .get()
-            .ok_or(ProviderOperationStoreError::TransitionConflict)?;
+            .ok_or(SessionStoreError::TransitionConflict)?;
         let authority = binding
             .late_prompt_repair
             .get()
             .and_then(|authorize| authorize(&self.target, &operation, &identity))
-            .ok_or(ProviderOperationStoreError::TransitionConflict)?;
+            .ok_or(SessionStoreError::TransitionConflict)?;
         let row = store
             .inspect(&operation)
             .await?
-            .ok_or(ProviderOperationStoreError::NotFound)?;
+            .ok_or(SessionStoreError::NotFound)?;
         if row.target.as_ref() != Some(&self.target)
             || row.operation_kind != ProviderOperationKind::ConversationPrompt
             || row.stage != ProviderOperationStage::Terminal
@@ -876,7 +876,7 @@ impl SessionStoreLaneWriter {
             || !matches!(&row.binding, ConversationBindingIdentity::ExternalProvider { binding }
                 if binding.endpoint == self.target.endpoint && binding.generation == authority.generation)
         {
-            return Err(ProviderOperationStoreError::TransitionConflict);
+            return Err(SessionStoreError::TransitionConflict);
         }
         let row = store
             .confirm_recorded_target(&operation, offered_at_ms)
@@ -889,12 +889,11 @@ impl SessionStoreLaneWriter {
         &self,
         owner: OwnerIncarnation,
         marked: &MarkedInput,
-        result: &Result<ProviderOperationRecord, ProviderOperationStoreError>,
+        result: &Result<ProviderOperationRecord, SessionStoreError>,
     ) {
         if matches!(
             result,
-            Err(ProviderOperationStoreError::NotFound
-                | ProviderOperationStoreError::TransitionConflict)
+            Err(SessionStoreError::NotFound | SessionStoreError::TransitionConflict)
         ) && let Some(mark) = self.lane.state().marks.get_mut(&marked.operation)
             && mark.owner == owner
             && mark.input == marked.input

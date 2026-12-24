@@ -8,7 +8,7 @@ use switchboard_coordination_ports::wake_tools::{
     AdmittedLocalSession, WakeCoordinationPort, WakeOperation, WakeSendArguments, WakeToolRefusal,
 };
 use switchboard_message_system::wake_tool_port::{LocalSessionProofProvider, WakeCoordinator};
-use switchboard_session_store::{
+use switchboard_session_store_contracts::{
     ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
     ProviderRegistrationState, ProviderSessionEnding, ProviderSessionRecord, StoredHarness,
     StoredSessionKind,

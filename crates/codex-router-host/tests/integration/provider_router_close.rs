@@ -21,7 +21,8 @@ use collaboration_protocol::{
     RouterAccess, SessionId, SessionRef,
 };
 use std::{path::PathBuf, sync::Arc};
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::Mutex;
 
 struct RouterCloseFixture {

@@ -91,6 +91,7 @@ pub(super) struct HostMessageServices {
 }
 
 pub(super) fn schedule_executor(
+    store: Option<&Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>>,
     supervisor: Option<&Arc<crate::ExternalProviderSupervisor>>,
     route: Option<&Arc<crate::ProviderAcpDeliveryRoute>>,
     hub: Option<&Arc<switchboard_session_events::ProviderSessionEventHub>>,
@@ -99,9 +100,26 @@ pub(super) fn schedule_executor(
     clock: Arc<dyn RuntimeClock>,
 ) -> Arc<dyn ScheduleRunExecutionPort> {
     use crate::provider_schedule_delivery::{managed_schedule_runner, schedule_execution_port};
-    let managed = supervisor.zip(route).zip(hub).map(|((owner, route), hub)| {
-        managed_schedule_runner(owner.clone(), route.ownership_check(), hub.clone())
-    });
+    let managed =
+        supervisor
+            .zip(route)
+            .zip(hub)
+            .zip(store)
+            .map(|(((owner, route), hub), store)| {
+                let shared = Arc::new(switchboard_session_store::SharedSessionStore::new(
+                    store.clone(),
+                ));
+                let events = Arc::new(collaboration_service::JoinedSessionEventHub::new(
+                    hub.clone(),
+                    shared,
+                ));
+                managed_schedule_runner(
+                    owner.clone(),
+                    route.ownership_check(),
+                    events,
+                    store.clone(),
+                )
+            });
     schedule_execution_port(
         managed,
         collaboration_runtime::NativeScheduledPromptRunner::new(backend, holder, clock),
@@ -329,6 +347,9 @@ pub(super) async fn start_message_services(
     );
     if let Some(supervisor) = &inventories.provider_supervisor {
         supervisor.require_central_start_authority(
+            provider_store_for_warm
+                .clone()
+                .ok_or_else(|| io::Error::other("provider registration requires a store"))?,
             system.central_calls(),
             key_custody,
             credentials_store,

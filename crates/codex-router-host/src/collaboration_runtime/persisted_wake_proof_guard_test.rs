@@ -18,9 +18,8 @@ use switchboard_message_system::{
     },
 };
 use switchboard_session_registration::{ProviderSessionRegistration, WakeSessionProof};
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderOperationStoreError, ProviderSessionEnding,
-};
+use switchboard_session_store::{ProviderOperationStore, ProviderOperationStoreError};
+use switchboard_session_store_contracts::ProviderSessionEnding;
 use tokio::sync::Mutex;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 

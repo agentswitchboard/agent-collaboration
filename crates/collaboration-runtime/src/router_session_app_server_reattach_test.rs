@@ -2,6 +2,7 @@ use super::test_support::ScriptedSessionBackend;
 use super::*;
 use session_event_model::SessionEvent;
 use std::{os::unix::fs::PermissionsExt, sync::Arc};
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::net::UnixListener;
 use tokio_tungstenite::client_async;
 
@@ -147,7 +148,7 @@ async fn lag_replays_missed_item_and_turn_completion() -> Result<(), Box<dyn std
 }
 
 struct ObservedConcreteHub {
-    inner: Arc<switchboard_session_events::ProviderSessionEventHub>,
+    inner: Arc<collaboration_service::JoinedSessionEventHub>,
     attachment_count: std::sync::atomic::AtomicUsize,
     attachment_created: tokio::sync::Notify,
 }
@@ -222,7 +223,7 @@ async fn concrete_hub_epoch_resync_reattaches_same_tui_socket()
     )
     .await?;
     store
-        .record_session(&switchboard_session_store::ProviderSessionRecord {
+        .record_session(&ProviderSessionRecord {
             antigravity_account_id: None,
             target: stored_target,
             working_directory: ProviderWorkingDirectory::try_from(
@@ -237,10 +238,11 @@ async fn concrete_hub_epoch_resync_reattaches_same_tui_socket()
             resume: Default::default(),
         })
         .await?;
-    let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
+    let (hub, joined) = collaboration_service::provider_hub_fixture(
         Arc::new(Mutex::new(store)),
         Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
-    ));
+        256,
+    );
     let incarnation = uuid::Uuid::now_v7();
     let (inbox, publication) = hub.owner_inbox(backend.session.clone(), NonZeroUsize::MIN);
     inbox.install_incarnation(None, incarnation)?;
@@ -268,7 +270,7 @@ async fn concrete_hub_epoch_resync_reattaches_same_tui_socket()
         })?
         .await??;
     let observed = Arc::new(ObservedConcreteHub {
-        inner: Arc::clone(&hub),
+        inner: joined,
         attachment_count: std::sync::atomic::AtomicUsize::new(0),
         attachment_created: tokio::sync::Notify::new(),
     });

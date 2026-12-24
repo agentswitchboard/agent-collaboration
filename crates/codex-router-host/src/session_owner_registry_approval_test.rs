@@ -39,7 +39,9 @@ async fn committed_close_emits_session_closed_before_retirement_and_pending_reco
     let rig = build_custody_and_bindings(store_fixture.clock.clone(), Arc::clone(&timeline))
         .expect("custody setup");
     let registry = SessionOwnerRegistry::new(
-        store_fixture.store,
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            store_fixture.store,
+        )),
         store_fixture.clock,
         NonZeroUsize::new(8).expect("cap"),
         NonZeroUsize::new(8).expect("cap"),
@@ -228,7 +230,9 @@ async fn loading_run_gets_keyed_binding_and_close_while_loading_retires_cleanly(
     let rig = build_custody_and_bindings(store_fixture.clock.clone(), Arc::clone(&timeline))
         .expect("custody setup");
     let registry = SessionOwnerRegistry::new(
-        store_fixture.store,
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            store_fixture.store,
+        )),
         store_fixture.clock,
         NonZeroUsize::new(8).expect("cap"),
         NonZeroUsize::new(8).expect("cap"),

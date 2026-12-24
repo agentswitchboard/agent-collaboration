@@ -136,7 +136,7 @@ impl SessionOwnerAddress {
         &self,
         operation: Uuid,
         via: RestoreVia,
-        record: Box<switchboard_session_store::ProviderSessionRecord>,
+        record: Box<switchboard_session_store_contracts::ProviderSessionRecord>,
     ) -> Result<OwnedSettlement, OwnerDoorError> {
         let attempt = LoadAttempt(operation);
         self.storage.expect_explicit_restore(attempt, record);
@@ -325,7 +325,7 @@ impl SessionOwnerAddress {
 
     pub(crate) fn defer_queued_admission(
         &self,
-        admission: switchboard_session_store::ProviderOperationAdmission,
+        admission: switchboard_session_store_contracts::ProviderOperationAdmission,
     ) -> Result<(), crate::session_store_lane::SessionStoreOfferError> {
         self.storage
             .defer_queued_admission(self.owner.address.incarnation, admission)

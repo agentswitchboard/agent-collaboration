@@ -8,11 +8,11 @@ use collaboration_protocol::{
 };
 use message_board::HumanId;
 use sqlx::{Connection, SqliteConnection};
-use switchboard_session_store::ProviderOperationAdmission;
 use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store::ProviderOperationStoreError;
-use switchboard_session_store::ProviderSessionRecord;
-use switchboard_session_store::ProviderSessionResumeInputs;
+use switchboard_session_store_contracts::ProviderOperationAdmission;
+use switchboard_session_store_contracts::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionResumeInputs;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

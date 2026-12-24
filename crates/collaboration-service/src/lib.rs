@@ -20,7 +20,9 @@ mod codex_session_inventory;
 mod inventory_failures;
 mod response_budget;
 pub use codex_session_inventory::CodexSessionInventory;
+mod joined_session_event_hub;
 mod native_claude_catalogue;
+pub use joined_session_event_hub::{JoinedSessionEventHub, StoreRegistrationScopeLookup};
 mod provider_session_inventory;
 pub use provider_session_inventory::ProviderSessionInventory;
 mod session_mcp_token_custody;
@@ -40,3 +42,6 @@ mod native_control_failure_tests;
 mod native_recorded_permission_tests;
 #[cfg(test)]
 mod native_result_tests;
+
+#[cfg(any(test, feature = "test-support"))]
+pub use joined_session_event_hub::provider_hub_fixture;

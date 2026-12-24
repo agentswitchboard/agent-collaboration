@@ -19,7 +19,8 @@ use std::{
     sync::Arc,
 };
 use switchboard_session_events::ProviderSessionEventHub;
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -71,14 +72,11 @@ impl RequestSlotHolder {
             })
             .await
             .map_err(io::Error::other)?;
-        let hub = Arc::new(ProviderSessionEventHub::with_capacity(
-            store,
-            identity.clock_for_fixture(),
-            16,
-        ));
+        let (hub, joined) =
+            collaboration_service::provider_hub_fixture(store, identity.clock_for_fixture(), 16);
         let release_attachment = CancellationToken::new();
         let identity = identity.with_provider_session_hub(Arc::new(HeldAttachment {
-            hub: Arc::clone(&hub),
+            hub: joined,
             release_attachment: release_attachment.clone(),
         }));
         let description: EndpointDescription = serde_json::from_value(json!({
@@ -136,7 +134,7 @@ impl RequestSlotHolder {
 }
 
 struct HeldAttachment {
-    hub: Arc<ProviderSessionEventHub>,
+    hub: Arc<collaboration_service::JoinedSessionEventHub>,
     release_attachment: CancellationToken,
 }
 

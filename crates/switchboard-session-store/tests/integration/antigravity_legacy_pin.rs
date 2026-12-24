@@ -1,9 +1,8 @@
 use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess};
 use serde_json::json;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderOperationStoreError, ProviderSessionRecord,
-};
+use switchboard_session_store::{ProviderOperationStore, ProviderOperationStoreError};
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 #[tokio::test]
 #[expect(

@@ -60,8 +60,8 @@ impl ScriptedSession {
         let fixture = StoreFixture::new().await;
         let target = fixture.record_session(SCRIPTED_SESSION).await;
         let hub = Arc::new(ProviderSessionEventHub::new(
-            fixture.store.clone(),
             fixture.clock.clone(),
+            crate::provider_test_support::registration_scope(fixture.store.clone()),
         ));
         let mut harness = None;
         let preparation =
@@ -75,7 +75,9 @@ impl ScriptedSession {
                 script
             },
             fixture.clock.clone(),
-            fixture.store.clone(),
+            std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                fixture.store.clone(),
+            )),
             hub.clone(),
             CancellationToken::new(),
             preparation.clone(),
@@ -298,7 +300,11 @@ async fn bound_owner_receives_harness_loss_before_its_first_opening() {
     ));
     let target = ProviderIdentity::session_to_board(&setup.target).expect("board target");
     assert_eq!(
-        setup.hub.state(target).await.expect("retained session"),
+        setup
+            .hub
+            .live_state(&target)
+            .await
+            .expect("retained session"),
         SessionState::Unloaded
     );
     setup.door.shutdown().await;
@@ -549,7 +555,11 @@ async fn refused_observed_turn_lease_keeps_the_provider_started_turn_without_a_n
         }
     );
     let target = ProviderIdentity::session_to_board(&setup.target).expect("board session");
-    let mut replay = setup.hub.attach(target).await.expect("session replay");
+    let mut replay = setup
+        .hub
+        .attach_loaded_live(&target)
+        .await
+        .expect("session replay");
     let mut events = std::mem::take(&mut replay.snapshot).into_iter();
     loop {
         let event = match events.next() {

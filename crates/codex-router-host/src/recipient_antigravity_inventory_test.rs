@@ -10,7 +10,8 @@ use switchboard_message_custody::recipient_sessions::{
     RecipientSessionDirectory, RecipientSessionSources, SessionId, SessionInventory,
     SessionInventoryAnswer,
 };
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::Mutex;
 
 const ROUTER_ID: &str = "019f0000-0000-7000-8000-000000000044";

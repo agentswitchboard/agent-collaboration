@@ -2,8 +2,6 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use message_board::SessionRef;
 use session_event_model::{SessionEvent, SessionItem, SessionItemKind};
-use switchboard_session_store::ProviderOperationStore;
-use tokio::sync::Mutex;
 
 use super::{ProviderSessionEventHub, SessionUsageObserver};
 
@@ -35,13 +33,10 @@ fn item(item_id: &str, kind: SessionItemKind, text: Option<&str>) -> SessionEven
 #[tokio::test]
 async fn the_observer_hears_each_published_usage_report_and_nothing_else() {
     // Arrange
-    let root = tempfile::tempdir().expect("root");
-    let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-        .await
-        .expect("store");
+
     let hub = ProviderSessionEventHub::new(
-        Arc::new(Mutex::new(store)),
         Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        Arc::new(crate::registration_scope_test::StubRegistrationScopeLookup),
     );
     let session: SessionRef = serde_json::from_value(serde_json::json!({
         "endpoint": {"serviceId": "019abcde-f001-7a23-8b45-6789abcdef24", "endpointId": "claude-local"},

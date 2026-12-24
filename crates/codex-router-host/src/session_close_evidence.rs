@@ -5,7 +5,7 @@ use collaboration_protocol::{
     ProviderReconciliationState,
 };
 use provider_session_machines::session_owner::{CloseOutcome, RemoteEffect};
-use switchboard_session_store::StoredUncertainOperation;
+use switchboard_session_store_contracts::StoredUncertainOperation;
 
 pub const INCOMPLETE_CLOSE_NOTE: &str =
     "an earlier close may have reached the harness; restoring anyway";

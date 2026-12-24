@@ -7,7 +7,7 @@ use collaboration_protocol::{
     ConversationOperationFailureKind, ConversationOperationFailureStage, OperationId,
     ProviderOperationEffect, SessionRef,
 };
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 pub(super) async fn settle_claude_create(
     inner: &SupervisorInner,

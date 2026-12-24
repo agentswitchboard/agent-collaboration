@@ -12,9 +12,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use switchboard_session_events::{
-    ProviderSessionEventHub, TypedItemChange, hub_session_for_log_key,
-};
+use switchboard_session_events::{TypedItemChange, TypedItemsFollowPort, hub_session_for_log_key};
 use switchboard_session_log::SessionLogKey;
 use switchboard_session_payloads::{Item, ItemBody};
 use tokio::sync::broadcast;
@@ -29,7 +27,7 @@ use crate::command_service::SessionCommandService;
 pub(crate) async fn watch_agent_output(
     session: SessionLogKey,
     service: SessionCommandService,
-    hub: Arc<ProviderSessionEventHub>,
+    hub: Arc<dyn TypedItemsFollowPort>,
     watched: Arc<Mutex<BTreeSet<SessionLogKey>>>,
     shutdown: CancellationToken,
 ) {

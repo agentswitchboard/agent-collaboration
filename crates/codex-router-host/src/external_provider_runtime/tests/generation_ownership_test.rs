@@ -21,6 +21,8 @@ fn recorded_requests(receipt: &std::path::Path, method: &str) -> usize {
 }
 
 struct HubRuntime {
+    store: Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
+    joined: Arc<collaboration_service::JoinedSessionEventHub>,
     _root: tempfile::TempDir,
     receipt: PathBuf,
     hub: Arc<switchboard_session_events::ProviderSessionEventHub>,
@@ -60,8 +62,8 @@ async fn hub_runtime_with_launch(
     ));
     let clock = crate::external_provider_runtime::acp_scripted_fixture::manual_clock();
     let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-        store,
         clock.clone(),
+        crate::provider_test_support::registration_scope(store.clone()),
     ));
     let hub_target: message_board::SessionRef = serde_json::from_value(serde_json::json!({
         "endpoint": {
@@ -85,7 +87,17 @@ async fn hub_runtime_with_launch(
     )
     .await
     .expect("fixture provider");
+    let mut runtime = runtime;
+    runtime.fixture_store = Some(store.clone());
+    let joined = Arc::new(collaboration_service::JoinedSessionEventHub::new(
+        hub.clone(),
+        Arc::new(switchboard_session_store::SharedSessionStore::new(
+            store.clone(),
+        )),
+    ));
     HubRuntime {
+        store,
+        joined,
         receipt,
         hub,
         hub_target,
@@ -140,7 +152,7 @@ async fn a_refused_competing_load_leaves_the_admitted_run_alone() {
     let state_after_first =
         wait_for_hub_state(&fixture, "reactive-session-1", SessionState::Idle).await;
     let after_activation =
-        SessionEventHub::attach(fixture.hub.as_ref(), fixture.hub_target.clone())
+        SessionEventHub::attach(fixture.joined.as_ref(), fixture.hub_target.clone())
             .await
             .expect("hub attachment");
     let refused_before_close = runtime
@@ -192,7 +204,7 @@ async fn hub_state(fixture: &HubRuntime, session_id: &str) -> Result<SessionStat
     let mut target = fixture.hub_target.clone();
     target.session_id =
         message_board::SessionId::try_from(session_id.to_owned()).expect("session ID");
-    SessionEventHub::state(fixture.hub.as_ref(), target)
+    SessionEventHub::state(fixture.joined.as_ref(), target)
         .await
         .map_err(|error| format!("{error:?}"))
 }
@@ -205,7 +217,7 @@ async fn wait_for_hub_state(
     let mut target = fixture.hub_target.clone();
     target.session_id =
         message_board::SessionId::try_from(session_id.to_owned()).expect("session ID");
-    let mut attached = SessionEventHub::attach(fixture.hub.as_ref(), target)
+    let mut attached = SessionEventHub::attach(fixture.joined.as_ref(), target)
         .await
         .map_err(|error| format!("{error:?}"))?;
     loop {
@@ -310,7 +322,7 @@ async fn a_create_continuation_held_past_a_close_publishes_nothing_into_the_next
     while recorded_requests(&fixture.receipt, "session/prompt") < 1 {
         tokio::task::yield_now().await;
     }
-    let mut running = SessionEventHub::attach(fixture.hub.as_ref(), fixture.hub_target.clone())
+    let mut running = SessionEventHub::attach(fixture.joined.as_ref(), fixture.hub_target.clone())
         .await
         .expect("hub attachment");
     while !matches!(

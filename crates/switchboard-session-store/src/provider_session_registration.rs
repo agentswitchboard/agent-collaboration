@@ -1,92 +1,15 @@
-//! Durable non-secret registration metadata on the provider session row.
-//! Encrypted session secrets live exclusively in `credentials.sqlite`.
-
+//! SQLite registration row decoding and read authorization.
 use crate::ProviderOperationStoreError;
 use collaboration_protocol::SessionRef;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
-
-#[path = "provider_registration_facts.rs"]
-mod facts;
-
-pub use facts::{
-    ManagedEndpoint, RegistrationEnrollmentId, RegistrationOrganizationId, StoredEndCause,
-    StoredHarness, StoredSessionKind, StoredSessionSettlement, StoredSessionTime,
+use serde::de::DeserializeOwned;
+use switchboard_session_store_contracts::{
+    ManagedEndpoint, ProviderRegistrationAttachment, ProviderRegistrationLaunch,
+    ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
 };
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProviderRegistrationAttachment {
-    pub machine_id: MachineId,
-    pub organization_id: RegistrationOrganizationId,
-    pub enrollment_id: RegistrationEnrollmentId,
-    pub workspace_id: WorkspaceId,
-}
+use workspace_ids::CentralSessionId;
 
 pub(crate) type RegistrationReadScope =
     Box<dyn Fn(&SessionRef, &ProviderRegistrationAttachment) -> bool + Send + Sync>;
-
-/// The creator's identity is durable. Its presented secret is loaded from
-/// the creator's registered row when making the actual call.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ProviderRegistrationCreator {
-    RouterOperator,
-    Session {
-        central_session_id: CentralSessionId,
-    },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProviderRegistrationLaunch {
-    pub agent_program: StoredHarness,
-    pub session_kind: StoredSessionKind,
-    pub creator: ProviderRegistrationCreator,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProviderSessionBinding {
-    pub central_session_id: CentralSessionId,
-}
-
-impl ProviderSessionBinding {
-    #[must_use]
-    pub fn new(central_session_id: CentralSessionId) -> Self {
-        Self { central_session_id }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ProviderSessionEnding {
-    /// Central never bound the address, or refused without settling it.
-    Unbound,
-    /// The enrollment ended before this Mac received an individual settlement.
-    EnrollmentEnded {
-        central_session_id: CentralSessionId,
-    },
-    Settled {
-        central_session_id: CentralSessionId,
-        settlement: StoredSessionSettlement,
-    },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ProviderRegistrationState {
-    Legacy,
-    Launched {
-        attachment: ProviderRegistrationAttachment,
-        launch: ProviderRegistrationLaunch,
-    },
-    Registered {
-        attachment: ProviderRegistrationAttachment,
-        binding: ProviderSessionBinding,
-    },
-    Ended {
-        attachment: ProviderRegistrationAttachment,
-        ending: ProviderSessionEnding,
-    },
-}
 
 pub(crate) struct StoredProviderRegistration {
     pub(crate) registration_phase: Option<String>,
@@ -110,7 +33,7 @@ impl StoredProviderRegistration {
         target: &SessionRef,
         scope: Option<&RegistrationReadScope>,
     ) -> Result<bool, ProviderOperationStoreError> {
-        Ok(self.decode(target)?.allows_session_read(target, scope))
+        Ok(allows_session_read(&self.decode(target)?, target, scope))
     }
 
     pub(crate) fn decode(
@@ -141,7 +64,7 @@ impl StoredProviderRegistration {
             (None, None, None, None, None) => Ok(ProviderRegistrationState::Legacy),
             (Some("launched"), Some(attachment), Some(launch), None, None) => {
                 let launch: ProviderRegistrationLaunch = decode_json(launch)?;
-                launch.validate_harness(&endpoint)?;
+                validate_harness(&launch, &endpoint)?;
                 Ok(ProviderRegistrationState::Launched {
                     attachment: decode_json(attachment)?,
                     launch,
@@ -181,41 +104,39 @@ impl StoredProviderRegistration {
     }
 }
 
-impl ProviderRegistrationState {
-    pub(crate) fn allows_session_read(
-        &self,
-        target: &SessionRef,
-        scope: Option<&RegistrationReadScope>,
-    ) -> bool {
-        match self {
-            Self::Legacy => true,
-            Self::Registered { attachment, .. } => {
-                scope.is_none_or(|admits| admits(target, attachment))
-            }
-            Self::Launched { .. } | Self::Ended { .. } => false,
+pub(crate) fn allows_session_read(
+    state: &ProviderRegistrationState,
+    target: &SessionRef,
+    scope: Option<&RegistrationReadScope>,
+) -> bool {
+    match state {
+        ProviderRegistrationState::Legacy => true,
+        ProviderRegistrationState::Registered { attachment, .. } => {
+            scope.is_none_or(|admits| admits(target, attachment))
+        }
+        ProviderRegistrationState::Launched { .. } | ProviderRegistrationState::Ended { .. } => {
+            false
         }
     }
 }
 
-impl ProviderRegistrationLaunch {
-    pub(crate) fn validate_target(
-        &self,
-        target: &SessionRef,
-    ) -> Result<(), ProviderOperationStoreError> {
-        let endpoint_id = String::from(target.endpoint.endpoint_id.clone());
-        let endpoint = ManagedEndpoint::parse(&endpoint_id)
-            .ok_or(ProviderOperationStoreError::InvalidRecord)?;
-        self.validate_harness(&endpoint)
-    }
+pub(crate) fn validate_target(
+    launch: &ProviderRegistrationLaunch,
+    target: &SessionRef,
+) -> Result<(), ProviderOperationStoreError> {
+    let endpoint_id = String::from(target.endpoint.endpoint_id.clone());
+    let endpoint =
+        ManagedEndpoint::parse(&endpoint_id).ok_or(ProviderOperationStoreError::InvalidRecord)?;
+    validate_harness(launch, &endpoint)
+}
 
-    fn validate_harness(
-        &self,
-        endpoint: &ManagedEndpoint,
-    ) -> Result<(), ProviderOperationStoreError> {
-        if self.agent_program == endpoint.expected_harness() {
-            Ok(())
-        } else {
-            Err(ProviderOperationStoreError::InvalidRecord)
-        }
+fn validate_harness(
+    launch: &ProviderRegistrationLaunch,
+    endpoint: &ManagedEndpoint,
+) -> Result<(), ProviderOperationStoreError> {
+    if launch.agent_program == endpoint.expected_harness() {
+        Ok(())
+    } else {
+        Err(ProviderOperationStoreError::InvalidRecord)
     }
 }

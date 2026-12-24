@@ -78,8 +78,15 @@ pub(crate) async fn compose_provider_startup(
 ) -> io::Result<ProviderStartupComposition> {
     let hub = store.as_ref().map(|store| {
         Arc::new(
-            ProviderSessionEventHub::new(Arc::clone(store), clock.clone())
-                .with_session_log(Arc::clone(&session_log)),
+            ProviderSessionEventHub::new(
+                clock.clone(),
+                Arc::new(collaboration_service::StoreRegistrationScopeLookup::new(
+                    Arc::new(switchboard_session_store::SharedSessionStore::new(
+                        store.clone(),
+                    )),
+                )),
+            )
+            .with_session_log(Arc::clone(&session_log)),
         )
     });
     let mut bindings = Vec::new();

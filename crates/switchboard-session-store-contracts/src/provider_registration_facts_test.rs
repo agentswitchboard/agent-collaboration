@@ -25,8 +25,14 @@ fn stored_session_facts_reject_wrong_identity_time_and_record_shapes() {
         "019abcde-f001-7a23-7b45-6789abcdef25",
         "019ABCDE-F001-7A23-8B45-6789ABCDEF25",
     ] {
-        assert!(id.parse::<RegistrationEnrollmentId>().is_err());
-        assert!(id.parse::<RegistrationOrganizationId>().is_err());
+        assert_eq!(
+            id.parse::<RegistrationEnrollmentId>(),
+            Err(crate::SessionStoreError::InvalidRecord)
+        );
+        assert_eq!(
+            id.parse::<RegistrationOrganizationId>(),
+            Err(crate::SessionStoreError::InvalidRecord)
+        );
         let delegate = format!(r#"{{"kind":"delegate","parent":"{id}"}}"#);
         assert!(serde_json::from_str::<StoredSessionKind>(&delegate).is_err());
     }
@@ -46,4 +52,23 @@ fn stored_session_facts_reject_wrong_identity_time_and_record_shapes() {
     ] {
         assert!(serde_json::from_str::<StoredSessionSettlement>(malformed).is_err());
     }
+}
+
+#[test]
+fn registration_facts_preserve_canonical_values_and_refuse_noncanonical_time() {
+    let id = "019abcde-f001-7a23-8b45-6789abcdef25";
+    assert_eq!(id.parse::<RegistrationEnrollmentId>().unwrap().as_str(), id);
+    assert_eq!(
+        id.parse::<RegistrationOrganizationId>().unwrap().as_str(),
+        id
+    );
+    let time = "2026-12-03T11:20:00.000Z";
+    assert_eq!(
+        String::from(super::StoredSessionTime::try_from(time.to_owned()).unwrap()),
+        time
+    );
+    assert_eq!(
+        super::StoredSessionTime::try_from("2026-12-03T11:20:00Z".to_owned()),
+        Err(crate::SessionStoreError::InvalidRecord)
+    );
 }

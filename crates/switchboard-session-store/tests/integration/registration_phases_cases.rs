@@ -230,7 +230,7 @@ async fn codex_launch_round_trips_as_registered_without_an_account_pin() -> Test
         reopened.session_target(&id).await?,
         Some(codex.target.clone())
     );
-    let Some(switchboard_session_store::ProviderRegistrationRead::Readable(registered)) =
+    let Some(switchboard_session_store_contracts::ProviderRegistrationRead::Readable(registered)) =
         reopened.lookup_provider_registration(&id).await?
     else {
         return Err("the Codex binding was not readable".into());

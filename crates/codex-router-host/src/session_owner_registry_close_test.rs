@@ -5,7 +5,9 @@ async fn refused_before_enqueue(failure: TransportRefusal, running: bool) {
     let fixture = StoreFixture::new().await;
     let target = fixture.record_session("close-writer").await;
     let registry = SessionOwnerRegistry::new(
-        fixture.store.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
         fixture.clock.clone(),
         NonZeroUsize::new(4).expect("mailbox capacity"),
         NonZeroUsize::new(4).expect("completion capacity"),

@@ -16,7 +16,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use switchboard_session_store::ProviderOperationStore;
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tracing_subscriber::{fmt::MakeWriter, util::SubscriberInitExt};
 
 const PRIVATE_PROVIDER_MARKER: &str = "ACP_PROVIDER_PRIVATE_MARKER_8F39B1";

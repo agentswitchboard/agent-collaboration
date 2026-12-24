@@ -2,6 +2,7 @@
 use super::*;
 use crate::session_owner_calls::{CancelTarget, InputAcceptance};
 use provider_session_machines::harness_lifecycle::OpenSetup;
+use switchboard_session_store::ProviderOperationStore;
 
 async fn create_on_door(
     rig: &Rig,

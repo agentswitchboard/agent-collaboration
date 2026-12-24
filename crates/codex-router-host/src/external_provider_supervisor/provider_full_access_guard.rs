@@ -10,7 +10,7 @@ use collaboration_protocol::{
     ProviderSettingsFailureKind, SessionRef,
 };
 use switchboard_session_registration::{FullAccessRequest, PreparedRegistration};
-use switchboard_session_store::ProviderRegistrationState;
+use switchboard_session_store_contracts::ProviderRegistrationState;
 use workspace_ids::SessionApprovalId;
 
 use super::ExternalProviderSupervisor;

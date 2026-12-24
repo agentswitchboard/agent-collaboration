@@ -36,15 +36,22 @@ pub(super) fn bind_provider_session_faces(
     else {
         return Ok((acp, app_servers));
     };
+    let events: Arc<dyn collaboration_contracts::SessionEventHub> =
+        Arc::new(collaboration_service::JoinedSessionEventHub::new(
+            hub.clone(),
+            Arc::new(switchboard_session_store::SharedSessionStore::new(
+                store.clone(),
+            )),
+        ));
     let commands: Arc<dyn collaboration_contracts::SessionCommandPort> =
         Arc::new(crate::HostSessionCommandPort::new(
             Arc::clone(supervisor),
             Arc::clone(delivery),
-            Arc::clone(hub),
+            Arc::clone(&events),
             Arc::clone(store),
             Arc::clone(inputs.clock),
         ));
-    let events: Arc<dyn collaboration_contracts::SessionEventHub> = Arc::clone(hub) as _;
+
     let socket_directory = inputs.service_directory.join("router-sessions");
     if inputs.owner_human_id.is_some() {
         create_private_socket_directory(&socket_directory)?;

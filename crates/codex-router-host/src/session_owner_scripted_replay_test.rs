@@ -38,7 +38,7 @@ async fn retires_a_replay_blocked_after_one_capture_and_consumes_its_late_answer
         publication.changed().await.expect("initial rebase applied");
         let baseline = setup
             .hub
-            .attach(board.clone())
+            .attach_loaded_live(&board)
             .await
             .expect("baseline history")
             .snapshot;
@@ -95,7 +95,7 @@ async fn retires_a_replay_blocked_after_one_capture_and_consumes_its_late_answer
     assert_eq!(
         setup
             .hub
-            .attach(board)
+            .attach_loaded_live(&board)
             .await
             .expect("history after old reply")
             .snapshot,
@@ -131,22 +131,26 @@ async fn restore_answer_observes_history_and_skills_with_hub_publication_held() 
         .expect("the initial rebase applied");
     let mut history = setup
         .hub
-        .attach(board.clone())
+        .attach_loaded_live(&board)
         .await
         .expect("attached history");
-    let skills = setup
-        .hub
-        .skill_view(
-            board.clone(),
-            setup
-                .fixture
-                .path
-                .parent()
-                .expect("saved working directory")
-                .to_owned(),
-        )
-        .await
-        .expect("attached skill view");
+    let skills = collaboration_service::JoinedSessionEventHub::new(
+        setup.hub.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            setup.fixture.store.clone(),
+        )),
+    )
+    .skill_view(
+        board.clone(),
+        setup
+            .fixture
+            .path
+            .parent()
+            .expect("saved working directory")
+            .to_owned(),
+    )
+    .await
+    .expect("attached skill view");
     let held = setup.hub.hold_history_for_test(board.clone()).await;
     release.send(()).expect("resume activation");
 
@@ -170,7 +174,7 @@ async fn restore_answer_observes_history_and_skills_with_hub_publication_held() 
     let ordered = loop {
         let retained = setup
             .hub
-            .attach(board.clone())
+            .attach_loaded_live(&board)
             .await
             .expect("published history");
         let mut ordered = Vec::new();

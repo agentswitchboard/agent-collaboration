@@ -26,8 +26,10 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 use switchboard_approval_custody::SessionOwnerApprovalBindings;
+#[cfg(test)]
 use switchboard_session_store::ProviderOperationStore;
-use tokio::sync::Mutex as AsyncMutex;
+use switchboard_session_store_contracts::SessionStore;
+
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -103,7 +105,7 @@ pub struct SessionOwnerRegistry {
     binding: Arc<std::sync::OnceLock<Arc<BindingUncertainty>>>,
     approval_bindings:
         Arc<std::sync::OnceLock<SessionOwnerApprovalBindings<SessionRef, ApprovalRunKey>>>,
-    store: Arc<AsyncMutex<ProviderOperationStore>>,
+    store: Arc<dyn SessionStore>,
     clock: Arc<dyn RuntimeClock>,
     mailbox_capacity: NonZeroUsize,
     completion_capacity: NonZeroUsize,
@@ -111,7 +113,7 @@ pub struct SessionOwnerRegistry {
 
 impl SessionOwnerRegistry {
     pub fn new(
-        store: Arc<AsyncMutex<ProviderOperationStore>>,
+        store: Arc<dyn SessionStore>,
         clock: Arc<dyn RuntimeClock>,
         mailbox_capacity: NonZeroUsize,
         completion_capacity: NonZeroUsize,

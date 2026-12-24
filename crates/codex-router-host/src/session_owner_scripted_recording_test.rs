@@ -46,8 +46,11 @@ async fn load_with_session_log(
         .await
         .expect("session log");
     let hub = Arc::new(
-        ProviderSessionEventHub::new(fixture.store.clone(), fixture.clock.clone())
-            .with_session_log(Arc::clone(&log)),
+        ProviderSessionEventHub::new(
+            fixture.clock.clone(),
+            crate::provider_test_support::registration_scope(fixture.store.clone()),
+        )
+        .with_session_log(Arc::clone(&log)),
     );
     let mut harness = None;
     let preparation =
@@ -61,7 +64,9 @@ async fn load_with_session_log(
             script
         },
         fixture.clock.clone(),
-        fixture.store.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
         hub.clone(),
         CancellationToken::new(),
         preparation.clone(),

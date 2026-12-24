@@ -48,14 +48,24 @@ pub(super) fn compose_collaboration_application(
         inputs.endpoint_directory.clone(),
         Some(inputs.native_backend),
     );
+    let shared = inputs.provider_store.clone().map(|store| {
+        Arc::new(switchboard_session_store::SharedSessionStore::new(store))
+            as Arc<dyn switchboard_session_store_contracts::SessionStoreReadPort>
+    });
+    let events = inputs
+        .provider_session_hub
+        .clone()
+        .zip(shared.clone())
+        .map(|(hub, store)| {
+            Arc::new(collaboration_service::JoinedSessionEventHub::new(
+                hub, store,
+            )) as Arc<dyn SessionEventHub>
+        });
     let provider_inventory = ProviderSessionInventory::new(
         inputs.identity.clone(),
         inputs.endpoint_directory.clone(),
-        inputs.provider_store.clone(),
-        inputs
-            .provider_session_hub
-            .clone()
-            .map(|hub| hub as Arc<dyn SessionEventHub>),
+        shared,
+        inputs.provider_session_hub,
         Some(inputs.claude_code_sessions),
         Some(inputs.claude_background_jobs),
     );
@@ -75,9 +85,7 @@ pub(super) fn compose_collaboration_application(
     );
     let observation = ObservationOperations::new(
         inputs.identity.clone(),
-        inputs
-            .provider_session_hub
-            .map(|hub| hub as Arc<dyn SessionEventHub>),
+        events,
         inputs.endpoint_directory,
         inputs.clock,
     );

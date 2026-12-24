@@ -1,7 +1,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 use super::*;
 use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess};
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 struct PinFixture {
     _dir: tempfile::TempDir,

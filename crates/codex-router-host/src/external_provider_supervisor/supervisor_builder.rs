@@ -286,10 +286,16 @@ impl ExternalProviderSupervisor {
     ) -> Result<Self, &'static str> {
         let started_at_ms = clock.utc_now().timestamp_millis();
         let queued_operations = ProviderQueueOperationRegistry::new(clock.clone());
+        #[cfg(test)]
+        let fixture_store = store.clone();
+        let shared = Arc::new(switchboard_session_store::SharedSessionStore::new(store));
+        let store: Arc<dyn switchboard_session_store_contracts::SessionStore> = shared.clone();
         let owner_hub = hub.unwrap_or_else(|| {
             Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-                Arc::clone(&store),
                 clock.clone(),
+                Arc::new(collaboration_service::StoreRegistrationScopeLookup::new(
+                    shared,
+                )),
             ))
         });
         let title_hub = Arc::clone(&owner_hub);
@@ -403,6 +409,8 @@ impl ExternalProviderSupervisor {
         }
         let supervisor = Self {
             inner: Arc::new(SupervisorInner {
+                #[cfg(test)]
+                fixture_store,
                 endpoints,
                 store,
                 clock,

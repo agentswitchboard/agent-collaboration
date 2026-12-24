@@ -9,7 +9,7 @@ use collaboration_protocol::{
 use collaboration_runtime::{SourceWaitProbe, WorkerObservation};
 use router_clock::{ManualClock, RuntimeClock as _};
 use std::{num::NonZeroU32, os::unix::fs::PermissionsExt as _, sync::Arc};
-use switchboard_session_store::ProviderOperationRecord;
+use switchboard_session_store_contracts::ProviderOperationRecord;
 
 async fn retained_row(
     operations: &Operations,

@@ -8,7 +8,9 @@ use collaboration_protocol::{
 };
 use router_clock::ManualClock;
 use std::path::{Path, PathBuf};
-use switchboard_session_store::ProviderSessionResumeInputs;
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionResumeInputs;
+use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 pub(crate) struct StoreFixture {
@@ -156,7 +158,9 @@ async fn lane_stop_releases_backlog_and_retains_a_submitted_commit() {
     let (lane, runner) = SessionStoreLane::with_binding(
         owner,
         target,
-        fixture.store.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
         fixture.clock,
         Arc::new(std::sync::OnceLock::from(binding)),
     );
@@ -242,8 +246,14 @@ async fn a_refused_first_queue_mark_cannot_settle_an_existing_operation() {
         .expect("original operation written");
     let operation = admission.operation_id.clone();
     let owner = owner();
-    let (lane, runner) =
-        SessionStoreLane::new(owner, queued, fixture.store.clone(), fixture.clock.clone());
+    let (lane, runner) = SessionStoreLane::new(
+        owner,
+        queued,
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
+        fixture.clock.clone(),
+    );
     lane.defer_queued_admission(owner, admission)
         .expect("held in memory");
     let mark = lane
@@ -273,7 +283,7 @@ async fn a_refused_first_queue_mark_cannot_settle_an_existing_operation() {
     assert!(matches!(
         mark.settlement().await,
         Err(SessionStoreWaitError::Store(
-            ProviderOperationStoreError::TransitionConflict
+            SessionStoreError::TransitionConflict
         ))
     ));
     assert!(matches!(
@@ -306,14 +316,18 @@ async fn unknown_terminal_offer_blocks_the_next_owner_even_after_its_write_fails
     let (a_lane, a_runner) = SessionStoreLane::with_binding(
         old,
         a,
-        fixture.store.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
         fixture.clock.clone(),
         binding.clone(),
     );
     let (b_lane, _b_runner) = SessionStoreLane::with_binding(
         b_owner,
         b,
-        fixture.store.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
         fixture.clock.clone(),
         binding,
     );
@@ -355,9 +369,7 @@ async fn unknown_terminal_offer_blocks_the_next_owner_even_after_its_write_fails
     let run = tokio::spawn(a_runner.run(stop.clone()));
     assert!(matches!(
         terminal.settlement().await,
-        Err(SessionStoreWaitError::Store(
-            ProviderOperationStoreError::NotFound
-        ))
+        Err(SessionStoreWaitError::Store(SessionStoreError::NotFound))
     ));
     handover
         .barrier
@@ -377,8 +389,14 @@ async fn handover_orders_a_held_confirmed_write_before_the_replacement_setup_rea
     let fixture = StoreFixture::new().await;
     let target = fixture.record_session("session").await;
     let (old, replacement) = (owner(), owner());
-    let (lane, runner) =
-        SessionStoreLane::new(old, target, fixture.store.clone(), fixture.clock.clone());
+    let (lane, runner) = SessionStoreLane::new(
+        old,
+        target,
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
+        fixture.clock.clone(),
+    );
     let write = lane
         .offer(old, SessionStoreWrite::SaveMode("confirmed".into()))
         .expect("accepted");
@@ -418,12 +436,20 @@ async fn an_a_local_stall_allows_b_progress_while_a_shared_store_stall_honors_l(
     let a = fixture.record_session("a").await;
     let b = fixture.record_session("b").await;
     let (a_owner, b_owner) = (owner(), owner());
-    let (a_lane, a_runner) =
-        SessionStoreLane::new(a_owner, a, fixture.store.clone(), fixture.clock.clone());
+    let (a_lane, a_runner) = SessionStoreLane::new(
+        a_owner,
+        a,
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
+        fixture.clock.clone(),
+    );
     let (b_lane, b_runner) = SessionStoreLane::new(
         b_owner,
         b.clone(),
-        fixture.store.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
         fixture.clock.clone(),
     );
     let a_held = a_lane

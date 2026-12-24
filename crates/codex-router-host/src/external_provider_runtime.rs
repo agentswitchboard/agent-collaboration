@@ -107,6 +107,9 @@ pub struct ExternalProviderRuntime {
     #[cfg(test)]
     fixture: tokio::sync::OnceCell<owner_fixture::RuntimeFixture>,
     #[cfg(test)]
+    pub(crate) fixture_store:
+        Option<Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>>,
+    #[cfg(test)]
     fixture_hub: Option<(Arc<ProviderSessionEventHub>, SessionEndpointRef)>,
 }
 
@@ -254,7 +257,7 @@ impl ExternalProviderRuntime {
                     Some(self.fixture_writer_capacity()),
                     |tasks| self.session_provider(tasks),
                     self.client.runtime_clock(),
-                    store,
+                    Arc::new(switchboard_session_store::SharedSessionStore::new(store)),
                     hub,
                     self.retirement(),
                     self.preparation_fixture.clone(),
@@ -298,6 +301,8 @@ impl ExternalProviderRuntime {
             #[cfg(test)]
             fixture: tokio::sync::OnceCell::new(),
             #[cfg(test)]
+            fixture_store: None,
+            #[cfg(test)]
             fixture_hub: None,
         })
     }
@@ -333,6 +338,8 @@ impl ExternalProviderRuntime {
             preparation_fixture: Arc::default(),
             #[cfg(test)]
             fixture: tokio::sync::OnceCell::new(),
+            #[cfg(test)]
+            fixture_store: None,
             #[cfg(test)]
             fixture_hub: None,
         })
@@ -370,6 +377,8 @@ impl ExternalProviderRuntime {
             preparation_fixture: Arc::default(),
             #[cfg(test)]
             fixture: tokio::sync::OnceCell::new(),
+            #[cfg(test)]
+            fixture_store: None,
             #[cfg(test)]
             fixture_hub: Some((_hub, _endpoint)),
         })
@@ -425,6 +434,8 @@ impl ExternalProviderRuntime {
             preparation_fixture: Arc::default(),
             #[cfg(test)]
             fixture: tokio::sync::OnceCell::new(),
+            #[cfg(test)]
+            fixture_store: None,
             #[cfg(test)]
             fixture_hub: None,
         })

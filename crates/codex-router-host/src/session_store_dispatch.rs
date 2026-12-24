@@ -11,7 +11,7 @@ use collaboration_protocol::{OperationId, ProviderOperationStage};
 use provider_session_machines::session_owner::{OwnerIncarnation, OwnerInput};
 use router_clock::{ClockInstant, RuntimeClock};
 use std::sync::Arc;
-use switchboard_session_store::ProviderOperationStoreError;
+use switchboard_session_store_contracts::SessionStoreError;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -206,15 +206,12 @@ impl SessionStoreLaneWriter {
         &self,
         dispatch: LaneDispatchWrite,
         custody: Option<&LaneWriteCustody>,
-        result: &Result<SessionStoreSettlement, ProviderOperationStoreError>,
+        result: &Result<SessionStoreSettlement, SessionStoreError>,
     ) {
         let inspected;
         let row = match result {
             Ok(SessionStoreSettlement::Operation(row)) => Some(row.as_ref()),
-            Err(
-                ProviderOperationStoreError::NotFound
-                | ProviderOperationStoreError::TransitionConflict,
-            ) => None,
+            Err(SessionStoreError::NotFound | SessionStoreError::TransitionConflict) => None,
             Err(_) => {
                 inspected = self
                     .store

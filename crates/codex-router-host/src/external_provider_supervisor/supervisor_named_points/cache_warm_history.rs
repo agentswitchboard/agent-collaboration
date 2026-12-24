@@ -40,7 +40,8 @@ use std::{
 };
 use switchboard_coordination_ports::keep_warm_tools::{HarnessKind, KeepWarmScopeWire};
 use switchboard_message_system::keep_warm_tool_port::KeepWarmChangeNotice;
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
 

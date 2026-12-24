@@ -13,7 +13,8 @@ use workspace_package_tree_policy::{
 };
 
 use super::session_owner_layers::{
-    SESSION_EVENTS, SESSION_READ_SERVICE, SESSION_REGISTRATION, SESSION_STORE,
+    SESSION_COMMAND_SERVICE, SESSION_EVENTS, SESSION_READ_SERVICE, SESSION_REGISTRATION,
+    SESSION_STORE, SESSION_STORE_CONTRACTS,
 };
 
 #[path = "link_reachability.rs"]
@@ -284,7 +285,8 @@ pub(super) const ACCOUNT_CONTROLLER: (&str, &[&str]) = (
     ],
 );
 
-const PURE_CRATES: [(&str, &[&str]); 13] = [
+const PURE_CRATES: [(&str, &[&str]); 14] = [
+    super::session_owner_layers::SESSION_STORE_CONTRACTS,
     ACCOUNT_CONTRACTS,
     ACCOUNT_MACHINES,
     ("workspace-ids", &[]),
@@ -704,7 +706,7 @@ fn graph(edges: &[(&str, &str, DependencyKind)]) -> NonDevDependencyGraph {
     let mut graph = NonDevDependencyGraph {
         workspace_members: names
             .keys()
-            .filter(|name| !matches!(name.as_str(), "tokio" | "sqlx-sqlite"))
+            .filter(|name| !matches!(name.as_str(), "tokio" | "sqlx" | "sqlx-sqlite"))
             .cloned()
             .collect(),
         names,
@@ -743,6 +745,34 @@ fn lent_transaction_allows_sqlx_without_a_backend() {
     ] {
         let with_backend = format!("{neutral}\n{backend} v0.9");
         assert!(check_package_tree_output(&with_backend, &[], LENT_TRANSACTION).is_err());
+    }
+}
+
+#[test]
+fn session_store_contracts_reject_storage_and_runtime_edges() {
+    let contracts = "switchboard-session-store-contracts";
+    for kind in [DependencyKind::Normal, DependencyKind::Build] {
+        assert!(
+            check_boundaries(&graph(&[
+                (contracts, "collaboration-protocol", kind),
+                (contracts, "workspace-ids", kind)
+            ]))
+            .is_ok()
+        );
+        let violation = check_boundaries(&graph(&[(contracts, "switchboard-session-store", kind)]))
+            .expect_err("contracts cannot depend on their implementation");
+        assert_eq!(
+            violation.to_string(),
+            format!("BD1: forbidden {kind:?} dependency {contracts} -> switchboard-session-store")
+        );
+        for effect in ["sqlx", "tokio"] {
+            let violation = check_boundaries(&graph(&[(contracts, effect, kind)]))
+                .expect_err("contracts must stay pure");
+            assert_eq!(
+                violation.to_string(),
+                format!("BD2: {contracts} depends on effectful package {effect}")
+            );
+        }
     }
 }
 
@@ -826,3 +856,59 @@ mod session_read_dependency_tests;
 #[cfg(test)]
 #[path = "session_read_policy.rs"]
 mod session_read_policy;
+
+#[test]
+fn event_readers_cannot_reach_either_store_through_a_normal_or_build_dependency() {
+    for (owner, _) in [
+        SESSION_EVENTS,
+        SESSION_READ_SERVICE,
+        SESSION_COMMAND_SERVICE,
+    ] {
+        for store in [SESSION_STORE.0, SESSION_STORE_CONTRACTS.0] {
+            for kind in [DependencyKind::Normal, DependencyKind::Build] {
+                for edges in [
+                    vec![(owner, store, kind)],
+                    vec![
+                        (owner, "neutral-crate", kind),
+                        ("neutral-crate", store, DependencyKind::Normal),
+                    ],
+                ] {
+                    let violation = check_boundaries(&graph(&edges)).unwrap_err();
+                    assert_eq!(
+                        violation.to_string(),
+                        format!("DEL-10: {owner} reaches {store}")
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn events_dev_edges_refuse_storage_but_allow_log_inspection() {
+    for store in [SESSION_STORE.0, SESSION_STORE_CONTRACTS.0] {
+        let violation = check_boundaries(&graph(&[(SESSION_EVENTS.0, store, DependencyKind::Dev)]))
+            .unwrap_err();
+        assert_eq!(
+            violation.to_string(),
+            format!(
+                "BD1: forbidden Dev dependency {} -> {store}",
+                SESSION_EVENTS.0
+            )
+        );
+    }
+    check_boundaries(&graph(&[(SESSION_EVENTS.0, "sqlx", DependencyKind::Dev)])).unwrap();
+}
+
+#[test]
+fn event_package_tree_requires_its_root_and_rejects_store_even_below_test_support() {
+    let check = |tree: &str| check_package_tree_output(tree, &[], SESSION_EVENTS.0);
+    assert!(check("").is_err());
+    assert!(check("sqlx v1\nswitchboard-session-events v1").is_err());
+    let clean = "switchboard-session-events v1\t\t\ncodex-router-test-support v1\t\t\nsqlx v1\t\t\nswitchboard-session-store-other v1";
+    check(clean).unwrap();
+    for name in [SESSION_STORE.0, SESSION_STORE_CONTRACTS.0] {
+        let error = check(&format!("{clean}\n{name} v1\t\t (*)")).unwrap_err();
+        assert!(error.to_string().contains(name));
+    }
+}

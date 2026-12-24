@@ -25,7 +25,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard},
 };
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::watch;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -136,7 +136,7 @@ impl SessionOwnerStorage {
     pub(crate) fn defer_queued_admission(
         &self,
         owner: provider_session_machines::session_owner::OwnerIncarnation,
-        admission: switchboard_session_store::ProviderOperationAdmission,
+        admission: switchboard_session_store_contracts::ProviderOperationAdmission,
     ) -> Result<(), SessionStoreOfferError> {
         self.lane.defer_queued_admission(owner, admission)
     }
@@ -609,7 +609,7 @@ fn store_error(error: &SessionStoreWaitError) -> EffectOutcome {
     match error {
         SessionStoreWaitError::Elapsed
         | SessionStoreWaitError::Store(
-            switchboard_session_store::ProviderOperationStoreError::Database(_),
+            switchboard_session_store_contracts::SessionStoreError::CommitOutcomeUnknown,
         ) => EffectOutcome::Unknown,
         SessionStoreWaitError::Stopped
         | SessionStoreWaitError::EarlierOutcomeUnknown { .. }

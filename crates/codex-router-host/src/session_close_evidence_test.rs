@@ -1,7 +1,8 @@
 use super::*;
 use crate::session_store_lane::tests::StoreFixture;
 use collaboration_protocol::{ConversationBindingIdentity, OperationId, SessionRef};
-use switchboard_session_store::{ProviderOperationAdmission, ProviderOperationStore};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderOperationAdmission;
 
 async fn admit(
     store: &mut ProviderOperationStore,

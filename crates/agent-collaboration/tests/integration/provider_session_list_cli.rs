@@ -8,7 +8,7 @@ use collaboration_client::protocol::{
 use collaboration_service::ApplicationFixture;
 use serde_json::{Value, json};
 use switchboard_session_store::ProviderOperationStore;
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::Mutex;
 
 #[tokio::test]

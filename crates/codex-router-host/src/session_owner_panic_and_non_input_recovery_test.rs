@@ -25,7 +25,7 @@ use provider_session_machines::{
 };
 use serde_json::{Value, json};
 use session_event_model::{InputId, PreparedPrompt, PromptContent};
-use switchboard_session_store::ProviderOperationAdmission;
+use switchboard_session_store_contracts::ProviderOperationAdmission;
 
 struct Rig {
     store: StoreFixture,

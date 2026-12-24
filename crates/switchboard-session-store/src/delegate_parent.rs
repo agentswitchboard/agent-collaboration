@@ -1,9 +1,10 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 use crate::{
-    ProviderOperationStore, ProviderOperationStoreError as Error, ProviderRegistrationState,
+    ProviderOperationStore, ProviderOperationStoreError as Error,
     provider_session_registration::StoredProviderRegistration,
 };
 use collaboration_protocol::{HumanId, ProviderIdentity, SessionRef};
+use switchboard_session_store_contracts::ProviderRegistrationState;
 use workspace_ids::{CentralSessionId, MachineId};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -61,7 +62,11 @@ impl ProviderOperationStore {
             return Err(Error::InvalidRecord);
         };
         Ok((&attachment.machine_id == machine_id
-            && state.allows_session_read(&target, self.registration_read_scope.as_ref()))
+            && crate::provider_session_registration::allows_session_read(
+                &state,
+                &target,
+                self.registration_read_scope.as_ref(),
+            ))
         .then_some(target))
     }
 

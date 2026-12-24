@@ -34,8 +34,8 @@ async fn partial_settings_create_adopts_initial_hop1_lease_and_revokes_on_retire
             .expect("store"),
     ));
     let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-        store.clone(),
         clock.clone(),
+        crate::provider_test_support::registration_scope(store.clone()),
     ));
     let mut identity = binding_identity(
         "019c0000-0000-7000-8000-000000000601",
@@ -182,8 +182,8 @@ async fn late_close_waiter_after_successor_restore_preserves_gen2_hop1_token_and
             .expect("store"),
     ));
     let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-        store.clone(),
         clock.clone(),
+        crate::provider_test_support::registration_scope(store.clone()),
     ));
     let mut identity = binding_identity(
         "019c0000-0000-7000-8000-000000000701",

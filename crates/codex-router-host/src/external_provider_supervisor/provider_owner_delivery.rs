@@ -451,7 +451,7 @@ impl ExternalProviderSupervisor {
                 || (can_queue
                     && owner
                         .defer_queued_admission(
-                            switchboard_session_store::ProviderOperationAdmission {
+                            switchboard_session_store_contracts::ProviderOperationAdmission {
                                 operation_id: operation.clone(),
                                 operation_kind: ProviderOperationKind::ConversationPrompt,
                                 binding:

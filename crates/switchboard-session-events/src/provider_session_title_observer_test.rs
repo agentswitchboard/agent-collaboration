@@ -2,8 +2,6 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use message_board::SessionRef;
 use session_event_model::{SessionEvent, SessionItem, SessionItemKind};
-use switchboard_session_store::ProviderOperationStore;
-use tokio::sync::Mutex;
 
 use super::{ProviderSessionEventHub, SessionTitleObserver};
 
@@ -35,13 +33,10 @@ fn session_info(item_id: &str, update: &serde_json::Value) -> SessionEvent {
 #[tokio::test]
 async fn the_observer_hears_each_committed_title_change_once() {
     // Arrange
-    let root = tempfile::tempdir().expect("root");
-    let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-        .await
-        .expect("store");
+
     let hub = ProviderSessionEventHub::new(
-        Arc::new(Mutex::new(store)),
         Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        Arc::new(crate::registration_scope_test::StubRegistrationScopeLookup),
     );
     let titles = Arc::new(RecordedTitles::default());
     assert!(hub.install_title_observer(titles.clone()));

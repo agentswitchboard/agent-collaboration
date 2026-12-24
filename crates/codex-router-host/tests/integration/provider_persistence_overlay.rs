@@ -18,7 +18,8 @@ use collaboration_protocol::{
     ProviderWorkingDirectory, RouterAccess, SessionId,
 };
 use std::sync::Arc;
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::Mutex;
 
 const UNSAVED_APPLIED: &str =

@@ -24,7 +24,7 @@ use switchboard_session_ports::{
 use switchboard_session_read_service::{
     DirectoryLookup, ReadSessionDirectory, RevocationGate, SessionDirectoryEntry,
 };
-use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store::{ProviderOperationStore, SharedSessionStore};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{AttachmentGeneration, SessionId, SessionReadAddress};
@@ -93,13 +93,19 @@ impl RouterRun {
             .await;
         let writer_stop = CancellationToken::new();
         let writer_task = tokio::spawn(task.run(writer_stop.clone()));
+        let shared = Arc::new(SharedSessionStore::new(Arc::clone(store)));
+        let hub = Arc::new(ProviderSessionEventHub::new(
+            Arc::clone(&clock),
+            crate::provider_test_support::registration_scope(Arc::clone(store)),
+        ));
         let adapter = Arc::new(HostSessionCommandAdapter {
             supervisor: Arc::clone(&supervisor),
-            hub: Arc::new(ProviderSessionEventHub::new(
-                Arc::clone(store),
-                Arc::clone(&clock),
+            hub: Arc::new(collaboration_service::JoinedSessionEventHub::new(
+                hub,
+                shared.clone(),
             )),
-            store: Arc::clone(store),
+            store: shared,
+            restore_store: Arc::clone(store),
             ownership: Arc::new(NoLiveOwner),
             local_owner: ProviderIdentity::try_human("title-fixture-owner".to_owned()).unwrap(),
             turn_ends: turn_end_channel().0,

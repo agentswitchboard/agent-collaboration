@@ -1,6 +1,6 @@
 use super::*;
 use crate::session_owner_publication::SessionOwnerPublisher;
-use collaboration_contracts::SessionEventHub;
+
 use provider_session_machines::session_lifecycle_machine::CloseAttempt;
 use provider_session_machines::session_owner::{PromptCompletion, PublicationStatus};
 use router_clock::ClockInstant;
@@ -59,7 +59,9 @@ async fn a_refused_closed_batch_rebases_the_real_hub_without_another_owner_comma
     let board_session: message_board::SessionRef =
         collaboration_protocol::ProviderIdentity::session_to_board(&target).expect("board session");
     let registry = SessionOwnerRegistry::new(
-        fixture.store.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
         fixture.clock.clone(),
         NonZeroUsize::new(8).expect("mailbox"),
         NonZeroUsize::new(16).expect("completions"),
@@ -71,8 +73,8 @@ async fn a_refused_closed_batch_rebases_the_real_hub_without_another_owner_comma
     let lane_worker = tokio::spawn(lane_task.run(shutdown.clone()));
 
     let hub = Arc::new(ProviderSessionEventHub::new(
-        fixture.store.clone(),
         fixture.clock.clone(),
+        crate::provider_test_support::registration_scope(fixture.store.clone()),
     ));
     let (inbox, inbox_task) = hub.owner_inbox(board_session.clone(), NonZeroUsize::MIN);
     let address = session.owner.address;
@@ -121,11 +123,11 @@ async fn a_refused_closed_batch_rebases_the_real_hub_without_another_owner_comma
     drop(held_store);
     available.changed().await.expect("activation batch applied");
     assert_eq!(
-        hub.state(board_session.clone()).await.expect("idle"),
+        hub.live_state(&board_session).await.expect("idle"),
         SessionState::Idle
     );
     let before = hub
-        .attach(board_session.clone())
+        .attach_loaded_live(&board_session)
         .await
         .expect("initial attachment");
     let generation = if let SessionLifecycle::Live { generation } = snapshots.borrow().lifecycle {
@@ -222,12 +224,12 @@ async fn a_refused_closed_batch_rebases_the_real_hub_without_another_owner_comma
         .await
         .expect("the latest applied rebase made the owner Current");
     let updated = hub
-        .attach(board_session.clone())
+        .attach_loaded_live(&board_session)
         .await
         .expect("fresh attachment");
     assert!(updated.epoch > before.epoch);
     assert_eq!(
-        hub.state(board_session)
+        hub.live_state(&board_session)
             .await
             .expect("confirmed projection"),
         SessionState::Closed
@@ -263,7 +265,7 @@ async fn controller_replacement_while_watcher_attached_restarts_stream_with_resy
     let old_address = old.snapshots().borrow().owner;
     let mut watcher = setup
         .hub
-        .attach(board_session.clone())
+        .attach_loaded_live(&board_session)
         .await
         .expect("attach live watcher");
     let initial_epoch = watcher.epoch;
@@ -288,7 +290,7 @@ async fn controller_replacement_while_watcher_attached_restarts_stream_with_resy
     assert_eq!(
         setup
             .hub
-            .state(board_session.clone())
+            .live_state(&board_session)
             .await
             .expect("old turn state"),
         SessionState::Running
@@ -346,7 +348,7 @@ async fn controller_replacement_while_watcher_attached_restarts_stream_with_resy
     ));
     let attached = setup
         .hub
-        .attach(board_session.clone())
+        .attach_loaded_live(&board_session)
         .await
         .expect("reattach after resync");
     assert_eq!(attached.epoch, resync_epoch);
@@ -363,7 +365,7 @@ async fn controller_replacement_while_watcher_attached_restarts_stream_with_resy
     assert_eq!(
         setup
             .hub
-            .state(board_session)
+            .live_state(&board_session)
             .await
             .expect("successor baseline"),
         SessionState::Unloaded

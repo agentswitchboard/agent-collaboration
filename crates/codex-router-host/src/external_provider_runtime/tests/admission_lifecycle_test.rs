@@ -328,8 +328,8 @@ async fn initialize_admission_with_clock(
         fixture,
         Arc::new(acp_provider_adapters::StandardAcpBehavior),
         Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-            store,
             clock.clone(),
+            crate::provider_test_support::registration_scope(store),
         )),
         endpoint,
         clock,

@@ -21,7 +21,7 @@ use switchboard_session_command_service::{
     CommandAgentPort, CommandSender, ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome,
     PortCall, RestoreOutcome, StopOutcome,
 };
-use switchboard_session_events::{ProviderSessionEventHub, RouterUserMessage};
+use switchboard_session_events::RouterUserMessage;
 use switchboard_session_log::SessionLogKey;
 use switchboard_session_payloads::{CommandRefusalCode, ItemId, TurnId};
 use switchboard_session_store::ProviderOperationStore;
@@ -38,8 +38,9 @@ use switchboard_session_command_service::TurnEndWatches;
 /// The Host's half of the command owner's ports.
 pub(crate) struct HostSessionCommandAdapter {
     pub(crate) supervisor: Arc<ExternalProviderSupervisor>,
-    pub(crate) hub: Arc<ProviderSessionEventHub>,
-    pub(crate) store: Arc<Mutex<ProviderOperationStore>>,
+    pub(crate) hub: Arc<collaboration_service::JoinedSessionEventHub>,
+    pub(crate) restore_store: Arc<Mutex<ProviderOperationStore>>,
+    pub(crate) store: Arc<dyn switchboard_session_store_contracts::SessionStoreReadPort>,
     pub(crate) ownership: Arc<dyn LiveSessionOwnershipCheck>,
     /// The Mac's local owner, as the agent knows them.
     pub(crate) local_owner: ProviderIdentity,
@@ -145,7 +146,7 @@ impl HostSessionCommandAdapter {
         let Some(requested_by) = self.requested_by(&prompt.sender) else {
             return PlacementOutcome::Refused(CommandRefusalCode::ContentUnsupported);
         };
-        let record = match self.store.lock().await.session_record(&target).await {
+        let record = match self.store.session_record(&target).await {
             Ok(Some(record)) => record,
             Ok(None) => return PlacementOutcome::Refused(CommandRefusalCode::HistoryNotRestored),
             Err(_) => return PlacementOutcome::Lost,
@@ -322,7 +323,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             use crate::provider_acp_session_loading::ProviderSessionLoadOutcome;
             match crate::provider_acp_session_loading::ensure_provider_session_loaded(
                 &self.supervisor,
-                &self.store,
+                &self.restore_store,
                 self.ownership.as_ref(),
                 &target,
                 collaboration_contracts::LoadPolicy::MayLoad,

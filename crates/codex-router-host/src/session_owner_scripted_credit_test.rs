@@ -192,7 +192,7 @@ async fn scripted_unattributed_running_keeps_queued_and_offered_requests_uncredi
     send_activity(&events, run, ObservedRunActivity::Running).await;
     replay_after_stream_marker(&setup.hub, &board, &events, run).await;
     assert_eq!(
-        setup.hub.state(board.clone()).await.unwrap(),
+        setup.hub.live_state(&board).await.unwrap(),
         SessionState::Running
     );
     assert_unattributed_running(&owner.snapshots().borrow());
@@ -289,7 +289,7 @@ async fn scripted_unattributed_running_keeps_queued_and_offered_requests_uncredi
     .await;
     replay_after_stream_marker(&setup.hub, &board, &events, run).await;
     assert_eq!(
-        setup.hub.state(board.clone()).await.unwrap(),
+        setup.hub.live_state(&board).await.unwrap(),
         SessionState::Running
     );
     let snapshot = owner.snapshots().borrow().clone();
@@ -330,7 +330,7 @@ async fn scripted_unattributed_running_keeps_queued_and_offered_requests_uncredi
     send_activity(&events, run, ObservedRunActivity::Running).await;
     let running = replay_after_stream_marker(&setup.hub, &board, &events, run).await;
     assert_eq!(
-        setup.hub.state(board.clone()).await.unwrap(),
+        setup.hub.live_state(&board).await.unwrap(),
         SessionState::Running
     );
     assert_unattributed_running(&owner.snapshots().borrow());
@@ -345,7 +345,10 @@ async fn scripted_unattributed_running_keeps_queued_and_offered_requests_uncredi
 
     send_activity(&events, run, ObservedRunActivity::Idle).await;
     replay_after_stream_marker(&setup.hub, &board, &events, run).await;
-    assert_eq!(setup.hub.state(board).await.unwrap(), SessionState::Idle);
+    assert_eq!(
+        setup.hub.live_state(&board).await.unwrap(),
+        SessionState::Idle
+    );
     owner
         .report_event(OwnerEvent::Dispatch(
             setup.script.take_held_prompt(&authorization),

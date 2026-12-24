@@ -12,7 +12,7 @@ use collaboration_protocol::{
 };
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{os::unix::fs::PermissionsExt, path::Path};
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 #[tokio::test]
 async fn both_acp_children_use_host_home_and_their_own_profile_settings() {

@@ -21,7 +21,7 @@ async fn unloaded_prompt_answers_at_l_with_its_terminal_store_held() {
     .expect("valid prompt");
     let mut admitted = host
         .inner
-        .store
+        .fixture_store
         .lock()
         .await
         .pause_next_admission_after_commit_for_test();

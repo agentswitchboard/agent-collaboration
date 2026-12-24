@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use switchboard_session_events::{ProviderSessionEventHub, SessionLiveChange, SessionLogWriter};
+use switchboard_session_events::{SessionLiveChange, SessionLogWriter, TypedItemsFollowPort};
 use switchboard_session_log::{SessionLogEventPayload, SessionLogKey};
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -34,7 +34,7 @@ impl TurnEndWatches {
 pub struct TurnEndRequests {
     requests: mpsc::UnboundedReceiver<SessionLogKey>,
     /// The hub whose typed items carry the agent's output; without it no output is watched.
-    agent_output: Option<Arc<ProviderSessionEventHub>>,
+    agent_output: Option<Arc<dyn TypedItemsFollowPort>>,
 }
 
 #[must_use]
@@ -63,7 +63,7 @@ impl TurnEndRequests {
     /// Also watches each session's agent output on `hub`, so a placed prompt is seen at the
     /// agent once the agent answers it (R62).
     #[must_use]
-    pub fn with_agent_output(mut self, hub: Arc<ProviderSessionEventHub>) -> Self {
+    pub fn with_agent_output(mut self, hub: Arc<dyn TypedItemsFollowPort>) -> Self {
         self.agent_output = Some(hub);
         self
     }
@@ -116,7 +116,7 @@ impl TurnEndRequests {
 struct SessionWatches {
     service: SessionCommandService,
     writer: Arc<SessionLogWriter>,
-    agent_output: Option<Arc<ProviderSessionEventHub>>,
+    agent_output: Option<Arc<dyn TypedItemsFollowPort>>,
     turn_ends: WatchedSessions,
     outputs: WatchedSessions,
     shutdown: CancellationToken,

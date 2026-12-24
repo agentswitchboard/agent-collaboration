@@ -7,10 +7,10 @@ use collaboration_protocol::{
     ProviderRequestedPolicy, ProviderSettingName, ProviderSettingsMappingStatus,
     ProviderWorkingDirectory, SessionRef,
 };
-use switchboard_session_store::{
-    ProviderOperationRecord, ProviderOperationStore, ProviderOperationStoreError,
-    ProviderSessionRecord, ProviderSessionResumeInputs,
+use switchboard_session_store_contracts::{
+    ProviderOperationRecord, ProviderSessionRecord, ProviderSessionResumeInputs,
 };
+use switchboard_session_store_contracts::{SessionStoreError, SessionStoreGuard};
 
 pub(crate) enum ProviderOperationCompletion {
     Success {
@@ -37,14 +37,14 @@ pub(crate) enum ProviderOperationCompletion {
 }
 
 pub(crate) async fn persist_provider_success(
-    store: &mut ProviderOperationStore,
+    store: &mut dyn SessionStoreGuard,
     operation_id: &OperationId,
     target: Option<&SessionRef>,
     session_record: Option<&ProviderSessionRecord>,
     terminal_stop_reason: Option<ProviderPromptStopReason>,
     clock: &dyn router_clock::RuntimeClock,
     #[cfg(test)] observe_target: Option<&(dyn Fn(&ProviderOperationRecord) + Sync)>,
-) -> Result<Option<ProviderOperationRecord>, ProviderOperationStoreError> {
+) -> Result<Option<ProviderOperationRecord>, SessionStoreError> {
     if let Some(session_record) = session_record {
         return store
             .settle_session_operation(operation_id, session_record)

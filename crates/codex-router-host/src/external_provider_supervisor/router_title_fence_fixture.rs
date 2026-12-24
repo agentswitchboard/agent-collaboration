@@ -124,7 +124,10 @@ impl FencedSession {
         &self,
         renames: &Arc<HeldOwnerAnswer>,
     ) -> (Arc<crate::ExternalProviderSupervisor>, SessionTitleProducer) {
-        let hub = ProviderSessionEventHub::new(Arc::clone(&self.store), self.fixture.clock.clone());
+        let hub = ProviderSessionEventHub::new(
+            self.fixture.clock.clone(),
+            crate::provider_test_support::registration_scope(Arc::clone(&self.store)),
+        );
         let (supervisor, registrar) = self
             .fixture
             .unstarted_supervisor(Arc::clone(&self.store), hub)

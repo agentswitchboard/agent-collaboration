@@ -55,6 +55,11 @@ pub(super) struct ShownItems {
 }
 
 impl ShownItems {
+    #[cfg(feature = "test-support")]
+    pub(super) fn subscriber_count(&self) -> usize {
+        self.sender.receiver_count()
+    }
+
     pub(super) fn new(subscriber_capacity: usize) -> Self {
         let subscriber_capacity = subscriber_capacity.max(1);
         Self {

@@ -94,8 +94,12 @@ impl FaceHost {
                 .unwrap(),
         ));
         let hub = Arc::new(ProviderSessionEventHub::new(
-            store.clone(),
             stack.clock.clone(),
+            std::sync::Arc::new(collaboration_service::StoreRegistrationScopeLookup::new(
+                std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                    store.clone(),
+                )),
+            )),
         ));
         let supervisor = Arc::new(
             ExternalProviderSupervisor::new_with_mcp_tokens_for_test(
@@ -113,6 +117,7 @@ impl FaceHost {
                 .await
                 .unwrap();
         supervisor.require_central_start_authority_for_test(
+            store.clone(),
             stack.mac.system.central_calls(),
             codex_router_secret_store::data_key_custody::KeychainDataKeyCustody::with_keychain(
                 enrolled_root.join("secrets"),
@@ -149,7 +154,12 @@ impl FaceHost {
         HostSessionCommandPort::new(
             self.supervisor.clone(),
             Arc::new(delivery),
-            self.hub.clone(),
+            Arc::new(collaboration_service::JoinedSessionEventHub::new(
+                self.hub.clone(),
+                Arc::new(switchboard_session_store::SharedSessionStore::new(
+                    self.store.clone(),
+                )),
+            )),
             self.store.clone(),
             self.stack.clock.clone(),
         )
@@ -287,7 +297,12 @@ impl FaceHost {
                 let route = ProviderAcpSessionRoute::new(
                     endpoint,
                     port,
-                    self.hub.clone(),
+                    Arc::new(collaboration_service::JoinedSessionEventHub::new(
+                        self.hub.clone(),
+                        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                            self.store.clone(),
+                        )),
+                    )),
                     self.stack.clock.clone(),
                 );
                 codex_acp_adapter::serve_acp_router_connection_until(
@@ -304,7 +319,12 @@ impl FaceHost {
                         human_id: "launch-owner".to_owned().try_into().unwrap(),
                     },
                     port,
-                    self.hub.clone(),
+                    Arc::new(collaboration_service::JoinedSessionEventHub::new(
+                        self.hub.clone(),
+                        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                            self.store.clone(),
+                        )),
+                    )),
                     Arc::new(Catalog(self.supervisor.clone())),
                 );
                 serve_router_session_app_server_connection(stream, Arc::new(context))

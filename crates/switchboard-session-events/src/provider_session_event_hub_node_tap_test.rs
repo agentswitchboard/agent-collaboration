@@ -2,27 +2,23 @@
 //! time, observed at every subscriber kind that exists in this crate.
 //!
 //! N3 (output mapper), N11 (`events_observe`) and N4 (waiting for `TurnStarted`)
-//! all reach the hub through `attach`; inventory reads it through `sessions`.
+//! subscribe to live events. Inventory receives the corresponding live overlay.
 use std::sync::Arc;
 
 use codex_router_test_support::node_taps::{
     CatalogRowExpectation, EdgeParty, MessageFamily, NodeStateSnapshot, ProtocolNode, RecordLayer,
     TapCase, stable,
 };
-use collaboration_contracts::{HubEvent, HubSessionSummary, SessionEventHub};
+use collaboration_contracts::HubEvent;
 use message_board::SessionRef;
 use session_event_model::{
     ApprovalChoice, ApprovalEffect, ApprovalRequest, ApprovalScope, OfferedOption, OfferedOptionId,
     OfferedOptions, OptionsOrigin, PendingInteraction, SessionEvent, SessionItem, SessionItemKind,
     SessionState,
 };
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::broadcast;
 
 use super::ProviderSessionEventHub;
-use switchboard_session_store::ProviderOperationStore;
-
-/// The inventory summary's timestamp is a clock read, so only it is replaced before recording.
-const VOLATILE_UPDATED_AT_SECONDS: i64 = -1;
 
 const N5: ProtocolNode = ProtocolNode::N5EventHub;
 const SUBSCRIBERS: [(&str, EdgeParty); 3] = [
@@ -39,37 +35,21 @@ struct HubFixture {
 
 async fn fixture() -> HubFixture {
     let root = tempfile::tempdir().expect("root");
-    let mut store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-        .await
-        .expect("store");
+
     let session: SessionRef = serde_json::from_value(serde_json::json!({
         "endpoint":{"serviceId":uuid::Uuid::now_v7(),"endpointId":"claude-local"},
         "sessionId":uuid::Uuid::now_v7()
     }))
     .expect("session");
-    let owner: collaboration_protocol::ProviderIdentity =
-        serde_json::from_value(serde_json::json!({"humanId":"owner"})).expect("owner");
-    store
-        .record_session(&switchboard_session_store::ProviderSessionRecord {
-            antigravity_account_id: None,
-            target: serde_json::from_value(serde_json::to_value(&session).expect("target"))
-                .expect("target"),
-            working_directory: root.path().display().to_string().try_into().expect("cwd"),
-            requested_policy: collaboration_protocol::ProviderRequestedPolicy {
-                access: collaboration_protocol::RouterAccess::WriteRestricted,
-            },
-            created_by: owner.clone(),
-            approver: owner,
-            updated_at_ms: 1,
-            resume: Default::default(),
-        })
+    let hub = ProviderSessionEventHub::new(
+        Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        Arc::new(crate::registration_scope_test::StubRegistrationScopeLookup),
+    );
+    hub.attach_or_prepare_live(session.clone())
         .await
-        .expect("inventory");
+        .expect("prepare");
     HubFixture {
-        hub: ProviderSessionEventHub::new(
-            Arc::new(Mutex::new(store)),
-            Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
-        ),
+        hub,
         session,
         _root: root,
     }
@@ -145,12 +125,12 @@ fn hub_state(state: &SessionState) -> &'static str {
 async fn hub_snapshot_state(fixture: &HubFixture) -> NodeStateSnapshot {
     let state = fixture
         .hub
-        .state(fixture.session.clone())
+        .live_state(&fixture.session)
         .await
         .map_or("unknown", |state| hub_state(&state));
     let retained = fixture
         .hub
-        .attach(fixture.session.clone())
+        .attach_loaded_live(&fixture.session)
         .await
         .map_or(0, |attachment| attachment.snapshot.len());
     NodeStateSnapshot::new()
@@ -169,7 +149,7 @@ async fn attach_subscribers(fixture: &HubFixture) -> Vec<Subscriber> {
     for (name, party) in SUBSCRIBERS {
         let attachment = fixture
             .hub
-            .attach(fixture.session.clone())
+            .attach_loaded_live(&fixture.session)
             .await
             .expect("attach");
         subscribers.push(Subscriber {
@@ -272,13 +252,9 @@ async fn node_tap_n5_turn_started_reaches_every_subscriber() {
     // Inventory reads the hub's projection: Running means it saw the event.
     let inventory = fixture
         .hub
-        .sessions(fixture.session.endpoint.clone())
+        .live_session_overlay(&fixture.session)
         .await
-        .expect("sessions")
-        .remove(0);
-    // The whole summary as `Debug` text (it has no serde); `updated_at_seconds` is a clock read.
-    let mut inventory = inventory;
-    inventory.updated_at_seconds = VOLATILE_UPDATED_AT_SECONDS;
+        .expect("live projection");
     case.produced_with(
         RecordLayer::TypedOutcome,
         MessageFamily::SessionEvent,
@@ -288,12 +264,8 @@ async fn node_tap_n5_turn_started_reaches_every_subscriber() {
     );
     case.state_after(hub_snapshot_state(&fixture).await);
     // Assert
-    let expected_summary = HubSessionSummary {
-        session: fixture.session.clone(),
-        approver: serde_json::from_value(serde_json::json!({"kind":"human","humanId":"owner"}))
-            .expect("approver"),
-        working_directory: fixture._root.path().to_path_buf(),
-        updated_at_seconds: VOLATILE_UPDATED_AT_SECONDS,
+    let expected_summary = crate::LiveSessionOverlay {
+        updated_at_seconds: Some(0),
         preview: String::new(),
         name: None,
         model: None,
@@ -413,7 +385,7 @@ async fn node_tap_n5_late_subscriber_replays_history_in_order() {
     // Act: N3 attaches late and reads the snapshot.
     let attachment = fixture
         .hub
-        .attach(fixture.session.clone())
+        .attach_loaded_live(&fixture.session)
         .await
         .expect("attach");
     for event in &attachment.snapshot {

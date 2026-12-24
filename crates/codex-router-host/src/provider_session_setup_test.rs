@@ -7,7 +7,7 @@ use super::{BindingSessionSetup, restore_setup};
 use collaboration_protocol::ProviderWorkingDirectory;
 use provider_session_machines::harness_lifecycle::SessionWorkRoots;
 use std::path::Path;
-use switchboard_session_store::ProviderSessionResumeInputs;
+use switchboard_session_store_contracts::ProviderSessionResumeInputs;
 
 fn folder(path: &Path) -> ProviderWorkingDirectory {
     ProviderWorkingDirectory::try_from(path.display().to_string()).expect("absolute folder")

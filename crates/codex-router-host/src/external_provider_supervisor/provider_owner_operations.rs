@@ -24,7 +24,7 @@ use provider_session_machines::{
     },
     session_setting_machine::UnresolvedCause,
 };
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 pub(super) async fn restore(
     supervisor: &ExternalProviderSupervisor,

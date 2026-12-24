@@ -23,7 +23,6 @@ serde_json.workspace = true
 session-event-model = { path = "../session-event-model", version = "0.1.39" }
 switchboard-session-log.workspace = true
 switchboard-session-payloads.workspace = true
-switchboard-session-store.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
