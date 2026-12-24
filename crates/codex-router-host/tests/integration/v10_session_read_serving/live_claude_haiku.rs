@@ -4,7 +4,7 @@ use std::{
     fs::File,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     panic::AssertUnwindSafe,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
     time::Duration,
@@ -12,6 +12,7 @@ use std::{
 
 use codex_router_host::ExternalProviderLaunchBinding;
 use codex_router_secret_store::{SecretStore, file_backend::FileSecretStore, model::SecretKey};
+use collaboration_client::ConversationOperationResult;
 use collaboration_protocol::SessionRef;
 use futures_util::FutureExt;
 use jsonschema::{Keyword, ValidationError, Validator};
@@ -266,7 +267,61 @@ async fn next_frame(stream: &mut FollowStream) -> FollowFrame {
     checked_follow(&message["params"]["frame"])
 }
 
-async fn exchanges(stack: &V10Stack, target: &SessionRef, ticket: &str) -> Value {
+async fn prompt_second_exchange_from_cli(binary: &Path, stack: &V10Stack, target: &SessionRef) {
+    const OPERATION: &str = "019f0000-0000-7000-8000-00000000e103";
+    let output = Command::new(binary)
+        .args(["conversation", "prompt", "--to"])
+        .arg(serde_json::to_string(target).expect("target session"))
+        .arg("--from")
+        .arg(serde_json::to_string(&stack.session).expect("seeded sender"))
+        .args([
+            "--operation-id",
+            OPERATION,
+            "--text",
+            "Reply with the exact word V10_EXCHANGE_TWO and nothing else.",
+            "--timeout-seconds",
+            "120",
+            "--json",
+            "--service-directory",
+        ])
+        .arg(stack.collaboration_directory())
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CURSOR_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("SWITCHBOARD_SESSION_ID")
+        .env_remove("SWITCHBOARD_MCP_BEARER_TOKEN")
+        .kill_on_drop(true)
+        .output()
+        .await
+        .expect("launch signed agent-collaboration");
+
+    // The CLI announces the operation before it writes its outcome. Even pending exits 0.
+    let stdout = std::str::from_utf8(&output.stdout).expect("UTF-8 CLI output");
+    let outcome = stdout.lines().next_back().unwrap_or_default();
+    if output.status.code() != Some(0) {
+        let record = serde_json::from_str::<Value>(outcome).unwrap_or_default();
+        let error = &record["error"];
+        panic!(
+            "conversation prompt failed ({}): {} {}",
+            output.status,
+            error["kind"].as_str().unwrap_or("CLI error"),
+            error["message"].as_str().unwrap_or("no JSON diagnostic")
+        );
+    }
+    let ConversationOperationResult::Completed {
+        target: completed_target,
+        operation_id,
+        ..
+    } = serde_json::from_str(outcome).expect("CLI prompt outcome")
+    else {
+        panic!("CLI prompt did not complete")
+    };
+    assert_eq!(&completed_target, target);
+    assert_eq!(operation_id.expect("CLI operation id").as_str(), OPERATION);
+}
+
+async fn exchanges(stack: &V10Stack, target: &SessionRef, ticket: &str, cli: &Path) -> Value {
     let session_id = String::from(target.session_id.clone());
     let address = stack.address_of(&session_id);
     let page_request = json!(PageRequest {
@@ -353,13 +408,7 @@ async fn exchanges(stack: &V10Stack, target: &SessionRef, ticket: &str) -> Value
     assert!(as_of.get() >= initial.as_of.get());
     assert_eq!(one_reply(&items, FIRST), first);
     assert!(!items.iter().any(|item| answers(item, SECOND)));
-    prompt(
-        stack,
-        target,
-        "019f0000-0000-7000-8000-00000000e103",
-        "Reply with the exact word V10_EXCHANGE_TWO and nothing else.",
-    )
-    .await;
+    prompt_second_exchange_from_cli(cli, stack, target).await;
     let mut last = as_of.get();
     let second = loop {
         match next_frame(&mut stream).await {
@@ -400,12 +449,14 @@ async fn exchanges(stack: &V10Stack, target: &SessionRef, ticket: &str) -> Value
     assert_eq!(one_reply(&final_page.items, SECOND), second.as_ref());
     assert!(first.id != second.id && first.order < second.order);
     json!({"sessionId":session_id,"historyId":history_id,"baselineAsOf":as_of,
-      "exchange1ItemId":first.id,"exchange2ItemId":second.id,"exchange2EventNumber":last,"pageItemCount":final_page.items.len()})
+      "exchange1ItemId":first.id,"exchange2Entry":"cli","exchange2ItemId":second.id,
+      "exchange2EventNumber":last,"pageItemCount":final_page.items.len()})
 }
 
 #[tokio::test]
 #[ignore = "live Claude Haiku V10 Case 1 gate; requires signed debug codex-router proxy + ~/.codex-router-debug OAuth"]
 async fn a_real_claude_haiku_session_streams_two_exchanges_across_baseline_and_page() {
+    let cli = required_path("V10_LIVE_AGENT_COLLABORATION_BINARY");
     let model = std::env::var("V10_LIVE_CLAUDE_MODEL").unwrap_or_else(|_| "haiku".to_owned());
     assert!(
         model.to_ascii_lowercase().contains("haiku"),
@@ -434,7 +485,7 @@ async fn a_real_claude_haiku_session_streams_two_exchanges_across_baseline_and_p
                 Some(model),
             )
             .await;
-            let receipt = exchanges(&stack, &target, &ticket).await;
+            let receipt = exchanges(&stack, &target, &ticket, &cli).await;
             close(&stack, &target, "019f0000-0000-7000-8000-00000000e104").await;
             receipt
         }))

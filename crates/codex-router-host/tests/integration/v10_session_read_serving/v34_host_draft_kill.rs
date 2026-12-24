@@ -457,18 +457,17 @@ async fn kill_after_marker(stack: &V10Stack, refresh: FixtureRefresh, extra: boo
         .expect("agent did not exit on Host EOF")
         .expect("read liveness socket");
     assert_eq!(read, 0, "the agent closes the socket without sending bytes");
-    // Descriptor teardown can precede orphan reaping by a scheduler turn.
-    for _ in 0..16 {
-        if matches!(test_kill_process(agent), Err(rustix::io::Errno::SRCH)) {
-            return marker;
+    // The socket can close before the OS reaps the orphan.
+    timeout(&watchdog, Duration::from_secs(5), async {
+        loop {
+            if matches!(test_kill_process(agent), Err(rustix::io::Errno::SRCH)) {
+                return;
+            }
+            watchdog.sleep_for(Duration::from_millis(10)).await;
         }
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(
-        test_kill_process(agent),
-        Err(rustix::io::Errno::SRCH),
-        "agent was not reaped"
-    );
+    })
+    .await
+    .expect("agent was not reaped");
     marker
 }
 

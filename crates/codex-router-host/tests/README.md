@@ -260,12 +260,16 @@ same item and the exact saved prefix. This exercises process death on a
 manual clock. It supplies no power-loss or real-provider timing measurement.
 
 `live_claude_haiku` is an ignored live gate. The 🔬 Verifier supplies
-`V10_LIVE_CLAUDE_PROXY_BINARY` (signed debug build), `V10_LIVE_CLAUDE_PROXY_PORT`
+`V10_LIVE_CLAUDE_PROXY_BINARY` (signed debug proxy),
+`V10_LIVE_AGENT_COLLABORATION_BINARY` (signed debug `agent-collaboration`),
+`V10_LIVE_CLAUDE_PROXY_PORT`
 (free loopback port), `V10_LIVE_CLAUDE_ACP_ADAPTER` (JavaScript entry point)
 and `V10_LIVE_CLAUDE_EXECUTABLE` (Claude CLI). Paths must be absolute.
 `V10_LIVE_CLAUDE_MODEL` defaults to `haiku` and `V10_LIVE_CLAUDE_DEBUG_ROOT`
-defaults to the existing debug root. With that root locked, the test uses the
-Host supervisor for both prompts and MCP for follow and page reads. It checks
+defaults to the existing debug root. With that root locked, the test sends
+the first prompt through the Host supervisor. After reading the MCP follow
+baseline, it sends the second through the compiled CLI while the follow stays
+open. It compares the streamed reply with the MCP page, checks both
 assistant replies against the published contracts and prints a receipt without
 credentials. The normal V10 suite does not run this live exchange.
 

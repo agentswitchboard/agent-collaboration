@@ -492,6 +492,10 @@ impl V10Stack {
         &self.router_root
     }
 
+    pub(super) fn collaboration_directory(&self) -> &Path {
+        &self.collaboration
+    }
+
     /// Stops the runtime and starts it again over the same roots.
     pub(super) async fn restart(&mut self) {
         self.stop().await;

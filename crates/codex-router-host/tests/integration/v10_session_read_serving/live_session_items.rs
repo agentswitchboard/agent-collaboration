@@ -8,7 +8,9 @@
 //! and that text rebuilds exactly the body the finish saves.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
+use router_clock::{RuntimeClock, SystemRuntimeClock, timeout};
 use serde_json::Value;
 use switchboard_session_calls::{
     FollowRequest, FollowStart, PageRequest, PageSelector, ReadContractVersion, SearchRequest,
@@ -333,29 +335,32 @@ async fn detached_items(
             .expect("read-only log");
     // Prompt settlement can precede durable publication. Wait here before taking
     // a single page pin, without joining a follow while detached.
-    let mut turn_end = None;
-    for _ in 0..2_000 {
-        let ends: Vec<i64> = sqlx::query_scalar(
-            "SELECT event_number FROM session_events WHERE history_id = ? \
-             AND event_kind = 'turnEnded' ORDER BY event_number LIMIT 2",
-        )
-        .bind(history.as_str())
-        .fetch_all(&mut db)
-        .await
-        .expect("committed turns");
-        if let [_, second] = ends.as_slice() {
-            turn_end = Some(*second);
-            break;
+    let watchdog = SystemRuntimeClock::new();
+    let turn_end = timeout(&watchdog, Duration::from_secs(10), async {
+        loop {
+            let ends: Vec<i64> = sqlx::query_scalar(
+                "SELECT event_number FROM session_events WHERE history_id = ? \
+                 AND event_kind = 'turnEnded' ORDER BY event_number LIMIT 2",
+            )
+            .bind(history.as_str())
+            .fetch_all(&mut db)
+            .await
+            .expect("committed turns");
+            if let [_, second] = ends.as_slice() {
+                return *second;
+            }
+            watchdog.sleep_for(Duration::from_millis(5)).await;
         }
-        tokio::task::yield_now().await;
-    }
+    })
+    .await
+    .expect("second turn durably ended");
     let rows: Vec<(i64, String)> = sqlx::query_as(
         "SELECT event_number, body FROM session_events \
          WHERE history_id = ? AND event_number > ? AND event_number <= ? ORDER BY event_number",
     )
     .bind(history.as_str())
     .bind(i64::try_from(after).expect("position"))
-    .bind(turn_end.expect("second turn durably ended"))
+    .bind(turn_end)
     .fetch_all(&mut db)
     .await
     .expect("saved events");
