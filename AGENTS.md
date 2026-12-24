@@ -13,20 +13,26 @@ from the destination commit before the change's own commits (`<merge-base>`).
 Follow “Where the rules are read from” in that copy of `REVIEW.md`.
 
 - Read [VERIFICATION.md](VERIFICATION.md) to match changed paths to mandatory
-  verification checks and their recipes.
+  verification checks and their recipes in
+  [verify-codex-router](.agents/skills/verify-codex-router/SKILL.md).
 - Read [REVIEW.md](REVIEW.md) before opening a PR, preparing proof, or
   reviewing any diff. It defines the merge bar, the automated `R001`–`R004`
   rulebook, the blocking invariants, and the changed-path routing to
-  `.agents/skills/review-codex-router/SKILL.md` and
-  `.agents/skills/sunstack-review-checks/SKILL.md`.
+  [review-codex-router](.agents/skills/review-codex-router/SKILL.md) and
+  [sunstack-review-checks](.agents/skills/sunstack-review-checks/SKILL.md).
+- Read [RELEASE.md](RELEASE.md) before any staging cutover, production
+  Cloudflare deploy, cross-repo wire-parity audit, GitHub release tag, or
+  Homebrew publication.
 - Read [AUTOMATIONS.md](AUTOMATIONS.md) whenever checking CI, investigating a
   CI or release failure, editing `.github/workflows/`, or deciding which
   evidence CI supplies and what still needs local Apple Silicon or
   live-target proof.
-- `AGENTS.md`, `AUTOMATIONS.md` and `VERIFICATION.md` stay thin. Verification, review and
-  diagnostic procedures live in `.agents/skills/` (`verify-codex-router`,
-  `review-codex-router`, `sunstack-review-checks`) and in
-  `sunstack-dev:debug-investigation`.
+- `AGENTS.md`, `AUTOMATIONS.md`, `RELEASE.md`, and `VERIFICATION.md` stay thin.
+  Verification, review, and diagnostic procedures live in `.agents/skills/`
+  ([verify-codex-router](.agents/skills/verify-codex-router/SKILL.md),
+  [review-codex-router](.agents/skills/review-codex-router/SKILL.md),
+  [sunstack-review-checks](.agents/skills/sunstack-review-checks/SKILL.md)) and
+  in `sunstack-dev:debug-investigation`.
 
 ## Dependency injection and cross-platform portability (D175)
 
@@ -333,24 +339,22 @@ agents kept designing and building against it.
 - Fork an upstream dependency, or pin a fork of one, only with the owner's
   explicit approval.
 
-## P0 / P1 Hotfix Fast-Track
+## Hotfixes
 
-- **Classify first:** **P0** = broken Router/Central/Sign-in/approval/delegate
-  loop or active fleet quota/token bleed; **P1** = urgent broken live command,
-  UI, or tool path without fleet-wide bleed.
-- **Stop bleeding on P0:** Pause non-hotfix feature Leads immediately; never run
-  feature stacks on top of a broken Router and never spin 1–2 min polling loops.
-- **Find & reproduce from ground truth first:** Inspect live runtime state
-  (`~/.codex-router/agent-communication/provider-operations.sqlite`,
-  `agent-collaboration approval list` / `approval read`, `codex-router quota`,
-  `codex-router host status`, and the owning `file:line`) and capture a
-  1-command reproduction before editing code.
-- **Surgical hotfix path (target `< 45 min` for P0):** Use a concise 1-page
-  hotfix brief (root cause, exact touched files, 1-command live repro, rollback)
-  instead of greenfield design/feasibility docs while preserving cross-lineage
-  proof (Implementer → Verifier running the exact failing live repro +
-  independent diff Reviewer).
-- **Drained rollout:** Cap P0 Router drain waits at 5 minutes (cancel stalled
-  workers at a safe read-only boundary), coordinate with Station Chiefs and
-  [RELEASE.md](RELEASE.md), and prove the live repro passes on the upgraded
-  runtime.
+- **Classify severity first:** Distinguish active production or fleet
+  emergencies (**P0**) and urgent broken-path regressions (**P1**) from
+  ordinary feature work.
+- **Contain blast radius on P0:** Pause unrelated work that depends on the
+  broken surface before building the fix so active work does not compound the
+  failure.
+- **Ground truth before edits:** Inspect live runtime state, logs, and the
+  owning code path, and capture a minimal reproduction of the failing behavior
+  before changing code.
+- **Surgical scope with real proof:** Keep the change bounded to the root cause
+  without greenfield ceremony or unrelated cleanup. Preserve independent review
+  ([REVIEW.md](REVIEW.md)) and real-path verification of the failing
+  reproduction ([VERIFICATION.md](VERIFICATION.md),
+  [verify-codex-router](.agents/skills/verify-codex-router/SKILL.md)).
+- **Coordinated rollout:** Follow [RELEASE.md](RELEASE.md) for staging,
+  production, and local service restart boundaries, and verify the reproduction
+  passes on the deployed runtime before closing.
