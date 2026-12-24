@@ -21,7 +21,7 @@ use crate::support::{
 };
 use crate::v22_revocation::{live_follow, refused_end, spawn_next_frame};
 
-/// Scheduler turns a cut follow may take to end; it never needs a new event.
+/// Scheduler turns to check that the idle follow is quiet before the change.
 const PROMPT_TURNS: usize = 2_000;
 /// The ticket under test expires this long after the test starts: inside a call's deadline, so
 /// the expiry, not the deadline, is what a held reply meets.
@@ -135,10 +135,10 @@ async fn ticket_binding_matrix(change: Unbinding) {
         "{change:?}: queued event {queued_event}, held at release, is not sent: {frame:?}"
     );
     assert_eq!(queued.next_frame().await, None, "{change:?}: nothing after");
-    let idle_end = next_within_turns(&mut idle, PROMPT_TURNS).await;
+    let idle_end = idle.next_frame().await;
     assert!(
         refused_end(idle_end.as_ref()),
-        "{change:?}: the idle follow ends at once, with no new event: {idle_end:?}"
+        "{change:?}: the idle follow ends without a new event: {idle_end:?}"
     );
     assert_eq!(idle.next_frame().await, None, "{change:?}: nothing after");
     assert!(

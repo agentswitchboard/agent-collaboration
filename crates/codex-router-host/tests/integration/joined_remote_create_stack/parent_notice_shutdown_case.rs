@@ -195,11 +195,12 @@ async fn a_held_delivery_settles_on_the_wire_and_a_later_notice_is_refused_befor
             ),
         ]
     );
-    let log = wire.log();
+    let log = wire.until(|log| log.closed_connections() > 0).await;
     assert!(
         is_received(&log.mac_replies(&held)),
-        "{:?}",
-        log.mac_replies(&held)
+        "held replies: {:?}, {}",
+        log.mac_replies(&held),
+        log.close_report()
     );
     assert_eq!(log.connections(), 1);
     assert_eq!(log.registrations(), 1);

@@ -14,7 +14,6 @@
 //! Central, and hands over cleanly to `NEIGHBOUR` inside the exact same first eligible mark.
 use std::{
     path::Path,
-    process::Command,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -38,6 +37,7 @@ use switchboard_message_custody::{
         ClaimedNotice, ManagedNoticePort, ManagedNoticeRun, NoticeDeferred, NoticeFuture,
     },
 };
+use tokio::process::Command;
 use workspace_ids::{MessageId, SessionRef};
 use workspace_model::{
     ChangeEvent, ChangePosition, ItemRef as ModelItemRef, Timestamp,
@@ -173,7 +173,7 @@ fn seed_local_board_notice(
     record
 }
 
-fn corrupt_mac_inbox_row(database: &Path, message_id: &str) {
+async fn corrupt_mac_inbox_row(database: &Path, message_id: &str) {
     let sql = format!(
         "UPDATE inbox_messages SET delivery_state_json = '{{' WHERE message_id = '{message_id}';"
     );
@@ -184,6 +184,7 @@ fn corrupt_mac_inbox_row(database: &Path, message_id: &str) {
         .arg(database)
         .arg(&sql)
         .output()
+        .await
         .unwrap();
     assert!(
         output.status.success(),
@@ -410,7 +411,7 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
                 .await
                 .unwrap();
         }
-        corrupt_mac_inbox_row(&stack.mac_database_path(), CORRUPT_MAC_NOTICE);
+        corrupt_mac_inbox_row(&stack.mac_database_path(), CORRUPT_MAC_NOTICE).await;
     }
     // Both posters were told of their own accepted post once (messages R13) before the faults,
     // so no write-outcome entry is owed inside `first_eligible_mark`.
