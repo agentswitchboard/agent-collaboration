@@ -9,6 +9,7 @@ use std::num::NonZeroU32;
 
 use switchboard_session_calls::{
     HitMatch, PageBody, PageEdge, PageResponse, SearchHitRef, SessionCallResponse,
+    WaitingPromptSummary,
 };
 use switchboard_session_events::{SessionLogReadError, SessionLogWriter};
 use switchboard_session_log::{ItemAsOf, PlaceWindow, SessionLogHistoryId};
@@ -18,6 +19,7 @@ use workspace_ids::{HistoryId, PinId, SessionReadAddress};
 /// The pinned cut a page reads.
 pub(crate) struct PageCut<'cut> {
     pub(crate) address: &'cut SessionReadAddress,
+    pub(crate) waiting_prompts: &'cut [WaitingPromptSummary],
     pub(crate) pin_id: &'cut PinId,
     pub(crate) history_id: &'cut SessionLogHistoryId,
     pub(crate) wire_history: &'cut HistoryId,
@@ -26,7 +28,7 @@ pub(crate) struct PageCut<'cut> {
     pub(crate) max_bytes: NonZeroU32,
 }
 
-/// A page, or the bytes the first item it must hold needs.
+/// A page, or the bytes needed for its envelope and first item (if present).
 pub(crate) enum PageOutcome {
     Page(PageBody),
     TooLarge { needed_bytes: NonZeroU32 },
@@ -57,7 +59,7 @@ impl PageCut<'_> {
     fn reply_bytes(&self, body: &PageBody) -> usize {
         let reply: PageResponse = SessionCallResponse::Ok {
             address: self.address.clone(),
-            waiting_prompts: Vec::new(),
+            waiting_prompts: self.waiting_prompts.to_vec(),
             body: body.clone(),
         };
         serde_json::to_vec(&reply).map_or(usize::MAX, |encoded| encoded.len())
@@ -115,11 +117,12 @@ impl PageCut<'_> {
             .items_as_of(self.history_id, self.as_of, window)
             .await?;
         if candidates.is_empty() {
-            return Ok(PageOutcome::Page(self.body(
-                &[],
-                PageEdge::Exhausted,
-                PageEdge::Exhausted,
-            )));
+            let empty = self.body(&[], PageEdge::Exhausted, PageEdge::Exhausted);
+            return Ok(if self.fits(&empty) {
+                PageOutcome::Page(empty)
+            } else {
+                self.too_large(&empty)
+            });
         }
         let wanted = usize::try_from(self.limit.get()).unwrap_or(usize::MAX);
         let mut taken = candidates.len().min(wanted);

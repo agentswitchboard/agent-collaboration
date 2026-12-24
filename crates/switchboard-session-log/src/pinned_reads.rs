@@ -38,6 +38,63 @@ pub struct HistoryStanding {
     pub replaced: bool,
 }
 
+const MAX_PLACE_AT_PIN: &str = "SELECT max_item_place FROM session_events \
+    WHERE history_id = ? AND event_number <= ? ORDER BY event_number DESC LIMIT 1";
+
+struct PageStatement {
+    sql: String,
+    after: i64,
+    through: i64,
+    limit: u32,
+}
+
+fn page_statement(window: PlaceWindow, max_place: u64) -> Option<PageStatement> {
+    let (order, after, through, limit) = match window {
+        PlaceWindow::Older { before, limit } => (
+            "DESC",
+            0,
+            before.map_or(max_place, |place| place.saturating_sub(1).min(max_place)),
+            limit,
+        ),
+        PlaceWindow::Newer { after, limit } => ("ASC", after, max_place, limit),
+    };
+    if after >= through {
+        return None;
+    }
+    let sql = format!(
+        "SELECT items.place, events.event_number, events.format_version, events.encoding, \
+                events.event_kind, events.request_id, events.body \
+         FROM session_items AS items \
+         JOIN session_events AS events \
+           ON events.history_id = items.history_id AND events.item_id = items.item_id \
+         WHERE items.history_id = ? AND items.place > ? AND items.place <= ? \
+           AND events.event_number = ( \
+             SELECT MAX(latest.event_number) FROM session_events AS latest \
+             WHERE latest.history_id = items.history_id AND latest.item_id = items.item_id \
+               AND latest.event_number <= ? AND latest.event_kind IN {ITEM_EVENT_KINDS}) \
+         ORDER BY items.place {order} LIMIT ?"
+    );
+    Some(PageStatement {
+        sql,
+        after: stored_number(after),
+        through: stored_number(through),
+        limit,
+    })
+}
+
+fn item_statement() -> String {
+    format!(
+        "SELECT items.place, events.event_number, events.format_version, events.encoding, \
+                events.event_kind, events.request_id, events.body \
+         FROM session_items AS items \
+         JOIN session_events AS events \
+           ON events.history_id = items.history_id AND events.item_id = items.item_id \
+         WHERE items.history_id = ? AND items.item_id = ? \
+           AND events.event_number <= ? AND events.event_kind IN {ITEM_EVENT_KINDS} \
+         ORDER BY events.event_number DESC LIMIT 1"
+    )
+}
+
 /// The items of `history_id` as of event `as_of`, inside `window`. An item first saved after
 /// `as_of` is absent; an item corrected after `as_of` reads with its body at `as_of`.
 pub(crate) async fn items_as_of(
@@ -47,37 +104,27 @@ pub(crate) async fn items_as_of(
     as_of: u64,
     window: PlaceWindow,
 ) -> Result<Vec<ItemAsOf>, SessionLogStoreError> {
-    let (place_filter, order, bound, limit) = match window {
-        PlaceWindow::Older { before, limit } => (
-            "items.place < ?",
-            "DESC",
-            before.map_or(i64::MAX, stored_number),
-            limit,
-        ),
-        PlaceWindow::Newer { after, limit } => {
-            ("items.place > ?", "ASC", stored_number(after), limit)
-        }
+    let max_place: Option<i64> = sqlx::query_scalar(MAX_PLACE_AT_PIN)
+        .bind(history_id.as_str())
+        .bind(stored_number(as_of))
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+    let Some(max_place) = max_place else {
+        return Ok(Vec::new());
     };
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT items.place, events.event_number, events.format_version, events.encoding, \
-                events.event_kind, events.request_id, events.body \
-         FROM session_items AS items \
-         JOIN session_events AS events \
-           ON events.history_id = items.history_id AND events.item_id = items.item_id \
-         WHERE items.history_id = ? AND {place_filter} \
-           AND events.event_number = ( \
-             SELECT MAX(latest.event_number) FROM session_events AS latest \
-             WHERE latest.history_id = items.history_id AND latest.item_id = items.item_id \
-               AND latest.event_number <= ? AND latest.event_kind IN {ITEM_EVENT_KINDS}) \
-         ORDER BY items.place {order} LIMIT ?"
-    )))
-    .bind(history_id.as_str())
-    .bind(bound)
-    .bind(stored_number(as_of))
-    .bind(i64::from(limit))
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(SessionLogStoreError::from_sqlx)?;
+    let Some(page) = page_statement(window, stored_count(max_place, "max_item_place")?) else {
+        return Ok(Vec::new());
+    };
+    let rows = sqlx::query(sqlx::AssertSqlSafe(page.sql))
+        .bind(history_id.as_str())
+        .bind(page.after)
+        .bind(page.through)
+        .bind(stored_number(as_of))
+        .bind(i64::from(page.limit))
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
     rows.into_iter().map(|row| item_row(codec, &row)).collect()
 }
 
@@ -89,22 +136,13 @@ pub(crate) async fn item_as_of(
     item_id: &str,
     as_of: u64,
 ) -> Result<Option<ItemAsOf>, SessionLogStoreError> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT items.place, events.event_number, events.format_version, events.encoding, \
-                events.event_kind, events.request_id, events.body \
-         FROM session_items AS items \
-         JOIN session_events AS events \
-           ON events.history_id = items.history_id AND events.item_id = items.item_id \
-         WHERE items.history_id = ? AND items.item_id = ? \
-           AND events.event_number <= ? AND events.event_kind IN {ITEM_EVENT_KINDS} \
-         ORDER BY events.event_number DESC LIMIT 1"
-    )))
-    .bind(history_id.as_str())
-    .bind(item_id)
-    .bind(stored_number(as_of))
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(SessionLogStoreError::from_sqlx)?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(item_statement()))
+        .bind(history_id.as_str())
+        .bind(item_id)
+        .bind(stored_number(as_of))
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
     row.map(|row| item_row(codec, &row)).transpose()
 }
 

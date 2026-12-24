@@ -169,6 +169,11 @@ impl DraftJournalWriter {
             .retain(|key, _| !(&key.session_key == session_key && &key.item_id == item_id));
     }
 
+    /// A replaced history leaves no buffered text for this session, even if item ids recur.
+    pub fn forget_session(&self, session_key: &SessionLogKey) {
+        self.lock().retain(|key, _| &key.session_key != session_key);
+    }
+
     /// Saves every changed part as one row, all in the same forced group, and waits for the
     /// answers.
     pub async fn save_due(&self) -> DraftTickReport {

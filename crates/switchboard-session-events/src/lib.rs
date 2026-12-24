@@ -1,16 +1,12 @@
 //! In-memory publication, inventory metadata, and replay for provider sessions, and the one
 //! writer of the Router's session log.
 
-mod draft_journal_writer;
 mod durable_publication;
 mod provider_session_event_hub;
 mod recording_health;
 mod registration_lookup;
 mod session_log_writer;
 
-pub use draft_journal_writer::{
-    DRAFT_SAVE_TICK, DraftJournalWriter, DraftLayoutRollout, DraftPartKey, DraftTickReport,
-};
 pub use durable_publication::{
     DurablePublicationOutcome, DurablePublisher, hub_session_for_log_key, session_log_input,
     session_log_key,
@@ -30,6 +26,9 @@ pub use recording_health::{
     RecordingHealth,
 };
 pub use registration_lookup::RegistrationLookup;
+pub use session_log_writer::draft_journal_writer::{
+    DRAFT_SAVE_TICK, DraftJournalWriter, DraftLayoutRollout, DraftPartKey, DraftTickReport,
+};
 pub use session_log_writer::{
     ApprovalWaitRecord, DraftSaveFailure, LivePartKind, LiveTextAddition, LiveTextRefusal,
     OpenPartText, RecoveryReadinessGate, SessionLiveChange, SessionLiveCut,

@@ -24,6 +24,13 @@ use crate::{
     },
 };
 
+const APPEND_CONTEXT: &str = "SELECT next_item_place, \
+    EXISTS (SELECT 1 FROM session_events WHERE event_id = ?) AS duplicate \
+    FROM session_histories WHERE history_id = ?";
+const INSERT_EVENT: &str = "INSERT INTO session_events (event_id, history_id, event_number, format_version, encoding, \
+             request_id, event_kind, item_id, turn_id, body, created_at, updated_at, max_item_place) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+
 /// The agent's ids and the Router run beside an event's Router ids.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionLogEventContext {
@@ -336,37 +343,45 @@ impl MemberWriter<'_> {
         if let Err(refusal) = self.check_preconditions(history_id, event).await? {
             return Ok(Err(refusal));
         }
-        let exists: Option<i64> =
-            sqlx::query_scalar("SELECT 1 FROM session_events WHERE event_id = ?")
-                .bind(event.event_id.as_str())
-                .fetch_optional(&mut *self.connection)
-                .await
-                .map_err(SessionLogStoreError::from_sqlx)?;
-        if exists.is_some() {
+        let context = sqlx::query(APPEND_CONTEXT)
+            .bind(event.event_id.as_str())
+            .bind(history_id)
+            .fetch_one(&mut *self.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        if context.get::<bool, _>("duplicate") {
             return Ok(Err(SessionLogEventRefusal::DuplicateEventId));
         }
+        // The projection still describes the preceding event, including earlier writes
+        // in this group. A correction or a non-item event must keep its upper bound.
+        let prior = stored_count(context.get("next_item_place"), "next_item_place")?
+            .checked_sub(1)
+            .ok_or(SessionLogStoreError::InvalidRow("next_item_place"))?;
+        let incoming = event.payload.item().map_or(0, |item| item.order.get());
+        let max_item_place = i64::try_from(prior.max(incoming))
+            .map_err(|_| SessionLogStoreError::InvalidRow("max_item_place"))?;
         let encoded =
             SessionLogCodec::encode(&event.payload).map_err(SessionLogStoreError::Decode)?;
-        sqlx::query(
-            "INSERT INTO session_events (event_id, history_id, event_number, format_version, encoding, \
-             request_id, event_kind, item_id, turn_id, body, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(event.event_id.as_str())
-        .bind(history_id)
-        .bind(i64::try_from(number).map_err(|_| SessionLogStoreError::InvalidRow("event_number"))?)
-        .bind(i64::from(encoded.format_version))
-        .bind(encoded.encoding)
-        .bind(&event.request_id)
-        .bind(encoded.event_kind)
-        .bind(event.payload.item_id().map(|id| id.as_str()))
-        .bind(event.payload.turn_id().map(|id| id.as_str()))
-        .bind(&encoded.body)
-        .bind(self.at_ms)
-        .bind(self.at_ms)
-        .execute(&mut *self.connection)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+        sqlx::query(INSERT_EVENT)
+            .bind(event.event_id.as_str())
+            .bind(history_id)
+            .bind(
+                i64::try_from(number)
+                    .map_err(|_| SessionLogStoreError::InvalidRow("event_number"))?,
+            )
+            .bind(i64::from(encoded.format_version))
+            .bind(encoded.encoding)
+            .bind(&event.request_id)
+            .bind(encoded.event_kind)
+            .bind(event.payload.item_id().map(|id| id.as_str()))
+            .bind(event.payload.turn_id().map(|id| id.as_str()))
+            .bind(&encoded.body)
+            .bind(self.at_ms)
+            .bind(self.at_ms)
+            .bind(max_item_place)
+            .execute(&mut *self.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
         self.hit(SessionLogFaultPoint::EventInserted);
         self.apply_projections(history_id, number, event).await?;
         Ok(Ok(()))

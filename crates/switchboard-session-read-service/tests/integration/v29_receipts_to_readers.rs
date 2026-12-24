@@ -18,9 +18,9 @@ use crate::support::{
     Rig, TestSession, limit, newest_page, person, ticket_driver, ticket_reader, workspace,
 };
 
-const QUEUED: &str = "019f0000-0000-7000-8000-000000000101";
+pub(crate) const QUEUED: &str = "019f0000-0000-7000-8000-000000000101";
 
-fn queued_prompt() -> SessionLogEventPayload {
+pub(crate) fn queued_prompt() -> SessionLogEventPayload {
     SessionLogEventPayload::Command {
         command: CommandEvent::Queued {
             receipt: CommandReceipt {

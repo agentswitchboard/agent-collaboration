@@ -215,6 +215,8 @@ const fn events_not_queued(error: mpsc::error::TrySendError<()>) -> SessionLogCo
 #[path = "pending_save_work.rs"]
 mod pending_save_work;
 pub(crate) use pending_save_work::PendingSaveWork;
+#[path = "draft_journal_writer.rs"]
+pub(crate) mod draft_journal_writer;
 #[path = "session_log_live.rs"]
 mod session_log_live;
 pub(crate) use session_log_live::LiveTextStep;

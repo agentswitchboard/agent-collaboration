@@ -282,3 +282,134 @@ async fn the_view_rebuilt_from_the_log_matches_the_kept_view() {
         [1, 2, 3]
     );
 }
+
+#[tokio::test]
+async fn appending_an_event_seeks_its_history_and_checks_one_event_id() {
+    use sqlx::Row;
+    let (_folder, mut store, key) = store_with_session("plan").await;
+    let head = store.head(&key).await.expect("head").expect("session");
+    let id = crate::SessionLogEventId::mint(store.ids(), AT_MS);
+    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        super::APPEND_CONTEXT
+    )))
+    .bind(id.as_str())
+    .bind(head.history_id.as_str())
+    .fetch_all(&mut store.connection)
+    .await
+    .expect("context plan");
+    let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
+    eprintln!("append context: {details:?}");
+    assert!(details.iter().all(|line| !line.starts_with("SCAN ")));
+    assert!(
+        details
+            .iter()
+            .any(|line| line.starts_with("SEARCH session_histories ")
+                && line.contains("history_id=?"))
+    );
+    assert!(
+        details
+            .iter()
+            .any(|line| line.starts_with("SEARCH session_events ") && line.contains("event_id=?"))
+    );
+
+    let insert = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        super::INSERT_EVENT
+    )))
+    .bind(id.as_str())
+    .bind(head.history_id.as_str())
+    .bind(1_i64)
+    .bind(1_i64)
+    .bind("json")
+    .bind("")
+    .bind("itemOpened")
+    .bind("reply")
+    .bind("turn-1")
+    .bind("{}")
+    .bind(AT_MS)
+    .bind(AT_MS)
+    .bind(42_i64)
+    .fetch_all(&mut store.connection)
+    .await
+    .expect("insert plan");
+    let details: Vec<String> = insert.iter().map(|row| row.get("detail")).collect();
+    eprintln!("insert: {details:?}");
+    assert!(details.iter().all(|line| !line.starts_with("SCAN ")));
+}
+
+#[tokio::test]
+async fn each_event_records_the_highest_place_so_far_even_when_items_arrive_out_of_order() {
+    let (_folder, mut store, key) = store_with_session("places").await;
+    let started = SessionLogEventPayload::TurnStarted {
+        turn_id: "turn-1".parse().expect("turn"),
+    };
+    let outcome = commit(
+        &mut store,
+        &key,
+        vec![
+            started,
+            SessionLogEventPayload::ItemFinished {
+                item: assistant_message("later", 42, "high"),
+            },
+            SessionLogEventPayload::ItemFinished {
+                item: assistant_message("earlier", 7, "low"),
+            },
+            SessionLogEventPayload::ItemCorrected {
+                item: assistant_message("earlier", 7, "edited"),
+            },
+            SessionLogEventPayload::TurnInterrupted {
+                turn_id: "turn-1".parse().expect("turn"),
+            },
+        ],
+    )
+    .await;
+    assert!(matches!(
+        outcome,
+        SessionLogMemberOutcome::EventsSaved { .. }
+    ));
+    let history = store
+        .head(&key)
+        .await
+        .expect("head")
+        .expect("session")
+        .history_id;
+    let places: Vec<i64> = sqlx::query_scalar(
+        "SELECT max_item_place FROM session_events WHERE history_id = ? ORDER BY event_number",
+    )
+    .bind(history.as_str())
+    .fetch_all(&mut store.connection)
+    .await
+    .expect("places");
+    assert_eq!(places, [0, 42, 42, 42, 42]);
+    let newest = crate::PlaceWindow::Older {
+        before: None,
+        limit: 64,
+    };
+    for pin in [0, 1] {
+        assert!(
+            store
+                .items_as_of(&history, pin, newest)
+                .await
+                .expect("before items")
+                .is_empty()
+        );
+    }
+    let page = store.items_as_of(&history, 2, newest).await.expect("pin");
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].item, assistant_message("later", 42, "high"));
+    assert!(
+        store
+            .items_as_of(
+                &history,
+                5,
+                crate::PlaceWindow::Older {
+                    before: Some(0),
+                    limit: 64
+                }
+            )
+            .await
+            .expect("before zero")
+            .is_empty()
+    );
+}

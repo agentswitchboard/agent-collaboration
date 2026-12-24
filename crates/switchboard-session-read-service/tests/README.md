@@ -10,6 +10,8 @@ The public read port (`SessionReadPort` on `ReadConnection`), driven directly ov
 programmed by `support.rs`. No network and no daemon: HTTP serving and the live two-Mac
 journey belong to other deliverables.
 
+- `v22_page_limits`: Router-wide pin exhaustion and release, whole-item continuation in both
+  directions, and byte limits including waiting prompts on ordinary and around pages.
 - `v22_pages_against_live_writer`: a Hegel schedule of saves, corrections, live drafts, pins,
   rereads, follows, saves racing a join, fresh baselines, resumes from an applied position,
   draft-vs-final finishes, history replacements and restarts, checked against an independent

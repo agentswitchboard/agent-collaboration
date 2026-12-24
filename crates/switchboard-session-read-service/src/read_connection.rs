@@ -260,6 +260,13 @@ impl ReadConnection {
                     .await;
             }
         };
+        // Size and deliver the same waiting list at the pin's own cut (R72).
+        let Ok(waiting) = waiting_at(&self.core.writer, &found.history_id, found.as_of).await
+        else {
+            return self
+                .release(&admitted, authorized_ending(store_unavailable(address)))
+                .await;
+        };
         let outcome = self
             .page_cut(
                 &request,
@@ -267,20 +274,17 @@ impl ReadConnection {
                 &found.pin_id,
                 &found.history_id,
                 found.as_of,
+                &waiting,
             )
             .read(&self.core.writer, slice)
             .await;
-        // The waiting list is read at the page's own cut (R72).
-        let waiting = waiting_at(&self.core.writer, &found.history_id, found.as_of).await;
-        let response = match (outcome, waiting) {
-            (Ok(PageOutcome::Page(body)), Ok(waiting)) => ok(address, waiting, body),
-            (Ok(PageOutcome::TooLarge { needed_bytes }), _) => SessionCallResponse::TargetError {
+        let response = match outcome {
+            Ok(PageOutcome::Page(body)) => ok(address, waiting, body),
+            Ok(PageOutcome::TooLarge { needed_bytes }) => SessionCallResponse::TargetError {
                 address: address.clone(),
                 error: SessionTargetError::ItemTooLarge { needed_bytes },
             },
-            (Ok(PageOutcome::Page(_)), Err(_)) | (Err(_), _) => {
-                authorized_ending(store_unavailable(address))
-            }
+            Err(_) => authorized_ending(store_unavailable(address)),
         };
         let response = self.release(&admitted, response).await;
         keep_pin_if_answered(reservation, &response);
@@ -294,6 +298,7 @@ impl ReadConnection {
         pin_id: &'cut PinId,
         history_id: &'cut SessionLogHistoryId,
         as_of: u64,
+        waiting_prompts: &'cut [WaitingPromptSummary],
     ) -> PageCut<'cut> {
         PageCut {
             address: &request.address,
@@ -301,8 +306,9 @@ impl ReadConnection {
             history_id,
             wire_history: &admitted.wire_history,
             as_of,
-            limit: request.limit,
-            max_bytes: request.max_bytes,
+            waiting_prompts,
+            limit: request.limit.min(self.core.limits.page_item_cap),
+            max_bytes: request.max_bytes.min(self.core.limits.page_byte_cap),
         }
     }
 
@@ -325,8 +331,21 @@ impl ReadConnection {
             return refused();
         };
         let as_of = admitted.head.newest_event_number;
+        let Ok(waiting) = waiting_at(&self.core.writer, &admitted.head.history_id, as_of).await
+        else {
+            return self
+                .release(admitted, authorized_ending(store_unavailable(address)))
+                .await;
+        };
         let outcome = self
-            .page_cut(request, admitted, &pin_id, &admitted.head.history_id, as_of)
+            .page_cut(
+                request,
+                admitted,
+                &pin_id,
+                &admitted.head.history_id,
+                as_of,
+                &waiting,
+            )
             .around(&self.core.writer, target)
             .await;
         let (response, reservation) = match outcome {
@@ -340,13 +359,6 @@ impl ReadConnection {
             ),
             // The fresh pin is taken only for a page, and kept only once it is delivered.
             Ok(Some(PageOutcome::Page(body))) => {
-                let Ok(waiting) =
-                    waiting_at(&self.core.writer, &admitted.head.history_id, as_of).await
-                else {
-                    return self
-                        .release(admitted, authorized_ending(store_unavailable(address)))
-                        .await;
-                };
                 let Some(reserved) = self.reserve_pin(principal, address, admitted, pin_id) else {
                     return refused();
                 };

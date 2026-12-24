@@ -49,3 +49,7 @@ against real SQLite files:
   force begins: a stall is measured from when the force began.
 
 `hub_stand` is the shared fixture for the hub checks.
+
+`v34_live_drafts` drives live message and tool output through two manual-clock
+ticks, inspects SQLite row layouts, and reopens the unfinished log to check
+startup repair. Task cancellation models the loss of unsaved text.

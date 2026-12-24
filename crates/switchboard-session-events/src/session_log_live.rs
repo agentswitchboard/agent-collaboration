@@ -13,7 +13,15 @@
 //! no reader sees text of an item the log does not yet hold. Text for a finished item, an
 //! older revision or the wrong offset is refused.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, PoisonError, Weak},
+};
+
+use super::draft_journal_writer::{DraftJournalWriter, DraftLayoutRollout};
+#[path = "live_draft_sync.rs"]
+mod live_draft_sync;
+use live_draft_sync::{DraftChanges, DraftSyncAction};
 
 use switchboard_session_log::{
     PLAIN_JSON_ENCODING, SESSION_LOG_FORMAT_VERSION, SessionLogEventPayload, SessionLogEventRecord,
@@ -167,7 +175,7 @@ impl SessionLive {
         }
     }
 
-    fn apply_saved(&mut self, event: StoredSessionLogEvent) {
+    fn apply_saved(&mut self, event: StoredSessionLogEvent, drafts: &mut DraftChanges<'_>) {
         self.bind_history(&event.history_id);
         let opened = match &event.record.payload {
             SessionLogEventPayload::ItemOpened { item } => Some(item.id.clone()),
@@ -181,9 +189,10 @@ impl SessionLive {
         self.send(SessionLiveChange::Saved(Box::new(event)));
         if let Some(item_id) = opened {
             self.opened_items.insert(item_id.clone());
-            self.reveal_held_parts(&item_id);
+            self.reveal_held_parts(&item_id, drafts);
         }
         if let Some(item_id) = finished {
+            drafts.forget_item(&item_id);
             self.opened_items.remove(&item_id);
             self.finished_items.insert(item_id.clone());
             let closing: Vec<_> = self
@@ -207,11 +216,12 @@ impl SessionLive {
 
     /// The item's opening event has committed: its held parts reach readers now, each as a
     /// new revision followed by the text it holds.
-    fn reveal_held_parts(&mut self, item_id: &ItemId) {
+    fn reveal_held_parts(&mut self, item_id: &ItemId, drafts: &mut DraftChanges<'_>) {
         let mut revealed = Vec::new();
         for ((item, part_id), part) in &mut self.parts {
             if item == item_id && !part.visible {
                 part.visible = true;
+                drafts.note(self.history_id.as_ref(), item_id, part);
                 revealed.push((part_id.clone(), part.kind, part.revision, part.text.clone()));
             }
         }
@@ -273,7 +283,11 @@ impl SessionLive {
         Ok(())
     }
 
-    fn append_text(&mut self, addition: LiveTextAddition) -> Result<(), LiveTextRefusal> {
+    fn append_text(
+        &mut self,
+        addition: LiveTextAddition,
+        drafts: &mut DraftChanges<'_>,
+    ) -> Result<(), LiveTextRefusal> {
         if self.finished_items.contains(&addition.item_id) {
             return Err(LiveTextRefusal::ItemFinished);
         }
@@ -293,12 +307,13 @@ impl SessionLive {
         part.text.push_str(&addition.text);
         let visible = part.visible;
         if visible && !addition.text.is_empty() {
+            drafts.note(self.history_id.as_ref(), &addition.item_id, part);
             self.send(SessionLiveChange::TextAdded(addition));
         }
         Ok(())
     }
 
-    fn apply_live_steps(&mut self, steps: &[LiveTextStep]) {
+    fn apply_live_steps(&mut self, steps: &[LiveTextStep], drafts: &mut DraftChanges<'_>) {
         for step in steps {
             let told = match step {
                 LiveTextStep::Begin {
@@ -307,7 +322,7 @@ impl SessionLive {
                     kind,
                     part_revision,
                 } => self.begin_part(item_id, part_id, *kind, *part_revision),
-                LiveTextStep::Append(addition) => self.append_text(addition.clone()),
+                LiveTextStep::Append(addition) => self.append_text(addition.clone(), drafts),
             };
             if let Err(refusal) = told {
                 tracing::warn!(%refusal, "live text of a typed item was not told");
@@ -333,6 +348,8 @@ impl SessionLive {
 /// Every session's live state; one lock orders live text against joins.
 #[derive(Default)]
 pub(crate) struct SessionLogLive {
+    // Order changes through dispatch so an earlier note cannot overtake a finish or reset.
+    drafts: Mutex<Weak<DraftJournalWriter>>,
     sessions: std::sync::Mutex<BTreeMap<SessionLogKey, SessionLive>>,
     /// Test only: whether each join still held the store between its head and its subscribe.
     #[cfg(test)]
@@ -354,6 +371,25 @@ impl SessionLogLive {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn update_with_drafts<T>(
+        &self,
+        update: impl FnOnce(
+            &mut BTreeMap<SessionLogKey, SessionLive>,
+            &mut Option<Vec<DraftSyncAction>>,
+        ) -> T,
+    ) -> T {
+        let slot = self.drafts.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut actions = (slot.strong_count() != 0).then(Vec::new);
+        let result = update(&mut self.sessions(), &mut actions);
+        // The sessions guard is gone before the journal takes its own parts lock.
+        if let (Some(actions), Some(journal)) = (actions, slot.upgrade()) {
+            for action in actions {
+                action.dispatch(&journal);
+            }
+        }
+        result
+    }
+
     /// Publishes every events member of a forced group that is known saved, in group order.
     /// The caller still holds the store, so no join can fall between the commit and this.
     pub(crate) fn publish_saved(
@@ -361,67 +397,98 @@ impl SessionLogLive {
         group: &[WriterRequest],
         outcomes: &[Option<SessionLogMemberOutcome>],
     ) {
-        let mut sessions = self.sessions();
-        for (request, outcome) in group.iter().zip(outcomes) {
-            let (
-                WriterRequest::Events {
-                    session,
-                    events,
-                    live_at_event_count,
-                    ..
-                },
-                Some(SessionLogMemberOutcome::EventsSaved {
-                    history_id,
-                    events: saved,
-                }),
-            ) = (request, outcome)
-            else {
-                continue;
-            };
-            let live = sessions
-                .entry(session.clone())
-                .or_insert_with(SessionLive::new);
-            let mut next_live = 0;
-            while let Some((at, steps)) = live_at_event_count.get(next_live)
-                && *at == 0
-            {
-                live.apply_live_steps(steps);
-                next_live += 1;
-            }
-            for (idx, (event, number)) in events.iter().zip(saved).enumerate() {
-                live.apply_saved(StoredSessionLogEvent {
-                    event_id: event.event_id.clone(),
-                    history_id: history_id.clone(),
-                    event_number: number.event_number,
-                    record: SessionLogEventRecord {
-                        format_version: SESSION_LOG_FORMAT_VERSION,
-                        encoding: PLAIN_JSON_ENCODING.to_owned(),
-                        request_id: event.request_id.clone(),
-                        payload: event.payload.clone(),
+        self.update_with_drafts(|sessions, actions| {
+            for (request, outcome) in group.iter().zip(outcomes) {
+                let (
+                    WriterRequest::Events {
+                        session,
+                        events,
+                        live_at_event_count,
+                        ..
                     },
-                });
-                let count = idx + 1;
+                    Some(SessionLogMemberOutcome::EventsSaved {
+                        history_id,
+                        events: saved,
+                    }),
+                ) = (request, outcome)
+                else {
+                    continue;
+                };
+                let live = sessions
+                    .entry(session.clone())
+                    .or_insert_with(SessionLive::new);
+                let mut drafts = DraftChanges { session, actions };
+                let mut next_live = 0;
                 while let Some((at, steps)) = live_at_event_count.get(next_live)
-                    && *at == count
+                    && *at == 0
                 {
-                    live.apply_live_steps(steps);
+                    live.apply_live_steps(steps, &mut drafts);
                     next_live += 1;
                 }
+                for (idx, (event, number)) in events.iter().zip(saved).enumerate() {
+                    live.apply_saved(
+                        StoredSessionLogEvent {
+                            event_id: event.event_id.clone(),
+                            history_id: history_id.clone(),
+                            event_number: number.event_number,
+                            record: SessionLogEventRecord {
+                                format_version: SESSION_LOG_FORMAT_VERSION,
+                                encoding: PLAIN_JSON_ENCODING.to_owned(),
+                                request_id: event.request_id.clone(),
+                                payload: event.payload.clone(),
+                            },
+                        },
+                        &mut drafts,
+                    );
+                    let count = idx + 1;
+                    while let Some((at, steps)) = live_at_event_count.get(next_live)
+                        && *at == count
+                    {
+                        live.apply_live_steps(steps, &mut drafts);
+                        next_live += 1;
+                    }
+                }
             }
-        }
+        });
     }
 
     fn history_replaced(&self, session: &SessionLogKey, history_id: SessionLogHistoryId) {
-        let mut sessions = self.sessions();
-        let live = sessions
-            .entry(session.clone())
-            .or_insert_with(SessionLive::new);
-        live.start_history(history_id.clone());
-        live.send(SessionLiveChange::HistoryReplaced { history_id });
+        self.update_with_drafts(|sessions, actions| {
+            let live = sessions
+                .entry(session.clone())
+                .or_insert_with(SessionLive::new);
+            live.start_history(history_id.clone());
+            live.send(SessionLiveChange::HistoryReplaced { history_id });
+            if let Some(actions) = actions {
+                actions.push(DraftSyncAction::ForgetSession {
+                    session: session.clone(),
+                });
+            }
+        });
     }
 }
 
 impl SessionLogWriter {
+    /// Feeds live text to one interval journal (R46). The caller keeps it alive and runs it.
+    /// Repeated attachments share the first rollout until the last journal handle drops.
+    #[must_use]
+    pub fn attach_draft_journal(
+        self: &Arc<Self>,
+        rollout: DraftLayoutRollout,
+    ) -> Arc<DraftJournalWriter> {
+        let mut slot = self
+            .live
+            .drafts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(journal) = slot.upgrade() {
+            return journal;
+        }
+        let journal = Arc::new(DraftJournalWriter::new(Arc::clone(self), rollout));
+        *slot = Arc::downgrade(&journal);
+        journal
+    }
+
     /// A reader's atomic join (M20): the session's saved head, each open part's text so far,
     /// and a subscription to every later change. `None` when the session has no log.
     pub async fn capture_head_and_subscribe(
@@ -475,11 +542,12 @@ impl SessionLogWriter {
         session: &SessionLogKey,
         addition: LiveTextAddition,
     ) -> Result<(), LiveTextRefusal> {
-        let mut sessions = self.live.sessions();
-        let live = sessions
-            .get_mut(session)
-            .ok_or(LiveTextRefusal::UnknownPart)?;
-        live.append_text(addition)
+        self.live.update_with_drafts(|sessions, actions| {
+            let live = sessions
+                .get_mut(session)
+                .ok_or(LiveTextRefusal::UnknownPart)?;
+            live.append_text(addition, &mut DraftChanges { session, actions })
+        })
     }
 
     /// Starts a new history for a session whose history the agent replaced, and tells every
