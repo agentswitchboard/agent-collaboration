@@ -19,8 +19,8 @@
 //!
 //! Once the Router offers its own title for a session, a person has named it, and a provider
 //! title for that session is dropped at the offer (`N4`). That mark outlives the lane and
-//! goes only when the registration ends; after a Router restart the lane learns it again
-//! from the durable record of renames.
+//! goes only when the registration ends or a lane finds there is none; after a Router
+//! restart the lane learns it again from the durable record of renames.
 //!
 //! The registration owns this table: every path that forgets a registration
 //! locally retires the session's lane, which cancels a lane still sending or
@@ -270,11 +270,17 @@ impl TitleLanes {
     /// waits on it is told `why`, unless it already left (caught up or
     /// retired) and perhaps a newer lane for the session took its place.
     /// Called once per task, so the running count drops once.
+    ///
+    /// A session that is not registered has no registration whose end would
+    /// forget who named it, so a mark its title left goes here.
     pub(crate) fn finish(&self, target: &SessionRef, id: LaneId, why: RouterTitlePublishError) {
         let mut table = self.table();
         if table.lanes.get(target).is_some_and(|lane| lane.id == id)
             && let Some(lane) = table.lanes.remove(target)
         {
+            if why == RouterTitlePublishError::NotRegistered {
+                table.manual_owned.remove(target);
+            }
             tell(lane.waiters, Err(why));
         }
         #[cfg(any(test, feature = "test-support"))]

@@ -22,14 +22,36 @@ impl StoredTitle {
     }
 }
 
-/// Reads one row of `session_key, title, title_event_number, central_published_event_number`.
+/// Every title Central's list does not match ([`StoredTitle::needs_publish`]). The filter repeats the predicate of the partial
+/// index `idx_session_titles_unpublished`, so settled titles are never visited.
+const UNPUBLISHED_TITLES: &str = "\
+    SELECT headers.session_key, titles.title, titles.title_event_number, \
+           titles.central_published_event_number \
+    FROM session_titles AS titles \
+    JOIN session_headers AS headers ON headers.session_log_id = titles.session_log_id \
+    WHERE titles.central_published_event_number IS NULL \
+       OR titles.central_published_event_number != titles.title_event_number \
+    ORDER BY titles.title_row_id";
+
+/// Reads one title row by column name; a column that does not hold its type is refused.
 fn stored_title(row: &SqliteRow) -> Result<StoredTitle, SessionLogStoreError> {
+    let session_key: String = row
+        .try_get("session_key")
+        .map_err(SessionLogStoreError::from_sqlx)?;
+    let title = row
+        .try_get("title")
+        .map_err(SessionLogStoreError::from_sqlx)?;
+    let title_event_number = row
+        .try_get("title_event_number")
+        .map_err(SessionLogStoreError::from_sqlx)?;
+    let central_published_event_number: Option<i64> = row
+        .try_get("central_published_event_number")
+        .map_err(SessionLogStoreError::from_sqlx)?;
     Ok(StoredTitle {
-        session_key: SessionLogKey::new(row.get::<String, _>(0)),
-        title: row.get(1),
-        title_event_number: stored_count(row.get(2), "title_event_number")?,
-        central_published_event_number: row
-            .get::<Option<i64>, _>(3)
+        session_key: SessionLogKey::new(session_key),
+        title,
+        title_event_number: stored_count(title_event_number, "title_event_number")?,
+        central_published_event_number: central_published_event_number
             .map(|number| stored_count(number, "central_published_event_number"))
             .transpose()?,
     })
@@ -60,24 +82,13 @@ impl SessionLogStore {
 
     /// Every title Central's list does not yet match, for the retried publish (R75).
     pub async fn unpublished_titles(&mut self) -> Result<Vec<StoredTitle>, SessionLogStoreError> {
-        let rows = sqlx::query(
-            "SELECT headers.session_key, titles.title, titles.title_event_number, \
-                    titles.central_published_event_number \
-             FROM session_titles AS titles \
-             JOIN session_headers AS headers ON headers.session_log_id = titles.session_log_id \
-             ORDER BY titles.title_row_id",
-        )
-        .fetch_all(&mut self.connection)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
-        let titles = rows
+        sqlx::query(UNPUBLISHED_TITLES)
+            .fetch_all(&mut self.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?
             .iter()
             .map(stored_title)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(titles
-            .into_iter()
-            .filter(StoredTitle::needs_publish)
-            .collect())
+            .collect()
     }
 
     /// Records that Central's list matches the title event `title_event_number`.

@@ -1,13 +1,18 @@
-//! What reading one session's own title costs as the log fills with other sessions' titles,
-//! and that it answers only for the session asked about.
+//! What reading one session's own title, and the titles owed to Central, costs as the log fills
+//! with other sessions' titles; that each read answers with the right titles; and that a damaged
+//! title row is refused.
 
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
+use sqlx::Row;
+
+use super::UNPUBLISHED_TITLES;
 use crate::{
     SessionLogEventPayload, SessionLogGroupMember, SessionLogKey, SessionLogStore,
+    SessionLogStoreError, StoredTitle,
     session_log_test_support::{AT_MS, event, store_with_session},
 };
 
@@ -44,6 +49,59 @@ async fn insert_other_renamed_sessions(store: &mut SessionLogStore, sessions: i6
     }
 }
 
+/// Central's list matches every title now in the log.
+async fn settle_every_title(store: &mut SessionLogStore) {
+    sqlx::query("UPDATE session_titles SET central_published_event_number = title_event_number")
+        .execute(&mut store.connection)
+        .await
+        .expect("settled titles");
+}
+
+/// Renames the session `key` to [`RENAMED`] as the Router does.
+async fn rename(store: &mut SessionLogStore, key: &SessionLogKey) {
+    let renamed = event(
+        store,
+        SessionLogEventPayload::TitleChanged {
+            title: RENAMED.to_owned(),
+        },
+    );
+    store
+        .commit_group(
+            &[SessionLogGroupMember::Events {
+                session_key: key.clone(),
+                events: vec![renamed],
+            }],
+            AT_MS,
+        )
+        .await
+        .expect("rename");
+}
+
+/// Counts every SQLite VM step the store's connection takes from now on.
+async fn count_vm_steps(store: &mut SessionLogStore) -> Arc<AtomicUsize> {
+    let steps = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&steps);
+    store
+        .connection
+        .lock_handle()
+        .await
+        .expect("handle")
+        .set_progress_handler(1, move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            true
+        });
+    steps
+}
+
+async fn stop_counting_vm_steps(store: &mut SessionLogStore) {
+    store
+        .connection
+        .lock_handle()
+        .await
+        .expect("handle")
+        .remove_progress_handler();
+}
+
 /// Wrong behavior rejected: reading one session's title walks every renamed session
 /// (`SQLITE-COST-01`), or answers with another session's title.
 #[tokio::test]
@@ -53,33 +111,8 @@ async fn reading_one_sessions_title_costs_the_same_however_many_sessions_were_re
         // Arrange: the session under test is renamed last, so a walk reaches it last.
         let (_folder, mut store, key) = store_with_session("renamed").await;
         insert_other_renamed_sessions(&mut store, others).await;
-        let renamed = event(
-            &store,
-            SessionLogEventPayload::TitleChanged {
-                title: RENAMED.to_owned(),
-            },
-        );
-        store
-            .commit_group(
-                &[SessionLogGroupMember::Events {
-                    session_key: key.clone(),
-                    events: vec![renamed],
-                }],
-                AT_MS,
-            )
-            .await
-            .expect("rename");
-        let steps = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&steps);
-        store
-            .connection
-            .lock_handle()
-            .await
-            .expect("handle")
-            .set_progress_handler(1, move || {
-                counter.fetch_add(1, Ordering::Relaxed);
-                true
-            });
+        rename(&mut store, &key).await;
+        let steps = count_vm_steps(&mut store).await;
 
         // Act
         let hit = store.latest_title(&key).await.expect("hit");
@@ -89,12 +122,7 @@ async fn reading_one_sessions_title_costs_the_same_however_many_sessions_were_re
             .await
             .expect("miss");
         let miss_steps = steps.swap(0, Ordering::Relaxed);
-        store
-            .connection
-            .lock_handle()
-            .await
-            .expect("handle")
-            .remove_progress_handler();
+        stop_counting_vm_steps(&mut store).await;
 
         // Assert the answers; the costs are compared once both sizes are read.
         assert_eq!(hit.map(|title| title.title).as_deref(), Some(RENAMED));
@@ -108,4 +136,108 @@ async fn reading_one_sessions_title_costs_the_same_however_many_sessions_were_re
             "VM steps at 100 and 5,000 other titles: {costs:?}"
         );
     }
+}
+
+/// Wrong behavior rejected: the retried publish walks every settled title each time it asks what
+/// Central is owed (`SQLITE-COST-01`), returns a settled title, or misses the owed one.
+#[tokio::test]
+async fn reading_the_titles_owed_to_central_costs_the_same_however_many_are_settled() {
+    let mut costs = Vec::new();
+    for settled in [100, 5_000] {
+        // Arrange
+        let (_folder, mut store, key) = store_with_session("renamed").await;
+        insert_other_renamed_sessions(&mut store, settled).await;
+        settle_every_title(&mut store).await;
+
+        // Act: nothing owed, then one rename owed.
+        let steps = count_vm_steps(&mut store).await;
+        let none_owed = store.unpublished_titles().await.expect("none owed");
+        let none_owed_steps = steps.load(Ordering::Relaxed);
+        stop_counting_vm_steps(&mut store).await;
+        rename(&mut store, &key).await;
+        let renamed = store.latest_title(&key).await.expect("rename");
+        let steps = count_vm_steps(&mut store).await;
+        let one_owed = store.unpublished_titles().await.expect("one owed");
+        let one_owed_steps = steps.load(Ordering::Relaxed);
+        stop_counting_vm_steps(&mut store).await;
+
+        // Assert the answers; the costs are compared once both sizes are read.
+        assert_eq!(none_owed, []);
+        assert_eq!(one_owed, renamed.into_iter().collect::<Vec<_>>());
+        assert!(one_owed.iter().all(StoredTitle::needs_publish));
+        assert_eq!(
+            one_owed
+                .iter()
+                .map(|owed| &owed.session_key)
+                .collect::<Vec<_>>(),
+            [&key]
+        );
+        eprintln!(
+            "settled titles={settled} VM steps [none owed, one owed] = \
+             [{none_owed_steps}, {one_owed_steps}]"
+        );
+        costs.push([none_owed_steps, one_owed_steps]);
+    }
+    for (small, large) in costs[0].iter().zip(&costs[1]) {
+        assert!(
+            *small > 0 && *large > 0 && *large < 2 * small,
+            "VM steps at 100 and 5,000 settled titles: {costs:?}"
+        );
+    }
+}
+
+/// Wrong behavior rejected: the filter and the partial index's predicate drift apart, so SQLite
+/// reads the whole title table again.
+#[tokio::test]
+async fn the_titles_owed_to_central_are_read_through_their_partial_index() {
+    // Arrange
+    let (_folder, mut store, _key) = store_with_session("renamed").await;
+
+    // Act
+    let plan: Vec<String> = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {UNPUBLISHED_TITLES}"
+    )))
+    .fetch_all(&mut store.connection)
+    .await
+    .expect("plan")
+    .iter()
+    .map(|step| step.get("detail"))
+    .collect();
+
+    // Assert: the walk is over the partial index, which holds owed titles only.
+    eprintln!("{plan:#?}");
+    assert_eq!(
+        plan,
+        [
+            "SCAN titles USING INDEX idx_session_titles_unpublished",
+            "SEARCH headers USING INDEX sqlite_autoindex_session_headers_1 (session_log_id=?)",
+        ]
+    );
+}
+
+/// Wrong behavior rejected: a stored counter that is not a number stops the task that reads the
+/// title, instead of being refused to it.
+#[tokio::test]
+async fn a_damaged_title_row_is_refused() {
+    // Arrange
+    let (_folder, mut store, key) = store_with_session("renamed").await;
+    rename(&mut store, &key).await;
+    sqlx::query("UPDATE session_titles SET title_event_number = 'not a number'")
+        .execute(&mut store.connection)
+        .await
+        .expect("damage");
+
+    // Act
+    let one = store.latest_title(&key).await;
+    let owed = store.unpublished_titles().await;
+
+    // Assert
+    assert!(
+        matches!(one, Err(SessionLogStoreError::Store { .. })),
+        "{one:?}"
+    );
+    assert!(
+        matches!(owed, Err(SessionLogStoreError::Store { .. })),
+        "{owed:?}"
+    );
 }

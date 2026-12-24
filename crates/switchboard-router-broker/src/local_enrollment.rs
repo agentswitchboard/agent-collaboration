@@ -1,7 +1,24 @@
 //! What this Mac is enrolled as, for a local peer that would otherwise need it configured.
 //! It names identities and a public address, and holds no credential.
 use crate::broker_wire::LocalEnrollmentReply;
+use switchboard_session_registration::InteractiveHarness;
 use uuid::Uuid;
+
+/// The harnesses a Router publishes sessions for, in the order a local peer is told them.
+const PUBLISHED_HARNESSES: [InteractiveHarness; 4] = [
+    InteractiveHarness::Claude,
+    InteractiveHarness::Codex,
+    InteractiveHarness::Antigravity,
+    InteractiveHarness::Cursor,
+];
+
+/// [`LocalEnrollmentInfo::endpoint_ids`] for a Router, in the order a local peer is told them.
+#[must_use]
+pub fn canonical_endpoint_ids() -> Vec<String> {
+    PUBLISHED_HARNESSES
+        .map(|harness| harness.endpoint_id().to_owned())
+        .to_vec()
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LocalEnrollmentInfo {
@@ -29,3 +46,7 @@ impl LocalEnrollmentInfo {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "local_enrollment_test.rs"]
+mod tests;

@@ -269,3 +269,39 @@ async fn a_rename_is_forgotten_only_when_the_registration_ends() {
         title("Provider")
     );
 }
+
+/// Wrong behavior rejected: a rename retried after its session's registration ended leaves the
+/// session marked for as long as the Router runs; or a lane that ends for another reason forgets
+/// who named a registered session.
+#[tokio::test]
+async fn a_rename_for_a_session_that_is_not_registered_leaves_no_mark() {
+    // Arrange: an owed rename offered again after its registration ended, and one still
+    // registered.
+    let lanes = TitleLanes::default();
+    let stopped = CancellationToken::new();
+    let [ended, registered] = ["ended", "registered"].map(target);
+    lanes.retire(&ended);
+    let (ended_lane, mut ended_settlement) =
+        lanes.offer_awaiting_settlement(&ended, title("Owed"), &stopped);
+    let (registered_lane, _settlement) =
+        lanes.offer_awaiting_settlement(&registered, title("Renamed"), &stopped);
+
+    // Act
+    lanes.finish(
+        &ended,
+        ended_lane.unwrap().id,
+        RouterTitlePublishError::NotRegistered,
+    );
+    lanes.finish(
+        &registered,
+        registered_lane.unwrap().id,
+        RouterTitlePublishError::LinkGone,
+    );
+
+    // Assert
+    assert_eq!(
+        ended_settlement.try_recv(),
+        Ok(Err(RouterTitlePublishError::NotRegistered))
+    );
+    assert_eq!(lanes.table().manual_owned, HashSet::from([registered]));
+}

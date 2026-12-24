@@ -36,7 +36,14 @@ pub(super) fn enrolled_mac() -> LocalEnrollmentInfo {
     }
 }
 
-/// What the peer on the other end sent before it closed the connection.
+/// What the peer on the other end sent before it ended the connection cleanly.
+async fn bytes_until_eof(mut socket: UnixStream) -> Vec<u8> {
+    let mut sent = Vec::new();
+    socket.read_to_end(&mut sent).await.unwrap();
+    sent
+}
+
+/// What a peer that refused sent before the connection was gone, cleanly or not.
 async fn bytes_until_closed(mut socket: UnixStream) -> Vec<u8> {
     let mut sent = Vec::new();
     // A peer that closed with our request unread may reset the connection.
@@ -45,7 +52,7 @@ async fn bytes_until_closed(mut socket: UnixStream) -> Vec<u8> {
 }
 
 /// Wrong behavior rejected: a gateway or daemon is told another identity, more than one frame,
-/// or is left holding an open connection.
+/// is left holding an open connection, or has it reset instead of ended.
 #[tokio::test]
 async fn a_gateway_and_a_daemon_are_each_told_exactly_this_macs_enrollment_once() {
     let root = private_root();
@@ -66,7 +73,7 @@ async fn a_gateway_and_a_daemon_are_each_told_exactly_this_macs_enrollment_once(
                 )),
             }
         );
-        assert!(bytes_until_closed(socket).await.is_empty());
+        assert!(bytes_until_eof(socket).await.is_empty());
     }
     pair.stop().await;
 }
@@ -112,7 +119,7 @@ async fn a_mac_without_a_central_target_is_described_without_a_person_link() {
     .await;
 
     // Act
-    let told = served.describe().await;
+    let told = bytes_until_eof(served.asked_to_describe().await).await;
 
     // Assert: exactly one length-prefixed frame, then the end of the connection.
     let described = format!(
@@ -128,7 +135,7 @@ async fn a_mac_without_a_central_target_is_described_without_a_person_link() {
 #[tokio::test]
 async fn a_peer_that_is_neither_gateway_nor_daemon_is_told_nothing() {
     let served = ServedBroker::start(BrokerRole::RouterBroker, enrolled_mac()).await;
-    let told = served.describe().await;
+    let told = bytes_until_closed(served.asked_to_describe().await).await;
     assert!(told.is_empty());
     served.stop().await;
 }
@@ -188,13 +195,13 @@ impl ServedBroker {
         }
     }
 
-    /// Everything a peer asking for the enrollment is sent before the connection ends.
-    async fn describe(&self) -> Vec<u8> {
+    /// A peer's connection on which it has asked for the enrollment and read nothing yet.
+    async fn asked_to_describe(&self) -> UnixStream {
         let mut socket = UnixStream::connect(self.sockets.path().join("broker.sock"))
             .await
             .unwrap();
         write_control(&mut socket, &DESCRIBE).await.unwrap();
-        bytes_until_closed(socket).await
+        socket
     }
 
     async fn stop(self) {

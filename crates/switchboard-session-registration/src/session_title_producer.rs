@@ -343,6 +343,10 @@ async fn project_titles(
                     if let Some(newer) = projection.observe(offered.title) {
                         pending = Some(newer);
                         central_has_newest = false;
+                    } else if pending.is_none() && !central_has_newest {
+                        // The same text as an update an outranked title
+                        // discarded: Central was never seen to store it.
+                        pending = projection.renumber_newest();
                     }
                 }
                 TitleAdmission::Outranked => {

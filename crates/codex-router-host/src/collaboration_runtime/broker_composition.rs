@@ -1,5 +1,5 @@
 //! Compose the broker from the same enrollment, store, feed and clock as this Host.
-use collaboration_protocol::{ProviderKind, UuidIdentity};
+use collaboration_protocol::UuidIdentity;
 use router_clock::RuntimeClock;
 use std::{io, path::Path, sync::Arc};
 use switchboard_machine_core_store::{MACHINE_LOCAL_DATABASE, MachineLocalStore};
@@ -8,20 +8,12 @@ use switchboard_router_broker::{
     broker_transport::{BrokerServer, BrokerSocketPaths, MacOsPeerAuthenticator},
     daemon_mcp_listener::DaemonMcpUnixListener,
     daemon_peer_registry::DaemonPeerRegistry,
-    local_enrollment::LocalEnrollmentInfo,
+    local_enrollment::{LocalEnrollmentInfo, canonical_endpoint_ids},
     person_mint::PersonMintService,
     session_binding::SessionBindingHub,
 };
 use switchboard_session_registration::StoredSessionReadDirectory;
 use tokio::sync::Mutex;
-
-/// The endpoints a Host publishes sessions under, in the order a local peer is told them.
-const CANONICAL_ENDPOINT_IDS: [&str; 4] = [
-    ProviderKind::ClaudeCode.canonical_endpoint_id(),
-    "codex-local",
-    ProviderKind::Antigravity.canonical_endpoint_id(),
-    ProviderKind::Cursor.canonical_endpoint_id(),
-];
 
 pub(super) struct BoundBroker {
     pub(super) authority: Arc<AuthorityProjectionHub>,
@@ -93,7 +85,7 @@ pub(super) async fn bind_broker(
         service_id: String::from(service_id.clone())
             .parse()
             .map_err(io::Error::other)?,
-        endpoint_ids: CANONICAL_ENDPOINT_IDS.map(str::to_owned).to_vec(),
+        endpoint_ids: canonical_endpoint_ids(),
         person_link_url: mint.person_link_url().map(str::to_owned),
     };
     let server = BrokerServer::bind(

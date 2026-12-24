@@ -8,13 +8,14 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use collaboration_protocol::{ProviderIdentity, SessionRef};
+use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_session_calls::CommandEnding;
 use switchboard_session_events::{ProviderSessionEventHub, session_log_input, session_log_key};
 use switchboard_session_registration::{
     ManualTitleCheck, ManualTitleOwnership, SessionTitleProducer,
 };
 use switchboard_session_store::ProviderOperationStore;
-use tokio::sync::{Mutex, Semaphore, watch};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use workspace_ids::CentralSessionId;
 
@@ -100,6 +101,42 @@ impl FencedSession {
             .observe_provider_title(&self.target, Some(title))
             .unwrap();
         until_no_title_lane(producer, &self.target).await;
+    }
+
+    /// Stores `number` as the event number of the log's one title, whatever it is; returns the
+    /// one it replaced.
+    async fn replace_title_event_number(&self, number: &str) -> String {
+        let options = SqliteConnectOptions::new().filename(&self.log_path);
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        let replaced =
+            sqlx::query_scalar("SELECT CAST(title_event_number AS TEXT) FROM session_titles")
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+        let changed = sqlx::query("UPDATE session_titles SET title_event_number = ?")
+            .bind(number)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(changed.rows_affected(), 1);
+        connection.close().await.unwrap();
+        replaced
+    }
+
+    /// The supervisor to shut down at the end, and a title producer whose lanes ask `renames`.
+    async fn producer_asking(
+        &self,
+        renames: &Arc<HeldOwnerAnswer>,
+    ) -> (Arc<crate::ExternalProviderSupervisor>, SessionTitleProducer) {
+        let hub = ProviderSessionEventHub::new(Arc::clone(&self.store), self.fixture.clock.clone());
+        let (supervisor, registrar) = self
+            .fixture
+            .unstarted_supervisor(Arc::clone(&self.store), hub)
+            .await;
+        let producer =
+            SessionTitleProducer::new(registrar, TaskTracker::new(), CancellationToken::new())
+                .with_manual_title_ownership(Arc::clone(renames) as Arc<dyn ManualTitleOwnership>);
+        (supervisor, producer)
     }
 
     async fn title_at_central(&self) -> Vec<Vec<central_storage::SqlValue>> {
@@ -324,31 +361,18 @@ async fn a_rename_made_while_the_lane_asks_who_named_the_session_is_still_sent()
         "019f0000-0000-7000-8000-00000000d164",
     )
     .await;
-    let hub =
-        ProviderSessionEventHub::new(Arc::clone(&session.store), session.fixture.clock.clone());
-    let (supervisor, registrar) = session
-        .fixture
-        .unstarted_supervisor(Arc::clone(&session.store), hub)
-        .await;
     let renames = Arc::new(HeldOwnerAnswer::default());
-    let producer =
-        SessionTitleProducer::new(registrar, TaskTracker::new(), CancellationToken::new())
-            .with_manual_title_ownership(Arc::clone(&renames) as Arc<dyn ManualTitleOwnership>);
+    let (supervisor, producer) = session.producer_asking(&renames).await;
     producer
         .observe_provider_title(&session.target, Some(PROVIDER_TITLE))
         .unwrap();
-    renames
-        .asked
-        .subscribe()
-        .wait_for(|asked| *asked)
-        .await
-        .unwrap();
+    renames.until_asked(1).await;
 
     // Act: the rename is offered first, then the answer arrives.
     let (published, ()) = tokio::join!(
         biased;
         producer.publish_router_title(&session.target, RENAMED_AGAIN),
-        async { renames.answer.add_permits(1) },
+        async { renames.answer(true) },
     );
     until_no_title_lane(&producer, &session.target).await;
 
@@ -359,27 +383,133 @@ async fn a_rename_made_while_the_lane_asks_who_named_the_session_is_still_sent()
     session.fixture.close().await;
 }
 
-/// Answers "a person named it" only once the test lets it.
+/// Wrong behavior rejected: a rename to the words of a provider title Central never answered is
+/// taken for a repeat of a title Central has, so the lane leaves without sending it and its
+/// publisher hears an error.
+#[tokio::test]
+async fn a_rename_that_repeats_an_unanswered_provider_title_is_still_sent() {
+    // Arrange: Central is away, so the first provider title goes unanswered; a second one is
+    // held while the lane asks who named the session, and Central comes back.
+    let mut session = FencedSession::start(
+        "router-title-fence-repeated",
+        "019f0000-0000-7000-8000-00000000d166",
+    )
+    .await;
+    session.fixture.take_link_down().await;
+    let renames = Arc::new(HeldOwnerAnswer::default());
+    let (supervisor, producer) = session.producer_asking(&renames).await;
+    producer
+        .observe_provider_title(&session.target, Some(PROVIDER_TITLE))
+        .unwrap();
+    renames.until_asked(1).await;
+    renames.answer(false);
+    producer
+        .observe_provider_title(&session.target, Some(LATER_PROVIDER_TITLE))
+        .unwrap();
+    renames.until_asked(2).await;
+    session.fixture.bring_link_up().await;
+    let before_rename = session.title_at_central().await;
+
+    // Act: the person's rename repeats the first title, then the answer arrives.
+    let (published, ()) = tokio::join!(
+        biased;
+        producer.publish_router_title(&session.target, PROVIDER_TITLE),
+        async { renames.answer(true) },
+    );
+
+    // Assert: stored by the time its publisher is answered, past the discarded update's number.
+    assert_eq!(before_rename, untitled());
+    assert_eq!(published, Ok(()));
+    assert_eq!(session.title_at_central().await, stored(PROVIDER_TITLE, 2));
+    until_no_title_lane(&producer, &session.target).await;
+    supervisor.shutdown().await.unwrap();
+    session.fixture.close().await;
+}
+
+/// Wrong behavior rejected: a damaged title row reads as "nobody renamed it", so the provider's
+/// title is sent over the person's; or it stops the lane, which then takes no later title.
+#[tokio::test]
+async fn a_provider_title_waits_while_the_sessions_title_row_is_damaged() {
+    // Arrange: a session renamed in an earlier run, whose title row was then damaged.
+    let session = FencedSession::start(
+        "router-title-fence-damaged",
+        "019f0000-0000-7000-8000-00000000d167",
+    )
+    .await;
+    let first = session.first_run().await;
+    session.rename(&first, RENAME_REQUEST, RENAMED).await;
+    first.stop().await;
+    let undamaged = session.replace_title_event_number("not a number").await;
+    let restarted = RouterRun::start(
+        &session.fixture,
+        &session.store,
+        &session.log_path,
+        &session.directory,
+        RESTARTED_RUN,
+    )
+    .await;
+    let producer = title_producer(&restarted.supervisor);
+
+    // Act 1: the harness names the session while the row cannot be read.
+    producer
+        .observe_provider_title(&session.target, Some(PROVIDER_TITLE))
+        .unwrap();
+    scheduler_turns(HELD_TITLE_TURNS).await;
+    let held = producer.has_title_lane(&session.target);
+    let while_damaged = session.title_at_central().await;
+
+    // Act 2: the row is repaired and the lane asks again; only a lane still running can leave.
+    let damaged = session.replace_title_event_number(&undamaged).await;
+    session.fixture.clock.advance(PAST_OWNER_RETRY).unwrap();
+    until_no_title_lane(producer, &session.target).await;
+    let after_repair = session.title_at_central().await;
+    restarted.stop().await;
+
+    // Assert
+    assert_eq!(damaged, "not a number");
+    assert!(held, "the title is kept until the row can be read");
+    assert_eq!(while_damaged, stored(RENAMED, 1));
+    assert_eq!(after_repair, stored(RENAMED, 1));
+    session.fixture.close().await;
+}
+
+/// Answers whether a person named the session with what the test gives, in order, waiting for it.
 struct HeldOwnerAnswer {
-    asked: watch::Sender<bool>,
-    answer: Semaphore,
+    asked: watch::Sender<usize>,
+    given: mpsc::UnboundedSender<bool>,
+    answers: Mutex<mpsc::UnboundedReceiver<bool>>,
 }
 
 impl Default for HeldOwnerAnswer {
     fn default() -> Self {
+        let (given, answers) = mpsc::unbounded_channel();
         Self {
-            asked: watch::Sender::new(false),
-            answer: Semaphore::new(0),
+            asked: watch::Sender::new(0),
+            given,
+            answers: Mutex::new(answers),
         }
+    }
+}
+
+impl HeldOwnerAnswer {
+    async fn until_asked(&self, times: usize) {
+        self.asked
+            .subscribe()
+            .wait_for(|asked| *asked >= times)
+            .await
+            .unwrap();
+    }
+
+    fn answer(&self, renamed: bool) {
+        self.given.send(renamed).unwrap();
     }
 }
 
 impl ManualTitleOwnership for HeldOwnerAnswer {
     fn has_manual_title<'call>(&'call self, _target: &'call SessionRef) -> ManualTitleCheck<'call> {
         Box::pin(async {
-            self.asked.send_replace(true);
-            let _permit = self.answer.acquire().await.unwrap();
-            Ok(true)
+            self.asked.send_modify(|asked| *asked += 1);
+            Ok(self.answers.lock().await.recv().await.unwrap())
         })
     }
 }
