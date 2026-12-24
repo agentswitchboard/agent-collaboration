@@ -5,7 +5,7 @@ use state_machine_core::{StateMachine, TransitionError};
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -115,6 +115,67 @@ impl SessionPin {
             Self::Starting { profile_id, .. }
             | Self::Live { profile_id, .. }
             | Self::NeedsRestorePinned { profile_id } => profile_id,
+        }
+    }
+}
+
+/// What the managed pool changes in the lifecycle, each inside its own lock.
+pub trait ClaudeSessionFences: Send + Sync {
+    fn begin_load(
+        &self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), Error>;
+    fn confirm_load(
+        &self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), Error>;
+    /// The load failed: the session can only be loaded again.
+    fn fail_load(&self, session: &SessionRef, profile_id: AccountProfileId, epoch: DoorEpoch);
+    fn close_session(&self, session: &SessionRef);
+    /// The worker's epoch dies with backoff, and every session on it needs a load.
+    fn worker_exited(&self, profile_id: AccountProfileId, epoch: DoorEpoch);
+}
+
+impl ClaudeSessionFences for Mutex<ClaudeDoorLifecycleOwner> {
+    fn begin_load(
+        &self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), Error> {
+        self.lock()
+            .map_err(|_| Error::DoorUnavailable)?
+            .begin_load(session, profile_id, epoch)
+    }
+    fn confirm_load(
+        &self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), Error> {
+        self.lock()
+            .map_err(|_| Error::DoorUnavailable)?
+            .confirm_load(session, profile_id, epoch)
+    }
+    fn fail_load(&self, session: &SessionRef, profile_id: AccountProfileId, epoch: DoorEpoch) {
+        if let Ok(mut owner) = self.lock() {
+            // A worker that exited meanwhile already fenced the session.
+            let _ = owner.fail_door_start(session, profile_id, epoch);
+        }
+    }
+    fn close_session(&self, session: &SessionRef) {
+        if let Ok(mut owner) = self.lock() {
+            owner.close_session(session);
+        }
+    }
+    fn worker_exited(&self, profile_id: AccountProfileId, epoch: DoorEpoch) {
+        if let Ok(mut owner) = self.lock() {
+            // Refused only when this epoch already ended.
+            let _ = owner.on_door_crashed(profile_id, epoch);
         }
     }
 }
@@ -513,6 +574,48 @@ impl ClaudeDoorLifecycleOwner {
         self.sessions
             .insert(session, SessionPin::Live { profile_id, epoch });
         Ok(())
+    }
+
+    /// Place a session about to be loaded on its pinned profile's ready worker: one
+    /// unknown after a cold Host start, or fenced by a crash. It cannot dispatch
+    /// until `confirm_load`.
+    pub fn begin_load(
+        &mut self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), Error> {
+        let home = self.ready_home(profile_id, epoch)?.clone();
+        let mode = LaunchMode::RestorePinned {
+            session: session.clone(),
+        };
+        self.prepare_session_door(&home, session, &mode).map(|_| ())
+    }
+
+    /// The worker loaded the session: it dispatches on this epoch from now on.
+    pub fn confirm_load(
+        &mut self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), Error> {
+        self.ready_home(profile_id, epoch)?;
+        let loading = SessionPin::Starting {
+            profile_id,
+            epoch,
+            purpose: LaunchPurpose::RestorePinned,
+        };
+        if self.sessions.get(session) != Some(&loading) {
+            return Err(fenced(session, profile_id));
+        }
+        self.sessions
+            .insert(session.clone(), SessionPin::Live { profile_id, epoch });
+        Ok(())
+    }
+
+    /// The session ended: nothing about it is remembered here.
+    pub fn close_session(&mut self, session: &SessionRef) {
+        self.sessions.remove(session);
     }
 
     /// Every session any worker holds or is starting, in a stable order.

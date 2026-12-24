@@ -325,6 +325,7 @@ impl ScriptedPool {
 }
 
 impl ClaudeSessionPool for ScriptedPool {
+    type Pending = AccountProfileId;
     type Guard = ();
     type Error = Error;
     fn harness(&self) -> AccountHarnessKind {
@@ -359,17 +360,19 @@ impl ClaudeSessionPool for ScriptedPool {
             .push((id, health, kind, is_load_bearing));
         Ok(())
     }
-    async fn select_for_create(&self) -> Result<(AccountProfileId, ()), Error> {
-        Ok((self.profile.profile_id, ()))
+    async fn select_for_create(&self) -> Result<(AccountProfileId, AccountProfileId), Error> {
+        Ok((self.profile.profile_id, self.profile.profile_id))
     }
     async fn pin_created(
         &self,
         session: &SessionRef,
-        id: AccountProfileId,
-        _: &(),
-    ) -> Result<(), Error> {
-        self.pinned.lock().unwrap().push((session.clone(), id));
-        Ok(())
+        selected: AccountProfileId,
+    ) -> Result<(AccountProfileId, ()), Error> {
+        self.pinned
+            .lock()
+            .unwrap()
+            .push((session.clone(), selected));
+        Ok((selected, ()))
     }
 }
 
@@ -503,7 +506,7 @@ async fn a_live_rejection_names_its_pool_its_model_limit_and_every_session_it_re
     coordinator.confirm_startup_launch(&worker).unwrap();
     let (held, reporter) = (session("held"), session("reporter"));
     coordinator
-        .pin_created_session(&pool, &held, (id, worker.epoch), &())
+        .pin_created_session(&pool, &held, worker.epoch, id)
         .await
         .unwrap();
     assert_eq!(*pool.pinned.lock().unwrap(), [(held.clone(), id)]);
@@ -536,34 +539,51 @@ async fn a_live_rejection_names_its_pool_its_model_limit_and_every_session_it_re
     }
 }
 
-/// A created session is pinned before it is live, and a session the lifecycle has
-/// not seen joins its pinned worker; one fenced by a crashed epoch stays refused.
+/// Work reaches a session only while it is live on its own worker's epoch and its
+/// profile is open; a load brings back one a crash fenced, on the next epoch.
 #[tokio::test]
-async fn pinned_sessions_dispatch_only_on_their_own_live_worker() {
-    let (_dir, _clock, coordinator) = coordinator();
+async fn pinned_sessions_dispatch_only_while_live_and_their_profile_is_open() {
+    let (_dir, clock, coordinator) = coordinator();
     let profile = personal(1, 1);
-    let pool = ScriptedPool::new(AccountHarnessKind::Claude, profile.clone());
+    let mut pool = ScriptedPool::new(AccountHarnessKind::Claude, profile.clone());
     let id = profile.profile_id;
+    let fences = coordinator.fences();
     let worker = coordinator.prepare_worker_launch(&pool, id).await.unwrap();
-    let cold = session("cold");
-    assert!(
-        coordinator
-            .admit_pinned_dispatch(&cold, id, worker.epoch)
-            .is_err()
-    );
     coordinator.confirm_startup_launch(&worker).unwrap();
-    coordinator
-        .admit_pinned_dispatch(&cold, id, worker.epoch)
-        .unwrap();
-    coordinator
-        .admit_pinned_dispatch(&cold, id, worker.epoch)
-        .unwrap();
-    coordinator.on_door_crashed(id, worker.epoch).unwrap();
-    assert!(
+    let cold = session("cold");
+    let admitted = async |pool: &ScriptedPool, epoch| {
         coordinator
-            .admit_pinned_dispatch(&cold, id, worker.epoch)
-            .is_err()
-    );
+            .admit_pinned_dispatch(pool, &cold, id, epoch)
+            .await
+            .is_ok()
+    };
+    assert!(!admitted(&pool, worker.epoch).await, "never loaded here");
+    fences.begin_load(&cold, id, worker.epoch).unwrap();
+    assert!(!admitted(&pool, worker.epoch).await, "still loading");
+    fences.confirm_load(&cold, id, worker.epoch).unwrap();
+    assert!(admitted(&pool, worker.epoch).await);
+    for status in [ProfileAdminStatus::Disabled, ProfileAdminStatus::Retired] {
+        pool.profile.admin_status = status;
+        assert!(!admitted(&pool, worker.epoch).await, "{status:?}");
+    }
+    pool.profile.admin_status = ProfileAdminStatus::Enabled;
+
+    fences.worker_exited(id, worker.epoch);
+    assert!(!admitted(&pool, worker.epoch).await);
+    assert!(fences.begin_load(&cold, id, worker.epoch).is_err());
+    clock.advance(Duration::from_secs(60)).unwrap();
+    let next = coordinator.prepare_worker_launch(&pool, id).await.unwrap();
+    coordinator.confirm_startup_launch(&next).unwrap();
+    fences.begin_load(&cold, id, next.epoch).unwrap();
+    fences.fail_load(&cold, id, next.epoch);
+    assert!(fences.confirm_load(&cold, id, next.epoch).is_err());
+    fences.begin_load(&cold, id, next.epoch).unwrap();
+    fences.confirm_load(&cold, id, next.epoch).unwrap();
+    assert!(admitted(&pool, next.epoch).await);
+    assert!(!admitted(&pool, worker.epoch).await);
+    fences.close_session(&cold);
+    assert!(!admitted(&pool, next.epoch).await);
+    assert!(coordinator.active_sessions().unwrap().is_empty());
 }
 
 /// The last profile of a pool to run out names every session of that pool: also
@@ -592,7 +612,7 @@ async fn a_rejection_reaches_every_session_of_its_pool_and_none_outside_it() {
         coordinator.confirm_startup_launch(&worker).unwrap();
         for held in sessions {
             coordinator
-                .pin_created_session(pool, &held, (id, worker.epoch), &())
+                .pin_created_session(pool, &held, worker.epoch, id)
                 .await
                 .unwrap();
         }

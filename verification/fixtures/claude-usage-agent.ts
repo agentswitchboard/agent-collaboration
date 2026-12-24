@@ -1,4 +1,4 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { AcpExchange } from "./acp-exchange.ts";
@@ -7,6 +7,10 @@ import { AcpExchange } from "./acp-exchange.ts";
  * A Claude ACP stand-in whose every prompt reports a rejected five-hour rate
  * limit the way the Claude ACP adapter forwards it: a `usage_update` carrying
  * `_meta["_claude/rateLimit"]`. It serves any number of sessions until stdin ends.
+ *
+ * Every start appends its process id to `starts` in its configuration directory,
+ * and session ids name the start that made them, so a restarted worker is visible
+ * and never reuses an earlier id.
  *
  * Each worker runs under one profile's `CLAUDE_CONFIG_DIR`: its session ids carry
  * that profile's directory name, and every turn appends its session id to
@@ -18,6 +22,12 @@ export async function runFixture(configuration: unknown): Promise<void> {
   const { resetsAt } = z.object({ resetsAt: z.number().int() }).parse(configuration);
   const configDirectory = process.env.CLAUDE_CONFIG_DIR;
   const worker = configDirectory === undefined ? "ambient" : basename(dirname(configDirectory));
+  let start = 1;
+  if (configDirectory !== undefined) {
+    const starts = join(configDirectory, "starts");
+    appendFileSync(starts, `${process.pid}\n`);
+    start = readFileSync(starts, "utf8").trim().split("\n").length;
+  }
   const agent = new AcpExchange();
   await agent.initialize("claude-usage-fixture", { agentCapabilities: { loadSession: true } });
   let sessions = 0;
@@ -28,7 +38,7 @@ export async function runFixture(configuration: unknown): Promise<void> {
     if (request.method === "session/new") {
       sessions += 1;
       agent.respond(request, {
-        sessionId: `${worker}-session-${sessions}`,
+        sessionId: `${worker}-start-${start}-session-${sessions}`,
         modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] },
       });
     } else if (request.method === "session/prompt") {

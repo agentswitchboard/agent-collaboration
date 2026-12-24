@@ -258,11 +258,13 @@ impl ExhaustionRoutes for AccountExhaustionNoticeBridge {
                 episode_id,
                 scope,
                 time_until_earliest_reset_ms,
+                affected_sessions,
                 ..
             } => tracing::warn!(
                 ?episode_id,
                 ?scope,
                 ?time_until_earliest_reset_ms,
+                affected_sessions = affected_sessions.len(),
                 "account pool exhausted"
             ),
         }

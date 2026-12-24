@@ -1,10 +1,9 @@
 //! Host-owned admission and settlement for external ACP provider operations.
 
 mod account_doors;
+mod claude_create_settlement;
 mod claude_managed_doors;
-pub(crate) use claude_managed_doors::{
-    ClaudeCreateHold, ClaudeManagedAccounts, ClaudeManagedBoot, StartedClaudeWorker,
-};
+pub(crate) use claude_managed_doors::{ClaudeManagedBoot, ClaudeWorkerStarter};
 mod binding_reconciliation;
 mod harness_connection;
 pub(crate) use harness_connection::{AccountDoorStarter, ProfileLaunch, StartedAccountDoor};

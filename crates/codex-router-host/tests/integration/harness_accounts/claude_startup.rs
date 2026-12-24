@@ -11,7 +11,7 @@ use switchboard_account_store::AccountStore;
 
 /// Which fixture agent the wrapper starts.
 #[derive(Clone, Copy)]
-enum Agent {
+pub(super) enum Agent {
     Starts,
     FailsToInitialize,
     /// Serves sessions; every prompt reports a rejected five-hour limit that
@@ -22,23 +22,50 @@ enum Agent {
 /// The reset the usage agent reports: 201 s, 200.9 s after the fixture clock's start.
 const RATE_LIMIT_RESET_SECONDS: i64 = 201;
 
-struct Boot {
+/// A Host's directories and clock, which outlive any one run of it.
+pub(super) struct HostHome {
     _root: tempfile::TempDir,
-    _service: tempfile::TempDir,
-    root: PathBuf,
-    clock: Arc<ManualClock>,
-    client: collaboration_client::CollaborationClient,
-    runtime: CollaborationRuntime,
-    available: bool,
+    service: tempfile::TempDir,
+    pub(super) root: PathBuf,
+    pub(super) clock: Arc<ManualClock>,
+}
+impl HostHome {
+    pub(super) fn new() -> Self {
+        let (root_dir, _) = isolated();
+        let (service, _) = isolated();
+        Self {
+            root: root_dir.path().canonicalize().unwrap(),
+            _root: root_dir,
+            service,
+            clock: clock(),
+        }
+    }
+}
+
+pub(super) struct Boot {
+    home: HostHome,
+    pub(super) root: PathBuf,
+    pub(super) clock: Arc<ManualClock>,
+    pub(super) client: collaboration_client::CollaborationClient,
+    pub(super) runtime: CollaborationRuntime,
+    pub(super) available: bool,
     /// The environment the launched child saw, if a child was launched.
     child_environment: Option<Vec<(String, String)>>,
 }
 
-fn owner() -> PersonId {
+impl Boot {
+    /// Stop this run of the Host, keeping its directories for the next one.
+    pub(super) async fn stop(self) -> HostHome {
+        self.runtime.shutdown().await.unwrap();
+        self.home
+    }
+}
+
+pub(super) fn owner() -> PersonId {
     String::from(key(2)).parse().unwrap()
 }
 
-fn claude_profile(seed: u8, owner: PersonId) -> AccountProfile {
+pub(super) fn claude_profile(seed: u8, owner: PersonId) -> AccountProfile {
     AccountProfile {
         profile_id: key(seed),
         label: ProfileLabel::try_from(format!("claude-{seed}")).unwrap(),
@@ -91,7 +118,7 @@ fn recording_agent(root: &Path, agent: Agent) -> PathBuf {
 /// account sign-in probes run this same executable.
 fn declare_signed_in_global_claude(root: &Path, environment: &mut Vec<(String, String)>) {
     let directory = root.join("global-claude");
-    std::fs::create_dir(&directory).unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
     let claude = directory.join("claude");
     std::fs::write(
         &claude,
@@ -107,15 +134,24 @@ fn declare_signed_in_global_claude(root: &Path, environment: &mut Vec<(String, S
     ));
 }
 
-async fn boot(
+pub(super) async fn boot(
     accounts: bool,
     profiles: &[AccountProfile],
     host_owner: Option<PersonId>,
     agent: Agent,
 ) -> Boot {
-    let (root_dir, _) = isolated();
-    let root = root_dir.path().canonicalize().unwrap();
-    let (service, _) = isolated();
+    boot_in(HostHome::new(), accounts, profiles, host_owner, agent).await
+}
+
+pub(super) async fn boot_in(
+    home: HostHome,
+    accounts: bool,
+    profiles: &[AccountProfile],
+    host_owner: Option<PersonId>,
+    agent: Agent,
+) -> Boot {
+    let (root, clock) = (home.root.clone(), home.clock.clone());
+    let service = &home.service;
     if !profiles.is_empty() {
         let store = AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
             .await
@@ -125,7 +161,6 @@ async fn boot(
         }
         store.close().await.unwrap();
     }
-    let clock = clock();
     let mut binding =
         ExternalProviderLaunchBinding::claude(recording_agent(&root, agent), Vec::new()).unwrap();
     declare_signed_in_global_claude(&root, &mut binding.launch.environment);
@@ -194,8 +229,7 @@ async fn boot(
             .collect()
     });
     Boot {
-        _root: root_dir,
-        _service: service,
+        home,
         root,
         clock,
         client,
@@ -325,17 +359,19 @@ async fn without_accounts_the_boot_worker_keeps_the_legacy_environment() {
     boot.runtime.shutdown().await.unwrap();
 }
 
-fn human() -> collaboration_protocol::ProviderIdentity {
+pub(super) fn human() -> collaboration_protocol::ProviderIdentity {
     collaboration_protocol::ProviderIdentity::try_human("owner".into()).unwrap()
 }
 
 /// A real Claude session on the boot worker, created through the collaboration API.
-async fn create_claude_session(boot: &Boot) -> (collaboration_protocol::SessionRef, SessionRef) {
+pub(super) async fn create_claude_session(
+    boot: &Boot,
+) -> (collaboration_protocol::SessionRef, SessionRef) {
     create_claude_session_by(boot, human()).await
 }
 
 /// The same create, on behalf of `creator`: a session creator is its parent.
-async fn create_claude_session_by(
+pub(super) async fn create_claude_session_by(
     boot: &Boot,
     creator: collaboration_protocol::ProviderIdentity,
 ) -> (collaboration_protocol::SessionRef, SessionRef) {
@@ -514,7 +550,7 @@ async fn retiring_the_boot_worker_invalidates_its_confirmed_epoch() {
 }
 
 /// The session ids each profile's own worker ran a turn for, in order.
-fn turns_under(boot: &Boot, profile: &AccountProfile) -> Vec<String> {
+pub(super) fn turns_under(boot: &Boot, profile: &AccountProfile) -> Vec<String> {
     let turns = boot
         .root
         .join("accounts/claude")
@@ -528,7 +564,12 @@ fn turns_under(boot: &Boot, profile: &AccountProfile) -> Vec<String> {
 }
 
 /// One prompt through the ordinary collaboration entry.
-async fn prompt_claude(boot: &Boot, target: &collaboration_protocol::SessionRef) {
+pub(super) async fn prompt_claude(boot: &Boot, target: &collaboration_protocol::SessionRef) {
+    assert!(try_prompt(boot, target).await);
+}
+
+/// The same prompt: whether the Host took it.
+pub(super) async fn try_prompt(boot: &Boot, target: &collaboration_protocol::SessionRef) -> bool {
     crate::provider_conversation_submission::submit_provider_prompt(
         &boot.client,
         collaboration_protocol::ConversationPromptRequest {
@@ -545,12 +586,12 @@ async fn prompt_claude(boot: &Boot, target: &collaboration_protocol::SessionRef)
         },
     )
     .await
-    .unwrap();
+    .is_ok()
 }
 
 /// One prompt through the ordinary collaboration entry, finished once the turn
 /// shows up under the profile expected to run it.
-async fn prompt_and_wait(
+pub(super) async fn prompt_and_wait(
     boot: &Boot,
     target: &collaboration_protocol::SessionRef,
     runs_under: &AccountProfile,
@@ -568,7 +609,7 @@ async fn prompt_and_wait(
     false
 }
 
-async fn wait_until_blocked(
+pub(super) async fn wait_until_blocked(
     accounts: &codex_router_host::HarnessAccountsRuntime,
     id: AccountProfileId,
 ) -> bool {
@@ -685,7 +726,7 @@ struct GivenPrompt {
 }
 
 /// The prompts a session was given on its profile's own worker, in order.
-fn prompts_to(
+pub(super) fn prompts_to(
     boot: &Boot,
     profile: &AccountProfile,
     target: &collaboration_protocol::SessionRef,

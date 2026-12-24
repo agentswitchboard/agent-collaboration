@@ -170,8 +170,8 @@ struct CursorStartupDoor {
 pub(crate) struct ProviderRetirement {
     signal: CancellationToken,
     cursor_door: Option<CursorStartupDoor>,
-    /// The managed Claude endpoint's usage feed and boot worker epoch.
-    claude: Option<crate::claude_managed_workers::ClaudeEndpointRetirement>,
+    /// The managed Claude endpoint's usage feed.
+    claude_usage: Option<crate::claude_account_startup::ClaudeUsageFeed>,
 }
 
 pub(crate) struct ProviderStartupComposition {
@@ -564,12 +564,19 @@ pub(crate) async fn compose_provider_startup(
                             || runtime.retirement(),
                             ProfileLaunch::endpoint_retirement,
                         );
-                        let (claude, claude_boot) = claude_managed.take().unzip();
+                        let (claude_usage, claude_boot) = claude_managed.take().unzip();
+                        // A managed Claude endpoint outlives each of its workers.
+                        let retirement = claude_boot.as_ref().map_or(
+                            retirement,
+                            |boot: &crate::external_provider_supervisor::ClaudeManagedBoot| {
+                                boot.retired.clone()
+                            },
+                        );
                         retirements.push((
                             ProviderRetirement {
                                 signal: retirement,
                                 cursor_door,
-                                claude,
+                                claude_usage: claude_usage.flatten(),
                             },
                             description.clone(),
                         ));
@@ -676,13 +683,12 @@ pub(crate) async fn publish_provider_retirement(
     let ProviderRetirement {
         signal,
         cursor_door,
-        claude,
+        claude_usage,
     } = retirement;
     signal.cancelled().await;
-    // The worker is gone: its usage feed drains and its account epochs end
-    // before the endpoint says so.
-    if let Some(claude) = claude {
-        claude.retire().await;
+    // The usage feed drains before the endpoint says it is gone.
+    if let Some(usage) = claude_usage {
+        usage.stop().await;
     }
     if let Some(door) = cursor_door
         && let Some(accounts) = door.accounts.upgrade()

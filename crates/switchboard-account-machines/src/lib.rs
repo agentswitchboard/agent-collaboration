@@ -1,6 +1,7 @@
 //! Portable account reducers and balancing. The caller supplies every clock sample.
 #![deny(clippy::wildcard_enum_match_arm)]
 
+mod account_block;
 mod burn_down;
 mod health_selector_machine;
 mod onboarding_machine;

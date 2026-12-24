@@ -1,4 +1,7 @@
-use switchboard_account_contracts::{ProfileQuotaHealth, QuotaUpdateKind, QuotaWindow};
+use crate::account_block::{has_unexplained_refusal, limited_window};
+use switchboard_account_contracts::{
+    ProfileQuotaHealth, QuotaUpdateKind, QuotaWindow, RateLimitReachedType,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountHealthEffect {
@@ -30,12 +33,6 @@ fn confirms_recovery(old: &ProfileQuotaHealth, read: &ProfileQuotaHealth) -> boo
             .all(|(key, b)| !b.exhausted() || read.buckets.contains_key(key))
 }
 
-fn reports_refusal(quota: &ProfileQuotaHealth) -> bool {
-    quota.ordinary_usage_allowed == Some(false)
-        || quota.spend_control_reached == Some(true)
-        || quota.rate_limit_reached_type.is_some()
-}
-
 /// Sparse notifications can add blocks. Only a coherent full read clears the
 /// recorded refusal. Selection separately evaluates a provider's retry deadline.
 pub fn merge_quota_health(
@@ -55,12 +52,10 @@ pub fn merge_quota_health(
     }
 
     let mut merged = incoming.clone();
-    // An untimed refusal must never inherit a different refusal's expiry.
-    if reports_refusal(old) && old.reset_at_ms.is_none() {
-        merged.reset_at_ms = None;
-    } else if !reports_refusal(incoming) {
-        merged.reset_at_ms = old.reset_at_ms;
-    }
+    // Account deadlines add up: the later one ends the block. A windowed refusal
+    // carries its resets on its windows, so its missing account deadline says nothing.
+    merged.reset_at_ms = old.reset_at_ms.max(incoming.reset_at_ms);
+    let unexplained = has_unexplained_refusal(old) || has_unexplained_refusal(incoming);
     let mut refresh = false;
     if old.ordinary_usage_allowed == Some(false) {
         refresh |= incoming.ordinary_usage_allowed == Some(true);
@@ -73,6 +68,17 @@ pub fn merge_quota_health(
     if old.rate_limit_reached_type.is_some() && incoming.rate_limit_reached_type.is_none() {
         refresh = true;
         merged.rate_limit_reached_type = old.rate_limit_reached_type;
+    }
+    // An unexplained refusal never inherits another refusal's expiry: neither its
+    // account deadline, nor a windowed limit that would answer for both.
+    if unexplained {
+        merged.reset_at_ms = None;
+        if merged
+            .rate_limit_reached_type
+            .is_some_and(|limit| limited_window(limit).is_some())
+        {
+            merged.rate_limit_reached_type = Some(RateLimitReachedType::AccountQuota);
+        }
     }
     for previous in &old.windows {
         let next = merged.windows.iter_mut().find(|w| same_window(previous, w));

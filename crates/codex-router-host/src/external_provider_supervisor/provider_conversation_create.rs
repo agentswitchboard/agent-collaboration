@@ -233,7 +233,7 @@ impl ExternalProviderSupervisor {
                             ConversationOperationFailureKind::Unavailable,
                             ConversationOperationFailureStage::Validation,
                             ProviderOperationEffect::None,
-                            &reason,
+                            &reason.to_string(),
                             request.operation_id.clone(),
                             None,
                         )
@@ -564,7 +564,7 @@ impl ExternalProviderSupervisor {
                             }
                         };
                         let completion = match claude_create {
-                            Some(create) => create.pin(&completion_inner, pin_operation, managed, completion).await,
+                            Some(create) => super::claude_create_settlement::settle_claude_create(&completion_inner, create, pin_operation, managed, completion).await,
                             None => completion,
                         };
                         let active_created_session = match &completion {

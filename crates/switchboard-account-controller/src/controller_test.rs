@@ -207,15 +207,25 @@ fn quota(used: u8) -> ProfileQuotaHealth {
         ..Default::default()
     }
 }
+fn clock() -> Arc<ManualClock> {
+    Arc::new(ManualClock::new(
+        chrono::DateTime::from_timestamp_millis(100).unwrap(),
+    ))
+}
 fn controller(
     ports: &Ports,
     initial_used: u8,
 ) -> AccountController<Ports, Ports, Ports, SixthHarness> {
+    controller_at(ports, initial_used, clock())
+}
+fn controller_at(
+    ports: &Ports,
+    initial_used: u8,
+    clock: Arc<ManualClock>,
+) -> AccountController<Ports, Ports, Ports, SixthHarness> {
     let state = ports.0.clone();
     AccountController::new(
-        Arc::new(ManualClock::new(
-            chrono::DateTime::from_timestamp_millis(100).unwrap(),
-        )),
+        clock,
         move || {
             if state.entropy_failure.load(Ordering::SeqCst) {
                 return Err(Error::Unavailable);
@@ -279,6 +289,12 @@ mod cache_warm_tests;
 
 #[path = "harness_binding_test.rs"]
 mod harness_binding_tests;
+
+#[path = "created_session_test.rs"]
+mod created_session_tests;
+
+#[path = "quota_history_test.rs"]
+mod quota_history_tests;
 
 #[tokio::test]
 async fn sixth_harness_balances_concurrent_creates_and_never_reselects_a_pin() {

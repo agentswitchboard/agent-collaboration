@@ -1,10 +1,9 @@
-//! Claude workers under managed accounts: the launch environment of each, the
-//! door epoch that ends when a worker retires, and the endpoint's usage feed that
-//! carries every session's rate-limit reports to its pinned profile's health.
+//! Claude under managed accounts at startup: the boot worker's launch environment,
+//! and the endpoint's usage feed that carries every session's rate-limit reports to
+//! its pinned profile's health.
 use crate::HarnessAccountsRuntime;
 use claude_account_adapter::ClaudeLaunchSpec;
 use std::{future::Future, sync::Arc};
-use switchboard_account_contracts::{AccountProfileId, DoorEpoch};
 use switchboard_session_events::{ProviderSessionEventHub, SessionUsageObserver};
 use tokio::{
     sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
@@ -33,36 +32,6 @@ pub(crate) async fn start_claude_under_account(
         return Err(error.to_string());
     }
     Ok(spec)
-}
-
-/// A confirmed worker door. When the worker retires (or the Host lets go of it),
-/// its epoch ends: the door turns unhealthy with backoff and every session on it
-/// must restore onto its pin.
-pub(crate) struct RetiringClaudeDoor {
-    accounts: Arc<HarnessAccountsRuntime>,
-    profile_id: AccountProfileId,
-    epoch: DoorEpoch,
-}
-
-impl RetiringClaudeDoor {
-    pub(crate) fn new(accounts: &Arc<HarnessAccountsRuntime>, spec: &ClaudeLaunchSpec) -> Self {
-        Self {
-            accounts: accounts.clone(),
-            profile_id: spec.profile_id,
-            epoch: spec.epoch,
-        }
-    }
-}
-
-impl Drop for RetiringClaudeDoor {
-    fn drop(&mut self) {
-        if let Err(error) = self
-            .accounts
-            .on_claude_door_crashed(self.profile_id, self.epoch)
-        {
-            tracing::warn!(%error, "could not retire the Claude worker's account epoch");
-        }
-    }
 }
 
 /// Passes the Claude endpoint's usage reports on without waiting: the hub calls

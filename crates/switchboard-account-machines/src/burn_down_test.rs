@@ -144,8 +144,10 @@ fn rate_only_deadlines_release_at_the_exact_injected_millisecond() {
             assert_eq!(rate_only_capacity(&quota, reset + 1), released);
             reach.mark("after");
             reach.mark(if spend { "spend" } else { "rate" });
-            quota.windows.push(window(300, 0, reset));
-            assert_eq!(rate_only_capacity(&quota, reset + 1), blocked);
+            // A used-up window blocks beside the deadline until its own, later reset.
+            quota.windows.push(window(300, 0, reset.saturating_add(1)));
+            assert_eq!(rate_only_capacity(&quota, reset), blocked);
+            assert!(rate_only_capacity(&quota, reset.saturating_add(1)).is_ok());
             reach.mark("windowed");
             quota.windows.clear();
             quota.reset_at_ms = None;

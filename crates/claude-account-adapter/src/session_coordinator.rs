@@ -3,7 +3,7 @@
 //! The Host only forwards these calls; it never sequences them itself.
 use crate::{
     ClaudeAccountAdapter, ClaudeAdapterError as Error, ClaudeCliPort, ClaudeDoorLifecycleOwner,
-    ClaudeEpochLivenessHandle, ClaudeLaunchSpec, parse_claude_rate_limit_info,
+    ClaudeEpochLivenessHandle, ClaudeLaunchSpec, ClaudeSessionFences, parse_claude_rate_limit_info,
     parse_claude_usage_update_rate_limit,
 };
 use router_clock::RuntimeClock;
@@ -23,6 +23,8 @@ use workspace_ids::{MachineId, SessionRef};
 /// The account controller's operations for one request: one requester, one harness
 /// scope. The coordinator sequences them; it never opens a store of its own.
 pub trait ClaudeSessionPool: Sync {
+    /// A selection for a session that does not exist yet, settled once.
+    type Pending: Send;
     type Guard: Send;
     type Error: From<Error> + Send;
     fn harness(&self) -> AccountHarnessKind;
@@ -50,14 +52,14 @@ pub trait ClaudeSessionPool: Sync {
     /// The profile a session the harness has not named yet will be created under.
     fn select_for_create(
         &self,
-    ) -> impl Future<Output = Result<(AccountProfileId, Self::Guard), Self::Error>> + Send;
-    /// Durably pin a session just created under `id`, which `guard` reserved.
+    ) -> impl Future<Output = Result<(AccountProfileId, Self::Pending), Self::Error>> + Send;
+    /// Durably pin a session just created on the selected profile's worker, spending
+    /// the selection: the profile it selected, and the session's active load.
     fn pin_created(
         &self,
         session: &SessionRef,
-        id: AccountProfileId,
-        guard: &Self::Guard,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+        pending: Self::Pending,
+    ) -> impl Future<Output = Result<(AccountProfileId, Self::Guard), Self::Error>> + Send;
 }
 
 /// One profile's observed quota with what it reaches: the pool whose exhaustion it
@@ -93,7 +95,7 @@ pub type PreparedClaudeSession<G> = (AccountProfileId, ClaudeLaunchSpec, G);
 pub struct ClaudeSessionCoordinator<C, V> {
     adapter: ClaudeAccountAdapter<C, V>,
     clock: Arc<dyn RuntimeClock>,
-    lifecycle: Mutex<ClaudeDoorLifecycleOwner>,
+    lifecycle: Arc<Mutex<ClaudeDoorLifecycleOwner>>,
 }
 
 impl<C, V> ClaudeSessionCoordinator<C, V>
@@ -108,13 +110,21 @@ where
     ) -> Self {
         Self {
             adapter,
-            lifecycle: Mutex::new(ClaudeDoorLifecycleOwner::new(clock.clone(), crash_backoff)),
+            lifecycle: Arc::new(Mutex::new(ClaudeDoorLifecycleOwner::new(
+                clock.clone(),
+                crash_backoff,
+            ))),
             clock,
         }
     }
 
     pub fn adapter(&self) -> &ClaudeAccountAdapter<C, V> {
         &self.adapter
+    }
+
+    /// The lifecycle as the managed pool fences sessions and workers through it.
+    pub fn fences(&self) -> Arc<dyn ClaudeSessionFences> {
+        self.lifecycle.clone()
     }
 
     fn lifecycle(&self) -> Result<MutexGuard<'_, ClaudeDoorLifecycleOwner>, Error> {
@@ -207,11 +217,11 @@ where
     }
 
     /// The profile a new session will be created under, chosen before the harness
-    /// names the session; the guard holds the reservation through the create.
+    /// names the session; the selection holds its load through the create.
     pub async fn select_for_create<P: ClaudeSessionPool>(
         &self,
         pool: &P,
-    ) -> Result<(AccountProfileId, P::Guard), P::Error> {
+    ) -> Result<(AccountProfileId, P::Pending), P::Error> {
         if pool.harness() != AccountHarnessKind::Claude {
             return Err(Error::WrongHarness.into());
         }
@@ -231,38 +241,40 @@ where
             .await?)
     }
 
-    /// A session the harness just created in this profile's worker: pinned durably
-    /// first, then live on the worker's epoch. It never moves to another profile.
+    /// A session the harness just created in the selected profile's worker: pinned
+    /// durably first, then live on the worker's epoch. It never moves to another
+    /// profile, and the returned guard is its active load.
     pub async fn pin_created_session<P: ClaudeSessionPool>(
         &self,
         pool: &P,
         session: &SessionRef,
-        (id, epoch): (AccountProfileId, DoorEpoch),
-        guard: &P::Guard,
-    ) -> Result<(), P::Error> {
-        pool.pin_created(session, id, guard).await?;
+        epoch: DoorEpoch,
+        pending: P::Pending,
+    ) -> Result<P::Guard, P::Error> {
+        let (id, guard) = pool.pin_created(session, pending).await?;
         self.lifecycle()?
             .attach_pinned_session(session.clone(), id, epoch)?;
-        Ok(())
+        Ok(guard)
     }
 
-    /// A prompt for a session pinned to `id`, on that profile's live worker. A
-    /// session the lifecycle has not seen since this Host started joins the
-    /// worker; one fenced by a crashed epoch stays refused.
-    pub fn admit_pinned_dispatch(
+    /// Admit work for a session live on `id`'s worker at `epoch`. An administrator
+    /// closing the profile stops its live sessions too.
+    pub async fn admit_pinned_dispatch<P: ClaudeSessionPool>(
         &self,
+        pool: &P,
         session: &SessionRef,
         id: AccountProfileId,
         epoch: DoorEpoch,
-    ) -> Result<(), Error> {
-        let mut lifecycle = self.lifecycle()?;
-        if lifecycle
-            .validate_prompt_dispatch(session, id, epoch)
-            .is_ok()
-        {
-            return Ok(());
+    ) -> Result<(), P::Error> {
+        match Self::managed_profile(pool, id).await?.admin_status {
+            ProfileAdminStatus::Enabled | ProfileAdminStatus::Draining => {}
+            status @ (ProfileAdminStatus::Disabled | ProfileAdminStatus::Retired) => {
+                return Err(Error::ProfileClosed { status }.into());
+            }
         }
-        lifecycle.attach_pinned_session(session.clone(), id, epoch)
+        Ok(self
+            .lifecycle()?
+            .validate_prompt_dispatch(session, id, epoch)?)
     }
 
     /// Every session a Claude worker holds or is starting, across profiles: who an

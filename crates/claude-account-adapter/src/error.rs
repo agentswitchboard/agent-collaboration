@@ -1,4 +1,6 @@
-use switchboard_account_contracts::{AccountProfileId, AdapterPortError, DoorEpoch};
+use switchboard_account_contracts::{
+    AccountProfileId, AdapterPortError, DoorEpoch, ProfileAdminStatus,
+};
 use switchboard_credential_custody::CustodyError;
 use workspace_ids::SessionRef;
 
@@ -61,6 +63,8 @@ pub enum ClaudeAdapterError {
     },
     #[error("Claude door unavailable")]
     DoorUnavailable,
+    #[error("the session's Claude profile is closed: {status:?}")]
+    ProfileClosed { status: ProfileAdminStatus },
     #[error("no enabled managed Claude profile this person may launch")]
     NoEligibleProfile,
     #[error("Claude profile filesystem operation failed")]
@@ -94,6 +98,7 @@ impl From<ClaudeAdapterError> for AdapterPortError {
             | E::PinnedSessionFenced { .. }
             | E::PinnedProfileMismatch { .. }
             | E::DoorUnavailable
+            | E::ProfileClosed { .. }
             | E::NoEligibleProfile
             | E::Io(_) => Self::Unavailable,
         }

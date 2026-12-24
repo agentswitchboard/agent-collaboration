@@ -12,6 +12,7 @@ mod cli_port;
 mod error;
 mod launch_spec;
 mod lifecycle;
+mod managed_pool;
 mod profile_directory;
 mod quota;
 mod runtime_rate_limit;
@@ -30,7 +31,13 @@ pub use launch_spec::{
     CommercialDeliveryKind, LAUNCH_ENV_ALLOWLIST, STRIPPED_LAUNCH_ENV, assert_no_bare_flag,
     filter_launch_allowlist,
 };
-pub use lifecycle::{ClaudeDoorLifecycleOwner, ClaudeEpochLivenessHandle, LaunchPurpose};
+pub use lifecycle::{
+    ClaudeDoorLifecycleOwner, ClaudeEpochLivenessHandle, ClaudeSessionFences, LaunchPurpose,
+};
+pub use managed_pool::{
+    ClaudeCreateTicket, ClaudeLoadTicket, ClaudeManagedAccounts, ClaudeManagedPool,
+    ClaudePoolError, ClaudePoolFuture, ClaudeWorkerDoor, ClaudeWorkerSpawner, StartedClaudeWorker,
+};
 pub use profile_directory::{ClaudeDirectoryLockGuard, ClaudeHomeManager, ClaudeProfileHome};
 pub use quota::{ClaudeRateLimitRejection, parse_claude_usage_json, rate_limit_health};
 pub(crate) use runtime_rate_limit::claude_model_limit_named;

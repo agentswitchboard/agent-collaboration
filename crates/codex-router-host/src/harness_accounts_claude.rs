@@ -16,7 +16,9 @@ use switchboard_account_contracts::{
     AccountRouterHookPort, DoorEpoch, ExhaustionScope, PersonId, ProfileQuotaHealth,
     QuotaUpdateKind, SessionPinStorePort,
 };
-use switchboard_account_controller::{AccountAdapterRegistry, PoolRequest, ReservationGuard};
+use switchboard_account_controller::{
+    AccountAdapterRegistry, PendingSessionReservation, PoolRequest, ReservationGuard,
+};
 use workspace_ids::SessionRef;
 
 type ClaudeLaunch = PreparedClaudeSession<ReservationGuard>;
@@ -29,6 +31,7 @@ struct SessionPool<'a, R, H> {
 impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> ClaudeSessionPool
     for SessionPool<'_, R, H>
 {
+    type Pending = PendingSessionReservation;
     type Guard = ReservationGuard;
     type Error = HarnessAccountsError;
     fn harness(&self) -> AccountHarnessKind {
@@ -79,24 +82,23 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> ClaudeSessionPool
     }
     async fn select_for_create(
         &self,
-    ) -> Result<(AccountProfileId, ReservationGuard), HarnessAccountsError> {
-        self.runtime
-            .controller()
-            .select_for_new_session(self.request)
-            .await
-            .map_err(|err| selection_refusal(self.request, err))
+    ) -> Result<(AccountProfileId, PendingSessionReservation), HarnessAccountsError> {
+        let controller = self.runtime.controller();
+        let selected = controller.select_for_new_session(self.request).await;
+        let pending = selected.map_err(|err| selection_refusal(self.request, err))?;
+        Ok((pending.profile_id(), pending))
     }
     async fn pin_created(
         &self,
         session: &SessionRef,
-        id: AccountProfileId,
-        guard: &ReservationGuard,
-    ) -> Result<(), HarnessAccountsError> {
-        Ok(self
-            .runtime
-            .controller()
-            .pin_created_session(self.request, session, id, guard)
-            .await?)
+        pending: PendingSessionReservation,
+    ) -> Result<(AccountProfileId, ReservationGuard), HarnessAccountsError> {
+        let id = pending.profile_id();
+        let controller = self.runtime.controller();
+        let guard = controller
+            .pin_created_session(self.request, session, pending)
+            .await?;
+        Ok((id, guard))
     }
 }
 
@@ -284,7 +286,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         &self,
         owner: &PersonId,
         model: Option<&str>,
-    ) -> Result<(AccountProfileId, ReservationGuard), HarnessAccountsError> {
+    ) -> Result<(AccountProfileId, PendingSessionReservation), HarnessAccountsError> {
         let create = self.owner_create(owner, model)?;
         let request = create.request();
         self.claude
@@ -305,34 +307,53 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .await
     }
 
-    /// Pin a session just created on the worker for `id` at `epoch`.
+    /// Pin a session just created on the selected profile's worker at `epoch`.
     pub async fn pin_created_claude_session(
         &self,
         owner: &PersonId,
         session: &SessionRef,
-        (id, epoch): (AccountProfileId, DoorEpoch),
-        guard: &ReservationGuard,
-    ) -> Result<(), HarnessAccountsError> {
+        epoch: DoorEpoch,
+        pending: PendingSessionReservation,
+    ) -> Result<ReservationGuard, HarnessAccountsError> {
         let create = self.owner_create(owner, None)?;
         let request = create.request();
         self.claude
             .pin_created_session(
                 &SessionPool::scoped(self, &request),
                 session,
-                (id, epoch),
-                guard,
+                epoch,
+                pending,
             )
             .await
     }
 
-    /// Admit work for a session pinned to `id`, on that profile's worker at `epoch`.
-    pub fn admit_claude_pinned_dispatch(
+    /// The profile a session is pinned to, checked by the controller as one that may
+    /// still serve it, with the load the session will hold.
+    pub async fn acquire_pinned_claude_session(
         &self,
+        owner: &PersonId,
+        session: &SessionRef,
+    ) -> Result<(AccountProfileId, ReservationGuard), HarnessAccountsError> {
+        let create = self.owner_create(owner, None)?;
+        let request = create.request();
+        SessionPool::scoped(self, &request)
+            .acquire_pin(session)
+            .await
+    }
+
+    /// Admit work for a session live on `id`'s worker at `epoch`.
+    pub async fn admit_claude_pinned_dispatch(
+        &self,
+        owner: &PersonId,
         session: &SessionRef,
         id: AccountProfileId,
         epoch: DoorEpoch,
-    ) -> Result<(), ClaudeAdapterError> {
-        self.claude.admit_pinned_dispatch(session, id, epoch)
+    ) -> Result<(), HarnessAccountsError> {
+        let create = self.owner_create(owner, None)?;
+        let request = create.request();
+        self.claude
+            .admit_pinned_dispatch(&SessionPool::scoped(self, &request), session, id, epoch)
+            .await
     }
 
     /// A usage report from `reporter`, a Claude session the owner's worker runs.

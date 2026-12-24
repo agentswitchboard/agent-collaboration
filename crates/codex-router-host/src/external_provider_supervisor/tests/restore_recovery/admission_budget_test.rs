@@ -454,6 +454,7 @@ async fn restore_refusal_with_terminal_held(fail_terminal: bool) {
         operation.clone(),
         record,
         provider_session_machines::session_lifecycle_machine::RestoreVia::Load,
+        None,
     )
     .await;
     let ProviderOperationCompletion::Failure(refusal) = &completion else {

@@ -150,39 +150,3 @@ async fn exhaustion_notices_skip_a_session_with_a_stray_pin() {
         .unwrap();
     assert_eq!(affected, vec![own]);
 }
-
-/// A session the harness names only after it was created is pinned to the profile
-/// chosen before the create, only on its own harness's endpoint, and never over a
-/// pin another profile already holds.
-#[tokio::test]
-async fn a_created_session_is_pinned_to_its_selected_profile_and_never_moved() {
-    let ports = Ports::default();
-    let ctrl = controller(&ports, 1);
-    let (person, codex) = scope(1);
-    let claude_scope = ExhaustionScope {
-        harness: Harness::Claude,
-        ..codex.clone()
-    };
-    let selected = add(&ports, &claude_scope, 4).await;
-    let other = add(&ports, &claude_scope, 5).await;
-    let request = personal_pool(&person, &claude_scope);
-    let (id, guard) = ctrl.select_for_new_session(&request).await.unwrap();
-    assert!(id == selected || id == other);
-    let codex_session = session(&codex, "codex-one");
-    assert!(refused_as_wrong_harness(
-        ctrl.pin_created_session(&request, &codex_session, id, &guard)
-            .await
-    ));
-    assert_eq!(ports.pinned_profile(&codex_session).await.unwrap(), None);
-    let created = claude_session(&ports, &codex, "claude-created");
-    ctrl.pin_created_session(&request, &created, id, &guard)
-        .await
-        .unwrap();
-    assert_eq!(ports.pinned_profile(&created).await.unwrap(), Some(id));
-    let elsewhere = if id == selected { other } else { selected };
-    assert!(refused_as_wrong_harness(
-        ctrl.pin_created_session(&request, &created, elsewhere, &guard)
-            .await
-    ));
-    assert_eq!(ports.pinned_profile(&created).await.unwrap(), Some(id));
-}

@@ -1,6 +1,7 @@
 use crate::{
     exhaustion_episodes::ExhaustionEpisodeTracker,
     pool::{AccountAdapterRegistry, PoolRequest, RuntimeStatus, loads},
+    session_reservation::{Balancer, PendingSessionReservation, ReservationGuard, SharedBalancer},
 };
 use router_clock::RuntimeClock;
 use std::{
@@ -10,15 +11,15 @@ use std::{
 use switchboard_account_contracts::{
     AccountProfileId, AccountProfileStorePort, AccountRouterHookEvent as Event,
     AccountRouterHookEventId, AccountRouterHookPort, AdapterPortError, ExhaustionEpisodeId,
-    ExhaustionScope, InvalidWeeklyQuotaFloor, ObservationId, ProfileAdminStatus,
-    ProfileQuotaHealth, QuotaRunRateObservation, QuotaUpdateKind, ReservationId,
-    SessionPinStorePort, WeeklyQuotaFloorBps,
+    InvalidWeeklyQuotaFloor, ObservationId, ProfileAdminStatus, ProfileQuotaHealth,
+    QuotaRunRateObservation, QuotaUpdateKind, ReservationId, SessionPinStorePort,
+    WeeklyQuotaFloorBps,
 };
 use switchboard_account_machines::{
     AccountHealth, AccountHealthAndSelectionMachine, AccountHealthEffect, HealthEvent,
-    PinnedProfileError, PrincipalHealth, QuotaRunRateEstimator, ReservationBook,
-    SelectionCandidate, SelectionError, WeightedDeficitSelector, acquire_pinned_profile,
-    quota_capacity, select_for_new_session, time_left,
+    PinnedProfileError, PrincipalHealth, QuotaRunRateEstimator, SelectionCandidate, SelectionError,
+    WeightedDeficitSelector, acquire_pinned_profile, quota_capacity, select_for_new_session,
+    time_left,
 };
 use workspace_ids::SessionRef;
 
@@ -38,26 +39,13 @@ pub enum ControllerError {
     Stale,
 }
 
-#[derive(Default)]
-struct Balancer {
-    book: ReservationBook,
-    selectors: BTreeMap<ExhaustionScope, WeightedDeficitSelector>,
-}
-type SharedBalancer = Arc<Mutex<Balancer>>;
-
-#[must_use = "hold the reservation while the session is active"]
-pub struct ReservationGuard {
-    balancer: SharedBalancer,
-    id: Option<ReservationId>,
-}
-impl Drop for ReservationGuard {
-    fn drop(&mut self) {
-        if let Some(id) = self.id
-            && let Ok(mut balancer) = self.balancer.lock()
-        {
-            balancer.book.release(id);
-        }
-    }
+/// A reserved choice, the pool it was made from, and the pool's choice before it.
+struct Selected {
+    id: AccountProfileId,
+    guard: ReservationGuard,
+    previous: Option<AccountProfileId>,
+    pool: Vec<SelectionCandidate>,
+    now: i64,
 }
 
 pub struct AccountController<Store, Pins, Hooks, Adapters> {
@@ -370,7 +358,13 @@ impl<
         if let Some(pin) = self.harness_pin(session).await? {
             return self.acquire(request, session, pin, is_load_bearing).await;
         }
-        let (id, guard, pool, now) = self.select_reserved(request, is_load_bearing).await?;
+        let Selected {
+            id,
+            guard,
+            pool,
+            now,
+            previous: _,
+        } = self.select_reserved(request, is_load_bearing).await?;
         let winner = self.pins.pin_if_absent(session, id).await?;
         if winner != id {
             // A competing writer won: its profile must also run this session's harness.
@@ -390,25 +384,40 @@ impl<
             .filter(|c| request.health(c, now).is_ok())
             .count();
         let _ = self.emit_recovery_if_exhausted(request, healthy, now).await;
-        if winner == id
-            && let Some(from) = previous
+        if winner == id {
+            self.emit_failover(request, &pool, previous, id, now).await;
+        }
+        Ok(result)
+    }
+
+    /// New sessions stopped going to `from` because it cannot serve them.
+    async fn emit_failover(
+        &self,
+        request: &PoolRequest<'_>,
+        pool: &[SelectionCandidate],
+        from: Option<AccountProfileId>,
+        to: AccountProfileId,
+        now: i64,
+    ) {
+        if let Some(from) = from
             && let Some(old) = pool.iter().find(|c| c.profile_id == from)
             && let Err(reason) = request.health(old, now)
+            && let Ok(event_id) = self.event_id(now)
         {
+            // A failed notice never undoes the selection.
             let _ = self
                 .hooks
                 .emit(Event::AccountFailoverTriggered {
-                    event_id: self.event_id(now)?,
+                    event_id,
                     harness: request.scope.harness,
                     from_profile_id: from,
-                    to_profile_id: id,
+                    to_profile_id: to,
                     reason,
-                    load_snapshot: loads(&pool),
+                    load_snapshot: loads(pool),
                     observed_at_ms: now,
                 })
                 .await;
         }
-        Ok(result)
     }
 
     /// Choose and reserve a healthy profile. Selection and reservation share one
@@ -417,15 +426,7 @@ impl<
         &self,
         request: &PoolRequest<'_>,
         is_load_bearing: bool,
-    ) -> Result<
-        (
-            AccountProfileId,
-            ReservationGuard,
-            Vec<SelectionCandidate>,
-            i64,
-        ),
-        ControllerError,
-    > {
+    ) -> Result<Selected, ControllerError> {
         let now = self.now();
         let mut pool = self.pool(request, now).await?;
         let selected = {
@@ -445,12 +446,26 @@ impl<
                 request.limit_id,
                 selector,
             ) {
-                Ok(id) => Ok((id, self.reserve(&mut balancer, id, now, is_load_bearing)?)),
+                Ok(id) => {
+                    let guard = self.reserve(&mut balancer, id, now, is_load_bearing)?;
+                    let previous = if is_load_bearing {
+                        balancer.last_selected.insert(request.scope.clone(), id)
+                    } else {
+                        None
+                    };
+                    Ok((id, guard, previous))
+                }
                 Err(error) => Err(error),
             }
         };
         match selected {
-            Ok((id, guard)) => Ok((id, guard, pool, now)),
+            Ok((id, guard, previous)) => Ok(Selected {
+                id,
+                guard,
+                previous,
+                pool,
+                now,
+            }),
             Err(error) => {
                 // A failed notice must preserve the selection refusal and its reset details.
                 let _ = self.exhausted(request, &pool, &error, now).await;
@@ -460,44 +475,65 @@ impl<
     }
 
     /// The profile a session the harness has not named yet will be created under.
-    /// The reservation holds the choice until `pin_created_session` records it.
+    /// The returned selection reserves its load until it is settled or dropped.
     pub async fn select_for_new_session(
         &self,
         request: &PoolRequest<'_>,
-    ) -> Result<(AccountProfileId, ReservationGuard), ControllerError> {
+    ) -> Result<PendingSessionReservation, ControllerError> {
         if !request.authorized() {
             return Err(ControllerError::OutsideScope);
         }
-        let (id, guard, pool, now) = self.select_reserved(request, true).await?;
+        let selected = self.select_reserved(request, true).await?;
+        let (pool, now) = (&selected.pool, selected.now);
         let healthy = pool
             .iter()
             .filter(|c| request.health(c, now).is_ok())
             .count();
         let _ = self.emit_recovery_if_exhausted(request, healthy, now).await;
-        Ok((id, guard))
+        self.emit_failover(request, pool, selected.previous, selected.id, now)
+            .await;
+        Ok(PendingSessionReservation {
+            scope: request.scope.clone(),
+            requester: request.requester.clone(),
+            profile_id: selected.id,
+            guard: selected.guard,
+        })
     }
 
-    /// Pin a session just created under `id`, the profile `select_for_new_session`
-    /// reserved. The session must run this pool's harness, and no other profile may
-    /// already hold it: a created session never moves.
+    /// Pin a session just created on the selected profile's worker, spending the
+    /// selection. The returned guard is the session's active load: hold it for as
+    /// long as the session lives. Refused, with the reserved load released, unless
+    /// this controller selected it for the same pool and person, the session runs
+    /// the pool's harness, the profile still belongs to the pool, and no other
+    /// profile already holds the session: a created session never moves.
     pub async fn pin_created_session(
         &self,
         request: &PoolRequest<'_>,
         session: &SessionRef,
-        id: AccountProfileId,
-        guard: &ReservationGuard,
-    ) -> Result<(), ControllerError> {
-        if session.machine_id != request.scope.machine_id || !request.authorized() {
+        pending: PendingSessionReservation,
+    ) -> Result<ReservationGuard, ControllerError> {
+        if session.machine_id != request.scope.machine_id
+            || !request.authorized()
+            || !pending.belongs_to(&self.balancer)
+            || pending.scope != *request.scope
+            || pending.requester != *request.requester
+        {
             return Err(ControllerError::OutsideScope);
         }
         self.require_session_harness(session, request.scope.harness)
             .await?;
-        self.require_profile_harness(id, request.scope.harness)
-            .await?;
+        let id = pending.profile_id;
+        self.store
+            .load_profile(id)
+            .await?
+            .filter(|profile| request.allows(profile))
+            .ok_or(ControllerError::OutsideScope)?;
         if self.pins.pin_if_absent(session, id).await? != id {
             return Err(AdapterPortError::NotSupported.into());
         }
-        self.activate(guard)
+        let guard = pending.guard;
+        self.activate(&guard)?;
+        Ok(guard)
     }
 
     pub async fn acquire_pinned_session(

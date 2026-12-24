@@ -1,3 +1,4 @@
+use crate::account_block::{AccountBlock, account_block};
 use crate::run_rate::{HOUR_MS, QuotaRunRateEstimate};
 use std::collections::BTreeMap;
 use switchboard_account_contracts::{
@@ -25,49 +26,15 @@ pub struct BurnDown {
     pub weight: u32,
 }
 
-/// A block that came only from timed windows ends once every window has reset:
-/// either the provider named a window limit, or no limit was named, ordinary
-/// usage was never refused on its own and a window ran out. An independent
-/// ordinary-usage refusal, an account-wide limit, spend control and any window
-/// without a reset time stay blocked until the provider reports otherwise.
-fn window_block_has_elapsed(quota: &ProfileQuotaHealth, now_ms: i64) -> bool {
-    let window_limit = match quota.rate_limit_reached_type {
-        Some(
-            RateLimitReachedType::ShortWindow
-            | RateLimitReachedType::WeeklyWindow
-            | RateLimitReachedType::RollingWindow,
-        ) => true,
-        None => {
-            quota.ordinary_usage_allowed != Some(false)
-                && quota.windows.iter().any(QuotaWindow::exhausted)
-        }
-        Some(
-            RateLimitReachedType::SpendLimit
-            | RateLimitReachedType::ModelBucket
-            | RateLimitReachedType::AccountQuota,
-        ) => false,
-    };
-    window_limit
-        && quota.spend_control_reached != Some(true)
-        && !quota.windows.is_empty()
-        && quota
-            .windows
-            .iter()
-            .all(|w| w.resets_at_ms.is_some_and(|at| now_ms >= at))
-}
-
 /// Window exhaustion can switch the source of capacity. Account-wide limits cannot.
 pub(crate) fn uses_credit_reserve(
     quota: &ProfileQuotaHealth,
     floor: Option<WeeklyQuotaFloorBps>,
     now_ms: i64,
 ) -> Result<bool, Reason> {
-    // A windowless provider supplies its own retry deadline. A windowed block that
-    // came only from timed windows ends once every window has reset.
-    if (quota.windows.is_empty() && quota.reset_at_ms.is_some_and(|at| now_ms >= at))
-        || window_block_has_elapsed(quota, now_ms)
-    {
-        return Ok(false);
+    match account_block(quota) {
+        AccountBlock::Until(deadline) if now_ms >= deadline => return Ok(false),
+        AccountBlock::Open | AccountBlock::Until(_) | AccountBlock::Untimed => {}
     }
     if quota.ordinary_usage_allowed == Some(false) {
         return Err(Reason::OrdinaryUsageDisallowed);
