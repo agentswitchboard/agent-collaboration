@@ -32,6 +32,10 @@
 # certificate) it warns and runs the build linker-signed.
 set -euo pipefail
 
+# Descriptor 9 belongs to the runner. No launch inherits it, even when
+# the caller supplied it and the verified list lets us skip locking.
+exec 9>&-
+
 if [[ "$(uname -s)" != Darwin ]]; then
   if [[ "${1:-}" == --sign-only ]]; then
     exit 0
@@ -69,7 +73,7 @@ sweep_listing=""
 sweep_verified=""
 remove_private_copy() {
   if [[ -n "$signed_copy" ]]; then
-    rm -f -- "$signed_copy"
+    rm -f -- "$signed_copy" "$signed_copy.cstemp"
     signed_copy=""
   fi
 }
@@ -125,20 +129,16 @@ has_debug_identity() {
     codesign --verify "$1" 2>/dev/null
 }
 
-sign_with_debug_identity() {
+prepare_signed_copy() {
   local executable="$1"
   local debug_identifier="$2"
   local signing_identity signing_output
 
-  if has_debug_identity "${executable}" "${debug_identifier}"; then
-    return 0
-  fi
-
-  # SIGKILL can leave a partial copy. Without the lock another signer
-  # might still be using it, so only clean up under the profile lock.
+  # SIGKILL can leave the copy, codesign's output, or both. Without
+  # the lock another signer might still be writing them.
   if [[ "$profile_locked" == true ]]; then
     local leftover
-    for leftover in "${executable}".signing.??????; do
+    for leftover in "${executable}".signing.?????? "${executable}".signing.??????.cstemp; do
       if [[ -f "$leftover" && ! -L "$leftover" ]]; then
         rm -f -- "$leftover"
       fi
@@ -179,11 +179,6 @@ sign_with_debug_identity() {
     warn_unsigned "${executable}" "codesign failed: ${signing_output}"
     return 0
   fi
-  if ! signing_output="$(mv -f "${signed_copy}" "${executable}" 2>&1)"; then
-    remove_private_copy
-    warn_unsigned "${executable}" "could not install the signed copy: ${signing_output}"
-  fi
-  signed_copy=""
 }
 
 # Bin targets sit directly in the profile directory; test binaries in its
@@ -208,6 +203,51 @@ file_identity() {
   else
     stat -L -f '%i:%Fc' "$1"
   fi
+}
+
+sign_with_debug_identity() {
+  local executable="$1" debug_identifier="$2"
+  local identity current attempt signing_output signature_valid
+  for ((attempt=1; attempt<=3; attempt++)); do
+    identity="$(file_identity "$executable")"
+    signature_valid=true
+    if ! has_debug_identity "$executable" "$debug_identifier"; then
+      prepare_signed_copy "$executable" "$debug_identifier"
+      # GitHub Actions may continue after a warning, without a verified entry.
+      if [[ -z "$signed_copy" ]]; then return 0; fi
+
+      # Cargo does not take the signing lock. Discard a stale copy if a
+      # build landed during signing. A build can still land in the small
+      # gap between this last comparison and the atomic rename.
+      current="$(file_identity "$executable")"
+      if [[ "$current" != "$identity" ]]; then
+        remove_private_copy
+        continue
+      fi
+      if ! signing_output="$(mv -f "$signed_copy" "$executable" 2>&1)"; then
+        remove_private_copy
+        warn_unsigned "$executable" "could not install the signed copy: $signing_output"
+        return 0
+      fi
+      signed_copy=""
+      identity="$(file_identity "$executable")"
+      has_debug_identity "$executable" "$debug_identifier" || signature_valid=false
+    fi
+
+    # A rebuild during verification invalidates either result. Check the
+    # replacement before refusing the launch or recording a verified file.
+    current="$(file_identity "$executable")"
+    if [[ "$current" != "$identity" ]]; then continue; fi
+    if [[ "$signature_valid" == false ]]; then
+      warn_unsigned "$executable" "installed program failed signature verification"
+      return 0
+    fi
+    if [[ -n "$sweep_verified" ]]; then
+      printf 'runtime-hard-kill:%s %s\n' "$identity" "$executable" >> "$sweep_verified"
+    fi
+    return 0
+  done
+  warn_unsigned "$executable" "program kept changing during signing or verification"
 }
 
 list_profile_programs() {
@@ -285,9 +325,6 @@ sign_profile_bins() {
       continue
     fi
     sign_with_debug_identity "${candidate}" "$(debug_identifier_for "${candidate}")"
-    if has_debug_identity "${candidate}" "$(debug_identifier_for "${candidate}")"; then
-      echo "runtime-hard-kill:$(file_identity "${candidate}") ${candidate}" >> "${sweep_verified}"
-    fi
   done < "${sweep_listing}"
   keep_unlisted_programs "$verified"
   mv -f "${sweep_verified}" "${verified}"

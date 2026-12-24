@@ -73,6 +73,7 @@ case "$1" in
     done
     [[ "$options" == runtime,hard,kill ]] || { echo 'missing --options runtime,hard,kill' >&2; exit 20; }
     if [[ -n "${FAKE_HOLD_SIGNING:-}" ]]; then
+      printf 'partial signature\n' > "$file.cstemp"
       echo "$file" >&6
       read -r _ <&7
       exit 21
@@ -459,6 +460,7 @@ for unavailable in utility file; do
   mkdir "$fallback"
   make_executable "$fallback/tool"
   echo active > "$fallback/tool.signing.abc123"
+  echo writing > "$fallback/tool.signing.abc123.cstemp"
   if [[ "$unavailable" == utility ]]; then
     output="$(FIXTURE_LOCKF="$fixture_root/absent" "$fixture_runner" "$fallback/tool")"
   else
@@ -468,6 +470,7 @@ for unavailable in utility file; do
   [[ "$output" == 'ran tool' ]]
   grep -q '^# SIGNED ' "$fallback/tool"
   grep -qx active "$fallback/tool.signing.abc123"
+  grep -qx writing "$fallback/tool.signing.abc123.cstemp"
 done
 
 # 20. Launching one test must not evict the other test from the same profile.
@@ -518,4 +521,156 @@ fi
 : > "$FAKE_CHECK_LOG"
 [[ "$("$runner" "$first")" == 'ran first test' ]]
 [[ ! -s "$FAKE_CHECK_LOG" ]]
+
+# 23. Replace the program as verification finishes. Keep new builds off
+# the scan until the wrapper installs them.
+swap_root="$(cd "$fixture_root" && pwd)/replacements"
+mkdir -p "$swap_root/bin" "$swap_root/profile/deps"
+program="$swap_root/profile/deps/program"
+list="$swap_root/profile/.debug-signing-verified"
+cat > "$swap_root/bin/codesign" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+"$ORIGINAL_CODESIGN" "$@"
+if [[ "$1" == "$SWAP_STEP" && ( "$1" == --force || "$2" == "$SWAP_PROGRAM" ) ]]; then
+  for replacement in "$SWAP_ROOT"/new-*; do
+    if [[ -f "$replacement" ]]; then
+      mv -f "$replacement" "$SWAP_PROGRAM"
+      break
+    fi
+  done
+  if [[ "$1" == --verify && -f "$SWAP_ROOT/fail-once" ]]; then
+    rm -f "$SWAP_ROOT/fail-once"
+    exit 1
+  fi
+fi
+EOF
+chmod +x "$swap_root/bin/codesign"
+run_during_rebuild() {
+  ORIGINAL_CODESIGN="$fake_tools/codesign" SWAP_STEP="$1" SWAP_ROOT="$swap_root" \
+    SWAP_PROGRAM="$program" PATH="$swap_root/bin:$PATH" "$runner" "${2:-$program}"
+}
+make_executable "$program"
+# Check the signature and the sole list entry at launch, before any later
+# invocation could repair an unsigned or incorrectly recorded replacement.
+cat > "$swap_root/new-1" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+if ! grep -Fqx '# SIGNED dev.shravansunder.test.program' "$0"; then
+  echo "ran the unsigned replacement" >&2
+  exit 1
+fi
+if stat --version > /dev/null 2>&1; then
+  identity="$(stat -L -c '%i:%z' "$0")"
+else
+  identity="$(stat -L -f '%i:%Fc' "$0")"
+fi
+[[ "$(cat "$SWAP_ROOT/profile/.debug-signing-verified")" == "runtime-hard-kill:$identity $0" ]]
+echo ran new-1
+EOF
+chmod +x "$swap_root/new-1"
+: > "$FAKE_CHECK_LOG"
+: > "$FAKE_SIGN_LOG"
+output="$(run_during_rebuild --verify)"
+[[ "$output" == 'ran new-1' && ! -e "$swap_root/new-1" ]]
+[[ "$(grep -Fxc -- "--verify $program" "$FAKE_CHECK_LOG")" == 2 ]]
+[[ "$(grep -Fxc 'dev.shravansunder.test.program' "$FAKE_SIGN_LOG")" == 2 ]]
+
+# 23b. Even a failed installed check is superseded by a new build. A
+# changing bin in the profile must not prevent a different test starting.
+requested="$swap_root/profile/deps/requested"
+make_executable "$requested"
+program="$swap_root/profile/neighbor"
+make_executable "$program"
+make_executable "$swap_root/new-neighbor"
+: > "$swap_root/fail-once"
+: > "$FAKE_CHECK_LOG"
+output="$(run_during_rebuild --verify "$requested")"
+[[ "$output" == 'ran requested' && ! -e "$swap_root/fail-once" ]]
+grep -Fqx 'echo ran new-neighbor' "$program"
+grep -Fqx '# SIGNED dev.shravansunder.test.neighbor' "$program"
+[[ "$(grep -Fxc -- "--verify $program" "$FAKE_CHECK_LOG")" == 2 ]]
+grep -Fq -- " $program" "$list"
+
+# 23c. Without a replacement the failed installed check is final.
+make_executable "$program"
+: > "$swap_root/fail-once"
+: > "$FAKE_CHECK_LOG"
+if run_during_rebuild --verify "$requested" > "$fixture_root/swap.out" 2> "$fixture_root/swap.err"; then
+  echo "ignored an invalid signature on the unchanged program" >&2
+  exit 1
+fi
+[[ ! -s "$fixture_root/swap.out" ]]
+grep -Fq 'neighbor: installed program failed signature verification' "$fixture_root/swap.err"
+[[ "$(grep -Fxc -- "--verify $program" "$FAKE_CHECK_LOG")" == 1 ]]
+
+# 24. A build arriving during signing wins. A third consecutive change
+# is a refusal and must leave that third build intact.
+program="$swap_root/profile/deps/program"
+make_executable "$program"
+make_executable "$swap_root/new-2"
+: > "$FAKE_SIGN_LOG"
+[[ "$(run_during_rebuild --force)" == 'ran new-2' ]]
+[[ "$(wc -l < "$FAKE_SIGN_LOG")" -eq 2 ]]
+grep -qx '# SIGNED dev.shravansunder.test.program' "$program"
+make_executable "$program"
+for build in 3 4 5; do make_executable "$swap_root/new-$build"; done
+: > "$FAKE_SIGN_LOG"
+if run_during_rebuild --force > "$fixture_root/swaps.out" 2> "$fixture_root/swaps.err"; then
+  echo "ran after three builds replaced the program during signing" >&2
+  exit 1
+fi
+[[ ! -s "$fixture_root/swaps.out" && "$(wc -l < "$FAKE_SIGN_LOG")" -eq 3 ]]
+grep -Fq 'refusing to run unsigned program: program kept changing' "$fixture_root/swaps.err"
+[[ "$(tail -1 "$program")" == 'echo ran new-5' ]]
+if compgen -G "$program.signing.*" > /dev/null; then exit 1; fi
+
+# 25. The program inherits no descriptor 9 on either a cold or a warm launch.
+descriptor="$live/deps/descriptor"
+cat > "$descriptor" <<'EOF'
+#!/usr/bin/env bash
+if [[ -e /dev/fd/9 ]]; then exit 23; fi
+echo closed
+EOF
+chmod +x "$descriptor"
+[[ "$("$runner" "$descriptor" 9>>"$fixture_root/inherited")" == closed ]]
+: > "$FAKE_CHECK_LOG"
+[[ "$("$runner" "$descriptor" 9>>"$fixture_root/inherited")" == closed ]]
+[[ ! -s "$FAKE_CHECK_LOG" ]]
+
+# A background suite can inherit an ignored SIGINT that its children cannot
+# trap. Probe in a child before waiting for the signing job to exit on INT.
+if ! "$BASH" -c 'trap "exit 0" INT; kill -INT "$$"; exit 1'; then
+  echo "SIGINT is ignored. Run the signing runner suite in the foreground." >&2
+  exit 1
+fi
+
+# 26. Interrupt the entire signing job after codesign has opened its own
+# temporary output. Job control gives this child a separate process group.
+exec 6<>"$fixture_root/ready" 7<>"$fixture_root/resume"
+for signal in TERM INT HUP KILL; do
+  make_executable "$interrupted"
+  set -m
+  FAKE_HOLD_SIGNING=1 "$runner" --sign-only "$interrupted" 2> "$fixture_root/group.err" &
+  signer=$!
+  set +m
+  IFS= read -r private_copy <&6
+  [[ "$private_copy" == "$interrupted".signing.?????? && -s "$private_copy.cstemp" ]]
+  kill -s "$signal" -- "-$signer"
+  status=0
+  wait "$signer" 2>/dev/null || status=$?
+  case "$signal" in
+    TERM) [[ "$status" == 143 ]] ;;
+    INT)  [[ "$status" == 130 ]] ;;
+    HUP)  [[ "$status" == 129 ]] ;;
+    KILL)
+      [[ "$status" == 137 && -e "$private_copy.cstemp" ]]
+      "$runner" --sign-only "$interrupted"
+      grep -q '^# SIGNED ' "$interrupted"
+      ;;
+  esac
+  [[ ! -e "$private_copy" && ! -e "$private_copy.cstemp" ]]
+  echo "$signal group: exit $status, no signing files left"
+done
+exec 6>&- 7>&-
 echo "cargo debug signing runner: all checks passed"
