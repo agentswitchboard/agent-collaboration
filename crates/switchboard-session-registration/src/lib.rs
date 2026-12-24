@@ -43,6 +43,7 @@ mod interactive_session_credentials;
 mod live_save_resolution;
 mod local_approval_records;
 pub mod managed_codex_lifecycle;
+mod manual_title_ownership;
 mod pending_admission_claimer;
 mod pending_admission_queue;
 pub use pending_admission_claimer::{
@@ -84,6 +85,7 @@ pub use interactive_session_credentials::{
     StoredInteractiveSessions, UnknownInteractiveHarness,
 };
 use local_approval_records::LocalApprovalRecordCache;
+pub use manual_title_ownership::{ManualTitleCheck, ManualTitleCheckError, ManualTitleOwnership};
 pub use registration_state::RegistrationFailure;
 use registration_state::{RegistrationAttempt, StartupReadCustody};
 pub use remote_create_registration::{

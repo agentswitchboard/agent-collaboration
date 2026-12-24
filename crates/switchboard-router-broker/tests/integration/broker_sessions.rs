@@ -1,5 +1,7 @@
 mod binding_feed;
 mod binding_stores;
+mod local_enrollment;
+mod owner_sign_in;
 
 use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -7,6 +9,7 @@ use central_link_protocol::ticket_authority_feed::{
     AuthorityDelta, AuthorityFloor, RevocationPush, RevocationSyncChunk, RevocationSyncReady,
     TicketAuthorityFeedFrame as Upstream, TicketAuthorityRefusal,
 };
+use owner_sign_in::TestSignIn;
 use router_clock::ManualClock;
 use std::{
     fs,
@@ -28,7 +31,7 @@ use switchboard_router_broker::{
         read_feed, read_secret_frame, write_control,
     },
     daemon_peer_registry::DaemonPeerRegistry,
-    person_mint::{MintFuture, PersonMintPort, PersonMintService},
+    person_mint::PersonMintService,
     session_binding::SessionBindingHub,
 };
 use switchboard_session_read_service::RevocationGate;
@@ -64,31 +67,6 @@ fn decode_nonce(hex: &str) -> [u8; 32] {
 
 fn machine() -> Uuid {
     MACHINE.parse().unwrap()
-}
-
-struct TestSignIn {
-    available: bool,
-}
-impl PersonMintPort for TestSignIn {
-    fn mint_fresh<'a>(
-        &'a self,
-        target: &'a workspace_ids::MachineId,
-        _: router_clock::ClockInstant,
-    ) -> MintFuture<'a> {
-        Box::pin(async move {
-            if !self.available {
-                return Err(MintRefusalReason::ProviderUnavailable);
-            }
-            Ok(central_person_link_client::GatewayUpgrade {
-                bearer: zeroize::Zeroizing::new("signed.fixture.bearer".into()),
-                url: format!("wss://central.example/v1/organizations/{ORG}/ws/cli"),
-                organization_id: ORG.parse().unwrap(),
-                person_id: PERSON.parse().unwrap(),
-                target_machine_id: target.as_str().parse().unwrap(),
-                jti: LOCAL.parse().unwrap(),
-            })
-        })
-    }
 }
 
 struct Pair {
@@ -145,6 +123,7 @@ impl Pair {
                     clock.clone(),
                 )),
                 bindings.clone(),
+                local_enrollment::enrolled_mac(),
             )
             .unwrap();
             for name in ["mint.sock", "broker.sock"] {

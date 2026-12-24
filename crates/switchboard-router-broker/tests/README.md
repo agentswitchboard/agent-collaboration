@@ -2,6 +2,8 @@ Run `cargo nextest run -p switchboard-router-broker --features fixture-broker` o
 
 The binding feed tests subscribe over a real Unix socket. They check committed attachment changes and scope-only changes separately. The hub history campaign needs `sqlite3` on PATH to corrupt and repair a temporary credential outside the store's commit signal. It drives retries with the registry's `ManualClock` and checks the revision on each new subscription.
 
-The seven `seam*` and `pop-*` files in `golden/` are the Rev 3 TUI broker vectors. Unit tests check exact JSON bytes including the newline, the transcript and the known-good signature. Hegel campaigns exercise scoped handoff, overflow, proof binding, replacement and renewal on an injected clock.
+The enrollment description tests ask both sockets as each role. A gateway and a daemon are told exactly this Mac's enrollment, without a Person link when it has no Central target, and the connection then ends; the mint socket, any other role and any other protocol version get no byte back.
+
+The `seam4*` files in `golden/` are the enrollment description's exact JSON. The other seven `seam*` and `pop-*` files in `golden/` are the Rev 3 TUI broker vectors. Unit tests check exact JSON bytes including the newline, the transcript and the known-good signature. Hegel campaigns exercise scoped handoff, overflow, proof binding, replacement and renewal on an injected clock.
 
 The release trust cases compile small Unix-socket peers, embed an `Info.plist` with `-sectcreate,__TEXT,__info_plist`, sign them with the Developer ID and connect them to a real listener. `MacOsPeerAuthenticator::for_release()` must accept a gateway and a daemon at their own minimum versions and refuse peers below the floor, without a sealed version, linker-signed only, or signed under another identifier. They need `/usr/bin/clang` and a Developer ID identity for team `974QD84WVC`.

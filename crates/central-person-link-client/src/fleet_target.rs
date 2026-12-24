@@ -99,6 +99,19 @@ impl FleetTarget {
         )
     }
 
+    /// Where this organization's Person link opens at Central. Always `wss`: the target's
+    /// Central origin is https alone.
+    #[must_use]
+    pub fn person_link_url(&self) -> Option<Url> {
+        let mut url = self.central_public_origin.clone();
+        url.set_scheme("wss").ok()?;
+        url.set_path(&format!(
+            "/v1/organizations/{}/ws/cli",
+            self.organization.as_str()
+        ));
+        Some(url)
+    }
+
     pub(crate) fn client_id(&self) -> &str {
         &self.client_id
     }

@@ -10,7 +10,7 @@
 use switchboard_session_calls::{CommandEnding, ForkedSession};
 use switchboard_session_log::{
     CommandEndOutcome, CommandEvent, CommandReceipt, ReceiptAction, SessionLogEventPayload,
-    SessionLogKey, SessionLogSessionInput,
+    SessionLogKey, SessionLogSessionInput, validate_session_title,
 };
 use switchboard_session_payloads::{CommandRefusalCode, ItemId, Sha256Hex};
 
@@ -32,6 +32,17 @@ impl CommandCore {
             // An empty title would be made up automatically (R75).
             return self
                 .refuse(admitted, request_id, digest, CommandRefusalCode::EmptyTitle)
+                .await;
+        }
+        if validate_session_title(title).is_err() {
+            // Central's list could never take it, so its publish would be retried for ever.
+            return self
+                .refuse(
+                    admitted,
+                    request_id,
+                    digest,
+                    CommandRefusalCode::ContentUnsupported,
+                )
                 .await;
         }
         // Check 2 (R70): a rename that waited behind another command is checked again.

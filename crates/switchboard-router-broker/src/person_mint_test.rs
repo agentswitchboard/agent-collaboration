@@ -255,6 +255,81 @@ async fn upstream_rate_limit_cools_down_all_targets_for_ten_seconds() {
     assert!(service.charge(id(89)).is_ok());
 }
 
+/// Wrong behavior rejected: a local peer is told another enrollment's Central, or none for
+/// this enrollment's own target.
+#[test]
+fn the_person_link_url_is_known_only_from_this_enrollments_target() {
+    const ISSUER: &str = "https://signin.example.invalid";
+    let target = |organization: Uuid, issuer: &str, origin: &str| {
+        serde_json::json!({
+            "issuer": issuer,
+            "organizationId": organization,
+            "centralAdminAudience": "https://central.example.invalid/admin",
+            "centralPublicOrigin": origin,
+            "ownerFleetCliClientId": "fixture-client",
+        })
+        .to_string()
+    };
+    let origin = "https://central.example.invalid:8443";
+    let ours = target(id(2), ISSUER, origin);
+    let url = format!(
+        "wss://central.example.invalid:8443/v1/organizations/{}/ws/cli",
+        id(2)
+    );
+    for (case, saved, expected) in [
+        ("no target", vec![], None),
+        (
+            "own target",
+            vec![("central-target.json", ours.clone())],
+            Some(url.as_str()),
+        ),
+        (
+            "fallback target",
+            vec![("prod-central-target.json", ours)],
+            Some(url.as_str()),
+        ),
+        (
+            "another organization's target",
+            vec![("central-target.json", target(id(7), ISSUER, origin))],
+            None,
+        ),
+        (
+            "another deployment's target",
+            vec![(
+                "central-target.json",
+                target(id(2), "https://other.example.invalid", origin),
+            )],
+            None,
+        ),
+        (
+            "a plaintext Central",
+            vec![(
+                "central-target.json",
+                target(id(2), ISSUER, "http://127.0.0.1:8787"),
+            )],
+            None,
+        ),
+        (
+            "not a target",
+            vec![("central-target.json", "{}".to_owned())],
+            None,
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        for (name, document) in saved {
+            std::fs::write(root.path().join(name), document).unwrap();
+        }
+        let service = PersonMintService::for_enrollment(
+            root.path(),
+            id(2),
+            id(1),
+            ISSUER.into(),
+            Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        );
+        assert_eq!(service.person_link_url(), expected, "{case}");
+    }
+}
+
 #[cfg(all(target_os = "macos", debug_assertions))]
 mod debug_enrollment {
     use super::*;

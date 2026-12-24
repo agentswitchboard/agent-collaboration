@@ -48,23 +48,6 @@ pub struct PlacedUnseenPrompt {
     pub user_item_id: ItemId,
 }
 
-/// The Router's own title for a session (R75), and which title event Central last matched.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoredTitle {
-    pub session_key: SessionLogKey,
-    pub title: String,
-    pub title_event_number: u64,
-    pub central_published_event_number: Option<u64>,
-}
-
-impl StoredTitle {
-    /// Whether Central's list still needs this title.
-    #[must_use]
-    pub fn needs_publish(&self) -> bool {
-        self.central_published_event_number != Some(self.title_event_number)
-    }
-}
-
 const PAGE: u32 = 512;
 
 /// The bytes one waiting prompt's parts hold: a part kept by reference counts its whole body,
@@ -525,76 +508,5 @@ impl SessionLogStore {
             Some(id) => sender_last_sequence(&mut self.connection, &id, sender).await,
             None => Ok(0),
         }
-    }
-
-    /// The Router's title for one session, if it has one.
-    pub async fn latest_title(
-        &mut self,
-        session_key: &SessionLogKey,
-    ) -> Result<Option<StoredTitle>, SessionLogStoreError> {
-        Ok(self.titles(Some(session_key)).await?.into_iter().next())
-    }
-
-    /// Every title Central's list does not yet match, for the retried publish (R75).
-    pub async fn unpublished_titles(&mut self) -> Result<Vec<StoredTitle>, SessionLogStoreError> {
-        Ok(self
-            .titles(None)
-            .await?
-            .into_iter()
-            .filter(StoredTitle::needs_publish)
-            .collect())
-    }
-
-    async fn titles(
-        &mut self,
-        session_key: Option<&SessionLogKey>,
-    ) -> Result<Vec<StoredTitle>, SessionLogStoreError> {
-        let rows = sqlx::query(
-            "SELECT headers.session_key, titles.title, titles.title_event_number, \
-                    titles.central_published_event_number \
-             FROM session_titles AS titles \
-             JOIN session_headers AS headers ON headers.session_log_id = titles.session_log_id \
-             WHERE (? IS NULL OR headers.session_key = ?) ORDER BY titles.title_row_id",
-        )
-        .bind(session_key.map(SessionLogKey::as_str))
-        .bind(session_key.map(SessionLogKey::as_str))
-        .fetch_all(&mut self.connection)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
-        rows.into_iter()
-            .map(|row| {
-                Ok(StoredTitle {
-                    session_key: SessionLogKey::new(row.get::<String, _>(0)),
-                    title: row.get(1),
-                    title_event_number: stored_count(row.get(2), "title_event_number")?,
-                    central_published_event_number: row
-                        .get::<Option<i64>, _>(3)
-                        .map(|number| stored_count(number, "central_published_event_number"))
-                        .transpose()?,
-                })
-            })
-            .collect()
-    }
-
-    /// Records that Central's list matches the title event `title_event_number`.
-    pub async fn mark_title_published(
-        &mut self,
-        session_key: &SessionLogKey,
-        title_event_number: u64,
-        at_ms: i64,
-    ) -> Result<(), SessionLogStoreError> {
-        sqlx::query(
-            "UPDATE session_titles SET central_published_event_number = ?, updated_at = ? \
-             WHERE session_log_id = (SELECT session_log_id FROM session_headers WHERE session_key = ?) \
-               AND title_event_number = ?",
-        )
-        .bind(i64::try_from(title_event_number).unwrap_or(i64::MAX))
-        .bind(at_ms)
-        .bind(session_key.as_str())
-        .bind(i64::try_from(title_event_number).unwrap_or(i64::MAX))
-        .execute(&mut self.connection)
-        .await
-        .map(|_| ())
-        .map_err(SessionLogStoreError::from_sqlx)
     }
 }

@@ -74,6 +74,27 @@ fn first_update_after_registration_is_numbered_one_and_unchanged_titles_send_not
     assert_eq!(projection.observe(title("b")), None);
 }
 
+/// Wrong behavior rejected: the newest title is numbered again with its discarded update's number,
+/// which Central may already hold, or for a projection with no title or one Central stopped.
+#[test]
+fn a_discarded_newest_title_is_sent_again_under_a_fresh_number() {
+    let mut projection =
+        SessionTitleProjection::after_registration(session_id(), generation(1), None);
+    assert_eq!(projection.renumber_newest(), None);
+    let discarded = projection.observe(title("A")).unwrap();
+
+    let again = projection.renumber_newest().unwrap();
+
+    assert_eq!(discarded.request().title_seq, seq(1));
+    assert_eq!(again.request().title_seq, seq(2));
+    assert_eq!(again.request().title, title("A"));
+    assert_eq!(
+        projection.settle(&again, &UpdateSessionTitleReply::SessionEnded {}),
+        TitleUpdateSettlement::Stopped(TitleProjectionStop::SessionEnded)
+    );
+    assert_eq!(projection.renumber_newest(), None);
+}
+
 /// Wrong-build falsifier: a Router that answers `StaleTitleSeq` by resending
 /// the rejected title past Central's number revives an older title. The real
 /// projection discards it instead.

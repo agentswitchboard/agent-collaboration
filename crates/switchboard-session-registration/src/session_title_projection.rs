@@ -131,6 +131,17 @@ impl SessionTitleProjection {
         self.numbered(version)
     }
 
+    /// Numbers the newest title again, for a title Central was never seen to
+    /// store whose update was discarded. None when there is no title or the
+    /// projection has stopped.
+    pub fn renumber_newest(&mut self) -> Option<PendingTitleUpdate> {
+        if self.standing != ProjectionStanding::Projecting {
+            return None;
+        }
+        let version = self.newest.as_ref()?.version;
+        self.numbered(version)
+    }
+
     /// Settle one sent update with Central's reply.
     pub fn settle(
         &mut self,

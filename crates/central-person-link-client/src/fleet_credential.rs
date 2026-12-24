@@ -198,10 +198,8 @@ impl CliWsUpgrade {
         const INVALID: PersonLinkError = PersonLinkError::InvalidMintResponse;
         let CliWsTokenResponse { token, url } =
             serde_json::from_slice(body).map_err(|_| INVALID)?;
-        let expected_path = format!(
-            "/v1/organizations/{}/ws/cli",
-            target.organization().as_str()
-        );
+        let expected = target.person_link_url().ok_or(INVALID)?;
+        let expected_path = expected.path();
         let (authority, path) = url
             .strip_prefix("wss://")
             .and_then(|url| url.split_once('/'))

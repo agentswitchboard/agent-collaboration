@@ -17,6 +17,11 @@
 //! a lane that leaves, is retired or ends tells every publisher still waiting
 //! that its title was not settled.
 //!
+//! Once the Router offers its own title for a session, a person has named it, and a provider
+//! title for that session is dropped at the offer (`N4`). That mark outlives the lane and
+//! goes only when the registration ends or a lane finds there is none; after a Router
+//! restart the lane learns it again from the durable record of renames.
+//!
 //! The registration owns this table: every path that forgets a registration
 //! locally retires the session's lane, which cancels a lane still sending or
 //! retrying and drops its entry. A lane that ends on its own drops its entry
@@ -26,7 +31,7 @@ use crate::session_title_settlement::{RouterTitlePublishError, TitleSettlement};
 use collaboration_protocol::SessionRef;
 use fleet_identity_protocol::SessionTitle;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 use tokio::sync::{oneshot, watch};
@@ -39,6 +44,8 @@ pub(crate) struct TitleLanes(Arc<Mutex<LaneTable>>);
 struct LaneTable {
     next_lane: u64,
     lanes: HashMap<SessionRef, RunningLane>,
+    /// Sessions a person named through the Router: no provider title is offered for them.
+    manual_owned: HashSet<SessionRef>,
     /// Lane tasks that have started and not yet finished; starts at 0.
     #[cfg(any(test, feature = "test-support"))]
     running_tasks: watch::Sender<usize>,
@@ -67,10 +74,20 @@ pub(crate) struct LaneId(u64);
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct TitleOffer(u64);
 
+/// Who gave a title a lane was offered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TitleOrigin {
+    /// The harness named the session itself.
+    Provider,
+    /// A person renamed the session through the Router.
+    Router,
+}
+
 /// One title a lane was offered, with its place in offer order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct OfferedTitle {
     pub(crate) offer: TitleOffer,
+    pub(crate) origin: TitleOrigin,
     pub(crate) title: SessionTitle,
 }
 
@@ -87,18 +104,20 @@ impl TitleLanes {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Hands `title` to the session's running lane, or opens a lane for it,
-    /// returning what the new lane's task needs.
+    /// Hands the provider's `title` to the session's running lane, or opens a
+    /// lane for it, returning what the new lane's task needs. A session the
+    /// Router named keeps that name: the title is dropped.
     pub(crate) fn offer(
         &self,
         target: &SessionRef,
         title: SessionTitle,
         stopped: &CancellationToken,
     ) -> Option<OpenedLane> {
-        self.offer_with(target, title, stopped, None)
+        self.offer_with(target, TitleOrigin::Provider, title, stopped, None)
     }
 
-    /// As [`Self::offer`], and the returned receiver is told how Central
+    /// As [`Self::offer`] for the Router's own title, which outranks every later
+    /// provider title. The returned receiver is told how Central
     /// settled `title`: `Ok` once Central has stored it or a title offered
     /// after it, an error once the lane can no longer get it stored.
     pub(crate) fn offer_awaiting_settlement(
@@ -109,7 +128,7 @@ impl TitleLanes {
     ) -> (Option<OpenedLane>, oneshot::Receiver<TitleSettlement>) {
         let (settled, settlement) = oneshot::channel();
         (
-            self.offer_with(target, title, stopped, Some(settled)),
+            self.offer_with(target, TitleOrigin::Router, title, stopped, Some(settled)),
             settlement,
         )
     }
@@ -117,15 +136,27 @@ impl TitleLanes {
     fn offer_with(
         &self,
         target: &SessionRef,
+        origin: TitleOrigin,
         title: SessionTitle,
         stopped: &CancellationToken,
         settled: Option<oneshot::Sender<TitleSettlement>>,
     ) -> Option<OpenedLane> {
         let mut table = self.table();
+        match origin {
+            TitleOrigin::Router => {
+                table.manual_owned.insert(target.clone());
+            }
+            TitleOrigin::Provider if table.manual_owned.contains(target) => return None,
+            TitleOrigin::Provider => {}
+        }
         if let Some(lane) = table.lanes.get_mut(target) {
             let offer = TitleOffer(lane.next_offer);
             lane.next_offer = lane.next_offer.saturating_add(1);
-            lane.newest.send_replace(OfferedTitle { offer, title });
+            lane.newest.send_replace(OfferedTitle {
+                offer,
+                origin,
+                title,
+            });
             if let Some(settled) = settled {
                 lane.waiters.push(SettlementWaiter { offer, settled });
             }
@@ -134,7 +165,11 @@ impl TitleLanes {
         let id = LaneId(table.next_lane);
         table.next_lane = table.next_lane.wrapping_add(1);
         let offer = TitleOffer(0);
-        let (newest, titles) = watch::channel(OfferedTitle { offer, title });
+        let (newest, titles) = watch::channel(OfferedTitle {
+            offer,
+            origin,
+            title,
+        });
         let retired = stopped.child_token();
         table.lanes.insert(
             target.clone(),
@@ -160,6 +195,16 @@ impl TitleLanes {
         })
     }
 
+    /// Lane `id` read that a person named the session before this Router run:
+    /// provider titles are dropped at the offer from now on. A lane that was
+    /// retired meanwhile marks nothing.
+    pub(crate) fn mark_manual_owned(&self, target: &SessionRef, id: LaneId) {
+        let mut table = self.table();
+        if table.lanes.get(target).is_some_and(|lane| lane.id == id) {
+            table.manual_owned.insert(target.clone());
+        }
+    }
+
     /// Lane `id` has Central's answer for every title up to `through`: each
     /// publisher waiting on one of them is told `outcome`.
     pub(crate) fn settle_through(
@@ -182,9 +227,12 @@ impl TitleLanes {
     }
 
     /// The session's registration ended: its lane stops and is forgotten,
-    /// and nobody still waiting on it gets its title settled.
+    /// nobody still waiting on it gets its title settled, and who named the
+    /// session is forgotten with it, whether or not a lane is running.
     pub(crate) fn retire(&self, target: &SessionRef) {
-        if let Some(lane) = self.table().lanes.remove(target) {
+        let mut table = self.table();
+        table.manual_owned.remove(target);
+        if let Some(lane) = table.lanes.remove(target) {
             lane.retired.cancel();
             tell(
                 lane.waiters,
@@ -222,11 +270,17 @@ impl TitleLanes {
     /// waits on it is told `why`, unless it already left (caught up or
     /// retired) and perhaps a newer lane for the session took its place.
     /// Called once per task, so the running count drops once.
+    ///
+    /// A session that is not registered has no registration whose end would
+    /// forget who named it, so a mark its title left goes here.
     pub(crate) fn finish(&self, target: &SessionRef, id: LaneId, why: RouterTitlePublishError) {
         let mut table = self.table();
         if table.lanes.get(target).is_some_and(|lane| lane.id == id)
             && let Some(lane) = table.lanes.remove(target)
         {
+            if why == RouterTitlePublishError::NotRegistered {
+                table.manual_owned.remove(target);
+            }
             tell(lane.waiters, Err(why));
         }
         #[cfg(any(test, feature = "test-support"))]

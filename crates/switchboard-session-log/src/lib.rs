@@ -24,6 +24,7 @@ mod session_log_store;
 #[cfg(test)]
 mod session_log_test_support;
 mod session_rows;
+mod session_title_store;
 mod waiting_list;
 
 pub use approval_view::{
@@ -35,7 +36,7 @@ pub use command_events::{
     QueueChangeKind, QueuePauseReason, QueuedAuthority, QueuedTicket, QueuedWorkspace,
     ReceiptAction, RetiredStageEnd, WaitingEntryChange, WaitingState,
 };
-pub use command_store::{PlacedUnseenPrompt, StoredReceipt, StoredTitle};
+pub use command_store::{PlacedUnseenPrompt, StoredReceipt};
 pub use draft_journal::{
     DraftBounds, DraftRefusal, DraftRowInput, DraftSaved, DraftText, fold_draft_rows,
 };
@@ -66,6 +67,7 @@ pub use session_log_store::{
     SessionLogHead, SessionLogStore, SessionLogViewRow, StoredApprovalWait, StoredSessionLogEvent,
 };
 pub use session_rows::{FIRST_ITEM_PLACE, SessionLogSessionInput, SessionRegistrationBinding};
+pub use session_title_store::{SESSION_TITLE_MAX_BYTES, StoredTitle, validate_session_title};
 pub use waiting_list::{WaitingEntry, WaitingList};
 
 /// The log's file name under the Router's state folder, beside `provider_operations.sqlite`.
