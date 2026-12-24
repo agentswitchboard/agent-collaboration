@@ -220,6 +220,7 @@ async fn kill_owner_at(
     client: &reqwest::Client,
 ) -> Result<()> {
     let host = open_host(fixture, store, true).await?;
+    host.until_log(WORKERD_PROCESS).await;
     let workerd: WorkerdProcess = logged(&host, 0, WORKERD_PROCESS)?;
     arm(&host, family, arranged, cut).await?;
     let apply = family.apply(&host, client, arranged);
