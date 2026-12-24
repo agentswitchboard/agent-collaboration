@@ -9,7 +9,8 @@ async fn reconcile_rechecks_liveness_after_admission_commits_before_its_store_gu
     let operation_id = OperationId::generate();
     let (pause, before_store, take_store) = admission_pause();
     *host
-        .inner
+        .controller
+        .test_state()
         .reconcile_test_pause
         .lock()
         .expect("reconcile pause") = Some((ReconcilePausePoint::BeforeStore, pause));
@@ -57,19 +58,22 @@ async fn reservation_indexed_under_reconciles_store_guard_commits_after_reconcil
     let operation_id = OperationId::generate();
     let (before_index, preflight_done, allow_reservation) = admission_pause();
     *host
-        .inner
+        .controller
+        .test_state()
         .admission_before_reservation_test_pause
         .lock()
         .expect("pre-index pause") = Some(before_index);
     let (before_write, reserved, allow_write) = admission_pause();
     *host
-        .inner
+        .controller
+        .test_state()
         .admission_test_pause
         .lock()
         .expect("pre-write pause") = Some(before_write);
     let (with_store, reconcile_holds_store, inspect_row) = admission_pause();
     *host
-        .inner
+        .controller
+        .test_state()
         .reconcile_test_pause
         .lock()
         .expect("reconcile pause") = Some((ReconcilePausePoint::HoldingStore, with_store));
@@ -96,7 +100,7 @@ async fn reservation_indexed_under_reconciles_store_guard_commits_after_reconcil
         .expect("indexed reservation")
         .0;
     assert!(reservation.is_reserving());
-    assert!(host.inner.store.try_lock().is_err());
+    assert!(host.services.fixture_store.try_lock().is_err());
 
     allow_write.send(()).expect("admission may try the store");
     inspect_row
@@ -140,8 +144,8 @@ async fn reconcile_reservation_wait_expires_without_touching_the_pending_admissi
         .advance(Duration::from_secs(1))
         .expect("later admission");
     let mut commit = host
-        .inner
-        .store
+        .services
+        .fixture_store
         .lock()
         .await
         .pause_next_write_before_commit_for_test();

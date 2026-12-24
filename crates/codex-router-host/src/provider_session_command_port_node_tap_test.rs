@@ -25,7 +25,8 @@ use collaboration_runtime::EndpointDirectory;
 use message_board::SessionRef as BoardSessionRef;
 use session_event_model::{PromptContent, ProviderSubmission, SettingApplicationIntent};
 use std::path::PathBuf;
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_events::ProviderSessionEventHub;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 #[path = "provider_session_command_port_acp_failure_test.rs"]
 mod acp_failures;
@@ -60,8 +61,8 @@ async fn command_port_rig(fixture: AgentFixture) -> CommandPortRig {
     ));
     let clock = crate::external_provider_runtime::acp_scripted_fixture::manual_clock();
     let hub = Arc::new(ProviderSessionEventHub::new(
-        Arc::clone(&store),
         clock.clone(),
+        crate::provider_test_support::registration_scope(Arc::clone(&store)),
     ));
     let seed_target = protocol_target("session-1");
     let binding = provider_binding(&seed_target);
@@ -103,7 +104,7 @@ async fn command_port_rig(fixture: AgentFixture) -> CommandPortRig {
         AgentFixture::LiteralSteering(behavior) => literal_steer::launch_peer(&receipt, behavior),
         AgentFixture::TurnFollowUp(ending) => turn_follow_up_launch(&receipt, ending),
     };
-    let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
+    let mut runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
         launch,
         acp_client_runtime::ProviderModelPicker::Standard,
         vec![acp_client_runtime::McpHttpServer::new(
@@ -117,6 +118,7 @@ async fn command_port_rig(fixture: AgentFixture) -> CommandPortRig {
     )
     .await
     .expect("provider runtime");
+    runtime.fixture_store = Some(store.clone());
     let provider_session = runtime
         .create_session(root.path().into())
         .await
@@ -164,7 +166,12 @@ async fn command_port_rig(fixture: AgentFixture) -> CommandPortRig {
     let port = Arc::new(HostSessionCommandPort::new(
         Arc::clone(&supervisor),
         delivery,
-        Arc::clone(&hub),
+        Arc::new(collaboration_service::JoinedSessionEventHub::new(
+            hub.clone(),
+            Arc::new(switchboard_session_store::SharedSessionStore::new(
+                store.clone(),
+            )),
+        )),
         store,
         clock.clone(),
     ));
@@ -200,10 +207,9 @@ fn text_and_link() -> ProviderSubmission {
 
 /// Waits, event by event, for the next `TurnEnded` on the Session.
 async fn wait_for_turn_end(rig: &CommandPortRig) {
-    use collaboration_contracts::SessionEventHub as _;
     let mut attached = rig
         .hub
-        .attach(rig.board_target.clone())
+        .attach_loaded_live(&rig.board_target)
         .await
         .expect("attach");
     if attached
@@ -255,9 +261,8 @@ fn block_kinds(params: &serde_json::Value) -> Option<String> {
 
 /// Every `TurnStarted` the hub holds for the Session, as N4 consumed it from N5.
 async fn turn_started_seen_by_n4(rig: &CommandPortRig) -> Vec<serde_json::Value> {
-    use collaboration_contracts::SessionEventHub as _;
     rig.hub
-        .attach(rig.board_target.clone())
+        .attach_loaded_live(&rig.board_target)
         .await
         .expect("attach")
         .snapshot

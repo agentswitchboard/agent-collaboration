@@ -57,7 +57,7 @@ use switchboard_message_system::{
 use switchboard_session_registration::{
     OperatorWorkspaceSelection, ProviderStartAuthority, SessionTitleProducer,
 };
-use switchboard_session_store::ProviderRegistrationState;
+use switchboard_session_store_contracts::ProviderRegistrationState;
 use workspace_ids::{CentralSessionId, MachineId};
 
 use super::tests::{HostConversationFixture, fixture_session_key_custody};
@@ -340,7 +340,7 @@ async fn create_session(host: &HostConversationFixture, root: &std::path::Path) 
     };
     let admitted = host
         .supervisor
-        .inner
+        .services
         .central_start_admission
         .get()
         .unwrap()
@@ -485,7 +485,7 @@ async fn until_startup_validated(host: &HostConversationFixture, target: &Sessio
 }
 
 fn title_producer(host: &HostConversationFixture) -> &SessionTitleProducer {
-    host.supervisor.inner.title_producer.get().unwrap()
+    host.supervisor.services.title_producer.get().unwrap()
 }
 
 /// Waits, bounded by scheduler turns, until the settled title's lane has

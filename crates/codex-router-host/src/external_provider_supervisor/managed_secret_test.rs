@@ -31,10 +31,11 @@ use switchboard_message_system::{
     CentralWorkOutcome, CloseReport, MessageSystemStatus,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
 };
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
-    ProviderRegistrationLaunch, ProviderRegistrationState, ProviderSessionBinding,
-    ProviderSessionEnding, ProviderSessionRecord, StoredEndCause, StoredSessionSettlement,
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+    ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
+    ProviderSessionRecord, StoredEndCause, StoredSessionSettlement,
 };
 use tokio::sync::oneshot;
 
@@ -230,8 +231,8 @@ async fn exercise_missing_session_key(carrier: MissingKeyCarrier) {
             },
             &attachment,
             &ProviderRegistrationLaunch {
-                agent_program: switchboard_session_store::StoredHarness::Claude,
-                session_kind: switchboard_session_store::StoredSessionKind::Ordinary {},
+                agent_program: switchboard_session_store_contracts::StoredHarness::Claude,
+                session_kind: switchboard_session_store_contracts::StoredSessionKind::Ordinary {},
                 creator: ProviderRegistrationCreator::RouterOperator,
             },
         )

@@ -43,7 +43,8 @@ async fn an_admitted_cancel_after_the_target_ends_settles_known_unsent() {
     let (entered, reached) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
     *rig.supervisor
-        .inner
+        .controller
+        .test_state()
         .cancel_admission_test_pause
         .lock()
         .expect("cancel pause") = Some(AdmissionTestPause {

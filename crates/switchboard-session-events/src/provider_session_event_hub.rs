@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use message_board::{SessionEndpointRef, SessionRef};
+use message_board::SessionRef;
 use router_clock::RuntimeClock;
 use session_event_model::{
     PendingInteraction, PendingInteractions, SessionEvent, SessionSettings, SessionState,
@@ -12,17 +12,10 @@ use tokio::sync::{Mutex, broadcast, watch};
 
 use collaboration_contracts::HubEvent;
 
-use collaboration_contracts::HubFuture;
-
-use collaboration_contracts::HubSessionSummary;
-
-use switchboard_session_store::ProviderOperationStore;
-
-use collaboration_contracts::SessionEventAttachment;
-
-use collaboration_contracts::SessionEventHub;
-
 use collaboration_contracts::SessionEventHubError;
+#[path = "provider_session_live_reads.rs"]
+mod live_reads;
+pub use live_reads::{LiveSessionOverlay, SessionRegistrationScopeLookup, TypedItemsFollowPort};
 
 #[path = "provider_session_inventory_metadata.rs"]
 mod inventory_metadata;
@@ -50,8 +43,8 @@ pub use typed_items::{
 };
 
 pub struct ProviderSessionEventHub {
-    store: Arc<Mutex<ProviderOperationStore>>,
     clock: Arc<dyn RuntimeClock>,
+    registration_lookup: Arc<dyn SessionRegistrationScopeLookup>,
     histories: Mutex<BTreeMap<SessionRef, Arc<Mutex<SessionHistory>>>>,
     owner_inboxes: std::sync::Mutex<BTreeMap<SessionRef, owner_inbox::HubSessionInbox>>,
     subscriber_capacity: usize,
@@ -248,11 +241,6 @@ impl SessionHistory {
 }
 
 impl ProviderSessionEventHub {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn store_for_fixture(&self) -> Arc<Mutex<ProviderOperationStore>> {
-        self.store.clone()
-    }
-
     pub async fn publish_skill_view(
         &self,
         session: SessionRef,
@@ -277,18 +265,21 @@ impl ProviderSessionEventHub {
         Ok(())
     }
     #[must_use]
-    pub fn new(store: Arc<Mutex<ProviderOperationStore>>, clock: Arc<dyn RuntimeClock>) -> Self {
-        Self::with_capacity(store, clock, 256)
+    pub fn new(
+        clock: Arc<dyn RuntimeClock>,
+        registration_lookup: Arc<dyn SessionRegistrationScopeLookup>,
+    ) -> Self {
+        Self::with_capacity(clock, registration_lookup, 256)
     }
 
     #[must_use]
     pub fn with_capacity(
-        store: Arc<Mutex<ProviderOperationStore>>,
         clock: Arc<dyn RuntimeClock>,
+        registration_lookup: Arc<dyn SessionRegistrationScopeLookup>,
         subscriber_capacity: usize,
     ) -> Self {
         Self {
-            store,
+            registration_lookup,
             clock,
             histories: Mutex::new(BTreeMap::new()),
             owner_inboxes: std::sync::Mutex::default(),
@@ -319,15 +310,9 @@ impl ProviderSessionEventHub {
     ) -> Option<(workspace_ids::CentralSessionId, workspace_ids::WorkspaceId)> {
         let session_id =
             workspace_ids::SessionId::try_from(session.session_id.as_str().to_owned()).ok()?;
-        let (_target, attachment, central_session_id) = self
-            .store
-            .lock()
-            .await
+        self.registration_lookup
             .lookup_registered_scope(&session_id)
             .await
-            .ok()
-            .flatten()?;
-        Some((central_session_id, attachment.workspace_id))
     }
 
     /// Test support: holds `session`'s history lock until the returned guard
@@ -485,322 +470,6 @@ impl ProviderSessionEventHub {
         history.replay_epoch = replay_epoch;
         Ok(replay_epoch)
     }
-
-    /// The session's typed items in their fixed first-seen order (R24), under its history
-    /// number. The chronological `attach` is a separate view and is unchanged by this one.
-    pub async fn typed_items_snapshot(
-        &self,
-        session: SessionRef,
-    ) -> Result<TypedItemsSnapshot, SessionEventHubError> {
-        let history = self.visible_history(&session).await?;
-        let history = history.lock().await;
-        Ok(history.typed.snapshot(history.replay_epoch))
-    }
-
-    /// The typed items now and every later change, taken together so none is missed.
-    pub async fn subscribe_typed_items(
-        &self,
-        session: SessionRef,
-    ) -> Result<TypedItemsAttachment, SessionEventHubError> {
-        let history = self.visible_history(&session).await?;
-        let history = history.lock().await;
-        Ok(history.typed.attach(history.replay_epoch))
-    }
-
-    /// The typed items now and every later change, for a watcher that follows a stored
-    /// session through this run (R62). A stored session this run has not loaded yet is
-    /// followed from its empty view, as [`SessionEventHub::attach`] follows it, so its items
-    /// reach the watcher once it runs. A session that is not stored, or that the hub may not
-    /// show, is not found.
-    pub async fn follow_typed_items(
-        &self,
-        session: SessionRef,
-    ) -> Result<TypedItemsAttachment, SessionEventHubError> {
-        self.check_managed_visibility(&session).await?;
-        let loaded = self.histories.lock().await.contains_key(&session);
-        if !loaded && !self.persisted_session_exists(&session).await? {
-            return Err(SessionEventHubError::SessionNotFound);
-        }
-        let history = self
-            .histories
-            .lock()
-            .await
-            .entry(session)
-            .or_insert_with(|| Arc::new(Mutex::new(SessionHistory::new(self.subscriber_capacity))))
-            .clone();
-        let history = history.lock().await;
-        Ok(history.typed.attach(history.replay_epoch))
-    }
-
-    /// The agent's own identity kept beside a placed item's Router id (R25), such as the
-    /// tool-call id an approval must be answered under.
-    pub async fn typed_item_correlation(
-        &self,
-        session: SessionRef,
-        item: &switchboard_session_payloads::ItemId,
-    ) -> Result<Option<session_event_model::ItemCorrelation>, SessionEventHubError> {
-        let history = self.visible_history(&session).await?;
-        let history = history.lock().await;
-        Ok(history.typed.correlation_of(item))
-    }
-
-    async fn visible_history(
-        &self,
-        session: &SessionRef,
-    ) -> Result<Arc<Mutex<SessionHistory>>, SessionEventHubError> {
-        self.check_managed_visibility(session).await?;
-        self.histories
-            .lock()
-            .await
-            .get(session)
-            .cloned()
-            .ok_or(SessionEventHubError::SessionNotFound)
-    }
-}
-
-impl SessionEventHub for ProviderSessionEventHub {
-    fn skill_view(
-        &self,
-        session: SessionRef,
-        cwd: std::path::PathBuf,
-    ) -> HubFuture<'_, collaboration_contracts::SkillViewAttachment> {
-        Box::pin(async move {
-            if !self
-                .sessions(session.endpoint.clone())
-                .await?
-                .iter()
-                .any(|summary| summary.session == session && summary.working_directory == cwd)
-            {
-                return Err(SessionEventHubError::SessionNotFound);
-            }
-            let history = self
-                .histories
-                .lock()
-                .await
-                .entry(session)
-                .or_insert_with(|| {
-                    Arc::new(Mutex::new(SessionHistory::new(self.subscriber_capacity)))
-                })
-                .clone();
-            let history = history.lock().await;
-            let receiver = history.skill_view.subscribe();
-            let snapshot = receiver.borrow().clone();
-            Ok(collaboration_contracts::SkillViewAttachment { snapshot, receiver })
-        })
-    }
-    fn attach(&self, session: SessionRef) -> HubFuture<'_, SessionEventAttachment> {
-        Box::pin(async move {
-            self.check_managed_visibility(&session).await?;
-            let already_loaded = self.histories.lock().await.contains_key(&session);
-            let stored = if already_loaded {
-                true
-            } else {
-                self.persisted_session_exists(&session).await?
-            };
-            let mut histories = self.histories.lock().await;
-            if !stored && !histories.contains_key(&session) {
-                return Err(SessionEventHubError::SessionNotFound);
-            }
-            let history = histories
-                .entry(session.clone())
-                .or_insert_with(|| {
-                    Arc::new(Mutex::new(SessionHistory::new(self.subscriber_capacity)))
-                })
-                .clone();
-            drop(histories);
-            let attachment = {
-                let history = history.lock().await;
-                SessionEventAttachment {
-                    snapshot: history.snapshot(),
-                    receiver: history.sender.subscribe(),
-                    epoch: history.replay_epoch,
-                    latest_issued_sequence: history.next_sequence - 1,
-                }
-            };
-            self.check_managed_visibility(&session).await?;
-            Ok(attachment)
-        })
-    }
-
-    fn state(&self, session: SessionRef) -> HubFuture<'_, SessionState> {
-        Box::pin(async move {
-            self.check_managed_visibility(&session).await?;
-            if let Some(history) = self.histories.lock().await.get(&session).cloned() {
-                return Ok(history.lock().await.state.clone());
-            }
-            if self.persisted_session_exists(&session).await? {
-                if let Some(history) = self.histories.lock().await.get(&session).cloned() {
-                    return Ok(history.lock().await.state.clone());
-                }
-                return Ok(SessionState::Unloaded);
-            }
-            Err(SessionEventHubError::SessionNotFound)
-        })
-    }
-
-    fn sessions(&self, endpoint: SessionEndpointRef) -> HubFuture<'_, Vec<HubSessionSummary>> {
-        Box::pin(async move {
-            let stored_endpoint = to_stored_endpoint(&endpoint)?;
-            let inventory = self
-                .store
-                .lock()
-                .await
-                .list_sessions(&stored_endpoint)
-                .await
-                .map_err(|_| SessionEventHubError::Unavailable)?;
-            let histories = self.histories.lock().await.clone();
-            let mut summaries = Vec::with_capacity(inventory.len());
-            for entry in inventory {
-                let session = from_stored_session(&entry.target)?;
-                let history = if let Some(history) = histories.get(&session) {
-                    Some(history.lock().await)
-                } else {
-                    None
-                };
-                let state = history
-                    .as_ref()
-                    .map_or(SessionState::Unloaded, |history| history.state.clone());
-                let settings = history
-                    .as_ref()
-                    .and_then(|history| history.settings.as_ref());
-                summaries.push(HubSessionSummary {
-                    session,
-                    approver: entry
-                        .approver
-                        .to_board_identity()
-                        .map_err(|_| SessionEventHubError::Unavailable)?,
-                    working_directory: std::path::PathBuf::from(String::from(
-                        entry.working_directory,
-                    )),
-                    updated_at_seconds: history
-                        .as_ref()
-                        .and_then(|history| history.inventory_metadata.latest_activity_at_seconds())
-                        .unwrap_or_else(|| entry.updated_at_ms.div_euclid(1_000)),
-                    preview: history.as_ref().map_or_else(String::new, |history| {
-                        history.inventory_metadata.preview().to_owned()
-                    }),
-                    name: history
-                        .as_ref()
-                        .and_then(|history| history.inventory_metadata.name().map(str::to_owned)),
-                    model: settings.and_then(|settings| settings.model.clone()),
-                    mode: settings.and_then(|settings| settings.mode.clone()),
-                    state,
-                });
-            }
-            Ok(summaries)
-        })
-    }
-}
-
-impl ProviderSessionEventHub {
-    /// Retire subscribers of an exact durable managed ending and retain its history.
-    pub async fn retire_ended_managed_attachment(
-        &self,
-        session: &SessionRef,
-    ) -> Result<(), SessionEventHubError> {
-        let target = to_stored_session(session)?;
-        let state = self
-            .store
-            .lock()
-            .await
-            .provider_registration_state(&target)
-            .await
-            .map_err(|_| SessionEventHubError::Unavailable)?;
-        if !matches!(
-            state,
-            Some(switchboard_session_store::ProviderRegistrationState::Ended { .. })
-        ) {
-            return Ok(());
-        }
-        let history = self.histories.lock().await.get(session).cloned();
-        if let Some(history) = history {
-            history
-                .lock()
-                .await
-                .reset_owner_history(false)
-                .map_err(|_| SessionEventHubError::Unavailable)?;
-        }
-        Ok(())
-    }
-
-    async fn check_managed_visibility(
-        &self,
-        session: &SessionRef,
-    ) -> Result<(), SessionEventHubError> {
-        let target = to_stored_session(session)?;
-        let denied = self
-            .store
-            .lock()
-            .await
-            .managed_session_read_denied(&target)
-            .await
-            .map_err(|_| SessionEventHubError::Unavailable)?;
-        if denied {
-            Err(SessionEventHubError::SessionNotFound)
-        } else {
-            Ok(())
-        }
-    }
-
-    async fn persisted_session_exists(
-        &self,
-        session: &SessionRef,
-    ) -> Result<bool, SessionEventHubError> {
-        let stored_session = to_stored_session(session)?;
-        self.store
-            .lock()
-            .await
-            .session_record(&stored_session)
-            .await
-            .map(|record| record.is_some())
-            .map_err(|_| SessionEventHubError::Unavailable)
-    }
-}
-
-fn to_stored_session(
-    session: &SessionRef,
-) -> Result<collaboration_protocol::SessionRef, SessionEventHubError> {
-    Ok(collaboration_protocol::SessionRef {
-        endpoint: to_stored_endpoint(&session.endpoint)?,
-        session_id: collaboration_protocol::SessionId::try_from(
-            session.session_id.as_str().to_owned(),
-        )
-        .map_err(|_| SessionEventHubError::Unavailable)?,
-    })
-}
-
-fn to_stored_endpoint(
-    endpoint: &SessionEndpointRef,
-) -> Result<collaboration_protocol::EndpointRef, SessionEventHubError> {
-    Ok(collaboration_protocol::EndpointRef {
-        service_id: collaboration_protocol::UuidIdentity::try_from(
-            endpoint.service_id.as_str().to_owned(),
-        )
-        .map_err(|_| SessionEventHubError::Unavailable)?,
-        endpoint_id: collaboration_protocol::EndpointId::try_from(
-            endpoint.endpoint_id.as_str().to_owned(),
-        )
-        .map_err(|_| SessionEventHubError::Unavailable)?,
-    })
-}
-
-fn from_stored_session(
-    session: &collaboration_protocol::SessionRef,
-) -> Result<SessionRef, SessionEventHubError> {
-    Ok(SessionRef {
-        endpoint: SessionEndpointRef {
-            service_id: message_board::ServiceId::try_from(String::from(
-                session.endpoint.service_id.clone(),
-            ))
-            .map_err(|_| SessionEventHubError::Unavailable)?,
-            endpoint_id: message_board::EndpointId::try_from(String::from(
-                session.endpoint.endpoint_id.clone(),
-            ))
-            .map_err(|_| SessionEventHubError::Unavailable)?,
-        },
-        session_id: message_board::SessionId::try_from(String::from(session.session_id.clone()))
-            .map_err(|_| SessionEventHubError::Unavailable)?,
-    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]

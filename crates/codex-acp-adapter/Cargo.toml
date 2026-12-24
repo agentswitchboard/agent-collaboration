@@ -30,7 +30,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 acp-provider-adapters = { path = "../acp-provider-adapters", version = "0.1.114", features = ["test-support"] }
-codex-router-test-support = { path = "../codex-router-test-support", version = "0.1.4" }
+codex-router-test-support = { default-features = false, path = "../codex-router-test-support", version = "0.1.4" }
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 rustls.workspace = true

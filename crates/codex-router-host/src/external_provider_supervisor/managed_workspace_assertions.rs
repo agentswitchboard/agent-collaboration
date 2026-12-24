@@ -23,7 +23,7 @@ pub(super) async fn assert_refused(
     let operation = request.operation_id.clone();
     let admitted = host
         .supervisor
-        .inner
+        .services
         .central_start_admission
         .get()
         .unwrap()

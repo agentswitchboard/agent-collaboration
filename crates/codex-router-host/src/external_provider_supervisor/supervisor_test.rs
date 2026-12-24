@@ -1,4 +1,5 @@
 use crate::provider_test_support::acp_failures::legacy_runtime_failure as runtime_failure;
+use switchboard_session_store::ProviderOperationStore;
 #[path = "tests/deferred_uncertainty_admission_test.rs"]
 mod deferred_uncertainty_admission_tests;
 #[path = "tests/owner_skill_queue_test.rs"]
@@ -267,8 +268,8 @@ async fn router_queue_drains_provider_prompts_in_fifo_order() {
     let store = Arc::new(Mutex::new(store));
     let clock = crate::external_provider_runtime::acp_scripted_fixture::manual_clock();
     let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-        Arc::clone(&store),
         clock.clone(),
+        crate::provider_test_support::registration_scope(Arc::clone(&store)),
     ));
     let hub_endpoint: message_board::SessionEndpointRef =
         serde_json::from_value(serde_json::to_value(endpoint()).expect("endpoint JSON"))
@@ -310,7 +311,8 @@ async fn router_queue_drains_provider_prompts_in_fifo_order() {
     for text in ["first", "second"] {
         let operation_id = OperationId::generate();
         let offer = backend
-            .inner
+            .controller
+            .test_state()
             .uncertainty
             .slot(&target.endpoint)
             .fixture
@@ -389,7 +391,8 @@ async fn router_queue_drains_provider_prompts_in_fifo_order() {
     let hub_target: message_board::SessionRef =
         serde_json::from_value(serde_json::to_value(target).expect("target JSON"))
             .expect("hub target");
-    let attached = collaboration_contracts::SessionEventHub::attach(hub.as_ref(), hub_target)
+    let attached = hub
+        .attach_loaded_live(&hub_target)
         .await
         .expect("hub history");
     let started = attached

@@ -39,6 +39,9 @@ mod session_owner_layers;
 #[path = "workspace_boundaries.rs"]
 mod workspace_boundaries;
 
+#[path = "controller_boundary_policy.rs"]
+mod controller_boundary_policy;
+
 #[path = "crate_layer_policy.rs"]
 mod crate_layer_policy;
 use crate_layer_policy::layer_policy;
@@ -231,6 +234,7 @@ fn collaboration_crate_layers_point_downward() -> Result<(), Box<dyn std::error:
     enrollment_dependency_policy::check_declared(&metadata)?;
     enrollment_dependency_policy::check_resolved(&metadata)?;
     enrollment_shipping_policy::check_shipping(&root, &metadata)?;
+    controller_boundary_policy::check_metadata(&metadata)?;
     harness_stage_policy::check_declared(&metadata)?;
     harness_stage_policy::check_resolved(&metadata)?;
     central_link_dependency_policy::check(&metadata)?;
@@ -267,6 +271,7 @@ fn collaboration_crate_layers_point_downward() -> Result<(), Box<dyn std::error:
     // Cargo features are additive. This resolution includes selectable optional edges.
     let enabled_metadata = read_metadata(&root, &["--all-features"])?;
     enrollment_dependency_policy::check_resolved(&enabled_metadata)?;
+    controller_boundary_policy::check_metadata(&enabled_metadata)?;
     harness_stage_policy::check_resolved(&enabled_metadata)?;
     approval_holder_policy::check_resolved(&enabled_metadata)?;
     approval_ports_policy::check_resolved(&enabled_metadata)?;
@@ -686,6 +691,53 @@ fn session_registration_wires_host_to_the_existing_storage_owner() {
 }
 
 #[test]
+fn session_store_contracts_reject_inactive_optional_dependencies() {
+    let owner = "switchboard-session-store-contracts";
+    for (name, path, kind, expected) in [
+        (
+            "switchboard-session-store",
+            Some("/workspace/session-store"),
+            None,
+            format!("BD1: forbidden Normal dependency {owner} -> switchboard-session-store"),
+        ),
+        (
+            "sqlx",
+            None,
+            Some("build"),
+            format!("BD2: {owner} depends on effectful package sqlx"),
+        ),
+        (
+            "tokio",
+            None,
+            None,
+            format!("BD2: {owner} depends on effectful package tokio"),
+        ),
+        (
+            "nix",
+            None,
+            None,
+            format!("BD2: {owner} depends on effectful package nix"),
+        ),
+    ] {
+        let mut metadata = fixture_metadata("session-store", "workspace-ids", vec![]);
+        metadata.resolve.nodes.clear();
+        metadata.workspace_members.insert(owner.to_owned());
+        metadata.packages.push(serde_json::from_value(serde_json::json!({
+            "id": owner, "name": owner, "manifest_path": "/workspace/session-store-contracts/Cargo.toml",
+            "features": {"default": [], "probe": ["dep:alias"]},
+            "dependencies": [{
+                "name": name, "rename": "alias", "kind": kind, "optional": true,
+                "path": path, "source": path.is_none().then_some(harness_stage_policy::CRATES_IO),
+                "features": [], "uses_default_features": true
+            }]
+        })).expect("inactive optional dependency"));
+        let violation = workspace_boundaries::check_declared_session_owner_edges(&metadata)
+            .expect_err("the declared dependency must be rejected even with no resolved edge");
+        assert_eq!(violation.to_string(), expected);
+    }
+}
+
+#[test]
 fn session_owner_policy_covers_inactive_optional_declarations() {
     for (kind, expected) in [
         (
@@ -879,6 +931,41 @@ fn fleet_signin_can_use_the_runtime_but_cannot_reach_core_or_host_adapters() {
             assert_eq!(violation.source_name, "fleet-signin");
             assert_eq!(violation.destination_name, name);
             assert_eq!(violation.kind, kind.unwrap_or(DependencyKind::Normal));
+        }
+    }
+}
+
+#[test]
+fn events_cannot_declare_store_dev_dependencies_even_if_unresolved() {
+    for name in [
+        "switchboard-session-store",
+        "switchboard-session-store-contracts",
+        "sqlx",
+    ] {
+        let mut metadata = fixture_metadata("session-events", "session-store", vec![]);
+        metadata.resolve.nodes.clear();
+        let events = metadata
+            .packages
+            .iter_mut()
+            .find(|package| package.id == "session-events")
+            .unwrap();
+        events.dependencies.push(ManifestDependency {
+            name: name.to_owned(),
+            rename: Some("fixture".into()),
+            kind: Some(DependencyKind::Dev),
+            path: None,
+            source: None,
+            features: Vec::new(),
+            uses_default_features: true,
+        });
+        let result = workspace_boundaries::check_declared_session_owner_edges(&metadata);
+        if name == "sqlx" {
+            result.unwrap();
+        } else {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                format!("BD1: forbidden Dev dependency switchboard-session-events -> {name}")
+            );
         }
     }
 }

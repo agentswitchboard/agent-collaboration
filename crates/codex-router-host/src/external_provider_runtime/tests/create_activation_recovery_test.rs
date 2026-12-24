@@ -20,6 +20,8 @@ use switchboard_session_store::ProviderOperationStore;
 #[tokio::test]
 async fn a_refused_create_activation_keeps_the_applied_session_for_public_restore() {
     let HubRuntime {
+        store,
+        joined,
         runtime,
         hub,
         hub_target,
@@ -28,13 +30,13 @@ async fn a_refused_create_activation_keeps_the_applied_session_for_public_restor
     } = hub_runtime().await;
     let runtime = Arc::try_unwrap(runtime).expect("fixture runtime is exclusively owned");
     let clock = runtime.client.runtime_clock();
-    let store = hub.store_for_fixture();
+
     let endpoint =
         serde_json::from_value(serde_json::to_value(hub_target.endpoint).expect("board endpoint"))
             .expect("provider endpoint");
     let binding = collaboration_protocol::ProviderBindingIdentity {
         endpoint,
-        ..crate::session_store_lane::tests::mock_binding()
+        ..switchboard_session_store::store_fixture::mock_binding()
     };
     let target = SessionRef {
         endpoint: binding.endpoint.clone(),
@@ -52,7 +54,9 @@ async fn a_refused_create_activation_keeps_the_applied_session_for_public_restor
         None,
         harness_refusing_first_activation,
         clock.clone(),
-        store.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            store.clone(),
+        )),
         hub.clone(),
         runtime.retirement(),
         Default::default(),
@@ -111,7 +115,7 @@ async fn a_refused_create_activation_keeps_the_applied_session_for_public_restor
         failed.lifecycle,
         SessionLifecycle::NotLoaded { .. }
     ));
-    let history = hub
+    let history = joined
         .attach(board)
         .await
         .expect("the saved session is attachable");
@@ -175,10 +179,11 @@ async fn a_refused_create_activation_keeps_the_applied_session_for_public_restor
 #[tokio::test]
 async fn adopted_create_configure_failure_settles_as_created_with_configuring_failed() {
     let HubRuntime {
-        runtime,
+        store, runtime,
         hub,
         hub_target,
         receipt,
+        joined: _,
         _root: root,
     } = hub_runtime_with_launch(|receipt| {
         use crate::provider_test_support::AcpFixtureScript;
@@ -206,7 +211,7 @@ async fn adopted_create_configure_failure_settles_as_created_with_configuring_fa
     let binding = collaboration_protocol::ProviderBindingIdentity {
         endpoint: serde_json::from_value(serde_json::to_value(hub_target.endpoint).unwrap())
             .expect("provider endpoint"),
-        ..crate::session_store_lane::tests::mock_binding()
+        ..switchboard_session_store::store_fixture::mock_binding()
     };
     let target = SessionRef {
         endpoint: binding.endpoint.clone(),
@@ -217,7 +222,7 @@ async fn adopted_create_configure_failure_settles_as_created_with_configuring_fa
     let actor = ProviderIdentity::from(target.clone());
     let host = ExternalProviderSupervisor::with_fixture_hub(
         vec![runtime.into_binding(binding)],
-        hub.store_for_fixture(),
+        store,
         hub.clone(),
         clock,
     )

@@ -10,7 +10,7 @@ use collaboration_protocol::{
 use session_event_model::{InputId, PromptContent};
 use std::{path::PathBuf, sync::Arc};
 use switchboard_session_store::ProviderOperationStore;
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 use crate::provider_acp_message_fifo_support as support;
 use support::{NoLivePeer, available_directory, provider_binding, target};

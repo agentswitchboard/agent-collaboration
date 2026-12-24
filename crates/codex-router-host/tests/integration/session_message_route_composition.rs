@@ -18,7 +18,7 @@ use route_fixture::{
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt as _;
 use switchboard_session_store::ProviderOperationStore;
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 
 #[tokio::test]

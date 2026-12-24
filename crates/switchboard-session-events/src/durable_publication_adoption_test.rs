@@ -13,7 +13,7 @@ use router_clock::RuntimeClock;
 use session_event_model::{DraftItemBody, ItemFamily};
 use switchboard_session_log::{FIRST_ITEM_PLACE, SessionLogEventPayload};
 use switchboard_session_payloads::{BoundedText, FirstSeenAtMs, Item, ItemBody, UserBody};
-use switchboard_session_store::ProviderOperationStore;
+
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -90,7 +90,7 @@ async fn b4a_delayed_router_placement_after_turn_end_never_adopts_finished_echo(
     let fresh_id = "019f0000-0000-7000-8000-00000000b401";
     let placed = fixture
         .hub
-        .place_router_user_message(
+        .place_router_user_message_live(
             &fixture.session,
             router_message(fresh_id, "turn-1", "hello"),
         )
@@ -144,14 +144,11 @@ async fn b4a_delayed_router_placement_after_turn_end_never_adopts_finished_echo(
 /// ahead of `ItemOpened`.
 #[tokio::test]
 async fn b4b_uncached_registration_lookup_serializes_item_opened_ahead_of_router_adoption() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let provider_store = Arc::new(tokio::sync::Mutex::new(
-        ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-            .await
-            .expect("operations store"),
-    ));
+    let registration_lookup =
+        Arc::new(crate::registration_scope_test::GateableRegistrationScopeLookup::default());
     let clock: Arc<dyn RuntimeClock> =
         Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let root = tempfile::tempdir().expect("session log directory");
     let (writer, writer_task) = SessionLogWriter::open(
         &root
             .path()
@@ -165,7 +162,7 @@ async fn b4b_uncached_registration_lookup_serializes_item_opened_ahead_of_router
     let stop = CancellationToken::new();
     tokio::spawn(writer_task.run(stop.clone()));
     let hub = Arc::new(
-        ProviderSessionEventHub::new(Arc::clone(&provider_store), clock)
+        ProviderSessionEventHub::new(clock, registration_lookup.clone())
             .with_session_log(Arc::clone(&writer)),
     );
     let session: SessionRef = serde_json::from_value(serde_json::json!({
@@ -197,17 +194,17 @@ async fn b4b_uncached_registration_lookup_serializes_item_opened_ahead_of_router
     // Fresh publisher has an uncached registration (`RegistrationForSave::NeedsLookup`).
     let uncached_pub = DurablePublisher::for_hub_session(&hub, &session, inbox);
 
-    // Placement has already passed `visible_history` (paused right after visibility checking).
-    let visible_history = hub
-        .visible_history_for_router_placement_test(&session)
+    // Placement has already passed `loaded_history` (paused right after visibility checking).
+    let loaded_history = hub
+        .loaded_history_for_router_placement_test(&session)
         .await
         .expect("visible history");
 
-    // Hold `provider_store` so the uncached registration lookup blocks, then spawn the echo.
+    // Hold `registration_lookup` so the uncached registration lookup blocks, then spawn the echo.
     // Before B4(b), `echo_task` staged the echo, dropped `SessionHistory`, and parked on
-    // `provider_store` before submitting `ItemOpened`, letting placement adopt the unsubmitted
+    // `registration_lookup` before submitting `ItemOpened`, letting placement adopt the unsubmitted
     // echo and commit `ItemFinished` ahead of `ItemOpened` (triggering `ItemAlreadyExists`).
-    let held_store = provider_store.lock().await;
+    let held_lookup = registration_lookup.hold_lookup().await;
     let echo = named(ItemFamily::UserMessage, "echo-b4b");
     let echo_task = tokio::spawn(uncached_pub.publish_commit(
         mk_stamp(3),
@@ -221,12 +218,12 @@ async fn b4b_uncached_registration_lookup_serializes_item_opened_ahead_of_router
     let placed = hub
         .place_router_user_message_after_visibility_test(
             &session,
-            &visible_history,
+            &loaded_history,
             router_message("019f0000-0000-7000-8000-00000000b402", "turn-1", "hello"),
         )
         .await
         .expect("placement succeeds");
-    // Command owner immediately saves ItemFinished while `provider_store` is still held.
+    // Command owner immediately saves ItemFinished while `registration_lookup` is still held.
     let router_item = Item {
         id: placed.id.clone(),
         turn: Some("turn-1".parse().expect("turn")),
@@ -250,8 +247,8 @@ async fn b4b_uncached_registration_lookup_serializes_item_opened_ahead_of_router
         .await
         .expect("command owner ItemFinished succeeds");
 
-    // Release `provider_store`: echo_task finishes cleanly without ItemAlreadyExists/ItemNotOpen.
-    drop(held_store);
+    // Release `registration_lookup`: echo_task finishes cleanly without ItemAlreadyExists/ItemNotOpen.
+    drop(held_lookup);
     assert_eq!(
         echo_task.await.expect("join echo"),
         DurablePublicationOutcome::Applied
@@ -273,12 +270,9 @@ async fn b4b_uncached_registration_lookup_serializes_item_opened_ahead_of_router
 /// allocator or allocating place 0; once ready, both recover cleanly at place >= FIRST_ITEM_PLACE.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b5_next_item_place_error_refuses_staging_and_router_placement_without_zero_place() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-        .await
-        .expect("operations store");
     let clock: Arc<dyn RuntimeClock> =
         Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let root = tempfile::tempdir().expect("session log directory");
     let (writer, writer_task) = SessionLogWriter::open(
         &root
             .path()
@@ -292,8 +286,11 @@ async fn b5_next_item_place_error_refuses_staging_and_router_placement_without_z
     let stop = CancellationToken::new();
     tokio::spawn(writer_task.run(stop.clone()));
     let hub = Arc::new(
-        ProviderSessionEventHub::new(Arc::new(tokio::sync::Mutex::new(store)), clock)
-            .with_session_log(Arc::clone(&writer)),
+        ProviderSessionEventHub::new(
+            clock,
+            Arc::new(crate::registration_scope_test::StubRegistrationScopeLookup),
+        )
+        .with_session_log(Arc::clone(&writer)),
     );
     let session: SessionRef = serde_json::from_value(serde_json::json!({
         "endpoint": {"serviceId": fixed_v7(21), "endpointId": "claude-local"},
@@ -343,7 +340,7 @@ async fn b5_next_item_place_error_refuses_staging_and_router_placement_without_z
     // Pre-release the unused one-shot pause hook so step 3's post-recovery commit passes through.
     let _ = release_after_plan.send(());
     assert!(
-        hub.typed_items_snapshot(session.clone())
+        hub.typed_items_snapshot_live(&session)
             .await
             .expect("snapshot")
             .items
@@ -353,7 +350,7 @@ async fn b5_next_item_place_error_refuses_staging_and_router_placement_without_z
 
     // 2. Router user message path also fails closed when `next_item_place` errors.
     let router_err = hub
-        .place_router_user_message(
+        .place_router_user_message_live(
             &session,
             router_message("019f0000-0000-7000-8000-00000000b501", "turn-1", "hello"),
         )
@@ -363,7 +360,7 @@ async fn b5_next_item_place_error_refuses_staging_and_router_placement_without_z
         "expected Unavailable on next_item_place error: {router_err:?}"
     );
     assert!(
-        hub.typed_items_snapshot(session.clone())
+        hub.typed_items_snapshot_live(&session)
             .await
             .expect("snapshot")
             .items
@@ -378,7 +375,7 @@ async fn b5_next_item_place_error_refuses_staging_and_router_placement_without_z
         DurablePublicationOutcome::Applied
     );
     let placed = hub
-        .place_router_user_message(
+        .place_router_user_message_live(
             &session,
             router_message("019f0000-0000-7000-8000-00000000b501", "turn-1", "hello"),
         )
@@ -401,7 +398,7 @@ async fn b5_next_item_place_error_refuses_staging_and_router_placement_without_z
         DurablePublicationOutcome::Applied
     );
     let items = hub
-        .typed_items_snapshot(session)
+        .typed_items_snapshot_live(&session)
         .await
         .expect("snapshot")
         .items;

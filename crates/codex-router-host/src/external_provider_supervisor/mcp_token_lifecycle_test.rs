@@ -243,8 +243,8 @@ async fn http_mcp_sessions_receive_unique_bound_bearer_headers_and_revoke_on_clo
             .expect("store"),
     ));
     let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-        store.clone(),
         clock.clone(),
+        crate::provider_test_support::registration_scope(store.clone()),
     ));
     let identity = binding_identity(
         "019c0000-0000-7000-8000-000000000101",
@@ -401,8 +401,8 @@ async fn stdio_mcp_sessions_receive_0600_token_file_and_unlink_on_shutdown() {
             .expect("store"),
     ));
     let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-        store.clone(),
         clock.clone(),
+        crate::provider_test_support::registration_scope(store.clone()),
     ));
     let identity = binding_identity(
         "019c0000-0000-7000-8000-000000000201",

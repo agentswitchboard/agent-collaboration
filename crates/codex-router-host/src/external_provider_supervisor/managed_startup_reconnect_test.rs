@@ -21,9 +21,10 @@ use switchboard_message_system::{
     CentralWorkOutcome, CloseReport, MessageSystemStatus,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
 };
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
-    ProviderRegistrationLaunch, ProviderRegistrationState, ProviderSessionRecord,
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+    ProviderRegistrationState, ProviderSessionRecord,
 };
 use workspace_ids::CentralSessionId;
 
@@ -124,8 +125,8 @@ async fn host_retries_startup_recovery_when_the_selected_carrier_retires_before_
         workspace_id: workspace,
     };
     let launch = ProviderRegistrationLaunch {
-        agent_program: switchboard_session_store::StoredHarness::Claude,
-        session_kind: switchboard_session_store::StoredSessionKind::Ordinary {},
+        agent_program: switchboard_session_store_contracts::StoredHarness::Claude,
+        session_kind: switchboard_session_store_contracts::StoredSessionKind::Ordinary {},
         creator: ProviderRegistrationCreator::RouterOperator,
     };
     let actor: ProviderIdentity =
@@ -162,7 +163,7 @@ async fn host_retries_startup_recovery_when_the_selected_carrier_retires_before_
     .await;
     let (selected, release) = host
         .supervisor
-        .inner
+        .services
         .central_start_admission
         .get()
         .unwrap()

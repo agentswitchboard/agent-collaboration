@@ -34,8 +34,8 @@ async fn create_failure_with_retained_session_and_restore_failure_immediately_re
             .expect("store"),
     ));
     let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-        store.clone(),
         clock.clone(),
+        crate::provider_test_support::registration_scope(store.clone()),
     ));
     let mut identity = binding_identity(
         "019c0000-0000-7000-8000-000000000301",
@@ -135,8 +135,8 @@ async fn create_failure_with_retained_session_and_restore_failure_immediately_re
             .expect("load store"),
     ));
     let hub_load = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-        store_load.clone(),
         clock.clone(),
+        crate::provider_test_support::registration_scope(store_load.clone()),
     ));
     let seed_capture = root.path().join("seed-load.jsonl");
     let runtime_seed = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
@@ -186,8 +186,8 @@ async fn create_failure_with_retained_session_and_restore_failure_immediately_re
     sup_seed.shutdown().await.expect("shutdown seed sup");
 
     let hub_after_restart = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-        store_load.clone(),
         clock.clone(),
+        crate::provider_test_support::registration_scope(store_load.clone()),
     ));
     let load_capture = root.path().join("fail-load.jsonl");
     let runtime_load = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
@@ -303,8 +303,8 @@ async fn restore_activation_failure_after_wire_load_immediately_revokes_hop1_tok
             .expect("store"),
     ));
     let hub_seed = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-        store.clone(),
         clock.clone(),
+        crate::provider_test_support::registration_scope(store.clone()),
     ));
     let seed_capture = root.path().join("seed-activation.jsonl");
     let runtime_seed = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
@@ -354,8 +354,8 @@ async fn restore_activation_failure_after_wire_load_immediately_revokes_hop1_tok
     // Restart supervisor: wire `session/load` SUCCEEDS, then Router's post-load activation
     // fails because `acceptEdits` is no longer advertised -> Hop 1 token & 0600 file MUST be revoked!
     let hub_load = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-        store.clone(),
         clock.clone(),
+        crate::provider_test_support::registration_scope(store.clone()),
     ));
     let load_capture = root.path().join("load-activation.jsonl");
     let runtime_load = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
@@ -449,8 +449,8 @@ async fn retiring_initial_created_run_immediately_revokes_initial_hop1_token_wit
             .expect("store"),
     ));
     let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-        store.clone(),
         clock.clone(),
+        crate::provider_test_support::registration_scope(store.clone()),
     ));
     let mut identity = binding_identity(
         "019c0000-0000-7000-8000-000000000501",

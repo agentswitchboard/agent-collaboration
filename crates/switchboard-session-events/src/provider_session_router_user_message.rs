@@ -141,7 +141,7 @@ impl AwaitedRouterEchoes {
 }
 
 #[cfg(test)]
-pub(crate) struct VisibleRouterHistory(std::sync::Arc<tokio::sync::Mutex<super::SessionHistory>>);
+pub(crate) struct LoadedRouterHistory(std::sync::Arc<tokio::sync::Mutex<super::SessionHistory>>);
 
 impl ProviderSessionEventHub {
     /// Places the Router's own user message at the next place of the session's typed items
@@ -150,34 +150,32 @@ impl ProviderSessionEventHub {
     ///
     /// # Errors
     ///
-    /// [`SessionEventHubError::SessionNotFound`] for a session the hub does not hold or may
-    /// not show; [`SessionEventHubError::Unavailable`] when the view refuses the item, such
+    /// [`SessionEventHubError::SessionNotFound`] when the history is absent.
+    /// [`SessionEventHubError::Unavailable`] when the view refuses the item, such
     /// as an item id it has already placed.
-    pub async fn place_router_user_message(
+    pub async fn place_router_user_message_live(
         &self,
         session: &SessionRef,
         message: RouterUserMessage,
     ) -> Result<PlacedRouterUserMessage, SessionEventHubError> {
-        let history = self.visible_history(session).await?;
+        let history = self.loaded_history(session).await?;
         self.place_router_user_message_in_history(session, &history, message)
             .await
     }
 
     #[cfg(test)]
-    pub(crate) async fn visible_history_for_router_placement_test(
+    pub(crate) async fn loaded_history_for_router_placement_test(
         &self,
         session: &SessionRef,
-    ) -> Result<VisibleRouterHistory, SessionEventHubError> {
-        self.visible_history(session)
-            .await
-            .map(VisibleRouterHistory)
+    ) -> Result<LoadedRouterHistory, SessionEventHubError> {
+        self.loaded_history(session).await.map(LoadedRouterHistory)
     }
 
     #[cfg(test)]
     pub(crate) async fn place_router_user_message_after_visibility_test(
         &self,
         session: &SessionRef,
-        history: &VisibleRouterHistory,
+        history: &LoadedRouterHistory,
         message: RouterUserMessage,
     ) -> Result<PlacedRouterUserMessage, SessionEventHubError> {
         self.place_router_user_message_in_history(session, &history.0, message)

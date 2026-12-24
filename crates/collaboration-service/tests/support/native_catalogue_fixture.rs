@@ -9,9 +9,9 @@ use collaboration_service::ApplicationFixture;
 use node_test_fixture as node_fixture;
 use serde_json::{Value, json};
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc};
-use switchboard_session_events::ProviderSessionEventHub;
+
 use switchboard_session_store::ProviderOperationStore;
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::Mutex;
 
 pub(super) const SERVICE: &str = "00000000-0000-4000-8000-000000000001";
@@ -79,7 +79,8 @@ impl CatalogueFixture {
             })
             .await?;
         let clock = Arc::new(router_clock::SystemRuntimeClock::new());
-        let hub = Arc::new(ProviderSessionEventHub::new(store.clone(), clock.clone()));
+        let (hub, joined) =
+            collaboration_service::provider_hub_fixture(store.clone(), clock.clone(), 256);
         hub.publish(
             serde_json::from_value(serde_json::to_value(&target)?)?,
             session_event_model::SessionEvent::TurnStarted {
@@ -92,7 +93,7 @@ impl CatalogueFixture {
             .with_endpoints(vec![description])?
             .with_clock(clock)
             .with_provider_operation_store(store)
-            .with_provider_session_hub(hub)
+            .with_live_provider_hub(hub.clone(), joined)
             .with_claude_code_sessions(Arc::new(ClaudeCodeSessionRegistry::new(peers.clone())))
             .with_claude_background_jobs(Arc::new(NativeClaudeJobReader::for_executable(
                 executable.clone(),

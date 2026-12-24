@@ -213,7 +213,7 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
     let supervisor = Arc::new(
         ExternalProviderSupervisor::new(
             vec![provider.into_binding(binding.clone())],
-            store,
+            store.clone(),
             clock.clone(),
         )
         .expect("supervisor"),
@@ -268,6 +268,7 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
             .expect("credentials store"),
     ));
     supervisor.require_central_start_authority(
+        store.clone(),
         mac.system.central_calls(),
         KeychainDataKeyCustody::with_keychain(
             enrolled.root().join("secrets"),
@@ -306,7 +307,7 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
         full_access_approval_id: None,
     };
     let admitted = supervisor
-        .inner
+        .services
         .central_start_admission
         .get()
         .expect("registrar")
@@ -417,7 +418,8 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
     // 1b. Delayed/stale close for an older (incarnation, generation) MUST NOT end the current
     // live generation's approval and MUST NOT retire its active binding!
     let endpoint_binding = supervisor
-        .inner
+        .controller
+        .test_state()
         .for_session(&target)
         .expect("endpoint binding");
     let live_snapshot = endpoint_binding

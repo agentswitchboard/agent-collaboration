@@ -186,7 +186,7 @@ pub struct CollaborationRuntime {
     provider_store: Option<
         std::sync::Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
     >,
-    #[cfg(feature = "runtime-test-support")]
+    #[cfg(any(test, feature = "runtime-test-support"))]
     provider_test_hub: Option<std::sync::Weak<switchboard_session_events::ProviderSessionEventHub>>,
     external_provider_supervisor: Option<std::sync::Arc<crate::ExternalProviderSupervisor>>,
     mcp_tokens: std::sync::Arc<collaboration_service::SessionMcpTokenRegistry>,
@@ -257,7 +257,16 @@ impl CollaborationRuntime {
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
             .ok_or(SessionEventHubError::Unavailable)?;
-        hub.attach(session).await
+        let store = self
+            .provider_store
+            .clone()
+            .ok_or(collaboration_contracts::SessionEventHubError::Unavailable)?;
+        collaboration_service::JoinedSessionEventHub::new(
+            hub,
+            std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(store)),
+        )
+        .attach(session)
+        .await
     }
 
     /// Test support: waits until this Host's session log has answered every save handed to it
@@ -293,7 +302,16 @@ impl CollaborationRuntime {
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
             .ok_or(collaboration_contracts::SessionEventHubError::Unavailable)?;
-        hub.subscribe_typed_items(session).await
+        let store = self
+            .provider_store
+            .clone()
+            .ok_or(collaboration_contracts::SessionEventHubError::Unavailable)?;
+        collaboration_service::JoinedSessionEventHub::new(
+            hub,
+            std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(store)),
+        )
+        .subscribe_typed_items(session)
+        .await
     }
 
     /// The command owner the session command tools call (`session-stream/DEL-15`), when this

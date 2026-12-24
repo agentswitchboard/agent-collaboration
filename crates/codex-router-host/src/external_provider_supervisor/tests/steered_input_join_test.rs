@@ -7,7 +7,7 @@
 //! turn's approver even when that turn ended before the steer read it.
 
 use super::*;
-use collaboration_contracts::SessionEventHub as _;
+
 use session_event_model::SessionEvent;
 
 #[path = "provider_prompt_wire_test.rs"]
@@ -128,8 +128,8 @@ async fn steering_session_on_clock(
             .expect("store"),
     ));
     let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-        Arc::clone(&store),
         clock.clone(),
+        crate::provider_test_support::registration_scope(Arc::clone(&store)),
     ));
     let hub_target: message_board::SessionRef =
         serde_json::from_value(serde_json::to_value(&target).expect("target JSON"))
@@ -405,7 +405,7 @@ async fn steered_prompt_is_accepted_under_its_requests_input_id() {
     // Act: the caller's request names its own input ID. The hub is followed
     // from before the send: it publishes the acceptance on its own schedule.
     let mut followed = hub
-        .attach(hub_target.clone())
+        .attach_loaded_live(&hub_target)
         .await
         .expect("hub attachment");
     let chosen = session_event_model::InputId::generate();
@@ -444,7 +444,7 @@ async fn steered_prompt_is_accepted_under_its_requests_input_id() {
             SessionEvent::InputAccepted { input_id, .. } => break vec![input_id],
             SessionEvent::ResyncRequired { replay_epoch } => {
                 followed = hub
-                    .attach(hub_target.clone())
+                    .attach_loaded_live(&hub_target)
                     .await
                     .expect("follow the current epoch");
                 assert!(followed.epoch >= replay_epoch);
@@ -801,7 +801,8 @@ async fn operation_cancel_interrupts_an_input_taken_while_cancel_waited_for_admi
     let (entered, reached) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
     *rig.supervisor
-        .inner
+        .controller
+        .test_state()
         .cancel_admission_test_pause
         .lock()
         .expect("test pause") = Some(AdmissionTestPause {

@@ -32,11 +32,9 @@ mod loss;
 mod recording;
 #[path = "session_owner_scripted_replay_test.rs"]
 mod replay;
-#[path = "session_owner_scripted_truthfulness_test.rs"]
-mod truthfulness;
 
 pub(crate) struct ScriptedSession {
-    fixture: StoreFixture,
+    fixture: StoreFixture<router_clock::ManualClock>,
     pub(crate) door: Arc<SessionOwnerDoor>,
     script: Arc<ScriptedHarness>,
     observations: mpsc::UnboundedReceiver<ScriptObservation>,
@@ -45,23 +43,24 @@ pub(crate) struct ScriptedSession {
     pub(crate) preparation: Arc<crate::session_owner_preparation_fixture::PreparationFixture>,
 }
 
-impl SessionOwnerDoor {
-    pub(crate) async fn scripted_watcher_fixture() -> ScriptedSession {
-        ScriptedSession::load_saved(ScriptControls {
-            work: ScriptedWork::HoldPromptReply,
-            ..Default::default()
-        })
-        .await
-    }
+pub(crate) async fn scripted_watcher_fixture() -> ScriptedSession {
+    ScriptedSession::load_saved(ScriptControls {
+        work: ScriptedWork::HoldPromptReply,
+        ..Default::default()
+    })
+    .await
 }
 
 impl ScriptedSession {
     async fn with_saved_session(controls: ScriptControls) -> Self {
-        let fixture = StoreFixture::new().await;
+        let fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+            chrono::DateTime::UNIX_EPOCH,
+        )))
+        .await;
         let target = fixture.record_session(SCRIPTED_SESSION).await;
         let hub = Arc::new(ProviderSessionEventHub::new(
-            fixture.store.clone(),
             fixture.clock.clone(),
+            crate::provider_test_support::registration_scope(fixture.store.clone()),
         ));
         let mut harness = None;
         let preparation =
@@ -75,7 +74,9 @@ impl ScriptedSession {
                 script
             },
             fixture.clock.clone(),
-            fixture.store.clone(),
+            std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                fixture.store.clone(),
+            )),
             hub.clone(),
             CancellationToken::new(),
             preparation.clone(),
@@ -205,15 +206,6 @@ impl ScriptedSession {
     }
 }
 
-impl SessionOwnerAddress {
-    pub(crate) async fn fail_scripted_owner_for_watcher(
-        &self,
-        generation: provider_session_machines::SessionGeneration,
-    ) {
-        force_owner_failure(self, generation).await;
-    }
-}
-
 async fn start_delivery(
     owner: &SessionOwnerAddress,
     input: OwnerInput,
@@ -228,7 +220,7 @@ async fn start_delivery(
         .expect("owner admitted work")
 }
 
-async fn force_owner_failure(
+pub(crate) async fn force_owner_failure(
     owner: &SessionOwnerAddress,
     generation: provider_session_machines::SessionGeneration,
 ) {
@@ -298,7 +290,11 @@ async fn bound_owner_receives_harness_loss_before_its_first_opening() {
     ));
     let target = ProviderIdentity::session_to_board(&setup.target).expect("board target");
     assert_eq!(
-        setup.hub.state(target).await.expect("retained session"),
+        setup
+            .hub
+            .live_state(&target)
+            .await
+            .expect("retained session"),
         SessionState::Unloaded
     );
     setup.door.shutdown().await;
@@ -549,7 +545,11 @@ async fn refused_observed_turn_lease_keeps_the_provider_started_turn_without_a_n
         }
     );
     let target = ProviderIdentity::session_to_board(&setup.target).expect("board session");
-    let mut replay = setup.hub.attach(target).await.expect("session replay");
+    let mut replay = setup
+        .hub
+        .attach_loaded_live(&target)
+        .await
+        .expect("session replay");
     let mut events = std::mem::take(&mut replay.snapshot).into_iter();
     loop {
         let event = match events.next() {

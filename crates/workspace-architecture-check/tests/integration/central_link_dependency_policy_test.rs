@@ -322,3 +322,31 @@ fn the_network_fixture_takes_the_loopback_sign_in_client_only_as_a_dev_edge() {
         "BD1: forbidden link declared Normal dependency switchboard-central-link-test -> switchboard-machine-enrollment"
     );
 }
+
+#[test]
+fn only_debug_hosts_can_opt_into_these_fixture_edges() {
+    for target in [
+        super::DRIVER,
+        super::ENROLLMENT_STORE,
+        super::MESSAGE_SYSTEM,
+    ] {
+        for owner in [super::DEBUG_HOSTS, "another-debug-host"] {
+            let mut declaration = declared(target, None, &["test-support"]);
+            declaration[0]["optional"] = json!(true);
+            let mut metadata = fixture(owner, declaration, target, None);
+            assert!(check(&metadata).is_err());
+            let activation = vec![format!("dep:{target}")];
+            metadata.packages[0]
+                .package_features
+                .insert(super::LOCAL_CENTRAL.into(), activation.clone());
+            assert_eq!(check(&metadata).is_ok(), owner == super::DEBUG_HOSTS);
+            for feature in ["default", "signin-test-support", "runtime-test-support"] {
+                metadata.packages[0]
+                    .package_features
+                    .insert(feature.into(), activation.clone());
+                assert!(check(&metadata).is_err());
+                metadata.packages[0].package_features.remove(feature);
+            }
+        }
+    }
+}

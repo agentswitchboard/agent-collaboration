@@ -37,7 +37,10 @@ async fn probe_save(log: &SessionLogWriter, turn: &str) -> Result<(), SessionLog
 async fn load_with_session_log(
     controls: ScriptControls,
 ) -> (ScriptedSession, Arc<SessionLogWriter>, std::path::PathBuf) {
-    let fixture = StoreFixture::new().await;
+    let fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+    .await;
     let target = fixture.record_session(SCRIPTED_SESSION).await;
     let log_path = fixture
         .path
@@ -46,8 +49,11 @@ async fn load_with_session_log(
         .await
         .expect("session log");
     let hub = Arc::new(
-        ProviderSessionEventHub::new(fixture.store.clone(), fixture.clock.clone())
-            .with_session_log(Arc::clone(&log)),
+        ProviderSessionEventHub::new(
+            fixture.clock.clone(),
+            crate::provider_test_support::registration_scope(fixture.store.clone()),
+        )
+        .with_session_log(Arc::clone(&log)),
     );
     let mut harness = None;
     let preparation =
@@ -61,7 +67,9 @@ async fn load_with_session_log(
             script
         },
         fixture.clock.clone(),
-        fixture.store.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
         hub.clone(),
         CancellationToken::new(),
         preparation.clone(),

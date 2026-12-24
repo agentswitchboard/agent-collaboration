@@ -71,7 +71,7 @@ pub(super) async fn register_managed_parent(
         ConversationCreateRequest, ProviderIdentity, ProviderRequestedPolicy,
     };
     use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
-    use switchboard_session_store::ProviderSessionRecord;
+    use switchboard_session_store_contracts::ProviderSessionRecord;
 
     let target = SessionRef {
         endpoint: endpoint.clone(),

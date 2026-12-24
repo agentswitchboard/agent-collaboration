@@ -76,8 +76,12 @@ import { section as sessionEventModel } from "./source-coverage-ledger/session-e
 import { section as sqliteStorageMaintenance } from "./source-coverage-ledger/sqlite-storage-maintenance.ts";
 import { section as sqlxDurableObjectCore } from "./source-coverage-ledger/sqlx-durable-object-core.ts";
 import { section as sqlxDurableObject } from "./source-coverage-ledger/sqlx-durable-object.ts";
+import { section as harnessController } from "./source-coverage-ledger/switchboard-harness-controller.ts";
 import { section as switchboardSessionEvents } from "./source-coverage-ledger/switchboard-session-events.ts";
-import { section as switchboardSessionStore } from "./source-coverage-ledger/switchboard-session-store.ts";
+import {
+  contracts as switchboardSessionStoreContracts,
+  section as switchboardSessionStore,
+} from "./source-coverage-ledger/switchboard-session-store.ts";
 import { section as tailnetVerificationHost } from "./source-coverage-ledger/tailnet-verification-host.ts";
 import { section as uiPreferenceStore } from "./source-coverage-ledger/ui-preference-store.ts";
 import { section as workspaceArchitectureCheck } from "./source-coverage-ledger/workspace-architecture-check.ts";
@@ -95,19 +99,100 @@ export const LEDGER_BASE = {
 /** Current locations of historical entries whose ownership moved or split. */
 export const LEDGER_RELOCATIONS = new Map<string, readonly string[]>([
   [
+    "crates/codex-router-host/src/external_provider_supervisor.rs",
+    [
+      "crates/codex-router-host/src/external_provider_supervisor.rs",
+      "crates/switchboard-harness-controller/src/external_provider_supervisor.rs",
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_operation_finish.rs",
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_conversation_create.rs",
+    ],
+  ],
+  [
+    "crates/codex-router-host/src/external_provider_supervisor/provider_conversation_backend.rs",
+    [
+      "crates/codex-router-host/src/external_provider_supervisor/provider_conversation_backend.rs",
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_conversation_backend.rs",
+    ],
+  ],
+  [
+    "crates/codex-router-host/src/external_provider_supervisor/provider_operation_failure.rs",
+    [
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_operation_failure.rs",
+    ],
+  ],
+  [
+    "crates/codex-router-host/src/external_provider_supervisor/provider_prompt_contents.rs",
+    [
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_prompt_contents.rs",
+    ],
+  ],
+  [
+    "crates/codex-router-host/src/external_provider_supervisor/provider_session_inspection.rs",
+    [
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_session_inspection.rs",
+      "crates/switchboard-harness-controller/src/session_owner_door.rs",
+    ],
+  ],
+  [
+    "crates/codex-router-host/src/external_provider_supervisor/provider_session_lifecycle.rs",
+    [
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_session_lifecycle.rs",
+    ],
+  ],
+  [
+    "crates/codex-router-host/src/external_provider_supervisor/provider_session_scratch.rs",
+    [
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_session_scratch.rs",
+    ],
+  ],
+  [
+    "crates/codex-router-host/src/external_provider_supervisor/provider_settings_control.rs",
+    [
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_settings_control.rs",
+    ],
+  ],
+  [
+    "crates/codex-router-host/src/provider_model_catalog.rs",
+    ["crates/switchboard-harness-controller/src/provider_model_catalog.rs"],
+  ],
+  [
+    "crates/codex-router-host/src/provider_operation_settlement.rs",
+    ["crates/switchboard-harness-controller/src/provider_operation_settlement.rs"],
+  ],
+  [
+    "crates/codex-router-host/src/provider_queue_operation_registry.rs",
+    ["crates/switchboard-harness-controller/src/provider_queue_operation_registry.rs"],
+  ],
+  // Route A now launches the authenticated variant; the original automation Host stays intact for existing callers.
+  [
+    "crates/codex-router-debug-hosts/src/bin/automation-debug-host.rs",
+    [
+      "crates/codex-router-debug-hosts/src/bin/automation-debug-host.rs",
+      "crates/codex-router-debug-hosts/src/bin/authenticated-provider-debug-host.rs",
+      "crates/codex-router-debug-hosts/src/bin/authenticated_provider_debug_host/fixture_keychain.rs",
+      "crates/codex-router-debug-hosts/src/bin/authenticated_provider_debug_host/host_context.rs",
+      "crates/codex-router-debug-hosts/src/bin/authenticated_provider_debug_host/launch_options.rs",
+      "crates/codex-router-debug-hosts/src/bin/authenticated_provider_debug_host/local_central_stack.rs",
+    ],
+  ],
+  [
     "crates/collaboration-service/src/conversation_operation_projection.rs",
-    ["crates/switchboard-session-store/src/conversation_operation_projection.rs"],
+    ["crates/switchboard-session-store-contracts/src/conversation_operation_projection.rs"],
   ],
   [
     "crates/collaboration-runtime/src/provider_operation_store.rs",
     [
       "crates/switchboard-session-store/src/provider_operation_store.rs",
-      "crates/switchboard-session-store/src/provider_operation_record.rs",
+      "crates/switchboard-session-store-contracts/src/provider_operation_record.rs",
     ],
   ],
   [
     "crates/collaboration-runtime/src/provider_session_event_hub.rs",
-    ["crates/switchboard-session-events/src/provider_session_event_hub.rs"],
+    [
+      "crates/switchboard-session-events/src/provider_session_event_hub.rs",
+      "crates/switchboard-session-events/src/provider_session_live_reads.rs",
+      "crates/collaboration-service/src/joined_session_event_hub.rs",
+    ],
   ],
   [
     "crates/collaboration-runtime/src/provider_session_inventory_metadata.rs",
@@ -115,7 +200,10 @@ export const LEDGER_RELOCATIONS = new Map<string, readonly string[]>([
   ],
   [
     "crates/collaboration-runtime/src/provider_session_record.rs",
-    ["crates/switchboard-session-store/src/provider_session_record.rs"],
+    [
+      "crates/switchboard-session-store/src/provider_session_record.rs",
+      "crates/switchboard-session-store-contracts/src/provider_session_record.rs",
+    ],
   ],
 ]);
 
@@ -145,6 +233,7 @@ export const LEDGER_SECTIONS: readonly LedgerSection[] = [
   codexRouterDebugHosts,
   codexRouterHost1,
   codexRouterHost2,
+  harnessController,
   codexRouterProxy2,
   codexRouterProxy,
   codexRouterQuotaResetTestHarness,
@@ -187,6 +276,7 @@ export const LEDGER_SECTIONS: readonly LedgerSection[] = [
   sqlxDurableObject,
   switchboardSessionEvents,
   switchboardSessionStore,
+  switchboardSessionStoreContracts,
   tailnetVerificationHost,
   uiPreferenceStore,
   workspaceArchitectureCheck,

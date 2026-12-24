@@ -589,7 +589,7 @@ async fn check_restore_setter_retirement(setting: &str, close: bool) {
     } else {
         fixture.wait_for_socket_signal(&socket).exit()
     };
-    let binding = crate::session_store_lane::tests::mock_binding();
+    let binding = switchboard_session_store::store_fixture::mock_binding();
     let store = Arc::new(tokio::sync::Mutex::new(
         ProviderOperationStore::open(&root.path().join("operations.sqlite"))
             .await

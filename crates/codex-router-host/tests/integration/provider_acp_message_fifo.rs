@@ -11,7 +11,7 @@ use collaboration_protocol::{
 };
 use std::{path::PathBuf, sync::Arc};
 use switchboard_session_store::ProviderOperationStore;
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::provider_acp_message_fifo_support;
@@ -434,8 +434,12 @@ async fn permanent_queued_load_failure_is_inspectable_and_does_not_stop_fifo() {
         launch,
         Arc::new(acp_provider_adapters::StandardAcpBehavior),
         Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-            store.clone(),
             clock.clone(),
+            std::sync::Arc::new(collaboration_service::StoreRegistrationScopeLookup::new(
+                std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                    store.clone(),
+                )),
+            )),
         )),
         endpoint,
         clock.clone(),

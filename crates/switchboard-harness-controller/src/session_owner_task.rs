@@ -1,0 +1,596 @@
+//! Run one pure provider session owner and execute its committed outbox.
+
+use provider_session_machines::{
+    SessionGeneration,
+    session_owner::{
+        ModelAuthorization, OwnerAddress, OwnerDeadline, OwnerEffect, OwnerEvent, OwnerIncarnation,
+        OwnerMailboxEvent, OwnerOutbox, PublicationBatch, PublicationFact, SessionOwnerCommand,
+        SessionOwnerMachine, SessionOwnerRefusal, SessionOwnerRejection, SessionPublication,
+        SessionSnapshot, SessionStoreRequest, TurnDispatchMark,
+    },
+};
+use router_clock::{ClockInstant, RuntimeClock};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    num::NonZeroUsize,
+    sync::Arc,
+};
+use switchboard_harness_contracts::{ReplyAdmission, WorkReply, WriterState};
+use switchboard_harness_shared_mechanics::{
+    CarrierReceiver, CarrierReply, CarrierSender, reply_carrier,
+};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum OwnerMailboxUnavailable {
+    #[error("session busy; send again")]
+    Busy,
+    #[error("the session owner stopped")]
+    Stopped,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum OwnerTaskError {
+    #[error("the session owner has too many in-flight effects")]
+    CompletionCapacity,
+    #[error("an executor needed by the session owner stopped")]
+    ExecutorStopped,
+}
+
+#[derive(Debug)]
+pub struct OwnerCommandRefusal {
+    pub rejection: SessionOwnerRejection,
+    pub snapshot: Box<SessionSnapshot>,
+    /// True when the submission's cancellation fence tripped before owner admission.
+    pub fenced: bool,
+}
+
+/// What a fenced submission must still hold when the owner takes it from its
+/// mailbox: an uncancelled fence, and the model it was authorized for still
+/// confirmed by this owner. Both are checked in the owner's own turn, so a
+/// model change the owner committed first refuses a submission queued behind it.
+pub(crate) struct SubmissionFence {
+    pub(crate) cancelled: CancellationToken,
+    pub(crate) model: ModelAuthorization,
+}
+
+struct Submission {
+    address: OwnerAddress,
+    command: SessionOwnerCommand,
+    accepted: oneshot::Sender<Result<(), OwnerCommandRefusal>>,
+    fence: Option<SubmissionFence>,
+}
+
+#[derive(Clone)]
+pub struct SessionOwnerHandle {
+    commands: mpsc::Sender<Submission>,
+    completions: OwnerCompletionPort,
+    snapshots: watch::Receiver<SessionSnapshot>,
+}
+
+impl SessionOwnerHandle {
+    pub fn try_submit(
+        &self,
+        address: OwnerAddress,
+        command: SessionOwnerCommand,
+    ) -> Result<oneshot::Receiver<Result<(), OwnerCommandRefusal>>, OwnerMailboxUnavailable> {
+        self.try_submit_with_fence(address, command, None)
+    }
+
+    pub(crate) fn try_submit_fenced(
+        &self,
+        address: OwnerAddress,
+        command: SessionOwnerCommand,
+        fence: SubmissionFence,
+    ) -> Result<oneshot::Receiver<Result<(), OwnerCommandRefusal>>, OwnerMailboxUnavailable> {
+        self.try_submit_with_fence(address, command, Some(fence))
+    }
+
+    fn try_submit_with_fence(
+        &self,
+        address: OwnerAddress,
+        command: SessionOwnerCommand,
+        fence: Option<SubmissionFence>,
+    ) -> Result<oneshot::Receiver<Result<(), OwnerCommandRefusal>>, OwnerMailboxUnavailable> {
+        let (accepted, decision) = oneshot::channel();
+        self.commands
+            .try_send(Submission {
+                address,
+                command,
+                accepted,
+                fence,
+            })
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => OwnerMailboxUnavailable::Busy,
+                mpsc::error::TrySendError::Closed(_) => OwnerMailboxUnavailable::Stopped,
+            })?;
+        Ok(decision)
+    }
+
+    #[must_use]
+    pub fn snapshots(&self) -> watch::Receiver<SessionSnapshot> {
+        self.snapshots.clone()
+    }
+
+    #[must_use]
+    pub fn completion_port(&self) -> OwnerCompletionPort {
+        self.completions.clone()
+    }
+}
+
+#[derive(Clone)]
+pub struct OwnerCompletionPort {
+    carrier: CarrierSender<OwnerAddress, OwnerEvent>,
+}
+
+pub struct OwnerCompletion {
+    reply: CarrierReply<OwnerAddress, OwnerEvent>,
+}
+
+const _: fn() = {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<OwnerCompletion>
+};
+
+impl OwnerCompletionPort {
+    /// Reserve before offering external work. Completion then needs neither
+    /// spare mailbox space nor an await, even if the business mailbox is full.
+    pub fn reserve(&self, address: OwnerAddress) -> Result<OwnerCompletion, OwnerTaskError> {
+        self.carrier
+            .reserve_inline(address)
+            .map(|reply| OwnerCompletion { reply })
+            .map_err(|reason| match reason {
+                WriterState::Full => OwnerTaskError::CompletionCapacity,
+                WriterState::Stopped => OwnerTaskError::ExecutorStopped,
+            })
+    }
+
+    pub fn reserve_work_reply(&self, address: OwnerAddress) -> ReplyAdmission<WorkReply> {
+        self.carrier.reserve(address, owner_event_for_work_reply)
+    }
+
+    /// A run's SDK reader can yield for its own completion channel and stop
+    /// if that run is retired.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn send_stream(
+        &self,
+        address: OwnerAddress,
+        event: OwnerEvent,
+        retired: &CancellationToken,
+    ) -> Result<(), OwnerTaskError> {
+        self.send_lifecycle_observation(address, event, retired)
+            .await
+            .map_err(|_| OwnerTaskError::ExecutorStopped)
+    }
+
+    pub async fn send_lifecycle_observation(
+        &self,
+        address: OwnerAddress,
+        event: OwnerEvent,
+        retired: &CancellationToken,
+    ) -> Result<(), switchboard_harness_contracts::EventRefusal> {
+        self.carrier
+            .send_stream(address, event, retired, std::convert::identity)
+            .await
+    }
+}
+
+impl OwnerCompletion {
+    pub fn send(self, event: OwnerEvent) {
+        self.reply.send(event);
+    }
+
+    pub fn map<Reply>(
+        self,
+        convert: impl FnOnce(Reply) -> OwnerEvent + Send + 'static,
+    ) -> switchboard_harness_contracts::LifecycleReply<Reply> {
+        self.map_if(move |reply| Some(convert(reply)))
+    }
+
+    pub(crate) fn map_if<Reply>(
+        self,
+        convert: impl FnOnce(Reply) -> Option<OwnerEvent> + Send + 'static,
+    ) -> switchboard_harness_contracts::LifecycleReply<Reply> {
+        Box::new(OwnerReplyMapping {
+            completion: self,
+            convert,
+        })
+    }
+}
+
+struct OwnerReplyMapping<Convert> {
+    completion: OwnerCompletion,
+    convert: Convert,
+}
+
+impl<Reply, Convert> switchboard_harness_contracts::ReservedReply<Reply>
+    for OwnerReplyMapping<Convert>
+where
+    Convert: FnOnce(Reply) -> Option<OwnerEvent> + Send,
+{
+    fn send(self: Box<Self>, reply: Reply) {
+        let Self {
+            completion,
+            convert,
+        } = *self;
+        if let Some(event) = convert(reply) {
+            completion.send(event);
+        }
+    }
+}
+
+fn owner_event_for_work_reply(reply: WorkReply) -> OwnerEvent {
+    match reply {
+        WorkReply::Dispatch(result) => OwnerEvent::Dispatch(result),
+        WorkReply::ConnectionLost => OwnerEvent::ConnectionLost,
+    }
+}
+
+/// Effect offers are synchronous. An executor reserves completions before
+/// accepting work it will carry out separately. Synchronous results such as
+/// revoke are returned directly and reduced before reading another command.
+pub trait SessionOwnerPorts {
+    fn execute(
+        &mut self,
+        address: OwnerAddress,
+        effect: OwnerEffect,
+        completions: &OwnerCompletionPort,
+        caller_wakes: &mut OwnerCallerWakes,
+    ) -> Result<Option<OwnerEvent>, OwnerTaskError>;
+
+    fn execute_dispatch_mark(
+        &mut self,
+        address: OwnerAddress,
+        mark: TurnDispatchMark,
+        _deadline: ClockInstant,
+        completions: &OwnerCompletionPort,
+        caller_wakes: &mut OwnerCallerWakes,
+    ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
+        self.execute(
+            address,
+            OwnerEffect::Store(SessionStoreRequest::MarkDispatch(mark)),
+            completions,
+            caller_wakes,
+        )
+    }
+}
+
+/// Prepared caller deliveries for one reduction, in effect order.
+pub struct OwnerCallerWakes {
+    deliveries: Vec<Box<dyn FnOnce(bool) + Send>>,
+}
+
+impl OwnerCallerWakes {
+    fn new() -> Self {
+        Self {
+            deliveries: Vec::new(),
+        }
+    }
+
+    /// Prepare a result. An unpublished reduction closes the reply channel.
+    pub fn send<T: Send + 'static>(&mut self, sender: oneshot::Sender<T>, value: T) {
+        self.send_or_recover(sender, value, drop);
+    }
+
+    /// Prepare a result, or return its sender to its owner if publication fails.
+    pub(crate) fn send_or_recover<T: Send + 'static>(
+        &mut self,
+        sender: oneshot::Sender<T>,
+        value: T,
+        recover: impl FnOnce(oneshot::Sender<T>) + Send + 'static,
+    ) {
+        self.deliveries.push(Box::new(move |published| {
+            if published {
+                let _caller_gone = sender.send(value);
+            } else {
+                recover(sender);
+            }
+        }));
+    }
+
+    #[cfg(test)]
+    fn observe_send(&mut self, observe: impl FnOnce() + Send + 'static) {
+        self.deliveries.push(Box::new(move |published| {
+            if published {
+                observe();
+            }
+        }));
+    }
+
+    fn publish(mut self) {
+        for delivery in self.deliveries.drain(..) {
+            delivery(true);
+        }
+    }
+}
+
+impl Drop for OwnerCallerWakes {
+    fn drop(&mut self) {
+        for delivery in self.deliveries.drain(..) {
+            delivery(false);
+        }
+    }
+}
+
+struct ArmedDeadline {
+    address: OwnerAddress,
+    deadline: OwnerDeadline,
+}
+
+/// Authoritative session-run lifecycle events emitted directly by `SessionOwnerTask`
+/// before waking callers so approval binding and close handling follow exact run identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OwnerApprovalLifecycleEvent {
+    RunActivated {
+        incarnation: OwnerIncarnation,
+        generation: SessionGeneration,
+    },
+    RunClosed {
+        incarnation: OwnerIncarnation,
+        generation: SessionGeneration,
+    },
+}
+
+type LifecycleObserverFn = Arc<dyn Fn(OwnerApprovalLifecycleEvent) + Send + Sync>;
+
+/// A caller is never told an outcome before a reader can see the state that produced it.
+pub struct SessionOwnerTask {
+    machine: SessionOwnerMachine,
+    commands: mpsc::Receiver<Submission>,
+    completion_port: OwnerCompletionPort,
+    completions: CarrierReceiver<OwnerAddress, OwnerEvent>,
+    snapshots: watch::Sender<SessionSnapshot>,
+    deadlines: BTreeMap<ClockInstant, VecDeque<ArmedDeadline>>,
+    clock: Arc<dyn RuntimeClock>,
+    lifecycle_observer: Option<LifecycleObserverFn>,
+    last_active_generation: Option<SessionGeneration>,
+}
+
+impl SessionOwnerTask {
+    pub fn new(
+        address: OwnerAddress,
+        clock: Arc<dyn RuntimeClock>,
+        mailbox_capacity: NonZeroUsize,
+        completion_capacity: NonZeroUsize,
+    ) -> (Self, SessionOwnerHandle) {
+        let machine = SessionOwnerMachine::new(address);
+        let (commands, command_rx) = mpsc::channel(mailbox_capacity.get());
+        let (carrier, completions) = reply_carrier(completion_capacity);
+        let completion_port = OwnerCompletionPort { carrier };
+        let (snapshots, snapshot_rx) = watch::channel(machine.snapshot());
+        let task = Self {
+            machine,
+            commands: command_rx,
+            completion_port: completion_port.clone(),
+            completions,
+            snapshots,
+            deadlines: BTreeMap::new(),
+            clock,
+            lifecycle_observer: None,
+            last_active_generation: None,
+        };
+        let handle = SessionOwnerHandle {
+            commands,
+            completions: completion_port,
+            snapshots: snapshot_rx,
+        };
+        (task, handle)
+    }
+
+    #[must_use]
+    pub(crate) fn with_lifecycle_observer(
+        mut self,
+        observer: impl Fn(OwnerApprovalLifecycleEvent) + Send + Sync + 'static,
+    ) -> Self {
+        self.lifecycle_observer = Some(Arc::new(observer));
+        self
+    }
+
+    pub async fn run(
+        mut self,
+        mut ports: impl SessionOwnerPorts,
+        shutdown: CancellationToken,
+    ) -> Result<(), OwnerTaskError> {
+        let mut accepting_commands = true;
+        loop {
+            let next_due = self.deadlines.first_key_value().map(|(time, _)| *time);
+            let clock = Arc::clone(&self.clock);
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => return Ok(()),
+                () = wait_for_deadline(clock.as_ref(), next_due) => {
+                    if let Some(alarm) = self.pop_deadline() {
+                        self.process(OwnerMailboxEvent {
+                            owner: alarm.address,
+                            event: OwnerEvent::Deadline(alarm.deadline),
+                        }, None, &mut ports)?;
+                    }
+                }
+                Some(message) = self.completions.recv() => {
+                    message.process(|owner, event| {
+                        self.process(OwnerMailboxEvent { owner, event }, None, &mut ports)
+                    })?;
+                }
+                submission = self.commands.recv(), if accepting_commands => {
+                    if let Some(Submission { address, command, accepted, fence }) = submission {
+                        if let Some(refusal) = fence.and_then(|fence| self.fence_refusal(&fence)) {
+                            let _reader_gone = accepted.send(Err(refusal));
+                            continue;
+                        }
+                        self.process(OwnerMailboxEvent {
+                            owner: address,
+                            event: OwnerEvent::Command(command),
+                        }, Some(accepted), &mut ports)?;
+                    } else {
+                        accepting_commands = false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Why a fenced submission taken from the mailbox may no longer be admitted:
+    /// its fence tripped, or this owner no longer confirms the model it was
+    /// authorized for.
+    fn fence_refusal(&self, fence: &SubmissionFence) -> Option<OwnerCommandRefusal> {
+        if fence.cancelled.is_cancelled() {
+            return Some(OwnerCommandRefusal {
+                rejection: SessionOwnerRejection::IgnoredLate,
+                snapshot: Box::new(self.machine.snapshot()),
+                fenced: true,
+            });
+        }
+        if matches!(fence.model, ModelAuthorization::AnyModel) {
+            return None;
+        }
+        let snapshot = self.machine.snapshot();
+        (!fence.model.admits(snapshot.confirmed_model())).then(|| OwnerCommandRefusal {
+            rejection: SessionOwnerRejection::Refused(SessionOwnerRefusal::SettingContextChanged),
+            snapshot: Box::new(snapshot),
+            fenced: false,
+        })
+    }
+
+    fn process(
+        &mut self,
+        event: OwnerMailboxEvent,
+        accepted: Option<oneshot::Sender<Result<(), OwnerCommandRefusal>>>,
+        ports: &mut impl SessionOwnerPorts,
+    ) -> Result<(), OwnerTaskError> {
+        let mut ready = VecDeque::from([(event, accepted)]);
+        while let Some((event, accepted)) = ready.pop_front() {
+            let observed_at_ms = self.clock.utc_now().timestamp_millis();
+            let outbox = match self.machine.handle(event, observed_at_ms) {
+                Ok(outbox) => outbox,
+                Err(reason) => {
+                    if let Some(accepted) = accepted {
+                        let _reader_gone = accepted.send(Err(OwnerCommandRefusal {
+                            rejection: reason,
+                            snapshot: Box::new(self.machine.snapshot()),
+                            fenced: false,
+                        }));
+                    }
+                    continue;
+                }
+            };
+            self.execute_outbox(outbox, accepted, ports, |event| {
+                ready.push_back((event, None));
+            })?;
+        }
+        Ok(())
+    }
+
+    fn execute_outbox(
+        &mut self,
+        outbox: OwnerOutbox,
+        accepted: Option<oneshot::Sender<Result<(), OwnerCommandRefusal>>>,
+        ports: &mut impl SessionOwnerPorts,
+        mut enqueue: impl FnMut(OwnerMailboxEvent),
+    ) -> Result<(), OwnerTaskError> {
+        let committed_at = self.clock.monotonic_now();
+        let address = outbox.owner;
+        let mut caller_wakes = OwnerCallerWakes::new();
+        // Emit authoritative close BEFORE generic generation retirement (`CallbackMembership`)
+        // and BEFORE `Store(RecordTerminal)` completes so approval waits transition to
+        // `SessionClosed` as soon as `CloseDone` commits.
+        for effect in &outbox.effects {
+            if let OwnerEffect::Publish(PublicationBatch::Commit { facts, .. }) = effect {
+                for fact in facts {
+                    if let PublicationFact::Live(SessionPublication::Closed(generation)) = fact {
+                        if self.last_active_generation == Some(*generation) {
+                            self.last_active_generation = None;
+                        }
+                        if let Some(observer) = &self.lifecycle_observer {
+                            observer(OwnerApprovalLifecycleEvent::RunClosed {
+                                incarnation: address.incarnation,
+                                generation: *generation,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let snapshot = self.machine.snapshot();
+        if let Some(generation) = snapshot.lifecycle.approval_run_generation()
+            && self.last_active_generation != Some(generation)
+        {
+            self.last_active_generation = Some(generation);
+            if let Some(observer) = &self.lifecycle_observer {
+                observer(OwnerApprovalLifecycleEvent::RunActivated {
+                    incarnation: address.incarnation,
+                    generation,
+                });
+            }
+        }
+        for effect in outbox.effects {
+            let event = match effect {
+                OwnerEffect::Arm { deadline, budget } => {
+                    self.deadlines
+                        .entry(committed_at.after(budget))
+                        .or_default()
+                        .push_back(ArmedDeadline { address, deadline });
+                    None
+                }
+                OwnerEffect::Store(SessionStoreRequest::MarkDispatch(mark)) => {
+                    let deadline = committed_at.after(mark.budget);
+                    ports.execute_dispatch_mark(
+                        address,
+                        mark,
+                        deadline,
+                        &self.completion_port,
+                        &mut caller_wakes,
+                    )?
+                }
+                other => ports.execute(address, other, &self.completion_port, &mut caller_wakes)?,
+            };
+            if let Some(event) = event {
+                enqueue(OwnerMailboxEvent {
+                    owner: address,
+                    event,
+                });
+            }
+        }
+        self.deadlines.retain(|_, alarms| {
+            alarms.retain(|alarm| self.machine.has_pending_deadline(&alarm.deadline));
+            !alarms.is_empty()
+        });
+        self.snapshots.send_if_modified(|published| {
+            if *published == snapshot {
+                return false;
+            }
+            *published = snapshot;
+            true
+        });
+        caller_wakes.publish();
+        if let Some(accepted) = accepted {
+            let _reader_gone = accepted.send(Ok(()));
+        }
+        Ok(())
+    }
+
+    fn pop_deadline(&mut self) -> Option<ArmedDeadline> {
+        let mut first = self.deadlines.first_entry()?;
+        let alarm = first.get_mut().pop_front();
+        if first.get().is_empty() {
+            first.remove();
+        }
+        alarm
+    }
+}
+
+async fn wait_for_deadline(clock: &dyn RuntimeClock, at: Option<ClockInstant>) {
+    if let Some(at) = at {
+        clock.sleep_until(at).await;
+    } else {
+        std::future::pending().await
+    }
+}
+
+#[cfg(test)]
+#[path = "session_owner_task_test.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "session_owner_carrier_test.rs"]
+mod carrier_tests;

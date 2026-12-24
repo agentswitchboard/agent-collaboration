@@ -2,6 +2,7 @@
 use super::*;
 use crate::session_owner_calls::{CancelTarget, InputAcceptance};
 use provider_session_machines::harness_lifecycle::OpenSetup;
+use switchboard_session_store::ProviderOperationStore;
 
 async fn create_on_door(
     rig: &Rig,
@@ -73,7 +74,10 @@ async fn create_owner_after_adoption_and_its_replacement_are_supervised() {
         close_during_panic(&owner).await;
         owner.preparation_fixture.expect_replacements(count).await;
         let next = rig.restore().await;
-        assert_ne!(owner.owner.address, next.owner.address);
+        assert_ne!(
+            owner.registered_for_test().address,
+            next.registered_for_test().address
+        );
         owner = next;
     }
     rig.finish().await;
@@ -93,16 +97,16 @@ async fn input_panic(cut: Cut) {
     let id = rig.operation(Operation::ConversationPrompt).await;
     let input = prompt_input(&owner, id);
     let late = owner
-        .owner
+        .registered_for_test()
         .handle
         .completion_port()
-        .reserve(owner.owner.address)
+        .reserve(owner.registered_for_test().address)
         .unwrap();
     owner.preparation_fixture.arm_panics(&[cut]);
     let unsent = cut == Cut::BeforeMark;
     let cancel = unsent.then(|| {
         owner
-            .calls
+            .calls_for_test()
             .expect_cancel(CancelTarget::Operation(id))
             .unwrap()
     });
@@ -129,12 +133,18 @@ async fn input_panic(cut: Cut) {
         );
     }
     let next = rig.owner();
-    assert_ne!(owner.owner.address, next.owner.address);
+    assert_ne!(
+        owner.registered_for_test().address,
+        next.registered_for_test().address
+    );
     let before = next.snapshots().borrow().clone();
     late.send(OwnerEvent::ConnectionLost);
     assert!(owner.report_event(OwnerEvent::ConnectionLost).is_err());
     assert_eq!(next.snapshots().borrow().clone(), before);
-    assert_eq!(rig.owner().owner.address, next.owner.address);
+    assert_eq!(
+        rig.owner().registered_for_test().address,
+        next.registered_for_test().address
+    );
     owner.preparation_fixture.expect_replacements(1).await;
     rig.finish().await;
 }
@@ -177,7 +187,8 @@ async fn panic_after_reply_preserves_completed_row_and_serves_next_prompt() {
 }
 
 async fn taken_cancel(by_turn: bool) {
-    let setup = SessionOwnerDoor::scripted_watcher_fixture().await;
+    let setup =
+        crate::session_owner_scripted_harness_test::recovery::scripted_watcher_fixture().await;
     let owner = setup.owner();
     let (input, handle) = setup.start_watcher_turn(&owner).await;
     assert_eq!(handle.accepted.await.unwrap(), InputAcceptance::Started);
@@ -217,8 +228,13 @@ async fn panic_orders_unsent_cleanup_before_first_successor_write() {
         Rig::new(|script| load_script(script).expect_request("taken", "session/prompt", json!({})))
             .await;
     let owner = rig.restore().await;
-    let failed = owner.owner.address.incarnation;
-    let lane = rig.door.registry.session(&rig.target).unwrap().lane;
+    let failed = owner.registered_for_test().address.incarnation;
+    let lane = rig
+        .door
+        .registry_for_test()
+        .session(&rig.target)
+        .unwrap()
+        .lane;
     let mark = |id: Uuid| MarkedInput {
         input: InputId::generate(),
         operation: OperationId::try_from(id.to_string()).unwrap(),
@@ -266,7 +282,7 @@ async fn panic_orders_unsent_cleanup_before_first_successor_write() {
     let held = rig.store.store.lock().await;
     release.send(()).unwrap();
     owner.preparation_fixture.expect_replacements(1).await;
-    let successor = rig.owner().owner.address.incarnation;
+    let successor = rig.owner().registered_for_test().address.incarnation;
     let write = lane
         .offer(successor, SessionStoreWrite::MarkDispatch(next.clone()))
         .unwrap()
@@ -320,7 +336,7 @@ async fn changing_fast_without_a_pending_caller_seeds_unknown_on_replacement() {
     };
     // A live receiver permits the writer take. Withdraw it only after the snapshot
     // shows Changing, leaving the same recovery inputs as a callerless companion.
-    let receiver = old.calls.expect_settlement(operation);
+    let receiver = old.calls_for_test().expect_settlement(operation);
     old.admit(Command::Set {
         input: InputId::generate(),
         setting,
@@ -342,12 +358,15 @@ async fn changing_fast_without_a_pending_caller_seeds_unknown_on_replacement() {
         )])
     );
     assert!(before.unresolved_settings.is_empty());
-    old.calls.release_operation(operation);
+    old.calls_for_test().release_operation(operation);
     assert!(receiver.await.is_err());
-    assert!(old.calls.pending_non_inputs().is_empty());
+    assert!(old.calls_for_test().pending_non_inputs().is_empty());
     close_during_panic(&old).await;
     let replacement = rig.restore().await;
-    assert_ne!(replacement.owner.address, old.owner.address);
+    assert_ne!(
+        replacement.registered_for_test().address,
+        old.registered_for_test().address
+    );
     let after = replacement.snapshots().borrow().clone();
     assert_eq!(
         after.unresolved_settings,
@@ -574,7 +593,10 @@ async fn lost_settlement_reports_unknown_without_promising_a_gate() {
         .unwrap_err();
 
     let replacement = rig.owner();
-    assert_ne!(old.owner.address, replacement.owner.address);
+    assert_ne!(
+        old.registered_for_test().address,
+        replacement.registered_for_test().address
+    );
     assert!(!replacement.snapshots().borrow().settings_block_input);
     assert_eq!(
         failure,

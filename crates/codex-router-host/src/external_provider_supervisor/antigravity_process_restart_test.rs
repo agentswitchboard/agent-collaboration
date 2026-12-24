@@ -72,8 +72,8 @@ impl SupervisorRig {
         ));
         let clock = Arc::new(ManualClock::new("2026-12-12T00:00:00Z".parse().unwrap()));
         let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-            store.clone(),
             clock.clone(),
+            crate::provider_test_support::registration_scope(store.clone()),
         ));
         let endpoint = message_board::SessionEndpointRef {
             service_id: message_board::ServiceId::try_from(String::from(
@@ -235,7 +235,12 @@ async fn managed_child() {
         match stage.as_str() {
             "admitted" => {
                 let (hold, reached, _release) = pause();
-                *supervisor.inner.dispatch_mark_test_pause.lock().unwrap() = Some(hold);
+                *supervisor
+                    .controller
+                    .test_state()
+                    .dispatch_mark_test_pause
+                    .lock()
+                    .unwrap() = Some(hold);
                 supervisor.create_admitted(admitted).await.unwrap();
                 reached.await.unwrap();
                 assert_eq!(pool.active_reservations(), 1);
@@ -355,7 +360,7 @@ async fn stop_managed_host(stage: &str) {
             .unwrap(),
     };
     let registration = store.provider_registration_state(&target).await.unwrap();
-    use switchboard_session_store::ProviderRegistrationState;
+    use switchboard_session_store_contracts::ProviderRegistrationState;
     match stage {
         "admitted" | "dispatched" => assert!(registration.is_none()),
         "launched" => assert!(matches!(

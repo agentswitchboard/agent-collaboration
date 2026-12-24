@@ -14,7 +14,8 @@ use collaboration_runtime::{HistoricalTurn, render_historical_turn};
 use serde_json::{Value, json};
 use session_event_model::{SessionEvent, SessionItemKind, StopReason, TurnOutcome};
 use switchboard_session_events::ProviderSessionEventHub;
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::Mutex;
 
 const METADATA_PROVIDER: &str = concat!(
@@ -54,10 +55,23 @@ async fn check_metadata_projection(replay: bool) {
         .await
         .expect("fixture setup");
     let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let hub = Arc::new(ProviderSessionEventHub::new(store.clone(), clock.clone()));
+    let hub = Arc::new(ProviderSessionEventHub::new(
+        clock.clone(),
+        std::sync::Arc::new(collaboration_service::StoreRegistrationScopeLookup::new(
+            std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                store.clone(),
+            )),
+        )),
+    ));
     let board: message_board::SessionRef =
         collaboration_protocol::ProviderIdentity::session_to_board(&target).expect("board target");
-    let mut attached = hub
+    let joined = collaboration_service::JoinedSessionEventHub::new(
+        hub.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            store.clone(),
+        )),
+    );
+    let mut attached = joined
         .attach(board.clone())
         .await
         .expect("real event subscriber");
@@ -139,7 +153,7 @@ async fn check_metadata_projection(replay: bool) {
         };
         match observed.event {
             SessionEvent::ResyncRequired { replay_epoch } => {
-                attached = hub
+                attached = joined
                     .attach(board.clone())
                     .await
                     .expect("attach to the current epoch");

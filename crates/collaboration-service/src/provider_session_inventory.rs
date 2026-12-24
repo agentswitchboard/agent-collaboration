@@ -128,10 +128,8 @@ fn cursor_after(row: &ProviderInventoryRow, cursor: &ProviderInventoryCursor) ->
 pub struct ProviderSessionInventory {
     identity: collaboration_contracts::RouterIdentity,
     directory: collaboration_runtime::EndpointDirectory,
-    provider_operations: Option<
-        std::sync::Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
-    >,
-    provider_session_hub: Option<std::sync::Arc<dyn collaboration_contracts::SessionEventHub>>,
+    store: Option<std::sync::Arc<dyn switchboard_session_store_contracts::SessionStoreReadPort>>,
+    live_hub: Option<std::sync::Arc<switchboard_session_events::ProviderSessionEventHub>>,
     claude_code_sessions:
         Option<std::sync::Arc<claude_code_peer_messaging::ClaudeCodeSessionRegistry>>,
     claude_background_jobs:
@@ -141,10 +139,10 @@ impl ProviderSessionInventory {
     pub fn new(
         identity: collaboration_contracts::RouterIdentity,
         directory: collaboration_runtime::EndpointDirectory,
-        provider_operations: Option<
-            std::sync::Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
+        store: Option<
+            std::sync::Arc<dyn switchboard_session_store_contracts::SessionStoreReadPort>,
         >,
-        provider_session_hub: Option<std::sync::Arc<dyn collaboration_contracts::SessionEventHub>>,
+        live_hub: Option<std::sync::Arc<switchboard_session_events::ProviderSessionEventHub>>,
         claude_code_sessions: Option<
             std::sync::Arc<claude_code_peer_messaging::ClaudeCodeSessionRegistry>,
         >,
@@ -155,8 +153,8 @@ impl ProviderSessionInventory {
         Self {
             identity,
             directory,
-            provider_operations,
-            provider_session_hub,
+            store,
+            live_hub,
             claude_code_sessions,
             claude_background_jobs,
         }
@@ -220,10 +218,10 @@ impl ProviderSessionInventory {
         let inventory = if matches!(params.source, NativeSessionSource::Interactive) {
             Vec::new()
         } else {
-            let Some(store) = self.provider_operations.as_ref() else {
+            let Some(store) = self.store.as_ref() else {
                 return Err(failure(ProviderInventoryFailureKind::Unavailable));
             };
-            match store.lock().await.list_sessions(&params.endpoint).await {
+            match store.list_sessions(&params.endpoint).await {
                 Ok(inventory) => inventory,
                 Err(_) => return Err(failure(ProviderInventoryFailureKind::Unavailable)),
             }
@@ -311,7 +309,7 @@ impl ProviderSessionInventory {
             {
                 continue;
             }
-            let state = if let Some(hub) = self.provider_session_hub.as_ref() {
+            let state = if let Some(hub) = self.live_hub.as_ref() {
                 let hub_session = match serde_json::to_value(&record.target)
                     .ok()
                     .and_then(|value| serde_json::from_value(value).ok())
@@ -319,10 +317,10 @@ impl ProviderSessionInventory {
                     Some(session) => session,
                     None => return Err(failure(ProviderInventoryFailureKind::Unavailable)),
                 };
-                match hub.state(hub_session).await {
-                    Ok(state) => state_tag(&state),
-                    Err(_) => return Err(failure(ProviderInventoryFailureKind::Unavailable)),
-                }
+                hub.live_state(&hub_session)
+                    .await
+                    .as_ref()
+                    .map_or(ProviderSessionState::Unloaded, state_tag)
             } else {
                 ProviderSessionState::Unloaded
             };

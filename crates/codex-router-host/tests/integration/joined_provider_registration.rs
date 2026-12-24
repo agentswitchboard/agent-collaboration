@@ -42,10 +42,11 @@ use switchboard_message_system::{
     CentralWorkOutcome, CloseReport, RegisteredWorkLink,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient, RunningFixtureMac},
 };
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
-    ProviderRegistrationLaunch, ProviderRegistrationState, ProviderSessionBinding,
-    ProviderSessionEnding, ProviderSessionRecord,
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+    ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
+    ProviderSessionRecord,
 };
 use workspace_ids::{SessionId, WorkspaceId};
 

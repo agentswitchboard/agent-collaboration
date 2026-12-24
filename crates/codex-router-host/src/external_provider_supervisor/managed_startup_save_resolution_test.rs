@@ -21,10 +21,11 @@ use switchboard_message_system::{
     CloseReport,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
 };
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
-    ProviderRegistrationLaunch, ProviderRegistrationState, ProviderSessionEnding,
-    ProviderSessionRecord, StoredHarness, StoredSessionKind,
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+    ProviderRegistrationState, ProviderSessionEnding, ProviderSessionRecord, StoredHarness,
+    StoredSessionKind,
 };
 
 use super::{EnrolledFixtureKey, HostConversationFixture, start_register_wire_tap};
@@ -429,7 +430,7 @@ fn admitted_profile(
         full_access_approval_id: None,
     };
     host.supervisor
-        .inner
+        .services
         .central_start_admission
         .get()
         .unwrap()

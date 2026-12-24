@@ -11,7 +11,8 @@ use collaboration_protocol::{
 };
 use router_clock::ManualClock;
 use std::{path::PathBuf, sync::Arc};
-use switchboard_session_store::{ProviderOperationAdmission, ProviderOperationStore};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderOperationAdmission;
 use tokio::sync::Mutex;
 
 pub(crate) fn at(text: &str) -> DateTime<Utc> {

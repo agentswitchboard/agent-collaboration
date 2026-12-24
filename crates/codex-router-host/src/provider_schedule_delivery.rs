@@ -32,10 +32,12 @@ pub(crate) fn managed_schedule_runner(
     supervisor: Arc<ExternalProviderSupervisor>,
     ownership: Arc<dyn LiveSessionOwnershipCheck>,
     hub: Arc<dyn SessionEventHub>,
+    store: Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
 ) -> ScheduledPromptRunner {
     let clock = supervisor.clock();
     ScheduledPromptRunner::new(
         Arc::new(ProviderBackend {
+            store,
             supervisor,
             ownership,
         }),
@@ -91,6 +93,7 @@ impl ScheduledPromptOutcomes for LinkReporter<'_> {
 }
 
 struct ProviderBackend {
+    store: Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
     supervisor: Arc<ExternalProviderSupervisor>,
     ownership: Arc<dyn LiveSessionOwnershipCheck>,
 }
@@ -124,7 +127,7 @@ impl ScheduledSessionBackend for ProviderBackend {
         Box::pin(async move {
             let outcome = ensure_provider_session_loaded(
                 &self.supervisor,
-                self.supervisor.schedule_store(),
+                &self.store,
                 self.ownership.as_ref(),
                 target,
                 LoadPolicy::MayLoad,

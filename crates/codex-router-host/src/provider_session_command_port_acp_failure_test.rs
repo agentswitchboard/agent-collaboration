@@ -39,7 +39,10 @@ impl FailureRoute {
                 .await
                 .expect("fixture store"),
         ));
-        let hub = Arc::new(ProviderSessionEventHub::new(store.clone(), clock.clone()));
+        let hub = Arc::new(ProviderSessionEventHub::new(
+            clock.clone(),
+            crate::provider_test_support::registration_scope(store.clone()),
+        ));
         let target = protocol_target("saved-session");
         let binding = provider_binding(&target);
         let actor = ProviderIdentity::Session(target.clone())
@@ -114,7 +117,12 @@ impl FailureRoute {
         let port = Arc::new(HostSessionCommandPort::new(
             supervisor.clone(),
             delivery,
-            hub.clone(),
+            Arc::new(collaboration_service::JoinedSessionEventHub::new(
+                hub.clone(),
+                Arc::new(switchboard_session_store::SharedSessionStore::new(
+                    store.clone(),
+                )),
+            )),
             store.clone(),
             clock.clone(),
         ));
@@ -124,7 +132,12 @@ impl FailureRoute {
         let route = Box::new(ProviderAcpSessionRoute::new(
             session.endpoint.clone(),
             port,
-            hub,
+            Arc::new(collaboration_service::JoinedSessionEventHub::new(
+                hub,
+                Arc::new(switchboard_session_store::SharedSessionStore::new(
+                    store.clone(),
+                )),
+            )),
             clock.clone(),
         ));
         let route = tokio::spawn(route.run(

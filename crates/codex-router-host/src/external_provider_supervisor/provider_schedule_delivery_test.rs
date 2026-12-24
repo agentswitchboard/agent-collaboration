@@ -21,7 +21,8 @@ use collaboration_runtime::{
 use router_clock::{ManualClock, RuntimeClock};
 use serde_json::json;
 use switchboard_coordination_ports::schedule_tools::StartFailureReason as Reason;
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 async fn stored_session(
     prompt: &str,
@@ -31,6 +32,7 @@ async fn stored_session(
     SessionRef,
     Arc<ExternalProviderSupervisor>,
     Arc<dyn SessionEventHub>,
+    Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
 ) {
     let root = tempfile::tempdir().unwrap();
     let clock = Arc::new(ManualClock::new("2030-01-01T10:00:00Z".parse().unwrap()));
@@ -89,17 +91,24 @@ async fn stored_session(
             }),
         )
         .respond("prompt", json!({"stopReason":"end_turn"}));
+    let store = Arc::new(tokio::sync::Mutex::new(store));
     let (supervisor, hub) = bind_scripted_provider(
         identity,
         script.launch(),
-        Arc::new(tokio::sync::Mutex::new(store)),
+        store.clone(),
         Arc::new(acp_provider_adapters::StandardAcpBehavior),
         clock.clone(),
     )
     .await
     .unwrap();
     let supervisor = Arc::new(supervisor);
-    (root, clock, target, supervisor, hub)
+    let joined = Arc::new(collaboration_service::JoinedSessionEventHub::new(
+        hub,
+        Arc::new(switchboard_session_store::SharedSessionStore::new(
+            store.clone(),
+        )),
+    ));
+    (root, clock, target, supervisor, joined, store)
 }
 
 fn start(
@@ -173,7 +182,8 @@ impl ScheduleRunReporter for RecordedOutcomes {
 
 #[tokio::test]
 async fn an_unloaded_record_is_loaded_before_the_frozen_prompt_and_reports_its_completion() {
-    let (_root, clock, target, supervisor, hub) = stored_session("frozen scheduled text").await;
+    let (_root, clock, target, supervisor, hub, store) =
+        stored_session("frozen scheduled text").await;
     assert_eq!(
         supervisor.owner_session_activity(&target),
         crate::ProviderSessionActivity::NotLoaded
@@ -183,6 +193,7 @@ async fn an_unloaded_record_is_loaded_before_the_frozen_prompt_and_reports_its_c
             supervisor.clone(),
             Arc::new(NoLivePeer),
             hub,
+            store,
         )),
         UnexpectedFallback,
     );
@@ -263,10 +274,11 @@ async fn cancellation_during_pre_handoff_submit_wait_never_marks_submission_star
         }
     }
 
-    let (_root, clock, target, supervisor, hub) = stored_session("second uncontended prompt").await;
+    let (_root, clock, target, supervisor, hub, store) =
+        stored_session("second uncontended prompt").await;
     let loaded = ensure_provider_session_loaded(
         &supervisor,
-        supervisor.schedule_store(),
+        &store,
         &NoLivePeer,
         &target,
         LoadPolicy::MayLoad,
@@ -290,6 +302,7 @@ async fn cancellation_during_pre_handoff_submit_wait_never_marks_submission_star
             supervisor.clone(),
             Arc::new(NoLivePeer),
             wrapped_hub,
+            store,
         )),
         UnexpectedFallback,
     );

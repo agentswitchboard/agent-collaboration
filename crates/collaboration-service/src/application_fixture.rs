@@ -14,6 +14,7 @@ pub struct ApplicationFixture {
     pub(crate) provider_operations: Option<
         std::sync::Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
     >,
+    live_hub: Option<std::sync::Arc<switchboard_session_events::ProviderSessionEventHub>>,
     pub(crate) provider_session_hub:
         Option<std::sync::Arc<dyn collaboration_contracts::SessionEventHub>>,
     pub(crate) claude_code_sessions:
@@ -78,6 +79,16 @@ impl ApplicationFixture {
     ) -> Self {
         self.provider_operations = Some(store);
         self
+    }
+
+    #[must_use]
+    pub fn with_live_provider_hub(
+        mut self,
+        live: std::sync::Arc<switchboard_session_events::ProviderSessionEventHub>,
+        joined: std::sync::Arc<crate::JoinedSessionEventHub>,
+    ) -> Self {
+        self.live_hub = Some(live);
+        self.with_provider_session_hub(joined)
     }
 
     #[must_use]
@@ -162,6 +173,7 @@ impl ApplicationFixture {
             native_backend: None,
             provider_operations: None,
             provider_session_hub: None,
+            live_hub: None,
             claude_code_sessions: None,
             claude_background_jobs: None,
             codex_conversation_recorder: None,
@@ -205,8 +217,11 @@ impl ApplicationFixture {
         let provider_inventory = crate::ProviderSessionInventory::new(
             self.router_identity(),
             self.directory.clone(),
-            self.provider_operations.clone(),
-            self.provider_session_hub.clone(),
+            self.provider_operations.clone().map(|store| {
+                std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(store))
+                    as std::sync::Arc<dyn switchboard_session_store_contracts::SessionStoreReadPort>
+            }),
+            self.live_hub.clone(),
             self.claude_code_sessions.clone(),
             self.claude_background_jobs.clone(),
         );

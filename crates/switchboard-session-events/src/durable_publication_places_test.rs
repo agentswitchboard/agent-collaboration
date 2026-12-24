@@ -71,7 +71,7 @@ async fn items_after_a_restart_take_places_after_every_place_the_log_already_hol
     use std::{num::NonZeroUsize, sync::Arc};
 
     use router_clock::{ManualClock, RuntimeClock};
-    use switchboard_session_store::ProviderOperationStore;
+
     use tokio_util::sync::CancellationToken;
 
     use crate::{
@@ -79,7 +79,7 @@ async fn items_after_a_restart_take_places_after_every_place_the_log_already_hol
         SessionLogWriter, durable_publication::session_log_input,
     };
 
-    let root = tempfile::tempdir().expect("temporary store");
+    let root = tempfile::tempdir().expect("session log directory");
     let log_path = root
         .path()
         .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
@@ -134,7 +134,10 @@ async fn items_after_a_restart_take_places_after_every_place_the_log_already_hol
             .expect("an item saved by an earlier run");
         first_stop.cancel();
         first_handle.await.expect("first writer stopped");
-        drop(first_writer);
+        first_writer
+            .close_when_last()
+            .await
+            .expect("first log closed");
     }
 
     // Second run: reopen a brand-new SessionLogWriter over the same SQLite root with a fresh hub.
@@ -150,12 +153,9 @@ async fn items_after_a_restart_take_places_after_every_place_the_log_already_hol
     let _stop = stop.clone().drop_guard();
     tokio::spawn(reopened_task.run(stop.child_token()));
 
-    let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-        .await
-        .expect("operations store");
     let hub = Arc::new(ProviderSessionEventHub::new(
-        Arc::new(tokio::sync::Mutex::new(store)),
         clock,
+        Arc::new(crate::registration_scope_test::StubRegistrationScopeLookup),
     ));
     let incarnation: uuid::Uuid = "019f0000-0000-7000-8000-00000000b003"
         .parse()
@@ -192,7 +192,7 @@ async fn items_after_a_restart_take_places_after_every_place_the_log_already_hol
         )
         .await;
     let shown = hub
-        .typed_items_snapshot(session.clone())
+        .typed_items_snapshot_live(&session)
         .await
         .expect("typed items");
     let head = reopened_writer
@@ -241,10 +241,9 @@ async fn items_after_a_restart_take_places_after_every_place_the_log_already_hol
 async fn wait_for_settings_observes_a_setting_batch_queued_behind_an_item_save() {
     use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
-    use collaboration_contracts::SessionEventHub as _;
     use router_clock::{ClockInstant, ManualClock, RuntimeClock};
     use session_event_model::{SessionEvent, SessionSettings};
-    use switchboard_session_store::ProviderOperationStore;
+
     use tokio_util::sync::CancellationToken;
 
     use crate::{
@@ -252,16 +251,13 @@ async fn wait_for_settings_observes_a_setting_batch_queued_behind_an_item_save()
         SessionLogWriter, durable_publication::session_log_input,
     };
 
-    let root = tempfile::tempdir().expect("temporary store");
-    let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-        .await
-        .expect("operations store");
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
     let runtime_clock: Arc<dyn RuntimeClock> = clock.clone();
     let hub = Arc::new(ProviderSessionEventHub::new(
-        Arc::new(tokio::sync::Mutex::new(store)),
         Arc::clone(&runtime_clock),
+        Arc::new(crate::registration_scope_test::StubRegistrationScopeLookup),
     ));
+    let root = tempfile::tempdir().expect("session log directory");
     let (writer, writer_task) = SessionLogWriter::open(
         &root
             .path()
@@ -419,7 +415,10 @@ async fn wait_for_settings_observes_a_setting_batch_queued_behind_an_item_save()
         waiter.await.expect("waiter task"),
         "wait_for_settings resolves true once the queued setting change applies"
     );
-    let attachment = hub.attach(session.clone()).await.expect("hub attachment");
+    let attachment = hub
+        .attach_loaded_live(&session)
+        .await
+        .expect("hub attachment");
     assert_eq!(
         latest_settings(&attachment.snapshot),
         Some(new_settings.clone()),

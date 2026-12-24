@@ -11,7 +11,8 @@ use collaboration_protocol::{
 };
 use serde_json::Value;
 use std::sync::Arc;
-use switchboard_session_store::{ProviderOperationStore, ProviderSessionRecord};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 #[tokio::test]
 async fn an_already_loaded_session_accepts_delivery_despite_a_mode_difference() {
@@ -79,7 +80,7 @@ async fn an_already_loaded_session_accepts_delivery_despite_a_mode_difference() 
             created_by: target.clone().into(),
             approver: target.clone().into(),
             updated_at_ms: 1,
-            resume: switchboard_session_store::ProviderSessionResumeInputs {
+            resume: switchboard_session_store_contracts::ProviderSessionResumeInputs {
                 requested_mode: Some("acceptEdits".into()),
                 ..Default::default()
             },

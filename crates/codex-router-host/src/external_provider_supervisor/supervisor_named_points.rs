@@ -22,14 +22,15 @@ pub use cache_warm_history::CacheWarmHistory;
 impl ExternalProviderSupervisor {
     /// Joins the operation tasks after a fixture has stopped submitting work.
     pub async fn drain_fixture_operation_tasks(&self) {
-        self.inner.operation_tasks.close();
-        self.inner.operation_tasks.wait().await;
-        self.inner.operation_tasks.reopen();
+        self.services.operation_tasks.close();
+        self.services.operation_tasks.wait().await;
+        self.services.operation_tasks.reopen();
     }
 
     /// Holds `operation_id` live, as admitting it to a provider does.
     pub fn hold_live_operation(&self, operation_id: OperationId) {
-        self.inner
+        self.controller
+            .test_state()
             .live_operations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -40,7 +41,8 @@ impl ExternalProviderSupervisor {
     /// The result lock of a held operation, which a test holds as a reader of the result
     /// would.
     pub fn held_result_for_test(&self, operation_id: &OperationId) -> Option<HeldResult> {
-        self.inner
+        self.controller
+            .test_state()
             .live_operations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -54,7 +56,8 @@ impl ExternalProviderSupervisor {
     /// with no store write. Returns whether the operation was held.
     pub async fn publish_held_result(&self, operation_id: &OperationId) -> bool {
         let live = self
-            .inner
+            .controller
+            .test_state()
             .live_operations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -66,7 +69,8 @@ impl ExternalProviderSupervisor {
         };
         let result = Err(unavailable_failure(operation_id.clone(), None));
         live.finish_write(CustodyEnd::NoWrite);
-        self.inner
+        self.controller
+            .test_state()
             .publish_result(
                 operation_id.clone(),
                 &live,
@@ -126,7 +130,8 @@ impl ExternalProviderSupervisor {
         tokio::sync::oneshot::Receiver<()>,
         tokio::sync::oneshot::Sender<()>,
     ) {
-        self.inner
+        self.controller
+            .test_state()
             .uncertainty
             .slot(&target.endpoint)
             .fixture
@@ -153,7 +158,8 @@ impl ExternalProviderSupervisor {
         target: &collaboration_protocol::SessionRef,
         operation: &collaboration_protocol::OperationId,
     ) -> tokio::sync::oneshot::Receiver<()> {
-        self.inner
+        self.controller
+            .test_state()
             .uncertainty
             .slot(&target.endpoint)
             .fixture
@@ -171,7 +177,8 @@ impl ExternalProviderSupervisor {
         target: &collaboration_protocol::SessionRef,
         operation: &collaboration_protocol::OperationId,
     ) -> tokio::sync::oneshot::Receiver<()> {
-        self.inner
+        self.controller
+            .test_state()
             .uncertainty
             .slot(&target.endpoint)
             .fixture
@@ -192,7 +199,8 @@ impl ExternalProviderSupervisor {
         tokio::sync::oneshot::Receiver<()>,
         tokio::sync::oneshot::Sender<()>,
     ) {
-        self.inner
+        self.controller
+            .test_state()
             .uncertainty
             .slot(&target.endpoint)
             .fixture
@@ -203,7 +211,11 @@ impl ExternalProviderSupervisor {
     /// prompt: no dispatch is pending for it and no live operation would refuse the notice at
     /// admission. Waits on the binding's eligibility revision, never on time.
     pub async fn wait_until_no_send_holds(&self, target: &collaboration_protocol::SessionRef) {
-        let cell = self.inner.uncertainty.slot(&target.endpoint);
+        let cell = self
+            .controller
+            .test_state()
+            .uncertainty
+            .slot(&target.endpoint);
         let mut changes = cell.subscribe_eligibility();
         loop {
             changes.borrow_and_update();
@@ -232,7 +244,8 @@ impl ExternalProviderSupervisor {
                 .is_some()
         });
         let operations = self
-            .inner
+            .controller
+            .test_state()
             .live_operations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -264,9 +277,13 @@ impl ExternalProviderSupervisor {
         &self,
         target: &collaboration_protocol::SessionRef,
     ) -> Option<tokio::sync::oneshot::Receiver<()>> {
-        self.inner.endpoints.get(&target.endpoint)?;
+        self.controller
+            .test_state()
+            .endpoints
+            .get(&target.endpoint)?;
         Some(
-            self.inner
+            self.controller
+                .test_state()
                 .uncertainty
                 .slot(&target.endpoint)
                 .fixture

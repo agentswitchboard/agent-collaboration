@@ -1,14 +1,12 @@
 //! Host implementation of the provider Session command boundary used by both faces.
 
 use crate::external_provider_supervisor::ExactTurnSteer;
+use crate::external_provider_supervisor::operation_store_deadline_failed;
 use crate::session_owner_calls::InputAcceptance;
 use crate::{
     ExternalProviderSupervisor, ProviderAcpDeliveryRoute, ProviderCancelActiveTurnError,
     ProviderPromptContentsError, ProviderQueueAdmissionError, ProviderQueueCancellationError,
     ProviderSteerContentsError,
-};
-use crate::{
-    external_provider_supervisor::operation_store_deadline_failed, session_store_lane::STORE_WAIT,
 };
 use collaboration_contracts::CommandFailure;
 use collaboration_contracts::CommandFuture;
@@ -39,8 +37,10 @@ use collaboration_protocol::{
 use message_board::{Identity, SessionEndpointRef};
 use session_event_model::{InputId, SessionEvent};
 use std::{sync::Arc, time::Duration};
-use switchboard_session_events::ProviderSessionEventHub;
+use switchboard_harness_controller::STORE_WAIT;
+
 use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::Mutex;
 
 const OPERATION_WAIT_SECONDS: u32 = 30;
@@ -61,7 +61,7 @@ pub struct HostSessionCommandPort {
     fixture_launch: Option<FixtureLaunch>,
     supervisor: Arc<ExternalProviderSupervisor>,
     delivery: Arc<ProviderAcpDeliveryRoute>,
-    hub: Arc<ProviderSessionEventHub>,
+    hub: Arc<dyn SessionEventHub>,
     store: Arc<Mutex<ProviderOperationStore>>,
     /// The Host's one injected clock; the turn-start deadline reads it.
     clock: Arc<dyn router_clock::RuntimeClock>,
@@ -120,7 +120,7 @@ impl HostSessionCommandPort {
     pub fn new(
         supervisor: Arc<ExternalProviderSupervisor>,
         delivery: Arc<ProviderAcpDeliveryRoute>,
-        hub: Arc<ProviderSessionEventHub>,
+        hub: Arc<dyn SessionEventHub>,
         store: Arc<Mutex<ProviderOperationStore>>,
         clock: Arc<dyn router_clock::RuntimeClock>,
     ) -> Self {
@@ -145,7 +145,7 @@ impl HostSessionCommandPort {
     async fn stored_session(
         &self,
         target: &SessionRef,
-    ) -> Result<switchboard_session_store::ProviderSessionRecord, CommandFailure> {
+    ) -> Result<ProviderSessionRecord, CommandFailure> {
         self.store
             .lock()
             .await
@@ -179,7 +179,7 @@ impl HostSessionCommandPort {
         operation_id: &OperationId,
         target: &SessionRef,
         hub_session: &message_board::SessionRef,
-    ) -> Result<(switchboard_session_store::ProviderSessionRecord, u64), CommandFailure> {
+    ) -> Result<(ProviderSessionRecord, u64), CommandFailure> {
         router_clock::timeout(self.clock.as_ref(), STORE_WAIT, async {
             let saved = self.stored_session(target).await?;
             let attachment = self
@@ -827,7 +827,7 @@ async fn wait_for_settlement(
 /// the reason the line records, which outranks "no turn started". No deadline
 /// applies: waiting in the line is not a dispatch that failed to start.
 async fn queued_input_outcome(
-    hub: &ProviderSessionEventHub,
+    hub: &dyn SessionEventHub,
     registry: &crate::provider_queue_operation_registry::ProviderQueueOperationRegistry,
     session: message_board::SessionRef,
     protocol_target: &SessionRef,
@@ -849,7 +849,7 @@ async fn queued_input_outcome(
 /// re-reads the session's history; a closed one waits for the line's
 /// not-sent reason instead of failing.
 async fn wait_for_queued_turn_start(
-    hub: &ProviderSessionEventHub,
+    hub: &dyn SessionEventHub,
     session: message_board::SessionRef,
     mut attachment: SessionEventAttachment,
     input_id: InputId,
@@ -899,7 +899,7 @@ async fn wait_for_queued_turn_start(
 /// injected clock.
 async fn wait_for_turn_start(
     clock: &dyn router_clock::RuntimeClock,
-    hub: &ProviderSessionEventHub,
+    hub: &dyn SessionEventHub,
     session: message_board::SessionRef,
     attachment: SessionEventAttachment,
     input_id: InputId,
@@ -922,7 +922,7 @@ async fn wait_for_turn_start(
 
 async fn wait_for_session_event<T>(
     clock: &dyn router_clock::RuntimeClock,
-    hub: &ProviderSessionEventHub,
+    hub: &dyn SessionEventHub,
     session: message_board::SessionRef,
     attachment: Option<SessionEventAttachment>,
     observe: impl Fn(u64, &SessionEvent) -> Option<T>,

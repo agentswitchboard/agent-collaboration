@@ -4,25 +4,13 @@ use super::{
     ProviderOperationStore, ProviderOperationStoreError, decode_binding, decode_enum, encode_enum,
 };
 use collaboration_protocol::{
-    ConversationBindingIdentity, OperationId, ProviderBindingIdentity, ProviderOperationEffect,
+    ConversationBindingIdentity, ProviderBindingIdentity, ProviderOperationEffect,
     ProviderOperationKind, ProviderOperationStage, SessionRef,
 };
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoredUncertainOperation {
-    pub antigravity_account_id: Option<uuid::Uuid>,
-    pub operation: OperationId,
-    pub kind: ProviderOperationKind,
-    pub stage: ProviderOperationStage,
-    pub target: Option<SessionRef>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoredUncertainOperationsScan {
-    pub operations: Vec<StoredUncertainOperation>,
-    pub skipped_legacy_unpinned_creates: usize,
-}
-
+use switchboard_session_store_contracts::{
+    StoredUncertainOperation, StoredUncertainOperationsScan, decode_pin,
+};
 fn is_legacy_unpinned_antigravity_create(
     binding: &ProviderBindingIdentity,
     kind: ProviderOperationKind,
@@ -96,8 +84,7 @@ impl ProviderOperationStore {
                 }),
                 _ => return Err(ProviderOperationStoreError::InvalidRecord),
             };
-            let antigravity_account_id =
-                crate::provider_operation_record::decode_pin(candidate.antigravity_account_id)?;
+            let antigravity_account_id = decode_pin(candidate.antigravity_account_id)?;
             let kind = decode_enum(candidate.operation_kind)?;
             let operation = candidate
                 .operation_id

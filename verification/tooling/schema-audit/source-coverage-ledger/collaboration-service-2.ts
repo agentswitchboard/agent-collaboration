@@ -4,6 +4,11 @@ export const section: LedgerSection = {
   root: "crates/collaboration-service",
   files: [
     {
+      file: "crates/collaboration-service/src/joined_session_event_hub.rs",
+      disposition: { kind: "converts", owners: ["router-vocabulary"] },
+      note: "Converts board and protocol session references and joins stored rows to live state.",
+    },
+    {
       file: "crates/collaboration-service/src/mail_delivery_runtime/inbound_wake_probe.rs",
       disposition: { kind: "none" },
       note: "feature test-support entry: test_support_deliver_inbound_wake (8) passes a fleet DeliveryItem<RouterDeliveryTypes> and mail-protocol WakeBody straight to MailConsumer::deliver_wake; permit count probe (18). Defines, converts, sends or reads no shape of the four protocols",

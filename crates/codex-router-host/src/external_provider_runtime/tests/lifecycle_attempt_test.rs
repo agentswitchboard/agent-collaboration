@@ -189,7 +189,7 @@ async fn acp_replay_completeness_reaches_the_owner_without_changing_visible_hist
         let mut publication = inbox.capacity_returned();
         let retained = loop {
             let attached = fixture
-                .hub
+                .joined
                 .attach(fixture.hub_target.clone())
                 .await
                 .expect("retained history");
@@ -288,7 +288,6 @@ fn bind_fixture(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn acp_unsupported_restore_setter_refuses_before_reserving_a_full_completion_carrier() {
-    use acp_client_runtime::session_owner_task::{OwnerTaskError, SessionOwnerTask};
     use provider_session_machines::{
         ProviderSettingKind,
         harness_lifecycle::{
@@ -299,6 +298,7 @@ async fn acp_unsupported_restore_setter_refuses_before_reserving_a_full_completi
         session_setting_machine::{SettingApplication, SettingValueId},
     };
     use std::cell::Cell;
+    use switchboard_harness_controller::session_owner_task::{OwnerTaskError, SessionOwnerTask};
 
     let fixture = hub_runtime_with(&["fast-on-only"]).await;
     let tasks = TaskTracker::new();

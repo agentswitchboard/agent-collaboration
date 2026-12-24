@@ -45,6 +45,26 @@ fn reachable<'a>(graph: &'a NonDevDependencyGraph, source: &'a str) -> BTreeSet<
 pub(in super::super) fn check_boundaries(
     graph: &NonDevDependencyGraph,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    for (owner, _) in [
+        SESSION_EVENTS,
+        SESSION_READ_SERVICE,
+        SESSION_COMMAND_SERVICE,
+    ] {
+        let Some(source) = graph.workspace_id(owner) else {
+            continue;
+        };
+        for id in reachable(graph, source) {
+            let name = graph.names.get(id).ok_or("dependency name absent")?;
+            if [SESSION_STORE.0, SESSION_STORE_CONTRACTS.0].contains(&name.as_str()) {
+                return Err(format!("DEL-10: {owner} reaches {name}").into());
+            }
+        }
+        if owner == SESSION_EVENTS.0 {
+            for id in graph.dev_edges.get(source).into_iter().flatten() {
+                check_events_dev_edge(graph.names.get(id).ok_or("dependency name absent")?)?;
+            }
+        }
+    }
     for name in [
         "collaboration-central-core",
         "collaboration-central-cloudflare",
@@ -244,6 +264,24 @@ pub(in super::super) fn check_declared_session_owner_edges(
         .iter()
         .filter(|package| metadata.workspace_members.contains(&package.id))
         .collect();
+    // Optional dependencies can be absent from the resolved pure-crate graph.
+    let (contracts, allowed) = super::super::session_owner_layers::SESSION_STORE_CONTRACTS;
+    if let Some(package) = workspace_packages
+        .iter()
+        .find(|package| package.name == contracts)
+    {
+        for dependency in &package.dependencies {
+            let name = dependency.name.as_str();
+            if is_effectful(name) || name == "nix" {
+                return Err(format!("BD2: {contracts} depends on effectful package {name}").into());
+            }
+            if dependency.path.is_some() {
+                let kind = dependency.kind.unwrap_or(DependencyKind::Normal);
+                check_closed_workspace_edge(contracts, name, kind, allowed)?;
+            }
+        }
+    }
+
     for (owner, allowed) in [SESSION_STORE, SESSION_EVENTS, SESSION_REGISTRATION]
         .into_iter()
         .chain(HARNESS_LAYERS)
@@ -255,6 +293,9 @@ pub(in super::super) fn check_declared_session_owner_edges(
         for dependency in &package.dependencies {
             let kind = dependency.kind.unwrap_or(DependencyKind::Normal);
             if kind == DependencyKind::Dev && !is_harness_layer(owner) {
+                if owner == SESSION_EVENTS.0 {
+                    check_events_dev_edge(&dependency.name)?;
+                }
                 continue;
             }
             if let Some(path) = dependency.path.as_deref()
@@ -367,6 +408,13 @@ fn check_resolved_session_read_dev_edges(
             };
             check_closed_workspace_edge(owner, target, DependencyKind::Dev, allowed)?;
         }
+    }
+    Ok(())
+}
+
+fn check_events_dev_edge(name: &str) -> Result<(), Box<dyn std::error::Error>> {
+    if [SESSION_STORE.0, SESSION_STORE_CONTRACTS.0].contains(&name) {
+        check_closed_workspace_edge(SESSION_EVENTS.0, name, DependencyKind::Dev, &[])?;
     }
     Ok(())
 }

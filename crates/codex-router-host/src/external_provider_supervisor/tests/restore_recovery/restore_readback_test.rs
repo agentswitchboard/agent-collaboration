@@ -4,7 +4,7 @@ use acp_client_runtime::{
     ProviderFacts, ProviderInitializationAuthentication, ProviderUpdate,
 };
 use acp_provider_adapters::{CursorAcpBehavior, StandardAcpBehavior};
-use collaboration_contracts::SessionEventHub;
+
 use collaboration_protocol::ProviderSessionInspectRequest;
 use provider_session_machines::ModelReasoningMetadata;
 use provider_session_machines::{ProviderSettingKind, session_owner::ObservationCause};
@@ -231,7 +231,7 @@ async fn assert_restore_mode_reply(
             .expect("hub target");
     let first_mode = loop {
         let attachment = hub
-            .attach(hub_target.clone())
+            .attach_loaded_live(&hub_target)
             .await
             .expect("attach to restored history");
         if let Some(mode) = attachment.snapshot.into_iter().find_map(|entry| {
@@ -311,8 +311,12 @@ async fn a_stale_restore_activation_failure_leaves_the_newer_run_live() {
     let session_id = String::from(rig.target.session_id.clone());
     let (reached, release) = runtime.preparation_fixture.pause_restore();
     let earlier = runtime.load_session(session_id.clone(), rig.root.path().to_path_buf());
+    tokio::pin!(earlier);
+    tokio::select! {
+        entered = reached => entered.expect("the first ACP actor registered"),
+        result = &mut earlier => panic!("first load finished before restore preparation: {result:?}"),
+    }
     let replacement = async {
-        reached.await.expect("the first ACP actor registered");
         runtime
             .release_session(session_id.clone())
             .await
@@ -536,7 +540,7 @@ async fn late_mode_answer_for_retired_and_replaced_run_through_moved_path_frees_
         owner.catalog().await.expect("same live catalogue"),
         prior_catalogue
     );
-    assert!(!hub.attach(board).await.expect("published history").snapshot.iter().any(|fact| {
+    assert!(!hub.attach_loaded_live(&board).await.expect("published history").snapshot.iter().any(|fact| {
         matches!(&fact.event, SessionEvent::SettingsChanged { settings } if settings.mode.as_deref() == Some("plan"))
     }));
     assert_eq!(

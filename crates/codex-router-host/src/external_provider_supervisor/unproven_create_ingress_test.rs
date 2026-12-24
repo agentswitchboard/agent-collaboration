@@ -44,8 +44,8 @@ async fn assert_unproven_create_refused_on_both_listeners(install_disconnected_r
             .expect("provider store"),
     ));
     let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-        store.clone(),
         clock.clone(),
+        crate::provider_test_support::registration_scope(store.clone()),
     ));
     let tcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -75,7 +75,7 @@ async fn assert_unproven_create_refused_on_both_listeners(install_disconnected_r
     let supervisor = Arc::new(
         ExternalProviderSupervisor::new_with_mcp_tokens(
             vec![runtime.into_binding(binding.clone())],
-            store,
+            store.clone(),
             Some(hub),
             None,
             clock.clone(),
@@ -128,6 +128,7 @@ async fn assert_unproven_create_refused_on_both_listeners(install_disconnected_r
                 .expect("credentials store"),
         ));
         supervisor.require_central_start_authority(
+            store.clone(),
             mac.system.central_calls(),
             custody,
             credentials,

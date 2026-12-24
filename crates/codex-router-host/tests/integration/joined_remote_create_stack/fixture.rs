@@ -70,6 +70,7 @@ use switchboard_session_registration::{
     ProviderStartAuthority, SessionAdmissionPushWake,
 };
 use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderRegistrationState;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
@@ -183,8 +184,12 @@ impl MacNode {
                 .unwrap(),
         ));
         let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-            store.clone(),
             clock.clone(),
+            std::sync::Arc::new(collaboration_service::StoreRegistrationScopeLookup::new(
+                std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                    store.clone(),
+                )),
+            )),
         ));
         let tcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mcp_addr = tcp_listener.local_addr().unwrap();
@@ -258,6 +263,7 @@ impl MacNode {
         ));
         let _installed = notice_credentials.set(credentials.clone());
         supervisor.require_central_start_authority_for_test(
+            store.clone(),
             mac.system.central_calls(),
             custody.clone(),
             credentials.clone(),
@@ -481,10 +487,7 @@ impl MacNode {
             .provider_registration_state(&target)
             .await
             .unwrap();
-        let Some(switchboard_session_store::ProviderRegistrationState::Registered {
-            binding, ..
-        }) = state
-        else {
+        let Some(ProviderRegistrationState::Registered { binding, .. }) = state else {
             panic!("expected registered provider session");
         };
         let session_str = String::from(target.session_id.clone());

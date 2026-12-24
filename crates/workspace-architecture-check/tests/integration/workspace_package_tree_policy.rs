@@ -4,8 +4,8 @@ use super::{
     ANTIGRAVITY_ACCOUNT_ADAPTER, CENTRAL_WORKER, CLAUDE_ACCOUNT_ADAPTER, CREDENTIAL_CUSTODY,
     CURSOR_ACCOUNT_ADAPTER, FLEET_ACCESS, FLEET_DIRECTORY, FLEET_ENGINE, FLEET_MAIL, FLEET_NOTICES,
     FLEET_PURE_CRATES, FLEET_SCHEDULES, FLEET_TIMER_POLICY, FLEET_WAKES, GROK_ACCOUNT_ADAPTER,
-    LENT_TRANSACTION, PURE_CRATES, REQUEST_LOG, SESSION_READ_CRATES, TIMER_CRATES,
-    WORKSPACE_SERVICE, is_effectful,
+    LENT_TRANSACTION, PURE_CRATES, REQUEST_LOG, SESSION_EVENTS, SESSION_READ_CRATES, SESSION_STORE,
+    SESSION_STORE_CONTRACTS, TIMER_CRATES, WORKSPACE_SERVICE, is_effectful,
 };
 use std::{collections::BTreeSet, path::Path, process::Command};
 
@@ -30,12 +30,14 @@ const FLEET_WASM_SUPPORT_PACKAGES: &[&str] = &["futures-core", "futures-task", "
 pub(in crate::crate_layers) fn check_workspace_package_trees(
     workspace_root: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::crate_layers::controller_boundary_policy::check_package_trees(workspace_root)?;
     for package_name in PURE_CRATES
         .into_iter()
         .chain(FLEET_PURE_CRATES)
         .chain(SESSION_READ_CRATES)
         .map(|(package_name, _)| package_name)
         .chain([
+            SESSION_EVENTS.0,
             ACCOUNT_CONTROLLER.0,
             CREDENTIAL_CUSTODY.0,
             CLAUDE_ACCOUNT_ADAPTER.0,
@@ -110,7 +112,11 @@ pub(super) fn check_package_tree(
         "-p",
         package_name,
         "-e",
-        "normal,build",
+        if package_name == SESSION_EVENTS.0 {
+            "normal,build,dev"
+        } else {
+            "normal,build"
+        },
         "--prefix",
         "none",
         "--format",
@@ -156,6 +162,7 @@ pub(super) fn check_package_tree_output(
     package_name: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if [
+        SESSION_EVENTS.0,
         CREDENTIAL_CUSTODY.0,
         CLAUDE_ACCOUNT_ADAPTER.0,
         ANTIGRAVITY_ACCOUNT_ADAPTER.0,
@@ -174,6 +181,14 @@ pub(super) fn check_package_tree_output(
         let Some(dependency_name) = package_identity.split_whitespace().next() else {
             continue;
         };
+        if package_name == SESSION_EVENTS.0 {
+            if [SESSION_STORE.0, SESSION_STORE_CONTRACTS.0].contains(&dependency_name) {
+                return Err(
+                    format!("{package_name} reaches forbidden package {dependency_name}").into(),
+                );
+            }
+            continue;
+        }
         if [GROK_ACCOUNT_ADAPTER.0, CURSOR_ACCOUNT_ADAPTER.0].contains(&package_name) {
             let features = parse_cargo_tree_features(enabled_features);
             if dependency_name.starts_with("codex-router-")

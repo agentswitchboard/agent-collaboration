@@ -14,7 +14,8 @@ use switchboard_message_custody::recipient_sessions::{
     CombinedRecipientSessionDirectory, InventoryRead, RecipientSessionAnswer,
     RecipientSessionDirectory, RecipientSessionSources, SessionId, SessionInventory,
 };
-use switchboard_session_store::{ProviderOperationAdmission, ProviderOperationStore};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderOperationAdmission;
 use tokio::sync::Mutex;
 
 #[tokio::test]

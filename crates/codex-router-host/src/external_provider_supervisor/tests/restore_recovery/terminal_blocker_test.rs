@@ -9,8 +9,8 @@ async fn a_known_unsent_lane_terminal_releases_its_receipt_fault_blocker() {
     let host = rig.open_host("restored-in-auto").await;
     rig.assert_loads(&host).await;
     let faulted = OperationId::generate();
-    host.inner
-        .store
+    host.services
+        .fixture_store
         .lock()
         .await
         .fail_next_dispatch_mark_receipt_of(&faulted);
@@ -24,7 +24,7 @@ async fn a_known_unsent_lane_terminal_releases_its_receipt_fault_blocker() {
         .expect_err("a lost mark receipt cannot send");
     assert_eq!(unsent.effect, ProviderOperationEffect::None);
     let row = host
-        .inner
+        .services
         .store
         .lock()
         .await
@@ -61,7 +61,8 @@ async fn a_known_unsent_lane_terminal_releases_its_receipt_fault_blocker() {
         .await
         .expect("the create holds the dispatch gate");
     let parked = host
-        .inner
+        .controller
+        .test_state()
         .uncertainty
         .slot(&rig.target.endpoint)
         .fixture

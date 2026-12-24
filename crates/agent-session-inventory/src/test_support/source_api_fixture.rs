@@ -128,9 +128,9 @@ impl SourceApiFixture {
             use collaboration_client::protocol::{
                 ProviderRequestedPolicy, RouterAccess, SessionRef,
             };
-            use switchboard_session_events::ProviderSessionEventHub;
+
             use switchboard_session_store::ProviderOperationStore;
-            use switchboard_session_store::ProviderSessionRecord;
+            use switchboard_session_store_contracts::ProviderSessionRecord;
             let target: SessionRef = serde_json::from_value(serde_json::json!({
                 "endpoint":{"serviceId":service,"endpointId":"claude-local"},"sessionId":"shared-source-id"
             })).unwrap();
@@ -163,9 +163,9 @@ impl SourceApiFixture {
             let clock = identity.clock_for_fixture();
             identity = identity
                 .with_provider_operation_store(std::sync::Arc::clone(&store))
-                .with_provider_session_hub(std::sync::Arc::new(
-                    ProviderSessionEventHub::with_capacity(store, clock, 16),
-                ));
+                .with_provider_session_hub(
+                    collaboration_service::provider_hub_fixture(store, clock, 16).1,
+                );
             identity.endpoint_directory().publish(serde_json::from_value(serde_json::json!({
                 "endpoint":target.endpoint,"label":"Source provider","availability":{"state":"unprobed"},
                 "channels":[{"kind":"externalProvider","transport":"stdioAcp","bindingId":"fixture-provider","bindingGeneration":1,

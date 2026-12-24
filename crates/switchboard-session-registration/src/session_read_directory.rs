@@ -14,7 +14,8 @@ use switchboard_session_read_service::{BindingChanges, BindingLease};
 use switchboard_session_read_service::{
     DirectoryLookup, ReadSessionDirectory, SessionDirectoryEntry, SessionLogKey,
 };
-use switchboard_session_store::{ProviderOperationStore, ProviderRegistrationAttachment};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderRegistrationAttachment;
 use tokio::sync::Mutex;
 use workspace_ids::{AttachmentGeneration, MachineId, SessionId, WorkspaceId};
 
@@ -101,7 +102,7 @@ impl StoredSessionReadDirectory {
     pub async fn saved_session(
         &self,
         session_id: &SessionId,
-    ) -> Option<switchboard_session_store::ProviderSessionRecord> {
+    ) -> Option<switchboard_session_store_contracts::ProviderSessionRecord> {
         let mut sessions = self.sessions.lock().await;
         let target = sessions.session_target(session_id).await.ok()??;
         sessions.session_record(&target).await.ok()?

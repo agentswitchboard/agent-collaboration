@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 use super::*;
-use crate::ProviderOperationAdmission;
 use serde_json::json;
+use switchboard_session_store_contracts::ProviderOperationAdmission;
 
 #[tokio::test]
 async fn unpinned_create_is_excluded_only_from_recovery_and_only_if_otherwise_valid() {

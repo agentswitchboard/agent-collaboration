@@ -217,7 +217,7 @@ export const DECLARED_STRUCTURAL_DEFECTS: readonly DeclaredStructuralDefect[] = 
       "N11's conversation operations and the automation paths call the provider supervisor's ProviderConversationBackend directly, bypassing N4 (Program Design #N4, assignment Correction 10)",
     anchors: [
       "crates/collaboration-service/src/collaboration_application/conversation_operations.rs:55-62",
-      "crates/codex-router-host/src/external_provider_supervisor/provider_conversation_backend.rs:23,347",
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_conversation_backend.rs:19,297",
       "crates/codex-router-host/src/provider_acp_scheduled_runs/provider_acp_run_dispatch.rs:164,282",
       "crates/codex-router-host/src/provider_acp_message_fifo.rs:317",
       "crates/codex-router-host/src/provider_acp_session_loading.rs:126",

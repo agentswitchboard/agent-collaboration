@@ -48,7 +48,7 @@ async fn check_run_retirement(trigger: RetirementTrigger) {
         panic!("test needs an activated run");
     };
     let mut history = fixture
-        .hub
+        .joined
         .attach(fixture.hub_target.clone())
         .await
         .expect("attached live history");
@@ -88,7 +88,7 @@ async fn check_run_retirement(trigger: RetirementTrigger) {
     assert_eq!(retired.owner, live.owner);
     drop(retired);
     let retained = fixture
-        .hub
+        .joined
         .attach(fixture.hub_target.clone())
         .await
         .expect("retained retirement");

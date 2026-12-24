@@ -6,9 +6,10 @@ use collaboration_protocol::{
 use serde_json::json;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{fs, os::unix::fs::MetadataExt as _, path::Path};
-use switchboard_session_store::{
-    ProviderOperationRecord, ProviderOperationStore, ProviderRegistrationState,
-    ProviderSessionRecord, ProviderSessionResumeInputs,
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ProviderOperationRecord, ProviderRegistrationState, ProviderSessionRecord,
+    ProviderSessionResumeInputs,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

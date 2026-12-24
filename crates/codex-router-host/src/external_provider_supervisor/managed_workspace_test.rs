@@ -32,7 +32,7 @@ use switchboard_message_system::{
     CloseReport,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
 };
-use switchboard_session_store::{ProviderRegistrationState, ProviderSessionBinding};
+use switchboard_session_store_contracts::{ProviderRegistrationState, ProviderSessionBinding};
 use workspace_ids::WorkspaceId;
 
 use super::tests::{HostConversationFixture, fixture_session_key_custody, start_register_wire_tap};
@@ -292,7 +292,12 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
     assert_central_workspace(workspace_store, &parent_binding, &original, None).await;
 
     let board_parent = ProviderIdentity::session_to_board(&parent).unwrap();
-    let hub = &host.supervisor.inner.owner_hub;
+    let hub = collaboration_service::JoinedSessionEventHub::new(
+        host.supervisor.services.owner_hub.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            host.store.clone(),
+        )),
+    );
     let mut attachment = hub.attach(board_parent.clone()).await.unwrap();
     let mut owner_state = host
         .supervisor
@@ -412,7 +417,7 @@ async fn submit_start(
     let operation_id = request.operation_id.clone();
     let admitted = host
         .supervisor
-        .inner
+        .services
         .central_start_admission
         .get()
         .unwrap()

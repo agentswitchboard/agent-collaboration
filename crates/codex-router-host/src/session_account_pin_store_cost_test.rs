@@ -10,7 +10,7 @@ use switchboard_account_contracts::{
     AccountProfile, AccountProfileStorePort, HarnessAuthMethod, ProfileAdminStatus,
 };
 use switchboard_account_store::AccountStore;
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 /// The statements, verbatim, from their owners.
 const SESSION_TARGET: &str = "SELECT target_service_id,target_endpoint_id,

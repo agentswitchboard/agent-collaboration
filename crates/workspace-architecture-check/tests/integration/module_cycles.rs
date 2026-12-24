@@ -35,6 +35,27 @@ fn module_cycles_do_not_grow() -> Result<(), Box<dyn Error>> {
         return Err(ArchitectureError::PartialBlessForbidden.into());
     }
     let scan = scan_workspace_for_packages(&root, jobs, selected.as_ref())?;
+    const CONTROLLER: &str = "switchboard-harness-controller";
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    if root == workspace
+        && selected
+            .as_ref()
+            .is_none_or(|packages| packages.contains(CONTROLLER))
+    {
+        let baseline: serde_json::Value = serde_json::from_slice(&std::fs::read(&baseline_path)?)?;
+        if baseline.get(CONTROLLER) != Some(&serde_json::json!([])) {
+            return Err("controller baseline must exist with no cycles".into());
+        }
+        if scan
+            .packages
+            .get(CONTROLLER)
+            .is_none_or(|targets| targets.is_empty())
+        {
+            return Err("controller was not scanned".into());
+        }
+    }
     let observed = CycleBaseline::from_graphs(&scan.packages);
     eprintln!(
         "TOTAL: {:.3}s, {} packages, {} targets, jobs={jobs}",

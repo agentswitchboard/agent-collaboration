@@ -1,5 +1,7 @@
 # Host tests
 
+The `acp_owner_fixture` integration modules run provider lifecycle, settings, permissions, replay, approval, node taps, and simulated races through the session controller and ACP client together. Host dev dependencies enable the observation hooks, including the picker and approval lifetime cases.
+
 Run the package with nextest:
 
 ```sh

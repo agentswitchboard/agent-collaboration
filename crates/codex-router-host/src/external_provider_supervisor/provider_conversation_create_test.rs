@@ -1,10 +1,11 @@
 use super::*;
 use crate::{
     ExternalProviderLaunchBinding, ExternalProviderStartup, ProviderSessionAccountPinStore,
-    external_provider_supervisor::{AdmissionTestPause, SupervisorInner},
+    external_provider_supervisor::AdmissionTestPause,
     provider_startup_composition::{compose_provider_startup, resolve_account_cli_paths},
 };
 use collaboration_contracts::ProviderConversationBackend;
+use collaboration_protocol::{ConversationOperationSettlement, SessionRef};
 use collaboration_protocol::{
     ConversationOperationWaitOutput, ConversationOperationWaitRequest, OperationId,
     ProviderRequestedPolicy, ProviderRequestedSettings, RouterAccess,
@@ -16,14 +17,6 @@ use switchboard_account_contracts::{
     CreditUsagePolicy, HarnessAuthMethod, PrincipalSlotId, ProfileAdminStatus,
 };
 use tokio::sync::{Mutex, oneshot};
-
-pub(super) async fn pause_before_catalog_lookup(inner: &SupervisorInner) {
-    let pause = inner.catalog_lookup_pause.lock().unwrap().take();
-    if let Some(pause) = pause {
-        let _ = pause.entered.send(());
-        let _ = pause.release.await;
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scenario {
@@ -134,16 +127,19 @@ async fn check_managed_catalog(scenario: Scenario) {
         .as_ref()
         .expect("managed Switchboard supervisor");
     assert!(
-        host.inner
-            .endpoints
-            .get(&endpoint)
+        host.pool_for_test(&endpoint)
             .is_some_and(|entry| entry.claude().is_some()),
         "managed Switchboard startup: {:?}",
         startup.endpoints[0].availability
     );
     if scenario == Scenario::Created {
-        let door = host.inner.endpoints[&endpoint].live_doors().pop().unwrap();
-        check_workspace_plugins(&root, &door.owners, &host.inner.store, &endpoint).await;
+        let door = host
+            .pool_for_test(&endpoint)
+            .unwrap()
+            .live_doors()
+            .pop()
+            .unwrap();
+        check_workspace_plugins(&root, &door.owners, &host.services.fixture_store, &endpoint).await;
     }
     let operation_id = OperationId::generate();
     let mut requester = crate::external_provider_supervisor::tests::requester();
@@ -151,31 +147,32 @@ async fn check_managed_catalog(scenario: Scenario) {
     let (entered, paused) = oneshot::channel();
     let (resume, release) = oneshot::channel();
     if scenario == Scenario::Retired {
-        *host.inner.catalog_lookup_pause.lock().unwrap() =
-            Some(AdmissionTestPause { entered, release });
+        *host
+            .controller
+            .test_state()
+            .catalog_lookup_pause
+            .lock()
+            .unwrap() = Some(AdmissionTestPause { entered, release });
     }
-    host.create_provider(
-        ConversationCreateRequest {
-            operation_id: operation_id.clone(),
-            endpoint: endpoint.clone(),
-            generation: None,
-            working_directory: root.display().to_string().try_into().unwrap(),
-            created_by: requester.clone().into(),
-            approver: requester.into(),
-            requested_policy: ProviderRequestedPolicy {
-                access: RouterAccess::WorkspaceWrite,
-            },
-            settings: Some(ProviderRequestedSettings {
-                mode: Some("plan".into()),
-                fast: (scenario == Scenario::Partial).then(|| "false".into()),
-                ..Default::default()
-            }),
-            work_roots: vec![],
-            target_machine_id: None,
-            full_access_approval_id: None,
+    host.create_unregistered_for_test(ConversationCreateRequest {
+        operation_id: operation_id.clone(),
+        endpoint: endpoint.clone(),
+        generation: None,
+        working_directory: root.display().to_string().try_into().unwrap(),
+        created_by: requester.clone().into(),
+        approver: requester.into(),
+        requested_policy: ProviderRequestedPolicy {
+            access: RouterAccess::WorkspaceWrite,
         },
-        None,
-    )
+        settings: Some(ProviderRequestedSettings {
+            mode: Some("plan".into()),
+            fast: (scenario == Scenario::Partial).then(|| "false".into()),
+            ..Default::default()
+        }),
+        work_roots: vec![],
+        target_machine_id: None,
+        full_access_approval_id: None,
+    })
     .await
     .unwrap();
     let mut waiting = host.wait(ConversationOperationWaitRequest {
@@ -189,16 +186,27 @@ async fn check_managed_catalog(scenario: Scenario) {
             session_id: "fixture-session-1".to_owned().try_into().unwrap(),
         };
         let live = host
-            .inner
+            .controller
+            .test_state()
             .for_session(&target)
             .expect("session already placed");
         live.retirement.cancel();
-        assert!(host.inner.for_session(&target).is_none());
+        assert!(host.controller.test_state().for_session(&target).is_none());
         resume.send(()).unwrap();
     }
     let result = waiting.await;
-    let recorded = host.inner.settings_catalogs.lock().await.clone();
-    let writes = host.inner.catalog_writes.load(Ordering::Relaxed);
+    let recorded = host
+        .controller
+        .test_state()
+        .settings_catalogs
+        .lock()
+        .await
+        .clone();
+    let writes = host
+        .controller
+        .test_state()
+        .catalog_writes
+        .load(Ordering::Relaxed);
     host.shutdown().await.unwrap();
     if scenario == Scenario::PinRefused {
         let failure = result.unwrap_err();
@@ -247,7 +255,7 @@ async fn check_workspace_plugins(
     use switchboard_credential_custody::skill_projection::{
         sync_workspace_bundle, workspace_skill_bundle_digest,
     };
-    use switchboard_session_store::{
+    use switchboard_session_store_contracts::{
         ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
         ProviderSessionBinding, ProviderSessionRecord, StoredHarness, StoredSessionKind,
     };
@@ -264,11 +272,13 @@ async fn check_workspace_plugins(
     )
     .unwrap();
     let plugin = root.join("workspace-plugins").join(workspace.as_str());
-    let mut setup = crate::provider_session_setup::restore_setup(
-        &Default::default(),
-        root.to_owned(),
-        &Default::default(),
-    );
+    let mut setup = provider_session_machines::harness_lifecycle::OpenSetup {
+        cwd: root.to_owned(),
+        scratch_folder: None,
+        work_roots: Default::default(),
+        workspace_plugin_paths: Vec::new(),
+        mcp_session_auth: None,
+    };
     owners
         .prepare_workspace_plugins(&mut setup, Some(&workspace))
         .await

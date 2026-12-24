@@ -1,5 +1,5 @@
 use super::*;
-use collaboration_contracts::SessionEventHub;
+
 use collaboration_protocol::{ProviderSettingName, ProviderSettingsSetRequest};
 use provider_session_machines::{
     session_lifecycle_answers::state_answer,
@@ -124,7 +124,10 @@ async fn retired_acp_connection_refuses_host_ready_before_the_owner_consumes_los
         .changed()
         .await
         .expect("initial rebase applied before attaching");
-    let mut history = hub.attach(board).await.expect("pre-activation history");
+    let mut history = hub
+        .attach_loaded_live(&board)
+        .await
+        .expect("pre-activation history");
     assert!(!history.snapshot.iter().any(|event| matches!(
         event.event,
         SessionEvent::StateChanged {
@@ -291,7 +294,7 @@ async fn assert_lost_session_is_retained(
     let target = collaboration_protocol::ProviderIdentity::session_to_board(&rig.target)
         .expect("session identity for the hub");
     assert_eq!(
-        hub.state(target).await.expect("existing session"),
+        hub.live_state(&target).await.expect("existing session"),
         session_event_model::SessionState::Unloaded
     );
     assert!(

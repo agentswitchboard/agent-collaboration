@@ -364,14 +364,22 @@ async fn start_and_show_report_requested_and_actual_mode_with_the_reason() {
         };
         assert_eq!(
             backend
-                .inner
+                .controller
+                .test_state()
                 .catalog_writes
                 .load(std::sync::atomic::Ordering::Relaxed),
-            backend.inner.settings_catalogs.lock().await.len()
+            backend
+                .controller
+                .test_state()
+                .settings_catalogs
+                .lock()
+                .await
+                .len()
         );
         assert!(
             backend
-                .inner
+                .controller
+                .test_state()
                 .settings_catalogs
                 .lock()
                 .await

@@ -29,13 +29,14 @@ async fn a_persistence_failed_result_outlives_later_settlements() {
         let live = Arc::new(LiveOperation::pending());
         live.finish_write(CustodyEnd::NoWrite);
         supervisor
-            .inner
+            .controller
+            .test_state()
             .live_operations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .operations
             .insert(operation_id.clone(), Arc::clone(&live));
-        let inner = Arc::clone(&supervisor.inner);
+        let inner = Arc::clone(supervisor.controller.test_state());
         async move {
             inner
                 .publish_result(operation_id, &live, result, retention)
@@ -78,7 +79,8 @@ async fn a_persistence_failed_result_outlives_later_settlements() {
     }
     // The result the unsaved operation's live owner still answers.
     let retained_live = supervisor
-        .inner
+        .controller
+        .test_state()
         .live_operations
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -92,7 +94,8 @@ async fn a_persistence_failed_result_outlives_later_settlements() {
     .expect("the unsaved result is retained");
     let retained = |operation_id: &OperationId| {
         supervisor
-            .inner
+            .controller
+            .test_state()
             .live_operations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

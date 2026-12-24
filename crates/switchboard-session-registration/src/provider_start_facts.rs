@@ -17,7 +17,7 @@ use fleet_identity_protocol::{
 };
 use switchboard_message_system::CentralWorkOutcome;
 use switchboard_message_system::RegisteredWorkLink;
-use switchboard_session_store::{
+use switchboard_session_store_contracts::{
     ManagedEndpoint, ProviderRegistrationAttachment, ProviderRegistrationCreator,
     ProviderRegistrationLaunch, ProviderRegistrationState, StoredHarness, StoredSessionKind,
 };

@@ -5,13 +5,13 @@ use std::{
     fs,
     sync::atomic::{AtomicUsize, Ordering},
 };
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderOperationStoreError, ProviderRegistrationAttachment,
-    ProviderRegistrationCreator, ProviderRegistrationLaunch, ProviderRegistrationState,
-    ProviderSessionBinding, ProviderSessionEnding, ProviderSessionRecord,
-    ProviderSessionResumeInputs,
+use switchboard_session_store::{ProviderOperationStore, ProviderOperationStoreError};
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+    ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
+    ProviderSessionRecord, ProviderSessionResumeInputs,
 };
-use switchboard_session_store::{
+use switchboard_session_store_contracts::{
     StoredEndCause, StoredHarness, StoredSessionKind, StoredSessionSettlement, StoredSessionTime,
 };
 

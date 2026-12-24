@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     binding_dispatch_permit::UnknownRecovery,
-    session_store_lane::{SessionStoreSettlement, SessionStoreWrite, tests::StoreFixture},
+    session_store_lane::{SessionStoreSettlement, SessionStoreWrite},
 };
 use collaboration_protocol::{
     ConversationBindingIdentity, ProviderOperationEffect as Effect, ProviderOperationKind,
@@ -23,7 +23,8 @@ use std::sync::{
     Barrier,
     atomic::{AtomicUsize, Ordering},
 };
-use switchboard_session_store::ProviderOperationAdmission;
+use switchboard_session_store::store_fixture::StoreFixture;
+use switchboard_session_store_contracts::ProviderOperationAdmission;
 use tokio::runtime;
 
 #[path = "session_owner_admission_test_support.rs"]
@@ -34,10 +35,12 @@ fn fixture_id(sequence: u64) -> Uuid {
     Uuid::from_u128(0x0000_0000_0000_7000_8000_0000_0000_0000 | u128::from(sequence))
 }
 
-fn fixture_registry(fixture: &StoreFixture) -> SessionOwnerRegistry {
+fn fixture_registry(fixture: &StoreFixture<router_clock::ManualClock>) -> SessionOwnerRegistry {
     let capacity = NonZeroUsize::new(8).expect("owner capacity");
     SessionOwnerRegistry::new(
-        fixture.store.clone(),
+        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
         fixture.clock.clone(),
         capacity,
         capacity,
@@ -52,7 +55,7 @@ fn current_thread_runtime() -> runtime::Runtime {
 }
 
 async fn record_prompt(
-    fixture: &StoreFixture,
+    fixture: &StoreFixture<router_clock::ManualClock>,
     target: &SessionRef,
     operation: Uuid,
 ) -> OperationId {
@@ -129,7 +132,7 @@ impl FailedInputFixture {
     async fn seed(
         cut: FailureCut,
         index: u64,
-        fixture: &StoreFixture,
+        fixture: &StoreFixture<router_clock::ManualClock>,
         target: &SessionRef,
         session: &RegisteredSession,
     ) -> Self {
@@ -226,7 +229,10 @@ fn v2_case2_controller_failure_replacement_and_late_results_match_oracle() {
 }
 
 async fn check_failed_owner(cuts: Vec<FailureCut>, challengers: usize, reach: &mut ReachTracker) {
-    let fixture = StoreFixture::new().await;
+    let fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+    .await;
     let target = fixture.record_session("replace-owner").await;
     let registry = fixture_registry(&fixture);
     let SessionRegistration { session, launch } =
@@ -395,7 +401,7 @@ async fn check_failed_owner(cuts: Vec<FailureCut>, challengers: usize, reach: &m
 }
 
 async fn assert_recovered_rows(
-    fixture: &StoreFixture,
+    fixture: &StoreFixture<router_clock::ManualClock>,
     inputs: &[FailedInputFixture],
     reach: &mut ReachTracker,
 ) {
@@ -496,7 +502,10 @@ fn v2_case4_unknown_session_requests_refused_and_store_unchanged() {
 }
 
 async fn check_session_lookups(requests: Vec<LookupRequest>, reach: &mut ReachTracker) {
-    let fixture = StoreFixture::new().await;
+    let fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+    .await;
     let targets = [
         fixture.record_session("known-a").await,
         fixture.record_session("known-b").await,
@@ -580,7 +589,7 @@ async fn check_session_lookups(requests: Vec<LookupRequest>, reach: &mut ReachTr
 }
 
 async fn update_known_owner(
-    fixture: &StoreFixture,
+    fixture: &StoreFixture<router_clock::ManualClock>,
     target: &SessionRef,
     owner: RegisteredSession,
     operation: OperationId,

@@ -1,13 +1,13 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 use super::*;
-use crate::{
-    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
-    ProviderSessionBinding, ProviderSessionRecord, StoredHarness, StoredSessionKind,
-};
 use collaboration_protocol::{ProviderRequestedPolicy, RouterAccess};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
+};
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+    ProviderSessionBinding, ProviderSessionRecord, StoredHarness, StoredSessionKind,
 };
 
 #[tokio::test]

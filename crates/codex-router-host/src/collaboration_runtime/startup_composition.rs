@@ -557,9 +557,10 @@ impl CollaborationRuntime {
                     codex_home: &inputs.codex_home,
                 },
             )?;
-        #[cfg(feature = "runtime-test-support")]
+        #[cfg(any(test, feature = "runtime-test-support"))]
         let provider_test_hub = provider_session_hub.as_ref().map(std::sync::Arc::downgrade);
         let schedule_executor = super::message_startup::schedule_executor(
+            provider_store.as_ref(),
             external_provider_supervisor.as_ref(),
             provider_delivery_route.as_ref(),
             provider_session_hub.as_ref(),
@@ -722,7 +723,7 @@ impl CollaborationRuntime {
             owner_human_id,
             registration: Some(registration),
             provider_store,
-            #[cfg(feature = "runtime-test-support")]
+            #[cfg(any(test, feature = "runtime-test-support"))]
             provider_test_hub,
             external_provider_supervisor,
             mcp_tokens,

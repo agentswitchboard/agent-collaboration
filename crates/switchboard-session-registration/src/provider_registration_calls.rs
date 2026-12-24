@@ -24,7 +24,7 @@ use switchboard_credentials_store::{SessionCredentialWrite, StoredCredentialHarn
 use switchboard_message_system::{
     CallNotReached, CentralWorkOutcome, CentralWorkRefusalStatus, RegisteredWorkLink,
 };
-use switchboard_session_store::{
+use switchboard_session_store_contracts::{
     ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderSessionBinding,
     ProviderSessionEnding, StoredEndCause, StoredHarness, StoredSessionKind,
     StoredSessionSettlement,

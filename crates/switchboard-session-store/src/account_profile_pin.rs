@@ -1,9 +1,7 @@
-use crate::{
-    ProviderOperationStoreError as Error,
-    provider_operation_record::{decode_pin, valid_pin},
-};
+use crate::ProviderOperationStoreError as Error;
 use collaboration_protocol::SessionRef;
 use sqlx::SqliteConnection;
+use switchboard_session_store_contracts::{decode_pin, valid_pin};
 use uuid::Uuid;
 
 pub(crate) enum Address<'a> {
@@ -87,5 +85,5 @@ pub(crate) async fn read_pin(
             .and_then(|row| row.account_profile_id)
         }
     };
-    decode_pin(raw)
+    decode_pin(raw).map_err(Error::from)
 }

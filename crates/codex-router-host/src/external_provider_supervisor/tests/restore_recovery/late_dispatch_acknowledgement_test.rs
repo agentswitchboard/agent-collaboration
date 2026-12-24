@@ -5,8 +5,8 @@ async fn late_dispatch_acknowledgement_returns_known_unsent_before_releasing_the
     let host = rig.open_host("restored-in-auto").await;
     let operation = OperationId::generate();
     let PreparedOperation::Admitted { live, .. } = host
-        .prepare_operation(
-            host.admission_deadline(),
+        .prepare_operation_for_test(
+            host.admission_deadline_for_test(),
             operation.clone(),
             ProviderOperationKind::ConversationLoad,
             binding(),
@@ -18,8 +18,8 @@ async fn late_dispatch_acknowledgement_returns_known_unsent_before_releasing_the
         panic!("restore must be newly admitted");
     };
     let mut commit = host
-        .inner
-        .store
+        .services
+        .fixture_store
         .lock()
         .await
         .pause_next_admission_after_commit_for_test();
@@ -31,8 +31,8 @@ async fn late_dispatch_acknowledgement_returns_known_unsent_before_releasing_the
         request.requested_policy,
         request.requested_by,
         request.approver,
-        switchboard_session_store::ProviderSessionResumeInputs::default(),
-        host.inner.now_ms(),
+        switchboard_session_store_contracts::ProviderSessionResumeInputs::default(),
+        host.controller.test_state().now_ms(),
     ));
     let handoff = host.run_operation_for_handoff(
         operation.clone(),
@@ -42,7 +42,7 @@ async fn late_dispatch_acknowledgement_returns_known_unsent_before_releasing_the
             operation.clone(),
             record,
             provider_session_machines::session_lifecycle_machine::RestoreVia::Load,
-        None,
+            None,
         ),
     );
     tokio::pin!(handoff);
@@ -63,8 +63,8 @@ async fn late_dispatch_acknowledgement_returns_known_unsent_before_releasing_the
         "the store didn't respond in time, so nothing was sent"
     );
     assert!(host.owner_session_snapshot(&rig.target).is_none());
-    let reuse = host.prepare_operation(
-        host.admission_deadline(),
+    let reuse = host.prepare_operation_for_test(
+        host.admission_deadline_for_test(),
         operation.clone(),
         ProviderOperationKind::ConversationLoad,
         binding(),

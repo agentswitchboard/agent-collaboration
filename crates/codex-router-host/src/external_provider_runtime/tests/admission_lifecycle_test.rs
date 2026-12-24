@@ -129,7 +129,7 @@ async fn capability_report_uses_initialize_and_session_advertisements() {
     )
     .await
     .expect("open the fixture store");
-    let binding = crate::session_store_lane::tests::mock_binding();
+    let binding = switchboard_session_store::store_fixture::mock_binding();
     let target = SessionRef {
         endpoint: binding.endpoint.clone(),
         session_id: collaboration_protocol::SessionId::try_from("fixture-session".to_owned())
@@ -328,8 +328,8 @@ async fn initialize_admission_with_clock(
         fixture,
         Arc::new(acp_provider_adapters::StandardAcpBehavior),
         Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
-            store,
             clock.clone(),
+            crate::provider_test_support::registration_scope(store),
         )),
         endpoint,
         clock,

@@ -70,10 +70,6 @@ impl HarnessConnection for ExternalProviderRuntime {
         self.client.frame_limit_exceeded()
     }
 
-    fn attach_approval_custody(&self, attachment: AcpApprovalCustodyAttachment) {
-        self.client.attach_approval_custody(attachment);
-    }
-
     fn notify_session_closed_for_run(
         &self,
         provider_session_id: &str,
@@ -142,5 +138,13 @@ impl ExternalProviderRuntime {
             Some(observed) => connection.with_session_model(&observed),
             None => connection,
         }
+    }
+}
+
+impl crate::external_provider_supervisor::harness_connection::HostConnection
+    for ExternalProviderRuntime
+{
+    fn attach_approval_custody(&self, attachment: AcpApprovalCustodyAttachment) {
+        self.client.attach_approval_custody(attachment);
     }
 }

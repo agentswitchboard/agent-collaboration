@@ -7,7 +7,7 @@ use collaboration_protocol::{
 };
 use router_clock::ManualClock;
 use switchboard_session_events::ProviderSessionEventHub;
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 pub(super) fn admission_pause() -> (
     AdmissionTestPause,

@@ -285,7 +285,7 @@ async fn the_agents_echo_of_a_live_prompt_leaves_one_user_message() {
     let typed = rig.typed_user_items(&session).await;
     let echo_bound_to = rig
         .hub
-        .typed_item_correlation(session.board.clone(), &item_id)
+        .typed_item_correlation_live(&session.board, &item_id)
         .await
         .expect("typed items");
     let logged = rig.every_logged_user_item(&session).await;

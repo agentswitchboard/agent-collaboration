@@ -3,12 +3,13 @@
 //! admission, the production session owner and publisher, into the real stamped hub.
 //! Only the SDK transport is left out (no agent process starts).
 
+use super::acp_replay::AcpTurns;
 use super::*;
 use provider_session_machines::{
     SessionGeneration,
     harness_lifecycle::{EventRefusal, SessionLifecycleFact, SessionObservation, StreamTurn},
 };
-use script::{AcpTurns, ScriptControls};
+use script::ScriptControls;
 use serde_json::{Value, json};
 use session_event_model::{
     DraftItemBody, ItemCorrelation, ItemFamily, SourceItemKey, TypedItemFact,
@@ -44,7 +45,7 @@ async fn start(turns: AcpTurns) -> (ScriptedRestore, Arc<ScriptedHarness>) {
     ScriptedRestore::start_with_controls(
         ReplayCapture::Complete,
         ScriptControls {
-            acp_turns: Some(Arc::new(turns)),
+            history: Some(Arc::new(turns)),
             ..Default::default()
         },
     )
@@ -113,7 +114,7 @@ async fn settled(test: &ScriptedRestore, generation: SessionGeneration) -> Typed
         .await
         .expect("publication current");
     test.hub
-        .typed_items_snapshot(test.board.clone())
+        .typed_items_snapshot_live(&test.board)
         .await
         .expect("typed snapshot")
 }
@@ -231,7 +232,7 @@ async fn live_and_replay_typed_items_reach_the_stamped_hub_and_flat_events_are_u
     let sent = script.sent_flat(test.address.incarnation);
     let retained = test
         .hub
-        .attach(test.board.clone())
+        .attach_loaded_live(&test.board)
         .await
         .expect("flat history")
         .snapshot;
@@ -312,7 +313,7 @@ async fn items_loaded_from_two_recovered_turns_keep_their_turns() {
     let snapshot = settled(&test, generation).await;
     let flat = test
         .hub
-        .attach(test.board.clone())
+        .attach_loaded_live(&test.board)
         .await
         .expect("flat history")
         .snapshot
@@ -434,7 +435,7 @@ async fn a_close_and_reload_keep_named_ids_and_raise_the_history_number() {
     );
     assert_eq!(
         test.hub
-            .typed_item_correlation(test.board.clone(), &tool_after.id)
+            .typed_item_correlation_live(&test.board, &tool_after.id)
             .await
             .expect("kept agent id"),
         Some(ItemCorrelation {

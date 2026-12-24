@@ -480,15 +480,15 @@ async fn the_hub_places_a_router_message_once() {
     // Act
     let placed_at = stand
         .hub
-        .place_router_user_message(&stand.session, message.clone())
+        .place_router_user_message_live(&stand.session, message.clone())
         .await;
     let placed_again = stand
         .hub
-        .place_router_user_message(&stand.session, message.clone())
+        .place_router_user_message_live(&stand.session, message.clone())
         .await;
     let unknown = stand
         .hub
-        .place_router_user_message(&unknown_session, message.clone())
+        .place_router_user_message_live(&unknown_session, message.clone())
         .await;
 
     // Assert
@@ -510,7 +510,7 @@ async fn the_hub_places_a_router_message_once() {
     ));
     let snapshot = stand
         .hub
-        .typed_items_snapshot(stand.session.clone())
+        .typed_items_snapshot_live(&stand.session)
         .await
         .expect("snapshot");
     let [only] = snapshot.items.as_slice() else {

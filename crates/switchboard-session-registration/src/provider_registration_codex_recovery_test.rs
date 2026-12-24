@@ -11,7 +11,7 @@ use router_clock::RuntimeClock;
 use switchboard_message_system::{
     MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
 };
-use switchboard_session_store::{
+use switchboard_session_store_contracts::{
     ProviderRegistrationCreator, ProviderRegistrationLaunch, ProviderRegistrationRead,
     ProviderRegistrationState, ProviderSessionRecord, ProviderSessionResumeInputs, StoredHarness,
     StoredSessionKind,

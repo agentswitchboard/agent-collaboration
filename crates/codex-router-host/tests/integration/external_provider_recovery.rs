@@ -14,8 +14,8 @@ use collaboration_protocol::{
     SessionRef, UuidIdentity,
 };
 use std::{path::Path, path::PathBuf, process::Command, sync::Arc};
-use switchboard_session_store::ProviderOperationAdmission;
 use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderOperationAdmission;
 use tokio::sync::Mutex;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

@@ -24,10 +24,10 @@ use switchboard_message_system::{
     CloseReport,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
 };
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderRegistrationAttachment, ProviderRegistrationCreator,
-    ProviderRegistrationLaunch, ProviderRegistrationState, ProviderSessionEnding,
-    ProviderSessionRecord,
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+    ProviderRegistrationState, ProviderSessionEnding, ProviderSessionRecord,
 };
 
 use super::tests::{
@@ -129,7 +129,7 @@ async fn admitted_start_is_provisional_until_central_answer_and_close_keeps_regi
     let selected = SESSION_WORKSPACE.parse().unwrap();
     let admitted = host
         .supervisor
-        .inner
+        .services
         .central_start_admission
         .get()
         .unwrap()

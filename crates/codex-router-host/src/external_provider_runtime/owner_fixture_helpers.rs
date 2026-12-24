@@ -9,7 +9,7 @@ use collaboration_protocol::{
 use provider_session_machines::{
     session_owner::SessionOwnerCommand, session_turn_machine::SessionTurn,
 };
-use switchboard_session_store::{
+use switchboard_session_store_contracts::{
     ProviderOperationAdmission, ProviderSessionRecord, ProviderSessionResumeInputs,
 };
 use uuid::Uuid;

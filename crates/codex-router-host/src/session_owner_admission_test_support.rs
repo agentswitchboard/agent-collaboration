@@ -70,7 +70,7 @@ pub(super) struct AdmissionFixture {
 }
 
 impl AdmissionFixture {
-    pub(super) async fn start(fixture: &StoreFixture) -> Self {
+    pub(super) async fn start(fixture: &StoreFixture<router_clock::ManualClock>) -> Self {
         let root = fixture.path.parent().expect("fixture directory");
         let clock = fixture.clock.clone();
         let door_slot = Arc::new(std::sync::OnceLock::new());
@@ -103,6 +103,7 @@ impl AdmissionFixture {
             .await
             .expect("fixture credentials");
         supervisor.require_central_start_authority(
+            fixture.store.clone(),
             messages.central_calls(),
             KeychainDataKeyCustody::with_keychain(
                 secrets,
@@ -126,19 +127,18 @@ impl AdmissionFixture {
         }
     }
 
-    pub(super) async fn remove_record(&self, fixture: &StoreFixture, target: &SessionRef) {
+    pub(super) async fn remove_record(
+        &self,
+        fixture: &StoreFixture<router_clock::ManualClock>,
+        target: &SessionRef,
+    ) {
         let removed = self.door.remove_address_for_test(target);
         let registry = self.door.registry_for_test();
-        let entry = registry
-            .entries()
-            .sessions
-            .remove(target)
+        let (address, shutdown) = registry
+            .remove_session_for_test(target)
             .expect("registered before removal");
-        assert_eq!(
-            entry.owner.owner.address,
-            removed.snapshots().borrow().owner
-        );
-        entry.owner.shutdown.cancel();
+        assert_eq!(address, removed.snapshots().borrow().owner);
+        shutdown.cancel();
         assert!(self.door.existing(target).is_none());
         assert!(registry.session(target).is_none());
         let mut sqlite =
@@ -319,5 +319,15 @@ impl HarnessConnection for AdmissionConnection {
     }
     fn shutdown(&self) -> RequestFuture<'_, ConnectionShutdown> {
         Box::pin(async { ConnectionShutdown::Stopped })
+    }
+}
+
+impl crate::external_provider_supervisor::harness_connection::HostConnection
+    for AdmissionConnection
+{
+    fn attach_approval_custody(
+        &self,
+        _: acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment,
+    ) {
     }
 }

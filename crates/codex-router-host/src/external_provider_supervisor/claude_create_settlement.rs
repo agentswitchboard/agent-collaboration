@@ -1,31 +1,39 @@
 //! Settles a managed Claude create onto its account, and answers the create
 //! operation when that fails.
-use super::{
-    ProviderOperationCompletion, SupervisorInner, claude_managed_doors::ClaudeCreate, failure,
-};
+use super::{ProviderOperationCompletion, claude_managed_doors::ClaudeCreate, failure};
 use collaboration_protocol::{
     ConversationOperationFailureKind, ConversationOperationFailureStage, OperationId,
     ProviderOperationEffect, SessionRef,
 };
-use switchboard_session_store::ProviderSessionRecord;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
-pub(super) async fn settle_claude_create(
-    inner: &SupervisorInner,
-    create: ClaudeCreate,
-    operation: OperationId,
-    registered: bool,
-    completion: ProviderOperationCompletion,
-) -> ProviderOperationCompletion {
-    let Some(record) = created_record(&completion) else {
-        return completion;
-    };
-    let target = record.target.clone();
-    match pin(inner, create, registered, &record).await {
-        Ok(()) => completion,
-        Err(reason) => {
-            tracing::warn!(%reason, "a created Claude session could not be placed on its account");
-            unpinned(completion, operation, &target, &reason)
-        }
+pub(super) struct ManagedCreate {
+    pub(super) store: std::sync::Arc<dyn super::SessionStore>,
+    pub(super) topology: std::sync::Arc<super::claude_managed_doors::ClaudeManagedTopology>,
+    pub(super) ticket: ClaudeCreate,
+}
+impl switchboard_harness_controller::external_provider_supervisor::account_doors::CreateSeatTicket
+    for ManagedCreate
+{
+    fn settle_created_session(
+        self: Box<Self>,
+        operation: OperationId,
+        registered: bool,
+        completion: ProviderOperationCompletion,
+    ) -> futures_util::future::BoxFuture<'static, ProviderOperationCompletion> {
+        Box::pin(async move {
+            let Some(record) = created_record(&completion) else {
+                return completion;
+            };
+            let target = record.target.clone();
+            match pin(*self, registered, &record).await {
+                Ok(()) => completion,
+                Err(reason) => {
+                    tracing::warn!(%reason, "a created Claude session could not be placed on its account");
+                    unpinned(completion, operation, &target, &reason)
+                }
+            }
+        })
     }
 }
 
@@ -52,8 +60,7 @@ fn created_record(completion: &ProviderOperationCompletion) -> Option<ProviderSe
 }
 
 async fn pin(
-    inner: &SupervisorInner,
-    create: ClaudeCreate,
+    inner: ManagedCreate,
     registered: bool,
     record: &ProviderSessionRecord,
 ) -> Result<(), String> {
@@ -67,9 +74,11 @@ async fn pin(
             .map_err(|error| error.to_string())?;
     }
     let session = inner
-        .claude_session(&record.target)
+        .topology
+        .session(&record.target)
         .map_err(|error| error.to_string())?;
-    create
+    inner
+        .ticket
         .settle(&session)
         .await
         .map_err(|error| error.to_string())

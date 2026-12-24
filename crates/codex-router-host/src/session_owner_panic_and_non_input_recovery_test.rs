@@ -4,7 +4,6 @@ use crate::{
     ExternalProviderSupervisor,
     provider_test_support::{AcpFixtureScript, bind_scripted_provider},
     session_owner_preparation_fixture::ControllerPanic as Cut,
-    session_store_lane::tests::StoreFixture,
 };
 use collaboration_contracts::ProviderConversationBackend;
 use collaboration_protocol::{
@@ -25,10 +24,11 @@ use provider_session_machines::{
 };
 use serde_json::{Value, json};
 use session_event_model::{InputId, PreparedPrompt, PromptContent};
-use switchboard_session_store::ProviderOperationAdmission;
+use switchboard_session_store::store_fixture::StoreFixture;
+use switchboard_session_store_contracts::ProviderOperationAdmission;
 
 struct Rig {
-    store: StoreFixture,
+    store: StoreFixture<router_clock::ManualClock>,
     host: ExternalProviderSupervisor,
     target: SessionRef,
     door: Arc<SessionOwnerDoor>,
@@ -65,7 +65,10 @@ fn prompt_script(script: AcpFixtureScript) -> AcpFixtureScript {
 
 impl Rig {
     async fn new(script: impl FnOnce(AcpFixtureScript) -> AcpFixtureScript) -> Self {
-        let store = StoreFixture::new().await;
+        let store = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+            chrono::DateTime::UNIX_EPOCH,
+        )))
+        .await;
         let target = store.record_session("recovery").await;
         let init = AcpFixtureScript::new().expect_request("init","initialize",json!({}))
             .respond("init",json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"close":{}}},"agentInfo":{"name":"recovery","version":"1"}}));
@@ -273,7 +276,7 @@ fn assert_unknown_refusal(error: OwnerDoorError) {
 }
 
 fn assert_seed_receipts(owner: &SessionOwnerAddress, snapshot: &SessionSnapshot) {
-    let queued = owner.calls.seeded_setting_holds();
+    let queued = owner.calls_for_test().seeded_setting_holds();
     let attempts = queued
         .settings
         .values()
@@ -334,7 +337,10 @@ async fn pre_ack_setting(taken: bool, double: bool) {
         .expect_replacements(if double { 2 } else { 1 })
         .await;
     let successor = rig.owner();
-    assert_ne!(old.owner.address, successor.owner.address);
+    assert_ne!(
+        old.registered_for_test().address,
+        successor.registered_for_test().address
+    );
     assert!(matches!(
         successor.snapshots().borrow().lifecycle,
         SessionLifecycle::NotLoaded { .. }
@@ -408,7 +414,10 @@ async fn preserved_setting(definite: bool, repeat: bool) {
     for _ in 0..=usize::from(repeat) {
         close_during_panic(&owner).await;
         let replacement = rig.owner();
-        assert_ne!(replacement.owner.address, owner.owner.address);
+        assert_ne!(
+            replacement.registered_for_test().address,
+            owner.registered_for_test().address
+        );
         owner = rig.restore().await;
         let snapshot = owner.snapshots().borrow().clone();
         assert_eq!(snapshot.settings_block_input, !definite);

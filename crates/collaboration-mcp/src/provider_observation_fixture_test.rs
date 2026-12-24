@@ -36,13 +36,9 @@ async fn provider_router(
             .await
             .expect("session record");
     }
-    let hub = Arc::new(ProviderSessionEventHub::with_capacity(
-        store,
-        clock.clone(),
-        16,
-    ));
+    let (hub, joined) = collaboration_service::provider_hub_fixture(store, clock.clone(), 16);
     let identity = test_identity()
-        .with_provider_session_hub(hub.clone())
+        .with_live_provider_hub(hub.clone(), joined)
         .with_clock(clock);
     let description: EndpointDescription = serde_json::from_value(json!({
         "endpoint": {"serviceId": TEST_SERVICE_ID, "endpointId": "claude-local"},

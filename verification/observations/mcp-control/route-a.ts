@@ -1,5 +1,4 @@
-// Shared debug proxy and lock, private automation Host collaboration. This launcher
-// drives one explicitly authorized Claude Haiku operation sequence per invocation.
+// Isolated authenticated Route A Host. Only Claude needs the shared debug proxy.
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync } from "node:fs";
@@ -10,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { canonicalPath } from "../../filesystem-paths.ts";
-import { healthCheck } from "../runtime/runtime-configuration.ts";
+import { healthCheck, HealthUnavailable } from "../runtime/runtime-configuration.ts";
 import {
   launchRuntimeChild,
   processExit,
@@ -21,7 +20,12 @@ import { observeChild, processOperations, stopOwned } from "../runtime/runtime-p
 import { qualifyGlobalClaude, sha256 } from "../runtime/runtime-qualification.ts";
 import { hostMcpPublicationSchema, type ProcessIdentity } from "../shared/evidence-models.ts";
 import { decode } from "../../exact-json.ts";
-import { controlPlanSchema, type ControlPlan } from "./admission/control-plan.ts";
+import {
+  authenticatedContextSchema as preparedHostSchema,
+  readPrivateBearer,
+  controlPlanSchema,
+  type ControlPlan,
+} from "./admission/control-plan.ts";
 import { newOperationId } from "./transport/journey-requests.ts";
 import { sessionRefSchema } from "./observations/observation-models.ts";
 import { PROTECTED_PORTS, StreamingMcpClient } from "./transport/streaming-mcp-client.ts";
@@ -35,10 +39,10 @@ const artifactSchema = z.looseObject({
 const manifestSchema = z.looseObject({
   source_commit: commitSchema,
   dirty: z.literal(false),
-  test_guard_features: z.tuple([]),
+  test_guard_features: z.tuple([z.literal("local-central-debug-host")]),
   binaries: z.looseObject({
     "codex-router": artifactSchema,
-    "automation-debug-host": artifactSchema,
+    "authenticated-provider-debug-host": artifactSchema,
   }),
 });
 const routePlanSchema = z.strictObject({
@@ -53,7 +57,8 @@ const routePlanSchema = z.strictObject({
     .int()
     .min(1024)
     .max(65535)
-    .refine((port) => !PROTECTED_PORTS.has(port)),
+    .refine((port) => !PROTECTED_PORTS.has(port))
+    .optional(),
   version: z.string().min(1),
   claudeExecutable: pathSchema.optional(),
   claudeAdapter: pathSchema.optional(),
@@ -112,12 +117,6 @@ const publicationSchema = hostMcpPublicationSchema.extend({
   serviceId: z.uuid(),
   serviceEpoch: z.uuid(),
 });
-const preparedHostSchema = z.looseObject({
-  kind: z.literal("debugHostPrepared"),
-  hostPid: z.number().int().positive(),
-  serviceDirectory: pathSchema,
-  workspace: pathSchema,
-});
 
 function assertSigned(artifact: z.infer<typeof artifactSchema>, identifier: string): void {
   if (sha256(artifact.path) !== artifact.sha256) throw new Error("signed artifact digest changed");
@@ -154,12 +153,13 @@ function prepare(plan: RoutePlan) {
   const manifest = manifestSchema.parse(JSON.parse(readFileSync(plan.buildManifest, "utf8")));
   if (manifest.source_commit !== plan.sourceHead) throw new Error("build manifest source mismatch");
   const router = manifest.binaries["codex-router"];
-  const host = manifest.binaries["automation-debug-host"];
+  const host = manifest.binaries["authenticated-provider-debug-host"];
   assertSigned(router, "dev.shravansunder.codex-router.debug");
-  assertSigned(host, "dev.shravansunder.test.automation-debug-host");
+  assertSigned(host, "dev.shravansunder.test.authenticated-provider-debug-host");
   const provider = prepareProvider(plan);
   const shared = join(homedir(), ".codex-router-debug");
-  if (realpathSync(shared) !== shared) throw new Error("noncanonical shared debug root");
+  if (provider.kind === "claude" && realpathSync(shared) !== shared)
+    throw new Error("noncanonical shared debug root");
   if (
     canonicalPath(plan.runDirectory) !== plan.runDirectory ||
     dirname(plan.runDirectory) !== realpathSync("/tmp")
@@ -180,8 +180,9 @@ function prepare(plan: RoutePlan) {
   )
     throw new Error("use a fresh evidence directory outside Router runtime roots");
   processOperations.table();
-  const before = sharedSnapshot(shared);
-  if (before.lockConsumers.length > 0) throw new Error("the shared debug Host lock is held");
+  const before = provider.kind === "claude" ? sharedSnapshot(shared) : undefined;
+  if (before !== undefined && before.lockConsumers.length > 0)
+    throw new Error("the shared debug Host lock is held");
   return { router, host, provider, shared, before, evidence };
 }
 
@@ -204,6 +205,7 @@ function prepareProvider(plan: RoutePlan) {
       throw new Error("the restart cancel route is commissioned for Claude");
     return { kind: "cursor" as const, executable: realpathSync(plan.cursor.executable) };
   }
+  if (plan.port === undefined) throw new Error("Claude requires the debug proxy port");
   if (plan.claudeExecutable === undefined || plan.claudeAdapter === undefined)
     throw new Error("Claude requires its qualified executable and ACP package entry");
   const claude = qualifyGlobalClaude(plan.claudeExecutable, process.env.PATH);
@@ -265,8 +267,21 @@ function sharedSnapshot(root: string) {
       database.close();
     }
   })();
+  const topLevel = readdirSync(root)
+    .sort()
+    .filter((name) => !/^provider-proxy\.sqlite(?:-wal|-shm)?$/.test(name))
+    .map((name) => {
+      const stat = lstatSync(join(root, name), { bigint: true });
+      return {
+        name,
+        mode: String(stat.mode),
+        inode: String(stat.ino),
+        size: String(stat.size),
+        mtimeNs: String(stat.mtimeNs),
+      };
+    });
   const lock = join(root, "host.lock");
-  if (!existsSync(lock)) return { files, migration, lockInode: null, lockConsumers: [] };
+  if (!existsSync(lock)) throw new Error("the existing Claude proxy lock is required");
   const lockStat = lstatSync(lock, { bigint: true });
   if (!lockStat.isFile() || lockStat.isSymbolicLink())
     throw new Error("the shared debug lock is linked or invalid");
@@ -279,18 +294,26 @@ function sharedSnapshot(root: string) {
     throw new Error("lock consumer lookup failed");
   return {
     files,
+    topLevel,
     migration,
     lockInode: String(lockStat.ino),
     lockConsumers: consumers.stdout.trim().split(/\s+/).filter(Boolean),
   };
 }
 
-async function ready(
-  plan: RoutePlan,
+// healthCheck also wraps JSON decoding failures. Retry only startup unavailability.
+const transientHealthErrors = new Set([
+  "fetch failed",
+  "The operation was aborted due to timeout",
+  "health HTTP status 503",
+]);
+
+export async function ready(
+  plan: Pick<RoutePlan, "runDirectory" | "deadline" | "cursor" | "port" | "version">,
   child: ChildProcess,
   known: Map<number, ProcessIdentity>,
   stopped: AbortSignal,
-) {
+): Promise<z.infer<typeof publicationSchema>> {
   const path = join(plan.runDirectory, "agent-communication/service.json");
   const until =
     runtimeClock.monotonicNow() + Math.min(45_000, Date.parse(plan.deadline) - Date.now());
@@ -298,7 +321,12 @@ async function ready(
     stopped.throwIfAborted();
     if (processExit(child) !== null) throw new Error("Host exited before private publication");
     observeChild(child, known, processOperations);
-    if (existsSync(path)) {
+    const marker = join(plan.runDirectory, "debug-host-context.json");
+    if (
+      existsSync(path) &&
+      existsSync(marker) &&
+      preparedHostSchema.parse(JSON.parse(readFileSync(marker, "utf8"))).hostPid === child.pid
+    ) {
       const publication = publicationSchema.parse(decode(readFileSync(path, "utf8")));
       const endpoint = new URL(publication.mcp.session.url);
       if (
@@ -307,8 +335,15 @@ async function ready(
         PROTECTED_PORTS.has(Number(endpoint.port))
       )
         throw new Error("Host published an unexpected MCP endpoint");
-      await healthCheck({ port: plan.port, expected_version: plan.version });
-      return publication;
+      if (plan.cursor !== undefined) return publication;
+      if (plan.port === undefined) throw new Error("Claude requires the debug proxy port");
+      try {
+        await healthCheck({ port: plan.port, expected_version: plan.version });
+        return publication;
+      } catch (error) {
+        if (!(error instanceof HealthUnavailable) || !transientHealthErrors.has(error.message))
+          throw error;
+      }
     }
     await runtimeClock.delay(150);
   }
@@ -375,7 +410,7 @@ function makeControlPlan(
   const evidence = join(prepared.evidence, "case");
   const restart = restartIntent(plan, evidence);
   const caseName = routeCase(plan.journey);
-  const actor = localActor();
+  const actor = parentActor(publication, binding);
   const cursorCancelLoad =
     plan.journey.kind === "unconfirmedCancel" ? plan.journey.cursorCancelLoad : undefined;
   const primedCancelGuidance =
@@ -389,7 +424,8 @@ function makeControlPlan(
     repository: plan.repository,
     sourceHead: plan.sourceHead,
     buildManifest: plan.buildManifest,
-    host: { ...prepared.host, kind: "automationDebugHost", pid: binding.hostPid },
+    host: { ...prepared.host, kind: "authenticatedProviderDebugHost", pid: binding.hostPid },
+    bearerTokenPath: binding.sessionBearerTokenPath,
     hostContext: join(plan.runDirectory, "debug-host-context.json"),
     router: prepared.router,
     serviceDirectory: binding.serviceDirectory,
@@ -437,12 +473,50 @@ function makeControlPlan(
   });
 }
 
-function localActor() {
+function parentActor(
+  publication: z.infer<typeof publicationSchema>,
+  binding: z.infer<typeof preparedHostSchema>,
+) {
   return {
-    kind: "human",
-    humanId: execFileSync("/usr/bin/id", ["-un"], { encoding: "utf8" }).trim(),
-    source: "ownerLookup",
+    kind: "session",
+    session: {
+      endpoint: { serviceId: publication.serviceId, endpointId: binding.parentEndpointId },
+      sessionId: binding.parentSessionId,
+    },
   } as const;
+}
+
+async function requireAuthentication(
+  publication: z.infer<typeof publicationSchema>,
+  binding: z.infer<typeof preparedHostSchema>,
+  evidence: string,
+): Promise<void> {
+  const anonymous = new StreamingMcpClient(publication.mcp.session.url);
+  const actor = parentActor(publication, binding).session;
+  const result = await anonymous.callTool(
+    "conversation_create",
+    {
+      operationId: newOperationId(),
+      endpoint: actor.endpoint,
+      workingDirectory: binding.workspace,
+      access: "write-restricted",
+      createdBy: actor,
+      approver: actor,
+      timeoutSeconds: 10,
+    },
+    { timeoutMs: 15000 },
+  );
+  saveRecord(join(evidence, "auth-negative-control.json"), result);
+  const refusal = z.object({
+    kind: z.literal("refused"),
+    value: z.object({
+      kind: z.literal("authenticationRequired"),
+      stage: z.literal("validation"),
+      effect: z.literal("none"),
+    }),
+  });
+  if (!refusal.safeParse(result).success)
+    throw new Error("bearerless create failed the authentication control");
 }
 
 async function cursorCatalog(
@@ -452,7 +526,7 @@ async function cursorCatalog(
   binding: z.infer<typeof preparedHostSchema>,
   mode: string,
 ): Promise<void> {
-  const actor = { kind: "human", humanId: localActor().humanId };
+  const actor = parentActor(publication, binding).session;
   const created = await client.callTool(
     "conversation_create",
     {
@@ -498,35 +572,30 @@ async function runControl(plan: ControlPlan, evidence: string, signal: AbortSign
   }
 }
 
-async function drive(
-  plan: RoutePlan,
-  prepared: ReturnType<typeof prepare>,
-  signal: AbortSignal,
-): Promise<void> {
-  const { evidence, shared, before } = prepared;
-  mkdirSync(evidence, { mode: 0o700 });
-  const capture = join(evidence, "gate");
-  mkdirSync(capture, { mode: 0o700 });
-  saveRecord(join(evidence, "before.json"), before);
+function prepareLaunch(plan: RoutePlan, prepared: ReturnType<typeof prepare>, capture: string) {
+  const { shared } = prepared;
   const gate = join(import.meta.dirname, "../providers/acp/session-control-stdio-gate.ts");
   const { provider } = prepared;
   const command = [
     prepared.host.path,
     isReopen(plan) ? "--resume-run-directory" : "--run-directory",
     plan.runDirectory,
-    "--router-root",
-    shared,
-    "--router-binary",
-    prepared.router.path,
-    "--port",
-    String(plan.port),
   ];
   const environment: NodeJS.ProcessEnv = {
     ...process.env,
     RUST_LOG: "warn",
   };
   if (provider.kind === "claude") {
-    command.push("--claude-acp-executable", provider.adapter);
+    command.push(
+      "--proxy-root",
+      shared,
+      "--router-binary",
+      prepared.router.path,
+      "--port",
+      String(plan.port),
+      "--claude-acp-executable",
+      provider.adapter,
+    );
     environment["CLAUDE_CODE_EXECUTABLE"] = provider.claude.canonicalPath;
     environment["CODEX_ROUTER_SESSION_CONTROL_GATE"] = capture;
     environment["CODEX_ROUTER_SESSION_CONTROL_CLAUDE_LIBRARY"] = pathToFileURL(
@@ -545,6 +614,7 @@ async function drive(
       "--disable-project-configs",
       "--workspace",
       join(plan.runDirectory, "agent-workspace"),
+      "--trust",
       "acp",
     ])
       command.push("--cursor-acp-arguments", argument);
@@ -554,6 +624,20 @@ async function drive(
   delete environment["CODEX_ROUTER_HOST_INHERITED_LOCK"];
   delete environment["CLAUDE_AGENT_LOGS"];
   recordLaunch(plan, prepared, command, gate);
+  return { command, environment };
+}
+
+async function drive(
+  plan: RoutePlan,
+  prepared: ReturnType<typeof prepare>,
+  signal: AbortSignal,
+): Promise<void> {
+  const { evidence, provider, before } = prepared;
+  mkdirSync(evidence, { mode: 0o700 });
+  const capture = join(evidence, "gate");
+  mkdirSync(capture, { mode: 0o700 });
+  if (before !== undefined) saveRecord(join(evidence, "before.json"), before);
+  const { command, environment } = prepareLaunch(plan, prepared, capture);
   const known = new Map<number, ProcessIdentity>();
   let child: ChildProcess | undefined;
   try {
@@ -570,10 +654,16 @@ async function drive(
     );
     if (
       binding.hostPid !== child.pid ||
+      binding.runDirectory !== plan.runDirectory ||
+      binding.parentEndpointId !== `${provider.kind}-local` ||
       binding.serviceDirectory !== join(plan.runDirectory, "agent-communication")
     )
-      throw new Error("the automation Host did not publish its private collaboration store");
-    const client = new StreamingMcpClient(publication.mcp.session.url);
+      throw new Error("the authenticated Host did not publish its private collaboration store");
+    await requireAuthentication(publication, binding, evidence);
+    const client = new StreamingMcpClient(
+      publication.mcp.session.url,
+      readPrivateBearer(binding.sessionBearerTokenPath),
+    );
     if ((await client.initialize(5000)).kind !== "answered")
       throw new Error("private MCP initialize failed");
     const endpoints = await client.callTool("endpoints_list", {}, { timeoutMs: 5000 });
@@ -609,7 +699,7 @@ function recordLaunch(
   });
 }
 
-// An automation Host restart keeps provider argv byte-identical. Older seeds put
+// An authenticated Host restart keeps provider argv byte-identical. Older seeds put
 // the first capture path in argv, so preserve it while directing writes through env.
 function cursorCaptureArgument(plan: RoutePlan): string {
   if (!isReopen(plan)) return join(plan.runDirectory, "cursor-acp-capture");
@@ -634,7 +724,7 @@ async function settleRoute(
       const result = await stopOwned(child, known);
       saveRecord(join(prepared.evidence, "settlement.json"), result);
       if (result.exit !== 0 || result.errors.length > 0 || Object.keys(result.remaining).length > 0)
-        throw new Error("automation Host cleanup incomplete");
+        throw new Error("authenticated Host cleanup incomplete");
     }
   } finally {
     verifySharedAfter(prepared);
@@ -642,6 +732,7 @@ async function settleRoute(
 }
 
 function verifySharedAfter(prepared: ReturnType<typeof prepare>): void {
+  if (prepared.before === undefined) return;
   const after = sharedSnapshot(prepared.shared);
   saveRecord(join(prepared.evidence, "after.json"), after);
   if (!isDeepStrictEqual(prepared.before, after))

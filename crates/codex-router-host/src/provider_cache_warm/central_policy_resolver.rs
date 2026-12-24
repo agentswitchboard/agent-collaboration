@@ -21,7 +21,8 @@ use switchboard_coordination_ports::{
     wake_tools::SessionId as LocalSessionId,
 };
 use switchboard_message_system::keep_warm_tool_port::KeepWarmRuntimePolicyClient;
-use switchboard_session_store::{ProviderOperationStore, ProviderRegistrationRead};
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::ProviderRegistrationRead;
 use tokio::sync::Mutex;
 
 const CENTRAL_KEEP_WARM_RESOLVE_BUDGET: Duration = Duration::from_secs(10);

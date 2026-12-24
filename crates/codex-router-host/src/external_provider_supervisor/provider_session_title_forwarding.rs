@@ -2,7 +2,7 @@
 //! sessions publish to, to the Central title producer (`sessions/DEL-22`,
 //! R57). The hub decides the title; the producer orders and sends it.
 
-use super::{ExternalProviderSupervisor, SupervisorInner};
+use super::{HostServices, HostSupervisor};
 use std::sync::{Arc, Weak};
 use switchboard_session_events::{
     ProviderSessionEventHub, SessionLogWriter, SessionTitleObserver, session_log_key,
@@ -37,8 +37,25 @@ impl ManualTitleOwnership for SessionLogTitleOwnership {
     }
 }
 
+impl super::core::controller_ports::SessionTitleSinkPort for HostServices {
+    fn publish<'a>(
+        &'a self,
+        target: &'a collaboration_protocol::SessionRef,
+        title: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let Some(producer) = self.title_producer.get() else {
+                return Err("Central registration has not started".to_owned());
+            };
+            producer
+                .publish_router_title(target, title)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+}
 struct SupervisorTitleForwarding {
-    supervisor: Weak<SupervisorInner>,
+    supervisor: Weak<HostServices>,
 }
 
 impl SessionTitleObserver for SupervisorTitleForwarding {
@@ -66,48 +83,29 @@ impl SessionTitleObserver for SupervisorTitleForwarding {
     }
 }
 
-impl ExternalProviderSupervisor {
+impl HostSupervisor {
     /// Builder wiring: `hub` is the hub this supervisor's session owners
     /// publish to.
     pub(super) fn forward_session_titles_from(&self, hub: &ProviderSessionEventHub) {
         let forwarding = Arc::new(SupervisorTitleForwarding {
-            supervisor: Arc::downgrade(&self.inner),
+            supervisor: Arc::downgrade(&self.services),
         });
         if !hub.install_title_observer(forwarding) {
             tracing::warn!("the provider event hub already forwards titles to another supervisor");
         }
     }
 
-    /// Publishes the Router's own title for `target` (R75, `session-stream/DEL-15`) through
-    /// the same lane that orders and numbers the harness's titles, so one owner numbers every
-    /// title Central sees for the session, and answers once Central has settled it. `Ok` only
-    /// when Central stores it (or a newer title); `Err` until Central registration has
-    /// started and whenever Central has not settled it, so the command owner keeps it owed.
-    pub(crate) async fn publish_router_title(
-        &self,
-        target: &collaboration_protocol::SessionRef,
-        title: &str,
-    ) -> Result<(), String> {
-        let Some(producer) = self.inner.title_producer.get() else {
-            return Err("Central registration has not started".to_owned());
-        };
-        producer
-            .publish_router_title(target, title)
-            .await
-            .map_err(|unsettled| unsettled.to_string())
-    }
-
     /// Starts sending titles to Central once its registrar is composed. Its
     /// lanes stop with Central registration, and ask the hub's session log
     /// whether a person renamed a session before sending a provider's title.
     pub(super) fn start_session_title_producer(&self, registrar: &ProviderSessionRegistration) {
-        self.inner.title_producer.get_or_init(|| {
+        self.services.title_producer.get_or_init(|| {
             let producer = SessionTitleProducer::new(
                 registrar.clone(),
-                self.inner.operation_tasks.clone(),
-                self.inner.central_registration_stop.clone(),
+                self.services.operation_tasks.clone(),
+                self.services.central_registration_stop.clone(),
             );
-            match self.inner.owner_hub.session_log() {
+            match self.services.owner_hub.session_log() {
                 Some(log) => {
                     producer.with_manual_title_ownership(Arc::new(SessionLogTitleOwnership {
                         log: Arc::clone(log),

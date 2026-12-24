@@ -1,0 +1,33 @@
+//! Cross-layer tests use the real owner task and ACP transport together.
+mod fixture_legacy_client;
+#[path = "acp_owner_fixture.rs"]
+mod owner_client;
+mod stream_completions;
+use fixture_legacy_client::FixtureClient;
+use owner_client::PolicyFixtureClient;
+mod acp_wire_capture;
+mod approval_dispatch_node_tap;
+mod approval_offer_cutover;
+mod approval_request_lifetime;
+mod create_settings_order;
+mod cursor_model_settings;
+mod cursor_plan_approval;
+mod cursor_question_roundtrip;
+mod cursor_todo_events;
+mod history_replay_order;
+mod interaction_cancel_wire_order;
+mod owner_permission_modes;
+mod permission_mode_admission;
+mod provider_auth_status;
+mod provider_behavior_integration;
+mod provider_elicitation;
+mod provider_event_overflow;
+mod provider_idle_updates;
+mod provider_input_events;
+mod provider_lifecycle;
+mod provider_multiblock_prompt;
+mod provider_turn_boundaries;
+mod simulated_races;
+mod start_mode_outcomes;
+mod typed_extension_node_tap;
+mod unknown_stop_output;

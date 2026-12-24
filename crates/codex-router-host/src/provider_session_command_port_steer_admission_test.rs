@@ -249,7 +249,7 @@ async fn connect_native(
         rig.board_target.endpoint.clone(),
         rig.actor.clone(),
         rig.port.clone(),
-        rig.hub.clone(),
+        rig.port.hub.clone(),
         Arc::new(
             crate::provider_model_catalog_adapter::SupervisorModelCatalog::new(
                 rig.supervisor.clone(),

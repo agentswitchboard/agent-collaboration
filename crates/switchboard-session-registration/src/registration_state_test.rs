@@ -5,9 +5,9 @@ use super::{
     StartupReadCustody,
 };
 use collaboration_protocol::SessionRef;
-use switchboard_session_store::{
-    ProviderOperationStore, ProviderRegistrationCreator, ProviderSessionBinding, StoredHarness,
-    StoredSessionKind,
+use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ProviderRegistrationCreator, ProviderSessionBinding, StoredHarness, StoredSessionKind,
 };
 
 use crate::registration_fixture::{PARENT_ID, parent, session_ref};

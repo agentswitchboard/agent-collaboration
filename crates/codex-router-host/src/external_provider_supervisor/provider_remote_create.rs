@@ -12,11 +12,11 @@ use collaboration_protocol::{
 };
 use switchboard_message_system::remote_create_port::RemoteCreateExecutionPort;
 
-use super::{ExternalProviderSupervisor, ProviderConversationFuture, failure};
+use super::{ProviderConversationFuture, failure};
 
 const REMOTE_CREATE_WAIT_SECONDS: u32 = 25;
 
-impl ExternalProviderSupervisor {
+impl super::HostSupervisor {
     /// Forwards an authenticated live Parent session's cross-Mac create request through
     /// Central `CreateSession`.
     pub(super) fn create_remote_from_authenticated_session(
@@ -38,7 +38,7 @@ impl ExternalProviderSupervisor {
                 ))
             });
         }
-        let Some(registrar) = self.inner.central_start_admission.get().cloned() else {
+        let Some(registrar) = self.services.central_start_admission.get().cloned() else {
             return Box::pin(async move {
                 Err(failure(
                     ConversationOperationFailureKind::Unavailable,
@@ -66,16 +66,11 @@ impl ExternalProviderSupervisor {
         switchboard_session_registration::remote_create_executor(
             Arc::new(move |provider| {
                 let registrar = lookup_supervisor
-                    .inner
+                    .services
                     .central_start_admission
                     .get()?
                     .clone();
-                let endpoint = lookup_supervisor
-                    .inner
-                    .endpoints
-                    .iter()
-                    .find(|(_, binding)| binding.identity.runtime.provider == provider)
-                    .map(|(endpoint, _)| endpoint.clone())?;
+                let endpoint = lookup_supervisor.endpoint_for_provider(provider)?;
                 Some(
                     switchboard_session_registration::RemoteCreateRuntimeTarget {
                         registrar,
@@ -143,12 +138,13 @@ impl ExternalProviderSupervisor {
     #[cfg(any(test, feature = "test-support"))]
     pub fn require_central_start_authority_for_test(
         &self,
+        store: Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
         calls: switchboard_message_system::CentralWorkPort,
         custody: codex_router_secret_store::data_key_custody::KeychainDataKeyCustody,
         credentials: Arc<tokio::sync::Mutex<switchboard_credentials_store::CredentialsStore>>,
         router_root: &std::path::Path,
     ) {
-        self.require_central_start_authority(calls, custody, credentials, router_root);
+        self.require_central_start_authority(store, calls, custody, credentials, router_root);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -160,7 +156,7 @@ impl ExternalProviderSupervisor {
         switchboard_session_registration::AdmittedProviderStart,
         switchboard_session_registration::RegistrationFailure,
     > {
-        self.inner
+        self.services
             .central_start_admission
             .get()
             .ok_or(switchboard_session_registration::RegistrationFailure::LinkChanged)?
@@ -183,7 +179,7 @@ impl ExternalProviderSupervisor {
         tokio::sync::oneshot::Receiver<()>,
         tokio::sync::oneshot::Sender<()>,
     )> {
-        self.inner
+        self.services
             .central_start_admission
             .get()
             .map(switchboard_session_registration::ProviderSessionRegistration::hold_before_initial_register_for_test)

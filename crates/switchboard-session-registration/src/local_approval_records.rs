@@ -6,7 +6,9 @@ use std::{
 };
 
 use collaboration_protocol::SessionRef;
-use switchboard_session_store::{ProviderRegistrationAttachment, ProviderRegistrationState};
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationState,
+};
 use workspace_ids::CentralSessionId;
 
 /// In-memory mirror of locally registered provider sessions, updated synchronously on every

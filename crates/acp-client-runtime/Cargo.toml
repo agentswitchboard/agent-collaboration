@@ -43,6 +43,7 @@ uuid.workspace = true
 vendor-protocol.workspace = true
 
 [dev-dependencies]
+switchboard-harness-contracts = { workspace = true, features = ["test-support"] }
 acp-client-runtime = { path = ".", features = ["test-support"] }
 chrono.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }

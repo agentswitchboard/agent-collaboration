@@ -269,7 +269,7 @@ async fn hosted_refresh_keeps_equal_provider_and_codex_ids_as_two_rows() {
     use collaboration_service::ApplicationFixture;
     use std::sync::Arc;
     use switchboard_session_store::ProviderOperationStore;
-    use switchboard_session_store::ProviderSessionRecord;
+    use switchboard_session_store_contracts::ProviderSessionRecord;
     use tokio::sync::Mutex;
 
     let root = tempfile::Builder::new()

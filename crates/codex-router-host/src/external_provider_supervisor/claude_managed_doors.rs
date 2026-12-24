@@ -1,12 +1,9 @@
 //! Wires a managed Claude endpoint to its `ClaudeManagedPool`: how a worker door is
 //! composed, attached, watched and stopped. The pool decides everything else.
-use super::{
-    ConnectionShutdown, ExternalProviderBinding, RuntimeBinding, SupervisorInner,
-    account_doors::{EndpointAttachments, EndpointEntry, apply_attachments_to_door, compose_door},
-};
+use super::{ConnectionShutdown, ExternalProviderBinding, RuntimeBinding};
 use claude_account_adapter::{
-    ClaudeCreateTicket, ClaudeLoadTicket, ClaudeManagedAccounts, ClaudeManagedPool,
-    ClaudePoolError, ClaudePoolFuture, ClaudeSessionFences, ClaudeWorkerDoor, ClaudeWorkerSpawner,
+    ClaudeCreateTicket, ClaudeManagedAccounts, ClaudeManagedPool, ClaudePoolError,
+    ClaudePoolFuture, ClaudeSessionFences, ClaudeWorkerDoor, ClaudeWorkerSpawner,
     StartedClaudeWorker,
 };
 use collaboration_protocol::{ProviderBindingIdentity, SessionRef};
@@ -16,6 +13,9 @@ use std::sync::{
 };
 use switchboard_account_contracts::{AccountProfileId, DoorEpoch};
 use switchboard_account_controller::{PendingSessionReservation as Pending, ReservationGuard};
+use switchboard_harness_controller::external_provider_supervisor::account_doors::{
+    DoorBuilder, EndpointAttachments, apply_attachments_to_door,
+};
 use tokio_util::{
     sync::{CancellationToken, DropGuard},
     task::TaskTracker,
@@ -33,7 +33,6 @@ impl ClaudeWorkerDoor for ClaudeDoor {
     }
 }
 pub(super) type ClaudeCreate = ClaudeCreateTicket<ClaudeDoor, Pending, ReservationGuard>;
-pub(crate) type ClaudeLoad = ClaudeLoadTicket<ClaudeDoor, Pending, ReservationGuard>;
 
 /// Starts a Claude process for one profile and confirms it ready on its epoch.
 pub(crate) trait ClaudeWorkerStarter: Send + Sync {
@@ -70,7 +69,8 @@ pub(super) struct ClaudeManagedTopology {
 }
 impl ClaudeManagedTopology {
     pub(super) fn new(boot: &ClaudeManagedBoot, door: Arc<RuntimeBinding>) -> Arc<Self> {
-        door.owners.install_workspace_plugins(boot.plugins.clone());
+        door.owners
+            .install_workspace_plugins(Arc::new(boot.plugins.clone()));
         let retirement = door.retirement.clone();
         let worker = StartedClaudeWorker {
             door: ClaudeDoor(door),
@@ -145,8 +145,8 @@ impl ClaudeManagedTopology {
 
 /// Starts workers with the supervisor's stores and the endpoint's shared identity.
 pub(super) struct ClaudeSpawner<'a> {
-    pub(super) inner: &'a SupervisorInner,
-    pub(super) entry: &'a EndpointEntry,
+    pub(super) builder: &'a DoorBuilder,
+    pub(super) approvals: super::harness_connection::ApprovalInstaller,
     pub(super) topology: &'a Arc<ClaudeManagedTopology>,
 }
 impl ClaudeWorkerSpawner<ClaudeDoor> for ClaudeSpawner<'_> {
@@ -155,23 +155,14 @@ impl ClaudeWorkerSpawner<ClaudeDoor> for ClaudeSpawner<'_> {
         profile: AccountProfileId,
     ) -> ClaudePoolFuture<'_, StartedClaudeWorker<ClaudeDoor>> {
         Box::pin(async move {
-            let (inner, entry) = (self.inner, self.entry);
-            let identity = entry.identity.clone();
+            let identity = self.builder.identity.clone();
             let starter = &self.topology.boot.starter;
             let (binding, epoch) = starter.start_worker(profile, identity).await?;
-            let door = compose_door(
-                binding,
-                &inner.clock,
-                &inner.store,
-                &inner.owner_hub,
-                &inner.mcp_tokens,
-                entry.owner_sequence(),
-                entry.requested_modes.clone(),
-            );
+            let door = self
+                .builder
+                .build(binding.into_controller(self.approvals.clone(), None));
             door.owners
-                .install_workspace_plugins(self.topology.boot.plugins.clone());
-            door.owners
-                .install_binding_permit(inner.uncertainty.slot(&entry.identity.endpoint));
+                .install_workspace_plugins(Arc::new(self.topology.boot.plugins.clone()));
             self.topology.watch(door.retirement.clone(), profile, epoch);
             let door = ClaudeDoor(door);
             Ok(StartedClaudeWorker { door, epoch })
