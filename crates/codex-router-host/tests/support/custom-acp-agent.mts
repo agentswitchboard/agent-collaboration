@@ -186,6 +186,7 @@ for (;;) {
       const gate = createConnection(join(root, "steer.sock"));
       await once(gate, "connect");
       const second = await agent.read("session/prompt");
+      record("session/prompt");
       assert.equal(textField(second, "params", "sessionId"), sessionId);
       record("second prompt");
       const released = once(gate, "data");
