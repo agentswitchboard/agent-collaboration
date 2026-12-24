@@ -253,7 +253,7 @@ fn claims(person: &Person, now: i64, snapshot: i64, session: i64) -> Result<Valu
 }
 
 /// The claims Sign-in mints for `route`'s bearer: its audience and token profile.
-fn client_claims(
+pub(crate) fn client_claims(
     person: &Person,
     route: LinkRoute,
     now: i64,
@@ -278,7 +278,7 @@ fn client_claims(
     }))
 }
 
-fn sign_bearer(claims: &Value) -> Result<String> {
+pub(crate) fn sign_bearer(claims: &Value) -> Result<String> {
     sign(
         &json!({"typ":"at+jwt","alg":"EdDSA","kid":"stamp-a"}),
         claims,

@@ -13,6 +13,7 @@ mod caller_authority;
 mod delivery;
 mod fixture;
 mod governance_expiry_races;
+mod harness_accounts_rpc;
 mod held_turn_reads;
 mod idle_expiry;
 mod link_boundary;

@@ -40,6 +40,8 @@ mod storage_cases;
 mod store_wire;
 #[cfg(all(feature = "test-support", not(feature = "link")))]
 mod ticket_custody_cases;
+#[cfg(all(feature = "test-support", not(feature = "link")))]
+mod ticket_custody_logical_dump;
 #[cfg(not(feature = "link"))]
 mod worker_clock;
 #[cfg(not(feature = "link"))]

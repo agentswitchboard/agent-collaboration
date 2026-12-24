@@ -31,6 +31,12 @@ O1), with a test-only `widgets` schema from `collaboration-central-core`'s
   corrupt rows, ciphertext scans, and query plans with SQLite VM step counts.
   Run `cargo gc nextest run -p collaboration-central-tokio --features test-support --test integration --success-output final harness_accounts`
   to include the raw query plans and generated case counts.
+- `workspace_link::harness_accounts_rpc` runs the shared account scenarios on
+  authenticated machine and person sockets. It reopens the host from disk
+  between runs, during onboarding and after skill sync. It scans replies and
+  both SQLite stores (including WAL and SHM), with controls in copies of the
+  file bytes. The native test peer signs challenges and seals a synthetic
+  secret. The same filter above selects both layers.
 
 Run: `cargo nextest run -p collaboration-central-tokio --features test-support`.
 

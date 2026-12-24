@@ -65,7 +65,7 @@ impl CentralObject {
                     &socket,
                     &attachment,
                     correlation_id,
-                    request,
+                    request.map(|call| *call),
                 )
                 .await
             }

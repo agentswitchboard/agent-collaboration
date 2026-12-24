@@ -118,6 +118,28 @@ impl DurableObject for WorkspaceStoreObject {
     async fn fetch(&self, mut request: Request) -> Result<Response> {
         let workspace = self.check_address(&request)?;
         #[cfg(feature = "test-support")]
+        if matches!(
+            request.path().as_str(),
+            "/test/workspace-logical-dump" | "/test/workspace-seed-positive-control"
+        ) {
+            use crate::ticket_custody_logical_dump::{
+                run_logical_dump_on_connection, seed_workspace_control,
+            };
+            if request.method() != worker::Method::Post {
+                return Response::error("expected POST", 405);
+            }
+            let conn = self
+                .open_store(crate::object_migrations::workspace_store())
+                .await
+                .map_err(|err| worker::Error::RustError(err.to_string()))?;
+            if request.path() == "/test/workspace-logical-dump" {
+                return Response::from_json(&run_logical_dump_on_connection(conn).await?);
+            }
+            return Response::from_json(
+                &seed_workspace_control(conn, request.json().await?).await?,
+            );
+        }
+        #[cfg(feature = "test-support")]
         if request.path() == "/test/storage-state" {
             return Response::from_json(&crate::workspace_rpc_fixture::StorageState {
                 opened: self.connection.get().is_some(),

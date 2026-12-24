@@ -32,7 +32,7 @@ enum IncomingRequests {
     Batch(LinkRequestBatch),
     Typed {
         correlation_id: CorrelationId,
-        request: Option<CentralCall>,
+        request: Option<Box<CentralCall>>,
     },
     Renewal {
         correlation_id: central_link_protocol::CorrelationId,
@@ -219,7 +219,7 @@ impl CentralObject {
                 request,
             }) => IncomingRequests::Typed {
                 correlation_id,
-                request: Some(*request),
+                request: Some(request),
             },
             LinkFrame::Data(DataFrame::MacCallReply {
                 correlation_id,

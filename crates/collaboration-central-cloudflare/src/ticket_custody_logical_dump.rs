@@ -1,6 +1,10 @@
 use crate::{statement_store, store_wire::OwnedStatement, workspace_central_object::CentralObject};
-use central_storage::SqlValue;
-use serde::Serialize;
+use central_storage::{
+    AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
+    StatementBatch,
+};
+use serde::{Deserialize, Serialize};
+use sqlx_durable_object::DoConnection;
 use worker::Result;
 
 #[derive(Serialize)]
@@ -28,7 +32,12 @@ pub(super) struct LogicalDumpResponse {
 }
 
 pub(super) async fn run_logical_dump(central: &CentralObject) -> Result<LogicalDumpResponse> {
-    let conn = central.connection_ref();
+    run_logical_dump_on_connection(central.connection_ref()).await
+}
+
+pub(super) async fn run_logical_dump_on_connection(
+    conn: &DoConnection,
+) -> Result<LogicalDumpResponse> {
     let tables_outcome = statement_store::read(
         conn,
         OwnedStatement {
@@ -42,18 +51,15 @@ pub(super) async fn run_logical_dump(central: &CentralObject) -> Result<LogicalD
     let mut tables = Vec::with_capacity(tables_outcome.rows.len());
     for table_row in tables_outcome.rows {
         let Some(SqlValue::Text(table_name)) = table_row.first() else {
-            continue;
+            return Err(worker::Error::RustError(
+                "invalid logical-dump table".into(),
+            ));
         };
-        if !table_name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
-            continue;
-        }
+        let quoted_name = table_name.replace('"', "\"\"");
         let rows_outcome = statement_store::read(
             conn,
             OwnedStatement {
-                sql: format!("SELECT * FROM \"{table_name}\""),
+                sql: format!("SELECT * FROM \"{quoted_name}\""),
                 args: Vec::new(),
             },
         )
@@ -98,4 +104,46 @@ pub(super) async fn run_logical_dump(central: &CentralObject) -> Result<LogicalD
         ],
         tables,
     })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct WorkspaceControl {
+    row_id: workspace_ids::RequestId,
+    blob_payload: Vec<u8>,
+    text_payload: String,
+}
+
+pub(super) async fn seed_workspace_control(
+    conn: &DoConnection,
+    control: WorkspaceControl,
+) -> Result<bool> {
+    let batch = StatementBatch {
+        statements: vec![
+            GuardedStatement {
+                statement: Statement {
+                    sql: "CREATE TABLE IF NOT EXISTS harness_scan_controls (id TEXT PRIMARY KEY NOT NULL, raw_sample BLOB NOT NULL, encoded_sample TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+                    args: vec![],
+                },
+                expect: RowExpectation::Any,
+            },
+            GuardedStatement {
+                statement: Statement {
+                    sql: "INSERT INTO harness_scan_controls VALUES (?, ?, ?, '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z')",
+                    args: vec![
+                        SqlValue::Text(control.row_id.to_string()),
+                        SqlValue::Blob(control.blob_payload),
+                        SqlValue::Text(control.text_payload),
+                    ],
+                },
+                expect: RowExpectation::Exactly(1),
+            },
+        ],
+        alarm: AlarmUpdate::Unchanged,
+    };
+    let outcome =
+        statement_store::run_batch(conn, batch.into(), statement_store::AlarmPolicy::Ignore)
+            .await
+            .map_err(|err| worker::Error::RustError(err.to_string()))?;
+    Ok(matches!(outcome, BatchOutcome::Applied { .. }))
 }

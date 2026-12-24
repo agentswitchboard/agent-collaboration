@@ -39,18 +39,18 @@ use workspace_ids::WorkspaceId;
 
 use super::fixture::{Fixture, MACHINE_ID, approve_machine, grant};
 
-struct WorkerdPortableFixture {
-    inner: Fixture,
+pub(super) struct WorkerdPortableFixture {
+    pub(super) inner: Fixture,
 }
 
 impl WorkerdPortableFixture {
-    async fn start() -> Result<Self> {
+    pub(super) async fn start() -> Result<Self> {
         Ok(Self {
             inner: Fixture::with_persistent_production_dispatcher().await?,
         })
     }
 
-    async fn close(self) -> Result<()> {
+    pub(super) async fn close(self) -> Result<()> {
         self.inner.close().await
     }
 }
