@@ -1,11 +1,11 @@
 //! Package-scoped native and Wasm checks for backend and runtime dependencies.
 use super::{
-    ACCOUNT_CONTRACTS, ACCOUNT_CONTROLLER, ACCOUNT_MACHINES, ACCOUNT_STORE, CENTRAL_WORKER,
-    CLAUDE_ACCOUNT_ADAPTER, CREDENTIAL_CUSTODY, CURSOR_ACCOUNT_ADAPTER, FLEET_ACCESS,
-    FLEET_DIRECTORY, FLEET_ENGINE, FLEET_MAIL, FLEET_NOTICES, FLEET_PURE_CRATES, FLEET_SCHEDULES,
-    FLEET_TIMER_POLICY, FLEET_WAKES, GROK_ACCOUNT_ADAPTER, LENT_TRANSACTION, PURE_CRATES,
-    REQUEST_LOG, SESSION_EVENTS, SESSION_READ_CRATES, SESSION_STORE, SESSION_STORE_CONTRACTS,
-    TIMER_CRATES, WORKSPACE_SERVICE, is_effectful,
+    ACCOUNT_CONTRACTS, ACCOUNT_CONTROLLER, ACCOUNT_MACHINES, ACCOUNT_STORE,
+    ANTIGRAVITY_ACCOUNT_ADAPTER, CENTRAL_WORKER, CLAUDE_ACCOUNT_ADAPTER, CREDENTIAL_CUSTODY,
+    CURSOR_ACCOUNT_ADAPTER, FLEET_ACCESS, FLEET_DIRECTORY, FLEET_ENGINE, FLEET_MAIL, FLEET_NOTICES,
+    FLEET_PURE_CRATES, FLEET_SCHEDULES, FLEET_TIMER_POLICY, FLEET_WAKES, GROK_ACCOUNT_ADAPTER,
+    LENT_TRANSACTION, PURE_CRATES, REQUEST_LOG, SESSION_EVENTS, SESSION_READ_CRATES, SESSION_STORE,
+    SESSION_STORE_CONTRACTS, TIMER_CRATES, WORKSPACE_SERVICE, is_effectful,
 };
 use std::{collections::BTreeSet, path::Path, process::Command};
 
@@ -40,6 +40,7 @@ pub(in crate::crate_layers) fn check_workspace_package_trees(
             ACCOUNT_CONTROLLER.0,
             CREDENTIAL_CUSTODY.0,
             CLAUDE_ACCOUNT_ADAPTER.0,
+            ANTIGRAVITY_ACCOUNT_ADAPTER.0,
             GROK_ACCOUNT_ADAPTER.0,
             CURSOR_ACCOUNT_ADAPTER.0,
             LENT_TRANSACTION,
@@ -163,6 +164,7 @@ pub(super) fn check_package_tree_output(
         SESSION_EVENTS.0,
         CREDENTIAL_CUSTODY.0,
         CLAUDE_ACCOUNT_ADAPTER.0,
+        ANTIGRAVITY_ACCOUNT_ADAPTER.0,
     ]
     .contains(&package_name)
         && dependency_tree.split_whitespace().next() != Some(package_name)
@@ -220,6 +222,10 @@ pub(super) fn check_package_tree_output(
         }
         if package_name == CLAUDE_ACCOUNT_ADAPTER.0 {
             check_claude_adapter_line(package_line, dependency_name, enabled_features)?;
+            continue;
+        }
+        if package_name == ANTIGRAVITY_ACCOUNT_ADAPTER.0 {
+            check_antigravity_adapter_line(package_line, dependency_name, enabled_features)?;
             continue;
         }
         if private_read_root {
@@ -327,6 +333,45 @@ fn check_claude_adapter_line(
         return Err(
             format!("forbidden Claude adapter dependency or features: {package_line}").into(),
         );
+    }
+    Ok(())
+}
+
+/// The Antigravity adapter's whole normal and build closure: no legacy pool, proxy,
+/// secret store or state crate, no Host or provider adapters, no sibling account adapter,
+/// no chrono, no legacy crypto, no SQLx and no custody test features.
+fn check_antigravity_adapter_line(
+    package_line: &str,
+    dependency_name: &str,
+    enabled_features: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let features = parse_cargo_tree_features(enabled_features);
+    if matches!(
+        dependency_name,
+        "codex-router-antigravity-pool"
+            | "codex-router-proxy"
+            | "codex-router-secret-store"
+            | "codex-router-state"
+            | "codex-router-host"
+            | "acp-client-runtime"
+            | "acp-provider-adapters"
+            | "codex-account-adapter"
+            | "claude-account-adapter"
+            | "fleet-identity-protocol"
+            | "message-board"
+            | "chrono"
+            | "ring"
+            | "sha2"
+    ) || dependency_name == ACCOUNT_STORE.0
+        || dependency_name == ACCOUNT_CONTROLLER.0
+        || dependency_name.starts_with("sqlx")
+        || features.contains("keychain-test-guard")
+        || features.contains("test-support")
+    {
+        return Err(format!(
+            "forbidden Antigravity adapter dependency or features: {package_line}"
+        )
+        .into());
     }
     Ok(())
 }

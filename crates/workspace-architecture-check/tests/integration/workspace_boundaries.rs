@@ -242,6 +242,19 @@ pub(super) const CLAUDE_ACCOUNT_ADAPTER: (&str, &[&str]) = (
     ],
 );
 
+/// Antigravity homes, sealed Gemini API keys and door fences. It takes the Host clock
+/// through its own chrono-free port, so not even `router-clock` is on a normal edge.
+pub(super) const ANTIGRAVITY_ACCOUNT_ADAPTER: (&str, &[&str]) = (
+    "antigravity-account-adapter",
+    &[
+        "state-machine-core",
+        ACCOUNT_CONTRACTS.0,
+        ACCOUNT_MACHINES.0,
+        CREDENTIAL_CUSTODY.0,
+        "workspace-ids",
+    ],
+);
+
 pub(super) const ACCOUNT_CONTRACTS: (&str, &[&str]) =
     ("switchboard-account-contracts", &["workspace-ids"]);
 pub(super) const ACCOUNT_MACHINES: (&str, &[&str]) = (
@@ -344,7 +357,7 @@ pub(super) use checks::{
     check_harness_layers, is_effectful,
 };
 
-const ACCOUNT_LAYERS: [(&str, &[&str]); 9] = [
+const ACCOUNT_LAYERS: [(&str, &[&str]); 10] = [
     GROK_ACCOUNT_ADAPTER,
     CURSOR_ACCOUNT_ADAPTER,
     CREDENTIAL_CUSTODY,
@@ -354,6 +367,7 @@ const ACCOUNT_LAYERS: [(&str, &[&str]); 9] = [
     ACCOUNT_CONTROLLER,
     CODEX_ACCOUNT_ADAPTER,
     CLAUDE_ACCOUNT_ADAPTER,
+    ANTIGRAVITY_ACCOUNT_ADAPTER,
 ];
 
 #[test]
@@ -464,6 +478,7 @@ fn account_layers_reject_drivers_and_adapters_even_through_another_package() {
             "codex-router-host",
             "codex-account-adapter",
             "claude-account-adapter",
+            "antigravity-account-adapter",
             "sixth-account-adapter",
             "acp-provider-adapters",
             "switchboard-harness-contracts",
@@ -825,6 +840,10 @@ fn proxy_boundary_rejects_direct_and_transitive_normal_and_build_edges() {
 #[cfg(test)]
 #[path = "claude_account_boundaries.rs"]
 mod claude_account_boundaries;
+
+#[cfg(test)]
+#[path = "antigravity_account_boundaries.rs"]
+mod antigravity_account_boundaries;
 
 #[cfg(test)]
 #[path = "approval_holder_dependency_test.rs"]

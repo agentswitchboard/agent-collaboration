@@ -1,9 +1,12 @@
 //! Isolated provider admission and endpoint publication for one Host start.
+#[path = "antigravity_account_startup.rs"]
+mod antigravity_account_startup;
 #[path = "antigravity_startup.rs"]
 mod antigravity_startup;
 use crate::built_in_provider_profile::built_in_provider_profile;
 use crate::external_provider_supervisor::ProfileLaunch;
 use crate::{ExternalProviderLaunchBinding, ExternalProviderRuntime, ExternalProviderSupervisor};
+use antigravity_account_startup::{PendingAntigravityDoor, RetiringAntigravityDoor};
 #[cfg(test)]
 pub(crate) use antigravity_startup::start_profiles as start_fixture_profiles;
 use collaboration_protocol::{
@@ -170,6 +173,7 @@ struct CursorStartupDoor {
 pub(crate) struct ProviderRetirement {
     signal: CancellationToken,
     cursor_door: Option<CursorStartupDoor>,
+    antigravity_door: Option<RetiringAntigravityDoor>,
     /// The managed Claude endpoint's usage feed.
     claude_usage: Option<crate::claude_account_startup::ClaudeUsageFeed>,
 }
@@ -390,9 +394,36 @@ pub(crate) async fn compose_provider_startup(
                 } else {
                     None
                 };
+                let pending_door = if binding.provider == ProviderKind::Antigravity
+                    && let Some(accounts) = &harness_accounts
+                {
+                    match PendingAntigravityDoor::prepare(
+                        accounts.clone(),
+                        account_owner.as_ref(),
+                        &mut launch,
+                    )
+                    .await
+                    {
+                        Ok(door) => Some(door),
+                        Err(reason) => {
+                            endpoints.push(unavailable_endpoint(
+                                service_id,
+                                binding.provider,
+                                text(reason)?,
+                                text("Check the configured Antigravity executable and sign in to a managed profile, then restart the Host")?,
+                                clock.as_ref(),
+                            )?);
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
                 let mut accounts = Vec::new();
                 let mut first = None;
-                let runtime = if binding.provider == ProviderKind::Antigravity {
+                let runtime = if binding.provider == ProviderKind::Antigravity
+                    && harness_accounts.is_none()
+                {
                     let operations = store
                         .as_ref()
                         .ok_or_else(|| io::Error::other("provider store unavailable"))?;
@@ -429,6 +460,37 @@ pub(crate) async fn compose_provider_startup(
                         clock.clone(),
                     )
                     .await
+                };
+                let antigravity_door = if let Some(door) = pending_door {
+                    match &runtime {
+                        Ok(worker) if !worker.retirement().is_cancelled() => match door.confirm() {
+                            Ok(ready) => Some(ready),
+                            Err(error) => {
+                                tracing::warn!(%error,"Antigravity account startup confirmation failed");
+                                endpoints.push(unavailable_endpoint(
+                                    service_id,
+                                    binding.provider,
+                                    text("Antigravity worker confirmation failed")?,
+                                    text("Restart the Host")?,
+                                    clock.as_ref(),
+                                )?);
+                                continue;
+                            }
+                        },
+                        Ok(_) | Err(_) => {
+                            drop(door);
+                            endpoints.push(unavailable_endpoint(
+                                service_id,
+                                binding.provider,
+                                text("Managed Antigravity worker failed to initialize")?,
+                                text(profile.install_fix)?,
+                                clock.as_ref(),
+                            )?);
+                            continue;
+                        }
+                    }
+                } else {
+                    None
                 };
                 let mut claude_managed = None;
                 // The account door becomes ready only once its worker initialized.
@@ -583,6 +645,7 @@ pub(crate) async fn compose_provider_startup(
                             ProviderRetirement {
                                 signal: retirement,
                                 cursor_door,
+                                antigravity_door,
                                 claude_usage: claude_usage.flatten(),
                             },
                             description.clone(),
@@ -690,6 +753,7 @@ pub(crate) async fn publish_provider_retirement(
     let ProviderRetirement {
         signal,
         cursor_door,
+        antigravity_door,
         claude_usage,
     } = retirement;
     signal.cancelled().await;
@@ -697,6 +761,7 @@ pub(crate) async fn publish_provider_retirement(
     if let Some(usage) = claude_usage {
         usage.stop().await;
     }
+    drop(antigravity_door);
     if let Some(door) = cursor_door
         && let Some(accounts) = door.accounts.upgrade()
         && let Err(error) = accounts.on_cursor_door_crashed(door.profile, door.epoch)

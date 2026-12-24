@@ -33,6 +33,7 @@ workspace = true
 [dependencies]
 codex-account-adapter.workspace = true
 claude-account-adapter.workspace = true
+antigravity-account-adapter.workspace = true
 grok-account-adapter.workspace = true
 cursor-account-adapter.workspace = true
 switchboard-account-contracts.workspace = true

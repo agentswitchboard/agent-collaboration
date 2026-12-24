@@ -2,11 +2,7 @@ use super::*;
 use AccountRouterHookEvent as Event;
 use codex_router_host::MessageUnitExhaustionDelivery;
 use delivery::{Observations, Routes};
-async fn managed_runtime(
-    f: &Fixture,
-    observed: Arc<Observations>,
-) -> HarnessAccountsRuntime<codex_router_host::HostAccountAdapterRegistry, ExhaustionDispatch<Routes>>
-{
+pub(super) fn fixture_cli_paths(f: &Fixture) -> codex_router_host::HarnessCliPaths {
     let cli = f.root.canonicalize().unwrap().join("account-agent.ts");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/integration/harness_accounts/cursor-agent.ts");
@@ -16,6 +12,18 @@ async fn managed_runtime(
         &serde_json::json!(f.root.join("unused")),
     )
     .unwrap();
+    codex_router_host::HarnessCliPaths {
+        claude: None,
+        grok: Some(cli.clone()),
+        cursor: Some(cli),
+    }
+}
+
+async fn managed_runtime(
+    f: &Fixture,
+    observed: Arc<Observations>,
+) -> HarnessAccountsRuntime<codex_router_host::HostAccountAdapterRegistry, ExhaustionDispatch<Routes>>
+{
     let hooks = ExhaustionDispatch::new(
         f.scope.machine_id.clone(),
         Routes {
@@ -26,22 +34,17 @@ async fn managed_runtime(
     );
     HarnessAccountsRuntime::compose_with_cli_paths(
         &f.root,
-        &f.root.join("default"),
-        &f.root.join(".claude"),
+        &f.default_homes(),
         f.clock.clone(),
         f.pins.clone(),
         hooks,
         codex_router_host::HostAccountAdapterRegistry::new,
-        codex_router_host::HarnessCliPaths {
-            claude: None,
-            grok: Some(cli.clone()),
-            cursor: Some(cli),
-        },
+        fixture_cli_paths(f),
     )
     .await
     .unwrap()
 }
-fn enrolled(f: &Fixture, n: u8) -> AccountProfile {
+pub(super) fn enrolled(f: &Fixture, n: u8) -> AccountProfile {
     let mut profile = f.profile(n);
     profile.principal_slot_id = Some(PrincipalSlotId::new_v7(1, [n; 10]));
     profile

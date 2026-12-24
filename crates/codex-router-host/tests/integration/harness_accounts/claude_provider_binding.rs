@@ -115,8 +115,7 @@ async fn a_failed_claude_door_start_backs_the_profile_out_of_selection_until_its
     let captured = Arc::new(std::sync::Mutex::new(None));
     let runtime = HarnessAccountsRuntime::compose(
         &f.root,
-        &f.root.join("default"),
-        &f.root.join(".claude"),
+        &f.default_homes(),
         f.clock.clone(),
         f.pins.clone(),
         Arc::new(Events::default()),

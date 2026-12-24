@@ -4,7 +4,7 @@
     reason = "Fixture setup and port assertions abort on unexpected errors."
 )]
 use codex_router_host::{
-    CollaborationRuntime, CollaborationRuntimeInputs, HarnessAccountsRuntime,
+    CollaborationRuntime, CollaborationRuntimeInputs, HarnessAccountsRuntime, HarnessDefaultHomes,
     ProviderSessionAccountPinStore,
 };
 use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess};
@@ -16,6 +16,9 @@ use switchboard_account_store::HARNESS_ACCOUNTS_DATABASE;
 use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::ProviderSessionRecord;
 use workspace_ids::SessionRef;
+mod antigravity_accounts;
+mod antigravity_launch_environment;
+mod antigravity_provider_binding;
 mod claude_accounts;
 mod claude_launch_environment;
 mod claude_provider_binding;
@@ -152,14 +155,20 @@ impl Fixture {
             active_sessions,
         }
     }
+    fn default_homes(&self) -> HarnessDefaultHomes {
+        HarnessDefaultHomes {
+            codex: self.root.join("default"),
+            claude: self.root.join(".claude"),
+            gemini: self.root.join(".gemini"),
+        }
+    }
     async fn runtime<H: AccountRouterHookPort>(
         &self,
         hooks: H,
     ) -> HarnessAccountsRuntime<Registry, H> {
         HarnessAccountsRuntime::compose(
             &self.root,
-            &self.root.join("default"),
-            &self.root.join(".claude"),
+            &self.default_homes(),
             self.clock.clone(),
             self.pins.clone(),
             hooks,
@@ -199,7 +208,10 @@ impl Fixture {
             .await
             .record_session(&ProviderSessionRecord {
                 target: target(name),
-                antigravity_account_id: None,
+                // Antigravity records require a provider account. Keep it distinct from
+                // the initially empty account_profile_id that selection must fill.
+                antigravity_account_id: (endpoint == "antigravity-local")
+                    .then(|| key(250).as_uuid()),
                 working_directory: "/fixture".to_owned().try_into().unwrap(),
                 requested_policy: ProviderRequestedPolicy {
                     access: RouterAccess::WriteRestricted,

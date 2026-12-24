@@ -437,6 +437,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "antigravity-account-adapter"
+version = "0.1.254"
+dependencies = [
+ "fs2",
+ "hegeltest",
+ "reach-test-support",
+ "router-clock",
+ "rustix",
+ "serde",
+ "serde_json",
+ "state-machine-core",
+ "switchboard-account-contracts",
+ "switchboard-account-machines",
+ "switchboard-credential-custody",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "workspace-ids",
+ "zeroize",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.103"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1492,6 +1515,7 @@ dependencies = [
  "acp-provider-adapters",
  "agent-automation",
  "agent-client-protocol",
+ "antigravity-account-adapter",
  "approval-request-protocol",
  "axum",
  "central-engine-test-support",
