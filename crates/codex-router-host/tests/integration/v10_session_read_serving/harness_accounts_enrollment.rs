@@ -75,3 +75,235 @@ async fn authenticated_account_startup_requires_the_stored_machine_identity() {
         runtime.shutdown().await.expect("shutdown");
     }
 }
+
+use central_link_protocol::{
+    CentralLinkRpc, DataFrame, FrameDirection, LinkFrame, TypedCallResult, encode_text,
+    person_link_rpc::{MachineOnboardingReply, MachineOnboardingRpc, OnboardingCeremonyStateWire},
+};
+use central_storage::{SqlValue, Statement};
+use collaboration_central_conformance::signin_fixtures::OWNER;
+use collaboration_central_tokio::test_support::MachineLinkFixture;
+use router_clock::RuntimeClock;
+use serde_json::json;
+use std::{collections::BTreeMap, time::Duration};
+
+async fn read_snapshots(
+    central: &MachineLinkFixture,
+    machine: &workspace_ids::MachineId,
+) -> BTreeMap<String, i64> {
+    let organization = central
+        .host
+        .central(&central.organization_id)
+        .await
+        .expect("fixture organization");
+    let rows=organization.runtime().statement_host().read(Statement{
+        sql:"SELECT s.harness,s.snapshot_revision FROM machine_harness_snapshots s
+        JOIN machine_handoff_keys k ON k.enrollment_id=s.enrollment_id AND k.machine_id=s.machine_id AND k.organization_id=s.organization_id
+        WHERE s.machine_id=? AND s.owner_person_id=? ORDER BY s.harness",
+        args:vec![SqlValue::Text(machine.as_str().to_owned()),SqlValue::Text(OWNER.into())]
+    }).await.expect("published snapshot rows");
+    rows.rows
+        .into_iter()
+        .map(|row| {
+            let [SqlValue::Text(kind), SqlValue::Integer(revision)] = row.as_slice() else {
+                panic!("expected harness and revision")
+            };
+            (kind.clone(), revision.get())
+        })
+        .collect()
+}
+
+async fn published(
+    central: &MachineLinkFixture,
+    machine: &workspace_ids::MachineId,
+    change: Option<(&BTreeMap<String, i64>, &str)>,
+) -> BTreeMap<String, i64> {
+    for attempt in 0..1000 {
+        let rows = read_snapshots(central, machine).await;
+        let published = change.is_none_or(|(old, kind)| rows.get(kind) > old.get(kind));
+        if rows.len() == 5 && published {
+            if let Some((old, changed)) = change {
+                for (name, revision) in old {
+                    if name != changed {
+                        assert_eq!(rows.get(name), Some(revision), "unchanged harness {name}");
+                    }
+                }
+            }
+            assert_eq!(
+                rows.keys().map(String::as_str).collect::<Vec<_>>(),
+                ["antigravity", "claude", "codex", "cursor", "grok"]
+            );
+            return rows;
+        }
+        if attempt % 20 == 19 {
+            central
+                .clock
+                .advance(Duration::from_millis(250))
+                .expect("advance reconnect");
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("expected initial snapshots or changed harness never reached Central");
+}
+
+async fn owner_call(
+    central: &MachineLinkFixture,
+    body: serde_json::Value,
+) -> MachineOnboardingReply {
+    let request = MachineOnboardingRpc::request(
+        serde_json::from_value(json!({"target":central.organization_id,"body":body}))
+            .expect("valid owner operation"),
+    );
+    MachineOnboardingRpc::take_reply(owner_rpc(central, request).await)
+        .expect("onboarding answer")
+        .body
+}
+
+async fn owner_rpc(
+    central: &MachineLinkFixture,
+    request: central_link_protocol::CentralCall,
+) -> central_link_protocol::CentralCallReply {
+    let now = central.clock.utc_now().timestamp_millis();
+    let person=serde_json::from_value(json!({
+        "connectionId":"019f0000-0000-7000-8000-00000000da41","clientType":"web","personId":OWNER,
+        "sessionId":"019f0000-0000-7000-8000-00000000da42","organizationId":central.organization_id,
+        "permissions":[],"authorizationSnapshotAtMs":now,"authorizationSnapshotValidUntilMs":now+300000,
+        "personRevision":4,"organizationRevision":3,"sessionExpiresAtMs":now+500000,
+        "secondFactor":{"at":now/1000,"method":"passkey"}
+    })).expect("authenticated owner fixture");
+    let frame = LinkFrame::Data(DataFrame::CallCentral {
+        correlation_id: "019f0000-0000-7000-8000-00000000da43"
+            .parse()
+            .expect("call ID"),
+        request: Box::new(request),
+    });
+    let text = encode_text(&frame, FrameDirection::ToCentral).expect("encode onboarding");
+    let organization = central
+        .host
+        .central(&central.organization_id)
+        .await
+        .expect("fixture organization");
+    let TypedCallResult::Answered { reply } = organization
+        .fixture_harness_person(&person, &text)
+        .await
+        .expect("dispatch owner call")
+    else {
+        panic!("owner call refused by link")
+    };
+    reply
+}
+
+#[tokio::test]
+async fn mac_speaks_first_and_sends_only_the_changed_harness_on_reconnect() {
+    let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
+    let mut central = central_with_ticket_key(clock.clone()).await;
+    let temp = tempfile::tempdir().expect("fixture root");
+    let (enrolled, machine) = enroll_mac(
+        &central,
+        temp.path(),
+        clock.clone(),
+        Some(OWNER.parse().expect("owner")),
+    )
+    .await;
+    let root = enrolled.root().to_owned();
+    let service = tempfile::tempdir().expect("service root");
+    let proofs =
+        LocalOwnerProofAuthority::new(rustix::process::geteuid().as_raw()).expect("proofs");
+    let runtime = CollaborationRuntime::start_authenticated_account_fixture(
+        CollaborationRuntimeInputs {
+            directory: private_directory(&service.path().join("c")),
+            codex_home: root.join("codex"),
+            backend_socket: service.path().join("b.sock"),
+            mcp_bind: ([127, 0, 0, 1], 0).into(),
+            native_schema: None,
+            peer_registry_directory: Some(root.join("peers")),
+            remote_control_server_name: None,
+            owner_human_id: None,
+            mcp_stdio_bridge: None,
+        },
+        MessageSystemTestStart {
+            router_root: root.clone(),
+            message_system: message_system_fixture(
+                Arc::new(enrolled),
+                loopback_link(&central),
+                clock.clone(),
+            ),
+            local_owner_proofs: proofs.verifier(),
+            tailscale: None,
+            session_key_custody: Some(KeychainDataKeyCustody::with_keychain(
+                root.join("secrets"),
+                Arc::new(FixtureSessionKey),
+            )),
+        },
+        clock.clone(),
+    )
+    .await
+    .expect("start authenticated account Host");
+    let first = published(&central, &machine, None).await;
+    // A missing target proves that Begin reached profile resolution without launching a real CLI.
+    let begun = owner_call(
+        &central,
+        json!({"operation":"begin","operationId":"019f0000-0000-7000-8000-00000000da44",
+        "machineId":machine,"harness":"claude","method":"browserCodePaste","profileLabel":"Browser",
+        "targetProfileId":"019f0000-0000-7000-8000-00000000da45","expiresInSeconds":60}),
+    )
+    .await;
+    let MachineOnboardingReply::Status { ceremony_id, .. } = begun else {
+        panic!("browser Begin never reached the Mac")
+    };
+    let mut settled = false;
+    for _ in 0..256 {
+        if let MachineOnboardingReply::Status {
+            state: OnboardingCeremonyStateWire::Failed,
+            last_error_code,
+            ..
+        } = owner_call(
+            &central,
+            json!({"operation":"readStatus","ceremonyId":ceremony_id}),
+        )
+        .await
+        {
+            assert_eq!(last_error_code.as_deref(), Some("profile_not_found"));
+            settled = true;
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(settled);
+    central.interrupt_link().await.expect("drop link");
+    use switchboard_account_contracts::{
+        AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
+        CreditUsagePolicy, HarnessAuthMethod, ProfileAdminStatus,
+    };
+    // A disabled local addition changes only the Codex snapshot and cannot start a provider.
+    let store = runtime
+        .harness_accounts()
+        .expect("accounts")
+        .controller()
+        .store();
+    store
+        .save_profile(&AccountProfile {
+            profile_id: AccountProfileId::new_v7(1, [7; 10]),
+            label: "offline".to_owned().try_into().expect("label"),
+            harness: AccountHarnessKind::Codex,
+            owner_person_id: OWNER.parse().expect("owner"),
+            auth_method: HarnessAuthMethod::OAuth,
+            local_principal_digest: None,
+            principal_slot_id: None,
+            admin_status: ProfileAdminStatus::Disabled,
+            credit_usage_policy: CreditUsagePolicy::Disallow,
+            weekly_quota_floor_bps: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .expect("offline profile");
+    assert_eq!(read_snapshots(&central, &machine).await, first);
+    central.resume_link().await.expect("reopen listener");
+    published(&central, &machine, Some((&first, "codex"))).await;
+    runtime.shutdown().await.expect("stop Host");
+    central.close().await.expect("stop Central");
+}
+
+#[path = "harness_accounts_sign_in.rs"]
+mod sign_in;

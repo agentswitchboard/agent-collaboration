@@ -62,9 +62,8 @@ fn setup_profile() -> AccountProfile {
 }
 
 #[tokio::test]
-async fn onboarding_accepts_only_the_profiles_auth_method() {
+async fn claude_advertises_three_onboarding_methods() {
     let (_dir, adapter) = adapter();
-    let ceremony = CeremonyId::new_v7(1, [1; 10]);
     let methods = adapter.onboarding_methods().await.unwrap();
     assert_eq!(
         methods,
@@ -74,60 +73,6 @@ async fn onboarding_accepts_only_the_profiles_auth_method() {
             OnboardingMethod::NativeApiKey
         ]
     );
-    let mut foreign = personal(4, 1);
-    foreign.harness = AccountHarnessKind::Codex;
-    for (profile, expected, commands) in [
-        (
-            setup_profile(),
-            OnboardingMethod::SetupToken,
-            &["claude setup-token"][..],
-        ),
-        (
-            personal(1, 1),
-            OnboardingMethod::BrowserCodePaste,
-            &[
-                "claude auth login --claudeai",
-                "claude auth login --console",
-            ][..],
-        ),
-        (
-            api_key_profile(3),
-            OnboardingMethod::NativeApiKey,
-            &["Anthropic API key"][..],
-        ),
-    ] {
-        for method in methods
-            .iter()
-            .copied()
-            .chain([OnboardingMethod::DeviceCode])
-        {
-            assert!(matches!(
-                adapter.begin_onboarding(&foreign, ceremony, method).await,
-                Err(AdapterPortError::NotSupported)
-            ));
-            let result = adapter.begin_onboarding(&profile, ceremony, method).await;
-            if method != expected {
-                assert!(matches!(result, Err(AdapterPortError::NotSupported)));
-                continue;
-            }
-            let Ok(OnboardingChallenge::LocalCliInstruction { command_hint }) = result else {
-                panic!("local instruction")
-            };
-            for command in commands {
-                assert!(command_hint.contains(command), "{command_hint}");
-            }
-            if method != OnboardingMethod::NativeApiKey {
-                let config = adapter.prepare_door(&profile).await.unwrap().config_dir;
-                assert_eq!(
-                    command_hint
-                        .matches(&format!("CLAUDE_CONFIG_DIR='{}'", config.display()))
-                        .count(),
-                    commands.len()
-                );
-                assert!(!command_hint.contains("--bare"));
-            }
-        }
-    }
     let policy = adapter.policy();
     assert!(policy.supports_extension_projection);
     assert!(policy.supports_quota_telemetry && !policy.supports_device_code_onboarding);

@@ -1,10 +1,7 @@
 use crate::{
     AntigravityAdapterError as Error, AntigravityCliPort, AntigravityClock, AntigravityHomeManager,
     AntigravityLaunchSpec, AntigravityProfileHome, api_key,
-    launch_spec::{
-        AGY_FORCE_FILE_TOKEN_STORAGE_ENV, AntigravityCredentialSource, STRIPPED_LAUNCH_ENV,
-        build_launch_spec,
-    },
+    launch_spec::{AntigravityCredentialSource, build_launch_spec},
     map_agy_auth_status,
 };
 use std::{
@@ -12,9 +9,9 @@ use std::{
     sync::Arc,
 };
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfile, AdapterPortError, AuthProbeResult, CeremonyId, DoorEpoch,
-    HarnessAccountAdapter, HarnessAuthMethod, LaunchMode, OnboardingChallenge, OnboardingMethod,
-    PersonId, ProfileQuotaHealth, ProviderPolicyDescriptor,
+    AccountHarnessKind, AccountProfile, AdapterPortError, AuthProbeResult, DoorEpoch,
+    HarnessAccountAdapter, HarnessAuthMethod, LaunchMode, OnboardingMethod, PersonId,
+    ProfileQuotaHealth, ProviderPolicyDescriptor,
 };
 use switchboard_credential_custody::{CustodyStoreId, HarnessToken, SecretCustodyBackend};
 
@@ -24,10 +21,6 @@ pub struct AntigravityAccountAdapter<C> {
     custody: Arc<dyn SecretCustodyBackend>,
     custody_store: CustodyStoreId,
     clock: Arc<dyn AntigravityClock>,
-}
-
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 pub(super) fn check_profile(profile: &AccountProfile) -> Result<(), Error> {
@@ -52,6 +45,89 @@ impl AntigravityAccountAdapter<crate::NativeAntigravityCli> {
     /// The startup worker and all subsequent probes must use the same executable.
     pub fn bind_provider_executable(&self, path: PathBuf) -> Result<(), Error> {
         self.cli.bind_executable(path)
+    }
+    async fn retry_busy<T, F: Future<Output = Result<T, Error>>>(
+        &self,
+        attempt: impl FnMut() -> F,
+    ) -> Result<T, Error> {
+        switchboard_account_contracts::retry_profile_lock(
+            attempt,
+            |error| matches!(error, Error::DirectoryLockBusy),
+            || self.clock.now_ms(),
+            |delay| self.clock.sleep_for(delay),
+        )
+        .await
+    }
+    pub async fn start_browser_login(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<crate::AntigravityBrowserLogin, Error> {
+        if profile.auth_method != HarnessAuthMethod::OAuth {
+            return Err(Error::AuthMethodMismatch);
+        }
+        let home = self.retry_busy(|| self.prepare_door(profile)).await?;
+        self.cli.browser_login(&home).await
+    }
+    pub async fn confirm_sign_in(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<AuthProbeResult, Error> {
+        self.retry_busy(|| self.probe_auth_status(profile)).await
+    }
+
+    pub async fn discard_new_profile(
+        &self,
+        profile: &AccountProfile,
+        store: &impl switchboard_account_contracts::AccountProfileStorePort,
+    ) -> Result<(), Error> {
+        check_profile(profile)?;
+        let guard = self
+            .retry_busy(|| async { self.homes.acquire_lock(profile) })
+            .await?;
+        if store
+            .load_profile(profile.profile_id)
+            .await
+            .map_err(|_| Error::DoorUnavailable)?
+            .is_some()
+        {
+            return Err(Error::InvalidProfileDirectory {
+                reason: "profile already saved",
+            });
+        }
+
+        let id = profile.profile_id;
+        self.custody(move |backend, _| {
+            backend.delete_secret(
+                &switchboard_credential_custody::CustodyAccountKey::harness_token(id),
+            )?;
+            Ok(())
+        })
+        .await?;
+        self.homes.remove_profile_home(profile, &guard)
+    }
+    pub async fn sign_in_with_credential(
+        &self,
+        profile: &AccountProfile,
+        token: &HarnessToken,
+    ) -> Result<switchboard_credential_custody::SealedTokenRestore, Error> {
+        check_api_key_profile(profile)?;
+        let guard = self
+            .retry_busy(|| async { self.homes.acquire_lock(profile) })
+            .await?;
+        let id = profile.profile_id;
+        let backend = self.custody.clone();
+        let token = HarnessToken::copy_from(token.expose_secret()).ok_or(Error::Custody(
+            switchboard_credential_custody::CustodyError::InvalidSecret,
+        ))?;
+
+        self.custody(move |storage, store| {
+            let _guard = guard;
+            let restore = switchboard_credential_custody::SealedTokenRestore::capture(backend, id)?;
+            api_key::seal(storage, store, id, &token)?;
+            api_key::load(storage, store, id)?.ok_or(Error::MissingApiKey)?;
+            Ok(restore)
+        })
+        .await
     }
 }
 
@@ -219,46 +295,6 @@ impl<C: AntigravityCliPort> HarnessAccountAdapter for AntigravityAccountAdapter<
             OnboardingMethod::NativeApiKey,
         ]))
     }
-    async fn begin_onboarding(
-        &self,
-        profile: &AccountProfile,
-        _ceremony: CeremonyId,
-        method: OnboardingMethod,
-    ) -> Result<OnboardingChallenge, AdapterPortError> {
-        check_profile(profile)?;
-        match (profile.auth_method, method) {
-            (HarnessAuthMethod::OAuth, OnboardingMethod::BrowserCodePaste) => {
-                let home = self.prepare_door(profile).await?;
-                let unset = STRIPPED_LAUNCH_ENV
-                    .map(|name| format!("-u {name}"))
-                    .join(" ");
-                Ok(OnboardingChallenge::LocalCliInstruction {
-                    command_hint: format!(
-                        "env {unset} {AGY_FORCE_FILE_TOKEN_STORAGE_ENV}=1 agy acp --login --gemini-dir {} --app-data-dir app-data",
-                        shell_quote(&home.gemini_dir.to_string_lossy())
-                    ),
-                })
-            }
-            (HarnessAuthMethod::ApiKey, OnboardingMethod::NativeApiKey) => {
-                self.prepare_door(profile).await?;
-                Ok(OnboardingChallenge::LocalCliInstruction {
-                    command_hint: format!(
-                        "Seal a Gemini API key for profile {} in Router custody for ACP authentication",
-                        String::from(profile.profile_id)
-                    ),
-                })
-            }
-            (HarnessAuthMethod::OAuth, OnboardingMethod::NativeApiKey)
-            | (HarnessAuthMethod::ApiKey, OnboardingMethod::BrowserCodePaste)
-            | (
-                HarnessAuthMethod::SetupToken,
-                OnboardingMethod::NativeApiKey | OnboardingMethod::BrowserCodePaste,
-            )
-            | (_, OnboardingMethod::DeviceCode | OnboardingMethod::SetupToken) => {
-                Err(AdapterPortError::NotSupported)
-            }
-        }
-    }
     async fn probe_auth(
         &self,
         profile: &AccountProfile,
@@ -297,89 +333,3 @@ impl<C: AntigravityCliPort> HarnessAccountAdapter for AntigravityAccountAdapter<
 #[cfg(test)]
 #[path = "adapter_test.rs"]
 pub(crate) mod tests;
-
-impl AntigravityAccountAdapter<crate::NativeAntigravityCli> {
-    async fn retry_busy<T, F: Future<Output = Result<T, Error>>>(
-        &self,
-        attempt: impl FnMut() -> F,
-    ) -> Result<T, Error> {
-        switchboard_account_contracts::retry_profile_lock(
-            attempt,
-            |error| matches!(error, Error::DirectoryLockBusy),
-            || self.clock.now_ms(),
-            |delay| self.clock.sleep_for(delay),
-        )
-        .await
-    }
-    pub async fn start_browser_login(
-        &self,
-        profile: &AccountProfile,
-    ) -> Result<crate::AntigravityBrowserLogin, Error> {
-        if profile.auth_method != HarnessAuthMethod::OAuth {
-            return Err(Error::AuthMethodMismatch);
-        }
-        let home = self.retry_busy(|| self.prepare_door(profile)).await?;
-        self.cli.browser_login(&home).await
-    }
-    pub async fn confirm_sign_in(
-        &self,
-        profile: &AccountProfile,
-    ) -> Result<AuthProbeResult, Error> {
-        self.retry_busy(|| self.probe_auth_status(profile)).await
-    }
-
-    pub async fn discard_new_profile(
-        &self,
-        profile: &AccountProfile,
-        store: &impl switchboard_account_contracts::AccountProfileStorePort,
-    ) -> Result<(), Error> {
-        check_profile(profile)?;
-        let guard = self
-            .retry_busy(|| async { self.homes.acquire_lock(profile) })
-            .await?;
-        if store
-            .load_profile(profile.profile_id)
-            .await
-            .map_err(|_| Error::DoorUnavailable)?
-            .is_some()
-        {
-            return Err(Error::InvalidProfileDirectory {
-                reason: "profile already saved",
-            });
-        }
-
-        let id = profile.profile_id;
-        self.custody(move |backend, _| {
-            backend.delete_secret(
-                &switchboard_credential_custody::CustodyAccountKey::harness_token(id),
-            )?;
-            Ok(())
-        })
-        .await?;
-        self.homes.remove_profile_home(profile, &guard)
-    }
-    pub async fn sign_in_with_credential(
-        &self,
-        profile: &AccountProfile,
-        token: &HarnessToken,
-    ) -> Result<switchboard_credential_custody::SealedTokenRestore, Error> {
-        check_api_key_profile(profile)?;
-        let guard = self
-            .retry_busy(|| async { self.homes.acquire_lock(profile) })
-            .await?;
-        let id = profile.profile_id;
-        let backend = self.custody.clone();
-        let token = HarnessToken::copy_from(token.expose_secret()).ok_or(Error::Custody(
-            switchboard_credential_custody::CustodyError::InvalidSecret,
-        ))?;
-
-        self.custody(move |storage, store| {
-            let _guard = guard;
-            let restore = switchboard_credential_custody::SealedTokenRestore::capture(backend, id)?;
-            api_key::seal(storage, store, id, &token)?;
-            api_key::load(storage, store, id)?.ok_or(Error::MissingApiKey)?;
-            Ok(restore)
-        })
-        .await
-    }
-}

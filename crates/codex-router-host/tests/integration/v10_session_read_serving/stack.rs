@@ -575,3 +575,6 @@ impl V10Stack {
         answer
     }
 }
+
+#[path = "harness_accounts_discovery.rs"]
+mod harness_accounts_discovery;

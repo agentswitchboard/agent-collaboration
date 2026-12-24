@@ -7,14 +7,16 @@ use std::sync::{
 };
 use switchboard_account_contracts::{HarnessAuthMethod, ProfileLabel};
 
-const LOAD: &str = "EXPLAIN QUERY PLAN SELECT id, harness, label, owner_person_id, auth_method,
+const LOAD: &str = r#"EXPLAIN QUERY PLAN SELECT id, harness, label, owner_person_id AS "owner_person_id!", auth_method,
                     admin_status, weekly_quota_floor_bps, credit_usage_policy,
                     principal_slot_id, local_principal_digest, created_at, updated_at
-             FROM account_profiles WHERE id=?";
-const LIST: &str = "EXPLAIN QUERY PLAN SELECT id, harness, label, owner_person_id, auth_method,
+             FROM account_profiles WHERE id=? AND owner_person_id IS NOT NULL"#;
+const LIST: &str = r#"EXPLAIN QUERY PLAN SELECT id, harness, label, owner_person_id AS "owner_person_id!", auth_method,
                     admin_status, weekly_quota_floor_bps, credit_usage_policy,
                     principal_slot_id, local_principal_digest, created_at, updated_at
-             FROM account_profiles WHERE harness=? ORDER BY id";
+             FROM account_profiles WHERE harness=? AND owner_person_id IS NOT NULL ORDER BY id"#;
+const COUNT_ORGANIZATION: &str = r#"EXPLAIN QUERY PLAN SELECT COUNT(*) AS "count!: i64" FROM account_profiles
+                       WHERE harness=? AND owner_person_id IS NULL"#;
 const SAVE:&str="EXPLAIN QUERY PLAN INSERT INTO account_profiles
                     (id, harness, label, owner_person_id, auth_method,
                      admin_status, weekly_quota_floor_bps, credit_usage_policy,
@@ -33,15 +35,15 @@ const SAVE:&str="EXPLAIN QUERY PLAN INSERT INTO account_profiles
                    AND created_at=excluded.created_at AND updated_at<=excluded.updated_at";
 const SET: &str =
     "EXPLAIN QUERY PLAN UPDATE account_profiles SET credit_usage_policy=?, updated_at=?
-                 WHERE id=? AND updated_at<=?";
+                 WHERE id=? AND owner_person_id IS NOT NULL AND updated_at<=?";
 
 async fn check_plans(store: &AccountStore, key: &str) {
     let mut db = store.connection.lock().await;
-    for sql in [LOAD, LIST, SAVE, SET] {
+    for sql in [LOAD, LIST, COUNT_ORGANIZATION, SAVE, SET] {
         let query = sqlx::query(sql);
         let query = match sql {
             LOAD => query.bind(key),
-            LIST => query.bind("codex"),
+            LIST | COUNT_ORGANIZATION => query.bind("codex"),
             SET => query.bind("allow").bind(2_i64).bind(key).bind(2_i64),
             SAVE => query
                 .bind(key)
@@ -67,17 +69,19 @@ async fn check_plans(store: &AccountStore, key: &str) {
             .collect::<Vec<_>>();
         eprintln!("{sql} => {plan:?}");
         assert!(!plan.iter().any(|s| s.contains("SCAN")));
-        if sql == LIST {
+        if sql == LIST || sql == COUNT_ORGANIZATION {
             // The unique (harness,label) index isolates matches. Only those matches
             // feed the temporary B-tree required for id order.
             assert!(
                 plan.iter()
                     .any(|s| s.contains("SEARCH account_profiles") && s.contains("harness=?"))
             );
-            assert!(
-                plan.iter()
-                    .any(|s| s.contains("USE TEMP B-TREE FOR ORDER BY"))
-            );
+            if sql == LIST {
+                assert!(
+                    plan.iter()
+                        .any(|s| s.contains("USE TEMP B-TREE FOR ORDER BY"))
+                );
+            }
         } else if sql != SAVE {
             // SQLite may emit no plan rows for a single VALUES upsert.
             assert!(
@@ -88,7 +92,7 @@ async fn check_plans(store: &AccountStore, key: &str) {
     }
 }
 
-async fn profile_work(count: i64) -> [usize; 6] {
+async fn profile_work(count: i64) -> [usize; 7] {
     let dir = tempfile::tempdir().unwrap();
     let store = AccountStore::open(&dir.path().join(crate::HARNESS_ACCOUNTS_DATABASE))
         .await
@@ -153,6 +157,14 @@ SELECT printf('00000000-0001-7a23-8b45-%012x',i),'claude',printf('other-%d',i),'
         std::slice::from_ref(&row)
     );
     let list = steps();
+    assert_eq!(
+        store
+            .count_organization_accounts(Some(row.harness))
+            .await
+            .unwrap(),
+        0
+    );
+    let organization_count = steps();
     row.credit_usage_policy = CreditUsagePolicy::Disallow;
     store.save_profile(&row).await.unwrap();
     let replace = steps();
@@ -165,8 +177,10 @@ SELECT printf('00000000-0001-7a23-8b45-%012x',i),'claude',printf('other-%d',i),'
         .unwrap()
         .remove_progress_handler();
     assert_eq!(store.load_profile(id).await.unwrap(), Some(row));
-    let work = [insert, hit, miss, update, list, replace];
-    eprintln!("unrelated={count} VM steps [insert,hit,miss,update,list,replace]={work:?}");
+    let work = [insert, hit, miss, update, list, organization_count, replace];
+    eprintln!(
+        "unrelated={count} VM steps [insert,hit,miss,update,list,organization_count,replace]={work:?}"
+    );
     work
 }
 

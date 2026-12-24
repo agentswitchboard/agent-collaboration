@@ -230,12 +230,16 @@ impl Fixture {
         .with_harness_transport(mac)
     }
     async fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let fixture = Self::open(tempfile::tempdir().unwrap(), central_migrator());
+        fixture.seed().await;
+        fixture
+    }
+    fn open(root: tempfile::TempDir, migrator: sqlx::migrate::Migrator) -> Self {
         let clock = HeldClock::at(NOW);
         let mac = Arc::new(Mac::default());
         let central = Arc::new(ObjectStorage::new(
             root.path().join("central.sqlite"),
-            Arc::new(central_migrator()),
+            Arc::new(migrator),
         ));
         let workspace = Arc::new(ObjectStorage::new(
             root.path().join("workspace.sqlite"),
@@ -248,20 +252,17 @@ impl Fixture {
             central.clone(),
             workspace.clone(),
         );
-        let fixture = Self {
+        Self {
             rt,
             mac,
             clock,
             central,
             workspace,
             root,
-        };
-        fixture.seed().await;
-        fixture
+        }
     }
     async fn seed(&self) {
-        self.scalar("SELECT count(*) FROM machine_handoff_keys")
-            .await;
+        self.scalar("SELECT count(*) FROM login_machines").await;
         let mut db = self.db("central").await;
         let stamp = "2026-12-24T00:00:00.000Z";
         let seed=format!("INSERT INTO signin_authorization_floors VALUES ('{}',1,'active','{}',0,0,0);

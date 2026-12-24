@@ -130,6 +130,41 @@ impl NativeAntigravityCli {
             .ok_or(Error::CliTimedOut)?
             .map_err(|_| Error::CliUnavailable)
     }
+    pub(crate) async fn browser_login(
+        &self,
+        home: &crate::AntigravityProfileHome,
+    ) -> Result<AntigravityBrowserLogin, Error> {
+        let mut command = self.command(&home.probe_home(), None, &["login", "--no-browser"])?;
+        let child = command
+            .env("BROWSER", "/usr/bin/true")
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()?;
+        let group = child
+            .id()
+            .and_then(|pid| rustix::process::Pid::from_raw(pid.cast_signed()));
+        let mut session = AntigravityBrowserLogin {
+            child,
+            group,
+            clock: self.clock.clone(),
+            authorization_uri: String::new(),
+        };
+        let result = tokio::select! {
+            result=session.read_address()=>result,
+            ()=self.clock.sleep_for(Duration::from_secs(20))=>Err(Error::CliTimedOut)
+        };
+        match result {
+            Ok(uri) => {
+                session.authorization_uri = uri;
+                Ok(session)
+            }
+            Err(error) => {
+                session.cancel().await?;
+                Err(error)
+            }
+        }
+    }
 }
 
 /// Exit 0 must carry a recognised status line; exit 1 is accepted only with the exact
@@ -185,10 +220,6 @@ impl AntigravityCliPort for NativeAntigravityCli {
     }
 }
 
-#[cfg(test)]
-#[path = "cli_port_test.rs"]
-mod tests;
-
 const SIGN_IN_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/auth";
 
 pub struct AntigravityBrowserLogin {
@@ -196,44 +227,6 @@ pub struct AntigravityBrowserLogin {
     group: Option<rustix::process::Pid>,
     clock: Arc<dyn AntigravityClock>,
     pub authorization_uri: String,
-}
-
-impl NativeAntigravityCli {
-    pub(crate) async fn browser_login(
-        &self,
-        home: &crate::AntigravityProfileHome,
-    ) -> Result<AntigravityBrowserLogin, Error> {
-        let mut command = self.command(&home.probe_home(), None, &["login", "--no-browser"])?;
-        let child = command
-            .env("BROWSER", "/usr/bin/true")
-            .stdin(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()?;
-        let group = child
-            .id()
-            .and_then(|pid| rustix::process::Pid::from_raw(pid.cast_signed()));
-        let mut session = AntigravityBrowserLogin {
-            child,
-            group,
-            clock: self.clock.clone(),
-            authorization_uri: String::new(),
-        };
-        let result = tokio::select! {
-            result=session.read_address()=>result,
-            ()=self.clock.sleep_for(Duration::from_secs(20))=>Err(Error::CliTimedOut)
-        };
-        match result {
-            Ok(uri) => {
-                session.authorization_uri = uri;
-                Ok(session)
-            }
-            Err(error) => {
-                session.cancel().await?;
-                Err(error)
-            }
-        }
-    }
 }
 
 impl AntigravityBrowserLogin {
@@ -272,7 +265,17 @@ impl AntigravityBrowserLogin {
         Err(Error::CliUnavailable)
     }
 
-    pub async fn finish(mut self, code: &str, remaining: Duration) -> Result<(), Error> {
+    pub async fn finish(self, code: &str, remaining: Duration) -> Result<(), Error> {
+        self.finish_until(code, remaining, std::future::pending())
+            .await
+    }
+
+    pub async fn finish_until(
+        mut self,
+        code: &str,
+        remaining: Duration,
+        stop: impl Future<Output = ()>,
+    ) -> Result<(), Error> {
         use tokio::io::AsyncWriteExt;
         let result = if code.is_empty() || code.chars().any(char::is_control) || remaining.is_zero()
         {
@@ -300,6 +303,7 @@ impl AntigravityBrowserLogin {
                 }
             };
             tokio::select! {
+                ()=stop=>Err(Error::CliUnavailable),
                 result=work=>result,
                 ()=self.clock.sleep_for(remaining.min(Duration::from_secs(60)))=>Err(Error::CliTimedOut)
             }
@@ -325,6 +329,10 @@ impl Drop for AntigravityBrowserLogin {
         self.stop_group();
     }
 }
+
+#[cfg(test)]
+#[path = "cli_port_test.rs"]
+mod tests;
 
 #[cfg(test)]
 #[path = "browser_login_test.rs"]

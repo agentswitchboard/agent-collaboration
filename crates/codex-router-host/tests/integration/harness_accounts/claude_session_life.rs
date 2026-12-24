@@ -331,3 +331,37 @@ async fn a_closed_delegates_parent_hears_nothing_of_a_later_exhaustion() {
     assert!(exhausted.contains("affected_sessions=4"), "{exhausted}");
     boot.runtime.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn paid_usage_from_acp_payload_stops_the_next_prompt_before_the_worker() {
+    let profile = claude_profile(9, owner());
+    let live = boot(
+        true,
+        std::slice::from_ref(&profile),
+        Some(owner()),
+        Agent::RejectsUsage,
+    )
+    .await;
+    let (target, session) = create_claude_session(&live).await;
+    let accounts = live.runtime.harness_accounts().expect("account runtime");
+    for payload in [
+        r#"{"_meta":{"_claude/rateLimit":{"status":"rejected","rateLimitType":"overage"}}}"#,
+        r#"{"_meta":{"_claude/rateLimit":{"status":"allowed","isUsingOverage":true,"rateLimitType":"five_hour"}}}"#,
+    ] {
+        accounts
+            .observe_claude_usage_update(&owner(), &session, payload)
+            .await
+            .expect("usage accepted");
+    }
+    assert!(!try_prompt(&live, &target).await);
+    assert!(turns_under(&live, &profile).is_empty());
+    accounts
+        .set_credit_usage_policy(
+            profile.profile_id,
+            switchboard_account_contracts::CreditUsagePolicy::Allow,
+        )
+        .await
+        .expect("allow credits");
+    assert!(prompt_and_wait(&live, &target, &profile).await);
+    live.runtime.shutdown().await.expect("shutdown");
+}

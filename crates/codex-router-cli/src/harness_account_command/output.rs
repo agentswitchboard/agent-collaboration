@@ -4,7 +4,11 @@ use std::io::Write;
 use switchboard_account_contracts::{AccountProfile, CreditUsagePolicy};
 
 pub(super) enum Output {
-    List(Vec<AccountProfile>),
+    List {
+        rows: Vec<AccountProfile>,
+        organization_accounts: u64,
+        unreadable: usize,
+    },
     Profile(AccountProfile),
     Synced(AccountProfile),
     Sealed(AccountProfile),
@@ -54,7 +58,7 @@ impl Output {
         if json {
             let response = match self {
                 Self::DeviceLogin => return Ok(()),
-                Self::List(rows) => {
+                Self::List { rows, .. } => {
                     Value::Array(rows.iter().map(profile_json).map(Value::Object).collect())
                 }
                 Self::Profile(p) => Value::Object(profile_json(&p)),
@@ -79,9 +83,35 @@ impl Output {
         } else {
             match self {
                 Self::DeviceLogin => {}
-                Self::List(rows) => {
+                Self::List {
+                    rows,
+                    organization_accounts,
+                    unreadable,
+                } => {
                     for profile in rows {
                         write_profile(out, &profile)?;
+                    }
+                    if unreadable > 0 {
+                        let (noun, verb) = if unreadable == 1 {
+                            ("record", "is")
+                        } else {
+                            ("records", "are")
+                        };
+                        writeln!(
+                            out,
+                            "{unreadable} account {noun} on this Mac cannot be read and {verb} not used."
+                        )?;
+                    }
+                    if organization_accounts > 0 {
+                        let subject = if organization_accounts == 1 {
+                            "organization account is"
+                        } else {
+                            "organization accounts are"
+                        };
+                        writeln!(
+                            out,
+                            "{organization_accounts} {subject} kept on this Mac but not used because Switchboard has no organization accounts."
+                        )?;
                     }
                 }
                 Self::Profile(p) => write_profile(out, &p)?,

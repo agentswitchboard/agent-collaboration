@@ -38,6 +38,8 @@ use switchboard_session_registration::{
 
 pub(super) struct HostMessageInventory {
     pub(super) harness_accounts_v2: bool,
+    pub(super) account_runtime:
+        Option<(Arc<crate::HarnessAccountsRuntime>, workspace_ids::PersonId)>,
     pub(super) codex_home: PathBuf,
     pub(super) registration: super::managed_codex_composition::RegistrationSlot,
     pub(super) unmaterialized_threads: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
@@ -281,9 +283,27 @@ pub(super) async fn start_message_services(
     events = events
         .with_managed_notice(move |machine| push.notice_port(machine))
         .with_wake_delivery(move |machine| wake_push.wake_port(machine));
+    let account_link = if inventories.harness_accounts_v2 && enrolled_machine.is_some() {
+        super::harness_account_link_startup::compose(
+            inventories.account_runtime,
+            &router_root,
+            clock.clone(),
+            inventories.provider_hub.as_ref(),
+            inventories.shutdown.clone(),
+        )
+        .await?
+    } else {
+        None
+    };
+    if let Some(link) = &account_link {
+        events = events.with_harness_accounts(link.clone());
+    }
     let system = startup
         .start(clock.clone(), directory.clone(), events)
         .await;
+    if let Some(link) = account_link {
+        link.attach(system.central_calls(), inventories.shutdown.clone());
+    }
     let _notice_store_installed = notice_credentials.set(Arc::clone(&credentials_store));
     let command_providers = inventories.provider_hub.and_then(|hub| {
         Some(super::session_command_composition::CommandProviders {
@@ -547,6 +567,10 @@ impl HostMessageStartup {
         self
     }
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+    pub(super) fn account_executables(&self) -> Option<(PathBuf, PathBuf)> {
+        self.fixture.as_ref()?.1.clone()
+    }
+    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     pub(crate) fn with_fixture(mut self, fixture: Option<HostMessageSystemFixture>) -> Self {
         self.fixture = fixture;
         self
@@ -591,7 +615,7 @@ type StartFixture = dyn Fn(
 /// Supplies an isolated, enrolled message system to the Host lifecycle test.
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
 #[derive(Clone)]
-pub struct HostMessageSystemFixture(Arc<StartFixture>);
+pub struct HostMessageSystemFixture(Arc<StartFixture>, Option<(PathBuf, PathBuf)>);
 
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
 impl HostMessageSystemFixture {
@@ -606,7 +630,11 @@ impl HostMessageSystemFixture {
         + Sync
         + 'static,
     ) -> Self {
-        Self(Arc::new(start))
+        Self(Arc::new(start), None)
+    }
+    pub fn with_account_executables(mut self, claude: PathBuf, agy: PathBuf) -> Self {
+        self.1 = Some((claude, agy));
+        self
     }
 }
 

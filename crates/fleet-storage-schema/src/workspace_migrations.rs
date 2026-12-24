@@ -83,6 +83,18 @@ pub fn failing_upgrade(original: sqlx::migrate::Migrator) -> sqlx::migrate::Migr
     Migrator::with_migrations(migrations)
 }
 
+/// The Central schema shipped in v0.1.254, without test-only probe tables.
+#[cfg(feature = "test-support")]
+pub fn central_v0_1_254_migrator() -> sqlx::migrate::Migrator {
+    sqlx::migrate::Migrator::with_migrations(
+        sqlx::migrate!("migrations/central")
+            .iter()
+            .filter(|migration| migration.version <= 37)
+            .cloned()
+            .collect(),
+    )
+}
+
 /// The production Central history before `workspace_members`: 0001..=0027.
 /// Real-store tests open it, seed [`SEED_WORKSPACES_BEFORE_MEMBERS`], then
 /// reopen with [`central_migrator`] (`workspace-collaboration/DEL-04` V6).

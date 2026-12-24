@@ -113,7 +113,7 @@ impl OwnerOpenedSession {
                 .with_auth_status(auth_status),
             catalog,
             behavior: Arc::clone(&config.behavior),
-            buffer: Arc::default(),
+            buffer: Arc::new(ProjectionBuffer::with_commands(config.command_sink.clone())),
             projection: None,
             provisional_permission: None,
             #[cfg(any(test, feature = "test-observation"))]
@@ -131,6 +131,7 @@ impl OwnerOpenedSession {
 
 #[derive(Clone)]
 pub(crate) struct OwnerOpenConfiguration {
+    pub(crate) command_sink: Option<std::sync::Weak<dyn crate::SessionEventSink>>,
     pub(crate) behavior: Arc<dyn ProviderBehavior>,
     pub(crate) capabilities: ProviderCapabilityReport,
     pub(crate) mcp_servers: crate::mcp_http_server::RouterMcpServers,

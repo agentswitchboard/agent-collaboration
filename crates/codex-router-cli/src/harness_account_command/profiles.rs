@@ -32,10 +32,26 @@ impl Accounts {
         &self,
         harness: AccountHarnessKind,
         action: Management,
+        json: bool,
     ) -> Result<Output, Error> {
         let (id, status) = match action {
             Management::List | Management::Status { profile: None } => {
-                return Ok(Output::List(self.store.list_profiles(harness).await?));
+                if !json && matches!(action, Management::List) {
+                    let inventory = self.store.account_inventory(Some(harness)).await?;
+                    return Ok(Output::List {
+                        rows: inventory.profiles,
+                        organization_accounts: self
+                            .store
+                            .count_organization_accounts(Some(harness))
+                            .await?,
+                        unreadable: inventory.unreadable_ids.len(),
+                    });
+                }
+                return Ok(Output::List {
+                    rows: self.store.list_profiles(harness).await?,
+                    organization_accounts: 0,
+                    unreadable: 0,
+                });
             }
             Management::Status { profile: Some(id) } => {
                 return Ok(Output::Profile(self.harness_profile(harness, id).await?));

@@ -24,6 +24,34 @@ fn same_auth_revision(before: &Metadata, after: &Metadata) -> bool {
 }
 
 impl CodexHomeManager {
+    pub fn confirm_api_key_sign_in(
+        profile: &AccountProfile,
+    ) -> Result<switchboard_account_contracts::AuthProbeResult, Error> {
+        if profile.auth_method != HarnessAuthMethod::ApiKey {
+            return Err(Error::UnsupportedAuthMethod);
+        }
+        Ok(
+            switchboard_account_contracts::AuthProbeResult::Authenticated {
+                local_digest: Self::api_key_principal(profile.profile_id)?,
+                principal_slot_id: profile
+                    .principal_slot_id
+                    .ok_or(Error::TransportUnavailable)?,
+                auth_mode: "apiKey".to_owned(),
+                plan_type: None,
+            },
+        )
+    }
+
+    pub(crate) fn api_key_principal(
+        id: switchboard_account_contracts::AccountProfileId,
+    ) -> Result<switchboard_account_contracts::LocalPrincipalDigest, Error> {
+        switchboard_account_contracts::LocalPrincipalDigest::try_from(format!(
+            "codex-api-key:{}",
+            String::from(id)
+        ))
+        .map_err(|_| Error::TransportUnavailable)
+    }
+
     /// Pass the key only through stdin. Keep the profile lock until the child has
     /// exited and the newly written credential has been checked on disk.
     pub async fn login_with_api_key(
@@ -33,6 +61,26 @@ impl CodexHomeManager {
         key: &str,
         clock: &dyn RuntimeClock,
         budget: Duration,
+    ) -> Result<(), Error> {
+        self.login_with_api_key_until(
+            profile,
+            executable,
+            key,
+            clock,
+            budget,
+            std::future::pending(),
+        )
+        .await
+    }
+
+    pub async fn login_with_api_key_until(
+        &self,
+        profile: &AccountProfile,
+        executable: &Path,
+        key: &str,
+        clock: &dyn RuntimeClock,
+        budget: Duration,
+        stop: impl Future<Output = ()>,
     ) -> Result<(), Error> {
         if profile.auth_method != HarnessAuthMethod::ApiKey {
             return Err(Error::UnsupportedAuthMethod);
@@ -60,13 +108,16 @@ impl CodexHomeManager {
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()?;
-        let outcome = timeout(clock, budget, async {
+        let outcome = tokio::select! {
+            biased;
+            ()=stop=>{child.kill().await?;return Err(Error::TransportUnavailable);}
+            result=timeout(clock,budget,async {
             let mut input = child.stdin.take().ok_or(Error::TransportUnavailable)?;
             input.write_all(key.as_bytes()).await?;
             drop(input);
             child.wait().await.map_err(Error::Io)
-        })
-        .await;
+        })=>result,
+        };
         match outcome {
             Ok(Ok(status)) if status.success() => {}
             Ok(Ok(_)) => {

@@ -298,34 +298,6 @@ impl CodexHomeManager {
             Err(e) => Err(e.into()),
         }
     }
-}
-
-impl AccountDirectoryLockPort for CodexHomeManager {
-    type Guard = DirectoryLockGuard;
-    async fn lock_directory(
-        &self,
-        profile: &AccountProfile,
-    ) -> Result<Self::Guard, AdapterPortError> {
-        if profile.harness != AccountHarnessKind::Codex {
-            return Err(AdapterPortError::NotSupported);
-        }
-        let homes = self.clone();
-        let home = self.paths(profile)?;
-        tokio::task::spawn_blocking(move || {
-            homes.verify_managed_paths(&home, true)?;
-            Self::acquire_lock(&home)
-        })
-        .await
-        .map_err(|_| AdapterPortError::Unavailable)?
-        .map_err(Into::into)
-    }
-}
-
-#[cfg(test)]
-#[path = "profile_directory_test.rs"]
-mod tests;
-
-impl CodexHomeManager {
     pub async fn discard_new_profile(
         &self,
         profile: &AccountProfile,
@@ -365,9 +337,6 @@ impl CodexHomeManager {
         fs::remove_dir_all(spec.root_dir)?;
         Ok(())
     }
-}
-
-impl CodexHomeManager {
     pub async fn sync_profile_with_retry(
         &self,
         profile: &AccountProfile,
@@ -389,3 +358,28 @@ impl CodexHomeManager {
         .await
     }
 }
+
+impl AccountDirectoryLockPort for CodexHomeManager {
+    type Guard = DirectoryLockGuard;
+    async fn lock_directory(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<Self::Guard, AdapterPortError> {
+        if profile.harness != AccountHarnessKind::Codex {
+            return Err(AdapterPortError::NotSupported);
+        }
+        let homes = self.clone();
+        let home = self.paths(profile)?;
+        tokio::task::spawn_blocking(move || {
+            homes.verify_managed_paths(&home, true)?;
+            Self::acquire_lock(&home)
+        })
+        .await
+        .map_err(|_| AdapterPortError::Unavailable)?
+        .map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+#[path = "profile_directory_test.rs"]
+mod tests;

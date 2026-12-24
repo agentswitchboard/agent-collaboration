@@ -1,0 +1,437 @@
+//! Compose the account link only for the enrollment that supplied the account runtime.
+use crate::{HarnessAccountsRuntime, harness_accounts_antigravity_compose::RuntimeClockPort};
+use antigravity_account_adapter::AntigravityAdapterError;
+use claude_account_adapter::ClaudeAdapterError;
+use codex_account_adapter::{CodexAdapterError, CodexDeviceLogin, CodexHomeManager};
+use futures_util::future::BoxFuture;
+use router_clock::RuntimeClock;
+use std::{
+    io,
+    path::Path,
+    sync::{Arc, Weak},
+    time::Duration,
+};
+use switchboard_account_contracts::{
+    AccountHarnessKind as Kind, AccountPoolStatusSnapshot, AccountProfile, AuthProbeResult,
+    CeremonyId, OnboardingChallenge, SessionPinStorePort,
+};
+use switchboard_credential_custody::{
+    HarnessToken, MachineHandoffKeyCustody, OnboardingSecretPlaintext,
+};
+use switchboard_credentials_store::{
+    CREDENTIALS_DATABASE, MachineEnrollmentMetadataRow, StoredEnrollmentRowMetadata,
+    read_machine_enrollment_row,
+};
+use switchboard_harness_account_link::{
+    AccountEnrollment, AccountLink, Failure, OnboardingMethod as Method, PoolRequest,
+    ProfileSignIn, SignInPrompt, SignInResult, SignInSession, Started, WorkspaceResults,
+};
+use switchboard_session_events::{ProviderSessionEventHub, SessionCommandListObserver};
+use switchboard_session_store_contracts::ProviderRegistrationState;
+use tokio_util::sync::CancellationToken;
+use workspace_ids::{PersonId, SessionRef};
+
+pub(super) async fn compose(
+    accounts: Option<(Arc<HarnessAccountsRuntime>, PersonId)>,
+    root: &Path,
+    clock: Arc<dyn RuntimeClock>,
+    hub: Option<&Arc<ProviderSessionEventHub>>,
+    shutdown: CancellationToken,
+) -> io::Result<Option<Arc<AccountLink>>> {
+    let Some((runtime, owner)) = accounts else {
+        return Ok(None);
+    };
+    let MachineEnrollmentMetadataRow::Found {
+        machine_id,
+        enrollment:
+            StoredEnrollmentRowMetadata::Active {
+                organization_id,
+                enrollment_id,
+                owner_person_id: Some(stored),
+                ..
+            },
+    } = read_machine_enrollment_row(&root.join(CREDENTIALS_DATABASE))
+        .await
+        .map_err(io::Error::other)?
+    else {
+        return Ok(None);
+    };
+    if machine_id != runtime.pins.machine || owner != stored {
+        return Err(io::Error::other(
+            "account enrollment changed during startup",
+        ));
+    }
+    let backend = runtime.link_custody.backend.clone();
+    let store = runtime.link_custody.store;
+    let key = tokio::task::spawn_blocking(move || {
+        MachineHandoffKeyCustody::new(backend.as_ref(), store).load_or_create()
+    })
+    .await
+    .map_err(io::Error::other)?
+    .map_err(io::Error::other)?;
+    let ports = Ports {
+        runtime: runtime.clone(),
+        clock: clock.clone(),
+    };
+    let link = Arc::new(AccountLink::new(
+        Arc::new(ports),
+        AccountEnrollment {
+            machine: machine_id,
+            owner,
+            organization_id,
+            enrollment_id,
+        },
+        root.to_owned(),
+        Arc::new(key),
+        clock,
+        crate::harness_accounts_composition::entropy,
+    ));
+    let weak = Arc::downgrade(&link);
+    runtime
+        .account_link
+        .set(weak.clone())
+        .map_err(|_| io::Error::other("account link already installed"))?;
+    runtime.controller().observe_quota_changes(move || {
+        if let Some(link) = weak.upgrade() {
+            link.changed();
+        }
+    });
+    if let Some(hub) = hub {
+        install_commands(hub, runtime, Arc::downgrade(&link), shutdown)?;
+    }
+    Ok(Some(link))
+}
+
+#[path = "account_commands.rs"]
+mod account_commands;
+use account_commands::install_commands;
+
+#[derive(Clone)]
+struct Ports {
+    runtime: Arc<HarnessAccountsRuntime>,
+    clock: Arc<dyn RuntimeClock>,
+}
+enum Login {
+    Device(Box<CodexDeviceLogin>),
+    Claude(Box<claude_account_adapter::ClaudeBrowserLogin>),
+    Antigravity(Box<antigravity_account_adapter::AntigravityBrowserLogin>),
+    Credential,
+}
+struct Session {
+    ports: Ports,
+    profile: AccountProfile,
+    login: Login,
+}
+fn codex(error: CodexAdapterError) -> Failure {
+    if matches!(error, CodexAdapterError::DirectoryLockBusy) {
+        Failure::Busy
+    } else {
+        Failure::Start
+    }
+}
+fn claude(error: ClaudeAdapterError) -> Failure {
+    if matches!(error, ClaudeAdapterError::DirectoryLockBusy) {
+        Failure::Busy
+    } else if matches!(error, ClaudeAdapterError::Custody(_)) {
+        Failure::Custody
+    } else {
+        Failure::Start
+    }
+}
+fn agy(error: AntigravityAdapterError) -> Failure {
+    if matches!(error, AntigravityAdapterError::DirectoryLockBusy) {
+        Failure::Busy
+    } else if matches!(error, AntigravityAdapterError::Custody(_)) {
+        Failure::Custody
+    } else {
+        Failure::Start
+    }
+}
+
+impl ProfileSignIn for Ports {
+    fn store(&self) -> &switchboard_account_store::AccountStore {
+        self.runtime.controller().store()
+    }
+    fn snapshot<'a>(
+        &'a self,
+        request: PoolRequest<'a>,
+        refresh: bool,
+    ) -> BoxFuture<'a, Result<AccountPoolStatusSnapshot, Failure>> {
+        Box::pin(async move {
+            if refresh {
+                self.runtime
+                    .controller()
+                    .refresh_pool(&request)
+                    .await
+                    .map_err(|_| Failure::Sync)?;
+            }
+            self.runtime
+                .pool_status_snapshot(request.scope, request.requester, None)
+                .await
+                .map_err(|_| Failure::Sync)
+        })
+    }
+    fn start(
+        &self,
+        profile: AccountProfile,
+        method: Method,
+        id: CeremonyId,
+    ) -> BoxFuture<'static, Started> {
+        let ports = self.clone();
+        Box::pin(async move {
+            let runtime = &ports.runtime;
+            let (prompt, login) = match (profile.harness, method) {
+                (Kind::Codex, Method::DeviceCode) => {
+                    let (session, challenge) = CodexDeviceLogin::start(
+                        runtime.homes.clone(),
+                        profile.clone(),
+                        runtime.codex_login_executable.clone(),
+                        ports.clock.clone(),
+                        id,
+                        Duration::from_secs(900),
+                    )
+                    .await
+                    .map_err(codex)?;
+                    let OnboardingChallenge::DeviceCode {
+                        verification_uri,
+                        user_code,
+                        ..
+                    } = challenge
+                    else {
+                        return Err(Failure::Start);
+                    };
+                    (
+                        SignInPrompt::Device {
+                            uri: verification_uri,
+                            code: user_code,
+                        },
+                        Login::Device(Box::new(session)),
+                    )
+                }
+                (Kind::Claude, Method::BrowserCodePaste) => {
+                    let session = runtime
+                        .claude
+                        .adapter()
+                        .start_browser_login(&profile)
+                        .await
+                        .map_err(claude)?;
+                    (
+                        SignInPrompt::Browser(session.authorization_uri.clone()),
+                        Login::Claude(Box::new(session)),
+                    )
+                }
+                (Kind::Antigravity, Method::BrowserCodePaste) => {
+                    let session = runtime
+                        .antigravity
+                        .adapter()
+                        .start_browser_login(&profile)
+                        .await
+                        .map_err(agy)?;
+                    (
+                        SignInPrompt::Browser(session.authorization_uri.clone()),
+                        Login::Antigravity(Box::new(session)),
+                    )
+                }
+                (Kind::Claude, Method::SetupToken)
+                | (Kind::Codex | Kind::Claude | Kind::Antigravity, Method::NativeApiKey) => {
+                    (SignInPrompt::Credential, Login::Credential)
+                }
+                _ => return Err(Failure::UnsupportedMethod),
+            };
+            Ok((
+                prompt,
+                Box::new(Session {
+                    ports,
+                    profile,
+                    login,
+                }) as Box<dyn SignInSession>,
+            ))
+        })
+    }
+    fn discard(&self, profile: AccountProfile) -> BoxFuture<'static, Result<(), Failure>> {
+        let ports = self.clone();
+        Box::pin(async move {
+            let runtime = &ports.runtime;
+            match profile.harness {
+                Kind::Claude => runtime
+                    .claude
+                    .adapter()
+                    .discard_new_profile(&profile, ports.store())
+                    .await
+                    .map_err(claude),
+                Kind::Antigravity => runtime
+                    .antigravity
+                    .adapter()
+                    .discard_new_profile(&profile, ports.store())
+                    .await
+                    .map_err(agy),
+                Kind::Codex => runtime
+                    .homes
+                    .discard_new_profile(
+                        &profile,
+                        ports.store(),
+                        ports.clock.as_ref(),
+                        runtime.link_custody.backend.as_ref(),
+                    )
+                    .await
+                    .map_err(codex),
+                Kind::GrokBuild | Kind::Cursor => Err(Failure::UnsupportedHarness),
+            }
+        })
+    }
+    fn sync(
+        &self,
+        profile: AccountProfile,
+    ) -> BoxFuture<'static, Result<WorkspaceResults, Failure>> {
+        let ports = self.clone();
+        Box::pin(async move {
+            let runtime = &ports.runtime;
+            match profile.harness {
+                Kind::Claude => runtime
+                    .claude
+                    .adapter()
+                    .homes()
+                    .sync_profile_with_retry(&profile, ports.clock.as_ref())
+                    .await
+                    .map(|r| r.workspaces)
+                    .map_err(claude),
+                Kind::Antigravity => runtime
+                    .antigravity
+                    .adapter()
+                    .homes()
+                    .sync_profile_with_retry(&profile, &RuntimeClockPort(ports.clock.clone()))
+                    .await
+                    .map(|r| r.workspaces)
+                    .map_err(agy),
+                Kind::Codex => runtime
+                    .homes
+                    .sync_profile_with_retry(&profile, ports.clock.as_ref())
+                    .await
+                    .map(|r| r.workspaces)
+                    .map_err(codex),
+                Kind::GrokBuild | Kind::Cursor => Err(Failure::UnsupportedHarness),
+            }
+        })
+    }
+}
+
+impl SignInSession for Session {
+    fn cancel(self: Box<Self>) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            match self.login {
+                Login::Device(child) => {
+                    let _ = child.cancel().await;
+                }
+                Login::Claude(child) => {
+                    let _ = child.cancel().await;
+                }
+                Login::Antigravity(child) => {
+                    let _ = child.cancel().await;
+                }
+                Login::Credential => {}
+            }
+        })
+    }
+    fn finish(
+        self: Box<Self>,
+        secret: Option<OnboardingSecretPlaintext>,
+        remaining: Duration,
+        stop: CancellationToken,
+    ) -> BoxFuture<'static, Result<SignInResult, Failure>> {
+        Box::pin(async move {
+            let Session {
+                ports,
+                profile,
+                login,
+            } = *self;
+            let runtime = &ports.runtime;
+            let profile = &profile;
+            let code = || {
+                secret
+                    .as_ref()
+                    .map(|s| s.expose_secret())
+                    .ok_or(Failure::Rejected)
+            };
+            let mut restore = None;
+            let work = async {
+                match login {
+                    Login::Device(child) => {
+                        return child
+                            .finish_until(stop.cancelled())
+                            .await
+                            .map_err(|_| Failure::Rejected);
+                    }
+                    Login::Claude(child) => child
+                        .finish_until(code()?, remaining, stop.cancelled())
+                        .await
+                        .map_err(|_| Failure::Rejected)?,
+                    Login::Antigravity(child) => child
+                        .finish_until(code()?, remaining, stop.cancelled())
+                        .await
+                        .map_err(|_| Failure::Rejected)?,
+                    Login::Credential => {
+                        if profile.harness == Kind::Codex {
+                            runtime
+                                .homes
+                                .login_with_api_key_until(
+                                    profile,
+                                    &runtime.codex_login_executable,
+                                    code()?,
+                                    ports.clock.as_ref(),
+                                    remaining.min(Duration::from_secs(20)),
+                                    stop.cancelled(),
+                                )
+                                .await
+                                .map_err(codex)?;
+                            return CodexHomeManager::confirm_api_key_sign_in(profile)
+                                .map_err(|_| Failure::Unconfirmed);
+                        }
+                        let token = HarnessToken::copy_from(code()?).ok_or(Failure::Rejected)?;
+                        restore = Some(if profile.harness == Kind::Claude {
+                            runtime
+                                .claude
+                                .adapter()
+                                .sign_in_with_credential(profile, &token)
+                                .await
+                                .map_err(claude)?
+                        } else {
+                            runtime
+                                .antigravity
+                                .adapter()
+                                .sign_in_with_credential(profile, &token)
+                                .await
+                                .map_err(agy)?
+                        });
+                    }
+                }
+                let confirm = async {
+                    match profile.harness {
+                        Kind::Claude => runtime
+                            .claude
+                            .adapter()
+                            .confirm_sign_in(profile)
+                            .await
+                            .map_err(claude),
+                        Kind::Antigravity => runtime
+                            .antigravity
+                            .adapter()
+                            .confirm_sign_in(profile)
+                            .await
+                            .map_err(agy),
+                        _ => Err(Failure::UnsupportedHarness),
+                    }
+                };
+                tokio::select! {biased; ()=stop.cancelled()=>Err(Failure::Rejected),result=confirm=>result}
+            };
+            let probe = work.await?;
+            match probe {
+                AuthProbeResult::Authenticated { local_digest, .. } => Ok(SignInResult {
+                    principal: local_digest,
+                    restore,
+                }),
+                AuthProbeResult::PrincipalMismatch { .. } => Err(Failure::Mismatch),
+                _ => Err(Failure::Unconfirmed),
+            }
+        })
+    }
+}

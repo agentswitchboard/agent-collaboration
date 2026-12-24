@@ -18,6 +18,7 @@ pub(crate) struct MacCallDemuxFeeders {
     pub(crate) approval_notices: Option<MacCallFeeder>,
     pub(crate) session_admission_approved: Option<MacCallFeeder>,
     pub(crate) schedules: Option<MacCallFeeder>,
+    pub(crate) harness_accounts: Option<MacCallFeeder>,
     pub(crate) remote_create: Option<MacCallFeeder>,
 }
 
@@ -28,6 +29,7 @@ impl MacCallDemuxFeeders {
             &self.approval_notices,
             &self.session_admission_approved,
             &self.schedules,
+            &self.harness_accounts,
             &self.remote_create,
         ]
         .into_iter()
@@ -60,8 +62,8 @@ impl MacCallDemuxFeeders {
                 | MacCallKind::SubmitMachineOnboardingEnvelope
                 | MacCallKind::CancelMachineOnboarding
                 | MacCallKind::SyncWorkspaceExtensions,
-            )
-            | None => None,
+            ) => self.harness_accounts.as_ref(),
+            None => None,
         }
     }
 }

@@ -99,26 +99,22 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
         let start = machine
             .as_ref()
             .or_else(|| after.as_ref().map(|a| &a.machine_id));
-        let rows = self
-            .execution
-            .read_workspace(
-                id,
-                Statement {
-                    sql: if machine.is_some() { MACHINE } else { PAGE },
-                    args: vec![
-                        text(id),
-                        text(start.map_or("", MachineId::as_str)),
-                        text(after.as_ref().map_or("", |a| harness_code(a.harness))),
-                        number(i64::from(count) + 1)?,
-                    ],
-                },
-            )
-            .await?;
-        let mut projections = rows
-            .rows
-            .iter()
-            .map(|r| projection(id, &rows, r))
-            .collect::<StoreResult<Vec<_>>>()?;
+        let mut projections = super::snapshots::readable_page(
+            limit,
+            text(start.map_or("", MachineId::as_str)),
+            text(after.as_ref().map_or("", |a| harness_code(a.harness))),
+            |machine_id, harness, count| {
+                self.execution.read_workspace(
+                    id,
+                    Statement {
+                        sql: if machine.is_some() { MACHINE } else { PAGE },
+                        args: vec![text(id), machine_id, harness, count],
+                    },
+                )
+            },
+            |rows, row| projection(id, rows, row),
+        )
+        .await?;
         let next = if projections.len() > usize::from(count) {
             projections.pop();
             projections

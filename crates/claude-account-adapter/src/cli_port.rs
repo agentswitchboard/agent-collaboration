@@ -95,48 +95,6 @@ impl NativeClaudeCli {
         }
         Ok(output.stdout)
     }
-}
-
-impl ClaudeCliPort for NativeClaudeCli {
-    fn probe_auth_status<'a>(
-        &'a self,
-        config_dir: &'a Path,
-        auth: &'a ClaudeLaunchAuth,
-    ) -> ClaudeCliFuture<'a, ClaudeAuthStatus> {
-        Box::pin(async move {
-            let stdout = self
-                .run(config_dir, auth, &["auth", "status", "--json"])
-                .await?;
-            parse_claude_auth_status_json(&stdout)
-        })
-    }
-
-    /// The CLI has no usage read. Until a rate-limit refusal is observed at runtime the
-    /// profile reports no limit reached and no windows, which is the truthful state.
-    fn probe_quota<'a>(
-        &'a self,
-        _config_dir: &'a Path,
-        _auth: &'a ClaudeLaunchAuth,
-    ) -> ClaudeCliFuture<'a, ProfileQuotaHealth> {
-        Box::pin(async move {
-            Ok(ProfileQuotaHealth {
-                observed_at_ms: self.clock.utc_now().timestamp_millis(),
-                ..ProfileQuotaHealth::default()
-            })
-        })
-    }
-}
-
-const SIGN_IN_ENDPOINT: &str = "https://claude.ai/oauth/authorize";
-
-pub struct ClaudeBrowserLogin {
-    child: tokio::process::Child,
-    group: Option<rustix::process::Pid>,
-    clock: Arc<dyn RuntimeClock>,
-    pub authorization_uri: String,
-}
-
-impl NativeClaudeCli {
     pub(crate) async fn browser_login(
         &self,
         home: &crate::ClaudeProfileHome,
@@ -203,6 +161,45 @@ impl NativeClaudeCli {
     }
 }
 
+impl ClaudeCliPort for NativeClaudeCli {
+    fn probe_auth_status<'a>(
+        &'a self,
+        config_dir: &'a Path,
+        auth: &'a ClaudeLaunchAuth,
+    ) -> ClaudeCliFuture<'a, ClaudeAuthStatus> {
+        Box::pin(async move {
+            let stdout = self
+                .run(config_dir, auth, &["auth", "status", "--json"])
+                .await?;
+            parse_claude_auth_status_json(&stdout)
+        })
+    }
+
+    /// The CLI has no usage read. Until a rate-limit refusal is observed at runtime the
+    /// profile reports no limit reached and no windows, which is the truthful state.
+    fn probe_quota<'a>(
+        &'a self,
+        _config_dir: &'a Path,
+        _auth: &'a ClaudeLaunchAuth,
+    ) -> ClaudeCliFuture<'a, ProfileQuotaHealth> {
+        Box::pin(async move {
+            Ok(ProfileQuotaHealth {
+                observed_at_ms: self.clock.utc_now().timestamp_millis(),
+                ..ProfileQuotaHealth::default()
+            })
+        })
+    }
+}
+
+const SIGN_IN_ENDPOINT: &str = "https://claude.ai/oauth/authorize";
+
+pub struct ClaudeBrowserLogin {
+    child: tokio::process::Child,
+    group: Option<rustix::process::Pid>,
+    clock: Arc<dyn RuntimeClock>,
+    pub authorization_uri: String,
+}
+
 struct ClaudeLogoutGroup(Option<rustix::process::Pid>);
 impl Drop for ClaudeLogoutGroup {
     fn drop(&mut self) {
@@ -248,7 +245,17 @@ impl ClaudeBrowserLogin {
         Err(Error::CliUnavailable)
     }
 
-    pub async fn finish(mut self, code: &str, remaining: Duration) -> Result<(), Error> {
+    pub async fn finish(self, code: &str, remaining: Duration) -> Result<(), Error> {
+        self.finish_until(code, remaining, std::future::pending())
+            .await
+    }
+
+    pub async fn finish_until(
+        mut self,
+        code: &str,
+        remaining: Duration,
+        stop: impl Future<Output = ()>,
+    ) -> Result<(), Error> {
         use tokio::io::AsyncWriteExt;
         let result = if code.is_empty() || code.chars().any(char::is_control) || remaining.is_zero()
         {
@@ -276,6 +283,7 @@ impl ClaudeBrowserLogin {
                 }
             };
             tokio::select! {
+                ()=stop=>Err(Error::CliUnavailable),
                 result=work=>result,
                 ()=self.clock.sleep_for(remaining.min(Duration::from_secs(60)))=>Err(Error::CliTimedOut)
             }

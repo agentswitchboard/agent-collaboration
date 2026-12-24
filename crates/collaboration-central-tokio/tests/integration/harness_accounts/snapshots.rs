@@ -66,14 +66,14 @@ async fn monotonic_live_runs_owner_isolation_and_corruption() {
         .execute(&mut f.db("central").await)
         .await
         .unwrap();
-    assert!(matches!(
-        f.invoke::<ListMachineHarnessSnapshotsRpc>(&owner(), list(None))
-            .await
-            .unwrap(),
-        TypedCallResult::Refused {
-            reason: central_link_protocol::LinkCallRefusal::CentralFault
+    assert_eq!(
+        f.person::<ListMachineHarnessSnapshotsRpc>(&owner(), list(None))
+            .await,
+        ListMachineHarnessSnapshotsReply::Page {
+            snapshots: vec![],
+            next: None
         }
-    ));
+    );
     f.close().await;
 }
 
@@ -150,4 +150,122 @@ fn page_cursor_advances_across_concurrent_inserts() {
     .run();
     reached.check("P25", &["insert", "owner", "member"]);
     rt.block_on(f.close());
+}
+
+#[tokio::test]
+async fn snapshot_pages_skip_damage_without_stopping_or_repeating() {
+    for damaged in ["claude", "codex", "cursor"] {
+        let f = Fixture::ready().await;
+        let mut expected = Vec::new();
+        for tag in ["claude", "codex", "cursor"] {
+            let row = snapshot(tag, 1);
+            if tag != damaged {
+                expected.push(row.harness);
+            }
+            assert_eq!(publish(&f, row).await, ResultWire::Accepted {});
+        }
+        let result =
+            sqlx::query("UPDATE machine_harness_snapshots SET snapshot_json='{}' WHERE harness=?")
+                .bind(damaged)
+                .execute(&mut f.db("central").await)
+                .await
+                .unwrap();
+        assert_eq!(result.rows_affected(), 1);
+        for machine_id in [None, Some(target().machine_id)] {
+            let mut after = None;
+            for (index, kind) in expected.iter().enumerate() {
+                let request = ListMachineHarnessSnapshots {
+                    operation_id: parse(json!(id(78))),
+                    machine_id: machine_id.clone(),
+                    harness: None,
+                    after,
+                    limit: 1u16.try_into().unwrap(),
+                };
+                let ListMachineHarnessSnapshotsReply::Page { snapshots, next } = f
+                    .person::<ListMachineHarnessSnapshotsRpc>(&owner(), request)
+                    .await
+                else {
+                    panic!("expected snapshots")
+                };
+                let [row] = snapshots.as_slice() else {
+                    panic!("expected one readable snapshot")
+                };
+                assert_eq!(row.harness, *kind);
+                assert_eq!(next, (index + 1 < expected.len()).then(|| row.cursor()));
+                after = next;
+            }
+        }
+        f.close().await;
+    }
+}
+
+#[tokio::test]
+async fn central_0037_keeps_enrollment_and_workspace_access_through_0039() {
+    use fleet_storage_schema::workspace_migrations::central_v0_1_254_migrator;
+    let prior = Fixture::open(tempfile::tempdir().unwrap(), central_v0_1_254_migrator());
+    prior.seed().await;
+    assert_eq!(
+        prior.scalar("SELECT count(*) FROM _sqlx_migrations").await,
+        37
+    );
+    prior.close().await;
+
+    let f = Fixture::open(prior.root, central_migrator());
+    assert_eq!(
+        f.scalar("SELECT count(*) FROM _sqlx_migrations WHERE version IN (38,39)")
+            .await,
+        2
+    );
+    assert_eq!(
+        f.register(key(7)).await,
+        RegisterMachineHandoffKeyReply::Accepted {}
+    );
+    let mut expected = snapshot("codex", 1);
+    assert_eq!(publish(&f, expected.clone()).await, ResultWire::Accepted {});
+    assert_eq!(
+        publish(&f, snapshot("claude", 1)).await,
+        ResultWire::Accepted {}
+    );
+    let damaged = sqlx::query(
+        "UPDATE machine_harness_snapshots SET snapshot_json='{}' WHERE harness='claude'",
+    )
+    .execute(&mut f.db("central").await)
+    .await
+    .unwrap();
+    assert_eq!(damaged.rows_affected(), 1);
+    expected.handoff_key = Some(key(7));
+    let list = ListMachineHarnessSnapshots {
+        operation_id: parse(json!(id(78))),
+        machine_id: Some(target().machine_id),
+        harness: None,
+        after: None,
+        limit: 1u16.try_into().unwrap(),
+    };
+    assert_eq!(
+        f.person::<ListMachineHarnessSnapshotsRpc>(&owner(), list)
+            .await,
+        ListMachineHarnessSnapshotsReply::Page {
+            snapshots: vec![expected.clone()],
+            next: None
+        }
+    );
+    // The machine owner is also a workspace manager. Membership alone
+    // does not entitle the other member to the owner's account data.
+    for (member, visible) in [(5, vec![expected]), (8, vec![])] {
+        let usage = ReadWorkspaceHarnessUsage {
+            operation_id: parse(json!(id(79))),
+            workspace_id: id(6).parse().unwrap(),
+            after: None,
+            limit: 1u16.try_into().unwrap(),
+        };
+        assert_eq!(
+            f.person::<ReadWorkspaceHarnessUsageRpc>(&account(member, "app", 0), usage)
+                .await,
+            ReadWorkspaceHarnessUsageReply::Page {
+                snapshots: visible,
+                next: None
+            }
+        );
+    }
+    f.close().await;
 }

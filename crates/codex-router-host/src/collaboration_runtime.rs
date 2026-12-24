@@ -379,6 +379,7 @@ pub use message_system_test_start::{
 };
 #[path = "collaboration_runtime/account_startup.rs"]
 mod account_startup;
+mod harness_account_link_startup;
 #[path = "collaboration_runtime/native_backend.rs"]
 mod native_backend;
 #[path = "collaboration_runtime/provider_session_faces.rs"]

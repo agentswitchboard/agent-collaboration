@@ -178,6 +178,9 @@ impl<
             };
             (effects, claim)
         };
+        if let Some(notify) = self.quota_changed.get() {
+            notify();
+        }
         if is_load_bearing {
             self.record_run_rate(id, &quota, now).await?;
         }

@@ -46,9 +46,6 @@ pub enum OnboardingChallenge {
         authorization_uri: Option<String>,
         expires_at_ms: i64,
     },
-    LocalCliInstruction {
-        command_hint: String,
-    },
 }
 
 /// The machine signs the provider's device challenge before relaying it.

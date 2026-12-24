@@ -13,9 +13,9 @@ use std::{
     sync::Arc,
 };
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfile, AdapterPortError, AuthProbeResult, CeremonyId, DoorEpoch,
-    HarnessAccountAdapter, HarnessAuthMethod, LaunchMode, OnboardingChallenge, OnboardingMethod,
-    PersonId, ProfileQuotaHealth, ProviderPolicyDescriptor,
+    AccountHarnessKind, AccountProfile, AdapterPortError, AuthProbeResult, DoorEpoch,
+    HarnessAccountAdapter, HarnessAuthMethod, LaunchMode, OnboardingMethod, PersonId,
+    ProfileQuotaHealth, ProviderPolicyDescriptor,
 };
 use switchboard_credential_custody::{
     CustodyError, CustodyStoreId, HarnessToken, SecretCustodyBackend,
@@ -27,10 +27,6 @@ pub struct ClaudeAccountAdapter<C> {
     custody: Arc<dyn SecretCustodyBackend>,
     custody_store: CustodyStoreId,
     clock: Arc<dyn RuntimeClock>,
-}
-
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 fn check_profile(profile: &AccountProfile) -> Result<(), Error> {
@@ -236,39 +232,6 @@ impl<C: ClaudeCliPort> HarnessAccountAdapter for ClaudeAccountAdapter<C> {
             OnboardingMethod::NativeApiKey,
         ]))
     }
-    async fn begin_onboarding(
-        &self,
-        profile: &AccountProfile,
-        _ceremony: CeremonyId,
-        method: OnboardingMethod,
-    ) -> Result<OnboardingChallenge, AdapterPortError> {
-        check_profile(profile)?;
-        let expected = match profile.auth_method {
-            HarnessAuthMethod::OAuth => OnboardingMethod::BrowserCodePaste,
-            HarnessAuthMethod::SetupToken => OnboardingMethod::SetupToken,
-            HarnessAuthMethod::ApiKey => OnboardingMethod::NativeApiKey,
-        };
-        if expected != method {
-            return Err(AdapterPortError::NotSupported);
-        }
-        let home = self.prepare_door(profile).await?;
-        let config_dir = shell_quote(&home.config_dir.to_string_lossy());
-        let command_hint = match profile.auth_method {
-            HarnessAuthMethod::OAuth => format!(
-                "CLAUDE_CONFIG_DIR={config_dir} claude auth login --claudeai \
-                 (Claude subscription, for an Anthropic Console account run \
-                 CLAUDE_CONFIG_DIR={config_dir} claude auth login --console)"
-            ),
-            HarnessAuthMethod::SetupToken => {
-                format!("CLAUDE_CONFIG_DIR={config_dir} claude setup-token")
-            }
-            HarnessAuthMethod::ApiKey => format!(
-                "Seal an Anthropic API key in local Router custody for profile {}.",
-                String::from(profile.profile_id)
-            ),
-        };
-        Ok(OnboardingChallenge::LocalCliInstruction { command_hint })
-    }
     async fn probe_auth(
         &self,
         profile: &AccountProfile,
@@ -306,10 +269,6 @@ impl<C> ClaudeAccountAdapter<C> {
     }
 }
 
-#[cfg(test)]
-#[path = "adapter_test.rs"]
-mod tests;
-
 impl ClaudeAccountAdapter<crate::NativeClaudeCli> {
     async fn retry_busy<T, F: Future<Output = Result<T, Error>>>(
         &self,
@@ -323,6 +282,10 @@ impl ClaudeAccountAdapter<crate::NativeClaudeCli> {
         )
         .await
     }
+    pub fn homes(&self) -> &ClaudeHomeManager {
+        &self.homes
+    }
+
     pub async fn start_browser_login(
         &self,
         profile: &AccountProfile,
@@ -405,3 +368,6 @@ impl ClaudeAccountAdapter<crate::NativeClaudeCli> {
 #[cfg(test)]
 #[path = "discard_test.rs"]
 mod discard_tests;
+#[cfg(test)]
+#[path = "adapter_test.rs"]
+mod tests;

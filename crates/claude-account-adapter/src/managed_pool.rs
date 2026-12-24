@@ -56,6 +56,8 @@ pub trait ClaudeManagedAccounts: Send + Sync {
         epoch: DoorEpoch,
         pending: Self::Pending,
     ) -> ClaudePoolFuture<'a, Self::Guard>;
+    /// The durable pin and worker placement are now both visible to observers.
+    fn create_settled(&self, _session: &SessionRef) {}
     /// The profile a session is durably pinned to, if that profile may still serve
     /// it, with the load the session will hold.
     fn acquire_pinned<'a>(
@@ -465,7 +467,9 @@ impl<D: ClaudeWorkerDoor, P: Send, G: Send> ClaudeCreateTicket<D, P, G> {
             .pin_created(session, self.epoch, self.pending)
             .await?;
         self.pool
-            .place_created(session.clone(), self.profile, self.epoch, load)
+            .place_created(session.clone(), self.profile, self.epoch, load)?;
+        self.pool.accounts.create_settled(session);
+        Ok(())
     }
 }
 

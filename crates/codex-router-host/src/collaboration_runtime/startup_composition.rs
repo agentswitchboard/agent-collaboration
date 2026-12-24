@@ -355,6 +355,10 @@ impl CollaborationRuntime {
                                 &mut provider_launches,
                             )?,
                             unenrolled_fixture,
+                            #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+                            account_executables: message_roots
+                                .as_ref()
+                                .and_then(HostMessageStartup::account_executables),
                         },
                     )
                     .await?,
@@ -594,6 +598,9 @@ impl CollaborationRuntime {
             worker_clock.clone(),
             HostMessageInventory {
                 harness_accounts_v2: account_root.is_some(),
+                account_runtime: startup_accounts
+                    .as_ref()
+                    .and_then(|accounts| Some((accounts.runtime.clone(), accounts.owner.clone()?))),
                 registration: registration.clone(),
                 codex_home: inputs.codex_home.clone(),
                 unmaterialized_threads: unmaterialized_threads.clone(),

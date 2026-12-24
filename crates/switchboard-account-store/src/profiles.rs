@@ -35,6 +35,78 @@ fn validate_observation(
 }
 
 impl AccountStore {
+    /// Inspect both types of record once for a text list or the startup log.
+    pub async fn account_inventory(
+        &self,
+        harness: Option<AccountHarnessKind>,
+    ) -> Result<crate::AccountInventory, Error> {
+        let mut unreadable_ids = Vec::new();
+        let profiles = self.read_profiles(harness, &mut unreadable_ids).await?;
+        self.read_projections(harness, &mut unreadable_ids).await?;
+        Ok(crate::AccountInventory {
+            profiles,
+            unreadable_ids,
+        })
+    }
+
+    // Keep the harness predicate indexable. Startup also needs records whose
+    // harness tag itself is damaged, so it reads the full local inventory.
+    async fn read_profiles(
+        &self,
+        harness: Option<AccountHarnessKind>,
+        unreadable_ids: &mut Vec<String>,
+    ) -> Result<Vec<AccountProfile>, Error> {
+        let mut db = self.connection.lock().await;
+        let rows: Vec<ProfileRow> = match harness {
+            Some(harness) => {
+                let kind = harness_tag(harness);
+                sqlx::query_as!(ProfileRow, r#"SELECT id, harness, label, owner_person_id AS "owner_person_id!", auth_method,
+                    admin_status, weekly_quota_floor_bps, credit_usage_policy,
+                    principal_slot_id, local_principal_digest, created_at, updated_at
+             FROM account_profiles WHERE harness=? AND owner_person_id IS NOT NULL ORDER BY id"#, kind)
+                .fetch_all(&mut *db).await
+            }
+            None => sqlx::query_as!(ProfileRow, r#"SELECT id, harness, label, owner_person_id AS "owner_person_id!", auth_method,
+                    admin_status, weekly_quota_floor_bps, credit_usage_policy,
+                    principal_slot_id, local_principal_digest, created_at, updated_at
+             FROM account_profiles WHERE owner_person_id IS NOT NULL"#)
+                .fetch_all(&mut *db).await,
+        }.map_err(|_| Unavailable)?;
+        drop(db);
+        Ok(crate::rows::readable_rows(
+            rows,
+            |row| &row.id,
+            unreadable_ids,
+        ))
+    }
+
+    /// The Host reports the machine total. A CLI list counts just its harness.
+    pub async fn count_organization_accounts(
+        &self,
+        harness: Option<AccountHarnessKind>,
+    ) -> Result<u64, Error> {
+        let mut db = self.connection.lock().await;
+        let count = match harness {
+            Some(harness) => {
+                let kind = harness_tag(harness);
+                sqlx::query_scalar!(
+                    r#"SELECT COUNT(*) AS "count!: i64" FROM account_profiles
+                       WHERE harness=? AND owner_person_id IS NULL"#,
+                    kind
+                )
+                .fetch_one(&mut *db)
+                .await
+            }
+            None => sqlx::query_scalar!(
+                r#"SELECT COUNT(*) AS "count!: i64" FROM account_profiles WHERE owner_person_id IS NULL"#
+            )
+            .fetch_one(&mut *db)
+            .await,
+        }
+        .map_err(|_| Unavailable)?;
+        u64::try_from(count).map_err(|_| Unavailable)
+    }
+
     pub async fn set_principal_digest_and_slot(
         &self,
         id: AccountProfileId,
@@ -48,7 +120,7 @@ impl AccountStore {
         let result = sqlx::query!(
             "UPDATE account_profiles
              SET local_principal_digest=?, principal_slot_id=?, updated_at=?
-             WHERE id=? AND updated_at<=?
+             WHERE id=? AND owner_person_id IS NOT NULL AND updated_at<=?
                AND (local_principal_digest IS NULL OR local_principal_digest=?)
                AND (principal_slot_id IS NULL OR principal_slot_id=?)",
             value,
@@ -79,7 +151,7 @@ impl AccountStore {
              SET credit_usage_policy=COALESCE(?,credit_usage_policy),
                  weekly_quota_floor_bps=CASE WHEN ? THEN ? ELSE weekly_quota_floor_bps END,
                  updated_at=?
-             WHERE id=? AND updated_at<=?",
+             WHERE id=? AND owner_person_id IS NOT NULL AND updated_at<=?",
             policy,
             set_floor,
             value,
@@ -97,10 +169,10 @@ impl AccountProfileStorePort for AccountStore {
         let key = String::from(id);
         sqlx::query_as!(
             ProfileRow,
-            "SELECT id, harness, label, owner_person_id, auth_method,
+            r#"SELECT id, harness, label, owner_person_id AS "owner_person_id!", auth_method,
                     admin_status, weekly_quota_floor_bps, credit_usage_policy,
                     principal_slot_id, local_principal_digest, created_at, updated_at
-             FROM account_profiles WHERE id=?",
+             FROM account_profiles WHERE id=? AND owner_person_id IS NOT NULL"#,
             key
         )
         .fetch_optional(&mut *self.connection.lock().await)
@@ -110,27 +182,11 @@ impl AccountProfileStorePort for AccountStore {
         .transpose()
     }
 
-    // The (harness, label) index limits the search to this harness. SQLite uses
-    // a temporary B-tree to order those matches by id instead of label.
     async fn list_profiles(
         &self,
         harness: AccountHarnessKind,
     ) -> Result<Vec<AccountProfile>, Error> {
-        let kind = harness_tag(harness);
-        sqlx::query_as!(
-            ProfileRow,
-            "SELECT id, harness, label, owner_person_id, auth_method,
-                    admin_status, weekly_quota_floor_bps, credit_usage_policy,
-                    principal_slot_id, local_principal_digest, created_at, updated_at
-             FROM account_profiles WHERE harness=? ORDER BY id",
-            kind
-        )
-        .fetch_all(&mut *self.connection.lock().await)
-        .await
-        .map_err(|_| Unavailable)?
-        .into_iter()
-        .map(TryInto::try_into)
-        .collect()
+        self.read_profiles(Some(harness), &mut Vec::new()).await
     }
 
     // A full save replaces policy too. Use the targeted setters for partial edits
@@ -201,7 +257,7 @@ impl AccountProfileStorePort for AccountStore {
         changed(
             sqlx::query!(
                 "UPDATE account_profiles SET admin_status=?, updated_at=?
-                 WHERE id=? AND updated_at<=?",
+                 WHERE id=? AND owner_person_id IS NOT NULL AND updated_at<=?",
                 value,
                 updated_at_ms,
                 key,
@@ -223,7 +279,7 @@ impl AccountProfileStorePort for AccountStore {
         changed(
             sqlx::query!(
                 "UPDATE account_profiles SET credit_usage_policy=?, updated_at=?
-                 WHERE id=? AND updated_at<=?",
+                 WHERE id=? AND owner_person_id IS NOT NULL AND updated_at<=?",
                 value,
                 updated_at_ms,
                 key,
@@ -245,7 +301,7 @@ impl AccountProfileStorePort for AccountStore {
         changed(
             sqlx::query!(
                 "UPDATE account_profiles SET weekly_quota_floor_bps=?, updated_at=?
-                 WHERE id=? AND updated_at<=?",
+                 WHERE id=? AND owner_person_id IS NOT NULL AND updated_at<=?",
                 value,
                 updated_at_ms,
                 key,

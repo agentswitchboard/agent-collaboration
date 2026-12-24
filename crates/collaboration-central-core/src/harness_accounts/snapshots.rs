@@ -83,6 +83,44 @@ fn decode_snapshot(rows: &ReadOutcome, r: &[SqlValue]) -> StoreResult<MachineHar
     value.handoff_key = read_key(rows, r, &value.enrollment_id)?;
     Ok(value)
 }
+/// Keep one readable row of lookahead. Only the internal cursor may refer
+/// to a damaged row, including one whose harness tag cannot be parsed.
+pub(super) async fn readable_page<T, F>(
+    limit: MachineHarnessPageLimit,
+    mut machine: SqlValue,
+    mut harness: SqlValue,
+    read: impl Fn(SqlValue, SqlValue, SqlValue) -> F,
+    decode: impl Fn(&ReadOutcome, &[SqlValue]) -> StoreResult<T>,
+) -> StoreResult<Vec<T>>
+where
+    F: Future<Output = StoreResult<ReadOutcome>>,
+{
+    let target = usize::from(u16::from(limit)) + 1;
+    let mut page = Vec::new();
+    loop {
+        let remaining = target - page.len();
+        let count = number(i64::try_from(remaining).map_err(|_| StoreFailure::Unavailable)?)?;
+        let rows = read(machine, harness, count).await?;
+        for row in &rows.rows {
+            match decode(&rows, row) {
+                Ok(value) => page.push(value),
+                Err(StoreFailure::Corrupt {
+                    reason:
+                        central_storage::CorruptReason::BadValue { .. }
+                        | central_storage::CorruptReason::UnknownKind { .. },
+                }) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        if page.len() >= target || rows.rows.len() < remaining {
+            return Ok(page);
+        }
+        let last = rows.rows.last().ok_or(StoreFailure::Unavailable)?;
+        machine = super::column(&rows, last, "machine_id")?.clone();
+        harness = super::column(&rows, last, "harness")?.clone();
+    }
+}
+
 struct SnapshotPage {
     machine: Option<MachineId>,
     harness: Option<HarnessAccountKindWire>,
@@ -234,32 +272,34 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
         page: SnapshotPage,
     ) -> StoreResult<Vec<MachineHarnessSnapshotWire>> {
         let cursor = page.after.as_ref();
-        let mut args = vec![
-            text(caller.organization().as_str()),
+        let selected = page.harness.map_or("", harness_code);
+        let (sql, filters) = if let Some(workspace) = page.workspace {
+            (USAGE, vec![text(workspace)])
+        } else if let Some(machine) = page.machine {
+            (PAGE_BY_MACHINE, vec![text(machine), text(selected)])
+        } else {
+            (PAGE, vec![text(selected)])
+        };
+        readable_page(
+            page.limit,
             text(cursor.map_or("", |c| c.machine_id.as_str())),
             text(cursor.map_or("", |c| harness_code(c.harness))),
-            text(caller.person()),
-        ];
-        let sql = if let Some(workspace) = page.workspace {
-            args.push(text(workspace));
-            USAGE
-        } else if let Some(machine) = page.machine {
-            args.extend([text(machine), text(page.harness.map_or("", harness_code))]);
-            PAGE_BY_MACHINE
-        } else {
-            args.push(text(page.harness.map_or("", harness_code)));
-            PAGE
-        };
-        args.push(number(i64::from(u16::from(page.limit)) + 1)?);
-        let rows = self
-            .execution
-            .statement_host()
-            .read(Statement { sql, args })
-            .await?;
-        rows.rows
-            .iter()
-            .map(|r| decode_snapshot(&rows, r))
-            .collect()
+            |machine, harness, count| {
+                let mut args = vec![
+                    text(caller.organization().as_str()),
+                    machine,
+                    harness,
+                    text(caller.person()),
+                ];
+                args.extend(filters.iter().cloned());
+                args.push(count);
+                self.execution
+                    .statement_host()
+                    .read(Statement { sql, args })
+            },
+            decode_snapshot,
+        )
+        .await
     }
     pub(super) async fn list_snapshots(
         &self,

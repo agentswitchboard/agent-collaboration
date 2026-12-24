@@ -51,11 +51,7 @@ pub fn sync_workspace_bundle(
     let path = root.join(workspace_id.as_str());
     let manifest = WorkspacePluginManifest::for_bundle(workspace_id, bundle);
     let plugin = descriptor(bundle.revision);
-    let current = if path.try_exists()? {
-        Some(read_manifest(&path, workspace_id)?)
-    } else {
-        None
-    };
+    let current = read_manifest(&path, workspace_id).ok();
     if current.as_ref().is_some_and(|old| {
         old.bundle_revision > bundle.revision
             || (old.bundle_revision == bundle.revision && old.digest != bundle.expected_digest)

@@ -406,6 +406,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                                 &connection, connection_behavior.as_ref(), clock.as_ref(), initialize_deadline, &task_shutdown,
                             ).await;
                             let configuration = crate::owner_session_open::OwnerOpenConfiguration {
+                                command_sink:Some(Arc::downgrade(&task_event_sink)),
                                 behavior: connection_behavior,
                                 mcp_servers: configured_mcp_servers,
                                 supports_mcp_http: admission.supports_mcp_http,

@@ -144,13 +144,14 @@ impl Accounts {
                 Ok(Output::Profile(row))
             }
             Action::Codex(Codex::Manage(action)) => {
-                self.manage(AccountHarnessKind::Codex, action).await
+                self.manage(AccountHarnessKind::Codex, action, json).await
             }
             Action::Claude(Claude::Manage(action)) => {
-                self.manage(AccountHarnessKind::Claude, action).await
+                self.manage(AccountHarnessKind::Claude, action, json).await
             }
             Action::Antigravity(Antigravity::Manage(action)) => {
-                self.manage(AccountHarnessKind::Antigravity, action).await
+                self.manage(AccountHarnessKind::Antigravity, action, json)
+                    .await
             }
             Action::Codex(Codex::Add(add)) => self
                 .add(AccountHarnessKind::Codex, add.identity, add.auth_method)

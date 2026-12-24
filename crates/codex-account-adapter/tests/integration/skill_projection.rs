@@ -658,7 +658,7 @@ fn a_bad_workspace_does_not_mask_sibling_sync_or_repair() {
         .join("workspace-plugins")
         .join(a.as_str())
         .join("manifest.json");
-    fs::write(manifest, "{}").unwrap();
+    fs::write(&manifest, "{}").unwrap();
     let repaired = homes.sync_profile(&account).unwrap();
     assert!(repaired.workspaces[&a].is_err());
     assert_eq!(
@@ -670,4 +670,20 @@ fn a_bad_workspace_does_not_mask_sibling_sync_or_repair() {
         Some(&input.expected_digest)
     );
     assert_eq!(fs::read(&file).unwrap(), original.3);
+    let wrong = root
+        .join("workspace-plugins")
+        .join(b.as_str())
+        .join("manifest.json");
+    for damage in ["invalid", "absent", "foreign"] {
+        match damage {
+            "invalid" => fs::write(&manifest, "{}").unwrap(),
+            "absent" => fs::remove_file(&manifest).unwrap(),
+            _ => {
+                fs::copy(&wrong, &manifest).unwrap();
+            }
+        }
+        assert!(homes.prepare_profile_home(&account).is_err());
+        sync_workspace_bundle(&root, &a, &input).unwrap();
+        homes.prepare_profile_home(&account).unwrap();
+    }
 }

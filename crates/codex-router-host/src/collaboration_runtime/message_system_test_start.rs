@@ -68,6 +68,15 @@ impl CollaborationRuntime {
         Self::start_message_fixture(inputs, providers, start, worker_clock, true, false).await
     }
 
+    pub async fn start_authenticated_account_providers_fixture(
+        inputs: CollaborationRuntimeInputs,
+        providers: Vec<crate::ExternalProviderStartup>,
+        start: MessageSystemTestStart,
+        clock: Arc<dyn router_clock::RuntimeClock>,
+    ) -> io::Result<Self> {
+        Self::start_message_fixture(inputs, providers, start, clock, true, true).await
+    }
+
     pub async fn start_authenticated_account_fixture(
         inputs: CollaborationRuntimeInputs,
         start: MessageSystemTestStart,

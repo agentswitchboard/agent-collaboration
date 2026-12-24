@@ -93,6 +93,101 @@ async fn invoke(root: &std::path::Path, args: &[&str]) -> Result<String, Error> 
 }
 
 #[tokio::test]
+async fn list_reports_unused_organization_accounts_only_in_text_for_the_selected_harness() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join(HARNESS_ACCOUNTS_DATABASE);
+    let store = AccountStore::open(&path).await.unwrap();
+    let profile = AccountProfile {
+        profile_id: AccountProfileId::new_v7(1, [1; 10]),
+        harness: Harness::Codex,
+        label: "personal".to_owned().try_into().unwrap(),
+        owner_person_id: String::from(AccountProfileId::new_v7(1, [2; 10]))
+            .parse()
+            .unwrap(),
+        auth_method: HarnessAuthMethod::OAuth,
+        local_principal_digest: None,
+        admin_status: ProfileAdminStatus::Enabled,
+        credit_usage_policy: CreditUsagePolicy::Disallow,
+        weekly_quota_floor_bps: None,
+        principal_slot_id: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+    store.save_profile(&profile).await.unwrap();
+    store.close().await.unwrap();
+    let text = invoke(root, &["codex", "list"]).await.unwrap();
+    let json = invoke(root, &["codex", "list", "--json"]).await.unwrap();
+    assert_eq!(text.lines().count(), 1);
+    assert!(text.contains("personal"));
+    assert!(!text.contains("organization"));
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows.first().and_then(|row| row.get("label")),
+        Some(&serde_json::json!("personal"))
+    );
+
+    let mut raw = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    for (seed, subject) in [
+        (1, "1 organization account is"),
+        (2, "2 organization accounts are"),
+    ] {
+        sqlx::query(
+            "INSERT INTO account_profiles
+            (id,harness,label,owner_person_id,organization_id,admin_status,created_at,updated_at)
+            VALUES (?,'codex',?,NULL,?,'enabled',1,1)",
+        )
+        .bind(String::from(AccountProfileId::new_v7(2, [seed; 10])))
+        .bind(format!("hidden-{seed}"))
+        .bind(String::from(AccountProfileId::new_v7(3, [seed; 10])))
+        .execute(&mut raw)
+        .await
+        .unwrap();
+        let listed = invoke(root, &["codex", "list"]).await.unwrap();
+        assert_eq!(
+            listed,
+            format!(
+                "{text}{subject} kept on this Mac but not used because Switchboard has no organization accounts.\n"
+            )
+        );
+        assert_eq!(
+            invoke(root, &["codex", "list", "--json"]).await.unwrap(),
+            json
+        );
+        assert_eq!(invoke(root, &["codex", "status"]).await.unwrap(), text);
+        assert!(invoke(root, &["claude", "list"]).await.unwrap().is_empty());
+    }
+    sqlx::query(
+        "INSERT INTO account_profiles
+        (id,harness,label,owner_person_id,admin_status,created_at,updated_at)
+        VALUES (?,'codex','damaged',?,'unknown',1,1)",
+    )
+    .bind(String::from(AccountProfileId::new_v7(4, [1; 10])))
+    .bind(profile.owner_person_id.as_str())
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    let notice = "1 account record on this Mac cannot be read and is not used.";
+    let listed = invoke(root, &["codex", "list"]).await.unwrap();
+    assert_eq!(
+        listed,
+        format!(
+            "{text}{notice}\n2 organization accounts are kept on this Mac but not used because Switchboard has no organization accounts.\n"
+        )
+    );
+    assert_eq!(
+        invoke(root, &["codex", "list", "--json"]).await.unwrap(),
+        json
+    );
+    assert!(invoke(root, &["claude", "list"]).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn policy_commands_update_all_harnesses_across_store_handles_and_keep_codex_scoped() {
     use codex_router_host::ProviderSessionAccountPinStore;
     use switchboard_session_store::ProviderOperationStore;

@@ -1,7 +1,7 @@
 use crate::{
-    AccountHarnessKind, AccountProfile, AccountProfileId, AuthProbeResult, CeremonyId, DoorEpoch,
-    ObservationId, OnboardingChallenge, OnboardingMethod, PersonId, ProfileAdminStatus,
-    ProfileQuotaHealth, ProviderPolicyDescriptor, QuotaRunRateObservation, WeeklyQuotaFloorBps,
+    AccountHarnessKind, AccountProfile, AccountProfileId, AuthProbeResult, DoorEpoch,
+    ObservationId, OnboardingMethod, PersonId, ProfileAdminStatus, ProfileQuotaHealth,
+    ProviderPolicyDescriptor, QuotaRunRateObservation, WeeklyQuotaFloorBps,
 };
 use workspace_ids::SessionRef;
 
@@ -26,12 +26,6 @@ pub trait HarnessAccountAdapter {
     fn onboarding_methods(
         &self,
     ) -> impl Future<Output = Result<Vec<OnboardingMethod>, AdapterPortError>> + Send;
-    fn begin_onboarding(
-        &self,
-        profile: &AccountProfile,
-        ceremony: CeremonyId,
-        method: OnboardingMethod,
-    ) -> impl Future<Output = Result<OnboardingChallenge, AdapterPortError>> + Send;
     fn probe_auth(
         &self,
         profile: &AccountProfile,

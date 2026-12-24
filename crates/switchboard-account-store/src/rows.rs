@@ -95,3 +95,20 @@ impl TryFrom<ProfileRow> for AccountProfile {
         })
     }
 }
+
+/// Called only after a successful query. Invalid domain values stay on disk.
+pub(super) fn readable_rows<R, T: TryFrom<R, Error = Error>>(
+    rows: Vec<R>,
+    id: impl Fn(&R) -> &str,
+    unreadable_ids: &mut Vec<String>,
+) -> Vec<T> {
+    let mut readable = Vec::with_capacity(rows.len());
+    for row in rows {
+        let record_id = id(&row).to_owned();
+        match T::try_from(row) {
+            Ok(value) => readable.push(value),
+            Err(_) => unreadable_ids.push(record_id),
+        }
+    }
+    readable
+}

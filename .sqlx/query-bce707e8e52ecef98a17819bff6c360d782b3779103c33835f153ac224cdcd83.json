@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE account_profiles SET admin_status=?, updated_at=?\n                 WHERE id=? AND owner_person_id IS NOT NULL AND updated_at<=?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "bce707e8e52ecef98a17819bff6c360d782b3779103c33835f153ac224cdcd83"
+}

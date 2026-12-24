@@ -16,26 +16,6 @@ const CONFLICTING_ENVIRONMENT: [&str; 8] = [
     "CODEX_HOME",
 ];
 
-pub(crate) fn api_key_login_hint(home: &Path, executable: &Path) -> Result<String, Error> {
-    let quote_path = |path: &Path| {
-        path.to_str().map(|text| text.replace('\'', "'\\''")).ok_or(
-            Error::InvalidProfileDirectory {
-                reason: "non-UTF-8 login path",
-            },
-        )
-    };
-    let mut command = String::from("env");
-    for name in CONFLICTING_ENVIRONMENT {
-        command.push_str(" -u ");
-        command.push_str(name);
-    }
-    let home = quote_path(home)?;
-    let executable = quote_path(executable)?;
-    Ok(format!(
-        r#"{command} CODEX_HOME='{home}' '{executable}' -c 'cli_auth_credentials_store="file"' login --with-api-key"#
-    ))
-}
-
 pub(crate) fn launch_environment(
     ambient: impl Iterator<Item = (OsString, OsString)>,
     home: &Path,

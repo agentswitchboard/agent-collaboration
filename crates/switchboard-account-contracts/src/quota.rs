@@ -275,13 +275,13 @@ impl ProfileQuotaHealth {
     }
 }
 
-#[cfg(test)]
-#[path = "quota_test.rs"]
-mod tests;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinnedModelLimit<'a> {
     WindowsOnly,
     AnyBucket,
     Bucket(&'a str),
 }
+
+#[cfg(test)]
+#[path = "quota_test.rs"]
+mod tests;

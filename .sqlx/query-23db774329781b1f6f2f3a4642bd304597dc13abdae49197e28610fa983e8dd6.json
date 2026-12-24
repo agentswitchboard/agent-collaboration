@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE account_profiles\n             SET credit_usage_policy=COALESCE(?,credit_usage_policy),\n                 weekly_quota_floor_bps=CASE WHEN ? THEN ? ELSE weekly_quota_floor_bps END,\n                 updated_at=?\n             WHERE id=? AND owner_person_id IS NOT NULL AND updated_at<=?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "23db774329781b1f6f2f3a4642bd304597dc13abdae49197e28610fa983e8dd6"
+}

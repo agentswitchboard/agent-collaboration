@@ -66,6 +66,7 @@ pub struct AccountController<Store, Pins, Hooks, Adapters> {
     refreshing: Mutex<BTreeSet<AccountProfileId>>,
     runtime: Mutex<BTreeMap<AccountProfileId, CachedRuntime>>,
     snapshot_revision: tokio::sync::Mutex<u64>,
+    quota_changed: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     episodes: ExhaustionEpisodeTracker,
     estimator: QuotaRunRateEstimator,
 }
@@ -97,10 +98,14 @@ impl<
             health: Mutex::default(),
             refreshing: Mutex::default(),
             runtime: Mutex::default(),
+            quota_changed: std::sync::OnceLock::new(),
             snapshot_revision: tokio::sync::Mutex::default(),
             episodes: ExhaustionEpisodeTracker::default(),
             estimator: QuotaRunRateEstimator::new(freshness_window_ms),
         }
+    }
+    pub fn observe_quota_changes(&self, notify: impl Fn() + Send + Sync + 'static) -> bool {
+        self.quota_changed.set(Box::new(notify)).is_ok()
     }
     pub fn store(&self) -> &Store {
         &self.store

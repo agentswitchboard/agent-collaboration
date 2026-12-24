@@ -2,8 +2,11 @@ CREATE TABLE account_profiles (
     id TEXT PRIMARY KEY NOT NULL,
     harness TEXT NOT NULL,
     label TEXT NOT NULL,
-    owner_person_id TEXT NOT NULL,
-    auth_method TEXT NOT NULL,
+    home_kind TEXT NOT NULL,
+    credential_class TEXT NOT NULL,
+    owner_person_id TEXT,
+    organization_id TEXT,
+    workspace_id TEXT,
     admin_status TEXT NOT NULL,
     weekly_quota_floor_bps INTEGER,
     principal_slot_id TEXT,
@@ -31,12 +34,11 @@ CREATE INDEX quota_by_profile_window_time
 CREATE TABLE profile_extension_projections (
     id TEXT PRIMARY KEY NOT NULL,
     profile_id TEXT NOT NULL REFERENCES account_profiles(id) ON DELETE CASCADE,
-    workspace_id TEXT NOT NULL,
     bundle_revision INTEGER NOT NULL,
     state TEXT NOT NULL,
     applied_digest TEXT,
     error_code TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
-    UNIQUE (profile_id, workspace_id)
+    UNIQUE (profile_id, bundle_revision)
 ) STRICT;

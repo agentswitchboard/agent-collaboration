@@ -5,6 +5,7 @@ pub mod approval_notice_driver;
 pub mod approval_tool_port;
 mod central_tool_port;
 mod central_work_port;
+pub mod harness_accounts;
 mod interpreter;
 pub mod keep_warm_tool_port;
 mod mac_call_demux;

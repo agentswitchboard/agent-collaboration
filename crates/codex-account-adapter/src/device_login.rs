@@ -117,7 +117,14 @@ impl CodexDeviceLogin {
         Ok(())
     }
 
-    pub async fn finish(mut self) -> Result<AuthProbeResult, Error> {
+    pub async fn finish(self) -> Result<AuthProbeResult, Error> {
+        self.finish_until(std::future::pending()).await
+    }
+
+    pub async fn finish_until(
+        mut self,
+        stop: impl Future<Output = ()>,
+    ) -> Result<AuthProbeResult, Error> {
         let work = async {
             while let Some(event) = self.connection.next_notification().await? {
                 if let CodexWireNotification::LoginCompleted(done) = event {
@@ -144,6 +151,7 @@ impl CodexDeviceLogin {
             Err(Error::TransportUnavailable)
         };
         let outcome = tokio::select! {
+            ()=stop=>Err(Error::TransportUnavailable),
             result=timeout(self.clock.as_ref(),self.lifetime,work)=>result.unwrap_or(Err(Error::RequestTimedOut)),
             _=self.child.wait()=>Err(Error::TransportUnavailable),
         };

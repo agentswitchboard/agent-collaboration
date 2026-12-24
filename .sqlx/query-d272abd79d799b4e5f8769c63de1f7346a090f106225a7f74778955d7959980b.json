@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT x.id, x.profile_id, x.workspace_id, x.bundle_revision, x.state,\n                    x.applied_digest, x.error_code, x.created_at, x.updated_at\n             FROM account_profiles p JOIN profile_extension_projections x ON x.profile_id=p.id\n             WHERE p.harness=? ORDER BY x.profile_id, x.workspace_id",
+  "query": "SELECT x.id, x.profile_id, x.workspace_id, x.bundle_revision, x.state,\n                    x.applied_digest, x.error_code, x.created_at, x.updated_at\n             FROM account_profiles p JOIN profile_extension_projections x ON x.profile_id=p.id\n             WHERE p.harness=? AND p.owner_person_id IS NOT NULL ORDER BY x.profile_id, x.workspace_id",
   "describe": {
     "columns": [
       {
@@ -118,5 +118,5 @@
       false
     ]
   },
-  "hash": "661f080711d718f62ec29a5d69caeff9bdb683684aabbdb322500333b79d03ce"
+  "hash": "d272abd79d799b4e5f8769c63de1f7346a090f106225a7f74778955d7959980b"
 }

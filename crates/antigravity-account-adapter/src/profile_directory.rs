@@ -272,28 +272,6 @@ impl AntigravityHomeManager {
             Err(e) => Err(e.into()),
         }
     }
-}
-
-impl AccountDirectoryLockPort for AntigravityHomeManager {
-    type Guard = AntigravityDirectoryLockGuard;
-    async fn lock_directory(
-        &self,
-        profile: &AccountProfile,
-    ) -> Result<Self::Guard, AdapterPortError> {
-        let homes = self.clone();
-        let profile = profile.clone();
-        tokio::task::spawn_blocking(move || homes.acquire_lock(&profile))
-            .await
-            .map_err(|_| AdapterPortError::Unavailable)?
-            .map_err(Into::into)
-    }
-}
-
-#[cfg(test)]
-#[path = "profile_directory_test.rs"]
-mod tests;
-
-impl AntigravityHomeManager {
     pub(crate) fn remove_profile_home(
         &self,
         profile: &AccountProfile,
@@ -303,9 +281,6 @@ impl AntigravityHomeManager {
         fs::remove_dir_all(self.profile_root(profile)?)?;
         Ok(())
     }
-}
-
-impl AntigravityHomeManager {
     pub async fn sync_profile_with_retry(
         &self,
         profile: &AccountProfile,
@@ -329,3 +304,22 @@ impl AntigravityHomeManager {
         .await
     }
 }
+
+impl AccountDirectoryLockPort for AntigravityHomeManager {
+    type Guard = AntigravityDirectoryLockGuard;
+    async fn lock_directory(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<Self::Guard, AdapterPortError> {
+        let homes = self.clone();
+        let profile = profile.clone();
+        tokio::task::spawn_blocking(move || homes.acquire_lock(&profile))
+            .await
+            .map_err(|_| AdapterPortError::Unavailable)?
+            .map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+#[path = "profile_directory_test.rs"]
+mod tests;

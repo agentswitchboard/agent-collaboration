@@ -49,7 +49,7 @@ fn epoch() -> DoorEpoch {
 }
 
 #[tokio::test]
-async fn onboarding_requires_the_profiles_auth_method_and_isolates_login() {
+async fn antigravity_advertises_two_onboarding_methods() {
     let (_dir, adapter) = adapter();
     assert_eq!(
         adapter.onboarding_methods().await.unwrap(),
@@ -57,49 +57,6 @@ async fn onboarding_requires_the_profiles_auth_method_and_isolates_login() {
             OnboardingMethod::BrowserCodePaste,
             OnboardingMethod::NativeApiKey
         ]
-    );
-    let ceremony = CeremonyId::new_v7(1, [1; 10]);
-    let oauth = oauth_profile(1, 1);
-    let key_profile = api_key_profile(2);
-    let Ok(OnboardingChallenge::LocalCliInstruction { command_hint }) = adapter
-        .begin_onboarding(&oauth, ceremony, OnboardingMethod::BrowserCodePaste)
-        .await
-    else {
-        panic!("local login instruction")
-    };
-    let dir = adapter.homes.home_paths(&oauth).unwrap().gemini_dir;
-    assert!(command_hint.ends_with(&format!(
-        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy acp --login --gemini-dir '{}' --app-data-dir app-data",
-        dir.display()
-    )));
-    assert!(command_hint.contains("-u GOOGLE_API_KEY"));
-    assert!(!command_hint.contains(" HOME="));
-    let Ok(OnboardingChallenge::LocalCliInstruction { command_hint }) = adapter
-        .begin_onboarding(&key_profile, ceremony, OnboardingMethod::NativeApiKey)
-        .await
-    else {
-        panic!("api key instruction")
-    };
-    assert!(command_hint.contains(&String::from(key_profile.profile_id)));
-    for (profile, method) in [
-        (&oauth, OnboardingMethod::NativeApiKey),
-        (&oauth, OnboardingMethod::DeviceCode),
-        (&oauth, OnboardingMethod::SetupToken),
-        (&key_profile, OnboardingMethod::BrowserCodePaste),
-        (&key_profile, OnboardingMethod::SetupToken),
-    ] {
-        assert!(matches!(
-            adapter.begin_onboarding(profile, ceremony, method).await,
-            Err(AdapterPortError::NotSupported)
-        ));
-    }
-    let mut claude = oauth_profile(3, 1);
-    claude.harness = AccountHarnessKind::Claude;
-    assert!(
-        adapter
-            .begin_onboarding(&claude, ceremony, OnboardingMethod::BrowserCodePaste)
-            .await
-            .is_err()
     );
     let policy = adapter.policy();
     assert!(policy.supports_quota_telemetry && !policy.supports_device_code_onboarding);

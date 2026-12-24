@@ -482,6 +482,7 @@ impl Interpreter {
                     )
                 }),
             approval_link: self.inputs.events.approval_link.clone(),
+            harness_accounts: self.inputs.events.harness_accounts.clone(),
             remote_create_executor: self.inputs.events.remote_create_executor.clone(),
             approval_notice_delivery: self.inputs.events.approval_notice_delivery.clone(),
             session_admission_approved: self.inputs.events.session_admission_approved.clone(),

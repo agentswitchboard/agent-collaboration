@@ -1605,6 +1605,7 @@ dependencies = [
  "switchboard-coordination-ports",
  "switchboard-credential-custody",
  "switchboard-credentials-store",
+ "switchboard-harness-account-link",
  "switchboard-harness-contracts",
  "switchboard-harness-controller",
  "switchboard-harness-shared-mechanics",
@@ -6660,6 +6661,33 @@ dependencies = [
  "tokio",
  "uuid",
  "workspace-ids",
+]
+
+[[package]]
+name = "switchboard-harness-account-link"
+version = "0.1.254"
+dependencies = [
+ "base64 0.22.1",
+ "central-link-protocol",
+ "fleet-identity-protocol",
+ "futures-util",
+ "hegeltest",
+ "router-clock",
+ "serde_json",
+ "state-machine-core",
+ "switchboard-account-contracts",
+ "switchboard-account-controller",
+ "switchboard-account-machines",
+ "switchboard-account-store",
+ "switchboard-central-link",
+ "switchboard-credential-custody",
+ "switchboard-message-system",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "workspace-ids",
+ "zeroize",
 ]
 
 [[package]]

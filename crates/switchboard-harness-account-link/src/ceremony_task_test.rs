@@ -1,0 +1,488 @@
+//! Drive the actual ceremony tasks, account store and custody over a registered
+//! in-memory call lane. The sign-in port controls child completion and cleanup.
+#![expect(
+    clippy::expect_used,
+    reason = "a missing fixture prerequisite stops the journey"
+)]
+use super::*;
+use central_link_protocol::{
+    CentralCall, CentralLinkRpc, harness_accounts_mac_rpc::*, person_link_rpc::*,
+};
+use futures_util::future::BoxFuture;
+use router_clock::{ManualClock, RuntimeClock};
+use serde_json::json;
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use switchboard_account_contracts::*;
+use switchboard_account_store::AccountStore;
+use switchboard_central_link::central_call_lane::CentralCallHandle;
+use switchboard_credential_custody::{
+    CustodyStoreId, MachineHandoffSigningKey, MemorySecretCustodyBackend, OnboardingSecretPlaintext,
+};
+use switchboard_message_system::{
+    CentralWorkPort, EnrollmentPair, WorkLinkEnrollment,
+    harness_accounts::{AccountRegistration, HarnessAccountCallPort},
+};
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+const ID: &str = "019f0000-0000-7000-8000-000000000001";
+fn entropy() -> Result<[u8; 10], AdapterPortError> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+    let mut bytes = [0; 10];
+    let seq = SEQUENCE.fetch_add(1, Ordering::SeqCst).to_be_bytes();
+    bytes
+        .get_mut(2..)
+        .expect("eight bytes")
+        .copy_from_slice(&seq);
+    Ok(bytes)
+}
+#[derive(Default)]
+struct Controls {
+    snapshots: counting::Probe,
+    live: AtomicUsize,
+    started: AtomicUsize,
+    discarded: Mutex<BTreeSet<AccountProfileId>>,
+    hold: AtomicBool,
+    failed: AtomicBool,
+    release: Notify,
+    sealed: Notify,
+    backend: Arc<MemorySecretCustodyBackend>,
+}
+struct Ports {
+    clock: Arc<ManualClock>,
+    store: AccountStore,
+    controls: Arc<Controls>,
+}
+struct Child(Arc<Controls>, AccountProfileId);
+impl Drop for Child {
+    fn drop(&mut self) {
+        self.0.live.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+impl SignInSession for Child {
+    fn finish(
+        self: Box<Self>,
+        secret: Option<OnboardingSecretPlaintext>,
+        _: Duration,
+        stop: CancellationToken,
+    ) -> BoxFuture<'static, Result<SignInResult, Failure>> {
+        Box::pin(async move {
+            if secret.as_ref().map(|s| s.expose_secret()) != Some("one-use") {
+                return Err(Failure::Rejected);
+            }
+            let restore = switchboard_credential_custody::SealedTokenRestore::capture(
+                self.0.backend.clone(),
+                self.1,
+            )
+            .expect("capture");
+            write_token(&self.0, self.1, "replacement");
+            self.0.sealed.notify_one();
+            if self.0.failed.load(Ordering::SeqCst) {
+                return Err(Failure::Unconfirmed);
+            }
+            tokio::select! {
+                ()=stop.cancelled()=>Err(Failure::Rejected),
+                ()=self.0.release.notified()=>Ok(SignInResult{principal:LocalPrincipalDigest::try_from("local".to_owned()).expect("digest"),restore:Some(restore)}),
+            }
+        })
+    }
+    fn cancel(self: Box<Self>) -> BoxFuture<'static, ()> {
+        Box::pin(async move { drop(self) })
+    }
+}
+
+impl ProfileSignIn for Ports {
+    fn store(&self) -> &AccountStore {
+        &self.store
+    }
+    fn start(
+        &self,
+        profile: AccountProfile,
+        _: OnboardingMethod,
+        _: CeremonyId,
+    ) -> BoxFuture<'static, Started> {
+        let controls = self.controls.clone();
+        Box::pin(async move {
+            controls.live.fetch_add(1, Ordering::SeqCst);
+            controls.started.fetch_add(1, Ordering::SeqCst);
+            Ok((
+                SignInPrompt::Credential,
+                Box::new(Child(controls, profile.profile_id)) as Box<dyn SignInSession>,
+            ))
+        })
+    }
+    fn discard(&self, profile: AccountProfile) -> BoxFuture<'static, Result<(), Failure>> {
+        let controls = self.controls.clone();
+        Box::pin(async move {
+            controls
+                .discarded
+                .lock()
+                .expect("discard map")
+                .insert(profile.profile_id);
+            if controls.hold.load(Ordering::SeqCst) {
+                controls.release.notified().await;
+            }
+            Ok(())
+        })
+    }
+    fn sync(
+        &self,
+        profile: AccountProfile,
+    ) -> BoxFuture<'static, Result<WorkspaceResults, Failure>> {
+        let controls = self.controls.clone();
+        Box::pin(async move { controls.snapshots.project(profile) })
+    }
+    fn snapshot<'a>(
+        &'a self,
+        request: PoolRequest<'a>,
+        refresh: bool,
+    ) -> BoxFuture<'a, Result<AccountPoolStatusSnapshot, Failure>> {
+        Box::pin(async move {
+            let probe = &self.controls.snapshots;
+            if refresh && probe.hold_refresh.swap(false, Ordering::SeqCst) {
+                probe.release_refresh.notified().await;
+            }
+            Ok(probe.sample(
+                request.scope.clone(),
+                refresh,
+                self.clock.utc_now().timestamp_millis(),
+            ))
+        })
+    }
+}
+
+#[path = "counting_lane_test.rs"]
+mod counting;
+
+struct Fixture {
+    account: AccountLink,
+    lane: CentralCallHandle,
+    clock: Arc<ManualClock>,
+    registration: AccountRegistration,
+    controls: Arc<Controls>,
+    public: String,
+    settlements: BTreeSet<CeremonyIdWire>,
+    _root: Arc<tempfile::TempDir>,
+    traffic: counting::Traffic,
+}
+impl Fixture {
+    async fn new() -> Self {
+        Self::open(
+            Arc::new(tempfile::tempdir().expect("root")),
+            Arc::new(Controls::default()),
+        )
+        .await
+    }
+
+    async fn open(root: Arc<tempfile::TempDir>, controls: Arc<Controls>) -> Self {
+        let clock = Arc::new(ManualClock::new(
+            "2030-01-01T00:00:00Z".parse().expect("clock"),
+        ));
+        let ports = Arc::new(Ports {
+            clock: clock.clone(),
+            store: AccountStore::open(&root.path().join("store.sqlite"))
+                .await
+                .expect("store"),
+            controls: controls.clone(),
+        });
+        let enrollment = WorkLinkEnrollment {
+            organization_id: ID.to_owned().try_into().expect("org"),
+            machine_id: ID.parse().expect("machine"),
+            enrollment_id: ID.to_owned().try_into().expect("enrollment"),
+        };
+        let lane = CentralCallHandle::default();
+        lane.open_fresh_link_for_test(clock.clone(), enrollment.clone())
+            .expect("registered");
+        let port = CentralWorkPort::for_registered_test_lane(
+            lane.clone(),
+            EnrollmentPair::new(
+                ID.parse().expect("org"),
+                "https://central.example/".parse().expect("url"),
+            )
+            .expect("pair"),
+            enrollment.machine_id.clone(),
+        );
+        let registration = AccountRegistration {
+            link: lane.registered_work_link().expect("link"),
+            target: HarnessMachineTarget {
+                machine_id: enrollment.machine_id.clone(),
+                organization_id: enrollment.organization_id,
+                enrollment_id: enrollment.enrollment_id,
+                router_run_id: ID.parse().expect("run"),
+            },
+        };
+        let key = MachineHandoffSigningKey::load_or_create(
+            &MemorySecretCustodyBackend::default(),
+            CustodyStoreId::generate(1).expect("store id"),
+        )
+        .expect("key");
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let public = STANDARD.encode(key.public_key_bytes());
+        let account = AccountLink::new(
+            ports,
+            AccountEnrollment {
+                machine: enrollment.machine_id,
+                owner: ID.parse().expect("owner"),
+                organization_id: ID.into(),
+                enrollment_id: ID.into(),
+            },
+            root.path().into(),
+            Arc::new(key),
+            clock.clone(),
+            entropy,
+        );
+        account.attach(port, CancellationToken::new());
+        account.registration(Some(registration.clone()));
+        let mut fixture = Self {
+            account,
+            lane,
+            clock,
+            registration,
+            controls,
+            public,
+            settlements: BTreeSet::new(),
+            _root: root,
+            traffic: Default::default(),
+        };
+        for _ in 0..10000 {
+            if fixture.account.0.ready.borrow().is_some() {
+                return fixture;
+            }
+            fixture.pump();
+            tokio::task::yield_now().await;
+        }
+        panic!("registration stalled")
+    }
+
+    fn pump(&mut self) -> Option<ReportMachineOnboardingChallenge> {
+        let mut challenge = None;
+        let attempt = self.registration.link.connection();
+        self.lane
+            .take_and_answer_next_for_test(attempt, self.clock.clone(), |call| {
+                macro_rules! accept {
+                    ($entry:expr, $rpc:ident) => {
+                        $rpc::reply(
+                            serde_json::from_value(json!({
+                                "target": $entry.target,
+                                "body": {"result": "accepted"}
+                            }))
+                            .expect("typed acceptance"),
+                        )
+                    };
+                }
+                match call {
+                    CentralCall::RegisterMachineHandoffKey(r) => {
+                        self.traffic.keys += 1;
+                        accept!(r, RegisterMachineHandoffKeyRpc)
+                    }
+                    CentralCall::PublishMachineHarnessSnapshot(r) => {
+                        self.traffic.snapshots.push(r.body.snapshot.clone());
+                        if std::mem::take(&mut self.traffic.drop_reply) {
+                            // The lane ignores a mismatched reply. This leaves the
+                            // flushed snapshot unanswered until its actual deadline.
+                            accept!(r, RegisterMachineHandoffKeyRpc)
+                        } else {
+                            accept!(r, PublishMachineHarnessSnapshotRpc)
+                        }
+                    }
+                    CentralCall::ReportWorkspaceExtensionProjection(r) => {
+                        self.traffic.reports.push(r.body.projection.clone());
+                        accept!(r, ReportWorkspaceExtensionProjectionRpc)
+                    }
+                    CentralCall::ReportMachineOnboardingChallenge(r) => {
+                        challenge = Some(r.body.clone());
+                        accept!(r, ReportMachineOnboardingChallengeRpc)
+                    }
+                    CentralCall::SettleMachineOnboardingCeremony(r) => {
+                        assert!(
+                            self.settlements.insert(r.body.ceremony_id.clone()),
+                            "duplicate settlement"
+                        );
+                        accept!(r, SettleMachineOnboardingCeremonyRpc)
+                    }
+                    _ => panic!("unexpected central call"),
+                }
+            });
+        challenge
+    }
+    fn target(&self) -> HarnessMachineTarget {
+        self.registration.target.clone()
+    }
+    fn begin(&self, n: u32) -> BeginMachineOnboarding {
+        BeginMachineOnboarding {
+            ceremony_id: format!("019f0000-0000-7000-8000-{n:012x}")
+                .try_into()
+                .expect("id"),
+            harness: HarnessAccountKindWire::Claude,
+            method: OnboardingMethodWire::SetupToken,
+            profile_label: format!("fixture-{n}").try_into().expect("label"),
+            target_profile_id: None,
+            expires_at_ms: crate::wire_mapping::time(self.account.0.now() + 10000).expect("time"),
+        }
+    }
+    async fn start(&mut self, n: u32) -> ReportMachineOnboardingChallenge {
+        self.start_request(self.begin(n)).await
+    }
+    async fn start_request(
+        &mut self,
+        request: BeginMachineOnboarding,
+    ) -> ReportMachineOnboardingChallenge {
+        assert!(matches!(
+            self.account.begin(self.target(), request.clone()).await,
+            Ok(BeginMachineOnboardingReply::Accepted {})
+        ));
+        assert!(matches!(
+            self.account.begin(self.target(), request).await,
+            Ok(BeginMachineOnboardingReply::Refused {
+                reason: BeginMachineOnboardingRefusal::CeremonyAlreadyActive {}
+            })
+        ));
+        for _ in 0..10000 {
+            if let Some(report) = self.pump() {
+                return report;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("missing sign-in challenge")
+    }
+    async fn stop(self) {
+        self.controls.hold.store(false, Ordering::SeqCst);
+        self.controls.release.notify_waiters();
+        self.account.shutdown().await;
+        assert_eq!(self.controls.live.load(Ordering::SeqCst), 0);
+        let saved = self
+            .account
+            .0
+            .accounts
+            .store()
+            .list_profiles(AccountHarnessKind::Claude)
+            .await
+            .expect("saved rows");
+        let discarded = self.controls.discarded.lock().expect("discard map");
+        assert!(saved.iter().all(|p| !discarded.contains(&p.profile_id)));
+    }
+}
+
+#[tokio::test]
+async fn replacement_does_not_wait_for_discard_and_invalidates_the_old_key() {
+    let mut f = Fixture::new().await;
+    let first = f.start(1).await;
+    let envelope = test_support::answer(&f.public, &first.challenge, "one-use")
+        .expect("seal")
+        .expect("envelope");
+    f.controls.hold.store(true, Ordering::SeqCst);
+    let before = f.clock.monotonic_now();
+    let second = f.start(2).await;
+    assert_eq!(before, f.clock.monotonic_now());
+    assert!(matches!(
+        f.account
+            .submit(f.target(), SubmitMachineOnboardingEnvelope { envelope })
+            .await,
+        Ok(SubmitMachineOnboardingEnvelopeReply::Refused {
+            reason: SubmitMachineOnboardingEnvelopeRefusal::CeremonyNotFound {}
+        })
+    ));
+    assert!(matches!(
+        f.account
+            .cancel(
+                f.target(),
+                CancelMachineOnboarding {
+                    ceremony_id: second.ceremony_id
+                }
+            )
+            .await,
+        Ok(CancelMachineOnboardingReply::Accepted {})
+    ));
+    f.stop().await;
+}
+
+#[test]
+fn generated_ceremonies_leave_no_child_or_discarded_saved_profile() {
+    use hegel::generators as gs;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let mut reached = BTreeSet::new();
+    hegel::Hegel::new(|case| {
+        let actions: Vec<_> = (0..case.draw(gs::integers::<u8>().min_value(2).max_value(10)))
+            .map(|_| case.draw(gs::integers::<u8>().max_value(5)))
+            .collect();
+        runtime.block_on(async {
+            let mut f = Fixture::new().await;
+            let mut challenge = f.start(1).await;
+            let mut serial = 1;
+            for action in actions {
+                reached.insert(action);
+                match action {
+                    0 => {
+                        let envelope =
+                            test_support::answer(&f.public, &challenge.challenge, "one-use")
+                                .expect("seal")
+                                .expect("envelope");
+                        let _ = f
+                            .account
+                            .submit(f.target(), SubmitMachineOnboardingEnvelope { envelope })
+                            .await;
+                    }
+                    1 => {
+                        let _ = f
+                            .account
+                            .cancel(
+                                f.target(),
+                                CancelMachineOnboarding {
+                                    ceremony_id: challenge.ceremony_id.clone(),
+                                },
+                            )
+                            .await;
+                    }
+                    2 => {
+                        serial += 1;
+                        let request = f.begin(serial);
+                        if matches!(
+                            f.account.begin(f.target(), request).await,
+                            Ok(BeginMachineOnboardingReply::Accepted {})
+                        ) {
+                            for _ in 0..10000 {
+                                if let Some(next) = f.pump() {
+                                    challenge = next;
+                                    break;
+                                }
+                                tokio::task::yield_now().await;
+                            }
+                        }
+                    }
+                    3 => f.clock.advance(Duration::from_secs(11)).expect("deadline"),
+                    4 => {
+                        f.controls.failed.store(true, Ordering::SeqCst);
+                        f.controls.release.notify_one();
+                    }
+                    _ => {
+                        f.account.registration(None);
+                        tokio::task::yield_now().await;
+                        f.account.registration(Some(f.registration.clone()));
+                    }
+                }
+                for _ in 0..8 {
+                    f.pump();
+                    tokio::task::yield_now().await;
+                }
+            }
+            f.stop().await;
+        });
+    })
+    .settings(hegel::Settings::new().test_cases(300))
+    .run();
+    assert_eq!(reached.len(), 6);
+}
+
+use restore::write_token;
+#[path = "ceremony_restore_test.rs"]
+mod restore;

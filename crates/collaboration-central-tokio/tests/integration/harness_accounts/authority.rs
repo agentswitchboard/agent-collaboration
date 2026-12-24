@@ -239,14 +239,13 @@ async fn bundle_revision_projection_and_corrupt_state() {
         .execute(&mut db)
         .await
         .unwrap();
-    assert!(matches!(
-        f.invoke::<WorkspaceExtensionsRpc>(&owner(), list())
-            .await
-            .unwrap(),
-        TypedCallResult::Refused {
-            reason: central_link_protocol::LinkCallRefusal::CentralFault
+    assert_eq!(
+        f.extensions(list()).await,
+        Projections {
+            projections: vec![],
+            next: None
         }
-    ));
+    );
     sqlx::query("UPDATE workspace_extension_bundles SET bundle_json='{}'")
         .execute(&mut db)
         .await
@@ -263,4 +262,64 @@ async fn bundle_revision_projection_and_corrupt_state() {
         }
     ));
     f.close().await;
+}
+
+#[tokio::test]
+async fn projection_pages_skip_damage_without_stopping_or_repeating() {
+    use HarnessAccountKindWire::{Antigravity, Claude, Codex, Cursor, Grok};
+    for damaged in [Antigravity, Codex, Grok] {
+        let f = Fixture::new().await;
+        assert!(matches!(
+            f.extensions(upsert(None)).await,
+            WorkspaceExtensionsReply::Bundle { .. }
+        ));
+        let mut sync = sync_request();
+        let WorkspaceExtensionsOp::TriggerSync { harness, .. } = &mut sync else {
+            panic!()
+        };
+        *harness = None;
+        assert_eq!(
+            f.extensions(sync).await,
+            WorkspaceExtensionsReply::SyncRequested {}
+        );
+        let tag = serde_json::to_value(damaged).unwrap();
+        let result =
+            sqlx::query("UPDATE workspace_extension_projections SET state='bad' WHERE harness=?")
+                .bind(tag.as_str().unwrap())
+                .execute(&mut f.db("workspace").await)
+                .await
+                .unwrap();
+        assert_eq!(result.rows_affected(), 1);
+        let expected = [Antigravity, Claude, Codex, Cursor, Grok]
+            .into_iter()
+            .filter(|kind| *kind != damaged)
+            .collect::<Vec<_>>();
+        for machine_id in [None, Some(target().machine_id)] {
+            let mut after = None;
+            for (index, kind) in expected.iter().enumerate() {
+                let page = f
+                    .extensions(WorkspaceExtensionsOp::ListProjections {
+                        workspace_id: id(6).parse().unwrap(),
+                        machine_id: machine_id.clone(),
+                        after,
+                        limit: 1u16.try_into().unwrap(),
+                    })
+                    .await;
+                let WorkspaceExtensionsReply::Projections { projections, next } = page else {
+                    panic!("expected projections")
+                };
+                let [row] = projections.as_slice() else {
+                    panic!("expected one readable projection")
+                };
+                assert_eq!(row.harness, *kind);
+                assert_eq!(next.is_some(), index + 1 < expected.len());
+                if let Some(cursor) = &next {
+                    assert_eq!(cursor.machine_id, row.machine_id);
+                    assert_eq!(cursor.harness, row.harness);
+                }
+                after = next;
+            }
+        }
+        f.close().await;
+    }
 }

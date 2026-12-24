@@ -273,14 +273,8 @@ async fn native_account_ports_negotiate_and_preserve_direct_launch() {
         );
         assert!(quota.windows.is_empty() && quota.buckets["model"].exhausted());
         let ceremony = CeremonyId::new_v7(1, [2; 10]);
-        assert!(matches!(
-            adapter
-                .begin_onboarding(&account, ceremony, OnboardingMethod::NativeApiKey)
-                .await,
-            Err(AdapterPortError::NotSupported)
-        ));
         let challenge = adapter
-            .begin_onboarding(&account, ceremony, OnboardingMethod::DeviceCode)
+            .begin_device_login(&account, ceremony)
             .await
             .unwrap();
         let OnboardingChallenge::DeviceCode {
@@ -471,7 +465,6 @@ async fn api_key_login_requires_native_ack_and_matching_private_auth_file() {
         false,
         Duration::from_secs(600),
     );
-    let ceremony = CeremonyId::new_v7(1, [2; 10]);
     assert!(
         adapter
             .onboarding_methods()
@@ -479,19 +472,6 @@ async fn api_key_login_requires_native_ack_and_matching_private_auth_file() {
             .unwrap()
             .contains(&OnboardingMethod::NativeApiKey)
     );
-    assert!(matches!(
-        adapter
-            .begin_onboarding(&account, ceremony, OnboardingMethod::NativeApiKey)
-            .await
-            .unwrap(),
-        OnboardingChallenge::LocalCliInstruction { .. }
-    ));
-    assert!(matches!(
-        adapter
-            .begin_onboarding(&account, ceremony, OnboardingMethod::DeviceCode)
-            .await,
-        Err(AdapterPortError::NotSupported)
-    ));
     assert_eq!(
         adapter.probe_quota(&account).await,
         Err(AdapterPortError::NotSupported)

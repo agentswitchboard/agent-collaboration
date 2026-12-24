@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+mod organization_accounts;
+mod released_store;
+
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
     HarnessAuthMethod, LocalPrincipalDigest, ObservationId, ProfileAdminStatus, ProfileLabel,
@@ -114,7 +117,10 @@ async fn invalid_rows_fail_closed_and_profiles_cannot_change_owners() {
     assert!(store.save_profile(&row).await.is_err());
     row.label = ProfileLabel::try_from("another".to_owned()).unwrap();
     store.save_profile(&row).await.unwrap();
-    assert_eq!(store.load_profile(row.profile_id).await.unwrap(), Some(row));
+    assert_eq!(
+        store.load_profile(row.profile_id).await.unwrap().as_ref(),
+        Some(&row)
+    );
     let mut raw = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
         .await
         .unwrap();
@@ -142,15 +148,13 @@ async fn invalid_rows_fail_closed_and_profiles_cannot_change_owners() {
             .await
             .unwrap();
         assert!(store.load_profile(id).await.is_err(), "{column}");
-        if column != "harness" {
-            assert!(
-                store
-                    .list_profiles(AccountHarnessKind::Codex)
-                    .await
-                    .is_err(),
-                "{column}"
-            );
-        }
+        let readable = store
+            .list_profiles(AccountHarnessKind::Codex)
+            .await
+            .unwrap();
+        assert_eq!(readable.as_slice(), std::slice::from_ref(&row), "{column}");
+        let inventory = store.account_inventory(None).await.unwrap();
+        assert_eq!(inventory.unreadable_ids, [String::from(id)], "{column}");
         sqlx::query(sqlx::AssertSqlSafe(update))
             .bind(good)
             .bind(String::from(id))
@@ -403,8 +407,8 @@ async fn credit_policy_default_and_invalid_tags_are_decided_on_read() {
         .unwrap();
     let row = profile();
     let key = String::from(row.profile_id);
-    sqlx::query("INSERT INTO account_profiles (id,harness,label,auth_method,owner_person_id,admin_status,created_at,updated_at)
-VALUES (?,'codex','fixture','oauth',?,'enabled',1,1)")
+    sqlx::query("INSERT INTO account_profiles (id,harness,label,owner_person_id,admin_status,created_at,updated_at)
+VALUES (?,'codex','fixture',?,'enabled',1,1)")
 .bind(&key).bind(String::from(AccountProfileId::new_v7(1,[3;10]))).execute(&mut db).await.unwrap();
     assert_eq!(
         store
@@ -436,7 +440,21 @@ VALUES (?,'codex','fixture','oauth',?,'enabled',1,1)")
             reopened.load_profile(row.profile_id).await,
             Err(Unavailable)
         );
-        assert_eq!(reopened.list_profiles(row.harness).await, Err(Unavailable));
+        assert!(
+            reopened
+                .list_profiles(row.harness)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            reopened
+                .account_inventory(Some(row.harness))
+                .await
+                .unwrap()
+                .unreadable_ids,
+            [key.clone()]
+        );
     }
 }
 
@@ -509,7 +527,7 @@ async fn independent_policy_principal_and_workspace_writes_survive_reopen() {
         .await
         .unwrap();
     store.set_profile_policy(id, None, None, 4).await.unwrap();
-    let saved = store.load_profile(id).await.unwrap().unwrap();
+    let mut saved = store.load_profile(id).await.unwrap().unwrap();
     assert_eq!(saved.weekly_quota_floor_bps, Some(floor));
     assert_eq!(saved.credit_usage_policy, CreditUsagePolicy::Allow);
     assert_eq!(saved.principal_slot_id, Some(slot));
@@ -549,6 +567,18 @@ async fn independent_policy_principal_and_workspace_writes_survive_reopen() {
         None
     );
     let rows = store.list_projections(p.harness).await.unwrap();
+    saved.weekly_quota_floor_bps = None;
+    saved.updated_at_ms = 5;
+    assert_eq!(store.list_profiles(p.harness).await.unwrap(), [saved]);
+    for (row, seed) in rows.iter().zip([1, 2]) {
+        assert_eq!(row.profile_id, id);
+        assert_eq!(
+            row.workspace_id.as_str(),
+            String::from(AccountProfileId::new_v7(1, [seed; 10]))
+        );
+        assert_eq!(row.report.state, ProjectionState::Projected);
+        assert_eq!(row.report.observed_digest, Some("a".repeat(128)));
+    }
     assert_eq!(
         rows.iter().map(|r| r.report.revision).collect::<Vec<_>>(),
         [2, 1]

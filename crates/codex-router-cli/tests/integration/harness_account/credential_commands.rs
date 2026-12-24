@@ -14,10 +14,15 @@ const CANARY: &str = "synthetic-stdin-credential";
 
 struct AccountCli(tempfile::TempDir);
 
+#[expect(
+    clippy::expect_used,
+    reason = "a missing fixture prerequisite must fail the test"
+)]
 impl AccountCli {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = tempfile::tempdir().expect("allocate isolated CLI home");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))
+            .expect("secure CLI home");
         Self(dir)
     }
 
@@ -42,9 +47,13 @@ impl AccountCli {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .unwrap();
-        let write = child.stdin.take().unwrap().write_all(input.as_bytes());
-        let output = child.wait_with_output().unwrap();
+            .expect("start fixture CLI");
+        let write = child
+            .stdin
+            .take()
+            .expect("piped CLI stdin")
+            .write_all(input.as_bytes());
+        let output = child.wait_with_output().expect("collect CLI result");
         if let Err(error) = write {
             // A wrong-harness refusal may close stdin before reading anything.
             assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
@@ -66,7 +75,7 @@ impl AccountCli {
             "{args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        serde_json::from_slice(&output.stdout).unwrap()
+        serde_json::from_slice(&output.stdout).expect("decode fixture JSON")
     }
 
     fn refused(&self, args: &[&str], input: &str) {
@@ -81,9 +90,15 @@ impl AccountCli {
             args.extend(["--auth-method", method]);
         }
         let profile = self.success(&args, "");
-        assert_eq!(profile["owner_person_id"], OWNER);
-        assert_eq!(profile["label"], label);
-        assert_eq!(profile["admin_status"], "Enabled");
+        assert_eq!(
+            profile.get("owner_person_id").and_then(Value::as_str),
+            Some(OWNER)
+        );
+        assert_eq!(profile.get("label").and_then(Value::as_str), Some(label));
+        assert_eq!(
+            profile.get("admin_status").and_then(Value::as_str),
+            Some("Enabled")
+        );
         assert!(profile.get("local_principal_digest").is_none());
         profile
     }
@@ -240,6 +255,10 @@ fn sealing_writes_only_the_selected_profile_and_refusals_preserve_existing_recor
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a missing fixture prerequisite must fail the test"
+)]
 fn fake_codex(root: &Path, profile_id: &str, outcome: &str) -> PathBuf {
     let executable = root.join("codex-fixture.ts");
     let script = r#"
@@ -276,12 +295,17 @@ if (mode === "failed") {
     let source = script
         .replace("PROFILE_ID", &json!(profile_id).to_string())
         .replace("OUTCOME", &json!(outcome).to_string());
-    let node = node_test_fixture::node_executable().unwrap();
-    fs::write(&executable, format!("#!{}{source}", node.display())).unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let node = node_test_fixture::node_executable().expect("locate fixture Node");
+    fs::write(&executable, format!("#!{}{source}", node.display())).expect("write fixture");
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))
+        .expect("mark fixture executable");
     executable
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a missing fixture prerequisite must fail the test"
+)]
 fn key_login<'a>(id: &'a str, executable: &'a Path) -> [&'a str; 7] {
     [
         "codex",
@@ -290,7 +314,7 @@ fn key_login<'a>(id: &'a str, executable: &'a Path) -> [&'a str; 7] {
         id,
         "--with-api-key",
         "--codex-executable",
-        executable.to_str().unwrap(),
+        executable.to_str().expect("UTF-8 executable"),
     ]
 }
 

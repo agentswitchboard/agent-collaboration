@@ -28,6 +28,12 @@ pub enum AccountStoreError {
     Maintenance(#[from] sqlite_storage_maintenance::SqliteStorageMaintenanceError),
 }
 
+/// A local listing can explain omissions without exposing database rows on the wire.
+pub struct AccountInventory {
+    pub profiles: Vec<switchboard_account_contracts::AccountProfile>,
+    pub unreadable_ids: Vec<String>,
+}
+
 pub struct AccountStore {
     connection: Mutex<SqliteConnection>,
 }

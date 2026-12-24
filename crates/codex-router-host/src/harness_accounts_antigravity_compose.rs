@@ -18,7 +18,7 @@ pub(crate) type AntigravityAdapter = AntigravityAccountAdapter<NativeAntigravity
 pub(crate) type AntigravityCoordinator = AntigravitySessionCoordinator<NativeAntigravityCli>;
 
 /// The Host's runtime clock behind the adapter's chrono-free clock port.
-struct RuntimeClockPort(Arc<dyn RuntimeClock>);
+pub(crate) struct RuntimeClockPort(pub(crate) Arc<dyn RuntimeClock>);
 impl AntigravityClock for RuntimeClockPort {
     fn now_ms(&self) -> i64 {
         self.0.utc_now().timestamp_millis()

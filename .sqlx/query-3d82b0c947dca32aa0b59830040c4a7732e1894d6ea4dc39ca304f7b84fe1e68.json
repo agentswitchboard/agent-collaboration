@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE account_profiles SET weekly_quota_floor_bps=?, updated_at=?\n                 WHERE id=? AND owner_person_id IS NOT NULL AND updated_at<=?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "3d82b0c947dca32aa0b59830040c4a7732e1894d6ea4dc39ca304f7b84fe1e68"
+}

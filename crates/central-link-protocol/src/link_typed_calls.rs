@@ -176,6 +176,10 @@ pub trait CentralLinkRpc: Rpc + registration::Central {
 
 /// A marker explicitly registered for calls from Central to a Mac.
 pub trait MacLinkRpc: Rpc + registration::Mac {
+    /// Pair a typed answer with the exact target received by the Mac.
+    fn reply_to(target: Self::Target, body: Self::Reply) -> MacCallReply {
+        Self::reply(Envelope { target, body })
+    }
     fn request(envelope: Envelope<Self::Target, Self::Request>) -> MacCall;
     fn reply(envelope: Envelope<Self::Target, Self::Reply>) -> MacCallReply;
     fn take_reply(reply: MacCallReply) -> Option<Envelope<Self::Target, Self::Reply>>;

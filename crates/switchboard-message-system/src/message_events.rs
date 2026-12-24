@@ -31,6 +31,7 @@ pub struct MessageSystemEvents {
     pub(crate) session_proofs: Option<Arc<dyn RequestSessionProofProvider>>,
     pub(crate) schedule_executor: Option<Arc<dyn ScheduleRunExecutionPort>>,
     pub(crate) approval_link: Option<ApprovalLinkBridge>,
+    pub(crate) harness_accounts: Option<Arc<dyn crate::harness_accounts::HarnessAccountCallPort>>,
     pub(crate) remote_create_executor: Option<Arc<dyn RemoteCreateExecutionPort>>,
     pub(crate) approval_notice_delivery: Option<Arc<dyn ApprovalNoticeDeliveryPort>>,
     pub(crate) session_admission_approved: Option<Arc<dyn SessionAdmissionApprovedPort>>,
@@ -53,6 +54,7 @@ impl MessageSystemEvents {
             session_proofs: None,
             schedule_executor: None,
             approval_link: None,
+            harness_accounts: None,
             remote_create_executor: None,
             approval_notice_delivery: None,
             session_admission_approved: None,
@@ -121,6 +123,15 @@ impl MessageSystemEvents {
     #[must_use]
     pub fn with_approval_link(mut self, bridge: ApprovalLinkBridge) -> Self {
         self.approval_link = Some(bridge);
+        self
+    }
+
+    #[must_use]
+    pub fn with_harness_accounts(
+        mut self,
+        port: Arc<dyn crate::harness_accounts::HarnessAccountCallPort>,
+    ) -> Self {
+        self.harness_accounts = Some(port);
         self
     }
 

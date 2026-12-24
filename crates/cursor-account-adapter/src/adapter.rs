@@ -5,9 +5,9 @@ use crate::{
 use router_clock::RuntimeClock;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfile, AdapterPortError, AuthProbeResult, CeremonyId, DoorEpoch,
-    HarnessAccountAdapter, HarnessAuthMethod, LaunchMode, OnboardingChallenge, OnboardingMethod,
-    PersonId, ProfileQuotaHealth, ProjectionReport, ProviderPolicyDescriptor,
+    AccountHarnessKind, AccountProfile, AdapterPortError, AuthProbeResult, DoorEpoch,
+    HarnessAccountAdapter, HarnessAuthMethod, LaunchMode, OnboardingMethod, PersonId,
+    ProfileQuotaHealth, ProjectionReport, ProviderPolicyDescriptor,
 };
 use switchboard_credential_custody::{
     HarnessToken, HarnessTokenContext, HarnessTokenSealer, SecretCustodyBackend,
@@ -162,33 +162,6 @@ impl<C: CursorCliPort> HarnessAccountAdapter for CursorAccountAdapter<C> {
     }
     async fn onboarding_methods(&self) -> Result<Vec<OnboardingMethod>, AdapterPortError> {
         Ok(vec![OnboardingMethod::BrowserCodePaste])
-    }
-    async fn begin_onboarding(
-        &self,
-        p: &AccountProfile,
-        _ceremony: CeremonyId,
-        method: OnboardingMethod,
-    ) -> Result<OnboardingChallenge, AdapterPortError> {
-        if method != OnboardingMethod::BrowserCodePaste {
-            return Err(AdapterPortError::NotSupported);
-        }
-        if self.onboarding_requester.as_ref() != Some(&p.owner_person_id)
-            || p.harness != self.harness_kind()
-            || p.auth_method != HarnessAuthMethod::OAuth
-        {
-            return Err(Error::OutsideScope.into());
-        }
-        let (home, _lock) = self.homes.lock_home(p)?;
-        router_clock::timeout(
-            self.clock.as_ref(),
-            Duration::from_secs(900),
-            self.cli.start_login(&home, &self.executable),
-        )
-        .await
-        .map_err(|_| AdapterPortError::Unavailable)??;
-        Ok(OnboardingChallenge::LocalCliInstruction {
-            command_hint: "Check the isolated Cursor login status".into(),
-        })
     }
     async fn probe_auth(&self, p: &AccountProfile) -> Result<AuthProbeResult, AdapterPortError> {
         self.probe_with_executable(p, &self.executable).await

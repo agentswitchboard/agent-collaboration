@@ -46,6 +46,7 @@ pub(crate) async fn inert_connection() -> ConnectionTo<Agent> {
 
 pub(crate) fn configuration() -> OwnerOpenConfiguration {
     OwnerOpenConfiguration {
+        command_sink: None,
         behavior: Arc::new(ConnectionCatalogueBehavior),
         capabilities: Default::default(),
         mcp_servers: crate::mcp_http_server::RouterMcpServers::default(),

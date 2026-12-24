@@ -235,10 +235,6 @@ impl HarnessTokenSealer {
     }
 }
 
-#[cfg(test)]
-#[path = "typed_sealers_test.rs"]
-mod tests;
-
 pub struct SealedTokenRestore {
     account: CustodyAccountKey,
     previous: Option<Zeroizing<Vec<u8>>>,
@@ -283,3 +279,7 @@ impl Drop for SealedTokenRestore {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "typed_sealers_test.rs"]
+mod tests;

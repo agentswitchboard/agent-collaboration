@@ -168,12 +168,21 @@ impl AccountAdapterRegistry for HostAccountAdapterRegistry {
     }
 }
 
+type CreationObserver = Box<dyn Fn(&SessionRef) + Send + Sync>;
+
 pub struct HarnessAccountsRuntime<R = HostAccountAdapterRegistry, H = Hooks> {
     pub(crate) grok: Arc<GrokSessionCoordinator>,
     pub(crate) cursor: Arc<CursorSessionCoordinator>,
     controller: AccountController<AccountStore, ProviderSessionAccountPinStore, H, R>,
     pub(crate) pins: ProviderSessionAccountPinStore,
-    homes: CodexHomeManager,
+    pub(crate) homes: CodexHomeManager,
+    pub(crate) codex_login_executable: PathBuf,
+    #[cfg(feature = "runtime-test-support")]
+    pub(crate) wait_for_unplaced_commands: std::sync::OnceLock<tokio::sync::Notify>,
+    pub(crate) creation_settled: std::sync::OnceLock<CreationObserver>,
+    pub(crate) link_custody: crate::harness_accounts_startup::HarnessTokenCustody,
+    pub(crate) account_link:
+        std::sync::OnceLock<std::sync::Weak<switchboard_harness_account_link::AccountLink>>,
     adapter: Arc<Adapter>,
     pub(crate) lifecycle: Arc<Mutex<AppServerLifecycleOwner>>,
     pub(crate) claude: Arc<ClaudeCoordinator>,
@@ -304,6 +313,15 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         );
         Ok(Self {
             controller,
+            codex_login_executable: codex_native_integration::CodexPaths::from_codex_home(
+                default_home.to_owned(),
+            )
+            .managed_executable(),
+            #[cfg(feature = "runtime-test-support")]
+            wait_for_unplaced_commands: std::sync::OnceLock::new(),
+            creation_settled: std::sync::OnceLock::new(),
+            link_custody: custody,
+            account_link: std::sync::OnceLock::new(),
             grok,
             cursor,
             pins,
@@ -313,6 +331,12 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             claude,
             antigravity,
         })
+    }
+
+    #[cfg(feature = "runtime-test-support")]
+    pub fn hold_create_until_commands_for_test(&self) {
+        self.wait_for_unplaced_commands
+            .get_or_init(tokio::sync::Notify::new);
     }
 
     #[cfg(feature = "runtime-test-support")]
@@ -503,7 +527,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
     }
 }
 
-fn entropy() -> Result<[u8; 10], AdapterPortError> {
+pub(crate) fn entropy() -> Result<[u8; 10], AdapterPortError> {
     let mut bytes = [0; 10];
     getrandom::fill(&mut bytes).map_err(|_| AdapterPortError::Unavailable)?;
     Ok(bytes)

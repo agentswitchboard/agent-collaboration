@@ -134,11 +134,20 @@ impl ClaudeManagedAccounts for ClaudeManagedWorkers {
         pending: PendingSessionReservation,
     ) -> ClaudePoolFuture<'a, ReservationGuard> {
         Box::pin(async move {
+            #[cfg(feature = "runtime-test-support")]
+            if let Some(gate) = self.accounts.wait_for_unplaced_commands.get() {
+                gate.notified().await;
+            }
             self.accounts
                 .pin_created_claude_session(&self.owner, session, epoch, pending)
                 .await
                 .map_err(refused)
         })
+    }
+    fn create_settled(&self, session: &SessionRef) {
+        if let Some(notify) = self.accounts.creation_settled.get() {
+            notify(session);
+        }
     }
     fn acquire_pinned<'a>(
         &'a self,

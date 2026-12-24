@@ -7,8 +7,8 @@ use router_clock::RuntimeClock;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AdapterPortError, AuthProbeResult, CeremonyId, DoorEpoch,
-    HarnessAccountAdapter, HarnessAuthMethod, LaunchMode, LocalPrincipalDigest,
-    OnboardingChallenge, OnboardingMethod, PersonId, ProfileQuotaHealth, ProviderPolicyDescriptor,
+    HarnessAccountAdapter, HarnessAuthMethod, LaunchMode, OnboardingChallenge, OnboardingMethod,
+    PersonId, ProfileQuotaHealth, ProviderPolicyDescriptor,
 };
 use vendor_protocol::codex::{
     Account, ApiKeyLoginAccountParams, ChatgptDeviceCodeLoginAccountParams, LoginAccountParams,
@@ -159,28 +159,6 @@ impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C
             OnboardingMethod::NativeApiKey,
         ]))
     }
-    async fn begin_onboarding(
-        &self,
-        profile: &AccountProfile,
-        ceremony: CeremonyId,
-        method: OnboardingMethod,
-    ) -> Result<OnboardingChallenge, AdapterPortError> {
-        if method == OnboardingMethod::DeviceCode {
-            return self
-                .begin_device_login(profile, ceremony)
-                .await
-                .map_err(Into::into);
-        }
-        if method != OnboardingMethod::NativeApiKey
-            || profile.auth_method != HarnessAuthMethod::ApiKey
-        {
-            return Err(AdapterPortError::NotSupported);
-        }
-        let home = self.prepare(profile).await?;
-        Ok(OnboardingChallenge::LocalCliInstruction {
-            command_hint: crate::launch_spec::api_key_login_hint(&home.root_dir, &self.executable)?,
-        })
-    }
     async fn probe_auth(
         &self,
         profile: &AccountProfile,
@@ -206,11 +184,7 @@ impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C
         }
         verify_api_key_file(home.root_dir.join("auth.json"), None).await?;
         // Codex supplies no user ID for API keys. Rotation keeps the same profile identity.
-        let local_digest = LocalPrincipalDigest::try_from(format!(
-            "codex-api-key:{}",
-            String::from(profile.profile_id)
-        ))
-        .map_err(|_| AdapterPortError::Unavailable)?;
+        let local_digest = CodexHomeManager::api_key_principal(profile.profile_id)?;
         if let Some(expected) = expected
             && expected != &local_digest
         {

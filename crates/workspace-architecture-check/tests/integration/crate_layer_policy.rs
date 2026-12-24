@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{controller_boundary_policy, session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 81] = [
+const LAYER_POLICY: [(&str, &[&str]); 82] = [
     (
         controller_boundary_policy::CONTROLLER,
         controller_boundary_policy::NORMAL,
@@ -551,8 +551,25 @@ const LAYER_POLICY: [(&str, &[&str]); 81] = [
         ],
     ),
     (
+        "switchboard-harness-account-link",
+        &[
+            "central-link-protocol",
+            "fleet-identity-protocol",
+            "router-clock",
+            "state-machine-core",
+            "switchboard-account-contracts",
+            "switchboard-account-controller",
+            "switchboard-account-machines",
+            "switchboard-account-store",
+            "switchboard-credential-custody",
+            "switchboard-message-system",
+            "workspace-ids",
+        ],
+    ),
+    (
         "codex-router-host",
         &[
+            "switchboard-harness-account-link",
             controller_boundary_policy::CONTROLLER,
             workspace_boundaries::HARNESS_SHARED_MECHANICS.0,
             session_owner_layers::SESSION_STORE_CONTRACTS.0,

@@ -28,6 +28,8 @@ pub(super) struct StartupAccountInputs<'a> {
     /// The executables the boot Claude and Cursor workers bind: account sign-in
     /// probes run the same ones.
     pub(super) cli: crate::HarnessCliPaths,
+    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+    pub(super) account_executables: Option<(std::path::PathBuf, std::path::PathBuf)>,
     /// An isolated fixture's stand-in machine and owner when this Mac is not
     /// enrolled; `None` outside fixtures without session authentication.
     pub(super) unenrolled_fixture: Option<(MachineId, Option<PersonId>)>,
@@ -69,15 +71,52 @@ pub(super) async fn compose_startup_accounts(
         machine,
     );
     let notices = Arc::new(StartupNoticeBridge::default());
+    let cli = inputs.cli;
+    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+    let cli = if let Some((claude, _)) = &inputs.account_executables {
+        crate::HarnessCliPaths {
+            claude: Some(claude.clone()),
+            ..cli
+        }
+    } else {
+        cli
+    };
     let runtime = crate::harness_accounts_composition::compose_host_accounts(
         inputs.root,
         inputs.codex_home,
         inputs.clock,
         pins,
         notices.clone(),
-        inputs.cli,
+        cli,
     )
     .await?;
+    let store = runtime.controller().store();
+    let organization_accounts = store
+        .count_organization_accounts(None)
+        .await
+        .map_err(io::Error::other)?;
+    if organization_accounts > 0 {
+        tracing::info!(
+            organization_accounts,
+            "Organization accounts are kept on this Mac but unused because Switchboard has no organization accounts"
+        );
+    }
+    let unreadable = store
+        .account_inventory(None)
+        .await
+        .map_err(io::Error::other)?
+        .unreadable_ids;
+    if !unreadable.is_empty() {
+        tracing::warn!(count = unreadable.len(), ids = ?unreadable, "Unreadable account records on this Mac are unused");
+    }
+    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+    if let Some((_, agy)) = inputs.account_executables {
+        runtime
+            .antigravity
+            .adapter()
+            .bind_provider_executable(agy)
+            .map_err(io::Error::other)?;
+    }
     Ok(StartupAccounts {
         runtime,
         notices,
