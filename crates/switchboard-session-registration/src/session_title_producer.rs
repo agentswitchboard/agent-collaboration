@@ -19,6 +19,12 @@
 //! the background; the publisher's durable record of the owed title is what
 //! survives a restart.
 //!
+//! A person's rename outranks the harness (`N4`): once the Router has offered its own title
+//! for a session, no provider title for it is taken. A lane cannot know of a rename made
+//! before this Router run, so before it sends a provider title it asks
+//! [`ManualTitleOwnership`]. While that record cannot be read the lane holds the title and
+//! asks again on the injected clock; it never sends a title it could not check.
+//!
 //! A lane ends, and its entry in the registration's lane table goes with it,
 //! as soon as Central has settled the newest title it was given; so does it
 //! when the session's registration ends (the registration retires the lane),
@@ -29,11 +35,13 @@
 //! has passed with its own, and the lane reissues past it.
 
 use super::{CALL_BUDGET, LIVE_REGISTRATION_RETRY, ProviderSessionRegistration};
-use crate::session_title_lanes::{LaneId, OfferedTitle, OpenedLane};
+use crate::manual_title_ownership::{ManualTitleCheckError, ManualTitleOwnership};
+use crate::session_title_lanes::{LaneId, OfferedTitle, OpenedLane, TitleOrigin};
 use crate::session_title_projection::{SessionTitleProjection, TitleUpdateSettlement};
 use crate::session_title_settlement::RouterTitlePublishError;
 use collaboration_protocol::SessionRef;
 use fleet_identity_protocol::{AttachmentGeneration, SessionTitle, SessionTitleError};
+use std::sync::Arc;
 use switchboard_session_store::ProviderRegistrationState;
 use tokio::sync::watch;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -45,6 +53,8 @@ pub struct SessionTitleProducer {
     registration: ProviderSessionRegistration,
     tasks: TaskTracker,
     stopped: CancellationToken,
+    /// `None` where the Router keeps no titles of its own, so none can be renamed.
+    renames: Option<Arc<dyn ManualTitleOwnership>>,
 }
 
 /// Why a provider title was not taken for projection.
@@ -107,11 +117,21 @@ impl SessionTitleProducer {
             registration,
             tasks,
             stopped,
+            renames: None,
         }
     }
 
+    /// Asks `renames` before sending a provider title, so a rename made before
+    /// this Router run still outranks it.
+    #[must_use]
+    pub fn with_manual_title_ownership(mut self, renames: Arc<dyn ManualTitleOwnership>) -> Self {
+        self.renames = Some(renames);
+        self
+    }
+
     /// The harness gave `target` the title `title` (`None` when it cleared
-    /// it). Never waits, so a caller may hold its own locks.
+    /// it). Never waits, so a caller may hold its own locks. A session a person
+    /// renamed through the Router keeps that name, and the title is dropped.
     ///
     /// # Errors
     ///
@@ -180,10 +200,18 @@ impl SessionTitleProducer {
     /// Runs a newly opened lane for `target` until it ends, then forgets it.
     fn run_lane(&self, target: &SessionRef, lane: OpenedLane) {
         let registration = self.registration.clone();
+        let renames = self.renames.clone();
         let target = target.clone();
         self.tasks.spawn(async move {
-            let why =
-                project_titles(&registration, &target, lane.id, lane.titles, &lane.retired).await;
+            let why = project_titles(
+                &registration,
+                renames.as_deref(),
+                &target,
+                lane.id,
+                lane.titles,
+                &lane.retired,
+            )
+            .await;
             registration.title_lanes.finish(&target, lane.id, why);
         });
     }
@@ -203,6 +231,53 @@ impl SessionTitleProducer {
     }
 }
 
+/// What a lane does with a title it read.
+enum TitleAdmission {
+    /// Project it to Central.
+    Send,
+    /// A person renamed the session through the Router: drop the provider's title.
+    Outranked,
+    /// Who names the session could not be read: keep the title and ask again.
+    Hold,
+}
+
+/// Whether a title from `origin` may name `target` at Central now.
+async fn admit_title(
+    renames: Option<&dyn ManualTitleOwnership>,
+    target: &SessionRef,
+    origin: TitleOrigin,
+) -> TitleAdmission {
+    match (origin, renames) {
+        (TitleOrigin::Router, _) | (TitleOrigin::Provider, None) => TitleAdmission::Send,
+        (TitleOrigin::Provider, Some(renames)) => match renames.has_manual_title(target).await {
+            Ok(false) => TitleAdmission::Send,
+            Ok(true) => TitleAdmission::Outranked,
+            Err(ManualTitleCheckError::Unavailable) => TitleAdmission::Hold,
+        },
+    }
+}
+
+/// While who names the session cannot be read, wait before asking again: a
+/// newer title, or [`LIVE_REGISTRATION_RETRY`] passing. An error when the lane must
+/// end instead, saying why.
+async fn await_owner_retry(
+    registration: &ProviderSessionRegistration,
+    titles: &mut watch::Receiver<OfferedTitle>,
+    stopped: &CancellationToken,
+) -> Result<(), RouterTitlePublishError> {
+    let retry = registration
+        .clock
+        .monotonic_now()
+        .after(LIVE_REGISTRATION_RETRY);
+    tokio::select! {
+        biased;
+        () = stopped.cancelled() => Err(RouterTitlePublishError::ProducerStopped),
+        // An error: the lane was retired and its sender dropped.
+        changed = titles.changed() => changed.map_err(|_| RouterTitlePublishError::RegistrationEnded),
+        () = registration.clock.sleep_until(retry) => Ok(()),
+    }
+}
+
 /// One session's lane: number each newest title, send it, and settle
 /// Central's answer, telling the title's publishers. Returns once Central has
 /// settled the newest title and no newer one is waiting, or when the
@@ -212,6 +287,7 @@ impl SessionTitleProducer {
 /// the work link is gone for good. Returns why, for publishers still waiting.
 async fn project_titles(
     registration: &ProviderSessionRegistration,
+    renames: Option<&dyn ManualTitleOwnership>,
     target: &SessionRef,
     lane: LaneId,
     mut titles: watch::Receiver<OfferedTitle>,
@@ -233,16 +309,43 @@ async fn project_titles(
     // The newest offer this lane has read; every update it sends carries
     // that offer's title, so Central's answer settles every offer up to it.
     let mut last_read = first.offer;
-    let mut pending = projection.observe(first.title);
+    // A title read from the lane and not yet admitted to the projection.
+    let mut unread = Some(first);
+    let mut pending = None;
     // Whether Central stores the newest title this lane has read.
     let mut central_has_newest = false;
     loop {
         if titles.has_changed().unwrap_or(false) {
-            let offered = titles.borrow_and_update().clone();
+            unread = Some(titles.borrow_and_update().clone());
+        }
+        if let Some(offered) = unread.take() {
             last_read = offered.offer;
-            if let Some(newer) = projection.observe(offered.title) {
-                pending = Some(newer);
-                central_has_newest = false;
+            let admission = tokio::select! {
+                biased;
+                () = stopped.cancelled() => return RouterTitlePublishError::ProducerStopped,
+                admission = admit_title(renames, target, offered.origin) => admission,
+            };
+            match admission {
+                TitleAdmission::Send => {
+                    if let Some(newer) = projection.observe(offered.title) {
+                        pending = Some(newer);
+                        central_has_newest = false;
+                    }
+                }
+                TitleAdmission::Outranked => {
+                    // Send nothing the provider gave, and leave below unless a
+                    // rename reached the lane while the record was read.
+                    lanes.mark_manual_owned(target, lane);
+                    pending = None;
+                    central_has_newest = false;
+                }
+                TitleAdmission::Hold => {
+                    if let Err(why) = await_owner_retry(registration, &mut titles, stopped).await {
+                        return why;
+                    }
+                    unread = Some(titles.borrow_and_update().clone());
+                    continue;
+                }
             }
         }
         let Some(update) = pending.take() else {

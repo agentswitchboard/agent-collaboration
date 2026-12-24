@@ -238,3 +238,34 @@ async fn a_lane_that_leaves_without_settling_tells_its_waiting_publishers() {
         Ok(Err(RouterTitlePublishError::LaneEnded))
     );
 }
+
+/// Wrong behavior rejected: ending a renamed session's registration while no lane runs leaves
+/// the rename's mark behind, so the session's next registration takes no provider title; or a
+/// retired lane's late answer marks the session again.
+#[tokio::test]
+async fn a_rename_is_forgotten_only_when_the_registration_ends() {
+    // Arrange: a renamed session whose lane has settled and left.
+    let lanes = TitleLanes::default();
+    let stopped = CancellationToken::new();
+    let session = target("renamed");
+    let (opened, _settlement) =
+        lanes.offer_awaiting_settlement(&session, title("Renamed"), &stopped);
+    let mut opened = opened.unwrap();
+    assert_eq!(
+        send_newest_then_leave(&lanes, &session, &mut opened),
+        (title("Renamed"), true)
+    );
+    let refused_while_registered = lanes.offer(&session, title("Provider"), &stopped);
+
+    // Act
+    lanes.retire(&session);
+    lanes.mark_manual_owned(&session, opened.id);
+    let taken_after_retirement = lanes.offer(&session, title("Provider"), &stopped);
+
+    // Assert
+    assert!(refused_while_registered.is_none());
+    assert_eq!(
+        taken_after_retirement.unwrap().titles.borrow().title,
+        title("Provider")
+    );
+}

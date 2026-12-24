@@ -12,6 +12,7 @@ use crate::{
         WorkspaceBindingBrokerEvent, read_control, write_control, write_frame,
     },
     daemon_peer_registry::{DaemonPeerRegistry, DirectorySubscription, Registration},
+    local_enrollment::LocalEnrollmentInfo,
     person_mint::PersonMintService,
     rate_limiter::{AcceptRateLimiter, Limits},
     session_binding::{BindingSubscription, SessionBindingHub},
@@ -54,6 +55,7 @@ struct Services {
     auth: Arc<dyn LocalPeerAuthenticator>,
     hub: Arc<AuthorityProjectionHub>,
     registry: Arc<DaemonPeerRegistry>,
+    enrollment: Arc<LocalEnrollmentInfo>,
 }
 
 pub struct BrokerServer {
@@ -70,8 +72,9 @@ impl BrokerServer {
         registry: Arc<DaemonPeerRegistry>,
         mint: Arc<PersonMintService>,
         bindings: Arc<SessionBindingHub>,
+        enrollment: LocalEnrollmentInfo,
     ) -> io::Result<Self> {
-        Self::bind_with(paths, auth, hub, registry, mint, bindings)
+        Self::bind_with(paths, auth, hub, registry, mint, bindings, enrollment)
     }
 
     #[cfg(any(test, feature = "fixture-broker"))]
@@ -82,6 +85,7 @@ impl BrokerServer {
         registry: Arc<DaemonPeerRegistry>,
         mint: Arc<PersonMintService>,
         bindings: Arc<SessionBindingHub>,
+        enrollment: LocalEnrollmentInfo,
     ) -> io::Result<Self> {
         Self::bind_with(
             &BrokerSocketPaths::fixture(root)?,
@@ -90,6 +94,7 @@ impl BrokerServer {
             registry,
             mint,
             bindings,
+            enrollment,
         )
     }
 
@@ -100,6 +105,7 @@ impl BrokerServer {
         registry: Arc<DaemonPeerRegistry>,
         mint: Arc<PersonMintService>,
         bindings: Arc<SessionBindingHub>,
+        enrollment: LocalEnrollmentInfo,
     ) -> io::Result<Self> {
         if !hub.serves(registry.machine()) {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -113,6 +119,7 @@ impl BrokerServer {
                 auth,
                 hub,
                 registry,
+                enrollment: Arc::new(enrollment),
             },
         })
     }
@@ -300,6 +307,12 @@ impl Services {
                 )
                 .await?;
             }
+            (
+                BrokerRole::Daemon | BrokerRole::Gateway,
+                Open::DescribeLocalEnrollment {
+                    protocol_version: 1,
+                },
+            ) => write_control(socket, &self.enrollment.described()).await?,
             _ => return Err(io::ErrorKind::PermissionDenied.into()),
         }
         Ok(Session::Closed)

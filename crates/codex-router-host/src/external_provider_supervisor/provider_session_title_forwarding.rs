@@ -4,8 +4,38 @@
 
 use super::{ExternalProviderSupervisor, SupervisorInner};
 use std::sync::{Arc, Weak};
-use switchboard_session_events::{ProviderSessionEventHub, SessionTitleObserver};
-use switchboard_session_registration::{ProviderSessionRegistration, SessionTitleProducer};
+use switchboard_session_events::{
+    ProviderSessionEventHub, SessionLogWriter, SessionTitleObserver, session_log_key,
+};
+use switchboard_session_registration::{
+    ManualTitleCheck, ManualTitleCheckError, ManualTitleOwnership, ProviderSessionRegistration,
+    SessionTitleProducer,
+};
+
+/// Reads a person's rename from the Router's session log, which keeps one title per renamed
+/// session and no provider title.
+struct SessionLogTitleOwnership {
+    log: Arc<SessionLogWriter>,
+}
+
+impl ManualTitleOwnership for SessionLogTitleOwnership {
+    fn has_manual_title<'call>(
+        &'call self,
+        target: &'call collaboration_protocol::SessionRef,
+    ) -> ManualTitleCheck<'call> {
+        Box::pin(async move {
+            let board = collaboration_protocol::ProviderIdentity::session_to_board(target)
+                .map_err(|_| ManualTitleCheckError::Unavailable)?;
+            match self.log.latest_title(&session_log_key(&board)).await {
+                Ok(rename) => Ok(rename.is_some()),
+                Err(unread) => {
+                    tracing::debug!(%unread, ?target, "session renames could not be read");
+                    Err(ManualTitleCheckError::Unavailable)
+                }
+            }
+        })
+    }
+}
 
 struct SupervisorTitleForwarding {
     supervisor: Weak<SupervisorInner>,
@@ -68,14 +98,23 @@ impl ExternalProviderSupervisor {
     }
 
     /// Starts sending titles to Central once its registrar is composed. Its
-    /// lanes stop with Central registration.
+    /// lanes stop with Central registration, and ask the hub's session log
+    /// whether a person renamed a session before sending a provider's title.
     pub(super) fn start_session_title_producer(&self, registrar: &ProviderSessionRegistration) {
         self.inner.title_producer.get_or_init(|| {
-            SessionTitleProducer::new(
+            let producer = SessionTitleProducer::new(
                 registrar.clone(),
                 self.inner.operation_tasks.clone(),
                 self.inner.central_registration_stop.clone(),
-            )
+            );
+            match self.inner.owner_hub.session_log() {
+                Some(log) => {
+                    producer.with_manual_title_ownership(Arc::new(SessionLogTitleOwnership {
+                        log: Arc::clone(log),
+                    }))
+                }
+                None => producer,
+            }
         });
     }
 }
@@ -83,6 +122,14 @@ impl ExternalProviderSupervisor {
 #[cfg(test)]
 #[path = "router_title_central_fixture.rs"]
 mod router_title_central_fixture;
+
+#[cfg(test)]
+#[path = "router_title_run_fixture.rs"]
+mod router_title_run_fixture;
+
+#[cfg(test)]
+#[path = "router_title_fence_test.rs"]
+mod router_title_fence_tests;
 
 #[cfg(test)]
 #[path = "router_title_settlement_test.rs"]

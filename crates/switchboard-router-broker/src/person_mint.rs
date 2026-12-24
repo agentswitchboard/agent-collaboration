@@ -8,7 +8,7 @@ use crate::{
     rate_limiter::{AcceptRateLimiter, Limits},
 };
 use central_person_link_client::{
-    FleetCredentialError, GatewayUpgrade, PersonLinkClient, PersonLinkError,
+    FleetCredentialError, FleetTarget, GatewayUpgrade, PersonLinkClient, PersonLinkError,
 };
 use router_clock::{ClockInstant, RuntimeClock};
 use std::{
@@ -62,6 +62,7 @@ struct MintState {
 }
 pub struct PersonMintService {
     provider: Option<Arc<dyn PersonMintPort>>,
+    person_link_url: Option<String>,
     organization: Uuid,
     person: Uuid,
     clock: Arc<dyn RuntimeClock>,
@@ -79,6 +80,24 @@ fn v7(id: Uuid) -> bool {
     id.get_version_num() == 7 && id.get_variant() == uuid::Variant::RFC4122
 }
 
+/// The Central target saved under `root`, when it is this enrollment's. Reads no credential, so
+/// it answers before the owner has signed in.
+fn enrolled_target(
+    root: &std::path::Path,
+    organization: Uuid,
+    deployment: &str,
+) -> Option<FleetTarget> {
+    let path = root.join("central-target.json");
+    let path = if path.is_file() {
+        path
+    } else {
+        root.join("prod-central-target.json")
+    };
+    FleetTarget::read(&path)
+        .ok()
+        .filter(|target| target.matches_enrollment(&organization.to_string(), deployment))
+}
+
 impl PersonMintService {
     pub fn for_enrollment(
         root: &std::path::Path,
@@ -87,50 +106,53 @@ impl PersonMintService {
         deployment: String,
         clock: Arc<dyn RuntimeClock>,
     ) -> Self {
+        let target = enrolled_target(root, organization, &deployment);
+        let person_link_url = target
+            .as_ref()
+            .and_then(FleetTarget::person_link_url)
+            .map(String::from);
         #[cfg(target_os = "macos")]
         let provider = {
-            use central_person_link_client::{FleetTarget, LoginKeychainCredential};
-            let path = root.join("central-target.json");
-            let path = if path.is_file() {
-                path
-            } else {
-                root.join("prod-central-target.json")
-            };
-            FleetTarget::read(&path)
-                .ok()
-                .filter(|target| target.matches_enrollment(&organization.to_string(), &deployment))
-                .and_then(|target| {
-                    #[cfg(debug_assertions)]
-                    use central_person_link_client::FleetCredentialStore;
-                    #[cfg(all(target_os = "macos", debug_assertions))]
-                    let store: Arc<dyn FleetCredentialStore> = {
-                        use crate::debug_file_credential::{
-                            DebugCredentialLookup, DebugFileFleetCredentialStore,
-                        };
-                        match DebugFileFleetCredentialStore::try_for_isolated_root(root) {
-                            DebugCredentialLookup::Ready(store) => Arc::new(store),
-                            DebugCredentialLookup::Rejected => return None,
-                            DebugCredentialLookup::Absent => {
-                                let home = switchboard_local_peer_auth::current_user_home().ok()?;
-                                Arc::new(LoginKeychainCredential::for_target(&target, &home))
-                            }
+            use central_person_link_client::LoginKeychainCredential;
+            target.and_then(|target| {
+                #[cfg(debug_assertions)]
+                use central_person_link_client::FleetCredentialStore;
+                #[cfg(all(target_os = "macos", debug_assertions))]
+                let store: Arc<dyn FleetCredentialStore> = {
+                    use crate::debug_file_credential::{
+                        DebugCredentialLookup, DebugFileFleetCredentialStore,
+                    };
+                    match DebugFileFleetCredentialStore::try_for_isolated_root(root) {
+                        DebugCredentialLookup::Ready(store) => Arc::new(store),
+                        DebugCredentialLookup::Rejected => return None,
+                        DebugCredentialLookup::Absent => {
+                            let home = switchboard_local_peer_auth::current_user_home().ok()?;
+                            Arc::new(LoginKeychainCredential::for_target(&target, &home))
                         }
-                    };
-                    #[cfg(all(target_os = "macos", not(debug_assertions)))]
-                    let store = {
-                        let home = switchboard_local_peer_auth::current_user_home().ok()?;
-                        Arc::new(LoginKeychainCredential::for_target(&target, &home))
-                    };
-                    let client = PersonLinkClient::new(target, store, clock.clone()).ok()?;
-                    Some(Arc::new(client) as Arc<dyn PersonMintPort>)
-                })
+                    }
+                };
+                #[cfg(all(target_os = "macos", not(debug_assertions)))]
+                let store = {
+                    let home = switchboard_local_peer_auth::current_user_home().ok()?;
+                    Arc::new(LoginKeychainCredential::for_target(&target, &home))
+                };
+                let client = PersonLinkClient::new(target, store, clock.clone()).ok()?;
+                Some(Arc::new(client) as Arc<dyn PersonMintPort>)
+            })
         };
         #[cfg(not(target_os = "macos"))]
-        let provider = {
-            let _ = (root, deployment);
-            None
-        };
-        Self::new(provider, organization, person, clock)
+        let provider = None;
+        Self {
+            person_link_url,
+            ..Self::new(provider, organization, person, clock)
+        }
+    }
+
+    /// Where the owner's Person link opens at Central, when this enrollment has a Central
+    /// target.
+    #[must_use]
+    pub fn person_link_url(&self) -> Option<&str> {
+        self.person_link_url.as_deref()
     }
 
     pub fn new(
@@ -141,6 +163,7 @@ impl PersonMintService {
     ) -> Self {
         Self {
             provider,
+            person_link_url: None,
             organization,
             person,
             clock: clock.clone(),
