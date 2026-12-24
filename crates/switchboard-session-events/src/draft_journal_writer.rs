@@ -162,6 +162,45 @@ impl DraftJournalWriter {
         }
     }
 
+    /// Returns false if the live publisher needs to supply a fresh full prefix.
+    pub(crate) fn append_text(
+        &self,
+        key: DraftPartKey,
+        history: &SessionLogHistoryId,
+        attempt: u32,
+        from_byte: usize,
+        delta: &str,
+    ) -> bool {
+        if delta.is_empty() {
+            return true;
+        }
+        let now = self.writer.clock().monotonic_now();
+        let mut parts = self.lock();
+        let part = if from_byte == 0 {
+            let part = parts
+                .entry(key)
+                .or_insert_with(|| PartJournal::new(attempt, history.clone()));
+            if &part.history != history || attempt > part.attempt {
+                *part = PartJournal::new(attempt, history.clone());
+            }
+            part
+        } else if let Some(part) = parts.get_mut(&key) {
+            part
+        } else {
+            return false;
+        };
+        if &part.history != history || part.attempt != attempt || part.live_text.len() != from_byte
+        {
+            return false;
+        }
+        part.live_text.push_str(delta);
+        part.oldest_unsaved_at.get_or_insert(now);
+        if part.in_flight {
+            part.changed_during_flight.get_or_insert(now);
+        }
+        true
+    }
+
     /// The item finished or was interrupted: its finish save deletes its rows, so its parts
     /// are no longer saved.
     pub fn forget_item(&self, session_key: &SessionLogKey, item_id: &ItemId) {

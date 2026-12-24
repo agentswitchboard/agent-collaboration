@@ -162,7 +162,35 @@ pub(crate) async fn apply_command_indexes(
     };
     match &event.payload {
         SessionLogEventPayload::Command { command } => {
-            apply_command(scope, request_id, command).await
+            apply_command(scope, request_id, command).await?;
+            match command {
+                CommandEvent::Queued { .. }
+                | CommandEvent::Claimed { .. }
+                | CommandEvent::Refused { .. }
+                | CommandEvent::Ended {
+                    outcome: CommandEndOutcome::FailedBeforeEffect { .. },
+                }
+                | CommandEvent::EntryChanged { .. }
+                | CommandEvent::QueuePaused { .. }
+                | CommandEvent::QueueResumed => {
+                    crate::waiting_snapshots::save_snapshot(
+                        connection,
+                        ids,
+                        at_ms,
+                        &session_log_id,
+                        history_id,
+                        number,
+                    )
+                    .await
+                }
+                CommandEvent::Received { .. }
+                | CommandEvent::Placed { .. }
+                | CommandEvent::SeenAtAgent
+                | CommandEvent::Ended {
+                    outcome: CommandEndOutcome::Done,
+                }
+                | CommandEvent::Retired { .. } => Ok(()),
+            }
         }
         SessionLogEventPayload::TitleChanged { title } => {
             sqlx::query(

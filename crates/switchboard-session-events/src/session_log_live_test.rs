@@ -510,3 +510,67 @@ async fn the_attached_journal_is_shared_but_does_not_keep_the_writer_alive_after
     writer.close_when_last().await.expect("SQLite close");
     assert!(released.upgrade().is_none());
 }
+
+#[tokio::test]
+async fn only_the_first_chunk_carries_the_whole_prefix_to_the_journal() {
+    let rig = rig().await;
+    rig.save(SessionLogEventPayload::ItemOpened {
+        item: reply("reply", 1, ""),
+    })
+    .await;
+    rig.begin("reply", 1).expect("part");
+    let mut actions = Vec::new();
+    let mut drafts = super::DraftChanges {
+        session: &rig.session,
+        actions: &mut actions,
+        current_gen: Some(1),
+    };
+    let mut sessions = rig.writer.live.sessions();
+    let live = sessions.get_mut(&rig.session).expect("live");
+    for offset in 0..128 {
+        live.append_text(rig.addition("reply", 1, offset, "x"), &mut drafts)
+            .expect("append");
+    }
+    drop(sessions);
+    let changes = actions;
+    assert_eq!(changes.len(), 128);
+    let full_notes = changes
+        .iter()
+        .filter(|action| matches!(action, super::DraftSyncAction::Note { .. }))
+        .count();
+    assert_eq!(full_notes, 1, "a growing prefix per chunk is quadratic");
+    for (offset, action) in changes.iter().enumerate().skip(1) {
+        assert!(
+            matches!(action,super::DraftSyncAction::Append{from_byte,delta,..} if *from_byte==offset && delta=="x")
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_next_append_restores_a_forgotten_journal_part_before_the_next_save() {
+    let rig = rig().await;
+    rig.save(SessionLogEventPayload::ItemOpened {
+        item: reply("reply", 1, ""),
+    })
+    .await;
+    let drafts = rig
+        .writer
+        .attach_draft_journal(crate::DraftLayoutRollout::ReplaceThenAppend);
+    let (id, _) = part_of("reply");
+    rig.begin("reply", 1).expect("part");
+    rig.writer
+        .append_live_text(&rig.session, rig.addition("reply", 1, 0, "prefix"))
+        .expect("first chunk");
+    drafts.forget_item(&rig.session, &id);
+    rig.writer
+        .append_live_text(&rig.session, rig.addition("reply", 1, 6, " suffix"))
+        .expect("next chunk");
+    assert_eq!(drafts.save_due().await.saved.len(), 1);
+    let saved = rig
+        .writer
+        .draft_texts(&rig.session, &id)
+        .await
+        .expect("journal");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].text, "prefix suffix");
+}

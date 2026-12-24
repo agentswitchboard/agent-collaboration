@@ -10,6 +10,8 @@ use switchboard_session_payloads::BoundedText;
 
 /// The most bytes of a waiting prompt's text a reply carries as its preview.
 const PREVIEW_MAX_BYTES: usize = 256;
+/// Bound the alias on read so a queued prompt cannot exhaust a page's entire budget.
+const DISPLAY_ALIAS_MAX_BYTES: usize = 256;
 
 /// The waiting prompts of `history_id` as of saved event `as_of`.
 pub(crate) async fn waiting_at(
@@ -35,8 +37,14 @@ fn summary(entry: &WaitingEntry) -> Option<WaitingPromptSummary> {
             WaitingState::Paused => WaitingPromptState::Paused,
         },
         preview: preview(&entry.prompt.parts),
-        display_alias: entry.prompt.display_alias.clone(),
+        display_alias: display_alias(entry.prompt.display_alias.as_deref()),
     })
+}
+
+fn display_alias(alias: Option<&str>) -> Option<String> {
+    let alias = alias?;
+    let end = alias.floor_char_boundary(DISPLAY_ALIAS_MAX_BYTES);
+    alias.get(..end).map(str::to_owned)
 }
 
 fn preview(parts: &[AdmittedPart]) -> BoundedText {

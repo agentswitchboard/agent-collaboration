@@ -263,3 +263,85 @@ async fn server_byte_cap_includes_the_queued_prompt_when_the_caller_allows_more(
         assert_eq!(body.older, PageEdge::More { from: 2.into() });
     }
 }
+
+#[tokio::test]
+async fn oversized_waiting_aliases_leave_newest_and_around_pages_readable() {
+    use switchboard_session_log::{
+        CommandEvent, ReceiptAction, SessionLogEventPayload, WaitingState,
+    };
+
+    let rig = Rig::open().await;
+    let session = rig.add_session("aliases", None, true).await;
+    rig.save(&session, finished("item-1", 1, "answer")).await;
+    let connection = rig.connect();
+    let before = wide_page(&connection, &session, PageSelector::Newest).await;
+    let aliases = ["x".repeat(600 * 1024), format!("a{}", "é".repeat(200))];
+    for (id, order, alias, state) in [
+        (QUEUED, 1, &aliases[0], WaitingState::Queued),
+        (
+            "019f0000-0000-7000-8000-000000000102",
+            2,
+            &aliases[1],
+            WaitingState::Paused,
+        ),
+    ] {
+        let mut payload = queued_prompt();
+        let SessionLogEventPayload::Command {
+            command:
+                CommandEvent::Queued {
+                    receipt,
+                    queue_order,
+                    state: queued_state,
+                    ..
+                },
+        } = &mut payload
+        else {
+            panic!("expected queued receipt")
+        };
+        let ReceiptAction::Prompt { prompt } = &mut receipt.action else {
+            panic!("expected prompt")
+        };
+        *queue_order = order;
+        *queued_state = state;
+        prompt.display_alias = Some(alias.clone());
+        rig.save_command(&session, id, vec![payload]).await;
+    }
+
+    let expected = ["x".repeat(256), format!("a{}", "é".repeat(127))];
+    for selector in [PageSelector::Newest, around(&before, 1)] {
+        let response = page(&connection, &session, selector, 512 * 1024).await;
+        assert!(serde_json::to_vec(&response).expect("encoded").len() <= 512 * 1024);
+        let SessionCallResponse::Ok {
+            body,
+            waiting_prompts,
+            ..
+        } = response
+        else {
+            panic!("the waiting list locked out the page: {response:?}");
+        };
+        assert_eq!(body.items, [reply("item-1", 1, "answer")]);
+        assert_eq!(waiting_prompts.len(), 2);
+        for (entry, prefix) in waiting_prompts.iter().zip(&expected) {
+            let alias = entry.display_alias.as_deref().expect("alias");
+            assert!(alias.len() <= 256);
+            assert_eq!(alias, prefix);
+        }
+    }
+    let stored = rig
+        .writer
+        .waiting_prompts_as_of(
+            &rig.writer
+                .head(&session.key)
+                .await
+                .expect("head")
+                .expect("session")
+                .history_id,
+            3,
+        )
+        .await
+        .expect("saved prompts");
+    assert_eq!(stored.len(), 2);
+    for (entry, original) in stored.iter().zip(&aliases) {
+        assert_eq!(entry.prompt.display_alias.as_ref(), Some(original));
+    }
+}

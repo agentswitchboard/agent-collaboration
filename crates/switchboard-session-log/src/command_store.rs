@@ -50,6 +50,10 @@ pub struct PlacedUnseenPrompt {
 
 const PAGE: u32 = 512;
 
+pub(crate) const WAITING_PROMPTS_FOLD_SQL: &str = "SELECT event_number, format_version, encoding, event_kind, request_id, body \
+    FROM session_events WHERE history_id = ? AND event_number > ? AND event_number <= ? \
+    AND event_kind = 'command' ORDER BY event_number LIMIT ?";
+
 /// The bytes one waiting prompt's parts hold: a part kept by reference counts its whole body,
 /// not its preview, so the waiting caps bound what the list really keeps (R66, A20).
 fn waiting_part_bytes(parts: &[AdmittedPart]) -> usize {
@@ -376,9 +380,23 @@ impl SessionLogStore {
             .collect()
     }
 
-    /// The waiting list of `history_id` as of saved event `as_of`, folded from its receipt
-    /// events alone, so a prompt placed at or before `as_of` is never listed (R72).
+    /// The waiting list at the page's cut, including only entries still waiting there (R72).
     pub async fn waiting_prompts_as_of(
+        &mut self,
+        history_id: &SessionLogHistoryId,
+        as_of: u64,
+    ) -> Result<Vec<WaitingEntry>, SessionLogStoreError> {
+        crate::waiting_snapshots::read_snapshot(
+            &mut self.connection,
+            &self.codec,
+            history_id,
+            as_of,
+        )
+        .await
+    }
+
+    /// Rebuild independently of both indexes, including at earlier cuts for parity checks.
+    pub(crate) async fn fold_waiting_prompts(
         &mut self,
         history_id: &SessionLogHistoryId,
         as_of: u64,
@@ -386,18 +404,14 @@ impl SessionLogStore {
         let mut list = WaitingList::default();
         let mut after = 0;
         while after < as_of {
-            let rows = sqlx::query(
-                "SELECT event_number, format_version, encoding, event_kind, request_id, body \
-                 FROM session_events WHERE history_id = ? AND event_number > ? AND event_number <= ? \
-                   AND event_kind = 'command' ORDER BY event_number LIMIT ?",
-            )
-            .bind(history_id.as_str())
-            .bind(i64::try_from(after).unwrap_or(i64::MAX))
-            .bind(i64::try_from(as_of).unwrap_or(i64::MAX))
-            .bind(i64::from(PAGE))
-            .fetch_all(&mut self.connection)
-            .await
-            .map_err(SessionLogStoreError::from_sqlx)?;
+            let rows = sqlx::query(WAITING_PROMPTS_FOLD_SQL)
+                .bind(history_id.as_str())
+                .bind(i64::try_from(after).unwrap_or(i64::MAX))
+                .bind(i64::try_from(as_of).unwrap_or(i64::MAX))
+                .bind(i64::from(PAGE))
+                .fetch_all(&mut self.connection)
+                .await
+                .map_err(SessionLogStoreError::from_sqlx)?;
             let Some(last) = rows.last() else { break };
             after = stored_count(last.get(0), "event_number")?;
             for row in rows {
@@ -429,7 +443,7 @@ impl SessionLogStore {
         let Some(head) = self.head(session_key).await? else {
             return Ok(Vec::new());
         };
-        self.waiting_prompts_as_of(&head.history_id, head.newest_event_number)
+        self.fold_waiting_prompts(&head.history_id, head.newest_event_number)
             .await
     }
 

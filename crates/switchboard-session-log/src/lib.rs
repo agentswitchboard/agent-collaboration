@@ -26,6 +26,7 @@ mod session_log_test_support;
 mod session_rows;
 mod session_title_store;
 mod waiting_list;
+mod waiting_snapshots;
 
 pub use approval_view::{
     ApprovalView, ApprovalViewEntry, CentralApprovalList, CentralApprovalState, merge_approval_view,

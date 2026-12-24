@@ -564,3 +564,123 @@ async fn the_running_writer_saves_on_each_tick_of_the_injected_clock_only() {
     stop.cancel();
     running.await.expect("draft writer stopped");
 }
+
+#[tokio::test]
+async fn a_late_attachment_receives_the_prefix_then_only_deltas_until_the_next_revision() {
+    let rig = Rig::open().await;
+    rig.open_reply("reply").await;
+    let key = rig.key("reply");
+    let part = "text".parse().expect("part");
+    let begin = |revision| {
+        rig.writer
+            .begin_live_part(
+                &rig.session,
+                &key.item_id,
+                &part,
+                crate::LivePartKind::Text,
+                revision,
+            )
+            .expect("begin")
+    };
+    let append = |revision, offset, text: &str| {
+        rig.writer
+            .append_live_text(
+                &rig.session,
+                crate::LiveTextAddition {
+                    item_id: key.item_id.clone(),
+                    part_id: part.clone(),
+                    part_revision: revision,
+                    from_byte: offset,
+                    text: text.into(),
+                },
+            )
+            .expect("append")
+    };
+    begin(1);
+    append(1, 0, "café");
+    let attach = || {
+        rig.writer
+            .attach_draft_journal(DraftLayoutRollout::ReplaceThenAppend)
+    };
+    let first = attach();
+    append(1, 5, " ");
+    assert_eq!(
+        first.lock().get(&key).expect("late attachment").live_text,
+        "café "
+    );
+    drop(first);
+    let drafts = attach();
+    append(1, 6, "a");
+    append(1, 7, "u");
+    assert_eq!(drafts.save_due().await.saved, std::slice::from_ref(&key));
+    assert_eq!(
+        rig.saved_text("reply").await,
+        Some((1, 1, "café au".into()))
+    );
+    append(1, 8, " la");
+    append(1, 11, "it");
+    assert_eq!(drafts.save_due().await.saved, std::slice::from_ref(&key));
+    assert_eq!(
+        rig.saved_text("reply").await,
+        Some((1, 2, "café au lait".into()))
+    );
+
+    let mut reader = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(
+                rig.folder
+                    .path()
+                    .join(switchboard_session_log::SESSION_LOG_FILE_NAME),
+            )
+            .read_only(true),
+    )
+    .await
+    .expect("reader");
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT layout,text FROM session_drafts WHERE item_id='reply' ORDER BY ordinal",
+    )
+    .fetch_all(&mut reader)
+    .await
+    .expect("journal");
+    assert_eq!(
+        rows,
+        [
+            ("replace".into(), "café au".into()),
+            ("append".into(), " lait".into())
+        ]
+    );
+    reader.close().await.expect("close reader");
+
+    begin(2);
+    append(2, 0, "new");
+    append(2, 3, " text");
+    assert_eq!(drafts.save_due().await.saved, std::slice::from_ref(&key));
+    assert_eq!(
+        rig.saved_text("reply").await,
+        Some((2, 1, "new text".into()))
+    );
+}
+
+#[tokio::test]
+async fn delta_requires_the_same_attempt_and_exact_byte_offset() {
+    let rig = Rig::open().await;
+    rig.open_reply("reply").await;
+    let drafts = rig
+        .writer
+        .attach_draft_journal(DraftLayoutRollout::ReplaceThenAppend);
+    let append = |attempt, offset, text: &str| {
+        drafts.append_text(rig.key("reply"), &rig.history, attempt, offset, text)
+    };
+    assert!(!append(1, 4, "gap"));
+    assert!(append(1, 0, "é"));
+    assert!(!append(1, 1, "inside a character"));
+    assert!(!append(2, 2, "no prefix"));
+    assert!(append(1, 2, "!"));
+    assert_eq!(drafts.save_due().await.saved, [rig.key("reply")]);
+    assert_eq!(rig.saved_text("reply").await, Some((1, 1, "é!".into())));
+    assert!(append(2, 0, "fresh"));
+    assert!(!append(1, 0, "old"));
+    assert!(append(2, 5, ""));
+    assert_eq!(drafts.save_due().await.saved, [rig.key("reply")]);
+    assert_eq!(rig.saved_text("reply").await, Some((2, 1, "fresh".into())));
+}
