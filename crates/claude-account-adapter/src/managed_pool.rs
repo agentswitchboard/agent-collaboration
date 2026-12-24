@@ -28,6 +28,8 @@ pub enum ClaudePoolError {
     LoadInProgress,
     #[error("the Claude account's worker exited; load the session again")]
     WorkerExited,
+    #[error("this load of the Claude session was abandoned; load the session again")]
+    LoadAbandoned,
     #[error("the Claude endpoint is shutting down")]
     ShuttingDown,
 }
@@ -105,8 +107,9 @@ struct Worker<D> {
 struct PlacedSession<G> {
     profile: AccountProfileId,
     epoch: DoorEpoch,
-    /// Its load is still running: the worker may serve it, prompts may not reach it.
-    loading: bool,
+    /// The load still running for it, if any: the worker may serve the session, but
+    /// prompts may not reach it, and only that load's ticket settles it.
+    loading: Option<u64>,
     _load: G,
 }
 
@@ -116,6 +119,8 @@ struct PoolState<D: ClaudeWorkerDoor, G> {
     attachments: D::Attachments,
     /// One start at a time per profile, so a profile never gets two workers.
     starts: BTreeMap<AccountProfileId, Arc<tokio::sync::Mutex<()>>>,
+    /// Numbers each load, so a ticket outliving its session's place settles nothing.
+    last_load_attempt: u64,
     closed: bool,
 }
 
@@ -154,6 +159,7 @@ impl<D: ClaudeWorkerDoor, P: Send, G: Send> ClaudeManagedPool<D, P, G> {
                 sessions: BTreeMap::new(),
                 attachments: D::Attachments::default(),
                 starts: BTreeMap::new(),
+                last_load_attempt: 0,
                 closed: false,
             }),
         }
@@ -225,6 +231,10 @@ impl<D: ClaudeWorkerDoor, P: Send, G: Send> ClaudeManagedPool<D, P, G> {
         let _one_start = start.lock().await;
         let dead = {
             let state = self.state();
+            // The endpoint can have closed while this start waited its turn.
+            if state.closed {
+                return Err(ClaudePoolError::ShuttingDown);
+            }
             if let Some(found) = running(&state) {
                 return Ok(found);
             }
@@ -300,12 +310,14 @@ impl<D: ClaudeWorkerDoor, P: Send, G: Send> ClaudeManagedPool<D, P, G> {
         }
         // Another load of the same session can have won the wait above.
         self.fences.begin_load(session, profile, epoch)?;
+        state.last_load_attempt += 1;
+        let attempt = state.last_load_attempt;
         state.sessions.insert(
             session.clone(),
             PlacedSession {
                 profile,
                 epoch,
-                loading: true,
+                loading: Some(attempt),
                 _load: load,
             },
         );
@@ -314,6 +326,7 @@ impl<D: ClaudeWorkerDoor, P: Send, G: Send> ClaudeManagedPool<D, P, G> {
             session: session.clone(),
             profile,
             epoch,
+            attempt,
             settled: false,
         }))
     }
@@ -326,7 +339,7 @@ impl<D: ClaudeWorkerDoor, P: Send, G: Send> ClaudeManagedPool<D, P, G> {
         let state = self.state();
         match state.sessions.get(session) {
             Some(placed) if !state.serves(placed.profile, placed.epoch) => Ok(None),
-            Some(placed) if placed.loading => Err(ClaudePoolError::LoadInProgress),
+            Some(placed) if placed.loading.is_some() => Err(ClaudePoolError::LoadInProgress),
             Some(placed) => Ok(Some((placed.profile, placed.epoch))),
             None => Ok(None),
         }
@@ -385,7 +398,7 @@ impl<D: ClaudeWorkerDoor, P: Send, G: Send> ClaudeManagedPool<D, P, G> {
             PlacedSession {
                 profile,
                 epoch,
-                loading: false,
+                loading: None,
                 _load: load,
             },
         );
@@ -397,19 +410,18 @@ impl<D: ClaudeWorkerDoor, P: Send, G: Send> ClaudeManagedPool<D, P, G> {
         session: &SessionRef,
         profile: AccountProfileId,
         epoch: DoorEpoch,
+        attempt: u64,
         loaded: bool,
     ) -> Result<(), ClaudePoolError> {
         let mut state = self.state();
-        let Some(placed) = state
-            .sessions
-            .get_mut(session)
-            .filter(|placed| placed.loading && (placed.profile, placed.epoch) == (profile, epoch))
-        else {
-            return Err(ClaudePoolError::WorkerExited);
+        let Some(placed) = state.sessions.get_mut(session).filter(|placed| {
+            placed.loading == Some(attempt) && (placed.profile, placed.epoch) == (profile, epoch)
+        }) else {
+            return Err(ClaudePoolError::LoadAbandoned);
         };
         if loaded {
             self.fences.confirm_load(session, profile, epoch)?;
-            placed.loading = false;
+            placed.loading = None;
         } else {
             self.fences.fail_load(session, profile, epoch);
             state.sessions.remove(session);
@@ -447,15 +459,16 @@ pub struct ClaudeLoadTicket<D: ClaudeWorkerDoor, P: Send, G: Send> {
     session: SessionRef,
     profile: AccountProfileId,
     epoch: DoorEpoch,
+    attempt: u64,
     settled: bool,
 }
 
 impl<D: ClaudeWorkerDoor, P: Send, G: Send> ClaudeLoadTicket<D, P, G> {
     /// The worker holds the session: it takes prompts from now on.
     pub fn confirm(mut self) -> Result<(), ClaudePoolError> {
-        let confirmed = self
-            .pool
-            .settle_load(&self.session, self.profile, self.epoch, true);
+        let confirmed =
+            self.pool
+                .settle_load(&self.session, self.profile, self.epoch, self.attempt, true);
         self.settled = confirmed.is_ok();
         confirmed
     }
@@ -464,10 +477,10 @@ impl<D: ClaudeWorkerDoor, P: Send, G: Send> ClaudeLoadTicket<D, P, G> {
 impl<D: ClaudeWorkerDoor, P: Send, G: Send> Drop for ClaudeLoadTicket<D, P, G> {
     fn drop(&mut self) {
         if !self.settled {
-            // Already gone when the worker exited meanwhile.
-            let _ = self
-                .pool
-                .settle_load(&self.session, self.profile, self.epoch, false);
+            // Nothing to give back when the session already lost this place.
+            let _ =
+                self.pool
+                    .settle_load(&self.session, self.profile, self.epoch, self.attempt, false);
         }
     }
 }

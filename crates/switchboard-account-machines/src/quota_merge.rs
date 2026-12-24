@@ -101,7 +101,10 @@ pub fn merge_quota_health(
         if previous.exhausted() && !next.is_some_and(|b| b.exhausted()) {
             refresh |= next.is_some();
             merged.buckets.insert(key.clone(), previous.clone());
-        } else if sparse && next.is_none() {
+        } else if (previous.exhausted() && previous.resets_at_ms.is_none())
+            || (sparse && next.is_none())
+        {
+            // Like a window, an undated bucket is never dated by a later report.
             merged.buckets.insert(key.clone(), previous.clone());
         }
     }

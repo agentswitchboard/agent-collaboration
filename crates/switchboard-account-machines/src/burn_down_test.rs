@@ -145,6 +145,46 @@ fn a_dated_report_never_dates_an_undated_block_of_the_same_window() {
     }
 }
 
+/// The same rule for a model's own bucket, which never touches another model's.
+#[test]
+fn a_dated_report_never_dates_an_undated_block_of_the_same_model() {
+    use switchboard_account_contracts::{BucketQuotaHealth, QuotaUpdateKind};
+    for (model, other) in [("opus", "sonnet"), ("sonnet", "opus")] {
+        let report = |resets_at_ms| {
+            let bucket =
+                BucketQuotaHealth::new(model.into(), Some(100), Some(0), resets_at_ms).unwrap();
+            ProfileQuotaHealth {
+                buckets: BTreeMap::from([(model.to_owned(), bucket)]),
+                ..Default::default()
+            }
+        };
+        let admits = |first, second, limit_id, now_ms| {
+            let (merged, _) = crate::merge_quota_health(
+                Some(&report(first)),
+                &report(second),
+                QuotaUpdateKind::SparseIncremental,
+            );
+            assess_burn_down(
+                Some(&merged),
+                None,
+                ProfileLoadSnapshot::default(),
+                &BTreeMap::new(),
+                Some(limit_id),
+                now_ms,
+            )
+            .is_ok()
+        };
+        for (first, second) in [(None, Some(20)), (Some(20), None)] {
+            for now_ms in [19, 20, 21, i64::MAX] {
+                assert!(!admits(first, second, model, now_ms), "{model} at {now_ms}");
+                assert!(admits(first, second, other, now_ms), "{other} at {now_ms}");
+            }
+        }
+        assert!(!admits(Some(10), Some(20), model, 19));
+        assert!(admits(Some(10), Some(20), model, 20));
+    }
+}
+
 #[test]
 fn rate_only_deadlines_release_at_the_exact_injected_millisecond() {
     campaign(

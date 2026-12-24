@@ -137,6 +137,8 @@ impl ClaudeManagedAccounts for Accounts {
 /// Starts doors on real lifecycle epochs, after yielding so starts can overlap.
 struct Spawner {
     lifecycle: Arc<Mutex<ClaudeDoorLifecycleOwner>>,
+    /// Starts asked for, finished or not.
+    asked: AtomicUsize,
     started: Mutex<Vec<(AccountProfileId, Door)>>,
     discarded: AtomicUsize,
     template: Mutex<Door>,
@@ -146,6 +148,7 @@ impl ClaudeWorkerSpawner<Door> for Spawner {
         &self,
         id: AccountProfileId,
     ) -> ClaudePoolFuture<'_, StartedClaudeWorker<Door>> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             let epoch = {
                 let mut owner = self.lifecycle.lock().unwrap();
@@ -215,6 +218,7 @@ impl Rig {
             accounts,
             spawner: Arc::new(Spawner {
                 lifecycle,
+                asked: AtomicUsize::new(0),
                 started: Mutex::default(),
                 discarded: AtomicUsize::new(0),
                 template: Mutex::default(),
@@ -350,8 +354,95 @@ async fn a_load_whose_worker_exits_cannot_be_confirmed() {
     assert_eq!(rig.load(), 0);
     assert!(matches!(
         ticket.confirm(),
-        Err(ClaudePoolError::WorkerExited)
+        Err(ClaudePoolError::LoadAbandoned)
     ));
+    assert_eq!(rig.load(), 0);
+}
+
+/// Session S is loading under ticket A, is closed, and loads again under ticket B on
+/// the same running worker: whatever then happens to A, B's place is B's.
+async fn reloaded_under_a_stale_ticket(
+    rig: &Rig,
+) -> (
+    SessionRef,
+    ClaudeLoadTicket<Door, (AccountProfileId, Load), Load>,
+    ClaudeLoadTicket<Door, (AccountProfileId, Load), Load>,
+) {
+    let cold = session("cold");
+    rig.accounts
+        .pins
+        .lock()
+        .unwrap()
+        .insert(cold.clone(), profile(1));
+    let stale = rig.begin_load(&cold).await.unwrap().unwrap();
+    rig.pool.close_session(&cold);
+    assert_eq!(rig.load(), 0);
+    let current = rig.begin_load(&cold).await.unwrap().unwrap();
+    assert_eq!(
+        (stale.profile, stale.epoch),
+        (current.profile, current.epoch)
+    );
+    assert_eq!(rig.load(), 1);
+    (cold, stale, current)
+}
+
+/// The load still waits for its own ticket, which then opens the session.
+async fn only_its_own_ticket_opens(
+    rig: &Rig,
+    cold: &SessionRef,
+    current: ClaudeLoadTicket<Door, (AccountProfileId, Load), Load>,
+) {
+    assert_eq!(rig.load(), 1);
+    assert!(rig.pool.door_for(cold).is_some());
+    assert!(matches!(
+        rig.pool.admit_dispatch(cold).await,
+        Err(ClaudePoolError::LoadInProgress)
+    ));
+    current.confirm().unwrap();
+    rig.pool.admit_dispatch(cold).await.unwrap();
+    assert_eq!(rig.load(), 1);
+}
+
+#[tokio::test]
+async fn confirming_a_stale_load_does_not_open_its_successor() {
+    let rig = Rig::new();
+    let (cold, stale, current) = reloaded_under_a_stale_ticket(&rig).await;
+    assert!(matches!(
+        stale.confirm(),
+        Err(ClaudePoolError::LoadAbandoned)
+    ));
+    only_its_own_ticket_opens(&rig, &cold, current).await;
+}
+
+#[tokio::test]
+async fn dropping_a_stale_load_does_not_take_its_successors_place() {
+    let rig = Rig::new();
+    let (cold, stale, current) = reloaded_under_a_stale_ticket(&rig).await;
+    drop(stale);
+    only_its_own_ticket_opens(&rig, &cold, current).await;
+}
+
+/// Two creates need the same absent worker. The pool closes while the first is mid
+/// launch and the second waits for it: the second never launches anything.
+#[tokio::test]
+async fn a_start_that_waited_through_the_close_launches_nothing() {
+    let rig = Rig::new();
+    *rig.accounts.next.lock().unwrap() = profile(2);
+    let mut first = Box::pin(rig.pool.begin_create(None, rig.spawner.as_ref()));
+    let mut second = Box::pin(rig.pool.begin_create(None, rig.spawner.as_ref()));
+    assert!(futures_poll(first.as_mut()).is_pending());
+    assert!(futures_poll(second.as_mut()).is_pending());
+    assert_eq!(rig.spawner.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(rig.load(), 2);
+    rig.pool.close();
+    for start in [first, second] {
+        assert!(matches!(
+            start.await.map(|_| ()),
+            Err(ClaudePoolError::ShuttingDown)
+        ));
+    }
+    assert_eq!(rig.spawner.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(rig.spawner.discarded.load(Ordering::SeqCst), 1);
     assert_eq!(rig.load(), 0);
 }
 

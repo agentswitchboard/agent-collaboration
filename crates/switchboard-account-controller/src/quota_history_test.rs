@@ -35,10 +35,15 @@ fn windowless(overage: bool, at: Option<i64>) -> ProfileQuotaHealth {
         ..Default::default()
     }
 }
-fn model_limit(at: i64) -> ProfileQuotaHealth {
-    let bucket = BucketQuotaHealth::new("model".into(), Some(100), Some(0), Some(at)).unwrap();
+/// Claude's weekly limits of its two model families.
+const OPUS: &str = "seven_day_opus";
+const SONNET: &str = "seven_day_sonnet";
+
+/// A used-up limit of one model family, with its reset if named.
+fn model_limit(limit: &str, at: impl Into<Option<i64>>) -> ProfileQuotaHealth {
+    let bucket = BucketQuotaHealth::new(limit.into(), Some(100), Some(0), at.into()).unwrap();
     ProfileQuotaHealth {
-        buckets: BTreeMap::from([("model".to_owned(), bucket)]),
+        buckets: BTreeMap::from([(limit.to_owned(), bucket)]),
         ..Default::default()
     }
 }
@@ -49,10 +54,10 @@ fn healthy() -> ProfileQuotaHealth {
         windows: [300, 10_080]
             .map(|minutes| QuotaWindow::from_minutes(minutes, 1, None).unwrap())
             .to_vec(),
-        buckets: BTreeMap::from([(
-            "model".to_owned(),
-            BucketQuotaHealth::new("model".into(), Some(1), Some(99), None).unwrap(),
-        )]),
+        buckets: BTreeMap::from([OPUS, SONNET].map(|limit| {
+            let bucket = BucketQuotaHealth::new(limit.into(), Some(1), Some(99), None).unwrap();
+            (limit.to_owned(), bucket)
+        })),
         ..Default::default()
     }
 }
@@ -197,13 +202,50 @@ async fn a_window_refused_without_a_reset_is_not_dated_by_a_later_report() {
     assert!(h.admits(None).await);
 }
 
+/// The same for either model family's own limit, which never holds the other back.
+#[tokio::test]
+async fn a_model_refused_without_a_reset_is_not_dated_by_a_later_report() {
+    for (refused, other) in [(OPUS, SONNET), (SONNET, OPUS)] {
+        let h = History::new().await;
+        h.observe(model_limit(refused, None), Kind::SparseIncremental)
+            .await;
+        h.observe(model_limit(refused, 60_000), Kind::SparseIncremental)
+            .await;
+        for at in [59_999, 60_000, 60_001] {
+            h.advance_to(at);
+            assert!(!h.admits(Some(refused)).await, "{refused} at {at}");
+            assert!(h.admits(Some(other)).await, "{other} at {at}");
+        }
+        h.observe(healthy(), Kind::SparseIncremental).await;
+        assert!(!h.admits(Some(refused)).await, "{refused}");
+        assert!(h.admits(Some(other)).await, "{other}");
+        h.observe(healthy(), Kind::AuthoritativeFull).await;
+        assert!(h.admits(Some(refused)).await, "{refused}");
+        assert!(h.admits(Some(other)).await, "{other}");
+
+        // Named both times, the reset ends the refusal.
+        let h = History::new().await;
+        for at in [10_000, 60_000] {
+            h.observe(model_limit(refused, at), Kind::SparseIncremental)
+                .await;
+        }
+        h.advance_to(59_999);
+        assert!(!h.admits(Some(refused)).await, "{refused}");
+        h.advance_to(60_000);
+        assert!(h.admits(Some(refused)).await, "{refused}");
+    }
+}
+
 /// Each cause on its own: the resets of the two windows, the account's deadline,
-/// the model's reset, and whether an undated refusal stands.
+/// one model family's reset, and whether an undated refusal stands.
 #[derive(Default, Debug)]
 struct Oracle {
     windows: [Option<i64>; 2],
     account: Option<i64>,
     model: Option<i64>,
+    /// The model refused without a reset, and dated again afterwards.
+    undated_model: bool,
+    redated_model: bool,
     undated: bool,
     /// Windows refused without a reset, and those dated again afterwards.
     undated_windows: [bool; 2],
@@ -240,6 +282,9 @@ fn refusal_histories_end_exactly_when_their_last_cause_does() {
         "undated window",
         "undated window outlasts its own later reset",
         "model blocked alone",
+        "undated model",
+        "model open at its reset",
+        "undated model bucket outlasts its own later reset",
     ]);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -254,12 +299,20 @@ fn refusal_histories_end_exactly_when_their_last_cause_does() {
 async fn history(case: &hegel::TestCase, reach: &mut ReachTracker) {
     let h = History::new().await;
     let mut oracle = Oracle::default();
+    // An account-wide refusal hides the model's own, so some histories have none.
+    let model_only = case.draw(gs::integers::<u8>().max_value(2)) == 0;
     for _ in 0..case.draw(gs::integers::<u8>().min_value(2).max_value(10)) {
         let ahead =
             |case: &hegel::TestCase| case.draw(gs::integers::<i64>().min_value(1).max_value(5_000));
         let now = h.now();
         let mut event = None;
-        match case.draw(gs::integers::<u8>().max_value(9)) {
+        let kind = if model_only {
+            // The model's limit, dated or not, a usage hint, or time passing.
+            [5, 5, 10, 6, 8][usize::from(case.draw(gs::integers::<u8>().max_value(4)))]
+        } else {
+            case.draw(gs::integers::<u8>().max_value(10))
+        };
+        match kind {
             0 | 1 => {
                 let weekly = case.draw(gs::booleans());
                 let at = now + ahead(case);
@@ -304,9 +357,17 @@ async fn history(case: &hegel::TestCase, reach: &mut ReachTracker) {
             }
             5 => {
                 let at = now + ahead(case);
-                h.observe(model_limit(at), Kind::SparseIncremental).await;
+                h.observe(model_limit(OPUS, at), Kind::SparseIncremental)
+                    .await;
                 oracle.model = Some(at);
+                oracle.redated_model = oracle.undated_model;
                 event = Some("model");
+            }
+            10 => {
+                h.observe(model_limit(OPUS, None), Kind::SparseIncremental)
+                    .await;
+                oracle.undated_model = true;
+                event = Some("undated model");
             }
             6 => {
                 h.observe(healthy(), Kind::SparseIncremental).await;
@@ -346,17 +407,36 @@ async fn history(case: &hegel::TestCase, reach: &mut ReachTracker) {
             }
         }
     }
+    // And of the moment the model's own reset arrives.
+    if let Some(end) = oracle.model.filter(|end| *end > h.now()) {
+        h.advance_to(end - 1);
+        check(&h, &oracle, reach).await;
+        h.advance_to(end);
+        check(&h, &oracle, reach).await;
+        if !oracle.blocks(end) {
+            if oracle.redated_model {
+                reach.mark("undated model bucket outlasts its own later reset");
+            } else if !oracle.undated_model {
+                reach.mark("model open at its reset");
+            }
+        }
+    }
 }
 
 async fn check(h: &History, oracle: &Oracle, reach: &mut ReachTracker) {
     let now = h.now();
     let blocked = oracle.blocks(now);
     assert_eq!(h.admits(None).await, !blocked, "at {now}: {oracle:?}");
-    let model_blocked = oracle.model.is_some_and(|end| now < end);
+    let model_blocked = oracle.undated_model || oracle.model.is_some_and(|end| now < end);
     assert_eq!(
-        h.admits(Some("model")).await,
+        h.admits(Some(OPUS)).await,
         !blocked && !model_blocked,
         "model at {now}: {oracle:?}"
+    );
+    assert_eq!(
+        h.admits(Some(SONNET)).await,
+        !blocked,
+        "other model at {now}: {oracle:?}"
     );
     if model_blocked && !blocked {
         reach.mark("model blocked alone");
