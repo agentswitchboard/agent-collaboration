@@ -280,3 +280,7 @@ mod cursor_settings_tests;
 
 #[path = "../external_provider_supervisor/start_mode_tests.rs"]
 mod start_mode_tests;
+
+#[cfg(unix)]
+#[path = "../external_provider_supervisor/claude_model_reload.rs"]
+mod claude_model_reload;
