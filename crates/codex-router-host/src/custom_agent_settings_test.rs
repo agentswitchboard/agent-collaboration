@@ -96,17 +96,50 @@ fn socket_limit_counts_the_full_path_in_bytes() {
 fn malformed_arguments_never_reach_diagnostics_and_rejected_names_use_the_id() {
     let mut section = serde_json::to_value(crate::ProviderConfigurationEntries::default()).unwrap();
     let entry = |name: &str| json!({"name":name,"enabled":true,"executable":"node","arguments":[]});
-    let mut custom =
-        json!({"duplicate":entry("Twin"),"twin":entry("twin"),"args":entry("Private")});
-    custom["args"]["arguments"] = json!("--key=private-argument-canary");
+    let mut custom = json!({"duplicate":entry("Twin"),"twin":entry("twin")});
+    let canary = "--key=private-argument-canary";
+    let malformed = [
+        ("name", json!([canary]), "name must be a string"),
+        ("enabled", json!(canary), "enabled must be a boolean"),
+        ("executable", json!([canary]), "executable must be a string"),
+        (
+            "arguments",
+            json!(canary),
+            "arguments must be an array of strings",
+        ),
+        (
+            "environment",
+            json!({"HOME":[canary]}),
+            "environment must map variable names to strings",
+        ),
+        (
+            "safeModes",
+            json!(canary),
+            "safeModes must be an array of strings",
+        ),
+        ("extras", json!(canary), "extras must be an object"),
+        (
+            "extras",
+            json!({"steer":canary}),
+            "extras must specify only steer (secondPrompt), compactCommand (a slash command) or toolSchemaPatterns (re2)",
+        ),
+    ];
+    let mut expected = BTreeMap::new();
+    for (index, (field, value, reason)) in malformed.into_iter().enumerate() {
+        let id = format!("malformed-{index}");
+        let mut item = entry("Private");
+        item[field] = value;
+        custom[&id] = item;
+        expected.insert(id, reason);
+    }
     for reserved in ["Codex", "Claude", "Claude Code", "Cursor", "Antigravity"] {
         custom[reserved.to_lowercase().replace(' ', "-")] = entry(reserved);
     }
     section["custom"] = custom;
     let config: crate::ProviderConfigurationEntries = serde_json::from_value(section).unwrap();
     let starts = config.custom_startups(Path::new("/r"));
-    assert_eq!(starts.len(), 8);
-    assert!(!format!("{starts:?}").contains("private-argument-canary"));
+    assert_eq!(starts.len(), 7 + expected.len());
+    assert!(!format!("{starts:?}").contains(canary));
     for (key, start) in starts {
         let Ok(Some(ExternalProviderStartup::Unavailable {
             provider: LaunchProvider::Custom { name, .. },
@@ -116,15 +149,13 @@ fn malformed_arguments_never_reach_diagnostics_and_rejected_names_use_the_id() {
         else {
             panic!("invalid agent {key} must be unavailable")
         };
-        if key == "args" {
-            assert_eq!(
-                String::from(reason),
-                "arguments must be an array of strings"
-            );
+        if let Some(message) = expected.remove(&key) {
+            assert_eq!(String::from(reason), message, "{key}");
         } else {
             assert_eq!(name.as_str(), key);
         }
     }
+    assert!(expected.is_empty());
 }
 
 #[test]

@@ -1,77 +1,24 @@
-//! Per-entry validation and launch inputs for providers.custom.
+//! Read and validate each providers.custom entry independently.
 use crate::{
-    ExternalProviderLaunchBinding, ExternalProviderStartup,
-    built_in_provider_profile::built_in_provider_profile,
+    ExternalProviderLaunchBinding, ExternalProviderStartup, LaunchProvider,
+    built_in_provider_profile::built_in_provider_profile, provider_settings_section::RawAgent,
 };
 use acp_provider_adapters::CustomAcpExtras;
-use collaboration_protocol::{
-    CustomAgentId, CustomAgentName, HarnessKind, ProviderKind, ProviderProgram,
-};
-use serde::{Deserialize, Serialize};
+use collaboration_protocol::{CustomAgentId, CustomAgentName, HarnessKind, ProviderKind};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub(crate) struct RawAgent(serde_json::Value);
-
-impl std::fmt::Debug for RawAgent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("[custom agent settings redacted]")
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum LaunchProvider {
-    BuiltIn(ProviderKind),
-    Custom {
-        id: CustomAgentId,
-        name: CustomAgentName,
-        safe_modes: BTreeSet<String>,
-        extras: CustomAcpExtras,
-    },
-}
-
-impl LaunchProvider {
-    #[must_use]
-    pub const fn built_in(&self) -> Option<ProviderKind> {
-        match self {
-            Self::BuiltIn(kind) => Some(*kind),
-            Self::Custom { .. } => None,
-        }
-    }
-    pub(crate) fn program(&self) -> ProviderProgram {
-        match self {
-            Self::BuiltIn(kind) => ProviderProgram::BuiltIn(*kind),
-            Self::Custom { id, name, .. } => ProviderProgram::Custom {
-                id: id.clone(),
-                name: name.clone(),
-            },
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Entry {
     name: CustomAgentName,
     enabled: bool,
     executable: PathBuf,
-    #[serde(deserialize_with = "read_arguments")]
     arguments: Vec<String>,
-    #[serde(default)]
     environment: BTreeMap<String, String>,
-    #[serde(default)]
     safe_modes: BTreeSet<String>,
-    #[serde(default)]
     extras: CustomAcpExtras,
-}
-
-fn read_arguments<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
-    Vec::<String>::deserialize(input)
-        .map_err(|_| serde::de::Error::custom("arguments must be an array of strings"))
 }
 
 fn launch_environment(
@@ -126,21 +73,54 @@ fn longest_id(root: &Path) -> usize {
 
 impl RawAgent {
     fn parse(&self) -> Result<Entry, String> {
-        // Never interpolate a Serde value error: the rejected value may be secret.
-        let fields = self.0.as_object().ok_or("entry must be an object")?;
-        let mut data = fields.clone();
-        let env = data
+        // Serde can quote rejected values. Only field names and fixed expectations
+        // may reach the endpoint list and doctor.
+        let mut fields = self.0.as_object().ok_or("entry must be an object")?.clone();
+        let mut required = |key: &str| {
+            fields
+                .remove(key)
+                .ok_or_else(|| format!("missing field {key}"))
+        };
+        let name = serde_json::from_value::<String>(required("name")?)
+            .map_err(|_| "name must be a string")?;
+        let name = CustomAgentName::try_from(name).map_err(|reason| reason.to_string())?;
+        let enabled = serde_json::from_value(required("enabled")?)
+            .map_err(|_| "enabled must be a boolean")?;
+        let executable = serde_json::from_value::<String>(required("executable")?)
+            .map_err(|_| "executable must be a string")?;
+        let arguments = serde_json::from_value(required("arguments")?)
+            .map_err(|_| "arguments must be an array of strings")?;
+        let environment = fields
             .remove("environment")
-            .map(|value| {
-                serde_json::from_value::<BTreeMap<String, String>>(value)
-                    .map_err(|_| "environment must map variable names to strings")
-            })
-            .transpose()?
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| "environment must map variable names to strings")?
             .unwrap_or_default();
-        let mut entry: Entry = serde_json::from_value(serde_json::Value::Object(data))
-            .map_err(|error| error.to_string())?;
-        entry.environment = env;
-        Ok(entry)
+        let safe_modes = fields
+            .remove("safeModes")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| "safeModes must be an array of strings")?
+            .unwrap_or_default();
+        let extras = match fields.remove("extras") {
+            None => CustomAcpExtras::default(),
+            Some(value) if value.is_object() => serde_json::from_value(value).map_err(|_| {
+                "extras must specify only steer (secondPrompt), compactCommand (a slash command) or toolSchemaPatterns (re2)"
+            })?,
+            Some(_) => return Err("extras must be an object".into()),
+        };
+        if let Some(key) = fields.keys().next() {
+            return Err(format!("unknown field {key:?}"));
+        }
+        Ok(Entry {
+            name,
+            enabled,
+            executable: PathBuf::from(executable),
+            arguments,
+            environment,
+            safe_modes,
+            extras,
+        })
     }
 }
 

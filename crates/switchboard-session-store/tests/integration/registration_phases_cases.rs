@@ -346,6 +346,10 @@ async fn central_and_provider_pins_share_one_winner_across_reopen() -> TestResul
 }
 
 #[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "A mismatched endpoint or a changed saved launch is a test failure."
+)]
 async fn saved_custom_launch_keeps_original_name_and_checks_endpoint_id() -> TestResult {
     let root = tempfile::tempdir()?;
     let path = root.path().join("custom.sqlite");

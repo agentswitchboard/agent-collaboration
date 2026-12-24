@@ -1,4 +1,11 @@
 //! V10 case 5. Start configured agents against the joined stack's local Central.
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "The joined journey stops at the first broken fixture precondition or unexpected wire outcome."
+)]
+
 use super::fixture::WireTap;
 use super::fixture::{EnrolledFixtureKey, TwoMacRemoteCreateStack as Fixture};
 use codex_router_host::{
@@ -18,7 +25,7 @@ use collaboration_protocol::{
     RouterAccess, SessionRef,
 };
 use serde_json::json;
-use std::{path::Path, sync::Arc};
+use std::{os::unix::fs::DirBuilderExt as _, path::Path, sync::Arc};
 use switchboard_central_link::DialAddress;
 use switchboard_message_system::test_support::{EnrolledFixtureMac, KnownRecipient};
 use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
@@ -126,7 +133,14 @@ async fn start(
     )
     .await
     .unwrap();
-    ready.wait_for(|ready| *ready).await.unwrap();
+    router_clock::timeout(
+        fixture.clock.as_ref(),
+        std::time::Duration::from_secs(30),
+        ready.wait_for(|ready| *ready),
+    )
+    .await
+    .expect("ticket feed ready before deadline")
+    .unwrap();
     runtime
 }
 
@@ -198,7 +212,9 @@ async fn create(runtime: &CollaborationRuntime, root: &Path, endpoint: &str) -> 
                     },
                 )
                 .unwrap();
-            let refusal = host.create_admitted_for_test(admitted).await.unwrap_err();
+            let Err(refusal) = host.create_admitted_for_test(admitted).await else {
+                panic!("an unlisted mode was admitted during create")
+            };
             let message = String::from(refusal.message);
             assert!(
                 message.contains("safeModes") && message.contains("trust"),
@@ -243,18 +259,24 @@ fn configure(root: &Path) {
         "/tests/support/custom-acp-agent.mts"
     );
     let program = node_test_fixture::node_executable().unwrap();
-    let mut section =
-        serde_json::to_value(codex_router_host::ProviderConfigurationEntries::default()).unwrap();
-    section["providers"]["claude"]["enabled"] = json!(false);
-    section["providers"]["cursor"]["enabled"] = json!(false);
-    section["custom"] = json!({
-        "demo":{"name":"Demo agent","enabled":true,"executable":program,"arguments":[agent,root,"custom"]},
-        "other":{"name":"Second agent","enabled":true,"executable":program,"arguments":[agent,root,"other"],"safeModes":["trust"],"extras":{"steer":"secondPrompt","compactCommand":"/shrink","toolSchemaPatterns":"re2"}},
-        "missing":{"name":"Missing","enabled":true,"executable":root.join("missing"),"arguments":[]}
-    });
+    write_settings(
+        root,
+        json!({
+            "demo":{"name":"Demo agent","enabled":true,"executable":program,"arguments":[agent,root,"custom"]},
+            "other":{"name":"Second agent","enabled":true,"executable":program,"arguments":[agent,root,"other"],"safeModes":["trust"],"extras":{"steer":"secondPrompt","compactCommand":"/shrink","toolSchemaPatterns":"re2"}},
+            "missing":{"name":"Missing","enabled":true,"executable":root.join("missing"),"arguments":[]}
+        }),
+    );
+}
+
+fn write_settings(root: &Path, custom: serde_json::Value) {
+    let disabled = json!({"enabled":false,"arguments":[]});
+    let document = json!({"providers":{
+        "version":1, "providers":{"claude":disabled,"cursor":disabled},"custom":custom
+    }});
     std::fs::write(
         codex_router_host::router_settings_path(root),
-        json!({"providers":section}).to_string(),
+        document.to_string(),
     )
     .unwrap();
 }
@@ -270,6 +292,11 @@ async fn config_only_agent_registers_answers_restores_and_ends() {
         .unwrap();
     let mac = enroll(&fixture, parent.path()).await;
     let root = mac.root();
+    // All three starts must find the same private identity directory.
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(codex_router_host::router_collaboration_directory(root))
+        .unwrap();
     configure(root);
     let tap = WireTap::start_with_hold(&fixture.central.origin(), None).await;
     let hold = tokio::net::UnixListener::bind(root.join("held.sock")).unwrap();
@@ -331,13 +358,16 @@ async fn config_only_agent_registers_answers_restores_and_ends() {
     let operation_id = steering.operation_id.clone();
     let refusal = match host.prompt(steering).await {
         Err(failure) => failure,
-        Ok(_) => host
+        Ok(_) => match host
             .wait(ConversationOperationWaitRequest {
                 operation_id,
                 timeout_seconds: PositiveSeconds::try_from(30).unwrap(),
             })
             .await
-            .unwrap_err(),
+        {
+            Err(failure) => failure,
+            Ok(_) => panic!("an unsupported steer settled successfully"),
+        },
     };
     assert_eq!(refusal.kind, ConversationOperationFailureKind::CannotSteer);
     assert_eq!(refusal.effect, ProviderOperationEffect::None);
@@ -355,7 +385,7 @@ async fn config_only_agent_registers_answers_restores_and_ends() {
         None,
         Some("019f0000-0000-7000-8000-00000000aa11".parse().unwrap()),
     ] {
-        let refused = host
+        let Err(refused) = host
             .settings_set(collaboration_protocol::ProviderSettingsSetRequest {
                 target: target.clone(),
                 actor: ProviderIdentity::Session(target.clone()),
@@ -364,7 +394,9 @@ async fn config_only_agent_registers_answers_restores_and_ends() {
                 full_access_approval_id: approval,
             })
             .await
-            .unwrap_err();
+        else {
+            panic!("unlisted mode allowed from a session")
+        };
         assert!(refused.message.contains("trust") && refused.message.contains("safeModes"));
     }
     for mode in ["auto", "trust"] {
@@ -394,13 +426,10 @@ async fn config_only_agent_registers_answers_restores_and_ends() {
     assert!(!before.contains("steering"));
     assert_eq!(before.matches("session/set_mode").count(), 1);
     assert!(before.contains("set-mode trust"));
-    let settings = codex_router_host::router_settings_path(root);
-    let mut section =
-        serde_json::to_value(codex_router_host::ProviderConfigurationEntries::default()).unwrap();
-    section["providers"]["claude"]["enabled"] = json!(false);
-    section["providers"]["cursor"]["enabled"] = json!(false);
-    section["custom"] = json!({"other":{"name":"Other","enabled":true,"executable":root.join("missing"),"arguments":[]}});
-    std::fs::write(&settings, json!({"providers":section}).to_string()).unwrap();
+    write_settings(
+        root,
+        json!({"other":{"name":"Other","enabled":true,"executable":root.join("missing"),"arguments":[]}}),
+    );
     let removed = start(&fixture, &mac, &tap).await;
     let host = removed.provider_supervisor_for_test().unwrap();
     let directory = || {
@@ -431,7 +460,9 @@ async fn config_only_agent_registers_answers_restores_and_ends() {
         })
         .await,
     ] {
-        let error = answer.unwrap_err();
+        let Err(error) = answer else {
+            panic!("removed custom agent accepted work")
+        };
         assert_eq!(error.effect, ProviderOperationEffect::None);
         assert!(String::from(error.message).contains("no longer configured on this Mac"));
     }

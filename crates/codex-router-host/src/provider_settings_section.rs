@@ -50,6 +50,15 @@ impl ProviderConfigurationEntry {
     }
 }
 
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RawAgent(pub(crate) serde_json::Value);
+
+impl std::fmt::Debug for RawAgent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[custom agent settings redacted]")
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderConfigurationEntries {
@@ -62,7 +71,7 @@ pub struct ProviderConfigurationEntries {
     version: u8,
     providers: ProviderEntries,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub(crate) custom: std::collections::BTreeMap<String, crate::custom_agent_settings::RawAgent>,
+    pub(crate) custom: std::collections::BTreeMap<String, RawAgent>,
     /// Where a session the Router starts in auto works without asking, on
     /// top of the agent's own global settings (D1 R18). `~/` names a folder
     /// under the owner's home and `$TMPDIR` the system temp folder; any other

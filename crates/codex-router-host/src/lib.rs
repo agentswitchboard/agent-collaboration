@@ -129,6 +129,7 @@ mod custom_agent_settings;
 mod host_replacement_activation;
 mod host_restart_preflight;
 mod host_singleton_authority;
+mod launch_provider;
 mod lifecycle_owner;
 mod lifecycle_state;
 mod lifecycle_telemetry;
@@ -138,7 +139,7 @@ mod operator_messages;
 mod owned_router;
 mod owner_identity_resolution;
 mod process_group_child;
-pub use custom_agent_settings::LaunchProvider;
+pub use launch_provider::LaunchProvider;
 mod provider_settings_section;
 mod router_credential_migration;
 pub use provider_settings_section::{
