@@ -14,14 +14,7 @@ fn poll_once<Output>(future: Pin<&mut (impl Future<Output = Output> + ?Sized)>) 
 fn ready_reply<Reply>(admission: ReplyAdmission<Reply>) -> Box<dyn ReservedReply<Reply>> {
     match admission {
         ReplyAdmission::Reserved(reply) => reply,
-        ReplyAdmission::Refused(reason) => panic!("expected reserved reply, received {reason:?}"),
-    }
-}
-
-fn refusal<Reply>(admission: ReplyAdmission<Reply>) -> Option<WriterState> {
-    match admission {
-        ReplyAdmission::Reserved(_) => None,
-        ReplyAdmission::Refused(reason) => Some(reason),
+        ReplyAdmission::OwnerStopped => panic!("owner stopped before reply reservation"),
     }
 }
 
@@ -40,25 +33,22 @@ fn received<Address, Message>(
 }
 
 #[test]
-fn reply_admission_distinguishes_full_from_stopped() {
+fn only_a_stopped_receiver_refuses_a_reply() {
     let (sender, receiver) = reply_carrier::<u8, u8>(NonZeroUsize::MIN);
     let held = ready_reply(sender.reserve(20, std::convert::identity));
-    assert_eq!(
-        refusal(sender.reserve(21, std::convert::identity)),
-        Some(WriterState::Full),
-        "a live writer with its slot reserved is full"
-    );
-    drop(held);
+    let inline = sender.reserve_inline(21).expect("live owner");
     drop(receiver);
-    assert_eq!(
-        refusal(sender.reserve(21, std::convert::identity)),
-        Some(WriterState::Stopped),
-        "a dropped receiver is stopped"
-    );
+    assert!(matches!(
+        sender.reserve(22, std::convert::identity),
+        ReplyAdmission::OwnerStopped
+    ));
+    assert!(sender.reserve_inline(23).is_none());
+    held.send(1);
+    inline.send(2);
 }
 
 #[test]
-fn dropping_a_reserved_reply_releases_its_only_slot() {
+fn dropping_a_reserved_reply_sends_nothing() {
     let (sender, mut receiver) = reply_carrier::<u8, u8>(NonZeroUsize::MIN);
     let reserved = ready_reply(sender.reserve(20, std::convert::identity));
     drop(reserved);
@@ -67,7 +57,7 @@ fn dropping_a_reserved_reply_releases_its_only_slot() {
             sender.reserve(21, std::convert::identity),
             ReplyAdmission::Reserved(_)
         ),
-        "dropping the exact unused reply must release its reservation"
+        "a dropped reply leaves the carrier live"
     );
     assert_eq!(received(&mut receiver), None, "dropping emits no reply");
 }
@@ -117,25 +107,41 @@ fn typed_stamps_and_mapping_share_the_private_fifo() {
 }
 
 #[test]
-fn one_streamed_event_can_occupy_the_only_slot() {
-    let (sender, mut receiver) = reply_carrier(NonZeroUsize::MIN);
+fn sixteen_events_hold_their_credit_while_replies_enter_in_send_order() {
+    let (sender, mut receiver) = reply_carrier::<u8, u8>(capacity(16));
     let retired = CancellationToken::new();
+    let other = sender.clone();
     let events = sender.event_port(19, &retired, std::convert::identity);
-    assert_eq!(
-        poll_once(events.send(22).as_mut()),
-        Poll::Ready(Ok(())),
-        "capacity one still provides one stream credit"
-    );
-    assert_eq!(
-        refusal(sender.reserve(16, std::convert::identity)),
-        Some(WriterState::Full)
-    );
-    assert_eq!(received(&mut receiver), Some((19, 22)));
+    let replies: Vec<_> = (0..96)
+        .map(|id| other.reserve_inline(id).expect("reply"))
+        .collect();
+    for index in 0..16 {
+        assert_eq!(poll_once(events.send(index).as_mut()), Poll::Ready(Ok(())));
+    }
+    let mut next = events.send(16);
+    assert_eq!(poll_once(next.as_mut()), Poll::Pending);
+    for (index, reply) in (0..96).rev().zip(replies.into_iter().rev()) {
+        reply.send(index);
+    }
+    let first = receiver.receiver.try_recv().unwrap();
+    first.process(|address, value| {
+        assert_eq!((address, value), (19, 0));
+        assert_eq!(poll_once(next.as_mut()), Poll::Pending);
+    });
+    assert_eq!(poll_once(next.as_mut()), Poll::Ready(Ok(())));
+    for index in 1..16 {
+        assert_eq!(received(&mut receiver), Some((19, index)));
+    }
+    for index in (0..96).rev() {
+        assert_eq!(received(&mut receiver), Some((index, index)));
+    }
+    assert_eq!(received(&mut receiver), Some((19, 16)));
+    assert_eq!(received(&mut receiver), None);
 }
 
 #[test]
 fn stream_credit_is_held_through_receiver_processing_and_released_on_error() {
-    let (sender, mut receiver) = reply_carrier(capacity(2));
+    let (sender, mut receiver) = reply_carrier(NonZeroUsize::MIN);
     let retired = CancellationToken::new();
     let events = sender.event_port(5, &retired, std::convert::identity);
     assert_eq!(poll_once(events.send(11).as_mut()), Poll::Ready(Ok(())));
@@ -161,7 +167,7 @@ fn stream_credit_is_held_through_receiver_processing_and_released_on_error() {
 
 #[test]
 fn retirement_wins_an_enqueue_tie_and_keeps_an_already_enqueued_event() {
-    let (sender, mut receiver) = reply_carrier(capacity(2));
+    let (sender, mut receiver) = reply_carrier(NonZeroUsize::MIN);
     let retired = CancellationToken::new();
     let events = sender.event_port(20, &retired, std::convert::identity);
     assert_eq!(poll_once(events.send(30).as_mut()), Poll::Ready(Ok(())));
@@ -204,35 +210,29 @@ fn stopping_the_receiver_refuses_streams() {
 }
 
 #[hegel::test(seed = Some(31337), test_cases = 100)]
-fn generated_carrier_orders_match_a_slot_and_credit_model(case: hegel::TestCase) {
-    let slots = case.draw(gs::integers::<usize>().min_value(1).max_value(6));
+fn generated_carrier_orders_match_fifo_and_event_credit_model(case: hegel::TestCase) {
+    let stream_quota = case.draw(gs::integers::<usize>().min_value(1).max_value(16));
     let steps = case.draw(gs::integers::<u8>().min_value(1).max_value(40));
-    let (sender, mut receiver) = reply_carrier(capacity(slots));
+    let (sender, mut receiver) = reply_carrier(capacity(stream_quota));
     let stop = CancellationToken::new();
     let stream = sender.event_port(100, &stop, std::convert::identity);
     let mut model_fifo = VecDeque::new();
     let mut reservations = VecDeque::new();
     let mut real_reservations = VecDeque::new();
     let mut retired = false;
-    let stream_quota = if slots < 2 { 1 } else { slots / 2 };
 
     for stamp in 0..steps {
-        let occupied = model_fifo.len() + reservations.len();
         match case.draw(gs::integers::<u8>().max_value(5)) {
             0 => {
                 let reply = sender.reserve(stamp, std::convert::identity);
-                if occupied < slots {
-                    reservations.push_back(stamp);
-                    real_reservations.push_back(ready_reply(reply));
-                } else {
-                    assert_eq!(refusal(reply), Some(WriterState::Full));
-                }
+                reservations.push_back(stamp);
+                real_reservations.push_back(ready_reply(reply));
             }
             1 => {
                 if let Some(address) = reservations.pop_front() {
                     real_reservations
                         .pop_front()
-                        .expect("reserved slot")
+                        .expect("reserved reply")
                         .send(stamp);
                     model_fifo.push_back((address, stamp));
                 }
@@ -248,7 +248,7 @@ fn generated_carrier_orders_match_a_slot_and_credit_model(case: hegel::TestCase)
                     .count();
                 let expected = if retired {
                     Poll::Ready(Err(EventRefusal::Retired))
-                } else if occupied < slots && streaming < stream_quota {
+                } else if streaming < stream_quota {
                     model_fifo.push_back((100, stamp));
                     Poll::Ready(Ok(()))
                 } else {

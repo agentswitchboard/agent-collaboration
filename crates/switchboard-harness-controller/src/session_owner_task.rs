@@ -1,5 +1,6 @@
 //! Run one pure provider session owner and execute its committed outbox.
 
+use crate::session_access_log::RecordChange;
 use provider_session_machines::{
     SessionGeneration,
     session_owner::{
@@ -15,7 +16,7 @@ use std::{
     num::NonZeroUsize,
     sync::Arc,
 };
-use switchboard_harness_contracts::{ReplyAdmission, WorkReply, WriterState};
+use switchboard_harness_contracts::{ReplyAdmission, WorkReply};
 use switchboard_harness_shared_mechanics::{
     CarrierReceiver, CarrierReply, CarrierSender, reply_carrier,
 };
@@ -32,8 +33,6 @@ pub enum OwnerMailboxUnavailable {
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum OwnerTaskError {
-    #[error("the session owner has too many in-flight effects")]
-    CompletionCapacity,
     #[error("an executor needed by the session owner stopped")]
     ExecutorStopped,
 }
@@ -122,6 +121,8 @@ impl SessionOwnerHandle {
 #[derive(Clone)]
 pub struct OwnerCompletionPort {
     carrier: CarrierSender<OwnerAddress, OwnerEvent>,
+    #[cfg(any(test, feature = "test-support"))]
+    next_effect_failure: Arc<std::sync::Mutex<std::sync::Weak<()>>>,
 }
 
 pub struct OwnerCompletion {
@@ -137,16 +138,47 @@ impl OwnerCompletionPort {
     /// Reserve before offering external work. Completion then needs neither
     /// spare mailbox space nor an await, even if the business mailbox is full.
     pub fn reserve(&self, address: OwnerAddress) -> Result<OwnerCompletion, OwnerTaskError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.take_effect_failure() {
+            return Err(OwnerTaskError::ExecutorStopped);
+        }
+        self.reserve_observation(address)
+    }
+
+    pub(crate) fn reserve_observation(
+        &self,
+        address: OwnerAddress,
+    ) -> Result<OwnerCompletion, OwnerTaskError> {
         self.carrier
             .reserve_inline(address)
             .map(|reply| OwnerCompletion { reply })
-            .map_err(|reason| match reason {
-                WriterState::Full => OwnerTaskError::CompletionCapacity,
-                WriterState::Stopped => OwnerTaskError::ExecutorStopped,
-            })
+            .ok_or(OwnerTaskError::ExecutorStopped)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn fail_next_effect_reservation(&self) -> Arc<()> {
+        let guard = Arc::new(());
+        *self
+            .next_effect_failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(&guard);
+        guard
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn take_effect_failure(&self) -> bool {
+        let mut armed = self
+            .next_effect_failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *armed).upgrade().is_some()
     }
 
     pub fn reserve_work_reply(&self, address: OwnerAddress) -> ReplyAdmission<WorkReply> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.take_effect_failure() {
+            return ReplyAdmission::OwnerStopped;
+        }
         self.carrier.reserve(address, owner_event_for_work_reply)
     }
 
@@ -344,6 +376,7 @@ pub struct SessionOwnerTask {
     deadlines: BTreeMap<ClockInstant, VecDeque<ArmedDeadline>>,
     clock: Arc<dyn RuntimeClock>,
     lifecycle_observer: Option<LifecycleObserverFn>,
+    record_observer: Option<Box<dyn Fn(RecordChange) + Send + Sync>>,
     last_active_generation: Option<SessionGeneration>,
 }
 
@@ -351,13 +384,17 @@ impl SessionOwnerTask {
     pub fn new(
         address: OwnerAddress,
         clock: Arc<dyn RuntimeClock>,
-        mailbox_capacity: NonZeroUsize,
-        completion_capacity: NonZeroUsize,
+        command_limit: NonZeroUsize,
+        event_limit: NonZeroUsize,
     ) -> (Self, SessionOwnerHandle) {
         let machine = SessionOwnerMachine::new(address);
-        let (commands, command_rx) = mpsc::channel(mailbox_capacity.get());
-        let (carrier, completions) = reply_carrier(completion_capacity);
-        let completion_port = OwnerCompletionPort { carrier };
+        let (commands, command_rx) = mpsc::channel(command_limit.get());
+        let (carrier, completions) = reply_carrier(event_limit);
+        let completion_port = OwnerCompletionPort {
+            carrier,
+            #[cfg(any(test, feature = "test-support"))]
+            next_effect_failure: Arc::default(),
+        };
         let (snapshots, snapshot_rx) = watch::channel(machine.snapshot());
         let task = Self {
             machine,
@@ -368,6 +405,7 @@ impl SessionOwnerTask {
             deadlines: BTreeMap::new(),
             clock,
             lifecycle_observer: None,
+            record_observer: None,
             last_active_generation: None,
         };
         let handle = SessionOwnerHandle {
@@ -384,6 +422,15 @@ impl SessionOwnerTask {
         observer: impl Fn(OwnerApprovalLifecycleEvent) + Send + Sync + 'static,
     ) -> Self {
         self.lifecycle_observer = Some(Arc::new(observer));
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_record_observer(
+        mut self,
+        observer: impl Fn(RecordChange) + Send + Sync + 'static,
+    ) -> Self {
+        self.record_observer = Some(Box::new(observer));
         self
     }
 
@@ -461,6 +508,8 @@ impl SessionOwnerTask {
         let mut ready = VecDeque::from([(event, accepted)]);
         while let Some((event, accepted)) = ready.pop_front() {
             let observed_at_ms = self.clock.utc_now().timestamp_millis();
+            // The failed batch still counts among those waiting when the gap opens.
+            let waiting = self.machine.unsettled_publications();
             let outbox = match self.machine.handle(event, observed_at_ms) {
                 Ok(outbox) => outbox,
                 Err(reason) => {
@@ -474,7 +523,7 @@ impl SessionOwnerTask {
                     continue;
                 }
             };
-            self.execute_outbox(outbox, accepted, ports, |event| {
+            self.execute_outbox(outbox, accepted, ports, waiting, |event| {
                 ready.push_back((event, None));
             })?;
         }
@@ -486,6 +535,7 @@ impl SessionOwnerTask {
         outbox: OwnerOutbox,
         accepted: Option<oneshot::Sender<Result<(), OwnerCommandRefusal>>>,
         ports: &mut impl SessionOwnerPorts,
+        waiting: usize,
         mut enqueue: impl FnMut(OwnerMailboxEvent),
     ) -> Result<(), OwnerTaskError> {
         let committed_at = self.clock.monotonic_now();
@@ -555,6 +605,11 @@ impl SessionOwnerTask {
             alarms.retain(|alarm| self.machine.has_pending_deadline(&alarm.deadline));
             !alarms.is_empty()
         });
+        let change = RecordChange::between(
+            self.snapshots.borrow().publication,
+            snapshot.publication,
+            waiting,
+        );
         self.snapshots.send_if_modified(|published| {
             if *published == snapshot {
                 return false;
@@ -562,6 +617,9 @@ impl SessionOwnerTask {
             *published = snapshot;
             true
         });
+        if let (Some(change), Some(observer)) = (change, &self.record_observer) {
+            observer(change);
+        }
         caller_wakes.publish();
         if let Some(accepted) = accepted {
             let _reader_gone = accepted.send(Ok(()));

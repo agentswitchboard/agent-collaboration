@@ -150,28 +150,26 @@ impl CancelFixture {
 
 #[test]
 fn cancel_marks_open_requests_before_a_refused_reply_reservation() {
-    for (state, refusal) in [
-        (WriterState::Full, CancelReservationRefusal::Full),
-        (WriterState::Stopped, CancelReservationRefusal::Stopped),
-    ] {
-        let mut fixture = CancelFixture::new();
-        assert!(!fixture.turn_cancellation.is_cancelled());
+    let mut fixture = CancelFixture::new();
+    assert!(!fixture.turn_cancellation.is_cancelled());
 
-        let outcome = fixture.binding.begin_cancel(
-            fixture.authorization.clone(),
-            &mut || {
-                assert!(fixture.turn_cancellation.is_cancelled());
-                ReplyAdmission::Refused(state)
-            },
-            Box::pin(fixture.retirement.clone().cancelled_owned()),
-        );
+    let outcome = fixture.binding.begin_cancel(
+        fixture.authorization.clone(),
+        &mut || {
+            assert!(fixture.turn_cancellation.is_cancelled());
+            ReplyAdmission::OwnerStopped
+        },
+        Box::pin(fixture.retirement.clone().cancelled_owned()),
+    );
 
-        assert_eq!(outcome, CancelDrainStart::Refused(refusal));
-        assert!(
-            fixture.tasks.is_empty(),
-            "a refused reservation starts no wait"
-        );
-    }
+    assert_eq!(
+        outcome,
+        CancelDrainStart::Refused(CancelReservationRefusal::Stopped)
+    );
+    assert!(
+        fixture.tasks.is_empty(),
+        "a refused reservation starts no wait"
+    );
 }
 
 #[tokio::test]

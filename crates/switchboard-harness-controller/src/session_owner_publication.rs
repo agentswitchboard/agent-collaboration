@@ -12,9 +12,12 @@ use provider_session_machines::{
     },
     session_turn_machine::SessionTurn,
 };
-use router_clock::RuntimeClock;
+use router_clock::{ClockInstant, RuntimeClock};
 use session_event_model::{SessionEvent, SessionState, TurnLostReason, TurnOutcome};
-use std::sync::Arc;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 use switchboard_session_events::{
     DurablePublicationOutcome, DurablePublisher, NewTurnAdmission,
     owner_inbox::{
@@ -23,7 +26,41 @@ use switchboard_session_events::{
 };
 use tokio_util::task::TaskTracker;
 
+/// Tracks actual outstanding work even after an owner deadline has expired.
+/// Only replacement diagnostics consume the count and age.
+#[derive(Clone, Default)]
+pub(crate) struct PendingPublications(Arc<Mutex<BTreeMap<BatchId, ClockInstant>>>);
+
+impl PendingPublications {
+    fn batches(&self) -> std::sync::MutexGuard<'_, BTreeMap<BatchId, ClockInstant>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn at_stop(
+        &self,
+        clock: &dyn RuntimeClock,
+    ) -> crate::session_access_log::PublicationBacklog {
+        let pending = self.batches();
+        let oldest_ms = pending.values().min().map_or(0, |start| {
+            let age = clock.monotonic_now().saturating_duration_since(*start);
+            u64::try_from(age.as_millis()).unwrap_or(u64::MAX)
+        });
+        crate::session_access_log::PublicationBacklog {
+            waiting_publications: pending.len(),
+            oldest_unsaved_ms: oldest_ms,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.batches().is_empty()
+    }
+}
+
 pub struct SessionOwnerPublisher {
+    pub(crate) pending: PendingPublications,
     publisher: DurablePublisher,
     clock: Arc<dyn RuntimeClock>,
     tasks: TaskTracker,
@@ -36,6 +73,7 @@ impl SessionOwnerPublisher {
         tasks: TaskTracker,
     ) -> Self {
         Self {
+            pending: PendingPublications::default(),
             publisher,
             clock,
             tasks,
@@ -53,15 +91,8 @@ impl SessionOwnerPublisher {
         batch: PublicationBatch,
         completions: &OwnerCompletionPort,
     ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
-        let completion = match completions.reserve(owner) {
-            Ok(completion) => completion,
-            Err(OwnerTaskError::CompletionCapacity) => {
-                return Ok(Some(OwnerEvent::Publication(PublicationResult::Refused(
-                    batch_id(&batch),
-                ))));
-            }
-            Err(error) => return Err(error),
-        };
+        let completion = completions.reserve_observation(owner)?;
+        let started = self.clock.monotonic_now();
         let (id, published) = match adapt_batch(batch, self.clock.utc_now().timestamp()) {
             AdaptedBatch::Commit {
                 id,
@@ -82,8 +113,12 @@ impl SessionOwnerPublisher {
                 ),
             ),
         };
+        let pending = self.pending.clone();
+        pending.batches().insert(id, started);
         self.tasks.spawn(async move {
-            let result = match published.await {
+            let outcome = published.await;
+            pending.batches().remove(&id);
+            let result = match outcome {
                 DurablePublicationOutcome::Applied => PublicationResult::Applied(id),
                 // Either way the batch reached no reader; the owner's rebase restores its
                 // projection from what the log holds.
@@ -94,12 +129,6 @@ impl SessionOwnerPublisher {
             completion.send(OwnerEvent::Publication(result));
         });
         Ok(None)
-    }
-}
-
-fn batch_id(batch: &PublicationBatch) -> BatchId {
-    match batch {
-        PublicationBatch::Commit { id, .. } | PublicationBatch::Rebase { id, .. } => *id,
     }
 }
 

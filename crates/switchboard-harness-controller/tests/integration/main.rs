@@ -304,7 +304,7 @@ pub(crate) async fn force_owner_failure(
     owner: &SessionOwnerAddress,
     generation: provider_session_machines::SessionGeneration,
 ) {
-    let capacity = owner.hold_completion_capacity();
+    let failure_guard = owner.fail_next_effect_reservation();
     let failure = owner
         .admit(SessionOwnerCommand::PlaceDelivery {
             input: OwnerInput {
@@ -321,7 +321,7 @@ pub(crate) async fn force_owner_failure(
         .await
         .expect_err("the real owner cannot reserve a placement completion");
     assert!(matches!(failure, OwnerDoorError::OwnerStopped));
-    drop(capacity);
+    drop(failure_guard);
 }
 
 async fn record_operation(

@@ -174,13 +174,15 @@ impl SessionOwnerDoor {
         let incarnation = owner.address.incarnation;
         let tasks = self.tasks.clone();
         self.tasks.spawn(async move {
-            let outcome = run_supervised_attempt(&tasks, launch.task, ports, stop).await;
+            let outcome = run_supervised_attempt(tasks.spawn(launch.task.run(ports, stop))).await;
             if let Some(door) = door.upgrade() {
                 if let Ok((target, owner, mut guard)) = adopted.try_recv() {
-                    if outcome.is_err()
-                        && let Some((task, ports, replacement)) =
-                            door.recover_session_inner(&target, &owner, recover_roots.clone())
+                    let Err(failure) = outcome else { return };
+                    let backlog = owner.pending.at_stop(door.clock.as_ref());
+                    if let Some((task, ports, replacement)) =
+                        door.recover_session_inner(&target, &owner, recover_roots.clone())
                     {
+                        super::recovery::record_replacement(&target, &owner, failure, backlog);
                         guard.disarm();
                         door.run_registered_inner(target, task, ports, replacement, recover_roots);
                     }

@@ -1,8 +1,8 @@
-//! One bounded FIFO for exact replies and retirement-scoped observations.
+//! One FIFO for exact replies and retirement-scoped observations.
 
 use std::{num::NonZeroUsize, sync::Arc};
 use switchboard_harness_contracts::{
-    EventPort, EventRefusal, EventSendFuture, ReplyAdmission, ReservedReply, WriterState,
+    EventPort, EventRefusal, EventSendFuture, ReplyAdmission, ReservedReply,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -30,7 +30,7 @@ impl<Address, Message> StampedMessage<Address, Message> {
 
 /// The carrier creates this producer handle for its ordered ingress and stream budget.
 pub struct CarrierSender<Address, Message> {
-    sender: mpsc::Sender<StampedMessage<Address, Message>>,
+    sender: mpsc::UnboundedSender<StampedMessage<Address, Message>>,
     stream_credits: Arc<Semaphore>,
 }
 
@@ -45,7 +45,7 @@ impl<Address, Message> Clone for CarrierSender<Address, Message> {
 
 /// The carrier creates this handle for the owner to receive in enqueue order.
 pub struct CarrierReceiver<Address, Message> {
-    receiver: mpsc::Receiver<StampedMessage<Address, Message>>,
+    receiver: mpsc::UnboundedReceiver<StampedMessage<Address, Message>>,
 }
 
 impl<Address, Message> CarrierReceiver<Address, Message> {
@@ -54,15 +54,15 @@ impl<Address, Message> CarrierReceiver<Address, Message> {
     }
 }
 
-/// The stream budget leaves room for reply reservations when capacity exceeds one.
+/// Only observations spend credit. A reply belongs to work already admitted.
 pub fn reply_carrier<Address, Message>(
-    capacity: NonZeroUsize,
+    event_limit: NonZeroUsize,
 ) -> (
     CarrierSender<Address, Message>,
     CarrierReceiver<Address, Message>,
 ) {
-    let (sender, receiver) = mpsc::channel(capacity.get());
-    let stream_credits = Arc::new(Semaphore::new((capacity.get() / 2).max(1)));
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let stream_credits = Arc::new(Semaphore::new(event_limit.get()));
     (
         CarrierSender {
             sender,
@@ -73,19 +73,12 @@ pub fn reply_carrier<Address, Message>(
 }
 
 impl<Address: Send + 'static, Message: Send + 'static> CarrierSender<Address, Message> {
-    /// Reserves one inline permit for a message addressed to this receiver.
-    pub fn reserve_inline(
-        &self,
-        address: Address,
-    ) -> Result<CarrierReply<Address, Message>, WriterState> {
-        self.sender
-            .clone()
-            .try_reserve_owned()
-            .map(|permit| CarrierReply { address, permit })
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => WriterState::Full,
-                mpsc::error::TrySendError::Closed(_) => WriterState::Stopped,
-            })
+    /// Bind the reply now. Its position in the FIFO is decided when it is sent.
+    pub fn reserve_inline(&self, address: Address) -> Option<CarrierReply<Address, Message>> {
+        (!self.sender.is_closed()).then(|| CarrierReply {
+            address,
+            sender: self.sender.clone(),
+        })
     }
 
     /// Reserves and binds a typed reply mapping for an object-safe producer.
@@ -95,8 +88,8 @@ impl<Address: Send + 'static, Message: Send + 'static> CarrierSender<Address, Me
         map_reply: impl FnOnce(Reply) -> Message + Send + 'static,
     ) -> ReplyAdmission<Reply> {
         match self.reserve_inline(address) {
-            Ok(receipt) => ReplyAdmission::Reserved(Box::new(MappedReply { receipt, map_reply })),
-            Err(reason) => ReplyAdmission::Refused(reason),
+            Some(receipt) => ReplyAdmission::Reserved(Box::new(MappedReply { receipt, map_reply })),
+            None => ReplyAdmission::OwnerStopped,
         }
     }
 
@@ -122,7 +115,6 @@ impl<Address: Send + 'static, Message: Send + 'static> CarrierSender<Address, Me
                     message: map_event(event),
                     stream_credit: Some(credit),
                 })
-                .await
                 .map_err(|_| EventRefusal::Stopped)
         };
         tokio::select! {
@@ -158,13 +150,13 @@ impl<Address: Send + 'static, Message: Send + 'static> CarrierSender<Address, Me
 /// The carrier issues this inline receipt for one addressed message.
 pub struct CarrierReply<Address, Message> {
     address: Address,
-    permit: mpsc::OwnedPermit<StampedMessage<Address, Message>>,
+    sender: mpsc::UnboundedSender<StampedMessage<Address, Message>>,
 }
 
 impl<Address, Message> CarrierReply<Address, Message> {
-    /// Consumes the permit and publishes the message with its original address.
+    /// Consumes the reservation and publishes the message with its original address.
     pub fn send(self, message: Message) {
-        self.permit.send(StampedMessage {
+        let _receiver_stopped = self.sender.send(StampedMessage {
             address: self.address,
             message,
             stream_credit: None,

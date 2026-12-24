@@ -251,7 +251,7 @@ impl Mailbox {
             | OwnerEffect::RestoreSettled { .. }
             | OwnerEffect::AdoptProviderId { .. }
             | OwnerEffect::CreateSettled { .. }
-            | OwnerEffect::RetireRoute(_)
+            | OwnerEffect::RetireRoute(..)
             | OwnerEffect::CancelNotSent { .. }
             | OwnerEffect::CancelSent { .. }
             | OwnerEffect::InputQueued(_)

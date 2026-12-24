@@ -509,7 +509,12 @@ impl SupervisorInner {
 
     pub(crate) fn revoke_session_mcp_token(&self, session: &SessionRef) {
         if let Some(tokens) = &self.mcp_tokens {
-            tokens.revoke_session(session);
+            crate::session_access_log::access_revoked(
+                &session.session_id,
+                crate::session_access_log::AccessEnd::EndedByCentral,
+                tokens.revoke_session(session),
+                &self.central_registration_stop,
+            );
         }
     }
 

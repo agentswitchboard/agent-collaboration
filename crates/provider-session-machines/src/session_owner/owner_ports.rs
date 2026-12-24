@@ -459,6 +459,14 @@ pub enum OwnerDeadline {
     CreateSetup(Uuid),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RouteRetirement {
+    RestoreFailed,
+    Closed,
+    ConnectionLost,
+    RunLost,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OwnerEffect {
     RecordDeliveryEvidence(DeliveryPlacement),
@@ -518,7 +526,7 @@ pub enum OwnerEffect {
         operation: Uuid,
         outcome: CreateOutcome,
     },
-    RetireRoute(SessionGeneration),
+    RetireRoute(SessionGeneration, RouteRetirement),
     ReopenRoute(RunAttempt<CloseAttempt>),
     CancelNotSent {
         authorization: DispatchAuthorization,

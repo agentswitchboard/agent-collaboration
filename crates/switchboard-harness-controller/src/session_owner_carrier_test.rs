@@ -143,12 +143,8 @@ impl OrderingFixture {
         };
         let trace = Rc::new(RefCell::new(Vec::new()));
         let nested_send = Rc::new(RefCell::new(None));
-        let (task, handle) = SessionOwnerTask::new(
-            owner,
-            clock.clone(),
-            NonZeroUsize::MIN,
-            NonZeroUsize::new(3).expect("three slots"),
-        );
+        let (task, handle) =
+            SessionOwnerTask::new(owner, clock.clone(), NonZeroUsize::MIN, NonZeroUsize::MIN);
         let shutdown = CancellationToken::new();
         let mut task: OwnerRunFuture = Box::pin(task.run(
             TracingPorts {
@@ -222,10 +218,10 @@ impl OrderingFixture {
         assert_eq!(poll_once(observation.as_mut()), Poll::Ready(Ok(())));
         reply.send(item(self.generation, "reply"));
         stale_reply.send(item(self.generation, "stale address"));
-        assert!(matches!(
-            port.reserve(self.owner),
-            Err(OwnerTaskError::CompletionCapacity)
-        ));
+        drop(
+            port.reserve(self.owner)
+                .expect("ingress never displaces a reply"),
+        );
         self.clock
             .advance(Duration::from_secs(10))
             .expect("rebase is now due");

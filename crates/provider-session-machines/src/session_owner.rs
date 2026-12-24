@@ -529,7 +529,6 @@ pub(in crate::session_owner) enum SessionOwnerEffect {
     Store(SessionStoreRequest),
     Publish(SessionPublication),
     Reply(SessionOwnerReply),
-    RetireRoute(SessionGeneration),
     PrepareHost {
         run: RunAttempt<LoadAttempt>,
         catalogue: Arc<ProviderSettingsCatalog>,
@@ -728,6 +727,11 @@ impl SessionOwnerMachine {
     #[must_use]
     pub fn snapshot(&self) -> SessionSnapshot {
         self.state.snapshot()
+    }
+
+    #[must_use]
+    pub fn unsettled_publications(&self) -> usize {
+        self.state.ports.awaiting_apply.len()
     }
 
     #[must_use]

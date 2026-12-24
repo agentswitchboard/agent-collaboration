@@ -30,7 +30,11 @@ fn observe_plan_in_live_run(state: &mut SessionOwnerState, generation: SessionGe
 fn an_ended_runs_live_settings_update_changes_nothing_of_the_newer_run() {
     let mut state = fresh();
     let ended = restore_live(&mut state, 1);
-    apply(&mut state, OwnerEvent::RunLost(ended.generation));
+    let lost = apply(&mut state, OwnerEvent::RunLost(ended.generation));
+    assert!(lost.contains(&OwnerEffect::RetireRoute(
+        ended.generation,
+        RouteRetirement::RunLost
+    )));
     let newer = restore_live(&mut state, 2);
     observe_plan_in_live_run(&mut state, newer.generation);
     let current = state.snapshot();
@@ -398,7 +402,11 @@ fn a_retired_tool_update_cannot_project_into_a_newer_idle_session() {
         tool_update(previous.generation, ToolObservation::Announcement),
     );
     let close = start_close(&mut state, previous.generation, 2);
-    apply(&mut state, close_reply(close, WireOutcome::Confirmed(())));
+    let closed = apply(&mut state, close_reply(close, WireOutcome::Confirmed(())));
+    assert!(closed.contains(&OwnerEffect::RetireRoute(
+        previous.generation,
+        RouteRetirement::Closed
+    )));
     let newer = restore_live(&mut state, 3);
 
     assert_late(
@@ -462,6 +470,23 @@ fn post_wire_prerequisite_failure_reports_the_remote_restore_and_ends_cold_auto(
 }
 
 #[test]
+fn disconnect_retires_both_loading_and_live_routes_as_connection_loss() {
+    for live in [false, true] {
+        let mut state = fresh();
+        let run = if live {
+            restore_live(&mut state, 1)
+        } else {
+            open_wire(&mut state, 1)
+        };
+        let effects = apply(&mut state, OwnerEvent::ConnectionLost);
+        assert!(effects.contains(&OwnerEffect::RetireRoute(
+            run.generation,
+            RouteRetirement::ConnectionLost
+        )));
+    }
+}
+
+#[test]
 fn failed_host_preparation_retires_exact_route_without_an_activation_batch() {
     let mut state = fresh();
     let run = open_wire(&mut state, 1);
@@ -469,7 +494,10 @@ fn failed_host_preparation_retires_exact_route_without_an_activation_batch() {
 
     let failed = apply(&mut state, failed_prepare(run));
     retired(&state, run.generation);
-    assert!(failed.contains(&OwnerEffect::RetireRoute(run.generation)));
+    assert!(failed.contains(&OwnerEffect::RetireRoute(
+        run.generation,
+        RouteRetirement::RestoreFailed
+    )));
     assert!(publication_for(run.generation, &failed).is_none());
     let replacement = restore_live(&mut state, 2);
     assert_late(&state, failed_prepare(run));
@@ -490,6 +518,10 @@ fn a_refused_close_cannot_reopen_a_restore_it_has_already_displaced() {
 
     let effects = apply(&mut state, close_reply(close, WireOutcome::Refused));
     retired(&state, restoring.generation);
+    assert!(effects.contains(&OwnerEffect::RetireRoute(
+        restoring.generation,
+        RouteRetirement::Closed
+    )));
     assert!(
         effects.contains(&OwnerEffect::Reply(SessionOwnerReply::CloseFinished {
             run: close,

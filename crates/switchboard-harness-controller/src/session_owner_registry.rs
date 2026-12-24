@@ -107,16 +107,16 @@ pub struct SessionOwnerRegistry {
     approval_bindings: Arc<std::sync::OnceLock<Arc<dyn SessionApprovalHookPort>>>,
     store: Arc<dyn SessionStore>,
     clock: Arc<dyn RuntimeClock>,
-    mailbox_capacity: NonZeroUsize,
-    completion_capacity: NonZeroUsize,
+    command_limit: NonZeroUsize,
+    event_limit: NonZeroUsize,
 }
 
 impl SessionOwnerRegistry {
     pub fn new(
         store: Arc<dyn SessionStore>,
         clock: Arc<dyn RuntimeClock>,
-        mailbox_capacity: NonZeroUsize,
-        completion_capacity: NonZeroUsize,
+        command_limit: NonZeroUsize,
+        event_limit: NonZeroUsize,
     ) -> Self {
         Self {
             entries: Mutex::default(),
@@ -124,8 +124,8 @@ impl SessionOwnerRegistry {
             approval_bindings: Arc::default(),
             store,
             clock,
-            mailbox_capacity,
-            completion_capacity,
+            command_limit,
+            event_limit,
         }
     }
 
@@ -367,9 +367,15 @@ impl SessionOwnerRegistry {
         let (task, handle) = SessionOwnerTask::new(
             address,
             Arc::clone(&self.clock),
-            self.mailbox_capacity,
-            self.completion_capacity,
+            self.command_limit,
+            self.event_limit,
         );
+        let record_target = Arc::clone(&target_slot);
+        let task = task.with_record_observer(move |change| {
+            if let Some(target) = record_target.get() {
+                change.log(&target.session_id);
+            }
+        });
         let task = task.with_lifecycle_observer(move |event| {
             let (Some(target), Some(hook)) = (observer_target.get(), observer_bindings.get())
             else {

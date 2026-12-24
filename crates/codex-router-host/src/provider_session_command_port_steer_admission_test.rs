@@ -38,7 +38,7 @@ async fn replace_failed_owner(rig: &CommandPortRig, original: TransportRun) {
         .expect("sampled owner");
     old.wait_for_recovery_replies().await;
     let (recovered, release_recovery) = provider_runtime(rig).preparation_fixture.pause_recovery();
-    let capacity = old.hold_completion_capacity();
+    let failure_guard = old.fail_next_effect_reservation();
     let error = old
         .admit(SessionOwnerCommand::Prompt {
             input: OwnerInput {
@@ -52,7 +52,7 @@ async fn replace_failed_owner(rig: &CommandPortRig, original: TransportRun) {
         .await
         .expect_err("the real owner's dispatch-mark receipt cannot be reserved");
     assert!(matches!(error, OwnerDoorError::OwnerStopped));
-    drop(capacity);
+    drop(failure_guard);
     recovered
         .await
         .expect("registry and door installed the failed owner's successor");

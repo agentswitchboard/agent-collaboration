@@ -912,12 +912,11 @@ fn t4_restore_batches_replay_settings_and_idle_only_after_activation() {
         SessionLifecycle::Loading { .. }
     ));
     let mut refused = state.clone();
-    let refused_effects = apply(
-        &mut refused,
-        activated(run, Err(ActivationRefusal::OpeningNotHeld)),
-    );
+    let refusal = activated(run, Err(ActivationRefusal::OpeningNotHeld));
+    let refused_effects = apply(&mut refused, refusal);
     assert!(publication_for(run.generation, &refused_effects).is_none());
-    assert!(refused_effects.contains(&OwnerEffect::RetireRoute(run.generation)));
+    let retirement = OwnerEffect::RetireRoute(run.generation, RouteRetirement::RestoreFailed);
+    assert!(refused_effects.contains(&retirement));
     assert!(matches!(refused.snapshot().last_restore, Some(result)
     if result.attempt == run && result.disposition == RestoreDisposition::Retired {
         failure: RestoreFailure::LocalPrerequisite { stage: PreparationStage::Route },

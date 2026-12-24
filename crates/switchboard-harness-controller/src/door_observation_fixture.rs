@@ -21,6 +21,13 @@ impl SessionOwnerDoor {
 }
 
 impl SessionOwnerAddress {
+    pub fn abort_registered_task_for_test(&self) {
+        self.task_abort.get().expect("registered task").abort();
+    }
+    pub fn publications_settled_for_test(&self) -> bool {
+        self.pending.is_empty()
+    }
+
     pub fn registered_for_test(&self) -> &super::RegisteredOwner {
         &self.owner
     }

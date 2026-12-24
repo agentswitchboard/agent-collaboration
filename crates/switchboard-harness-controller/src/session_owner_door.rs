@@ -102,6 +102,9 @@ pub trait SessionOwnerSnapshotObserver: Send + Sync + 'static {
 pub type HoldProviderWriterCapacity = dyn Fn() -> Box<dyn Send> + Send + Sync;
 
 pub struct SessionOwnerAddress {
+    pending: crate::session_owner_publication::PendingPublications,
+    #[cfg(any(test, feature = "test-support"))]
+    task_abort: std::sync::OnceLock<tokio::task::AbortHandle>,
     pub(crate) owner: RegisteredOwner,
     pub(crate) calls: Arc<SessionOwnerCalls>,
     storage: SessionOwnerStorage,
@@ -134,7 +137,8 @@ impl SessionOwnerDoor {
                 crate::session_owner_preparation_fixture::PreparationFixture,
             >,
         ) -> Self {
-            let mailbox = NonZeroUsize::new(32).unwrap_or(NonZeroUsize::MIN);
+            let command_limit = NonZeroUsize::new(32).unwrap_or(NonZeroUsize::MIN);
+            let event_limit = NonZeroUsize::new(16).unwrap_or(NonZeroUsize::MIN);
             let tasks = TaskTracker::new();
             let provider = build_provider(tasks.clone());
             Self {
@@ -142,8 +146,8 @@ impl SessionOwnerDoor {
                 registry: Arc::new(SessionOwnerRegistry::new(
                     store,
                     clock.clone(),
-                    mailbox,
-                    mailbox,
+                    command_limit,
+                    event_limit,
                 )),
                 clock,
                 hub,
@@ -311,22 +315,22 @@ impl SessionOwnerDoor {
             self.tasks.clone(),
             registered_owner.handle.snapshots(),
         );
+        let publisher = SessionOwnerPublisher::new(
+            switchboard_session_events::DurablePublisher::for_hub_session(&self.hub, &board, inbox),
+            self.clock.clone(),
+            self.tasks.clone(),
+        );
+        let pending = publisher.pending.clone();
         let ports = SessionOwnerExecution::new(
             target,
             bound.binding,
             bound.observations,
             storage.clone(),
-            SessionOwnerPublisher::new(
-                switchboard_session_events::DurablePublisher::for_hub_session(
-                    &self.hub, &board, inbox,
-                ),
-                self.clock.clone(),
-                self.tasks.clone(),
-            ),
+            publisher,
             calls.clone(),
             work_roots,
         )
-        .with_mcp_tokens(self.mcp_tokens.clone());
+        .with_mcp_tokens(self.mcp_tokens.clone(), self.shutdown.clone());
         #[cfg(any(test, feature = "test-support"))]
         let ports = ports.with_preparation_fixture(self.preparation_fixture.clone());
         #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
@@ -343,6 +347,9 @@ impl SessionOwnerDoor {
             registered.owner_stopped,
         ));
         let session = Arc::new(SessionOwnerAddress {
+            pending,
+            #[cfg(any(test, feature = "test-support"))]
+            task_abort: std::sync::OnceLock::new(),
             owner: registered_owner,
             calls,
             storage,

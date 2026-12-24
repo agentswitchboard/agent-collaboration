@@ -1,5 +1,6 @@
 //! Execute the effects of one adopted session owner.
 
+use crate::session_access_log::AccessEnd;
 #[cfg(any(test, feature = "test-support"))]
 use crate::session_owner_preparation_fixture::ControllerPanic;
 use crate::session_owner_task::{
@@ -22,7 +23,7 @@ use provider_session_machines::{
         PreparationStage, PublicationBatch, PublicationFact, RefusedWorkMove, ReplyAdmission,
         ReservedWorkReply, RestorePreparation, SessionOwnerReply, SessionWireRequest,
         SessionWireResult, SettingOffer, SteerIdlePolicy, SteerOrigin, TakeBackRefusal,
-        TurnDispatchMark, TurnMembership, WorkOfferRefusal, WriterState,
+        TurnDispatchMark, TurnMembership, WorkOfferRefusal,
     },
     session_setting_machine::SettingValueId,
 };
@@ -46,6 +47,7 @@ pub struct SessionOwnerExecution {
     tasks: TaskTracker,
     routes: BTreeMap<SessionGeneration, OwnerRun>,
     work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
+    shutdown: CancellationToken,
     mcp_token_custody: Option<Box<dyn crate::session_mcp_token_port::GenerationTokenLeaseGuard>>,
     #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
     work_observer: Option<Arc<dyn WorkObservationSink>>,
@@ -90,6 +92,7 @@ impl SessionOwnerExecution {
             calls,
             tasks,
             work_roots,
+            shutdown: CancellationToken::new(),
             mcp_token_custody: None,
             routes: BTreeMap::new(),
             #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
@@ -357,7 +360,7 @@ impl SessionOwnerPorts for SessionOwnerExecution {
                 );
                 if let Err(reason) = result {
                     tracing::debug!(?run, ?reason, "session harness refused activation");
-                    self.revoke_generation(run.generation.number());
+                    self.revoke_generation(run.generation.number(), AccessEnd::ActivationRefused);
                 }
                 Ok(Some(OwnerEvent::Prepare(RestorePreparation::Activation {
                     run,
@@ -368,7 +371,7 @@ impl SessionOwnerPorts for SessionOwnerExecution {
                 if self.binding.opening_is_held(OpenAttempt::Restore(run)) == Held::Held {
                     RestorePreparation::RouteReady(run)
                 } else {
-                    self.revoke_generation(run.generation.number());
+                    self.revoke_generation(run.generation.number(), AccessEnd::ActivationRefused);
                     RestorePreparation::Failed {
                         run,
                         stage: PreparationStage::Route,
@@ -397,9 +400,6 @@ impl SessionOwnerPorts for SessionOwnerExecution {
                         DispatchResult::CancelDrainFinished(authorization),
                     ))),
                     CancelDrainStart::Waiting => Ok(None),
-                    CancelDrainStart::Refused(CancelReservationRefusal::Full) => {
-                        Err(OwnerTaskError::CompletionCapacity)
-                    }
                     CancelDrainStart::Refused(CancelReservationRefusal::Stopped) => {
                         Err(OwnerTaskError::ExecutorStopped)
                     }
@@ -484,11 +484,11 @@ impl SessionOwnerPorts for SessionOwnerExecution {
                     .panic_at(ControllerPanic::Dependent);
                 Ok(None)
             }
-            OwnerEffect::RetireRoute(run) => {
+            OwnerEffect::RetireRoute(run, cause) => {
                 if let Some(route) = self.routes.remove(&run) {
                     route.cancel.cancel();
                 }
-                self.revoke_generation(run.number());
+                self.revoke_generation(run.number(), cause.into());
                 self.binding.retire(run);
                 Ok(None)
             }
@@ -565,8 +565,7 @@ fn reserve_work_reply(
 ) -> Result<ReservedWorkReply, OwnerTaskError> {
     match completions.reserve_work_reply(owner) {
         ReplyAdmission::Reserved(reply) => Ok(reply),
-        ReplyAdmission::Refused(WriterState::Full) => Err(OwnerTaskError::CompletionCapacity),
-        ReplyAdmission::Refused(WriterState::Stopped) => Err(OwnerTaskError::ExecutorStopped),
+        ReplyAdmission::OwnerStopped => Err(OwnerTaskError::ExecutorStopped),
     }
 }
 

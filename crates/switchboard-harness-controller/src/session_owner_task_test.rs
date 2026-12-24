@@ -209,7 +209,7 @@ impl SessionOwnerPorts for OutboxOrderProbe {
         _: &OwnerCompletionPort,
         caller_wakes: &mut OwnerCallerWakes,
     ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
-        if matches!(effect, OwnerEffect::RetireRoute(_)) {
+        if matches!(effect, OwnerEffect::RetireRoute(..)) {
             assert_old_snapshot_at_ordinary_effect(&self.snapshot);
             self.order
                 .lock()
@@ -288,11 +288,15 @@ fn assert_outbox_wake_order(
             owner,
             effects: effects(generation)
                 .into_iter()
-                .chain([OwnerEffect::RetireRoute(generation)])
+                .chain([OwnerEffect::RetireRoute(
+                    generation,
+                    provider_session_machines::session_owner::RouteRetirement::Closed,
+                )])
                 .collect(),
         },
         Some(accepted),
         &mut ports,
+        0,
         |event| {
             order.lock().expect("order").push(match event.event {
                 OwnerEvent::Create(_) => "first immediate event",
@@ -388,7 +392,7 @@ impl SessionOwnerPorts for FailingEffectProbe {
         _: &OwnerCompletionPort,
         caller_wakes: &mut OwnerCallerWakes,
     ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
-        if matches!(effect, OwnerEffect::RetireRoute(_)) {
+        if matches!(effect, OwnerEffect::RetireRoute(..)) {
             return Err(OwnerTaskError::ExecutorStopped);
         }
         let recovered = self.recovered.clone();
@@ -425,11 +429,15 @@ fn failed_effect_returns_prepared_caller_to_recovery_without_publishing() {
                         operation: Uuid::now_v7(),
                         outcome: CreateOutcome::Adopted(generation)
                     },
-                    OwnerEffect::RetireRoute(generation),
+                    OwnerEffect::RetireRoute(
+                        generation,
+                        provider_session_machines::session_owner::RouteRetirement::Closed
+                    ),
                 ]
             },
             Some(acknowledge),
             &mut ports,
+            0,
             |_| panic!("no immediate events"),
         ),
         Err(OwnerTaskError::ExecutorStopped)
