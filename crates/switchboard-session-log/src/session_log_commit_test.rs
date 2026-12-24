@@ -410,15 +410,6 @@ async fn captures_keep_the_highest_place_even_when_items_arrive_out_of_order() {
         .expect("head")
         .expect("log")
         .history_id;
-    for cut in &cuts {
-        assert_eq!(
-            store
-                .baseline_item_cut(&history, cut.event_number)
-                .await
-                .expect("baseline"),
-            *cut
-        );
-    }
     let newest = crate::PlaceWindow::Older {
         before: None,
         limit: 64,

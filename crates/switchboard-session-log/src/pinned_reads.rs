@@ -107,31 +107,6 @@ fn item_statement() -> String {
     )
 }
 
-// Start with the event prefix. Starting with items in descending place order would
-// walk every later item before reaching the baseline. Only item events assign places.
-pub(crate) const BASELINE_PLACE_SQL: &str = "SELECT COALESCE(MAX(items.place), 0) FROM session_events AS events \
-     CROSS JOIN session_items AS items ON items.history_id = events.history_id \
-       AND items.item_id = events.item_id \
-     WHERE events.history_id = ? AND events.event_number <= ? \
-       AND events.event_kind IN ('itemOpened', 'itemFinished', 'itemCorrected', 'itemInterrupted')";
-
-pub(crate) async fn baseline_item_cut(
-    connection: &mut SqliteConnection,
-    history_id: &SessionLogHistoryId,
-    event_number: u64,
-) -> Result<ItemCut, SessionLogStoreError> {
-    let place: i64 = sqlx::query_scalar(BASELINE_PLACE_SQL)
-        .bind(history_id.as_str())
-        .bind(stored_number(event_number))
-        .fetch_one(connection)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
-    Ok(ItemCut {
-        event_number,
-        last_item_place: stored_count(place, "place")?,
-    })
-}
-
 /// Only versions saved by the requested event are visible, even with a later place bound.
 pub(crate) async fn items_as_of(
     connection: &mut SqliteConnection,

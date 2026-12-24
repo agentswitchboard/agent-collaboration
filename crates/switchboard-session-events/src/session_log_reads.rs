@@ -85,21 +85,6 @@ impl SessionLogWriter {
         Ok(self.store.lock().await.capture_position(session).await?)
     }
 
-    /// Only a follow with a baseline older than its join needs a historical place bound.
-    pub async fn baseline_item_cut(
-        &self,
-        history_id: &SessionLogHistoryId,
-        event_number: u64,
-    ) -> Result<ItemCut, SessionLogReadError> {
-        self.check_ready()?;
-        Ok(self
-            .store
-            .lock()
-            .await
-            .baseline_item_cut(history_id, event_number)
-            .await?)
-    }
-
     /// The items of `history_id` at `cut`, inside `window`.
     pub async fn items_as_of(
         &self,

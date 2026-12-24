@@ -1,8 +1,4 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    pin::pin,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, pin::pin, sync::Arc};
 
 use switchboard_session_log::{
     AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb, QueuePauseReason,
@@ -129,7 +125,9 @@ async fn concurrent_captures_match_the_queue_at_their_own_committed_event() {
     ];
 
     // Race both readers against each commit. The next save cannot start until both
-    // captures finish, but either side of this round's commit is valid.
+    // captures finish. Either side of this round's commit is valid here.
+    // A single lock hold is tested by
+    // a_capture_queued_before_a_save_reads_the_entire_position_before_that_save.
     let start = Arc::new(Barrier::new(3));
     let rounds = changes.len();
     let start_reader = || {
@@ -177,7 +175,6 @@ async fn concurrent_captures_match_the_queue_at_their_own_committed_event() {
     let ends: Vec<_> = record.keys().copied().collect();
     assert_eq!(ends, [0, 1, 3, 4, 6, 7, 8]);
     for captures in [first, second] {
-        let mut observed = BTreeSet::new();
         assert_eq!(captures.len(), rounds);
         for (allowed, position) in ends.windows(2).zip(captures) {
             let number = position.cut.event_number;
@@ -189,9 +186,7 @@ async fn concurrent_captures_match_the_queue_at_their_own_committed_event() {
             let (place, queue) = record.get(&number).expect("committed event");
             assert_eq!(position.cut.last_item_place, *place, "event {number}");
             assert_eq!(&position.waiting, queue, "event {number}");
-            observed.insert(number);
         }
-        assert!(observed.len() > 1, "only saw {observed:?}");
     }
 }
 

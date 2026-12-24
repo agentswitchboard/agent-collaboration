@@ -27,18 +27,11 @@ impl FollowRun {
     }
 
     async fn baseline(&mut self, as_of: u64) -> FrameBody {
-        let cut = if as_of == self.replay_through {
-            ItemCut {
-                event_number: as_of,
-                last_item_place: self.last_item_place,
-            }
-        } else {
-            let Ok(cut) = self.writer.baseline_item_cut(&self.history_id, as_of).await else {
-                return FrameBody::End(StreamEnding::Unavailable(
-                    UnavailableReason::StoreUnavailable,
-                ));
-            };
-            cut
+        // Walk only item places through the join, without reading the full event prefix.
+        // The event filter hides later items. Replay will deliver those up to the join.
+        let cut = ItemCut {
+            event_number: as_of,
+            last_item_place: self.last_item_place,
         };
         match self
             .writer

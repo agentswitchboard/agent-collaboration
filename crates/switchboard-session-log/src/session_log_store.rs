@@ -451,15 +451,6 @@ impl SessionLogStore {
         search_index::search(&mut self.connection, query, scope, limit).await
     }
 
-    /// Recover an older follow baseline's exact bound from the fixed places in its prefix.
-    pub async fn baseline_item_cut(
-        &mut self,
-        history_id: &SessionLogHistoryId,
-        event_number: u64,
-    ) -> Result<crate::ItemCut, SessionLogStoreError> {
-        pinned_reads::baseline_item_cut(&mut self.connection, history_id, event_number).await
-    }
-
     /// The items of `history_id` at `cut`, inside `window` (R52).
     pub async fn items_as_of(
         &mut self,
