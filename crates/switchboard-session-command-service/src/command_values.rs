@@ -185,8 +185,6 @@ pub const fn next_move(reason: CommandRefusalCode) -> CommandNextMove {
         | CommandRefusalCode::CloseRefused
         | CommandRefusalCode::SessionEnded
         | CommandRefusalCode::SessionArchived
-        | CommandRefusalCode::SideChatUnsupported
-        | CommandRefusalCode::SideChatBusy
         | CommandRefusalCode::RewindUnsupported
         | CommandRefusalCode::EmptyTitle
         | CommandRefusalCode::AgentRenameUnsupported

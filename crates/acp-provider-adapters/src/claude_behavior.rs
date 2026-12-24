@@ -27,21 +27,6 @@ impl ClaudeAcpBehavior {
 }
 
 impl ProviderBehavior for ClaudeAcpBehavior {
-    fn private_session_meta(&self) -> Option<serde_json::Map<String, serde_json::Value>> {
-        Some(serde_json::Map::from_iter([(
-            "claudeCode".into(),
-            serde_json::json!({
-                "options":{
-                    "allowDangerouslySkipPermissions":false,
-                    "tools":[],
-                    "strictMcpConfig":true,
-                    "settingSources":[],
-                    "persistSession":false
-                }
-            }),
-        )]))
-    }
-
     fn initialization_authentication(
         &self,
     ) -> acp_client_runtime::ProviderInitializationAuthentication {

@@ -26,10 +26,6 @@ pub enum ModelMetadataSource {
 }
 
 pub trait ProviderBehavior: Send + Sync {
-    /// Only an adapter that can disable persistence and tools can open a private turn.
-    fn private_session_meta(&self) -> Option<serde_json::Map<String, serde_json::Value>> {
-        None
-    }
     fn initialization_authentication(&self) -> ProviderInitializationAuthentication;
     fn can_reuse_setting_confirmation(
         &self,

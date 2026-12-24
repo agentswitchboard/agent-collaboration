@@ -1,7 +1,7 @@
 //! Compare actual calls on the production schema. Only seeding is outside the counter.
 use crate::session_log_test_support::{AT_MS, event, store_with_session, user_message};
 use crate::{
-    BodyBlobRead, CommandEndOutcome, CommandEvent, CommandReceipt, PlaceWindow, ReceiptAction,
+    CommandEndOutcome, CommandEvent, CommandReceipt, PlaceWindow, ReceiptAction,
     SessionLogEventPayload as Payload, SessionLogGroupMember, SessionLogStore,
 };
 use sqlx::Row;
@@ -27,8 +27,6 @@ async fn command_cost_is_bounded_by_visible_results() {
         let (_dir, mut store, key) = store_with_session("history").await;
         let mut events = Vec::new();
         let mut request = String::new();
-        let blob = store.ids().mint_text(AT_MS).parse().expect("blob id");
-        let digest = "a".repeat(128);
         for i in 1..=n {
             let mut item = user_message(&format!("user-{i}"), i, "text");
             item.turn = None;
@@ -39,7 +37,7 @@ async fn command_cost_is_bounded_by_visible_results() {
                     .parse()
                     .expect("person"),
                 content_sha256: "a".repeat(64).parse().expect("hash"),
-                action: ReceiptAction::SideChat { side_chat_id: None },
+                action: ReceiptAction::Close,
             };
             for command in [
                 CommandEvent::Received { receipt },
@@ -102,21 +100,16 @@ async fn command_cost_is_bounded_by_visible_results() {
             .expect("seed");
         let head = store.head(&key).await.expect("head").expect("session");
         assert_eq!(head.newest_event_number, n * 3 + 3);
-        sqlx::query("INSERT INTO session_body_blobs (blob_id,session_log_id,request_id,body_digest_hex,media_type,name,full_bytes,is_text,body,released,created_at,updated_at,private_answer)
-            SELECT receipt_row_id,session_log_id,request_id,?,'text/markdown','',1,0,x'61',0,1,1,1 FROM session_command_receipts WHERE request_id<>?")
-            .bind(&digest).bind(&request).execute(&mut store.connection).await.expect("other answers");
         let window = PlaceWindow::Older {
             before: None,
             limit: 24,
         };
         let (sql, _, _) = crate::pinned_reads::item_window_sql(window);
-        use crate::{command_store as commands, private_answers as answers};
+        use crate::command_store as commands;
         for (name, sql) in [
             ("archive", commands::ARCHIVED_SQL),
             ("receipt", commands::RECEIPT_SQL),
             ("events", commands::EVENTS_SQL),
-            ("save", answers::SAVE_SQL),
-            ("answer", answers::ANSWER_SQL),
             ("placed", commands::PLACEMENTS_SQL),
             ("recovery", commands::RECOVERY_SQL),
             ("snapshot", sql.as_str()),
@@ -136,11 +129,6 @@ async fn command_cost_is_bounded_by_visible_results() {
                 true
             });
         let count = || steps.swap(0, Ordering::Relaxed);
-        store
-            .save_private_answer(&key, &request, &blob, &digest, "answer", AT_MS)
-            .await
-            .expect("save");
-        let save = count();
         assert_eq!(
             store
                 .receipt(&key, &request)
@@ -158,25 +146,10 @@ async fn command_cost_is_bounded_by_visible_results() {
                 .len(),
             2
         );
-        assert_eq!(
-            store
-                .private_answer(&key, &request, &blob, &digest)
-                .await
-                .expect("answer")
-                .as_deref(),
-            Some(&b"answer"[..])
-        );
         let hit = count();
         assert!(
             store
                 .receipt(&key, "missing")
-                .await
-                .expect("miss")
-                .is_none()
-        );
-        assert!(
-            store
-                .private_answer(&key, "missing", &blob, &digest)
                 .await
                 .expect("miss")
                 .is_none()
@@ -211,54 +184,10 @@ async fn command_cost_is_bounded_by_visible_results() {
             .await
             .expect("handle")
             .remove_progress_handler();
-        assert_eq!(
-            store
-                .read_body_blob(&key, &blob, 0, None)
-                .await
-                .expect("public read"),
-            BodyBlobRead::NotFound
-        );
-        eprintln!(
-            "{n} VM steps save={save} hit={hit} miss={miss} recovery={recovery} snapshot={snapshot}"
-        );
-        samples.push([save, hit, miss, recovery, snapshot]);
+        eprintln!("{n} VM steps hit={hit} miss={miss} recovery={recovery} snapshot={snapshot}");
+        samples.push([hit, miss, recovery, snapshot]);
     }
     for (small, large) in samples[0].iter().zip(samples[1]) {
         assert!(*small > 0 && large > 0 && large < 2 * small, "{samples:?}")
     }
-}
-
-#[tokio::test]
-async fn private_answer_bound_is_in_utf8_bytes_and_the_public_reader_cannot_access_it() {
-    let (_dir, mut store, key) = store_with_session("private").await;
-    let request = store.ids().mint_text(AT_MS);
-    let blob = store.ids().mint_text(AT_MS).parse().expect("id");
-    let digest = "e".repeat(128);
-    let answer = "é".repeat(65536);
-    let oversized = format!("{answer}é");
-    assert!(
-        store
-            .save_private_answer(&key, &request, &blob, &digest, &oversized, AT_MS)
-            .await
-            .is_err()
-    );
-    store
-        .save_private_answer(&key, &request, &blob, &digest, &answer, AT_MS)
-        .await
-        .expect("at limit");
-    assert_eq!(
-        store
-            .private_answer(&key, &request, &blob, &digest)
-            .await
-            .expect("private read")
-            .as_deref(),
-        Some(answer.as_bytes())
-    );
-    assert_eq!(
-        store
-            .read_body_blob(&key, &blob, 0, None)
-            .await
-            .expect("public read"),
-        BodyBlobRead::NotFound
-    );
 }

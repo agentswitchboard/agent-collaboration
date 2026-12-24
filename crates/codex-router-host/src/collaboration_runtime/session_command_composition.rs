@@ -61,7 +61,6 @@ impl SessionCommandRuntime {
     /// and lets the command owner and its adapter go.
     pub async fn stop(self) {
         self.stop.cancel();
-        self.service.shutdown_side_chats();
         self.tasks.close();
         self.tasks.wait().await;
     }

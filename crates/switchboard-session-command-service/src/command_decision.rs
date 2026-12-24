@@ -157,10 +157,6 @@ impl SessionCommandService {
                 )
                 .await
             }
-            CommandAction::SideChat { .. } | CommandAction::CloseSideChat { .. } => {
-                core.side_chat(guard, admitted, request.action, &request_id, &digest)
-                    .await
-            }
             CommandAction::RewindSession => {
                 core.refuse(
                     admitted,

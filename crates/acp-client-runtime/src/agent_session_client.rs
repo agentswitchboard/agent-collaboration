@@ -61,7 +61,6 @@ const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(15);
 /// keeping each provider connection's transport memory bounded.
 pub(crate) const MAX_ACP_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
-mod private_conversation;
 enum ProviderCommand {
     Fork(
         Box<switchboard_harness_contracts::ForkOpening>,
@@ -69,10 +68,6 @@ enum ProviderCommand {
         tokio::sync::oneshot::Receiver<()>,
     ),
     Discard(String, tokio::sync::oneshot::Sender<()>),
-    Private(
-        PathBuf,
-        tokio::sync::oneshot::Sender<Box<dyn switchboard_harness_contracts::PrivateConversation>>,
-    ),
     List {
         cwd: Option<PathBuf>,
         reply: tokio::sync::oneshot::Sender<

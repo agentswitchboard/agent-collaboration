@@ -1,8 +1,5 @@
-use crate::support::{
-    command_rig::{Rig, driver, person, queue, start, turn, workspace},
-    made_up_agent::CallHold,
-};
-use std::sync::{Arc, atomic::Ordering::SeqCst};
+use crate::support::command_rig::{Rig, driver, person, queue, start, turn, workspace};
+use std::sync::Arc;
 use switchboard_session_calls::{
     CommandAction as Action, CommandEnding as Ending, RequestStanding, RequestStatusOutcome,
 };
@@ -116,98 +113,6 @@ async fn permission_withdrawn_after_pause_leaves_the_queue_runnable() {
 }
 
 #[tokio::test]
-async fn a_recorded_side_refusal_does_not_invalidate_an_idle_start() {
-    let rig = Rig::open().await;
-    let who = driver(person(1), &workspace(1));
-    let session = rig.add_session("idle", Some(&workspace(1))).await;
-    let idle = rig.idle_state(&session).await;
-    let request = rig.command(
-        &session,
-        &rig.new_request_id(),
-        Action::SideChat {
-            question: "private question".into(),
-            side_chat_id: Some("missing".into()),
-        },
-    );
-    let answer = rig.ending(&who, request.clone()).await;
-    let Ending::Refused {
-        reason: Reason::SideChatUnsupported,
-        event_number: Some(number),
-        ..
-    } = answer
-    else {
-        panic!("{answer:?}")
-    };
-    assert_eq!(rig.ending(&who, request.clone()).await, answer);
-    assert_eq!(
-        rig.outcome(&who, &session, &request.request_id).await,
-        RequestStatusOutcome::OnRecord {
-            event_number: number,
-            standing: RequestStanding::Refused,
-            refusal: Some(Reason::SideChatUnsupported)
-        }
-    );
-    let records = rig
-        .writer
-        .request_events(&session.key, request.request_id.as_str())
-        .await
-        .expect("events");
-    assert!(!format!("{records:?}").contains("private question"));
-    let start = rig.command(&session, &rig.new_request_id(), start("begin", idle));
-    assert!(matches!(
-        rig.ending(&who, start).await,
-        Ending::Started { .. }
-    ));
-}
-
-#[tokio::test]
-async fn archive_drops_all_its_chats_and_an_inflight_answer_is_unknown() {
-    let rig = Rig::open().await;
-    let parent = rig.add_session("archiving", Some(&workspace(1))).await;
-    let other = rig.add_session("untouched", Some(&workspace(1))).await;
-    let ask = || Action::SideChat {
-        question: "still private".into(),
-        side_chat_id: None,
-    };
-    for (session, sender) in [(&parent, 1), (&parent, 2), (&other, 1)] {
-        let request = rig.command(session, &rig.new_request_id(), ask());
-        assert!(matches!(
-            rig.ending(&driver(person(sender), &workspace(1)), request)
-                .await,
-            Ending::SideChatAnswered { .. }
-        ));
-    }
-    let hold = Arc::new(CallHold::default());
-    *rig.agent.daily.hold.lock().expect("hold") = Some(hold.clone());
-    let who = driver(person(3), &workspace(1));
-    let request = rig.command(&parent, &rig.new_request_id(), ask());
-    let (answer, ()) = tokio::join!(rig.ending(&who, request.clone()), async {
-        hold.arrived().await;
-        let archive = rig.command(&parent, &rig.new_request_id(), Action::ArchiveSession);
-        assert!(matches!(
-            rig.ending(&who, archive).await,
-            Ending::Archived { .. }
-        ));
-        hold.release();
-    });
-    let rows = rig
-        .writer
-        .request_events(&parent.key, request.request_id.as_str())
-        .await
-        .expect("events");
-    assert_eq!(rows.len(), 2);
-    assert_eq!(
-        answer,
-        Ending::MayHaveHappened {
-            event_number: rows[1].event_number
-        }
-    );
-    assert_eq!(rig.agent.daily.dropped.load(SeqCst), 3);
-    rig.service.shutdown_side_chats();
-    assert_eq!(rig.agent.daily.dropped.load(SeqCst), 4);
-}
-
-#[tokio::test]
 async fn compact_preserves_the_agents_refusal() {
     let rig = Rig::open().await;
     rig.agent.enable_compact();
@@ -245,16 +150,16 @@ async fn archived_repeats_and_status_read_the_original_log_without_effects() {
     );
     let forked = rig.ending(&sender, fork.clone()).await;
     assert!(matches!(forked, Ending::Forked { .. }));
-    let ask = rig.command(
+    let rename = rig.command(
         &session,
         &rig.new_request_id(),
-        Action::SideChat {
-            question: "remember".into(),
-            side_chat_id: None,
+        Action::RenameSession {
+            title: "Before archive".into(),
         },
     );
-    let answered = rig.ending(&sender, ask.clone()).await;
-    assert!(matches!(answered, Ending::SideChatAnswered { .. }));
+    let renamed = rig.ending(&sender, rename.clone()).await;
+    assert!(matches!(&renamed, Ending::Renamed { title, .. } if title == "Before archive"));
+    let publishes = rig.central.publish_attempts();
     rig.agent.begin_turn(turn("working"));
     let prompt = rig.command(&session, &rig.new_request_id(), queue("waiting"));
     assert!(matches!(
@@ -269,7 +174,7 @@ async fn archived_repeats_and_status_read_the_original_log_without_effects() {
     rig.directory.settle(&session.address.session_id);
     let head = rig.newest(&session).await;
     let calls = rig.agent.call_count();
-    for request in [&fork, &ask, &prompt] {
+    for request in [&fork, &rename, &prompt] {
         let receipt = rig
             .writer
             .receipt(&session.key, request.request_id.as_str())
@@ -310,7 +215,7 @@ async fn archived_repeats_and_status_read_the_original_log_without_effects() {
         }
     }
     assert_eq!(rig.ending(&sender, fork).await, forked);
-    assert_eq!(rig.ending(&sender, ask.clone()).await, answered);
+    assert_eq!(rig.ending(&sender, rename.clone()).await, renamed);
     assert!(matches!(
         rig.ending(&sender, prompt).await,
         Ending::Refused {
@@ -325,8 +230,44 @@ async fn archived_repeats_and_status_read_the_original_log_without_effects() {
     assert_eq!(rig.newest(&session).await, head);
     assert_eq!(rig.agent.call_count(), calls);
     let rig = rig.restart().await;
-    assert_eq!(rig.ending(&sender, ask).await, answered);
+    assert_eq!(rig.ending(&sender, rename).await, renamed);
     assert_eq!(rig.newest(&session).await, head);
-    assert_eq!(rig.agent.daily.side.load(SeqCst), 1);
+    assert_eq!(rig.central.publish_attempts(), publishes);
     assert_eq!(rig.agent.call_count(), calls);
+}
+
+#[tokio::test]
+async fn an_explicit_start_rejects_a_head_advanced_by_a_refusal() {
+    let rig = Rig::open().await;
+    let who = driver(person(1), &workspace(1));
+    let session = rig.add_session("idle", Some(&workspace(1))).await;
+    let idle = rig.idle_state(&session).await;
+    let rewind = rig.command(&session, &rig.new_request_id(), Action::RewindSession);
+    let answer = rig.ending(&who, rewind.clone()).await;
+    let Ending::Refused {
+        reason: Reason::RewindUnsupported,
+        event_number: Some(number),
+        ..
+    } = answer
+    else {
+        panic!("{answer:?}")
+    };
+    assert_eq!(rig.ending(&who, rewind.clone()).await, answer);
+    assert_eq!(
+        rig.outcome(&who, &session, &rewind.request_id).await,
+        RequestStatusOutcome::OnRecord {
+            event_number: number,
+            standing: RequestStanding::Refused,
+            refusal: Some(Reason::RewindUnsupported)
+        }
+    );
+    let request = rig.command(&session, &rig.new_request_id(), start("begin", idle));
+    assert!(matches!(
+        rig.ending(&who, request).await,
+        Ending::Refused {
+            reason: Reason::SessionStateChanged,
+            ..
+        }
+    ));
+    assert_eq!(rig.agent.call_count(), 0);
 }

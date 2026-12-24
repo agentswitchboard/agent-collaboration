@@ -49,6 +49,8 @@ impl LiveSessionOwnershipCheck for NoPeer {
 #[path = "daily_scenarios.rs"]
 mod scenarios;
 use scenarios::Scenario;
+#[path = "daily_compaction.rs"]
+mod compaction;
 #[path = "daily_driver_fixture.rs"]
 mod daily_driver_fixture;
 #[path = "daily_fault_cases.rs"]
@@ -57,8 +59,6 @@ mod faults;
 mod managed;
 #[path = "daily_settlement_cases.rs"]
 mod settlement;
-#[path = "daily_side_cases.rs"]
-mod side_cases;
 use daily_driver_fixture::{reattach_at_seven, script};
 #[tokio::test]
 async fn timed_out_saved_fork_is_given_up_before_agent_discard() {
@@ -79,10 +79,6 @@ async fn whole_fork_registers_once_and_the_child_takes_a_prompt() {
 #[tokio::test]
 async fn close_then_archive_preserves_read_only_history() {
     Box::pin(run(Scenario::Archive)).await
-}
-#[tokio::test]
-async fn private_turn_uses_no_router_credentials_or_registration() {
-    Box::pin(run(Scenario::Side)).await
 }
 
 async fn run(scenario: Scenario) {
@@ -503,68 +499,6 @@ async fn run(scenario: Scenario) {
                     ..
                 }
             ));
-        }
-        Scenario::Side => {
-            let socket =
-                tokio::net::UnixListener::bind(capture_path.with_extension("sock")).unwrap();
-            let request = command(Action::SideChat {
-                question: "private question".into(),
-                side_chat_id: None,
-            });
-            Box::pin(daily_driver_fixture::native_side_refusal(
-                &supervisor,
-                &directory,
-                &writer,
-                &service,
-                &driver,
-                request.clone(),
-            ))
-            .await;
-            assert_eq!(frames().len(), 1);
-            let answer = send(request.clone()).await;
-            assert_eq!(send(request).await, answer);
-            let Ending::SideChatAnswered {
-                side_chat_id,
-                answer_markdown,
-                ..
-            } = answer
-            else {
-                panic!("{answer:?}")
-            };
-            assert_eq!(answer_markdown, "Private reply");
-            let side_frames = frames();
-            let options = &side_frames[1]["params"]["_meta"]["claudeCode"]["options"];
-            assert_eq!(options["persistSession"], false);
-            assert_eq!(options["tools"], json!([]));
-            assert_eq!(options["allowDangerouslySkipPermissions"], false);
-            assert_eq!(options["strictMcpConfig"], true);
-            assert!(
-                frames()[1]["params"]["mcpServers"]
-                    .as_array()
-                    .is_none_or(Vec::is_empty)
-            );
-            assert!(
-                directory
-                    .locate(&"private-session".parse().unwrap())
-                    .await
-                    .is_none()
-            );
-            assert!(matches!(
-                send(command(Action::CloseSideChat { side_chat_id })).await,
-                Ending::SideChatClosed { .. }
-            ));
-            drop(socket.accept().await.unwrap());
-            assert_eq!(frames().last().unwrap()["method"], "session/close");
-            assert_eq!(
-                store
-                    .lock()
-                    .await
-                    .list_sessions(&binding.endpoint)
-                    .await
-                    .unwrap()
-                    .len(),
-                1
-            );
         }
         _ => {
             let mut case = faults::Case {

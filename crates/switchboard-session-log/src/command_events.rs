@@ -76,12 +76,6 @@ pub enum ReceiptAction {
     Compact,
     Close,
     Archive,
-    SideChat {
-        side_chat_id: Option<String>,
-    },
-    CloseSideChat {
-        side_chat_id: String,
-    },
     Prompt {
         prompt: AdmittedPrompt,
     },
@@ -196,11 +190,6 @@ pub enum WaitingEntryChange {
 pub enum CommandEndOutcome {
     /// It did what it asked: a stop sent, a title set, a fork registered.
     Done,
-    SideChatAnswered {
-        side_chat_id: String,
-        blob_id: switchboard_session_payloads::BodyBlobId,
-        sha512: String,
-    },
     /// Nothing reached the agent (R79's hash mismatch, a refused restore, an agent refusal
     /// before any effect).
     FailedBeforeEffect { reason: CommandRefusalCode },
@@ -320,7 +309,7 @@ impl CommandEvent {
             Self::Placed { .. } => CommandReceiptState::Placed,
             Self::SeenAtAgent => CommandReceiptState::SeenAtAgent,
             Self::Ended {
-                outcome: CommandEndOutcome::Done | CommandEndOutcome::SideChatAnswered { .. },
+                outcome: CommandEndOutcome::Done,
             } => CommandReceiptState::Ended,
             Self::Ended {
                 outcome: CommandEndOutcome::FailedBeforeEffect { .. },

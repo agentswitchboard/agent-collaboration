@@ -58,8 +58,6 @@ wire_enum! {
         CompactionStarted { event_number: u64, turn_id: TurnId },
         Closed { event_number: u64 },
         Archived { event_number: u64 },
-        SideChatAnswered { event_number: u64, side_chat_id: String, answer_markdown: String },
-        SideChatClosed { event_number: u64 },
         /// Saved as received; it acts at once (R61).
         Received { event_number: u64 },
         /// Saved in the waiting list (R66).

@@ -49,21 +49,8 @@ pub(super) fn script(path: &std::path::Path, scenario: Scenario) -> crate::Exter
                 .wait_for_socket_signal(&path.with_extension("sock"));
             if matches!(scenario,Scenario::RefuseClose){close.respond_error("close",-32602)}else{close.respond("close",json!({}))}
         },
-        Scenario::Side=>setup.expect_recorded_request("side","session/new",json!({}),path)
-            .respond("side",json!({"sessionId":"private-session","modes":modes}))
-            .expect_request("plan","session/set_mode",json!({"modeId":"plan","sessionId":"private-session"})).respond("plan",json!({}))
-            .expect_request("ask","session/prompt",json!({"sessionId":"private-session"}))
-            .send(json!({"jsonrpc":"2.0","id":"side-permission","method":"session/request_permission",
-                "params":{"sessionId":"private-session","toolCall":{"toolCallId":"side-write","title":"Write file","kind":"edit"},
-                    "options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}))
-            .expect_message(json!({"jsonrpc":"2.0","id":"side-permission","error":{"code":-32601}}))
-            .send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"private-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Private reply"}}}}))
-            .respond("ask",json!({"stopReason":"end_turn"}))
-            .expect_recorded_request("close","session/close",json!({"sessionId":"private-session"}),path)
-            .wait_for_socket_signal(&path.with_extension("sock"))
-            .respond("close",json!({})),
         Scenario::ForkAfterClose | Scenario::ForkAfterDisconnect | Scenario::CloseDrain | Scenario::FinalSaveDropped | Scenario::FinalSaveDeadline | Scenario::RevokedArchive | Scenario::CompactRefusal | Scenario::NativeFork => super::settlement::script(setup,scenario,path),
-        _ => super::side_cases::script(setup, scenario, path),
+        Scenario::CompactFailure | Scenario::PromptTrace => super::compaction::script(setup, scenario, path),
     };
     steps
         .record_diagnostics(path.with_extension("error"))
@@ -126,103 +113,6 @@ pub(super) async fn reattach_at_seven(
         .upsert_authorized_session_credential(&write, row.updated_at)
         .await
         .unwrap();
-}
-
-/// A native parent is registered and readable. The external provider must
-/// never receive a side-session request for a different endpoint.
-pub(super) async fn native_side_refusal(
-    supervisor: &crate::ExternalProviderSupervisor,
-    directory: &switchboard_session_registration::StoredSessionReadDirectory,
-    writer: &switchboard_session_events::SessionLogWriter,
-    service: &switchboard_session_command_service::SessionCommandService,
-    driver: &switchboard_session_ports::VerifiedReadPrincipal,
-    mut request: switchboard_session_calls::CommandRequest,
-) {
-    use collaboration_protocol::{
-        ConversationCreateRequest, OperationId, ProviderRequestedSettings,
-    };
-    use switchboard_session_calls::{CommandEnding, CommandRefusalCode, CommandResponse};
-    use switchboard_session_ports::SessionCommandPort;
-    use switchboard_session_read_service::ReadSessionDirectory;
-    use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
-    let mut record = directory
-        .saved_session(&request.address.session_id)
-        .await
-        .unwrap();
-    let id: workspace_ids::SessionId = "native-parent".parse().unwrap();
-    record.target.endpoint.endpoint_id = "codex-local".to_string().try_into().unwrap();
-    record.target.session_id = id.as_str().to_string().try_into().unwrap();
-    record.resume.requested_mode = Some("auto".into());
-    let target = record.target.clone();
-    let start = ConversationCreateRequest {
-        operation_id: OperationId::generate(),
-        endpoint: target.endpoint.clone(),
-        generation: None,
-        working_directory: record.working_directory.clone(),
-        created_by: record.created_by.clone(),
-        approver: record.approver.clone(),
-        requested_policy: record.requested_policy.clone(),
-        settings: Some(ProviderRequestedSettings {
-            mode: Some("auto".into()),
-            ..Default::default()
-        }),
-        work_roots: Vec::new(),
-        target_machine_id: None,
-        full_access_approval_id: None,
-    };
-    let workspace = super::SESSION_WORKSPACE
-        .parse::<workspace_ids::WorkspaceId>()
-        .unwrap();
-    let registrar = supervisor.registration_slot();
-    let registrar = registrar.get().unwrap();
-    let admitted = registrar
-        .admit_fixture_start(
-            start,
-            ProviderStartAuthority::Operator {
-                workspace: OperatorWorkspaceSelection::Named(workspace.clone()),
-            },
-        )
-        .unwrap();
-    let (_, registration) = registrar.prepare_start(admitted).await.unwrap();
-    registration
-        .with_record(move |_, _| record)
-        .register_opening(target.clone(), &tokio_util::sync::CancellationToken::new())
-        .await
-        .unwrap();
-    let key = directory.locate(&id).await.unwrap().log_key;
-    let central = registrar
-        .registered_central_session_id(&target)
-        .await
-        .unwrap()
-        .unwrap();
-    writer
-        .ensure_session(&switchboard_session_log::SessionLogSessionInput {
-            session_key: key.clone(),
-            agent_kind: None,
-            agent_session_id: Some(id.to_string()),
-        })
-        .await
-        .unwrap();
-    writer
-        .bind_registration(&key, &central, Some(&workspace))
-        .await
-        .unwrap();
-    request.address.session_id = id;
-    request.request_id = writer.mint_event_id().as_str().parse().unwrap();
-    let answer = service.submit_command(driver, request).await;
-    assert!(
-        matches!(
-            answer,
-            CommandResponse::Answered {
-                ending: CommandEnding::Refused {
-                    reason: CommandRefusalCode::SideChatUnsupported,
-                    ..
-                },
-                ..
-            }
-        ),
-        "{answer:?}"
-    );
 }
 
 use collaboration_protocol::{

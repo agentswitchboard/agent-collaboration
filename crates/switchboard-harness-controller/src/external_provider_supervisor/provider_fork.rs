@@ -4,21 +4,10 @@ use super::ExternalProviderSupervisor;
 use crate::session_authority::ProviderLaunchRegistration;
 use collaboration_protocol::{OperationId, SessionRef};
 use std::{path::PathBuf, time::Duration};
-use switchboard_harness_contracts::{
-    ForkOpening, ForkReply, HarnessSessionId, PrivateConversation,
-};
+use switchboard_harness_contracts::{ForkOpening, ForkReply, HarnessSessionId};
 use switchboard_session_store_contracts::ProviderSessionRecord;
 
 impl ExternalProviderSupervisor {
-    pub async fn private_conversation(
-        &self,
-        record: &ProviderSessionRecord,
-    ) -> Option<Box<dyn PrivateConversation>> {
-        let runtime = self.inner.for_session(&record.target)?;
-        let cwd = PathBuf::from(String::from(record.working_directory.clone()));
-        runtime.connection.private_conversation(cwd).await
-    }
-
     pub fn bounded_fork_record(
         &self,
         mut record: ProviderSessionRecord,

@@ -88,14 +88,6 @@ pub enum ForkReply {
     Lost,
 }
 
-/// A private, non-inventoried conversation. Dropping the handle requests close.
-pub trait PrivateConversation: Send + Sync {
-    fn question(
-        &mut self,
-        text: String,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + '_>>;
-}
-
 /// Settings requested for the new session. A harness may need these before it can open.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RequestedProviderSettings {

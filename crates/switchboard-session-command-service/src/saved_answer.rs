@@ -87,10 +87,7 @@ pub(crate) fn saved_answer(
                             .or(answer),
                     };
                 }
-                CommandEvent::Ended {
-                    outcome: CommandEndOutcome::SideChatAnswered { .. },
-                }
-                | CommandEvent::SeenAtAgent
+                CommandEvent::SeenAtAgent
                 | CommandEvent::EntryChanged { .. }
                 | CommandEvent::QueuePaused { .. }
                 | CommandEvent::QueueResumed
@@ -162,10 +159,7 @@ fn ended(
         ReceiptAction::Archive => CommandEnding::Archived {
             event_number: number,
         },
-        ReceiptAction::CloseSideChat { .. } => CommandEnding::SideChatClosed {
-            event_number: number,
-        },
-        ReceiptAction::Compact | ReceiptAction::SideChat { .. } | ReceiptAction::Prompt { .. } => {
+        ReceiptAction::Compact | ReceiptAction::Prompt { .. } => {
             return None;
         }
     })

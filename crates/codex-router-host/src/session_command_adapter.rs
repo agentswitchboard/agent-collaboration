@@ -226,39 +226,9 @@ impl HostSessionCommandAdapter {
     }
 }
 
-use switchboard_harness_controller::external_provider_supervisor::harness_connection::{
-    ForkReply, PrivateConversation,
-};
-struct PrivateHandle(Box<dyn PrivateConversation>);
-impl switchboard_session_command_service::SideSession for PrivateHandle {
-    fn ask(&mut self, question: String) -> PortCall<'_, Option<String>> {
-        self.0.question(question)
-    }
-}
+use switchboard_harness_controller::external_provider_supervisor::harness_connection::ForkReply;
 
 impl CommandAgentPort for HostSessionCommandAdapter {
-    fn open_side_session<'a>(
-        &'a self,
-        session: &'a SessionLogKey,
-    ) -> PortCall<'a, Option<Box<dyn switchboard_session_command_service::SideSession>>> {
-        Box::pin(async move {
-            let target = provider_session(session)?;
-            let record = self.store.session_record(&target).await.ok()??;
-            if !matches!(
-                self.store
-                    .provider_registration_state(&target)
-                    .await
-                    .ok()??,
-                switchboard_session_store_contracts::ProviderRegistrationState::Registered { .. }
-            ) {
-                return None;
-            }
-            let handle = self.supervisor.private_conversation(&record).await?;
-            Some(Box::new(PrivateHandle(handle))
-                as Box<dyn switchboard_session_command_service::SideSession>)
-        })
-    }
-
     fn compact_session<'a>(
         &'a self,
         session: &'a SessionLogKey,

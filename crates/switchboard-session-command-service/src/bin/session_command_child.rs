@@ -141,12 +141,6 @@ struct EffectAgent {
 }
 
 impl CommandAgentPort for EffectAgent {
-    fn open_side_session<'a>(
-        &'a self,
-        _parent: &'a SessionLogKey,
-    ) -> PortCall<'a, Option<Box<dyn switchboard_session_command_service::SideSession>>> {
-        Box::pin(std::future::ready(None))
-    }
     fn compact_session<'a>(
         &'a self,
         _session: &'a SessionLogKey,

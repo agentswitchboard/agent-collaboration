@@ -290,7 +290,7 @@ fn ready<'call, Answer: Send + 'call>(answer: Answer) -> PortCall<'call, Answer>
 
 #[path = "daily_agent.rs"]
 mod daily_agent;
-use daily_agent::{Chat, DailyCommands};
+use daily_agent::DailyCommands;
 impl MadeUpAgent {
     pub fn enable_compact(&self) {
         self.script().capabilities.compact = true
@@ -325,13 +325,6 @@ impl CommandAgentPort for MadeUpAgent {
         self.end_turn();
         self.set_loaded(false);
         ready(switchboard_session_command_service::CloseOutcome::Closed)
-    }
-    fn open_side_session<'a>(
-        &'a self,
-        _: &'a SessionLogKey,
-    ) -> PortCall<'a, Option<Box<dyn switchboard_session_command_service::SideSession>>> {
-        ready(Some(Box::new(Chat(self.daily.clone(), 0))
-            as Box<dyn switchboard_session_command_service::SideSession>))
     }
     fn live_state<'call>(
         &'call self,

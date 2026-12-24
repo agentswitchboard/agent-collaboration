@@ -143,17 +143,8 @@ pub enum CloseOutcome {
     Lost,
 }
 
-/// Dropping a handle terminates its isolated provider session.
-pub trait SideSession: Send + Sync {
-    fn ask(&mut self, question: String) -> PortCall<'_, Option<String>>;
-}
-
 /// The agent behind a session, as the command owner drives it.
 pub trait CommandAgentPort: Send + Sync {
-    fn open_side_session<'a>(
-        &'a self,
-        _parent: &'a SessionLogKey,
-    ) -> PortCall<'a, Option<Box<dyn SideSession>>>;
     fn compact_session<'a>(
         &'a self,
         _session: &'a SessionLogKey,

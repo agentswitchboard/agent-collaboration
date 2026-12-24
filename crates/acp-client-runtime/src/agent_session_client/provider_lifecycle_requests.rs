@@ -96,10 +96,6 @@ pub(super) async fn serve(
             discard(&connection, id).await;
             let _ = reply.send(());
         }
-        ProviderCommand::Private(cwd, reply) => {
-            super::private_conversation::open(connection, cwd, reply, config.behavior.as_ref())
-                .await
-        }
     }
 }
 async fn discard(connection: &ConnectionTo<Agent>, id: String) {

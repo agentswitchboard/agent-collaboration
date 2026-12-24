@@ -149,26 +149,15 @@ async fn fork_and_rewind_are_refused_and_reach_no_agent() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unsupported_compaction_and_private_turn_do_not_submit_a_prompt() {
+async fn unsupported_compaction_does_not_submit_a_prompt() {
     for agent in [FixtureAgent::Cursor, FixtureAgent::Steering] {
         let rig = start(agent, 1).await;
         let owner = local_owner(person(1));
         let (_, compact) = rig.send(&owner, 1, CommandAction::CompactSession).await;
-        let (_, side) = rig
-            .send(
-                &owner,
-                1,
-                CommandAction::SideChat {
-                    question: "private".into(),
-                    side_chat_id: None,
-                },
-            )
-            .await;
         assert!(refused_with(
             &compact,
             CommandRefusalCode::CompactUnsupported
         ));
-        assert!(refused_with(&side, CommandRefusalCode::SideChatUnsupported));
         assert_eq!(rig.agent_read("session/prompt", None), 0);
         rig.shutdown().await;
     }

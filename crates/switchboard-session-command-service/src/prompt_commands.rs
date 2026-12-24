@@ -151,9 +151,7 @@ impl CommandCore {
             return Some(CommandRefusalCode::RecordingBehind);
         };
         let unchanged = head.history_id.as_str() == expected.history_id.as_str()
-            && self
-                .only_side_activity(&admitted.log_key, &head, expected.last_event_number)
-                .await
+            && head.newest_event_number == expected.last_event_number
             && last_turn.as_ref().map(|turn| turn.as_str())
                 == expected.last_turn_id.as_ref().map(|turn| turn.as_str());
         (!unchanged).then_some(CommandRefusalCode::SessionStateChanged)

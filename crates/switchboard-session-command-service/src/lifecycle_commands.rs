@@ -279,7 +279,6 @@ impl CommandCore {
         };
         let key = &admitted.log_key;
         state.archived = true;
-        self.chats.close_parent(key);
         let Ok(entries) = self.writer.waiting_prompts(key).await else {
             return unknown;
         };

@@ -13,7 +13,7 @@ use crate::{
     session_owner_lifecycle_reports::SessionHarnessProvider,
 };
 
-pub use switchboard_harness_contracts::{ForkOpening, ForkReply, PrivateConversation};
+pub use switchboard_harness_contracts::{ForkOpening, ForkReply};
 /// One harness connection, as the supervisor uses it.
 pub trait HarnessConnection: Send + Sync {
     fn fork_session(&self, _opening: ForkOpening) -> RequestFuture<'_, ForkReply> {
@@ -21,12 +21,6 @@ pub trait HarnessConnection: Send + Sync {
     }
     fn discard_fork(&self, _id: String) -> RequestFuture<'_, ()> {
         Box::pin(async {})
-    }
-    fn private_conversation(
-        &self,
-        _cwd: std::path::PathBuf,
-    ) -> RequestFuture<'_, Option<Box<dyn PrivateConversation>>> {
-        Box::pin(async { None })
     }
     /// The provider the supervisor's session door binds each session through.
     fn session_provider(&self, tasks: TaskTracker) -> Arc<SessionHarnessProvider>;

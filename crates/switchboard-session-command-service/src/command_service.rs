@@ -110,13 +110,6 @@ impl SessionCommandService {
             .request_events(&admitted.log_key, request_id)
             .await
             .unwrap_or_default();
-        if let Some(answer) = self
-            .core
-            .replay_side_answer(admitted, request_id, &events)
-            .await
-        {
-            return Some(answer);
-        }
         let waiting = self
             .core
             .writer
@@ -219,10 +212,9 @@ impl SessionCommandPort for SessionCommandService {
         // A fork shows the session's history; a pull-back hands its prompt back, whole body
         // included (R67, R79): both need read as well as drive (D43).
         let needed = match request.action {
-            CommandAction::SideChat { .. }
-            | CommandAction::CloseSideChat { .. }
-            | CommandAction::ForkSession { .. }
-            | CommandAction::PullBackQueued { .. } => READ_AND_DRIVE,
+            CommandAction::ForkSession { .. } | CommandAction::PullBackQueued { .. } => {
+                READ_AND_DRIVE
+            }
             _ => DRIVE,
         };
         let admitted = match self
@@ -231,20 +223,6 @@ impl SessionCommandPort for SessionCommandService {
         {
             Ok(admitted) => admitted,
             Err(response) => return *response,
-        };
-        let _join = if matches!(
-            request.action,
-            CommandAction::SideChat { .. } | CommandAction::CloseSideChat { .. }
-        ) {
-            Some(
-                self.core
-                    .chats
-                    .join(&admitted.log_key, request.request_id.as_str())
-                    .lock_owned()
-                    .await,
-            )
-        } else {
-            None
         };
         let owner = self.core.owner(&admitted.log_key);
         let mut state = owner.lock().await;

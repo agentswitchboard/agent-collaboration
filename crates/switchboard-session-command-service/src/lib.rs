@@ -22,8 +22,6 @@ mod queued_authority;
 mod refusals;
 mod saved_answer;
 mod session_actions;
-mod side_chat_commands;
-mod side_chat_manager;
 mod stage_flow;
 mod stage_reservations;
 mod stop_and_status;
@@ -34,7 +32,7 @@ pub use command_ports::{
     AgentCapabilities, AgentLiveState, AgentPrompt, ArchiveOutcome, CentralRefused,
     CentralSessionCommandPort, CloseOutcome, CommandAgentPort, CommandSender, CompactOutcome,
     ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome, PortCall, PromptUserMessage,
-    RestoreOutcome, SideSession, StopOutcome,
+    RestoreOutcome, StopOutcome,
 };
 pub use command_service::SessionCommandService;
 pub use command_steps::{CommandStep, CommandStepProbe, NoCommandSteps};

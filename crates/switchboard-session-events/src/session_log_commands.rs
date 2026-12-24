@@ -21,37 +21,6 @@ impl SessionLogWriter {
         self.check_ready()?;
         Ok(self.store.lock().await.completed_archive(log_id).await?)
     }
-    pub async fn save_private_answer(
-        &self,
-        key: &SessionLogKey,
-        request: &str,
-        blob: &BodyBlobId,
-        digest: &str,
-        answer: &str,
-    ) -> Result<(), SessionLogReadError> {
-        self.check_ready()?;
-        Ok(self
-            .store
-            .lock()
-            .await
-            .save_private_answer(key, request, blob, digest, answer, self.now_ms())
-            .await?)
-    }
-    pub async fn private_answer(
-        &self,
-        key: &SessionLogKey,
-        request: &str,
-        blob: &BodyBlobId,
-        digest: &str,
-    ) -> Result<Option<Vec<u8>>, SessionLogReadError> {
-        self.check_ready()?;
-        Ok(self
-            .store
-            .lock()
-            .await
-            .private_answer(key, request, blob, digest)
-            .await?)
-    }
     /// A new event caused by the command `request_id` (R50).
     #[must_use]
     pub fn new_command_event(

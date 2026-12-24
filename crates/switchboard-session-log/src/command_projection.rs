@@ -487,9 +487,7 @@ async fn apply_command(
         }
         CommandEvent::Ended { outcome } => {
             let (state, refusal) = match outcome {
-                CommandEndOutcome::Done | CommandEndOutcome::SideChatAnswered { .. } => {
-                    (CommandReceiptState::Ended, None)
-                }
+                CommandEndOutcome::Done => (CommandReceiptState::Ended, None),
                 CommandEndOutcome::FailedBeforeEffect { reason } => {
                     scope.remove_waiting(request_id).await?;
                     (

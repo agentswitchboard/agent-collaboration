@@ -87,7 +87,13 @@ impl Case<'_> {
             | Scenario::RevokedArchive
             | Scenario::CompactRefusal
             | Scenario::NativeFork => self.check_settlement(scenario).await,
-            _ => super::side_cases::check(self, scenario).await,
+            Scenario::CompactFailure | Scenario::PromptTrace => {
+                super::compaction::check(self, scenario).await
+            }
+            Scenario::Archive
+            | Scenario::InterruptedArchive
+            | Scenario::RefuseClose
+            | Scenario::Fork => unreachable!("handled by the main case"),
         }
     }
 
