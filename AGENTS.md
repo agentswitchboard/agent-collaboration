@@ -170,14 +170,6 @@ live, on the Mac and in Central.
 - A call that shows no proof of who it is does nothing on its own. What needs the
   owner's say goes through the approval system.
 
-## Writing Down What The Owner Said
-
-- Record an owner's answer with its scope: what it was about, and when it ends.
-  An answer about one move, one release or one bug is not a standing rule.
-- It becomes a rule in this file only when the owner says it is one.
-- An owner's ruling stays open until its change is on `main` and seen working. If
-  the work is parked, tell the owner that day.
-
 ## Release And Homebrew Distribution
 
 - **Mandatory Cross-Repo SOP:** Every staging cutover, production Cloudflare
