@@ -31,7 +31,12 @@ pub(super) async fn assert_unavailable_defaults(
         let authority = router_default();
         let request = start_request(&host, root.path(), &authority);
         let operation = request.operation_id.clone();
-        let registrar = host.supervisor.inner.central_start_admission.get().unwrap();
+        let registrar = host
+            .supervisor
+            .services
+            .central_start_admission
+            .get()
+            .unwrap();
         let admitted = registrar.admit_fixture_start(request, authority).unwrap();
         let answer = registrar.prepare_start(admitted).await;
         match (settings.get("sessions"), answer) {

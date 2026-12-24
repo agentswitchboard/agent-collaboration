@@ -322,8 +322,15 @@ impl crate::session_owner_door::SessionOwnerSnapshotObserver for ProviderCacheWa
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    fn model_ledger_for_test(&self) -> Option<Arc<SessionModelLedger>> {
-        Some(self.model_ledger())
+    fn warm_models_for_test(&self) -> Option<&dyn crate::session_owner_door::WarmModelLookup> {
+        Some(self)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl crate::session_owner_door::WarmModelLookup for ProviderCacheWarm {
+    fn confirmed_model(&self, session: &str) -> Option<SettingValueId> {
+        self.model_ledger().model_for_local_session(session)
     }
 }
 

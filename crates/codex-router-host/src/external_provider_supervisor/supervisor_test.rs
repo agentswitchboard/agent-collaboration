@@ -311,7 +311,8 @@ async fn router_queue_drains_provider_prompts_in_fifo_order() {
     for text in ["first", "second"] {
         let operation_id = OperationId::generate();
         let offer = backend
-            .inner
+            .controller
+            .test_state()
             .uncertainty
             .slot(&target.endpoint)
             .fixture

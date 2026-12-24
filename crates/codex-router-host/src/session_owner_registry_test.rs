@@ -1,13 +1,8 @@
 use super::*;
 use crate::session_owner_calls::{InputAcceptance, SessionOwnerCalls};
 use crate::session_owner_door::SessionOwnerDoor;
-use crate::session_store_lane::{
-    SessionStoreSettlement, SessionStoreTicket, SessionStoreWrite, tests::StoreFixture,
-};
+use crate::session_store_lane::{SessionStoreSettlement, SessionStoreTicket, SessionStoreWrite};
 use acp_client_runtime::acp_transport::{AcpTransport, TransportRefusal};
-use acp_client_runtime::session_owner_task::{
-    OwnerCompletionPort, OwnerTaskError, SessionOwnerPorts,
-};
 use collaboration_protocol::{
     ConversationBindingIdentity, ProviderOperationEffect, ProviderOperationKind,
     ProviderOperationStage, ProviderReconciliationState,
@@ -26,42 +21,44 @@ use provider_session_machines::{
     session_turn_machine::TurnId,
 };
 use session_event_model::InputId;
+use switchboard_harness_controller::session_owner_task::{
+    OwnerCompletionPort, OwnerTaskError, SessionOwnerPorts,
+};
+use switchboard_session_store::store_fixture::StoreFixture;
 use switchboard_session_store_contracts::ProviderOperationAdmission;
 
-impl SessionOwnerRegistry {
-    /// Test-only helper for registry tests that inspect raw transport slots.
-    /// The task monitor gets per-input evidence from the bound provider.
-    pub fn replace_failed_session<'connection, Frame: 'connection>(
-        &self,
-        target: &SessionRef,
-        failed: OwnerIncarnation,
-        connection: ConnectionEpoch,
-        transports: impl IntoIterator<Item = &'connection AcpTransport<Frame>>,
-    ) -> Result<
-        FailedOwnerSettlement<Vec<(DispatchAuthorization, SlotEvidence)>>,
-        SessionOwnerRegistryError,
-    > {
-        let mut slots = Vec::new();
-        let settled = self.replace_failed_with(
-            target,
-            failed,
-            connection,
-            BTreeSet::new(),
-            |incarnation, inputs| {
-                slots = transports
-                    .into_iter()
-                    .flat_map(|transport| transport.revoke_incarnation(incarnation))
-                    .collect();
-                answer_complete_acp_snapshot(inputs, &slots)
-            },
-        )?;
-        Ok(FailedOwnerSettlement {
-            replacement: settled.replacement,
-            handover: settled.handover,
-            slot_evidence: slots,
-            inputs: settled.inputs,
-        })
-    }
+/// Test-only helper for registry tests that inspect raw transport slots.
+/// The task monitor gets per-input evidence from the bound provider.
+fn replace_failed_session<'connection, Frame: 'connection>(
+    registry: &SessionOwnerRegistry,
+    target: &SessionRef,
+    failed: OwnerIncarnation,
+    connection: ConnectionEpoch,
+    transports: impl IntoIterator<Item = &'connection AcpTransport<Frame>>,
+) -> Result<
+    FailedOwnerSettlement<Vec<(DispatchAuthorization, SlotEvidence)>>,
+    SessionOwnerRegistryError,
+> {
+    let mut slots = Vec::new();
+    let settled = registry.replace_failed_with(
+        target,
+        failed,
+        connection,
+        BTreeSet::new(),
+        |incarnation, inputs| {
+            slots = transports
+                .into_iter()
+                .flat_map(|transport| transport.revoke_incarnation(incarnation))
+                .collect();
+            answer_complete_acp_snapshot(inputs, &slots)
+        },
+    )?;
+    Ok(FailedOwnerSettlement {
+        replacement: settled.replacement,
+        handover: settled.handover,
+        slot_evidence: slots,
+        inputs: settled.inputs,
+    })
 }
 
 fn connection() -> ConnectionEpoch {
@@ -70,7 +67,10 @@ fn connection() -> ConnectionEpoch {
 
 #[tokio::test]
 async fn adoption_is_insert_if_absent_for_the_exact_provisional_owner() {
-    let fixture = StoreFixture::new().await;
+    let fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+    .await;
     let target = fixture.record_session("adopted").await;
     let registry = SessionOwnerRegistry::new(
         std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
@@ -177,7 +177,7 @@ impl SessionOwnerPorts for ScenarioPorts {
         address: OwnerAddress,
         effect: OwnerEffect,
         completions: &OwnerCompletionPort,
-        _caller_wakes: &mut acp_client_runtime::session_owner_task::OwnerCallerWakes,
+        _caller_wakes: &mut switchboard_harness_controller::session_owner_task::OwnerCallerWakes,
     ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
         let event = match effect {
             OwnerEffect::Store(SessionStoreRequest::ReadRestoreSetup(run)) => {
@@ -394,7 +394,11 @@ async fn settle_restore(owner: &RegisteredOwner) -> provider_session_machines::S
     generation
 }
 
-async fn admit_prompt(fixture: &StoreFixture, target: &SessionRef, operation: Uuid) -> OperationId {
+async fn admit_prompt(
+    fixture: &StoreFixture<router_clock::ManualClock>,
+    target: &SessionRef,
+    operation: Uuid,
+) -> OperationId {
     let operation_id = OperationId::try_from(operation.to_string()).expect("operation ID");
     let mut store = fixture.store.lock().await;
     store
@@ -416,7 +420,10 @@ async fn admit_prompt(fixture: &StoreFixture, target: &SessionRef, operation: Uu
 }
 
 async fn owner_dies_after_accepting_mark(steer: bool) {
-    let fixture = StoreFixture::new().await;
+    let fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+    .await;
     let target = fixture.record_session("handover").await;
     let registry = SessionOwnerRegistry::new(
         std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
@@ -512,9 +519,14 @@ async fn owner_dies_after_accepting_mark(steer: bool) {
         handover,
         slot_evidence,
         inputs,
-    } = registry
-        .replace_failed_session(&target, owner, connection(), [transport.as_ref()])
-        .expect("single handover");
+    } = replace_failed_session(
+        &registry,
+        &target,
+        owner,
+        connection(),
+        [transport.as_ref()],
+    )
+    .expect("single handover");
     assert!(
         slot_evidence
             .iter()
@@ -529,7 +541,13 @@ async fn owner_dies_after_accepting_mark(steer: bool) {
         "T1 must settle the accepted mark without a slot as known unsent"
     );
     assert!(matches!(
-        registry.replace_failed_session(&target, owner, connection(), [transport.as_ref()]),
+        replace_failed_session(
+            &registry,
+            &target,
+            owner,
+            connection(),
+            [transport.as_ref()]
+        ),
         Err(SessionOwnerRegistryError::Replaced)
     ));
 
@@ -621,7 +639,10 @@ async fn explicit_owner_recovery_controls_reopened_marks_and_both_caller_replies
 }
 
 async fn check_recovered_mark_and_caller(answer: RecoveryAnswer, unsent: bool) {
-    let fixture = StoreFixture::new().await;
+    let fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+    .await;
     let target = fixture.record_session("evidence-handover").await;
     let registry = SessionOwnerRegistry::new(
         std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(

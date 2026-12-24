@@ -1,8 +1,10 @@
 import type { LedgerSection } from "../schema-audit-types.ts";
 
 const R = "crates/acp-client-runtime/src/";
-const TAPS = "crates/acp-client-runtime/tests/integration/typed_extension_node_tap.rs";
-const APPROVAL_TAP = "crates/acp-client-runtime/tests/integration/approval_dispatch_node_tap.rs";
+const TAPS =
+  "crates/codex-router-host/tests/integration/acp_owner_fixture/typed_extension_node_tap.rs";
+const APPROVAL_TAP =
+  "crates/codex-router-host/tests/integration/acp_owner_fixture/approval_dispatch_node_tap.rs";
 const STEER_CASES = [
   "node_tap_steering_injected_while_running",
   "node_tap_steering_prompt_required_routes_one_prompt",

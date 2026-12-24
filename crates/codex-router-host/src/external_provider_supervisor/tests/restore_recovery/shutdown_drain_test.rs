@@ -14,13 +14,14 @@ async fn shutdown_completes_when_a_reserved_admission_drops_without_a_result() {
     let (entered, reserving) = oneshot::channel();
     let (_release, release) = oneshot::channel();
     *host
-        .inner
+        .controller
+        .test_state()
         .admission_test_pause
         .lock()
         .expect("admission pause") = Some(AdmissionTestPause { entered, release });
     let operation = OperationId::generate();
-    let admission = host.prepare_operation(
-        host.admission_deadline(),
+    let admission = host.prepare_operation_for_test(
+        host.admission_deadline_for_test(),
         operation.clone(),
         ProviderOperationKind::ConversationLoad,
         binding(),
@@ -80,7 +81,7 @@ async fn shutdown_spends_one_budget_on_results_and_the_task_join() {
     let operation = OperationId::generate();
     host.hold_live_operation(operation.clone());
     let (release_task, hold_task) = oneshot::channel();
-    let task = host.inner.operation_tasks.spawn(async move {
+    let task = host.services.operation_tasks.spawn(async move {
         hold_task.await.expect("release the tracked task");
     });
     let shutdown = host.shutdown();
@@ -109,7 +110,8 @@ async fn shutdown_deadline_releases_a_late_dispatch_writer_with_no_acknowledgeme
     let (entered, marking) = oneshot::channel();
     let (release_mark, release) = oneshot::channel();
     *host
-        .inner
+        .controller
+        .test_state()
         .dispatch_mark_test_pause
         .lock()
         .expect("dispatch pause") = Some(AdmissionTestPause { entered, release });
@@ -121,7 +123,7 @@ async fn shutdown_deadline_releases_a_late_dispatch_writer_with_no_acknowledgeme
         .await
         .expect("dispatch mark waits before taking the store");
     let mut commit = host
-        .inner
+        .services
         .fixture_store
         .lock()
         .await
@@ -146,7 +148,7 @@ async fn shutdown_deadline_releases_a_late_dispatch_writer_with_no_acknowledgeme
     assert_eq!(refusal.effect, ProviderOperationEffect::None);
     assert_eq!(refusal.stage, ConversationOperationFailureStage::Dispatch);
     assert!(
-        host.inner.fixture_store.try_lock().is_err(),
+        host.services.fixture_store.try_lock().is_err(),
         "the late writer holds the store"
     );
     crate::provider_test_support::fixture_runtime_for(&host, &rig.target.endpoint)
@@ -163,9 +165,9 @@ async fn shutdown_deadline_releases_a_late_dispatch_writer_with_no_acknowledgeme
     assert_eq!(shutdown.await, Err(DRAIN_ELAPSED));
     // The task is now eligible to cancel without any further clock step or
     // acknowledgement. Observe cancellation before letting the commit resume.
-    host.inner.operation_tasks.wait().await;
+    host.services.operation_tasks.wait().await;
     let mut store = host
-        .inner
+        .services
         .fixture_store
         .try_lock()
         .expect("late writer dropped the store");

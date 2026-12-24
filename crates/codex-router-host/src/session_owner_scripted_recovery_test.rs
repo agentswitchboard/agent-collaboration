@@ -32,11 +32,9 @@ mod loss;
 mod recording;
 #[path = "session_owner_scripted_replay_test.rs"]
 mod replay;
-#[path = "session_owner_scripted_truthfulness_test.rs"]
-mod truthfulness;
 
 pub(crate) struct ScriptedSession {
-    fixture: StoreFixture,
+    fixture: StoreFixture<router_clock::ManualClock>,
     pub(crate) door: Arc<SessionOwnerDoor>,
     script: Arc<ScriptedHarness>,
     observations: mpsc::UnboundedReceiver<ScriptObservation>,
@@ -45,19 +43,20 @@ pub(crate) struct ScriptedSession {
     pub(crate) preparation: Arc<crate::session_owner_preparation_fixture::PreparationFixture>,
 }
 
-impl SessionOwnerDoor {
-    pub(crate) async fn scripted_watcher_fixture() -> ScriptedSession {
-        ScriptedSession::load_saved(ScriptControls {
-            work: ScriptedWork::HoldPromptReply,
-            ..Default::default()
-        })
-        .await
-    }
+pub(crate) async fn scripted_watcher_fixture() -> ScriptedSession {
+    ScriptedSession::load_saved(ScriptControls {
+        work: ScriptedWork::HoldPromptReply,
+        ..Default::default()
+    })
+    .await
 }
 
 impl ScriptedSession {
     async fn with_saved_session(controls: ScriptControls) -> Self {
-        let fixture = StoreFixture::new().await;
+        let fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+            chrono::DateTime::UNIX_EPOCH,
+        )))
+        .await;
         let target = fixture.record_session(SCRIPTED_SESSION).await;
         let hub = Arc::new(ProviderSessionEventHub::new(
             fixture.clock.clone(),
@@ -207,15 +206,6 @@ impl ScriptedSession {
     }
 }
 
-impl SessionOwnerAddress {
-    pub(crate) async fn fail_scripted_owner_for_watcher(
-        &self,
-        generation: provider_session_machines::SessionGeneration,
-    ) {
-        force_owner_failure(self, generation).await;
-    }
-}
-
 async fn start_delivery(
     owner: &SessionOwnerAddress,
     input: OwnerInput,
@@ -230,7 +220,7 @@ async fn start_delivery(
         .expect("owner admitted work")
 }
 
-async fn force_owner_failure(
+pub(crate) async fn force_owner_failure(
     owner: &SessionOwnerAddress,
     generation: provider_session_machines::SessionGeneration,
 ) {

@@ -4,35 +4,13 @@
 //! the Host injects: the Central policy lookup and the warm prompt submitter.
 use collaboration_protocol::SessionRef;
 use provider_session_machines::{
-    SessionGeneration, cache_warm_policy::PolicyWarmCadence, session_owner::OwnerAddress,
-    session_setting_machine::SettingValueId,
+    cache_warm_policy::PolicyWarmCadence, session_setting_machine::SettingValueId,
 };
 use session_event_model::InputId;
 use std::{future::Future, pin::Pin};
 use tokio_util::sync::CancellationToken;
 
-/// Identifies one live session owner incarnation for warm prompt submission.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct WarmRun {
-    pub owner_seq: u64,
-    pub owner: OwnerAddress,
-    pub generation: SessionGeneration,
-}
-
-impl WarmRun {
-    #[must_use]
-    pub const fn order_key(&self) -> (u64, u64) {
-        (self.owner_seq, self.generation.number())
-    }
-
-    #[must_use]
-    pub const fn is_older_than(&self, other: &Self) -> bool {
-        let (owner_seq, generation) = self.order_key();
-        let (other_owner_seq, other_generation) = other.order_key();
-        owner_seq < other_owner_seq
-            || (owner_seq == other_owner_seq && generation < other_generation)
-    }
-}
+pub use provider_session_machines::WarmRun;
 
 /// Harness family matched by keep-warm policy overrides.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

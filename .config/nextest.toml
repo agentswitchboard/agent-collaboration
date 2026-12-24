@@ -133,7 +133,7 @@ filter = "(package(=agent-collaboration) & binary(=e2e)) | (package(=collaborati
 priority = 100
 
 [[profile.ci.overrides]]
-filter = "package(=acp-client-runtime) & binary(=integration) & test(=create_settings_order::settings_tail_tests::silent_setting_response_expires_to_unknown_and_gates_session)"
+filter = "package(=codex-router-host) & binary(=integration) & test(=acp_owner_fixture::create_settings_order::settings_tail_tests::silent_setting_response_expires_to_unknown_and_gates_session)"
 priority = 50
 
 [[profile.ci.overrides]]

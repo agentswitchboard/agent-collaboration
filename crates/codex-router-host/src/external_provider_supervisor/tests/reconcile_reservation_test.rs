@@ -39,7 +39,8 @@ async fn check_reconcile_started_during_reservation(read_point: ReconcileReadPoi
     let (entered, reserved) = tokio::sync::oneshot::channel();
     let (release_admission, release) = tokio::sync::oneshot::channel();
     *backend
-        .inner
+        .controller
+        .test_state()
         .admission_test_pause
         .lock()
         .expect("admission pause") = Some(AdmissionTestPause { entered, release });
@@ -48,7 +49,8 @@ async fn check_reconcile_started_during_reservation(read_point: ReconcileReadPoi
             let (entered, marking) = tokio::sync::oneshot::channel();
             let (release_mark, release) = tokio::sync::oneshot::channel();
             *backend
-                .inner
+                .controller
+                .test_state()
                 .dispatch_mark_test_pause
                 .lock()
                 .expect("dispatch mark pause") = Some(AdmissionTestPause { entered, release });
@@ -107,7 +109,7 @@ async fn check_reconcile_started_during_reservation(read_point: ReconcileReadPoi
                 .await
                 .expect("dispatch waits before taking the store");
             let before = backend
-                .inner
+                .services
                 .store
                 .lock()
                 .await
@@ -123,7 +125,7 @@ async fn check_reconcile_started_during_reservation(read_point: ReconcileReadPoi
                 ProviderReconciliationState::Unresolved
             );
             let after = backend
-                .inner
+                .services
                 .store
                 .lock()
                 .await

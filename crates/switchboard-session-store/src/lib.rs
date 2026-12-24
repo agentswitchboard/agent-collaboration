@@ -7,6 +7,8 @@ mod provider_session_record;
 mod provider_session_registration;
 mod provider_store_error;
 mod shared_session_store;
+#[cfg(feature = "test-support")]
+pub mod store_fixture;
 
 pub use provider_operation_store::{
     PROVIDER_OPERATION_RETENTION_MONTHS, ProviderOperationStore,

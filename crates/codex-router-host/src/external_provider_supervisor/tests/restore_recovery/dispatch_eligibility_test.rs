@@ -13,7 +13,12 @@ async fn an_admitted_independent_prompt_blocks_before_its_owner_command() {
     let first = OperationId::generate();
     let second = OperationId::generate();
     let (pause, before_owner, let_owner_run) = admission_pause();
-    *host.inner.before_owner_prompt_test_pause.lock().unwrap() = Some((first.clone(), pause));
+    *host
+        .controller
+        .test_state()
+        .before_owner_prompt_test_pause
+        .lock()
+        .unwrap() = Some((first.clone(), pause));
     let first_request = direct_contents(&rig, first.clone(), "first independent request");
     let first_submission = host.prompt_contents(first_request);
     tokio::pin!(first_submission);
@@ -21,7 +26,14 @@ async fn an_admitted_independent_prompt_blocks_before_its_owner_command() {
         reached = before_owner => reached.expect("first reservation reached the owner boundary"),
         result = &mut first_submission => panic!("the first request passed its pause: {result:?}"),
     }
-    let row = host.inner.store.lock().await.inspect(&first).await.unwrap();
+    let row = host
+        .services
+        .store
+        .lock()
+        .await
+        .inspect(&first)
+        .await
+        .unwrap();
     assert_eq!(
         row.as_ref().map(|row| row.stage),
         Some(ProviderOperationStage::Admitted),
@@ -39,7 +51,7 @@ async fn an_admitted_independent_prompt_blocks_before_its_owner_command() {
     assert_eq!(refusal.kind, ConversationOperationFailureKind::Busy);
     assert!(String::from(refusal.message).contains(first.as_str()));
     assert!(
-        host.inner
+        host.services
             .store
             .lock()
             .await
@@ -80,7 +92,12 @@ async fn a_rowless_idle_auto_keeps_owner_placement_behind_an_independent_reserva
     let held = OperationId::generate();
     let auto = OperationId::generate();
     let (pause, before_owner, let_owner_run) = admission_pause();
-    *host.inner.before_owner_prompt_test_pause.lock().unwrap() = Some((held.clone(), pause));
+    *host
+        .controller
+        .test_state()
+        .before_owner_prompt_test_pause
+        .lock()
+        .unwrap() = Some((held.clone(), pause));
     let first = host.prompt_contents(direct_contents(&rig, held.clone(), "held independent"));
     tokio::pin!(first);
     tokio::select! {
@@ -120,7 +137,12 @@ async fn the_owner_line_progresses_while_an_independent_reservation_has_no_mark(
     let independent = OperationId::generate();
     let queue_head = OperationId::generate();
     let (pause, before_owner, let_owner_run) = admission_pause();
-    *host.inner.before_owner_prompt_test_pause.lock().unwrap() = Some((independent.clone(), pause));
+    *host
+        .controller
+        .test_state()
+        .before_owner_prompt_test_pause
+        .lock()
+        .unwrap() = Some((independent.clone(), pause));
     let request = direct_contents(&rig, independent.clone(), "held independent");
     let first = host.prompt_contents(request);
     tokio::pin!(first);
@@ -129,7 +151,8 @@ async fn the_owner_line_progresses_while_an_independent_reservation_has_no_mark(
         result = &mut first => panic!("independent request returned before the hold: {result:?}"),
     }
     let parked = host
-        .inner
+        .controller
+        .test_state()
         .uncertainty
         .slot(&rig.target.endpoint)
         .fixture
@@ -190,7 +213,7 @@ async fn a_lost_host_mark_receipt_transfers_its_durable_blocker_before_release()
     let host = rig.open_host("restored-in-auto").await;
     rig.assert_loads(&host).await;
     let operation = OperationId::generate();
-    host.inner
+    host.services
         .fixture_store
         .lock()
         .await
@@ -207,7 +230,7 @@ async fn a_lost_host_mark_receipt_transfers_its_durable_blocker_before_release()
         ProviderOperationEffect::None
     );
     let row = host
-        .inner
+        .services
         .store
         .lock()
         .await
@@ -233,7 +256,7 @@ async fn a_lost_host_mark_receipt_transfers_its_durable_blocker_before_release()
     assert_eq!(refusal.kind, ConversationOperationFailureKind::Busy);
     assert!(String::from(refusal.message).contains(operation.as_str()));
     assert!(
-        host.inner
+        host.services
             .store
             .lock()
             .await
@@ -255,12 +278,13 @@ async fn a_queued_first_mark_has_eligibility_before_its_receipt() {
     let competing = OperationId::generate();
     let (pause, before_reservation, resume) = admission_pause();
     *host
-        .inner
+        .controller
+        .test_state()
         .admission_before_reservation_test_pause
         .lock()
         .unwrap() = Some(pause);
-    let admission = host.prepare_operation(
-        host.admission_deadline(),
+    let admission = host.prepare_operation_for_test(
+        host.admission_deadline_for_test(),
         competing.clone(),
         ProviderOperationKind::ConversationLoad,
         binding(),
@@ -272,7 +296,7 @@ async fn a_queued_first_mark_has_eligibility_before_its_receipt() {
         _ = &mut admission => panic!("competing request reached admission too early"),
     }
     let mut commit = host
-        .inner
+        .services
         .fixture_store
         .lock()
         .await
@@ -306,7 +330,7 @@ async fn a_queued_first_mark_has_eligibility_before_its_receipt() {
     assert_eq!(refusal.kind, ConversationOperationFailureKind::Busy);
     assert!(String::from(refusal.message).contains(queued.as_str()));
     assert!(
-        host.inner
+        host.services
             .store
             .lock()
             .await
@@ -344,7 +368,8 @@ async fn a_queued_head_waits_behind_a_wide_mark_then_sends_in_fifo_order() {
         .unwrap();
     create_held.await.expect("the wide create is marked");
     let parked = host
-        .inner
+        .controller
+        .test_state()
         .uncertainty
         .slot(&rig.target.endpoint)
         .fixture
@@ -378,7 +403,7 @@ async fn a_queued_head_waits_behind_a_wide_mark_then_sends_in_fifo_order() {
     assert!(rig.wire_receipt()["prompts"].as_array().unwrap().is_empty());
     for operation in [&head, &tail] {
         assert!(
-            host.inner
+            host.services
                 .store
                 .lock()
                 .await
@@ -417,7 +442,12 @@ async fn a_failed_late_cleanup_keeps_the_committed_wide_mark_blocking_after_rele
     rig.assert_loads(&host).await;
     let operation = OperationId::generate();
     let (pause, before_mark, release_mark) = admission_pause();
-    *host.inner.dispatch_mark_test_pause.lock().unwrap() = Some(pause);
+    *host
+        .controller
+        .test_state()
+        .dispatch_mark_test_pause
+        .lock()
+        .unwrap() = Some(pause);
     host.create(create_request(&rig, operation.clone()))
         .await
         .unwrap();
@@ -426,7 +456,8 @@ async fn a_failed_late_cleanup_keeps_the_committed_wide_mark_blocking_after_rele
         .expect("create is admitted and ready to mark");
     let queued = OperationId::generate();
     let parked = host
-        .inner
+        .controller
+        .test_state()
         .uncertainty
         .slot(&rig.target.endpoint)
         .fixture
@@ -444,7 +475,7 @@ async fn a_failed_late_cleanup_keeps_the_committed_wide_mark_blocking_after_rele
     parked
         .await
         .expect("the head initially waits for a live holder");
-    let mut store = host.inner.fixture_store.lock().await;
+    let mut store = host.services.fixture_store.lock().await;
     store.fail_next_terminal_write_of(&operation);
     let mut commit = store.pause_next_admission_after_commit_for_test();
     drop(store);
@@ -468,7 +499,7 @@ async fn a_failed_late_cleanup_keeps_the_committed_wide_mark_blocking_after_rele
     tracked.close();
     tracked.wait().await;
     let row = host
-        .inner
+        .services
         .store
         .lock()
         .await
@@ -504,7 +535,7 @@ async fn a_failed_late_cleanup_keeps_the_committed_wide_mark_blocking_after_rele
     assert_eq!(refusal.kind, ConversationOperationFailureKind::Busy);
     assert!(String::from(refusal.message).contains(operation.as_str()));
     assert!(
-        host.inner
+        host.services
             .store
             .lock()
             .await

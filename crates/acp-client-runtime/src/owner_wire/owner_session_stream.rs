@@ -1,7 +1,5 @@
 //! Decode SDK session updates into stamped owner facts.
 
-#[cfg(feature = "test-support")]
-use crate::session_owner_task::OwnerCompletionPort;
 use crate::{
     EventSinkClosed, ExternalProviderRuntimeError, HistoryReplayFuture, ProviderBehavior,
     ProviderCapabilityReport, SessionEventSink,
@@ -21,14 +19,10 @@ use agent_client_protocol::{
 };
 use futures_util::{FutureExt as _, future::Either};
 use provider_session_machines::ProviderSettingsCatalog;
-#[cfg(feature = "test-support")]
-use provider_session_machines::harness_lifecycle::{EventPort, EventRefusal, EventSendFuture};
 use provider_session_machines::harness_lifecycle::{
     SessionLifecycleFact, SessionLifecyclePort, SessionObservation, StreamTurn,
 };
 use provider_session_machines::provider_settings_catalog::ProviderSettingsUpdate;
-#[cfg(feature = "test-support")]
-use provider_session_machines::session_owner::{OwnerAddress, OwnerEvent};
 use provider_session_machines::session_turn_machine::TurnId;
 use session_event_model::session_profile_codec::{ProfileState, STATE_METHOD, StateNotification};
 use session_event_model::{LocalCause, SessionEvent, SessionSettings, SkillView, TypedItemFact};
@@ -164,23 +158,7 @@ pub struct OwnerStreamTarget {
 
 impl OwnerStreamTarget {
     #[cfg(feature = "test-support")]
-    pub fn new(
-        owner: OwnerAddress,
-        run: TransportRun,
-        wire: Arc<OwnerAcpWire>,
-        completions: OwnerCompletionPort,
-        retired: CancellationToken,
-    ) -> Self {
-        let events = Arc::new(OwnerStreamCompletions {
-            owner,
-            completions,
-            retired: retired.clone(),
-        });
-        Self::for_lifecycle(run, wire, retired, events)
-    }
-
-    #[cfg(feature = "test-support")]
-    pub(crate) fn for_lifecycle(
+    pub fn for_lifecycle(
         run: TransportRun,
         wire: Arc<OwnerAcpWire>,
         retired: CancellationToken,
@@ -227,63 +205,6 @@ impl OwnerStreamTarget {
             }
         }
         true
-    }
-}
-
-#[cfg(feature = "test-support")]
-struct OwnerStreamCompletions {
-    owner: OwnerAddress,
-    completions: OwnerCompletionPort,
-    retired: CancellationToken,
-}
-
-#[cfg(feature = "test-support")]
-impl EventPort<SessionLifecycleFact> for OwnerStreamCompletions {
-    fn send<'port>(&'port self, fact: SessionLifecycleFact) -> EventSendFuture<'port>
-    where
-        SessionLifecycleFact: 'port,
-    {
-        Box::pin(async move {
-            let event = match fact {
-                SessionLifecycleFact::Replay { run, history } => {
-                    OwnerEvent::Replay { run, history }
-                }
-                SessionLifecycleFact::StreamFlush {
-                    run,
-                    turn,
-                    observations,
-                } => {
-                    let StreamTurn::Observed(expected_turn) = turn else {
-                        return Err(EventRefusal::Stopped);
-                    };
-                    OwnerEvent::StreamFlush {
-                        run,
-                        expected_turn,
-                        observations,
-                    }
-                }
-                SessionLifecycleFact::CatalogueObserved { run, update } => {
-                    OwnerEvent::CatalogueObserved { run, update }
-                }
-                SessionLifecycleFact::SkillView { run, view } => {
-                    OwnerEvent::SkillView { run, view }
-                }
-                SessionLifecycleFact::ObservedActivity { run, activity } => {
-                    OwnerEvent::ObservedActivity { run, activity }
-                }
-                SessionLifecycleFact::ObservedTurnEnded { run, turn, outcome } => {
-                    OwnerEvent::ObservedTurnEnded { run, turn, outcome }
-                }
-                SessionLifecycleFact::OutputLimit { run, turn } => {
-                    OwnerEvent::OutputLimit { run, turn }
-                }
-                SessionLifecycleFact::RunObservationFailed { run } => OwnerEvent::RunLost(run),
-            };
-            self.completions
-                .send_stream(self.owner, event, &self.retired)
-                .await
-                .map_err(|_| EventRefusal::Stopped)
-        })
     }
 }
 

@@ -1598,6 +1598,8 @@ dependencies = [
  "switchboard-credential-custody",
  "switchboard-credentials-store",
  "switchboard-harness-contracts",
+ "switchboard-harness-controller",
+ "switchboard-harness-shared-mechanics",
  "switchboard-link-lease",
  "switchboard-machine-core-store",
  "switchboard-machine-enrollment",
@@ -1625,6 +1627,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "turmoil",
  "uuid",
  "workspace-ids",
  "workspace-model",
@@ -6659,6 +6662,39 @@ dependencies = [
  "schemars 1.2.2",
  "serde",
  "uuid",
+]
+
+[[package]]
+name = "switchboard-harness-controller"
+version = "0.1.254"
+dependencies = [
+ "agent-automation",
+ "chrono",
+ "collaboration-contracts",
+ "collaboration-protocol",
+ "futures-util",
+ "hegeltest",
+ "message-board",
+ "provider-session-machines",
+ "router-clock",
+ "serde",
+ "serde_json",
+ "session-event-model",
+ "state-machine-core",
+ "switchboard-harness-contracts",
+ "switchboard-harness-controller",
+ "switchboard-harness-shared-mechanics",
+ "switchboard-session-events",
+ "switchboard-session-payloads",
+ "switchboard-session-store",
+ "switchboard-session-store-contracts",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "workspace-ids",
 ]
 
 [[package]]

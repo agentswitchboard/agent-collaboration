@@ -7,17 +7,21 @@ mod provider_schedule_delivery;
 #[path = "provider_wake_delivery.rs"]
 mod provider_wake_delivery;
 
-use super::{
-    ConversationOperationFailureKind, ExternalProviderSupervisor, ProviderOperationEffect,
-    provider_prompt_contents::ProviderPromptContentsRequest,
+use crate::{
+    ExternalProviderSupervisor, ProviderPromptContentsRequest,
+    external_provider_supervisor::PromptBusyPolicy,
 };
 use crate::{
     session_owner_calls::InputAcceptance,
     session_owner_notice::{
-        NoticePlacement, NoticeRun, NoticeWriterTake, notice_waits_for_session,
+        NoticePlacement, NoticeRun, NoticeTakeGate, NoticeWriterTake, notice_waits_for_session,
     },
 };
+use collaboration_protocol::{ConversationOperationFailureKind, ProviderOperationEffect};
 use collaboration_protocol::{OperationId, SessionRef};
+use provider_session_machines::{
+    harness_lifecycle::HandOverRefusal, session_owner::DispatchResult,
+};
 use provider_session_machines::{
     session_lifecycle_machine::SessionLifecycle,
     session_owner::{RevokeReason, SessionSnapshot},
@@ -31,6 +35,25 @@ use switchboard_message_custody::{
         NoticeFuture, SessionRef as MailSessionRef,
     },
 };
+
+struct ClaimedNoticeGate(ClaimedNotice);
+
+impl NoticeTakeGate for ClaimedNoticeGate {
+    fn while_live(
+        &self,
+        take: &mut dyn FnMut() -> Result<DispatchResult, HandOverRefusal>,
+    ) -> Option<Result<DispatchResult, HandOverRefusal>> {
+        self.0.while_live(take)
+    }
+
+    fn can_take_at(
+        &self,
+        clock: &dyn router_clock::RuntimeClock,
+        taken_at: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        self.0.can_take_at(clock, taken_at)
+    }
+}
 
 /// Resolves one exact managed ACP owner for a recipient already admitted by custody.
 pub struct ManagedAcpNoticeAdapter {
@@ -59,22 +82,7 @@ impl ManagedNoticePort for ManagedAcpNoticeAdapter {
             let id =
                 collaboration_protocol::SessionId::try_from(target.session_id.as_str().to_owned())
                     .map_err(|_| NoticeDeferred::UnprovedRecipient)?;
-            let mut owners = self
-                .supervisor
-                .inner
-                .live_doors()
-                .into_iter()
-                .map(|binding| (binding.identity.endpoint.clone(), binding))
-                .filter_map(|(endpoint, binding)| {
-                    let target = SessionRef {
-                        endpoint,
-                        session_id: id.clone(),
-                    };
-                    let owner = binding.owners.existing(&target)?;
-                    let snapshots = owner.snapshots();
-                    let snapshot = snapshots.borrow().clone();
-                    Some((target, snapshots, snapshot))
-                });
+            let mut owners = self.supervisor.session_snapshots_for_id(id);
             let (local_target, snapshots, snapshot) =
                 owners.next().ok_or(NoticeDeferred::NotOpen)?;
             if owners.next().is_some() {
@@ -100,7 +108,7 @@ impl ManagedNoticePort for ManagedAcpNoticeAdapter {
                     generation,
                     placement,
                 },
-                clock: self.supervisor.inner.clock.clone(),
+                clock: self.supervisor.clock(),
                 snapshots,
             }) as Box<dyn ManagedNoticeRun>)
         })
@@ -128,8 +136,7 @@ impl ManagedNoticeRun for OwnedManagedNotice {
             }
             let record = match self
                 .supervisor
-                .inner
-                .store
+                .schedule_store()
                 .lock()
                 .await
                 .session_record(&self.local_target)
@@ -155,12 +162,16 @@ impl ManagedNoticeRun for OwnedManagedNotice {
                 target: self.local_target,
                 requested_by: record.created_by,
                 approver: record.approver,
-                input: acp_client_runtime::ProviderTurnInput::Prompt(
+                input: session_event_model::ProviderTurnInput::Prompt(
                     session_event_model::ProviderSubmission::plain(vec![content]),
                 ),
-                busy: super::PromptBusyPolicy::RefuseBusy,
+                busy: PromptBusyPolicy::RefuseBusy,
             };
-            let take = NoticeWriterTake::new(notice, self.clock, self.snapshots);
+            let take = NoticeWriterTake::new(
+                Arc::new(ClaimedNoticeGate(notice)),
+                self.clock,
+                self.snapshots,
+            );
             let accepted = self
                 .supervisor
                 .submit_on_observed_run(request, self.run, Some(take.clone()), None)

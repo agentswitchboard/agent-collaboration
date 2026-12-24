@@ -38,18 +38,12 @@ use crate::owner_session_open::{
     OpenFrame, OpenReply, OpenRequest, OwnerSessionOpenReceipt, OwnerSessionOpenSetup,
 };
 use crate::owner_session_setting::{CorrelatedSetting, OwnerSettingWirePlan, SettingCorrelation};
-#[cfg(feature = "test-support")]
-use crate::session_owner_task::OwnerCompletion;
 use agent_client_protocol::schema::v1::CancelNotification;
 #[cfg(any(test, feature = "test-support"))]
 use agent_client_protocol::schema::v1::CloseSessionRequest;
 use agent_client_protocol::{Error, UntypedMessage};
 use provider_session_machines::SessionGeneration;
 use provider_session_machines::harness_lifecycle::{CloseFact, LifecycleReply, SettingFact};
-#[cfg(feature = "test-support")]
-use provider_session_machines::harness_lifecycle::{
-    owner_event_for_close, owner_event_for_restore_setting,
-};
 use provider_session_machines::session_lifecycle_machine::{CloseAttempt, LoadAttempt, RestoreVia};
 use provider_session_machines::session_owner::{
     DispatchAuthorization, DispatchResult, OwnerIncarnation, OwnerSetting, RunAttempt,

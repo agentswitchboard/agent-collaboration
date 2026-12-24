@@ -47,8 +47,8 @@ async fn check_handoff(lost: bool, contenders: usize, elapsed: u64) {
         .unwrap();
     let id = OperationId::generate();
     let PreparedOperation::Admitted { live, .. } = host
-        .prepare_operation(
-            host.admission_deadline(),
+        .prepare_operation_for_test(
+            host.admission_deadline_for_test(),
             id.clone(),
             ProviderOperationKind::ConversationCreate,
             binding(),
@@ -59,7 +59,11 @@ async fn check_handoff(lost: bool, contenders: usize, elapsed: u64) {
     else {
         panic!("fresh create must be admitted")
     };
-    let slot = host.inner.uncertainty.slot(&rig.target.endpoint);
+    let slot = host
+        .controller
+        .test_state()
+        .uncertainty
+        .slot(&rig.target.endpoint);
     let pause = if lost {
         concrete
             .lock()
@@ -78,7 +82,9 @@ async fn check_handoff(lost: bool, contenders: usize, elapsed: u64) {
             reached=reached=>reached.expect("residue pause"),
             ()=&mut handoff=>panic!("receipt loss skipped residue preservation"),
         }
-        let mut writers: Vec<_> = (0..contenders).map(|_| host.inner.store.lock()).collect();
+        let mut writers: Vec<_> = (0..contenders)
+            .map(|_| host.services.store.lock())
+            .collect();
         for writer in &mut writers {
             assert!(futures_util::poll!(writer).is_pending());
         }
@@ -111,7 +117,7 @@ async fn check_handoff(lost: bool, contenders: usize, elapsed: u64) {
         .expect_err("mark was not acknowledged");
     assert_eq!(failure.effect, ProviderOperationEffect::None);
     let row = host
-        .inner
+        .services
         .store
         .lock()
         .await

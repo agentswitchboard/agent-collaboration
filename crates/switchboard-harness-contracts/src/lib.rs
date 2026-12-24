@@ -13,6 +13,8 @@ mod lifecycle_facts;
 mod lifecycle_opening;
 mod lifecycle_settings;
 mod prompt_content;
+#[cfg(feature = "test-support")]
+pub mod prompt_reply_fixture;
 mod provider_model_reasoning;
 mod provider_setting_choice;
 mod provider_settings_data;

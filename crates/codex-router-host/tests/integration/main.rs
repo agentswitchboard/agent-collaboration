@@ -2,6 +2,7 @@
 
 mod acp_client_dependency_structure;
 mod acp_metadata_projection;
+mod acp_owner_fixture;
 mod auth_file_reload;
 mod backend_publication;
 mod claude_code_peer_delivery_route;

@@ -8,8 +8,8 @@ use provider_session_machines::{
     approval_notice_queue::DrainSettlement, session_owner::RevokeReason,
 };
 
-use super::super::super::provider_owner_delivery::ObservedRunSubmissionError;
 use crate::session_owner_calls::InputAcceptance;
+use switchboard_harness_controller::external_provider_supervisor::provider_owner_delivery::ObservedRunSubmissionError;
 
 /// How one submission ended, and what a hand-back waits for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

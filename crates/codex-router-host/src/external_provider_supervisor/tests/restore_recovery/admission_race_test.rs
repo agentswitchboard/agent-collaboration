@@ -43,7 +43,8 @@ async fn check_marked_create_against_idle_prompt(busy: PromptBusyPolicy) {
     .unwrap();
     request.busy = busy;
     let parked = host
-        .inner
+        .controller
+        .test_state()
         .uncertainty
         .slot(&rig.target.endpoint)
         .fixture
@@ -62,7 +63,7 @@ async fn check_marked_create_against_idle_prompt(busy: PromptBusyPolicy) {
         let refused = result.expect_err("the direct request must be refused at admission");
         assert_eq!(refused.stage, ConversationOperationFailureStage::Validation);
         assert!(
-            host.inner
+            host.services
                 .store
                 .lock()
                 .await
@@ -85,7 +86,7 @@ async fn check_marked_create_against_idle_prompt(busy: PromptBusyPolicy) {
             .expect_err("the mark is refused before the create ends");
         assert_eq!(refused.stage, ConversationOperationFailureStage::Dispatch);
         let row = host
-            .inner
+            .services
             .store
             .lock()
             .await
@@ -139,7 +140,8 @@ async fn check_binding_wide_reservation(second_kind: ProviderOperationKind) {
     let create_request = |operation_id| create_request(&rig, operation_id);
     let (pause, second_at_reservation, release_second) = admission_pause();
     *host
-        .inner
+        .controller
+        .test_state()
         .admission_before_reservation_test_pause
         .lock()
         .unwrap() = Some(pause);
@@ -154,7 +156,12 @@ async fn check_binding_wide_reservation(second_kind: ProviderOperationKind) {
     }
 
     let (pause, indexed, release_first) = admission_pause();
-    *host.inner.admission_test_pause.lock().unwrap() = Some(pause);
+    *host
+        .controller
+        .test_state()
+        .admission_test_pause
+        .lock()
+        .unwrap() = Some(pause);
     let mut holding = host.create(create_request(first.clone()));
     tokio::select! {
         reached = indexed => reached.expect("the first create reserved before SQL"),
@@ -162,7 +169,7 @@ async fn check_binding_wide_reservation(second_kind: ProviderOperationKind) {
     }
     assert!(host.held_result_for_test(&first).unwrap().0.is_reserving());
     assert!(
-        host.inner
+        host.services
             .store
             .lock()
             .await
@@ -183,7 +190,7 @@ async fn check_binding_wide_reservation(second_kind: ProviderOperationKind) {
     assert!(String::from(failure.message).contains(first.as_str()));
     assert!(host.held_result_for_test(&second).is_none());
     assert!(
-        host.inner
+        host.services
             .store
             .lock()
             .await

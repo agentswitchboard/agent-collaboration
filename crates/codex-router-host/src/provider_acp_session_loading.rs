@@ -179,9 +179,9 @@ pub(crate) async fn ensure_provider_session_loaded(
             SessionOwnerReply::RestoreFinished(result) => {
                 use provider_session_machines::session_owner::RestoreDisposition;
                 if matches!(result.disposition, RestoreDisposition::Restored { .. })
-                    && let Some(Err(error)) = claude_load.map(|load| load.confirm())
+                    && let Some(Err(error)) = claude_load.map(|load| load())
                 {
-                    return unavailable(error.to_string());
+                    return unavailable(error);
                 }
                 owner_restore_outcome(result)
             }

@@ -14,6 +14,7 @@ use switchboard_session_store_contracts::ProviderOperationAdmission;
 use tokio::sync::Mutex;
 
 use super::*;
+use switchboard_session_store_contracts::ProviderSessionRecord;
 
 struct SettingsFixture {
     _root: tempfile::TempDir,

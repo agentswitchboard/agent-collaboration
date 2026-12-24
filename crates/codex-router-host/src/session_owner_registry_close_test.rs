@@ -2,7 +2,10 @@ use super::*;
 use provider_session_machines::session_lifecycle_machine::CloseAttempt;
 
 async fn refused_before_enqueue(failure: TransportRefusal, running: bool) {
-    let fixture = StoreFixture::new().await;
+    let fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+    .await;
     let target = fixture.record_session("close-writer").await;
     let registry = SessionOwnerRegistry::new(
         std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
