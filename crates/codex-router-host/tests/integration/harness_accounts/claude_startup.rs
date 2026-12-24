@@ -75,6 +75,7 @@ pub(super) fn claude_profile(seed: u8, owner: PersonId) -> AccountProfile {
         },
         admin_status: ProfileAdminStatus::Enabled,
         home: ProfileHomeKind::ManagedIsolated,
+        credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
         weekly_quota_floor_bps: None,
         created_at_ms: 1,
         updated_at_ms: 1,

@@ -33,6 +33,10 @@ fn both_scopes_share_exact_time_capacity_and_load_details() {
             profile_id: id,
             label: ProfileLabel::try_from("alpha".to_owned()).unwrap(),
             credential: scope.eligibility.clone(),
+            credit_policy: CreditUsagePolicy::Disallow,
+            credits_summary: CreditsSummary::None,
+            credits_blocked_by_policy: false,
+            weekly_quota_floor_bps: Some(WeeklyQuotaFloorBps::try_from(1500).unwrap()),
             reason: ProfileIneligibilityReason::BelowWeeklyQuotaFloor,
             load,
             windows: vec![WindowExhaustionSummary {
@@ -100,5 +104,81 @@ fn both_scopes_share_exact_time_capacity_and_load_details() {
             })
             .is_none()
         );
+    }
+}
+
+#[test]
+fn only_the_human_refusal_offers_a_paid_credit_command() {
+    let id = AccountProfileId::new_v7(1, [1; 10]);
+    let scope = ExhaustionScope {
+        machine_id: String::from(id).parse().unwrap(),
+        harness: AccountHarnessKind::Codex,
+        eligibility: CredentialClass::Personal {
+            owner_person_id: String::from(id).parse().unwrap(),
+        },
+    };
+    for (credits_summary, expected) in [
+        (CreditsSummary::Unlimited, "unlimited credits available"),
+        (
+            CreditsSummary::AvailableUnknownBalance,
+            "credits available (balance hidden)",
+        ),
+        (
+            CreditsSummary::Limited {
+                balance: CreditBalance::new("58395").unwrap(),
+            },
+            "58395 credits available",
+        ),
+    ] {
+        let profiles = vec![ProfileExhaustionBreakdown {
+            profile_id: id,
+            label: "paid".to_owned().try_into().unwrap(),
+            credential: scope.eligibility.clone(),
+            reason: ProfileIneligibilityReason::CreditsBlockedByPolicy,
+            credit_policy: CreditUsagePolicy::Disallow,
+            credits_summary,
+            credits_blocked_by_policy: true,
+            weekly_quota_floor_bps: Some(WeeklyQuotaFloorBps::try_from(500).unwrap()),
+            windows: vec![],
+            load: Default::default(),
+        }];
+        let human = format_human_exhaustion_refusal(
+            &scope,
+            &SelectionError::NoHealthyProfile {
+                per_profile_reasons: Default::default(),
+                per_profile_breakdowns: profiles.clone(),
+                earliest_reset_at_ms: Some(1100),
+                time_until_earliest_reset_ms: Some(1000),
+            },
+        );
+        let agent = format_exhaustion_notice(&Event::AllAccountsExhausted {
+            event_id: AccountRouterHookEventId::new_v7(2, [2; 10]),
+            episode_id: ExhaustionEpisodeId::new_v7(3, [3; 10]),
+            scope: scope.clone(),
+            per_profile_breakdowns: profiles,
+            load_snapshot: vec![],
+            earliest_reset_at_ms: Some(1100),
+            time_until_earliest_reset_ms: Some(1000),
+            affected_sessions: vec![],
+            observed_at_ms: 100,
+        })
+        .unwrap()
+        .summary_text;
+        for text in [&agent, &human] {
+            for fragment in [
+                expected,
+                "credit_policy=disallow",
+                "weekly_quota_floor_bps=500",
+                "time_until_earliest_reset_ms=1000",
+            ] {
+                assert!(text.contains(fragment), "{text}");
+            }
+        }
+        assert!(agent.contains("owner approval required in Switchboard UI or CLI"));
+        assert!(!agent.contains("credit-policy"));
+        assert!(human.contains(&format!(
+            "codex-router harness-account credit-policy {} allow",
+            String::from(id)
+        )));
     }
 }

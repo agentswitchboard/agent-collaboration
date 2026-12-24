@@ -1,9 +1,10 @@
 use crate::{BurnDown, QuotaRunRateEstimate, WeightedDeficitSelector, assess_burn_down};
 use std::collections::BTreeMap;
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfileId, CredentialClass, PersonId, ProfileAdminStatus,
-    ProfileExhaustionBreakdown, ProfileIneligibilityReason as Reason, ProfileLabel,
-    ProfileLoadSnapshot, ProfileQuotaHealth, WeeklyQuotaFloorBps, WindowExhaustionSummary,
+    AccountHarnessKind, AccountProfileId, CredentialClass, CreditUsagePolicy, PersonId,
+    ProfileAdminStatus, ProfileExhaustionBreakdown, ProfileIneligibilityReason as Reason,
+    ProfileLabel, ProfileLoadSnapshot, ProfileQuotaHealth, QuotaWindowKind, WeeklyQuotaFloorBps,
+    WindowExhaustionSummary,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +21,7 @@ pub struct SelectionCandidate {
     pub profile_id: AccountProfileId,
     pub harness: AccountHarnessKind,
     pub label: ProfileLabel,
+    pub credit_usage_policy: CreditUsagePolicy,
     pub weekly_quota_floor_bps: Option<WeeklyQuotaFloorBps>,
     pub load_snapshot: ProfileLoadSnapshot,
     pub run_rate: BTreeMap<u32, QuotaRunRateEstimate>,
@@ -96,7 +98,13 @@ fn check_runtime(candidate: &SelectionCandidate) -> Result<AccountProfileId, Pin
 pub(crate) fn summary_block(quota: &ProfileQuotaHealth) -> Option<Reason> {
     // Health is provider telemetry, judged at the instant it was observed. The
     // profile floor and the current time apply during selection.
-    crate::burn_down::uses_credit_reserve(quota, None, quota.observed_at_ms).err()
+    crate::burn_down::uses_credit_reserve(
+        quota,
+        None,
+        CreditUsagePolicy::Allow,
+        quota.observed_at_ms,
+    )
+    .err()
 }
 
 pub fn quota_capacity(
@@ -107,11 +115,20 @@ pub fn quota_capacity(
     assess_burn_down(
         candidate.quota.as_ref(),
         candidate.weekly_quota_floor_bps,
+        candidate.credit_usage_policy,
         candidate.load_snapshot,
         &candidate.run_rate,
         limit_id,
         now_ms,
     )
+}
+
+/// A weekly floor may block new sessions, but cannot authorize paid usage on a pin.
+pub fn pinned_credits_blocked_by_policy(candidate: &SelectionCandidate, now_ms: i64) -> bool {
+    candidate.quota.as_ref().is_some_and(|quota| {
+        crate::burn_down::uses_credit_reserve(quota, None, candidate.credit_usage_policy, now_ms)
+            == Err(Reason::CreditsBlockedByPolicy)
+    })
 }
 
 pub fn evaluate_candidate(
@@ -169,23 +186,32 @@ pub fn time_left(reset: Option<i64>, now_ms: i64) -> Option<i64> {
 }
 
 impl SelectionCandidate {
-    pub fn earliest_reset(&self, limit_id: Option<&str>) -> Option<i64> {
+    pub fn earliest_blocking_reset(&self, limit_id: Option<&str>, now_ms: i64) -> Option<i64> {
         let quota = self.quota.as_ref()?;
-        quota
-            .windows
-            .iter()
+        let floor = self.weekly_quota_floor_bps.filter(|f| f.as_bps() > 0);
+        let weekly_floor = quota.windows.iter().filter(|w| {
+            w.kind == QuotaWindowKind::Weekly
+                && floor.is_some_and(|f| w.remaining_basis_points() <= u32::from(f.as_bps()))
+        });
+        crate::account_block::blocking_windows(quota)
+            .chain(weekly_floor)
             .filter_map(|w| w.resets_at_ms)
-            .chain(quota.reset_at_ms)
+            .chain(
+                quota
+                    .reset_at_ms
+                    .filter(|_| crate::account_block::reports_refusal(quota)),
+            )
             .chain(
                 limit_id
                     .and_then(|id| quota.buckets.get(id))
+                    .filter(|b| b.exhausted())
                     .and_then(|b| b.resets_at_ms),
             )
+            .filter(|at| *at > now_ms)
             .min()
     }
-    fn breakdown(&self, reason: Reason, now_ms: i64) -> ProfileExhaustionBreakdown {
-        let windows = self
-            .quota
+    pub fn window_summaries(&self, now_ms: i64) -> Vec<WindowExhaustionSummary> {
+        self.quota
             .iter()
             .flat_map(|q| &q.windows)
             .map(|w| WindowExhaustionSummary {
@@ -196,13 +222,23 @@ impl SelectionCandidate {
                 resets_at_ms: w.resets_at_ms,
                 time_until_reset_ms: time_left(w.resets_at_ms, now_ms),
             })
-            .collect();
+            .collect()
+    }
+    fn breakdown(&self, reason: Reason, now_ms: i64) -> ProfileExhaustionBreakdown {
         ProfileExhaustionBreakdown {
             profile_id: self.profile_id,
             label: self.label.clone(),
             credential: self.credential.clone(),
             reason,
-            windows,
+            credit_policy: self.credit_usage_policy,
+            credits_summary: self
+                .quota
+                .as_ref()
+                .map(ProfileQuotaHealth::credits_summary)
+                .unwrap_or_default(),
+            credits_blocked_by_policy: reason == Reason::CreditsBlockedByPolicy,
+            weekly_quota_floor_bps: self.weekly_quota_floor_bps,
+            windows: self.window_summaries(now_ms),
             load: self.load_snapshot,
         }
     }
@@ -269,7 +305,7 @@ impl SelectionError {
                     )
                 )
             })
-            .filter_map(|c| c.earliest_reset(limit_id))
+            .filter_map(|c| c.earliest_blocking_reset(limit_id, now_ms))
             .min();
         let per_profile_breakdowns = candidates
             .iter()

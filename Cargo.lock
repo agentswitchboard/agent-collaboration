@@ -1574,6 +1574,7 @@ dependencies = [
  "state-machine-core",
  "switchboard-account-contracts",
  "switchboard-account-controller",
+ "switchboard-account-machines",
  "switchboard-account-store",
  "switchboard-approval-custody",
  "switchboard-approval-ports",
@@ -1611,6 +1612,7 @@ dependencies = [
  "uuid",
  "workspace-ids",
  "workspace-model",
+ "zeroize",
 ]
 
 [[package]]
@@ -2537,7 +2539,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
- "url",
  "workspace-ids",
  "zeroize",
 ]
@@ -3725,7 +3726,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
- "url",
  "workspace-ids",
  "zeroize",
 ]
@@ -6417,7 +6417,9 @@ name = "switchboard-account-contracts"
 version = "0.1.254"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror 2.0.18",
+ "url",
  "uuid",
  "workspace-ids",
  "zeroize",
@@ -6431,6 +6433,7 @@ dependencies = [
  "hegeltest",
  "reach-test-support",
  "router-clock",
+ "serde_json",
  "switchboard-account-contracts",
  "switchboard-account-machines",
  "thiserror 2.0.18",

@@ -224,6 +224,11 @@ where
                 if self.now_ms() >= expires_at_ms {
                     return Err(Error::CommercialLeaseExpired);
                 }
+                switchboard_account_contracts::validate_commercial_lease_for_harness(
+                    &delivery,
+                    AccountHarnessKind::Claude,
+                )
+                .map_err(|_| Error::InvalidLeaseVariable)?;
                 let (kind, credentials) = delivery_credentials(delivery);
                 Ok((
                     ClaudeCredentialSource::CommercialLease {

@@ -50,24 +50,17 @@ impl GrokLaunchEnvironment {
     }
 
     fn apply_delivery(&mut self, delivery: Delivery) -> Result<(), Error> {
+        switchboard_account_contracts::validate_commercial_lease_for_harness(
+            &delivery,
+            switchboard_account_contracts::AccountHarnessKind::GrokBuild,
+        )
+        .map_err(|_| Error::InvalidDelivery)?;
         let vars = match delivery {
             Delivery::GatewayBearerLease {
                 endpoint_url,
                 bearer_token,
                 ..
             } => {
-                let url = url::Url::parse(&endpoint_url).map_err(|_| Error::InvalidDelivery)?;
-                if url.scheme() != "https"
-                    || url.host_str().is_none()
-                    || !url.username().is_empty()
-                    || url.password().is_some()
-                    || url.fragment().is_some()
-                    || url.query().is_some()
-                    || bearer_token.trim().is_empty()
-                    || bearer_token.chars().any(char::is_control)
-                {
-                    return Err(Error::InvalidDelivery);
-                }
                 self.0.push(("XAI_BASE_URL".into(), endpoint_url));
                 self.0
                     .push(("XAI_API_KEY".into(), bearer_token.to_string()));
@@ -137,7 +130,7 @@ impl GrokLaunchSpec {
         requester: Option<&PersonId>,
         epoch: DoorEpoch,
         mode: LaunchMode,
-        vault: &(impl AccountCredentialCustodyPort + Sync),
+        vault: &impl AccountCredentialCustodyPort,
         clock: &dyn RuntimeClock,
     ) -> Result<Self, Error> {
         let mut environment = GrokLaunchEnvironment::isolated(&home)?;

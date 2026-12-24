@@ -3,6 +3,8 @@
 mod antigravity_account_startup;
 #[path = "antigravity_startup.rs"]
 mod antigravity_startup;
+mod endpoint_description;
+mod launch_inputs;
 use crate::built_in_provider_profile::built_in_provider_profile;
 use crate::external_provider_supervisor::ProfileLaunch;
 use crate::{ExternalProviderLaunchBinding, ExternalProviderRuntime, ExternalProviderSupervisor};
@@ -10,156 +12,26 @@ use antigravity_account_startup::{PendingAntigravityDoor, RetiringAntigravityDoo
 #[cfg(test)]
 pub(crate) use antigravity_startup::start_profiles as start_fixture_profiles;
 use collaboration_protocol::{
-    ChannelDescription, CodexGeneration, EndpointAvailability, EndpointDescription, EndpointId,
-    EndpointRef, GenerationNumber, NonEmptyText, ObservationTimestamp, ProviderBindingId,
-    ProviderBindingIdentity, ProviderCapabilities, ProviderCapability, ProviderCapabilityEvidence,
-    ProviderCapabilityName, ProviderCapabilityStatus, ProviderKind, ProviderRuntimeIdentity,
-    ProviderTransport, UuidIdentity,
+    ChannelDescription, CodexGeneration, EndpointAvailability, EndpointDescription, EndpointRef,
+    NonEmptyText, ProviderBindingId, ProviderBindingIdentity, ProviderKind,
+    ProviderRuntimeIdentity, ProviderTransport, UuidIdentity,
 };
 use collaboration_runtime::new_service_uuid;
-use std::{
-    ffi::OsStr,
-    io,
-    path::{Path, PathBuf},
-    sync::Arc,
+use endpoint_description::{
+    collaboration_mcp_route, generation_number, observed_at, provider_capabilities,
+    provider_startup_failure_reason, text, unavailable_endpoint,
 };
+pub use launch_inputs::ExternalProviderStartup;
+pub(crate) use launch_inputs::resolve_account_cli_paths;
+#[cfg(test)]
+use launch_inputs::resolve_account_executable;
+use std::{io, sync::Arc};
 use switchboard_session_events::ProviderSessionEventHub;
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    any(test, feature = "test-support"),
-    expect(
-        clippy::large_enum_variant,
-        reason = "One launch descriptor per configured provider exists only during startup; fixture_principal pushes Launch over the variant threshold under test/test-support"
-    )
-)]
-pub enum ExternalProviderStartup {
-    Launch(ExternalProviderLaunchBinding),
-    Unavailable {
-        provider: ProviderKind,
-        reason: NonEmptyText,
-        fix: NonEmptyText,
-    },
-}
-
-fn resolve_account_executable(
-    executable: &Path,
-    search_path: Option<&OsStr>,
-    home: Option<&Path>,
-) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    if executable.is_absolute() {
-        return Some(executable.to_owned());
-    }
-    let mut directories = search_path
-        .into_iter()
-        .flat_map(std::env::split_paths)
-        .filter(|dir| dir.is_absolute())
-        .collect::<Vec<_>>();
-    if let Some(local) = home
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(".local/bin"))
-        && !directories.contains(&local)
-    {
-        directories.push(local);
-    }
-    directories
-        .into_iter()
-        .map(|dir| dir.join(executable))
-        .find(|path| {
-            path.metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        })
-}
-
-/// Account sign-in probes run the executables the boot Claude and Cursor workers
-/// bind. A managed Cursor binding first resolves its executable, or becomes
-/// unavailable when it cannot.
-pub(crate) fn resolve_account_cli_paths(
-    providers: &mut [ExternalProviderStartup],
-) -> io::Result<crate::HarnessCliPaths> {
-    let mut cli = crate::HarnessCliPaths::default();
-    for provider in providers {
-        provider.resolve_managed_cursor()?;
-        let ExternalProviderStartup::Launch(binding) = provider else {
-            continue;
-        };
-        match binding.provider {
-            ProviderKind::ClaudeCode => {
-                cli.claude = crate::global_claude_executable::resolve_bound_claude_executable(
-                    &binding.launch.environment,
-                );
-            }
-            ProviderKind::Cursor => cli.cursor = Some(binding.launch.executable.clone()),
-            ProviderKind::Antigravity => {}
-        }
-    }
-    Ok(cli)
-}
-
-impl ExternalProviderStartup {
-    /// Resolve before the CLI probe clears its environment. The account registry
-    /// and ACP launch then share the same absolute executable.
-    pub(crate) fn resolve_managed_cursor(&mut self) -> io::Result<()> {
-        let Self::Launch(binding) = self else {
-            return Ok(());
-        };
-        if binding.provider != ProviderKind::Cursor || binding.launch.executable.is_absolute() {
-            return Ok(());
-        }
-        let launch = &mut binding.launch;
-        let path = launch
-            .environment
-            .iter()
-            .rev()
-            .find(|(key, _)| key == "PATH")
-            .map(|(_, value)| std::ffi::OsString::from(value))
-            .or_else(|| std::env::var_os("PATH"));
-        match resolve_account_executable(
-            &launch.executable,
-            path.as_deref(),
-            std::env::home_dir().as_deref(),
-        ) {
-            Some(executable) => launch.executable = executable,
-            None => {
-                *self = Self::Unavailable {
-                    provider: ProviderKind::Cursor,
-                    reason: text(&format!(
-                        "Cursor executable '{}' was not found on PATH",
-                        launch.executable.display()
-                    ))?,
-                    fix: text(built_in_provider_profile(ProviderKind::Cursor).install_fix)?,
-                };
-            }
-        }
-        Ok(())
-    }
-
-    /// A launch that starts its auto sessions with these work roots (D1 R18);
-    /// an unavailable provider is unchanged.
-    #[must_use]
-    pub fn with_work_roots(self, work_roots: &[std::path::PathBuf]) -> Self {
-        match self {
-            Self::Launch(binding) => Self::Launch(binding.with_work_roots(work_roots.to_vec())),
-            unavailable @ Self::Unavailable { .. } => unavailable,
-        }
-    }
-
-    pub fn unavailable(
-        provider: ProviderKind,
-        reason: String,
-        fix: String,
-    ) -> Result<Self, &'static str> {
-        Ok(Self::Unavailable {
-            provider,
-            reason: NonEmptyText::try_from(reason)?,
-            fix: NonEmptyText::try_from(fix)?,
-        })
-    }
-}
+#[cfg(test)]
+use {collaboration_protocol::ObservationTimestamp, std::path::Path};
 
 #[derive(Clone)]
 struct CursorStartupDoor {
@@ -697,46 +569,6 @@ pub(crate) async fn compose_provider_startup(
     })
 }
 
-fn provider_startup_failure_reason(
-    executable: &str,
-    error: &crate::ExternalProviderRuntimeError,
-) -> String {
-    format!("provider launch or initialize failed for {executable}: {error}")
-}
-
-fn unavailable_endpoint(
-    service_id: &UuidIdentity,
-    provider: ProviderKind,
-    reason: NonEmptyText,
-    fix: NonEmptyText,
-    clock: &dyn router_clock::RuntimeClock,
-) -> io::Result<EndpointDescription> {
-    let profile = built_in_provider_profile(provider);
-    let (endpoint_id, label) = (provider.canonical_endpoint_id(), profile.label);
-    Ok(EndpointDescription {
-        endpoint: EndpointRef {
-            service_id: service_id.clone(),
-            endpoint_id: EndpointId::try_from(endpoint_id.to_owned()).map_err(io::Error::other)?,
-        },
-        label: text(label)?,
-        availability: EndpointAvailability::Unavailable {
-            observed_at: observed_at(clock)?,
-            reason,
-            fix: Some(fix),
-        },
-        channels: Vec::new(),
-    })
-}
-
-fn observed_at(clock: &dyn router_clock::RuntimeClock) -> io::Result<ObservationTimestamp> {
-    ObservationTimestamp::try_from(
-        clock
-            .utc_now()
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-    )
-    .map_err(io::Error::other)
-}
-
 pub(crate) async fn publish_provider_retirement(
     retirement: ProviderRetirement,
     mut description: EndpointDescription,
@@ -769,102 +601,9 @@ pub(crate) async fn publish_provider_retirement(
     directory.publish(description)
 }
 
-fn text(value: &str) -> io::Result<NonEmptyText> {
-    NonEmptyText::try_from(value.to_owned()).map_err(io::Error::other)
-}
-
-fn generation_number(provider: ProviderKind) -> io::Result<GenerationNumber> {
-    GenerationNumber::try_from(built_in_provider_profile(provider).generation_ordinal)
-        .map_err(io::Error::other)
-}
-
 #[cfg(test)]
 #[path = "provider_startup_model_picker_test.rs"]
 mod model_picker_tests;
-
-/// How an agent's sessions reach the Router's MCP endpoints, if at all.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum CollaborationMcpRoute {
-    /// The agent advertised HTTP MCP.
-    AdvertisedHttp,
-    /// Every ACP agent runs client-supplied stdio MCP servers; the Router
-    /// supplies its bridge.
-    RouterStdioBridge,
-    Unavailable,
-}
-
-const fn collaboration_mcp_route(
-    supports_mcp_http: bool,
-    has_stdio_bridge: bool,
-) -> CollaborationMcpRoute {
-    match (supports_mcp_http, has_stdio_bridge) {
-        (true, _) => CollaborationMcpRoute::AdvertisedHttp,
-        (false, true) => CollaborationMcpRoute::RouterStdioBridge,
-        (false, false) => CollaborationMcpRoute::Unavailable,
-    }
-}
-
-fn provider_capabilities(
-    supports_load: bool,
-    collaboration_mcp: CollaborationMcpRoute,
-) -> io::Result<ProviderCapabilities> {
-    ProviderCapabilities::try_from(vec![
-        ProviderCapability {
-            name: ProviderCapabilityName::Create,
-            status: ProviderCapabilityStatus::Supported,
-            evidence: ProviderCapabilityEvidence::Advertised,
-        },
-        ProviderCapability {
-            name: ProviderCapabilityName::Prompt,
-            status: ProviderCapabilityStatus::Supported,
-            evidence: ProviderCapabilityEvidence::Advertised,
-        },
-        ProviderCapability {
-            name: ProviderCapabilityName::Load,
-            status: if supports_load {
-                ProviderCapabilityStatus::Supported
-            } else {
-                ProviderCapabilityStatus::Unsupported
-            },
-            evidence: if supports_load {
-                ProviderCapabilityEvidence::Advertised
-            } else {
-                ProviderCapabilityEvidence::NotAvailable
-            },
-        },
-        ProviderCapability {
-            name: ProviderCapabilityName::Cancel,
-            status: ProviderCapabilityStatus::Supported,
-            evidence: ProviderCapabilityEvidence::Advertised,
-        },
-        ProviderCapability {
-            name: ProviderCapabilityName::Permissions,
-            status: ProviderCapabilityStatus::Unverified,
-            evidence: ProviderCapabilityEvidence::NotAvailable,
-        },
-        ProviderCapability {
-            name: ProviderCapabilityName::CollaborationMcp,
-            status: match collaboration_mcp {
-                CollaborationMcpRoute::AdvertisedHttp
-                | CollaborationMcpRoute::RouterStdioBridge => ProviderCapabilityStatus::Supported,
-                CollaborationMcpRoute::Unavailable => ProviderCapabilityStatus::Unsupported,
-            },
-            evidence: match collaboration_mcp {
-                CollaborationMcpRoute::AdvertisedHttp => ProviderCapabilityEvidence::Advertised,
-                CollaborationMcpRoute::RouterStdioBridge => {
-                    ProviderCapabilityEvidence::RouterQualified
-                }
-                CollaborationMcpRoute::Unavailable => ProviderCapabilityEvidence::NotAvailable,
-            },
-        },
-        ProviderCapability {
-            name: ProviderCapabilityName::CallerDetach,
-            status: ProviderCapabilityStatus::Supported,
-            evidence: ProviderCapabilityEvidence::RouterQualified,
-        },
-    ])
-    .map_err(io::Error::other)
-}
 
 #[cfg(test)]
 #[path = "provider_startup_composition_test.rs"]

@@ -15,3 +15,7 @@ serde.workspace = true
 thiserror.workspace = true
 uuid = { version = "1.26.0", default-features = false }
 zeroize.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

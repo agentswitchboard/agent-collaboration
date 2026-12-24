@@ -60,7 +60,7 @@ impl ReservationBook {
     fn expire(recent: &mut VecDeque<(i64, u32)>, now_ms: i64) {
         recent.retain(|(at, _)| now_ms.saturating_sub(*at) < ACTIVE_SESSION_ROLLUP_BUCKET_MS);
     }
-    pub fn snapshot(&mut self, profile: AccountProfileId, now_ms: i64) -> ProfileLoadSnapshot {
+    pub fn snapshot(&self, profile: AccountProfileId, now_ms: i64) -> ProfileLoadSnapshot {
         let mut load = ProfileLoadSnapshot::default();
         for reservation in self.reservations.values().filter(|r| r.profile == profile) {
             if reservation.active {
@@ -69,10 +69,10 @@ impl ReservationBook {
                 load.in_flight_reservations = load.in_flight_reservations.saturating_add(1);
             }
         }
-        if let Some(recent) = self.recent.get_mut(&profile) {
-            Self::expire(recent, now_ms);
+        if let Some(recent) = self.recent.get(&profile) {
             load.five_min_load_units = recent
                 .iter()
+                .filter(|(at, _)| now_ms.saturating_sub(*at) < ACTIVE_SESSION_ROLLUP_BUCKET_MS)
                 .map(|(_, units)| *units)
                 .fold(0, u32::saturating_add);
         }

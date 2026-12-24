@@ -7,10 +7,33 @@ pub fn declare_global_claude_fixture(
     root: &Path,
     environment: &mut Vec<(String, String)>,
 ) -> io::Result<()> {
+    declare_executable(root, environment, "#!/bin/sh\nprintf 'fixture-claude\\n'\n")
+}
+
+/// Switchboard startup and account probes share the same signed-in fixture.
+pub fn declare_signed_in_claude_fixture(
+    root: &Path,
+    environment: &mut Vec<(String, String)>,
+) -> io::Result<()> {
+    declare_executable(
+        root,
+        environment,
+        r#"#!/bin/sh
+[ "$1 $2 $3" = "auth status --json" ] || exit 2
+printf '{"loggedIn":true,"authMethod":"oauth_token","apiProvider":"firstParty","configDirectory":"%s"}\n' "$CLAUDE_CONFIG_DIR"
+"#,
+    )
+}
+
+fn declare_executable(
+    root: &Path,
+    environment: &mut Vec<(String, String)>,
+    script: &str,
+) -> io::Result<()> {
     let directory = root.join("global-claude-fixture");
     fs::create_dir_all(&directory)?;
     let executable = directory.join("claude");
-    fs::write(&executable, "#!/bin/sh\nprintf 'fixture-claude\\n'\n")?;
+    fs::write(&executable, script)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

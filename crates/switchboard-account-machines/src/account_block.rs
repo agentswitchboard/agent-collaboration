@@ -22,18 +22,24 @@ pub(crate) fn limited_window(limit: RateLimitReachedType) -> Option<QuotaWindowK
         RateLimitReachedType::RollingWindow => Some(QuotaWindowKind::Rolling),
         RateLimitReachedType::SpendLimit
         | RateLimitReachedType::ModelBucket
+        | RateLimitReachedType::OrdinaryQuotaReached
+        | RateLimitReachedType::UntimedOrdinaryQuota
         | RateLimitReachedType::AccountQuota => None,
     }
 }
 
-fn reports_refusal(quota: &ProfileQuotaHealth) -> bool {
+pub(crate) fn can_use_window_reset(limit: RateLimitReachedType) -> bool {
+    limited_window(limit).is_some() || limit == RateLimitReachedType::OrdinaryQuotaReached
+}
+
+pub(crate) fn reports_refusal(quota: &ProfileQuotaHealth) -> bool {
     quota.ordinary_usage_allowed == Some(false)
         || quota.spend_control_reached == Some(true)
         || quota.rate_limit_reached_type.is_some()
 }
 
 /// The windows that block: used up, or the kind the provider's limit names.
-fn blocking_windows(quota: &ProfileQuotaHealth) -> impl Iterator<Item = &QuotaWindow> {
+pub(crate) fn blocking_windows(quota: &ProfileQuotaHealth) -> impl Iterator<Item = &QuotaWindow> {
     let limited = quota.rate_limit_reached_type.and_then(limited_window);
     quota
         .windows
@@ -44,10 +50,13 @@ fn blocking_windows(quota: &ProfileQuotaHealth) -> impl Iterator<Item = &QuotaWi
 /// A refusal nothing in the reading puts an end to: no account deadline, and no
 /// windowed limit whose blocking windows all name their reset.
 pub(crate) fn has_unexplained_refusal(quota: &ProfileQuotaHealth) -> bool {
+    if quota.rate_limit_reached_type == Some(RateLimitReachedType::UntimedOrdinaryQuota) {
+        return true;
+    }
     let window_limit = quota.spend_control_reached != Some(true)
         && quota
             .rate_limit_reached_type
-            .is_some_and(|limit| limited_window(limit).is_some())
+            .is_some_and(can_use_window_reset)
         && blocking_windows(quota).next().is_some()
         && blocking_windows(quota).all(|window| window.resets_at_ms.is_some());
     reports_refusal(quota) && quota.reset_at_ms.is_none() && !window_limit

@@ -3,6 +3,7 @@
 
 mod account_block;
 mod burn_down;
+mod exhaustion_episode;
 mod health_selector_machine;
 mod onboarding_machine;
 mod projection_machine;
@@ -15,6 +16,7 @@ mod vault_lease_machine;
 mod weighted_deficit;
 
 pub use burn_down::*;
+pub use exhaustion_episode::*;
 pub use health_selector_machine::*;
 pub use onboarding_machine::*;
 pub use projection_machine::*;

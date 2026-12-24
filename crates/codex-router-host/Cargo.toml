@@ -103,6 +103,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+switchboard-account-machines.workspace = true
+zeroize.workspace = true
 switchboard-credential-custody = { workspace = true, features = ["keychain-test-guard"] }
 switchboard-rex-delivery = { workspace = true, features = ["test-support"] }
 reach-test-support.workspace = true

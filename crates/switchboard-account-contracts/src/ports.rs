@@ -71,6 +71,12 @@ pub trait AccountProfileStorePort {
         status: ProfileAdminStatus,
         updated_at_ms: i64,
     ) -> impl Future<Output = Result<(), AdapterPortError>> + Send;
+    fn set_credit_usage_policy(
+        &self,
+        id: AccountProfileId,
+        policy: crate::CreditUsagePolicy,
+        updated_at_ms: i64,
+    ) -> impl Future<Output = Result<(), AdapterPortError>> + Send;
     fn set_weekly_floor(
         &self,
         id: AccountProfileId,
@@ -131,11 +137,15 @@ pub trait AccountDirectoryLockPort {
     ) -> impl Future<Output = Result<Self::Guard, AdapterPortError>> + Send;
 }
 
-pub trait AccountCredentialCustodyPort {
-    fn acquire_commercial_lease(
-        &self,
-        profile: &AccountProfile,
-    ) -> impl Future<Output = Result<CommercialLeaseOutcome, AdapterPortError>> + Send;
+pub type CommercialLeaseFuture<'a> = std::pin::Pin<
+    Box<dyn Future<Output = Result<CommercialLeaseOutcome, AdapterPortError>> + Send + 'a>,
+>;
+
+pub trait AccountCredentialCustodyPort: Send + Sync {
+    fn acquire_commercial_lease<'a>(
+        &'a self,
+        profile: &'a AccountProfile,
+    ) -> CommercialLeaseFuture<'a>;
 }
 
 pub trait WorkspaceExtensionProjectionPort {

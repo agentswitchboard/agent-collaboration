@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 #[error("usage must be a percentage from 0 through 100")]
 pub struct InvalidPercentage;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum QuotaWindowKind {
     Short,
     Weekly,
@@ -117,6 +118,9 @@ pub enum RateLimitReachedType {
     SpendLimit,
     ModelBucket,
     AccountQuota,
+    OrdinaryQuotaReached,
+    /// Ordinary quota may use credits, but only a healthy full read ends this refusal.
+    UntimedOrdinaryQuota,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -128,6 +132,8 @@ pub struct ProfileQuotaHealth {
     /// Account-wide retry deadline when the provider supplies no window utilization.
     pub reset_at_ms: Option<i64>,
     pub windows: Vec<QuotaWindow>,
+    /// Omitted on sparse updates. An explicit None summary clears prior credits.
+    pub credits_availability: Option<CreditsSummary>,
     pub credits_unlimited: Option<bool>,
     pub buckets: BTreeMap<String, BucketQuotaHealth>,
 }
@@ -145,7 +151,8 @@ pub enum QuotaFreshness {
     #[default]
     Unknown,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum QuotaRunRateConfidence {
     #[default]
     Unknown,
@@ -161,7 +168,7 @@ pub struct QuotaRunRateObservation {
     pub reset_at_ms: i64,
     pub remaining_bps: u32,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ProfileLoadSnapshot {
     pub active_sessions: u32,
     pub in_flight_reservations: u32,
@@ -169,7 +176,7 @@ pub struct ProfileLoadSnapshot {
     pub run_rate_bps_per_hour: Option<u32>,
     pub confidence: QuotaRunRateConfidence,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WindowExhaustionSummary {
     pub kind: QuotaWindowKind,
     pub window_minutes: u32,
@@ -183,7 +190,89 @@ pub struct ProfileExhaustionBreakdown {
     pub profile_id: crate::AccountProfileId,
     pub label: crate::ProfileLabel,
     pub credential: crate::CredentialClass,
+    pub credit_policy: crate::CreditUsagePolicy,
+    pub credits_summary: CreditsSummary,
+    pub credits_blocked_by_policy: bool,
+    pub weekly_quota_floor_bps: Option<crate::WeeklyQuotaFloorBps>,
     pub reason: crate::ProfileIneligibilityReason,
     pub windows: Vec<WindowExhaustionSummary>,
     pub load: ProfileLoadSnapshot,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CreditBalance(String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CreditBalanceError {
+    #[error("Switchboard requires a nonnegative decimal credit balance")]
+    InvalidDecimal,
+}
+
+impl CreditBalance {
+    pub fn new(value: impl Into<String>) -> Result<Self, CreditBalanceError> {
+        let value = value.into();
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let valid = match value.split_once('.') {
+            Some((whole, fraction)) => digits(whole) && digits(fraction),
+            None => digits(&value),
+        };
+        valid
+            .then_some(Self(value))
+            .ok_or(CreditBalanceError::InvalidDecimal)
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn is_positive(&self) -> bool {
+        self.0.bytes().any(|b| matches!(b, b'1'..=b'9'))
+    }
+}
+
+impl TryFrom<String> for CreditBalance {
+    type Error = CreditBalanceError;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+impl From<CreditBalance> for String {
+    fn from(value: CreditBalance) -> Self {
+        value.0
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CreditsSummary {
+    #[default]
+    None,
+    AvailableUnknownBalance,
+    Limited {
+        balance: CreditBalance,
+    },
+    Unlimited,
+}
+
+impl CreditsSummary {
+    pub fn has_available_credits(&self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Limited { balance } => balance.is_positive(),
+            Self::AvailableUnknownBalance | Self::Unlimited => true,
+        }
+    }
+}
+
+impl ProfileQuotaHealth {
+    pub fn credits_summary(&self) -> CreditsSummary {
+        match &self.credits_availability {
+            Some(summary) => summary.clone(),
+            None if self.credits_unlimited == Some(true) => CreditsSummary::Unlimited,
+            None => CreditsSummary::None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "quota_test.rs"]
+mod tests;

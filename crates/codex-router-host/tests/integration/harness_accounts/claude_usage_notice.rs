@@ -66,18 +66,30 @@ async fn a_live_rejection_notifies_the_pinned_delegates_parent_once_with_its_res
             }
         })
         .collect();
-    // The fixture's scripted weekly window resets first; the rejected five-hour
-    // window's own reset is in the breakdown.
+    // The weekly window resets sooner but still has 99% remaining.
     assert_eq!(
         exhausted,
-        [(vec![delegate.clone()], Some(200_100), Some(201_000))],
+        [(vec![delegate.clone()], Some(201_000), Some(201_000))],
         "{events:?}"
     );
     let notices = observed.local.lock().unwrap();
     assert_eq!(notices.len(), 1, "{notices:?}");
     let (recipient, body) = notices.first().unwrap();
     assert_eq!(recipient.session_id.as_str(), "parent");
-    assert!(body.contains("earliest_reset_at_ms=200100"), "{body}");
+    assert_blocking_reset(body);
+}
+
+fn assert_blocking_reset(body: &str) {
+    assert!(
+        body.split_whitespace()
+            .any(|field| field == "earliest_reset_at_ms=201000"),
+        "{body}"
+    );
+    assert!(
+        body.split_whitespace()
+            .any(|field| field == "time_until_earliest_reset_ms=200900"),
+        "{body}"
+    );
 }
 
 /// The reset of the exhausted five-hour window an exhaustion event reports.
@@ -184,6 +196,6 @@ async fn the_last_profile_to_run_out_notifies_the_parents_of_every_delegate_in_t
         .collect();
     assert_eq!(parents, ["parent-one", "parent-two"]);
     for (_, body) in &notices {
-        assert!(body.contains("earliest_reset_at_ms=200100"), "{body}");
+        assert_blocking_reset(body);
     }
 }

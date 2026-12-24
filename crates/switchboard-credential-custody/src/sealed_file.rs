@@ -47,12 +47,17 @@ impl SealedFileCustodyBackend {
         root_key: SealedStoreRootKey,
         now_ms: i64,
     ) -> Result<Self, CustodyError> {
-        Self::open_store(
-            root.as_ref(),
-            now_ms,
-            DataKeyCreation::MayCreate,
-            Some(root_key),
-        )
+        Self::open_with_root_key_and_creation(root, root_key, now_ms, DataKeyCreation::MayCreate)
+    }
+
+    /// MustExist requires a provisioned store. Injected keys authenticate on record read.
+    pub fn open_with_root_key_and_creation(
+        root: impl AsRef<Path>,
+        root_key: SealedStoreRootKey,
+        now_ms: i64,
+        creation: DataKeyCreation,
+    ) -> Result<Self, CustodyError> {
+        Self::open_store(root.as_ref(), now_ms, creation, Some(root_key))
     }
 
     fn open_store(
@@ -104,6 +109,7 @@ impl SealedFileCustodyBackend {
         {
             return Err(CustodyError::StorageFailure);
         }
+        directory.sweep_interrupted_writes()?;
         Ok(Self {
             directory,
             store_id,

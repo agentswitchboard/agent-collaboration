@@ -5,16 +5,18 @@ use crate::{
 use router_clock::RuntimeClock;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfile, AdapterPortError, AuthProbeResult, CeremonyId, DoorEpoch,
-    HarnessAccountAdapter, LaunchMode, LocalPrincipalDigest, OnboardingChallenge, OnboardingMethod,
-    PrincipalSlotId, ProfileHomeKind, ProfileQuotaHealth, ProjectionReport,
-    ProviderPolicyDescriptor,
+    AccountCredentialCustodyPort, AccountHarnessKind, AccountProfile, AdapterPortError,
+    AuthProbeResult, CeremonyId, CommercialLeaseOutcome, CredentialClass, DoorEpoch,
+    HarnessAccountAdapter, HeldVaultCustodyPort, LaunchMode, LocalPrincipalDigest,
+    OnboardingChallenge, OnboardingMethod, PersonId, PrincipalSlotId, ProfileHomeKind,
+    ProfileQuotaHealth, ProjectionReport, ProviderPolicyDescriptor,
 };
 use vendor_protocol::codex::{
     ChatgptDeviceCodeLoginAccountParams, LoginAccountParams, LogoutAccountParams,
 };
 
 pub struct CodexAccountAdapter<C> {
+    vault: Arc<dyn AccountCredentialCustodyPort>,
     homes: CodexHomeManager,
     connector: C,
     clock: Arc<dyn RuntimeClock>,
@@ -34,6 +36,7 @@ impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
         device_code_lifetime: Duration,
     ) -> Self {
         Self {
+            vault: Arc::new(HeldVaultCustodyPort),
             homes,
             connector,
             clock,
@@ -42,6 +45,70 @@ impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
             device_code_lifetime,
             expected: BTreeMap::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_custody(mut self, vault: Arc<dyn AccountCredentialCustodyPort>) -> Self {
+        self.vault = vault;
+        self
+    }
+
+    pub async fn launch_spec_for_requester(
+        &self,
+        profile: &AccountProfile,
+        requester: &PersonId,
+        epoch: DoorEpoch,
+        mode: LaunchMode,
+    ) -> Result<CodexLaunchSpec, Error> {
+        if let CredentialClass::Personal { owner_person_id } = &profile.credential
+            && owner_person_id != requester
+        {
+            return Err(Error::PersonalCrossPersonForbidden);
+        }
+        self.authorized_launch(profile, epoch, mode).await
+    }
+
+    async fn authorized_launch(
+        &self,
+        profile: &AccountProfile,
+        epoch: DoorEpoch,
+        mode: LaunchMode,
+    ) -> Result<CodexLaunchSpec, Error> {
+        if profile.home != ProfileHomeKind::ManagedIsolated {
+            return Err(Error::DefaultHomeProtected);
+        }
+        let home = self.prepare(profile).await?;
+        let mut spec = build_launch_spec(&self.executable, &home, epoch, mode, self.remote_control);
+        if matches!(profile.credential, CredentialClass::OrgCommercial { .. }) {
+            match self
+                .vault
+                .acquire_commercial_lease(profile)
+                .await
+                .map_err(|_| Error::HeldVaultSeamUnavailable)?
+            {
+                CommercialLeaseOutcome::Active {
+                    lease_id,
+                    delivery,
+                    expires_at_ms,
+                } => {
+                    spec.apply_lease(
+                        lease_id,
+                        delivery,
+                        expires_at_ms,
+                        self.clock.utc_now().timestamp_millis(),
+                    )?;
+                }
+                CommercialLeaseOutcome::HeldVaultSeamUnavailable => {
+                    return Err(Error::HeldVaultSeamUnavailable);
+                }
+                CommercialLeaseOutcome::AwaitingApproval { .. }
+                | CommercialLeaseOutcome::Refused { .. }
+                | CommercialLeaseOutcome::Renewing { .. } => {
+                    return Err(Error::CommercialLeaseInactive);
+                }
+            }
+        }
+        Ok(spec)
     }
 
     pub fn set_expected_principal(&mut self, slot: PrincipalSlotId, digest: LocalPrincipalDigest) {
@@ -199,14 +266,12 @@ impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C
         epoch: DoorEpoch,
         mode: LaunchMode,
     ) -> Result<Self::LaunchSpec, AdapterPortError> {
-        let home = self.prepare(profile).await?;
-        Ok(build_launch_spec(
-            &self.executable,
-            &home,
-            epoch,
-            mode,
-            self.remote_control,
-        ))
+        match profile.credential {
+            CredentialClass::Personal { .. } => Err(AdapterPortError::NotSupported),
+            CredentialClass::OrgCommercial { .. } => {
+                Ok(self.authorized_launch(profile, epoch, mode).await?)
+            }
+        }
     }
     fn project_extensions(
         &self,

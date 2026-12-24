@@ -48,6 +48,7 @@ impl Accounts {
             home: ProfileHomeKind::ManagedIsolated,
             admin_status: ProfileAdminStatus::Enabled,
             principal_slot_id: None,
+            credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
             weekly_quota_floor_bps: None,
             created_at_ms: now,
             updated_at_ms: now,

@@ -252,6 +252,8 @@ where
                 if self.clock.now_ms() >= expires_at_ms {
                     return Err(Error::CommercialLeaseExpired);
                 }
+                switchboard_account_contracts::validate_commercial_lease_delivery(&delivery)
+                    .map_err(|_| Error::InvalidLeaseVariable)?;
                 let (kind, credentials) = delivery_credentials(delivery);
                 crate::launch_spec::validate_credentials(&credentials)?;
                 Ok((

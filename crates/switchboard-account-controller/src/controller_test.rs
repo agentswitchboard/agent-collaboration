@@ -30,6 +30,7 @@ struct Fixture {
     events: Mutex<Vec<Event>>,
     probe_errors: Mutex<BTreeMap<Id, Error>>,
     runtime_override: Mutex<BTreeMap<Id, RuntimeOverride>>,
+    probes: AtomicU64,
     entropy_failure: AtomicBool,
     pause_hook: AtomicBool,
     reject: AtomicBool,
@@ -68,6 +69,21 @@ impl AccountProfileStorePort for Ports {
             .get_mut(&id)
             .ok_or(Error::Unavailable)?
             .admin_status = status;
+        Ok(())
+    }
+    async fn set_credit_usage_policy(
+        &self,
+        id: Id,
+        policy: switchboard_account_contracts::CreditUsagePolicy,
+        updated_at_ms: i64,
+    ) -> Result<(), Error> {
+        let mut profiles = self.0.profiles.lock().unwrap();
+        let profile = profiles
+            .get_mut(&id)
+            .filter(|row| row.updated_at_ms <= updated_at_ms)
+            .ok_or(Error::Unavailable)?;
+        profile.credit_usage_policy = policy;
+        profile.updated_at_ms = updated_at_ms;
         Ok(())
     }
     async fn set_weekly_floor(
@@ -168,6 +184,7 @@ struct SixthHarness {
 }
 impl AccountAdapterRegistry for SixthHarness {
     async fn runtime_status(&self, profile: &AccountProfile) -> Result<RuntimeStatus, Error> {
+        self.fixture.probes.fetch_add(1, Ordering::Relaxed);
         if matches!(profile.admin_status, Admin::Disabled | Admin::Retired) {
             return Err(Error::Unavailable);
         }
@@ -186,6 +203,7 @@ impl AccountAdapterRegistry for SixthHarness {
         })
     }
     async fn initial_quota(&self, profile: &AccountProfile) -> Result<ProfileQuotaHealth, Error> {
+        self.fixture.probes.fetch_add(1, Ordering::Relaxed);
         if let Some(error) = self
             .fixture
             .probe_errors
@@ -275,6 +293,7 @@ async fn add(ports: &Ports, scope: &ExhaustionScope, key: u8) -> Id {
             credential: scope.eligibility.clone(),
             admin_status: Admin::Enabled,
             principal_slot_id: None,
+            credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
             weekly_quota_floor_bps: None,
             created_at_ms: 1,
             updated_at_ms: 1,
@@ -286,6 +305,8 @@ async fn add(ports: &Ports, scope: &ExhaustionScope, key: u8) -> Id {
 
 #[path = "cache_warm_test.rs"]
 mod cache_warm_tests;
+#[path = "pool_status_test.rs"]
+mod pool_status_tests;
 
 #[path = "harness_binding_test.rs"]
 mod harness_binding_tests;
@@ -295,6 +316,28 @@ mod created_session_tests;
 
 #[path = "quota_history_test.rs"]
 mod quota_history_tests;
+
+#[path = "pinned_credit_test.rs"]
+mod pinned_credit_tests;
+
+#[tokio::test]
+async fn weekly_floor_cannot_authorize_pinned_credits_on_an_exhausted_week() {
+    pinned_credit_tests::check_pinned_turns(quota(100), Reason::BelowWeeklyQuotaFloor).await;
+}
+
+#[tokio::test]
+async fn weekly_floor_cannot_authorize_pinned_credits_without_an_active_week() {
+    let short = QuotaWindow::from_minutes(300, 100, Some(1100)).unwrap();
+    let reset_week = QuotaWindow::from_minutes(10_080, 100, Some(100)).unwrap();
+    for windows in [vec![short], vec![short, reset_week]] {
+        // Without credits or an active week, D6 reports the exhausted short window.
+        let exhausted = ProfileQuotaHealth {
+            windows,
+            ..quota(0)
+        };
+        pinned_credit_tests::check_pinned_turns(exhausted, Reason::RateLimitReached).await;
+    }
+}
 
 #[tokio::test]
 async fn sixth_harness_balances_concurrent_creates_and_never_reselects_a_pin() {
