@@ -17,6 +17,7 @@ use std::time::Duration;
 use chrono::TimeDelta;
 use fleet_runtime::PausePoint;
 use serde_json::{Value, json};
+use workspace_ids::ApprovalRequestId;
 
 use super::fixture::TwoMacRemoteCreateStack;
 use super::parent_approval_support::{
@@ -57,6 +58,39 @@ pub(super) async fn write_with_reply_held(
     tool: &str,
     arguments: Value,
 ) -> String {
+    write_with_reply_held_until(stack, bearer, tool, arguments, std::future::ready(())).await
+}
+
+async fn decide_with_reply_held(
+    stack: &TwoMacRemoteCreateStack,
+    bearer: &str,
+    holder: &mut ChildHolder,
+    request: &ApprovalRequestId,
+) -> String {
+    // The holder's five-second delivery budget shares the Mac's clock.
+    let receive_ending = async {
+        let ending = holder.take_ending().await;
+        assert_eq!(ending.request_id(), request);
+        let ending = serde_json::to_value(ending.into_ending()).unwrap();
+        assert_eq!(ending["kind"], "decided", "{ending}");
+    };
+    write_with_reply_held_until(
+        stack,
+        bearer,
+        "approval_decide",
+        decide(request.as_str(), None),
+        receive_ending,
+    )
+    .await
+}
+
+async fn write_with_reply_held_until(
+    stack: &TwoMacRemoteCreateStack,
+    bearer: &str,
+    tool: &str,
+    arguments: Value,
+    before_timeout: impl Future<Output = ()>,
+) -> String {
     let central = stack
         .central
         .host
@@ -69,6 +103,7 @@ pub(super) async fn write_with_reply_held(
         .hold_central(PausePoint::BeforeParentApprovalReply);
     let control = async {
         held.until_held().await;
+        before_timeout.await;
         stack.clock.advance(Duration::from_secs(30)).unwrap();
         held
     };
@@ -147,22 +182,12 @@ async fn a_delegates_request_reaches_the_live_parent_id_only_and_its_lost_decide
     assert_eq!(read.returned()["kind"], "request", "{read:?}");
 
     // Act (R48): an omitted-id decide whose reply Central holds after committing.
-    let operation_id = write_with_reply_held(
-        &stack,
-        &bearer,
-        "approval_decide",
-        decide(request.as_str(), None),
-    )
-    .await;
+    let operation_id = decide_with_reply_held(&stack, &bearer, &mut holder, &request).await;
 
-    // Assert: Central committed exactly that write, once, and owes the holder its ending.
+    // Assert: Central committed exactly that write, once.
     let retained = retained_operation(&stack, &operation_id).await;
     assert_eq!(retained.len(), 1, "{retained:?}");
     assert_eq!(request_state(&stack, &request).await[0][0], text("ended"));
-    let ending = holder.take_ending().await;
-    assert_eq!(ending.request_id(), &request);
-    let ending = serde_json::to_value(ending.into_ending()).unwrap();
-    assert_eq!(ending["kind"], "decided", "{ending}");
 
     // Act / Assert: the minted id recovers the first answer while Central retains it, leaving
     // Central's retained row byte for byte as it was.
@@ -306,14 +331,7 @@ async fn every_refusal_stage_is_distinct_and_a_reused_id_with_a_new_intent_confl
     assert_eq!(recovered.returned()["kind"], "passedOn", "{recovered:?}");
     assert_eq!(retained_operation(&stack, &passing).await, passing_row);
 
-    let deciding = write_with_reply_held(
-        &stack,
-        &bearer,
-        "approval_decide",
-        decide(second.as_str(), None),
-    )
-    .await;
-    assert_eq!(holder.take_ending().await.request_id(), &second);
+    let deciding = decide_with_reply_held(&stack, &bearer, &mut holder, &second).await;
     age_retained_operation(&stack, &deciding, long_expired_age()).await;
     let fresh = coordination(
         &stack,
