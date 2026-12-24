@@ -86,6 +86,32 @@ pub enum BrokerOpeningRequest {
         protocol_version: u8,
         machine_id: Uuid,
     },
+    DescribeLocalEnrollment {
+        protocol_version: u8,
+    },
+}
+/// The one answer to [`BrokerOpeningRequest::DescribeLocalEnrollment`]; it carries no secret.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum LocalEnrollmentReply {
+    Described {
+        machine_id: Uuid,
+        organization_id: Uuid,
+        person_id: Uuid,
+        service_id: Uuid,
+        endpoint_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person_link_url: Option<String>,
+    },
+    Refused {
+        reason: FeedRefusal,
+        detail: String,
+    },
 }
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 #[serde(

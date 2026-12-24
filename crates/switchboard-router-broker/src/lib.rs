@@ -9,6 +9,7 @@ pub mod daemon_mcp_listener;
 pub mod daemon_peer_registry;
 #[cfg(all(unix, debug_assertions))]
 mod debug_file_credential;
+pub mod local_enrollment;
 mod peer_authentication;
 mod peer_pop;
 pub mod person_mint;

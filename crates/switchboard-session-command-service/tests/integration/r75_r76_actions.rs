@@ -1,9 +1,10 @@
 //! R75, R76, R77, R73: rename writes the Router's title event before it answers, and its copy to
-//! Central's list is retried until it matches, a failed publish never failing the rename; fork
+//! Central's list is retried until it matches, a failed publish never failing the rename; a title
+//! Central's list could never take is refused and changes nothing; fork
 //! needs read and drive, is refused where the agent cannot fork, registers the new session in
 //! the same workspace, and an unknown fork is never retried; rewind is refused.
 
-use switchboard_session_calls::{CommandAction, CommandEnding, CommandResponse};
+use switchboard_session_calls::{CommandAction, CommandEnding, CommandNextMove, CommandResponse};
 use switchboard_session_command_service::ForkOutcome;
 use switchboard_session_payloads::CommandRefusalCode;
 
@@ -115,6 +116,91 @@ async fn a_refused_publish_never_fails_the_rename_and_is_retried_until_central_m
         rig.central.publish_attempts(),
         3,
         "a matched title is not published again"
+    );
+}
+
+/// Wrong behavior rejected: a title Central's list could never take is answered `Renamed` and
+/// stored, or replaces the earlier title; or the longest title Central takes is refused, or lost
+/// when Central is away; or a refusal stops the next valid rename.
+#[tokio::test]
+async fn a_title_central_could_never_take_is_refused_and_the_earlier_title_stays() {
+    // Arrange: the longest title, renamed while Central is away and then published. The limit
+    // is on the trimmed title.
+    let rig = Rig::open().await;
+    let sender = driver(person(1), &workspace(1));
+    let session = rig.add_session("title-limit", Some(&workspace(1))).await;
+    let longest = "é".repeat(512);
+    rig.central.refuse_next_publishes(1);
+    let accepted = rig
+        .ending(
+            &sender,
+            rig.command(
+                &session,
+                &rig.new_request_id(),
+                rename(&format!("  {longest}  ")),
+            ),
+        )
+        .await;
+    let while_away = rig.central.title_of(&session.key);
+    rig.service.publish_pending_titles().await;
+    let once_back = rig.central.title_of(&session.key);
+    let stored = rig.writer.latest_title(&session.key).await.expect("title");
+    let attempts = rig.central.publish_attempts();
+
+    // Act: titles past the limit, one of them by a single character, and one with NUL.
+    let mut refusals = Vec::new();
+    for title in [format!("{longest}a"), "a".repeat(1_025), "a\0b".to_owned()] {
+        refusals.push(
+            rig.ending(
+                &sender,
+                rig.command(&session, &rig.new_request_id(), rename(&title)),
+            )
+            .await,
+        );
+    }
+    rig.service.publish_pending_titles().await;
+    let stored_after_refusals = rig.writer.latest_title(&session.key).await.expect("title");
+    let central_after_refusals = rig.central.title_of(&session.key);
+    let attempts_after_refusals = rig.central.publish_attempts();
+    let renamed_again = rig
+        .ending(
+            &sender,
+            rig.command(&session, &rig.new_request_id(), rename("Shorter title")),
+        )
+        .await;
+
+    // Assert
+    assert!(
+        matches!(&accepted, CommandEnding::Renamed { title, .. } if *title == longest),
+        "{accepted:?}"
+    );
+    assert_eq!(while_away, None);
+    assert_eq!(once_back.as_ref(), Some(&longest));
+    assert_eq!(refusals.len(), 3);
+    for refused in &refusals {
+        assert!(
+            matches!(
+                refused,
+                CommandEnding::Refused {
+                    reason: CommandRefusalCode::ContentUnsupported,
+                    next: CommandNextMove::Nothing,
+                    event_number: Some(_),
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(stored_after_refusals, stored, "no title event was written");
+    assert_eq!(central_after_refusals, Some(longest));
+    assert_eq!(attempts_after_refusals, attempts, "nothing was offered");
+    assert!(
+        matches!(renamed_again, CommandEnding::Renamed { .. }),
+        "{renamed_again:?}"
+    );
+    assert_eq!(
+        rig.central.title_of(&session.key).as_deref(),
+        Some("Shorter title")
     );
 }
 

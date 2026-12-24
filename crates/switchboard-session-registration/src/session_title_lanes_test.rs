@@ -238,3 +238,70 @@ async fn a_lane_that_leaves_without_settling_tells_its_waiting_publishers() {
         Ok(Err(RouterTitlePublishError::LaneEnded))
     );
 }
+
+/// Wrong behavior rejected: ending a renamed session's registration while no lane runs leaves
+/// the rename's mark behind, so the session's next registration takes no provider title; or a
+/// retired lane's late answer marks the session again.
+#[tokio::test]
+async fn a_rename_is_forgotten_only_when_the_registration_ends() {
+    // Arrange: a renamed session whose lane has settled and left.
+    let lanes = TitleLanes::default();
+    let stopped = CancellationToken::new();
+    let session = target("renamed");
+    let (opened, _settlement) =
+        lanes.offer_awaiting_settlement(&session, title("Renamed"), &stopped);
+    let mut opened = opened.unwrap();
+    assert_eq!(
+        send_newest_then_leave(&lanes, &session, &mut opened),
+        (title("Renamed"), true)
+    );
+    let refused_while_registered = lanes.offer(&session, title("Provider"), &stopped);
+
+    // Act
+    lanes.retire(&session);
+    lanes.mark_manual_owned(&session, opened.id);
+    let taken_after_retirement = lanes.offer(&session, title("Provider"), &stopped);
+
+    // Assert
+    assert!(refused_while_registered.is_none());
+    assert_eq!(
+        taken_after_retirement.unwrap().titles.borrow().title,
+        title("Provider")
+    );
+}
+
+/// Wrong behavior rejected: a rename retried after its session's registration ended leaves the
+/// session marked for as long as the Router runs; or a lane that ends for another reason forgets
+/// who named a registered session.
+#[tokio::test]
+async fn a_rename_for_a_session_that_is_not_registered_leaves_no_mark() {
+    // Arrange: an owed rename offered again after its registration ended, and one still
+    // registered.
+    let lanes = TitleLanes::default();
+    let stopped = CancellationToken::new();
+    let [ended, registered] = ["ended", "registered"].map(target);
+    lanes.retire(&ended);
+    let (ended_lane, mut ended_settlement) =
+        lanes.offer_awaiting_settlement(&ended, title("Owed"), &stopped);
+    let (registered_lane, _settlement) =
+        lanes.offer_awaiting_settlement(&registered, title("Renamed"), &stopped);
+
+    // Act
+    lanes.finish(
+        &ended,
+        ended_lane.unwrap().id,
+        RouterTitlePublishError::NotRegistered,
+    );
+    lanes.finish(
+        &registered,
+        registered_lane.unwrap().id,
+        RouterTitlePublishError::LinkGone,
+    );
+
+    // Assert
+    assert_eq!(
+        ended_settlement.try_recv(),
+        Ok(Err(RouterTitlePublishError::NotRegistered))
+    );
+    assert_eq!(lanes.table().manual_owned, HashSet::from([registered]));
+}

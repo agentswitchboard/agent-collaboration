@@ -25,7 +25,8 @@ use switchboard_message_system::{
     CentralWorkOutcome, CloseReport, MessageSystemStatus,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient, RunningFixtureMac},
 };
-use switchboard_session_registration::SessionTitleProducer;
+use switchboard_session_events::{ProviderSessionEventHub, SessionLogWriter};
+use switchboard_session_registration::{ProviderSessionRegistration, SessionTitleProducer};
 use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::{
     ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
@@ -40,6 +41,8 @@ use crate::ExternalProviderSupervisor;
 const RELINK_CLOCK_STEPS: usize = 60;
 /// Scheduler turns without a Mac status change before the clock steps.
 const TURNS_PER_QUIET_STEP: usize = 4_096;
+/// Scheduler turns before a lane with nothing left to send must have left.
+const LANE_EXIT_ATTEMPTS: usize = 100_000;
 /// Status changes and clock steps, together, before a resumed link must be registered.
 const RELINK_EVENTS: usize = 1_000;
 
@@ -133,8 +136,47 @@ impl TitleCentral {
         &self,
         store: Arc<Mutex<ProviderOperationStore>>,
     ) -> Arc<ExternalProviderSupervisor> {
+        let hub = ProviderSessionEventHub::new(
+            self.clock.clone(),
+            crate::provider_test_support::registration_scope(Arc::clone(&store)),
+        );
+        let (supervisor, registrar) = self.unstarted_supervisor(store, hub).await;
+        supervisor.start_session_title_producer(&registrar);
+        supervisor
+    }
+
+    /// As [`Self::supervisor`], over the Router's session log, where renames are kept.
+    pub(super) async fn supervisor_with_session_log(
+        &self,
+        store: Arc<Mutex<ProviderOperationStore>>,
+        log: Arc<SessionLogWriter>,
+    ) -> Arc<ExternalProviderSupervisor> {
+        let hub = ProviderSessionEventHub::new(
+            self.clock.clone(),
+            crate::provider_test_support::registration_scope(Arc::clone(&store)),
+        )
+        .with_session_log(log);
+        let (supervisor, registrar) = self.unstarted_supervisor(store, hub).await;
+        supervisor.start_session_title_producer(&registrar);
+        supervisor
+    }
+
+    /// A supervisor over `store` and `hub` whose title producer has not started, with the
+    /// registrar to start one over.
+    pub(super) async fn unstarted_supervisor(
+        &self,
+        store: Arc<Mutex<ProviderOperationStore>>,
+        hub: ProviderSessionEventHub,
+    ) -> (Arc<ExternalProviderSupervisor>, ProviderSessionRegistration) {
         let supervisor = Arc::new(
-            ExternalProviderSupervisor::new(Vec::new(), store.clone(), self.clock.clone()).unwrap(),
+            ExternalProviderSupervisor::new_with_hub(
+                Vec::new(),
+                Arc::clone(&store),
+                Some(Arc::new(hub)),
+                None,
+                self.clock.clone(),
+            )
+            .unwrap(),
         );
         let credentials = Arc::new(Mutex::new(
             switchboard_credentials_store::CredentialsStore::open_in_directory(self.root())
@@ -142,7 +184,7 @@ impl TitleCentral {
                 .unwrap(),
         ));
         supervisor.require_central_start_authority(
-            store.clone(),
+            store,
             self.mac.system.central_calls(),
             KeychainDataKeyCustody::with_keychain(
                 self.root().join("secrets"),
@@ -157,8 +199,7 @@ impl TitleCentral {
             .get()
             .cloned()
             .unwrap();
-        supervisor.start_session_title_producer(&registrar);
-        supervisor
+        (supervisor, registrar)
     }
 
     /// Records `agent_session` as launched on this Mac; its registration is not saved.
@@ -349,7 +390,7 @@ impl TitleCentral {
     }
 }
 
-async fn scheduler_turns(turns: usize) {
+pub(super) async fn scheduler_turns(turns: usize) {
     for _ in 0..turns {
         tokio::task::yield_now().await;
     }
@@ -358,6 +399,17 @@ async fn scheduler_turns(turns: usize) {
 /// The title producer the supervisor composed.
 pub(super) fn title_producer(supervisor: &ExternalProviderSupervisor) -> &SessionTitleProducer {
     supervisor.inner.title_producer.get().unwrap()
+}
+
+/// Waits, bounded by scheduler turns, until `target` has no title lane.
+pub(super) async fn until_no_title_lane(producer: &SessionTitleProducer, target: &SessionRef) {
+    for _ in 0..LANE_EXIT_ATTEMPTS {
+        if !producer.has_title_lane(target) {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the title lane did not leave within {LANE_EXIT_ATTEMPTS} scheduler turns");
 }
 
 /// What Central stores for a session whose title is `title` at number `title_seq`.

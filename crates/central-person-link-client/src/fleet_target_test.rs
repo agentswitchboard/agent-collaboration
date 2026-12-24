@@ -45,3 +45,27 @@ fn fleet_settings_require_a_canonical_https_central_origin() {
         );
     }
 }
+
+/// Wrong behavior rejected: the Person link address drops the origin's port, keeps its scheme,
+/// or names another organization.
+#[test]
+fn the_person_link_opens_at_the_targets_own_central_and_organization() {
+    let target = FleetTarget::from_json(
+        &serde_json::to_vec(&json!({
+            "issuer":"https://signin.example.invalid",
+            "organizationId":"019f0000-0000-7000-8000-00000000b201",
+            "centralAdminAudience":"https://central.example.invalid/admin",
+            "centralPublicOrigin":"https://central.example.invalid:8443",
+            "ownerFleetCliClientId":"owner"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        target.person_link_url().map(String::from).as_deref(),
+        Some(
+            "wss://central.example.invalid:8443/v1/organizations/019f0000-0000-7000-8000-00000000b201/ws/cli"
+        )
+    );
+}
