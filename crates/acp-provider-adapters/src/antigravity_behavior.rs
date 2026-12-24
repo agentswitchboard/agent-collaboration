@@ -22,14 +22,42 @@ use acp_client_runtime::{
 use serde_json::Value;
 use session_event_model::{PromptContent, ProviderSubmission, SkillSourceError, SkillView};
 
-pub struct AntigravityAcpBehavior;
+#[derive(Default)]
+pub struct AntigravityAcpBehavior {
+    api_key: Option<Box<dyn AsRef<str> + Send + Sync>>,
+}
+
+impl AntigravityAcpBehavior {
+    /// Retain the caller's secret container, exposing the key only for ACP authentication.
+    pub fn with_api_key(key: impl AsRef<str> + Send + Sync + 'static) -> Self {
+        Self {
+            api_key: Some(Box::new(key)),
+        }
+    }
+}
+
+impl std::fmt::Debug for AntigravityAcpBehavior {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AntigravityAcpBehavior")
+            .finish_non_exhaustive()
+    }
+}
 
 impl ProviderBehavior for AntigravityAcpBehavior {
     fn initialization_authentication(
         &self,
     ) -> acp_client_runtime::ProviderInitializationAuthentication {
-        // It runs on the Mac's existing Antigravity sign-in (D75 is later).
-        acp_client_runtime::ProviderInitializationAuthentication::NotRequested
+        use acp_client_runtime::ProviderInitializationAuthentication;
+        match self.api_key.as_deref() {
+            None => ProviderInitializationAuthentication::NotRequested,
+            Some(key) => ProviderInitializationAuthentication::RequiredAgentMethodWithMeta {
+                method_id: "gemini-api-key",
+                meta: serde_json::Map::from_iter([(
+                    "apiKey".to_owned(),
+                    Value::String(key.as_ref().to_owned()),
+                )]),
+            },
+        }
     }
 
     fn can_reuse_setting_confirmation(

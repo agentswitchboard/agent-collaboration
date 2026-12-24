@@ -1,8 +1,8 @@
 //! Check the person gate before and after the Mac advertises its handlers.
 use super::{
     Actor, Envelope, HarnessAccountsFixture, Links, MacCall, MacCallReply, Result, TypedCallResult,
-    account_visibility, count, heartbeat, onboarding, person, person_link, projection,
-    send_person_call, uuid_key,
+    account_visibility, count, heartbeat, onboarding, person, projection, send_person_call,
+    uuid_key,
 };
 use crate::portable_session_scenarios::owner_witness::receive_person_result;
 use central_link_protocol::{
@@ -14,12 +14,13 @@ use central_link_protocol::{
         MachineOnboardingRpc, OnboardingMethodWire, ReadWorkspaceHarnessUsageRpc,
         SetMachineProfilePolicy, SetMachineProfilePolicyRefusal as PolicyDenied,
         SetMachineProfilePolicyReply as PolicyReply, SetMachineProfilePolicyRpc,
-        WorkspaceExtensionBundleWire, WorkspaceExtensionsRefusal as ExtensionDenied,
-        WorkspaceExtensionsReply as ExtensionReply, WorkspaceExtensionsRpc,
+        WorkspaceExtensionBundleWire, WorkspaceExtensionsOp,
+        WorkspaceExtensionsRefusal as ExtensionDenied, WorkspaceExtensionsReply as ExtensionReply,
+        WorkspaceExtensionsRpc,
     },
 };
 use fleet_identity_protocol::OrganizationId;
-use reqwest_websocket::{Message, WebSocket};
+use reqwest_websocket::WebSocket;
 
 fn policy(links: &Links, harness: Harness, floor: u16) -> Result<SetMachineProfilePolicy> {
     Ok(SetMachineProfilePolicy {
@@ -157,25 +158,61 @@ async fn denied_writes(
     heartbeat(&mut links.machine).await
 }
 
-async fn invalid_floors(f: &impl HarnessAccountsFixture, links: &mut Links) -> Result<()> {
-    // Wire validation closes this socket before a policy handler can answer.
-    for (harness, floor) in [(Harness::Codex, 1501), (Harness::Cursor, 1)] {
-        let mut socket = person(f, Actor::Owner).await?;
-        let request = SetMachineProfilePolicyRpc::request(Envelope {
-            target: links.target.organization_id.clone(),
-            body: policy(links, harness, floor)?,
-        });
-        send_person_call(&mut socket, request, links.serial()?).await?;
-        let Message::Close { code, reason } =
-            person_link::read(&mut socket, "invalid floor close").await?
-        else {
-            return Err("invalid policy reached dispatch".into());
-        };
-        assert_eq!(u16::from(code), 1008);
-        links.replies.push(reason);
-        heartbeat(&mut links.machine).await?;
+async fn invalid_requests_keep_owner_connected(
+    links: &mut Links,
+    bundle: &WorkspaceExtensionBundleWire,
+) -> Result<()> {
+    let read = WorkspaceExtensionsOp::ReadBundle {
+        workspace_id: links.workspace.clone(),
+    };
+    let unchanged = ExtensionReply::Bundle {
+        bundle: bundle.clone(),
+    };
+    for (harness, floor, reason) in [
+        (
+            Harness::Codex,
+            1501,
+            PolicyDenied::InvalidWeeklyQuotaFloor {},
+        ),
+        (Harness::Cursor, 1, PolicyDenied::CursorFloorUnsupported {}),
+    ] {
+        assert_eq!(
+            links
+                .owner::<SetMachineProfilePolicyRpc>(policy(links, harness, floor)?)
+                .await?,
+            PolicyReply::Refused { reason }
+        );
+        assert_eq!(
+            links.owner::<WorkspaceExtensionsRpc>(read.clone()).await?,
+            unchanged
+        );
     }
-    Ok(())
+    let mut op = projection::upsert(links)?;
+    let WorkspaceExtensionsOp::UpsertBundle {
+        skills,
+        expected_revision,
+        ..
+    } = &mut op
+    else {
+        return Err("expected bundle upsert".into());
+    };
+    *expected_revision = Some(bundle.bundle_revision);
+    let file = skills
+        .first_mut()
+        .and_then(|skill| skill.relative_files.first_mut())
+        .ok_or("expected skill file in upsert fixture")?;
+    file.path = "../escape".into();
+    assert_eq!(
+        links.owner::<WorkspaceExtensionsRpc>(op).await?,
+        ExtensionReply::Refused {
+            reason: ExtensionDenied::InvalidSkillBundle {}
+        }
+    );
+    assert_eq!(
+        links.owner::<WorkspaceExtensionsRpc>(read).await?,
+        unchanged
+    );
+    heartbeat(&mut links.machine).await
 }
 
 pub(super) async fn check_authority(
@@ -251,7 +288,7 @@ pub(super) async fn check_authority(
     );
     heartbeat(&mut links.machine).await?;
     links.advertise().await?;
-    invalid_floors(f, links).await?;
+    invalid_requests_keep_owner_connected(links, &bundle).await?;
     for floor in [0, 1500] {
         let patch = policy(links, Harness::Codex, floor)?;
         let reply = links

@@ -4,12 +4,12 @@ use std::{
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
 };
-use switchboard_account_contracts::{AccountDirectoryLockPort, AdapterPortError, ProfileHomeKind};
+use switchboard_account_contracts::{AccountDirectoryLockPort, AdapterPortError};
 
 #[tokio::test]
 async fn managed_removal_respects_lock_and_preserves_sibling() {
     let (_guard, root) = super::fixture_root();
-    let homes = CodexHomeManager::new(root.clone(), root.join("default"), vec![]);
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"));
     let first = profile(1);
     let spec = homes.prepare_profile_home(&first).unwrap();
     let sibling = homes.prepare_profile_home(&profile(2)).unwrap();
@@ -21,7 +21,12 @@ async fn managed_removal_respects_lock_and_preserves_sibling() {
     for dir in [&spec.root_dir, &root.join("s")] {
         assert_eq!(dir.metadata().unwrap().mode() & 0o7777, 0o700);
     }
-    let guard = homes.lock_directory(&first).await.unwrap();
+    let (locked, guard) = homes.prepare_locked_profile_home(&first).unwrap();
+    assert_eq!(locked, spec);
+    assert!(matches!(
+        homes.sync_profile(&first),
+        Err(Error::DirectoryLockBusy)
+    ));
     assert!(matches!(
         homes.lock_directory(&first).await,
         Err(AdapterPortError::Unavailable)
@@ -40,7 +45,7 @@ async fn managed_removal_respects_lock_and_preserves_sibling() {
 #[test]
 fn refuses_redirected_or_shared_profile_entries() {
     let (_guard, root) = super::fixture_root();
-    let homes = CodexHomeManager::new(root.clone(), root.join("default"), vec![]);
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"));
     let account = profile(1);
     let dir = homes.prepare_profile_home(&account).unwrap().root_dir;
     let sentinel = root.join("external");
@@ -65,6 +70,8 @@ fn refuses_redirected_or_shared_profile_entries() {
         Err(Error::InvalidProfileDirectory { .. })
     ));
     fs::remove_dir(dir.join("skills")).unwrap();
+    fs::remove_file(dir.join("config.toml")).unwrap();
+    fs::remove_file(dir.join("profile.lock")).unwrap();
     fs::remove_dir(&dir).unwrap();
     symlink(&root, &dir).unwrap();
     assert!(matches!(
@@ -75,48 +82,20 @@ fn refuses_redirected_or_shared_profile_entries() {
 }
 
 #[test]
-fn default_home_is_read_only_and_both_host_locks_veto_mutation() {
+fn managed_paths_cannot_overlap_user_home() {
     let (_guard, root) = super::fixture_root();
     let default = root.join("default");
-    let legacy = root.join("legacy.lock");
-    let homes = CodexHomeManager::new(root.clone(), default.clone(), vec![legacy.clone()]);
-    let mut account = profile(1);
-    account.home = ProfileHomeKind::DefaultHome;
-    assert_eq!(
-        homes.prepare_profile_home(&account).unwrap().root_dir,
-        default
-    );
-    assert!(matches!(
-        homes.remove_profile_home(&account),
-        Err(Error::DefaultHomeRemovalForbidden)
-    ));
-    assert!(matches!(
-        homes.authorize_default_home_mutation(false),
-        Err(Error::DefaultHomeConfirmationRequired)
-    ));
-    for path in [root.join("host.lock"), legacy] {
-        fs::write(&path, "preserved").unwrap();
-        let file = fs::File::open(&path).unwrap();
-        file.try_lock().unwrap();
-        assert!(matches!(
-            homes.authorize_default_home_mutation(true),
-            Err(Error::HostLockHeld)
-        ));
-        drop(file);
-        let reader = fs::File::open(&path).unwrap();
-        reader.try_lock_shared().unwrap();
-        homes.authorize_default_home_mutation(true).unwrap();
-        drop(reader);
-        homes.authorize_default_home_mutation(true).unwrap();
-        assert_eq!(fs::read(path).unwrap(), b"preserved");
-    }
+    let homes = CodexHomeManager::new(default.join("state"), default.clone());
+    assert!(homes.prepare_profile_home(&profile(1)).is_err());
     assert!(!default.exists());
+    let homes = CodexHomeManager::new(root.clone(), root.join("harness-profiles"));
+    assert!(homes.prepare_profile_home(&profile(1)).is_err());
 }
 
 #[test]
 fn codex_owned_contents_allow_reopen_and_removal_without_following_links() {
     let (_guard, root) = super::fixture_root();
-    let homes = CodexHomeManager::new(root.clone(), root.join("default"), vec![]);
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"));
     let account = profile(1);
     let spec = homes.prepare_profile_home(&account).unwrap();
     let sessions = spec.root_dir.join("sessions");
@@ -134,19 +113,16 @@ fn codex_owned_contents_allow_reopen_and_removal_without_following_links() {
 }
 
 #[tokio::test]
-async fn private_lock_is_single_link_even_for_default_home() {
+async fn private_lock_is_single_link() {
     let (_dir, root) = super::fixture_root();
     let default = root.join("default");
-    let homes = CodexHomeManager::new(root.clone(), default.clone(), vec![]);
-    let mut account = profile(1);
-    account.home = ProfileHomeKind::DefaultHome;
+    let homes = CodexHomeManager::new(root.clone(), default.clone());
+    let account = profile(1);
     drop(homes.lock_directory(&account).await.unwrap());
-    let lock = fs::read_dir(root.join("locks"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let lock = root
+        .join("harness-profiles")
+        .join(String::from(account.profile_id))
+        .join("profile.lock");
     assert_eq!(lock.metadata().unwrap().mode() & 0o7777, 0o600);
     let other = root.join("second");
     fs::hard_link(&lock, &other).unwrap();
@@ -168,7 +144,7 @@ fn absolute_parent_alias_is_allowed_only_above_the_managed_chain() {
     assert!(alias.is_dir());
     let root = alias.join("state");
     assert!(root.is_absolute());
-    let homes = CodexHomeManager::new(root.clone(), alias.join("default"), vec![]);
+    let homes = CodexHomeManager::new(root.clone(), alias.join("default"));
     let account = profile(3);
     let spec = homes.prepare_profile_home(&account).unwrap();
     let auth = spec.root_dir.join("auth.json");
@@ -177,9 +153,8 @@ fn absolute_parent_alias_is_allowed_only_above_the_managed_chain() {
         br#"{"auth_mode":"chatgpt","tokens":{"account_id":"fixture","access_token":"fixture"}}"#,
     )
     .unwrap();
+    fs::set_permissions(&auth, fs::Permissions::from_mode(0o600)).unwrap();
     codex_account_adapter::read_auth_file_fingerprint(&auth).unwrap();
-    fs::write(root.join("host.lock"), "unchanged").unwrap();
-    homes.authorize_default_home_mutation(true).unwrap();
 
     for path in [
         root.clone(),
@@ -204,7 +179,7 @@ fn absolute_parent_alias_is_allowed_only_above_the_managed_chain() {
         fs::rename(saved, &path).unwrap();
     }
     let traversal = alias.join("state/../state");
-    let invalid = CodexHomeManager::new(traversal, alias.join("default"), vec![]);
+    let invalid = CodexHomeManager::new(traversal, alias.join("default"));
     assert!(invalid.prepare_profile_home(&account).is_err());
     assert!(
         codex_account_adapter::read_auth_file_fingerprint(
@@ -220,22 +195,32 @@ fn absolute_parent_alias_is_allowed_only_above_the_managed_chain() {
 }
 
 #[test]
-fn host_probe_rejects_redirected_and_shared_lock_files() {
+fn auth_file_requires_private_mode_on_prepare_and_read() {
     let (_guard, root) = super::fixture_root();
-    let homes = CodexHomeManager::new(root.clone(), root.join("default"), vec![]);
-    let lock = root.join("host.lock");
-    fs::write(root.join("other"), "another file").unwrap();
-    symlink("other", &lock).unwrap();
-    assert!(homes.authorize_default_home_mutation(true).is_err());
-    fs::remove_file(&lock).unwrap();
-    fs::hard_link(root.join("other"), &lock).unwrap();
-    assert!(homes.authorize_default_home_mutation(true).is_err());
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"));
+    let account = profile(1);
+    let auth = homes
+        .prepare_profile_home(&account)
+        .unwrap()
+        .root_dir
+        .join("auth.json");
+    fs::write(
+        &auth,
+        br#"{"auth_mode":"chatgpt","tokens":{"account_id":"fixture","access_token":"fixture"}}"#,
+    )
+    .unwrap();
+    fs::set_permissions(&auth, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(homes.prepare_profile_home(&account).is_err());
+    assert!(codex_account_adapter::read_auth_file_fingerprint(&auth).is_err());
+    fs::set_permissions(&auth, fs::Permissions::from_mode(0o600)).unwrap();
+    homes.prepare_profile_home(&account).unwrap();
+    codex_account_adapter::read_auth_file_fingerprint(&auth).unwrap();
 }
 
 #[test]
 fn managed_socket_is_never_replaced_by_a_regular_file_or_a_link() {
     let (_guard, root) = super::fixture_root();
-    let homes = CodexHomeManager::new(root.clone(), root.join("default"), vec![]);
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"));
     let account = profile(1);
     let spec = homes.prepare_profile_home(&account).unwrap();
     let target = root.join("target.sock");

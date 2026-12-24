@@ -1,17 +1,12 @@
 use crate::{GrokAdapterError as Error, GrokProfileHome};
-use router_clock::RuntimeClock;
-use std::fmt;
-use switchboard_account_contracts::{
-    AccountCredentialCustodyPort, AccountProfile, AccountProfileId,
-    CommercialCredentialDelivery as Delivery, CommercialLeaseOutcome, CredentialClass, DoorEpoch,
-    LaunchMode, PersonId,
-};
+use std::{ffi::OsString, fmt};
+use switchboard_account_contracts::{AccountProfileId, DoorEpoch, LaunchMode};
 use zeroize::Zeroizing;
 
 pub struct GrokLaunchEnvironment(Zeroizing<Vec<(String, String)>>);
 impl fmt::Debug for GrokLaunchEnvironment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ClearAndAllowlist([redacted])")
+        f.write_str("GrokLaunchEnvironment([redacted])")
     }
 }
 impl GrokLaunchEnvironment {
@@ -20,93 +15,50 @@ impl GrokLaunchEnvironment {
     }
     pub(crate) fn set_personal_key(&mut self, key: &str) -> Result<(), Error> {
         if key.trim().is_empty() || key.chars().any(char::is_control) {
-            return Err(Error::InvalidDelivery);
+            return Err(Error::InvalidApiKey);
         }
         self.0.push(("XAI_API_KEY".into(), key.into()));
         Ok(())
     }
-    pub(crate) fn isolated(home: &GrokProfileHome) -> Result<Self, Error> {
-        let mut entries = Zeroizing::new(vec![
-            (
-                "PATH".into(),
-                "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin".into(),
-            ),
-            ("LANG".into(), "C".into()),
-            ("LC_ALL".into(), "C".into()),
-        ]);
-        for (name, path) in [
-            ("HOME", home.root().to_owned()),
-            ("XDG_CONFIG_HOME", home.xdg_config()),
-            ("XDG_DATA_HOME", home.xdg_data()),
-        ] {
-            entries.push((
-                name.to_owned(),
-                path.into_os_string()
-                    .into_string()
-                    .map_err(|_| Error::UnsafeDirectory)?,
-            ));
+    fn from_ambient(ambient: impl Iterator<Item = (OsString, OsString)>) -> Result<Self, Error> {
+        let mut entries = Zeroizing::new(Vec::new());
+        for (name, value) in ambient {
+            let name = name.into_string().map_err(|_| Error::Unavailable)?;
+            if matches!(
+                name.as_str(),
+                "GROK_HOME"
+                    | "GROK_AUTH"
+                    | "GROK_AUTH_PATH"
+                    | "GROK_AUTH_PROVIDER_COMMAND"
+                    | "GROK_API_KEY"
+                    | "GROK_CODE_XAI_API_KEY"
+                    | "XAI_API_KEY"
+                    | "XAI_BASE_URL"
+                    | "GROK_DISABLE_API_KEY_AUTH"
+                    | "GROK_XAI_API_BASE_URL"
+                    | "GROK_CLI_CHAT_PROXY_BASE_URL"
+                    | "GROK_MODELS_BASE_URL"
+                    | "GROK_MODELS_LIST_URL"
+                    | "GROK_OAUTH2_ISSUER"
+                    | "CODEX_ROUTER_TOKEN"
+            ) {
+                continue;
+            }
+            entries.push((name, value.into_string().map_err(|_| Error::Unavailable)?));
         }
         Ok(Self(entries))
     }
 
-    fn apply_delivery(&mut self, delivery: Delivery) -> Result<(), Error> {
-        switchboard_account_contracts::validate_commercial_lease_for_harness(
-            &delivery,
-            switchboard_account_contracts::AccountHarnessKind::GrokBuild,
-        )
-        .map_err(|_| Error::InvalidDelivery)?;
-        let vars = match delivery {
-            Delivery::GatewayBearerLease {
-                endpoint_url,
-                bearer_token,
-                ..
-            } => {
-                self.0.push(("XAI_BASE_URL".into(), endpoint_url));
-                self.0
-                    .push(("XAI_API_KEY".into(), bearer_token.to_string()));
-                return Ok(());
-            }
-            Delivery::DirectApiKeyLease { env_vars } => {
-                if env_vars.len() != 1
-                    || !env_vars
-                        .iter()
-                        .all(|(k, _)| matches!(k.as_str(), "XAI_API_KEY" | "GROK_API_KEY"))
-                {
-                    return Err(Error::InvalidDelivery);
-                }
-                env_vars
-            }
-            Delivery::ShortLivedCloudStsLease { env_vars, .. } => {
-                if !env_vars.iter().all(|(k, _)| {
-                    matches!(
-                        k.as_str(),
-                        "AWS_ACCESS_KEY_ID"
-                            | "AWS_SECRET_ACCESS_KEY"
-                            | "AWS_SESSION_TOKEN"
-                            | "AWS_REGION"
-                            | "AWS_DEFAULT_REGION"
-                            | "XAI_API_KEY"
-                            | "GROK_API_KEY"
-                    )
-                }) {
-                    return Err(Error::InvalidDelivery);
-                }
-                env_vars
-            }
-        };
-        if vars.is_empty() {
-            return Err(Error::InvalidDelivery);
-        }
-        for (key, value) in vars.iter() {
-            if value.trim().is_empty()
-                || value.chars().any(char::is_control)
-                || self.0.iter().any(|(k, _)| k == key)
-            {
-                return Err(Error::InvalidDelivery);
-            }
-            self.0.push((key.clone(), value.clone()));
-        }
-        Ok(())
+    pub(crate) fn isolated(home: &GrokProfileHome) -> Result<Self, Error> {
+        let Self(mut entries) = Self::from_ambient(std::env::vars_os())?;
+        entries.push((
+            "GROK_HOME".into(),
+            home.root()
+                .to_str()
+                .ok_or(Error::UnsafeDirectory)?
+                .to_owned(),
+        ));
+        Ok(Self(entries))
     }
 }
 
@@ -118,54 +70,18 @@ pub struct GrokLaunchSpec {
     pub environment: GrokLaunchEnvironment,
     pub mode: LaunchMode,
     pub door_epoch: DoorEpoch,
-    pub(crate) expires_at_ms: Option<i64>,
     pub(crate) session: Option<workspace_ids::SessionRef>,
 }
 impl GrokLaunchSpec {
     pub fn profile_id(&self) -> AccountProfileId {
         self.home.profile_id()
     }
-    pub(crate) async fn prepare(
+    pub(crate) fn prepare(
         home: GrokProfileHome,
-        profile: &AccountProfile,
-        requester: Option<&PersonId>,
         epoch: DoorEpoch,
         mode: LaunchMode,
-        vault: &impl AccountCredentialCustodyPort,
-        clock: &dyn RuntimeClock,
     ) -> Result<Self, Error> {
-        let mut environment = GrokLaunchEnvironment::isolated(&home)?;
-        let expires_at_ms = match &profile.credential {
-            CredentialClass::Personal { owner_person_id } => {
-                if Some(owner_person_id) != requester {
-                    return Err(Error::OutsideScope);
-                }
-                None
-            }
-            CredentialClass::OrgCommercial { .. } => {
-                match vault
-                    .acquire_commercial_lease(profile)
-                    .await
-                    .map_err(|_| Error::Unavailable)?
-                {
-                    CommercialLeaseOutcome::Active {
-                        delivery,
-                        expires_at_ms,
-                        ..
-                    } => {
-                        check_expiry(clock.utc_now().timestamp_millis(), expires_at_ms)?;
-                        environment.apply_delivery(delivery)?;
-                        Some(expires_at_ms)
-                    }
-                    CommercialLeaseOutcome::HeldVaultSeamUnavailable => {
-                        return Err(Error::VaultSeamUnavailable);
-                    }
-                    CommercialLeaseOutcome::Renewing { .. }
-                    | CommercialLeaseOutcome::AwaitingApproval { .. }
-                    | CommercialLeaseOutcome::Refused { .. } => return Err(Error::Unavailable),
-                }
-            }
-        };
+        let environment = GrokLaunchEnvironment::isolated(&home)?;
         let arguments = vec![
             "--leader-socket".into(),
             home.leader_socket()
@@ -180,16 +96,8 @@ impl GrokLaunchSpec {
             environment,
             mode,
             door_epoch: epoch,
-            expires_at_ms,
             session: None,
         })
-    }
-}
-pub(crate) fn check_expiry(now: i64, expires: i64) -> Result<(), Error> {
-    if now >= expires {
-        Err(Error::LeaseExpired)
-    } else {
-        Ok(())
     }
 }
 

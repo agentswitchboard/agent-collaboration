@@ -1,7 +1,9 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 use clap::{Parser, Subcommand};
 use std::{ffi::OsString, path::PathBuf};
-use switchboard_account_contracts::{AccountProfileId, CreditUsagePolicy};
+use switchboard_account_contracts::{
+    AccountProfileId, CreditUsagePolicy, HarnessAuthMethod, PersonId,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum HarnessAccountCommand {
@@ -23,6 +25,11 @@ pub(crate) struct Arguments {
 pub(crate) enum Action {
     #[command(subcommand)]
     Codex(Codex),
+    /// Refresh the profile from local user files and already synced workspaces.
+    SyncProfile {
+        #[arg(long,value_parser=profile_id)]
+        profile: AccountProfileId,
+    },
     /// Set whether Switchboard can use paid credits when included quota runs out.
     CreditPolicy {
         #[arg(value_parser=profile_id)]
@@ -45,12 +52,10 @@ pub(crate) enum Codex {
     Add {
         #[arg(long)]
         label: String,
-        #[arg(long,required_unless_present="organization_id",conflicts_with_all=["organization_id","workspace_id"])]
-        owner_person_id: Option<String>,
-        #[arg(long, requires = "workspace_id")]
-        organization_id: Option<String>,
-        #[arg(long, requires = "organization_id")]
-        workspace_id: Option<String>,
+        #[arg(long)]
+        owner_person_id: PersonId,
+        #[arg(long,value_parser=codex_auth_method,default_value="oauth",value_name="oauth|api-key")]
+        auth_method: HarnessAuthMethod,
     },
     Status {
         #[arg(long,value_parser=profile_id)]
@@ -59,8 +64,6 @@ pub(crate) enum Codex {
     Login {
         #[arg(long,value_parser=profile_id)]
         profile: AccountProfileId,
-        #[arg(long)]
-        confirm_default_home: bool,
         #[arg(long)]
         codex_executable: Option<PathBuf>,
     },
@@ -81,6 +84,14 @@ pub(crate) enum Codex {
         profile: AccountProfileId,
     },
 }
+fn codex_auth_method(raw: &str) -> Result<HarnessAuthMethod, String> {
+    match raw {
+        "oauth" => Ok(HarnessAuthMethod::OAuth),
+        "api-key" => Ok(HarnessAuthMethod::ApiKey),
+        _ => Err("Codex authentication must be oauth or api-key".into()),
+    }
+}
+
 fn credit_policy(raw: &str) -> Result<CreditUsagePolicy, String> {
     match raw {
         "allow" => Ok(CreditUsagePolicy::Allow),

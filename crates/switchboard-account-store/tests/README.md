@@ -1,1 +1,1 @@
-The integration target drives the public account store through real SQLite files. It checks file privacy, profile and observation round trips, owner isolation, and malformed stored rows.
+The integration target drives the public account store through real SQLite files. It checks file privacy, profile and observation round trips, immutable profile ownership and authentication method, write-once local principal binding, and malformed stored rows.

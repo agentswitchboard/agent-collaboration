@@ -1,29 +1,28 @@
+use crate::auth_file_watcher::verify_api_key_file;
 use crate::{
     CodexAdapterError as Error, CodexHomeManager, CodexLaunchSpec, CodexTransportConnector,
     ProfileHomeSpec, build_launch_spec, transport::request_typed, wire,
 };
 use router_clock::RuntimeClock;
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use switchboard_account_contracts::{
-    AccountCredentialCustodyPort, AccountHarnessKind, AccountProfile, AdapterPortError,
-    AuthProbeResult, CeremonyId, CommercialLeaseOutcome, CredentialClass, DoorEpoch,
-    HarnessAccountAdapter, HeldVaultCustodyPort, LaunchMode, LocalPrincipalDigest,
-    OnboardingChallenge, OnboardingMethod, PersonId, PrincipalSlotId, ProfileHomeKind,
-    ProfileQuotaHealth, ProjectionReport, ProviderPolicyDescriptor,
+    AccountHarnessKind, AccountProfile, AdapterPortError, AuthProbeResult, CeremonyId, DoorEpoch,
+    HarnessAccountAdapter, HarnessAuthMethod, LaunchMode, LocalPrincipalDigest,
+    OnboardingChallenge, OnboardingMethod, PersonId, ProfileQuotaHealth, ProviderPolicyDescriptor,
 };
 use vendor_protocol::codex::{
-    ChatgptDeviceCodeLoginAccountParams, LoginAccountParams, LogoutAccountParams,
+    Account, ApiKeyLoginAccountParams, ChatgptDeviceCodeLoginAccountParams, LoginAccountParams,
+    LoginAccountResponse, LogoutAccountParams,
 };
+use zeroize::Zeroizing;
 
 pub struct CodexAccountAdapter<C> {
-    vault: Arc<dyn AccountCredentialCustodyPort>,
     homes: CodexHomeManager,
     connector: C,
     clock: Arc<dyn RuntimeClock>,
     executable: PathBuf,
     remote_control: bool,
     device_code_lifetime: Duration,
-    expected: BTreeMap<PrincipalSlotId, LocalPrincipalDigest>,
 }
 
 impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
@@ -36,84 +35,13 @@ impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
         device_code_lifetime: Duration,
     ) -> Self {
         Self {
-            vault: Arc::new(HeldVaultCustodyPort),
             homes,
             connector,
             clock,
             executable,
             remote_control,
             device_code_lifetime,
-            expected: BTreeMap::new(),
         }
-    }
-
-    #[must_use]
-    pub fn with_custody(mut self, vault: Arc<dyn AccountCredentialCustodyPort>) -> Self {
-        self.vault = vault;
-        self
-    }
-
-    pub async fn launch_spec_for_requester(
-        &self,
-        profile: &AccountProfile,
-        requester: &PersonId,
-        epoch: DoorEpoch,
-        mode: LaunchMode,
-    ) -> Result<CodexLaunchSpec, Error> {
-        if let CredentialClass::Personal { owner_person_id } = &profile.credential
-            && owner_person_id != requester
-        {
-            return Err(Error::PersonalCrossPersonForbidden);
-        }
-        self.authorized_launch(profile, epoch, mode).await
-    }
-
-    async fn authorized_launch(
-        &self,
-        profile: &AccountProfile,
-        epoch: DoorEpoch,
-        mode: LaunchMode,
-    ) -> Result<CodexLaunchSpec, Error> {
-        if profile.home != ProfileHomeKind::ManagedIsolated {
-            return Err(Error::DefaultHomeProtected);
-        }
-        let home = self.prepare(profile).await?;
-        let mut spec = build_launch_spec(&self.executable, &home, epoch, mode, self.remote_control);
-        spec.bind_skill_roots(self.homes.launch_roots(&home)?);
-        if matches!(profile.credential, CredentialClass::OrgCommercial { .. }) {
-            match self
-                .vault
-                .acquire_commercial_lease(profile)
-                .await
-                .map_err(|_| Error::HeldVaultSeamUnavailable)?
-            {
-                CommercialLeaseOutcome::Active {
-                    lease_id,
-                    delivery,
-                    expires_at_ms,
-                } => {
-                    spec.apply_lease(
-                        lease_id,
-                        delivery,
-                        expires_at_ms,
-                        self.clock.utc_now().timestamp_millis(),
-                    )?;
-                }
-                CommercialLeaseOutcome::HeldVaultSeamUnavailable => {
-                    return Err(Error::HeldVaultSeamUnavailable);
-                }
-                CommercialLeaseOutcome::AwaitingApproval { .. }
-                | CommercialLeaseOutcome::Refused { .. }
-                | CommercialLeaseOutcome::Renewing { .. } => {
-                    return Err(Error::CommercialLeaseInactive);
-                }
-            }
-        }
-        Ok(spec)
-    }
-
-    pub fn set_expected_principal(&mut self, slot: PrincipalSlotId, digest: LocalPrincipalDigest) {
-        self.expected.insert(slot, digest);
     }
 
     async fn prepare(&self, profile: &AccountProfile) -> Result<ProfileHomeSpec, Error> {
@@ -124,31 +52,44 @@ impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
             .map_err(|_| Error::TransportUnavailable)?
     }
 
-    async fn mutation_transport(
+    /// The native app-server writes the profile's auth.json. Acknowledgement alone
+    /// cannot distinguish file storage from another credential backend.
+    pub async fn login_with_api_key(
         &self,
         profile: &AccountProfile,
-        confirm_default_home: bool,
-    ) -> Result<C::Transport, Error> {
-        let spec = self.prepare(profile).await?;
-        if spec.kind == ProfileHomeKind::DefaultHome {
-            let homes = self.homes.clone();
-            tokio::task::spawn_blocking(move || {
-                homes.authorize_default_home_mutation(confirm_default_home)
-            })
-            .await
-            .map_err(|_| Error::TransportUnavailable)??;
+        api_key: Zeroizing<String>,
+    ) -> Result<(), Error> {
+        if profile.auth_method != HarnessAuthMethod::ApiKey {
+            return Err(Error::UnsupportedAuthMethod);
         }
-        self.connector.connect(&spec).await
+        wire::validate_api_key(&api_key)?;
+        let home = self.prepare(profile).await?;
+        let mut transport = self.connector.connect(&home).await?;
+        let params = LoginAccountParams::ApiKey(Box::new(ApiKeyLoginAccountParams {
+            api_key: api_key.as_str().to_owned(),
+        }));
+        if !matches!(
+            request_typed(&mut transport, params).await,
+            Ok(LoginAccountResponse::ApiKey(_))
+        ) {
+            return Err(Error::LoginOutcomeUnknown {
+                profile_id: profile.profile_id,
+            });
+        }
+        verify_api_key_file(home.root_dir.join("auth.json"), Some(api_key)).await
     }
 
     pub async fn begin_device_login(
         &self,
         profile: &AccountProfile,
         ceremony: CeremonyId,
-        confirm_default_home: bool,
     ) -> Result<OnboardingChallenge, Error> {
+        if profile.auth_method != HarnessAuthMethod::OAuth {
+            return Err(Error::UnsupportedAuthMethod);
+        }
         let mut transport = self
-            .mutation_transport(profile, confirm_default_home)
+            .connector
+            .connect(&self.prepare(profile).await?)
             .await?;
         Ok(self
             .start_connected_device_login(&mut transport, ceremony)
@@ -187,13 +128,10 @@ impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
         ))
     }
 
-    pub async fn logout(
-        &self,
-        profile: &AccountProfile,
-        confirm_default_home: bool,
-    ) -> Result<(), Error> {
+    pub async fn logout(&self, profile: &AccountProfile) -> Result<(), Error> {
         let mut transport = self
-            .mutation_transport(profile, confirm_default_home)
+            .connector
+            .connect(&self.prepare(profile).await?)
             .await?;
         request_typed(&mut transport, LogoutAccountParams).await?;
         Ok(())
@@ -209,13 +147,16 @@ impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C
         ProviderPolicyDescriptor {
             supports_quota_telemetry: true,
             supports_device_code_onboarding: true,
-            supports_extension_projection: false,
+            supports_extension_projection: true,
         }
     }
     fn onboarding_methods(
         &self,
     ) -> impl Future<Output = Result<Vec<OnboardingMethod>, AdapterPortError>> + Send {
-        std::future::ready(Ok(vec![OnboardingMethod::DeviceCode]))
+        std::future::ready(Ok(vec![
+            OnboardingMethod::DeviceCode,
+            OnboardingMethod::NativeApiKey,
+        ]))
     }
     async fn begin_onboarding(
         &self,
@@ -223,21 +164,28 @@ impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C
         ceremony: CeremonyId,
         method: OnboardingMethod,
     ) -> Result<OnboardingChallenge, AdapterPortError> {
-        if method != OnboardingMethod::DeviceCode {
+        if method == OnboardingMethod::DeviceCode {
+            return self
+                .begin_device_login(profile, ceremony)
+                .await
+                .map_err(Into::into);
+        }
+        if method != OnboardingMethod::NativeApiKey
+            || profile.auth_method != HarnessAuthMethod::ApiKey
+        {
             return Err(AdapterPortError::NotSupported);
         }
-        self.begin_device_login(profile, ceremony, false)
-            .await
-            .map_err(Into::into)
+        let home = self.prepare(profile).await?;
+        Ok(OnboardingChallenge::LocalCliInstruction {
+            command_hint: crate::launch_spec::api_key_login_hint(&home.root_dir, &self.executable)?,
+        })
     }
     async fn probe_auth(
         &self,
         profile: &AccountProfile,
     ) -> Result<AuthProbeResult, AdapterPortError> {
-        let mut transport = self
-            .connector
-            .connect(&self.prepare(profile).await?)
-            .await?;
+        let home = self.prepare(profile).await?;
+        let mut transport = self.connector.connect(&home).await?;
         let response =
             request_typed(&mut transport, wire::encode_account_read_params(false)).await?;
         if response.account.as_ref().and_then(Option::as_ref).is_none() {
@@ -246,12 +194,45 @@ impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C
         let slot = profile
             .principal_slot_id
             .ok_or(AdapterPortError::Unavailable)?;
-        wire::map_account_read(response, self.expected.get(&slot), slot).map_err(Into::into)
+        let expected = profile.local_principal_digest.as_ref();
+        if profile.auth_method == HarnessAuthMethod::OAuth {
+            return wire::map_account_read(response, expected, slot).map_err(Into::into);
+        }
+        if !matches!(response.account.flatten(), Some(Account::ApiKey(_))) {
+            return Ok(AuthProbeResult::ReauthRequired {
+                reason: "Codex API key required".into(),
+            });
+        }
+        verify_api_key_file(home.root_dir.join("auth.json"), None).await?;
+        // Codex supplies no user ID for API keys. Rotation keeps the same profile identity.
+        let local_digest = LocalPrincipalDigest::try_from(format!(
+            "codex-api-key:{}",
+            String::from(profile.profile_id)
+        ))
+        .map_err(|_| AdapterPortError::Unavailable)?;
+        if let Some(expected) = expected
+            && expected != &local_digest
+        {
+            return Ok(AuthProbeResult::PrincipalMismatch {
+                expected: expected.clone(),
+                observed: local_digest,
+            });
+        }
+        Ok(AuthProbeResult::Authenticated {
+            local_digest,
+            principal_slot_id: slot,
+            auth_mode: "apiKey".into(),
+            plan_type: None,
+        })
     }
     async fn probe_quota(
         &self,
         profile: &AccountProfile,
     ) -> Result<ProfileQuotaHealth, AdapterPortError> {
+        // ChatGPT quota windows are unavailable by design for native API keys.
+        if profile.auth_method != HarnessAuthMethod::OAuth {
+            return Err(AdapterPortError::NotSupported);
+        }
         let mut transport = self
             .connector
             .connect(&self.prepare(profile).await?)
@@ -264,49 +245,16 @@ impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C
     async fn launch_spec(
         &self,
         profile: &AccountProfile,
+        requester: &PersonId,
         epoch: DoorEpoch,
         mode: LaunchMode,
     ) -> Result<Self::LaunchSpec, AdapterPortError> {
-        match profile.credential {
-            CredentialClass::Personal { .. } => Err(AdapterPortError::NotSupported),
-            CredentialClass::OrgCommercial { .. } => {
-                Ok(self.authorized_launch(profile, epoch, mode).await?)
-            }
+        if &profile.owner_person_id != requester {
+            return Err(Error::OwnerMismatch.into());
         }
-    }
-    async fn project_extensions(
-        &self,
-        profile: &AccountProfile,
-        revision: u64,
-        digest: &str,
-    ) -> Result<ProjectionReport, AdapterPortError> {
-        let homes = self.homes.clone();
-        let profile = profile.clone();
-        let digest = digest.to_owned();
-        tokio::task::spawn_blocking(move || {
-            homes.inspect_workspace_skill_projection(&profile, revision, &digest)
-        })
-        .await
-        .map_err(|_| AdapterPortError::Unavailable)?
-    }
-}
-
-impl<C> CodexAccountAdapter<C> {
-    pub fn apply_workspace_skill_bundle(
-        &self,
-        profile: &AccountProfile,
-        bundle: &switchboard_account_contracts::WorkspaceSkillBundle,
-    ) -> Result<ProjectionReport, AdapterPortError> {
-        self.homes.apply_workspace_skill_bundle(profile, bundle)
-    }
-
-    pub fn inspect_workspace_skill_projection(
-        &self,
-        profile: &AccountProfile,
-        revision: u64,
-        digest: &str,
-    ) -> Result<ProjectionReport, AdapterPortError> {
-        self.homes
-            .inspect_workspace_skill_projection(profile, revision, digest)
+        let home = self.prepare(profile).await?;
+        let mut spec = build_launch_spec(&self.executable, &home, epoch, mode, self.remote_control);
+        spec.bind_skill_roots(&home, self.homes.default_codex_home())?;
+        Ok(spec)
     }
 }

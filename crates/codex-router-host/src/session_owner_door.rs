@@ -52,6 +52,7 @@ type SnapshotObservers = Arc<Mutex<Vec<(u64, Arc<dyn SessionOwnerSnapshotObserve
 
 pub struct SessionOwnerDoor {
     registry: Arc<SessionOwnerRegistry>,
+    workspace_plugins: std::sync::OnceLock<crate::claude_workspace_plugins::ClaudeWorkspacePlugins>,
     clock: Arc<dyn RuntimeClock>,
     hub: Arc<ProviderSessionEventHub>,
     #[cfg(any(test, feature = "test-support"))]
@@ -126,6 +127,7 @@ impl SessionOwnerDoor {
         let tasks = TaskTracker::new();
         let provider = build_provider(tasks.clone());
         Self {
+            workspace_plugins: Default::default(),
             registry: Arc::new(SessionOwnerRegistry::new(
                 store,
                 clock.clone(),
@@ -170,6 +172,31 @@ impl SessionOwnerDoor {
     pub(crate) fn with_work_observer(mut self, observer: Arc<dyn WorkObservationSink>) -> Self {
         self.work_observer = Some(observer);
         self
+    }
+
+    pub(crate) fn install_workspace_plugins(
+        &self,
+        plugins: crate::claude_workspace_plugins::ClaudeWorkspacePlugins,
+    ) {
+        self.workspace_plugins.get_or_init(|| plugins);
+    }
+
+    pub(crate) fn workspace_plugins(
+        &self,
+    ) -> Option<&crate::claude_workspace_plugins::ClaudeWorkspacePlugins> {
+        self.workspace_plugins.get()
+    }
+
+    pub(crate) async fn prepare_workspace_plugins(
+        &self,
+        setup: &mut provider_session_machines::harness_lifecycle::OpenSetup,
+        workspace: Option<&workspace_ids::WorkspaceId>,
+    ) -> Result<(), claude_account_adapter::ClaudePoolError> {
+        setup.workspace_plugin_paths = match (self.workspace_plugins(), workspace) {
+            (Some(plugins), Some(workspace)) => plugins.paths(workspace).await?,
+            _ => Vec::new(),
+        };
+        Ok(())
     }
 
     pub(crate) fn install_binding_permit(
@@ -288,11 +315,12 @@ impl SessionOwnerDoor {
         }
         let calls = Arc::new(SessionOwnerCalls::default());
         let registered_owner = registered.owner;
-        let storage = SessionOwnerStorage::new(
+        let mut storage = SessionOwnerStorage::new(
             registered.lane,
             self.tasks.clone(),
             registered_owner.handle.snapshots(),
         );
+        storage.workspace_plugins = self.workspace_plugins().cloned();
         let ports = SessionOwnerExecution::new(
             target,
             bound.binding,

@@ -44,8 +44,7 @@ impl<'de> Deserialize<'de> for SetMachineProfilePolicy {
         if patch.credit_policy.is_none() && patch.weekly_quota_floor_bps.is_none() {
             return Err(D::Error::custom("empty profile policy patch"));
         }
-        check_floor(patch.harness, patch.weekly_quota_floor_bps.flatten())
-            .map_err(D::Error::custom)?;
+        // Central answers out-of-policy u16 values on the admitted person link.
         Ok(Self {
             operation_id: patch.operation_id,
             machine_id: patch.machine_id,

@@ -9,8 +9,6 @@ CREATE TABLE machine_handoff_keys (
     updated_at TEXT NOT NULL,
     UNIQUE (organization_id, machine_id, enrollment_id)
 );
-CREATE INDEX idx_machine_handoff_keys_latest
-    ON machine_handoff_keys (organization_id, machine_id, created_at DESC);
 
 CREATE TABLE machine_harness_snapshots (
     snapshot_id TEXT PRIMARY KEY NOT NULL,
@@ -19,8 +17,7 @@ CREATE TABLE machine_harness_snapshots (
     enrollment_id TEXT NOT NULL,
     router_run_id TEXT NOT NULL,
     harness TEXT NOT NULL,
-    scope_key TEXT NOT NULL,
-    owner_person_id TEXT,
+    owner_person_id TEXT NOT NULL,
     snapshot_revision INTEGER NOT NULL,
     observed_at_ms INTEGER NOT NULL,
     snapshot_json TEXT NOT NULL,
@@ -28,9 +25,9 @@ CREATE TABLE machine_harness_snapshots (
     updated_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX idx_machine_harness_snapshots_org_machine
-    ON machine_harness_snapshots (organization_id, machine_id, harness, scope_key);
+    ON machine_harness_snapshots (organization_id, machine_id, harness, owner_person_id);
 CREATE INDEX idx_machine_harness_snapshots_org_owner
-    ON machine_harness_snapshots (organization_id, owner_person_id, machine_id);
+    ON machine_harness_snapshots (organization_id, owner_person_id, machine_id, harness);
 
 CREATE TABLE machine_onboarding_ceremonies (
     ceremony_id TEXT PRIMARY KEY NOT NULL,
@@ -53,9 +50,3 @@ CREATE TABLE machine_onboarding_ceremonies (
 CREATE UNIQUE INDEX idx_machine_onboarding_active_single_flight
     ON machine_onboarding_ceremonies (organization_id, machine_id, harness)
     WHERE state IN ('pending_challenge', 'challenge_ready', 'envelope_relayed');
-CREATE INDEX idx_machine_onboarding_expiry
-    ON machine_onboarding_ceremonies (organization_id, state, expires_at_ms);
-
-CREATE INDEX idx_login_machine_allowances_active_workspace_machine
-    ON login_machine_allowances (workspace_id, machine_id)
-    WHERE state = 'active';

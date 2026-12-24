@@ -1,5 +1,5 @@
 //! The only owner of Claude `CLAUDE_CONFIG_DIR` creation, verification and locking.
-use crate::ClaudeAdapterError as Error;
+use crate::{ClaudeAdapterError as Error, profile_compiler::sync_personal_files};
 use fs2::FileExt;
 use rustix::fs::{Mode, OFlags, open};
 use std::{
@@ -10,8 +10,10 @@ use std::{
 };
 use switchboard_account_contracts::{
     AccountDirectoryLockPort, AccountHarnessKind, AccountProfile, AccountProfileId,
-    AdapterPortError, ProfileHomeKind,
+    AdapterPortError,
 };
+use unicode_normalization::UnicodeNormalization;
+use workspace_ids::WorkspaceId;
 
 const ACCOUNTS: &str = "accounts";
 const CLAUDE: &str = "claude";
@@ -90,50 +92,41 @@ fn ensure_private_directory(path: &Path) -> Result<(), Error> {
     check_private(&open_directory(path)?)
 }
 
+/// A missing file is normal for Keychain login. Never modify Claude's own login.
+fn check_login_file(config_dir: &Path) -> Result<(), Error> {
+    let path = config_dir.join(".credentials.json");
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let fd = match open(&path, flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return Ok(()),
+        Err(_) => return Err(invalid("unsafe Claude credentials file")),
+    };
+    let meta = File::from(fd).metadata()?;
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.mode() & 0o7777 != 0o600
+        || meta.uid() != effective_uid()
+    {
+        return Err(invalid("unsafe Claude credentials file"));
+    }
+    Ok(())
+}
+
 fn overlaps(left: &Path, right: &Path) -> bool {
     left.starts_with(right) || right.starts_with(left)
 }
 
-use switchboard_account_contracts::{ProjectionReport, WorkspaceSkillBundle};
-use switchboard_account_machines::drive_workspace_skill_projection;
-use switchboard_credential_custody::skill_projection;
-
 impl ClaudeHomeManager {
-    fn projection_root(&self, profile: &AccountProfile) -> Result<PathBuf, AdapterPortError> {
-        if profile.harness != AccountHarnessKind::Claude
-            || profile.home != ProfileHomeKind::ManagedIsolated
-        {
-            return Err(AdapterPortError::NotSupported);
-        }
-        Ok(self.home_paths(profile)?.config_dir.join(SKILLS))
-    }
-
-    pub fn apply_workspace_skill_bundle(
+    /// Claude attaches one locally synced plugin per session, outside the shared profile.
+    pub fn workspace_plugin_paths(
         &self,
-        profile: &AccountProfile,
-        bundle: &WorkspaceSkillBundle,
-    ) -> Result<ProjectionReport, AdapterPortError> {
-        let root = self.projection_root(profile)?;
-        drive_workspace_skill_projection(bundle.revision, &bundle.expected_digest, || {
-            skill_projection::apply_to_profile(&root, bundle, || {
-                self.prepare_profile_home(profile).map(drop)
-            })
-        })
-    }
-
-    pub fn inspect_workspace_skill_projection(
-        &self,
-        profile: &AccountProfile,
-        revision: u64,
-        digest: &str,
-    ) -> Result<ProjectionReport, AdapterPortError> {
-        let root = self.projection_root(profile)?;
-        if !skill_projection::valid_skill_digest(digest) {
-            return Err(AdapterPortError::NotSupported);
-        }
-        drive_workspace_skill_projection(revision, digest, || {
-            skill_projection::inspect_workspace_skill_projection(&root, revision, digest)
-        })
+        workspace_id: &WorkspaceId,
+    ) -> Result<Vec<PathBuf>, Error> {
+        switchboard_credential_custody::skill_projection::workspace_plugin_paths(
+            &self.router_root,
+            workspace_id,
+        )
+        .map_err(|_| invalid("cannot resolve local Claude workspace plugin"))
     }
 
     /// `router_root` is the Router's private state root. Claude homes live under
@@ -145,7 +138,15 @@ impl ClaudeHomeManager {
         reject_parent_traversal(router_root)?;
         reject_parent_traversal(&default_claude_home)?;
         let manager = Self {
-            router_root: router_root.to_owned(),
+            // Claude derives its Keychain account from this path. Use one spelling
+            // for directory creation, CLI probes and worker launches.
+            router_root: PathBuf::from(
+                router_root
+                    .to_str()
+                    .ok_or_else(|| invalid("router root is not UTF-8"))?
+                    .nfc()
+                    .collect::<String>(),
+            ),
             default_claude_home,
         };
         manager.check_default_overlap()?;
@@ -177,12 +178,7 @@ impl ClaudeHomeManager {
         if profile.harness != AccountHarnessKind::Claude {
             return Err(Error::WrongHarness);
         }
-        match profile.home {
-            ProfileHomeKind::DefaultHome => Err(Error::DefaultHomeProtected),
-            ProfileHomeKind::ManagedIsolated => {
-                Ok(self.managed_root().join(String::from(profile.profile_id)))
-            }
-        }
+        Ok(self.managed_root().join(String::from(profile.profile_id)))
     }
 
     /// The paths a profile uses. Nothing is created or checked on disk.
@@ -217,6 +213,7 @@ impl ClaudeHomeManager {
             ensure_private_directory(dir)?;
         }
         self.check_default_overlap()?;
+        check_login_file(&home.config_dir)?;
         Ok(home)
     }
 
@@ -224,15 +221,20 @@ impl ClaudeHomeManager {
         &self,
         profile: &AccountProfile,
     ) -> Result<ClaudeProfileHome, Error> {
-        let mut home = self.prepare_chain(profile)?;
-        for root in &home.skill_roots {
-            ensure_private_directory(root)?;
+        self.sync_profile(profile)
+    }
+
+    /// Explicit sync and automatic worker preparation share one locked update.
+    pub fn sync_profile(&self, profile: &AccountProfile) -> Result<ClaudeProfileHome, Error> {
+        let _lock = self.acquire_lock(profile)?;
+        let mut home = self.home_paths(profile)?;
+        sync_personal_files(&self.default_claude_home, &home.config_dir)?;
+        if let Some(user_home) = self.default_claude_home.parent() {
+            let shared = user_home.join(".agents/skills");
+            if shared.is_dir() {
+                home.skill_roots.push(shared);
+            }
         }
-        home.skill_roots = skill_projection::resolve_profile_skill_roots(
-            &home.skill_roots,
-            self.default_claude_home.parent(),
-        )
-        .map_err(|_| invalid("unsafe skill root"))?;
         Ok(home)
     }
 

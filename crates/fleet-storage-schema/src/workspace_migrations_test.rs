@@ -541,7 +541,7 @@ async fn kek_ledger_creates_all_three_tables_on_an_empty_store() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test]
-async fn enrollment_keys_snapshot_scopes_and_active_ceremonies_have_distinct_uniqueness_rules() {
+async fn enrollment_keys_snapshot_owners_and_active_ceremonies_have_distinct_uniqueness_rules() {
     let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
     central_migrator().run(&mut db).await.unwrap();
     let id = |n: u8| format!("019ac19f-aa00-7000-8000-{n:012x}");
@@ -562,23 +562,39 @@ async fn enrollment_keys_snapshot_scopes_and_active_ceremonies_have_distinct_uni
             );
         }
     }
-    for (key, scope, owner) in [(4, "personal", Some(id(22))), (5, "org_commercial", None)] {
-        sqlx::query(
+    for (key, owner, accepted) in [
+        (4, Some(id(22)), true),
+        (5, Some(id(24)), true),
+        (10, Some(id(22)), false),
+        (11, None, false),
+    ] {
+        let inserted = sqlx::query(
             "INSERT INTO machine_harness_snapshots
-            (snapshot_id,organization_id,machine_id,enrollment_id,router_run_id,harness,scope_key,
+            (snapshot_id,organization_id,machine_id,enrollment_id,router_run_id,harness,
             owner_person_id,snapshot_revision,observed_at_ms,snapshot_json,created_at,updated_at)
-            VALUES (?, ?, ?, ?, ?, 'claude', ?, ?, 1, 100, '{}', 't', 't')",
+            VALUES (?, ?, ?, ?, ?, 'claude', ?, 1, 100, '{}', 't', 't')",
         )
         .bind(id(key))
         .bind(id(20))
         .bind(id(21))
         .bind(id(12))
         .bind(id(23))
-        .bind(format!("{scope}:{}", owner.as_ref().unwrap_or(&id(20))))
-        .bind(owner)
+        .bind(owner.as_deref())
         .execute(&mut db)
-        .await
-        .unwrap();
+        .await;
+        if accepted {
+            inserted.unwrap();
+        } else {
+            let error = inserted.unwrap_err();
+            let reason = error.as_database_error().unwrap();
+            if owner.is_none() {
+                assert!(reason.message().contains(
+                    "NOT NULL constraint failed: machine_harness_snapshots.owner_person_id"
+                ));
+            } else {
+                assert!(reason.is_unique_violation());
+            }
+        }
     }
     for (key, state) in [
         (6, "pending_challenge"),

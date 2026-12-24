@@ -34,11 +34,10 @@ fn antigravity_profile(seed: u8, owner: PersonId) -> AccountProfile {
         profile_id: key(seed),
         label: ProfileLabel::try_from(format!("antigravity-{seed}")).unwrap(),
         harness: AccountHarnessKind::Antigravity,
-        credential: CredentialClass::Personal {
-            owner_person_id: owner,
-        },
+        owner_person_id: owner,
+        auth_method: HarnessAuthMethod::OAuth,
+        local_principal_digest: None,
         admin_status: ProfileAdminStatus::Enabled,
-        home: ProfileHomeKind::ManagedIsolated,
         credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
         weekly_quota_floor_bps: None,
         created_at_ms: 1,
@@ -47,7 +46,7 @@ fn antigravity_profile(seed: u8, owner: PersonId) -> AccountProfile {
     }
 }
 
-/// A provider executable that records its whole environment, then becomes the agent.
+/// Record both the CLI probe and worker inputs before running the fixture agent.
 fn recording_agent(root: &Path, agent: Agent) -> PathBuf {
     let fixture = root.join("fixture-agent.ts");
     let mode = match agent {
@@ -62,17 +61,23 @@ fn recording_agent(root: &Path, agent: Agent) -> PathBuf {
     )
     .unwrap();
     let wrapper = root.join("agy");
+    let mut names = CANARIES.map(|(name, _)| name).to_vec();
+    names.extend(RETAINED.map(|(name, _)| name));
+    names.extend(["HOME", "PATH", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"]);
+    let record = environment_recorder(&root.join("child-env"), &names);
+    let record_probe = environment_recorder(&root.join("probe-env"), &names);
     std::fs::write(
         &wrapper,
         format!(
             r#"#!/bin/sh
 if [ "$1 $2" = "login --status" ]; then
-    printf '%s\n' "$0" "$HOME" > '{root}/probe'
+    printf '%s\n' "$0" "$@" > '{root}/probe'
+    {record_probe}
     echo "Signed in as synthetic-user (Google OAuth)"
     exit 0
 fi
 printf '%s\n' "$0" "$@" > '{root}/arguments'
-/usr/bin/env -0 > '{root}/child-env'
+{record}
 exec '{fixture}'
 "#,
             root = root.display(),
@@ -114,6 +119,9 @@ async fn boot(
         }
         store.close().await.unwrap();
     }
+    let source = root.join(".gemini");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("GEMINI.md"), "fixture instructions").unwrap();
     let path = recording_agent(&root, agent);
     let mut binding = ExternalProviderLaunchBinding::antigravity(
         PathBuf::from(path.file_name().unwrap()),
@@ -126,12 +134,8 @@ async fn boot(
             format!("{}:{}", root.display(), std::env::var("PATH").unwrap()),
         ),
         ("GEMINI_API_KEY".into(), "configured-canary".into()),
-        (
-            "GOOGLE_APPLICATION_CREDENTIALS".into(),
-            "configured-canary".into(),
-        ),
+        ("GOOGLE_GEMINI_BASE_URL".into(), "configured-canary".into()),
         ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "0".into()),
-        ("HOME".into(), "ambient-canary".into()),
     ];
     let mut runtime = CollaborationRuntime::start_with_account_providers(
         CollaborationRuntimeInputs {
@@ -167,17 +171,7 @@ async fn boot(
         antigravity_availability(&client).await,
         EndpointAvailability::Available { .. }
     );
-    let child_environment = std::fs::read(root.join("child-env")).ok().map(|bytes| {
-        bytes
-            .split(|byte| *byte == 0)
-            .filter(|entry| !entry.is_empty())
-            .map(|entry| {
-                let text = String::from_utf8_lossy(entry);
-                let (name, value) = text.split_once('=').unwrap();
-                (name.to_owned(), value.to_owned())
-            })
-            .collect()
-    });
+    let child_environment = recorded_environment(&root.join("child-env"));
     Boot {
         _root: root_dir,
         service,
@@ -196,9 +190,19 @@ fn value<'a>(environment: &'a [(String, String)], name: &str) -> Option<&'a str>
 }
 
 const CHILD_MARKER: &str = "HOST_ANTIGRAVITY_AMBIENT_CHILD";
-const CANARIES: [(&str, &str); 6] = [
+const CANARIES: [(&str, &str); 7] = [
     ("GEMINI_API_KEY", "AIza-ambient-canary"),
     ("GOOGLE_API_KEY", "AIza-google-canary"),
+    ("GOOGLE_GEMINI_BASE_URL", "http://127.0.0.1:9"),
+    ("GOOGLE_GENAI_USE_VERTEXAI", "1"),
+    ("GOOGLE_VERTEX_BASE_URL", "http://127.0.0.1:9"),
+    ("CODEX_ROUTER_TOKEN", "ambient-router"),
+    ("GEMINI_HOME", "/sibling"),
+];
+const RETAINED: [(&str, &str); 7] = [
+    ("SSH_AUTH_SOCK", "/fixture/agent"),
+    ("LANG", "C"),
+    ("MISE_FIXTURE", "fixture"),
     (
         "GOOGLE_APPLICATION_CREDENTIALS",
         "/home/user/adc-canary.json",
@@ -219,6 +223,7 @@ fn ambient_google_credentials_never_reach_an_applied_antigravity_child() {
         ])
         .env(CHILD_MARKER, "1")
         .envs(CANARIES)
+        .envs(RETAINED)
         .output()
         .unwrap();
     assert!(
@@ -252,46 +257,66 @@ async fn ambient_launch_child() {
     )
     .await;
     assert!(boot.available);
-    let environment = boot.child_environment.as_deref().unwrap();
-    for (name, _) in CANARIES {
-        assert_eq!(value(environment, name), None, "{name} leaked");
+    let child = boot.child_environment.as_deref().unwrap();
+    let probe_environment = recorded_environment(&boot.root.join("probe-env")).unwrap();
+    for environment in [child, probe_environment.as_slice()] {
+        for (name, _) in CANARIES {
+            assert!(value(environment, name).is_none(), "{name} leaked");
+        }
+        for (name, expected) in RETAINED {
+            assert_eq!(value(environment, name), Some(expected), "{name} dropped");
+        }
+        assert_eq!(
+            value(environment, "HOME"),
+            Some(std::env::var("HOME").unwrap().as_str())
+        );
+        assert_eq!(
+            value(environment, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
+            Some("1")
+        );
     }
-    let home = boot
+    let inherited_path = std::env::var("PATH").unwrap();
+    assert_eq!(
+        value(&probe_environment, "PATH"),
+        Some(inherited_path.as_str())
+    );
+    let configured_path = format!("{}:{inherited_path}", boot.root.display());
+    assert_eq!(value(child, "PATH"), Some(configured_path.as_str()));
+    let executable = boot.root.join("agy");
+    let profile_root = boot
         .root
         .join("accounts/antigravity")
-        .join(String::from(profile.profile_id))
-        .join("home");
-    assert_eq!(value(environment, "HOME"), home.to_str());
+        .join(String::from(profile.profile_id));
+    let gemini = profile_root.join("gemini");
+    assert!(!profile_root.join("home").exists());
+    assert!(gemini.join("config/.migrated").is_file());
     assert_eq!(
-        value(environment, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
-        Some("1")
+        std::fs::read_link(gemini.join("GEMINI.md")).unwrap(),
+        boot.root.join(".gemini/GEMINI.md")
     );
-    let executable = boot.root.join("agy");
     let probe = std::fs::read_to_string(boot.root.join("probe")).unwrap();
     assert_eq!(
         probe.lines().collect::<Vec<_>>(),
-        [executable.to_str().unwrap(), home.to_str().unwrap()]
+        [
+            executable.to_str().unwrap(),
+            "login",
+            "--status",
+            "--gemini-dir",
+            gemini.to_str().unwrap(),
+            "--app-data-dir",
+            "app-data"
+        ]
     );
     let arguments = std::fs::read_to_string(boot.root.join("arguments")).unwrap();
-    let args: Vec<_> = arguments.lines().collect();
-    let gemini = boot.root.join(".gemini");
-    let relative = antigravity_account_adapter::relative_path_between(
-        &gemini,
-        &home.join(".gemini/antigravity-cli"),
-    )
-    .unwrap();
     assert_eq!(
-        args,
+        arguments.lines().collect::<Vec<_>>(),
         [
             executable.to_str().unwrap(),
             "acp",
             "--gemini-dir",
             gemini.to_str().unwrap(),
             "--app-data-dir",
-            &relative,
-            "--disable-telemetry",
-            "--log-file",
-            home.join("acp.log").to_str().unwrap()
+            "app-data"
         ]
     );
     let accounts = boot.runtime.harness_accounts().unwrap();

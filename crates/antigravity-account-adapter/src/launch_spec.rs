@@ -1,305 +1,155 @@
-//! Pure-data launch specification and the launch-environment policy it implies.
-use crate::{AntigravityAdapterError as Error, AntigravityProfileHome};
-use std::{fmt, path::PathBuf};
-use switchboard_account_contracts::{AccountProfileId, DoorEpoch, LaunchMode, LeaseId};
-use zeroize::Zeroizing;
+//! The process environment and the separate ACP authentication message.
+use crate::{AntigravityAdapterError as Error, AntigravityProfileHome, GEMINI_API_KEY_KIND};
+use serde::Serialize;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use switchboard_account_contracts::{AccountProfileId, DoorEpoch, LaunchMode};
+use switchboard_credential_custody::HarnessToken;
 
-pub const HOME_ENV: &str = "HOME";
 pub const AGY_FORCE_FILE_TOKEN_STORAGE_ENV: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
 pub const GEMINI_API_KEY_ENV: &str = "GEMINI_API_KEY";
-pub const GOOGLE_API_KEY_ENV: &str = "GOOGLE_API_KEY";
-pub const GOOGLE_APPLICATION_CREDENTIALS_ENV: &str = "GOOGLE_APPLICATION_CREDENTIALS";
-/// A commercial gateway lease points the Gemini client here with the bearer as its key.
-pub const GATEWAY_BASE_URL_ENV: &str = "GOOGLE_GEMINI_BASE_URL";
-const FILE_TOKEN_STORAGE_ON: &str = "1";
-const LOG_FILE: &str = "acp.log";
-
-/// Removed from every configured and ambient source before the profile's own values apply,
-/// so no ambient Google credential reaches a personal OAuth launch and no source moves `HOME`.
-pub const STRIPPED_LAUNCH_ENV: [&str; 8] = [
+pub const STRIPPED_LAUNCH_ENV: [&str; 7] = [
+    "GOOGLE_GEMINI_BASE_URL",
     GEMINI_API_KEY_ENV,
-    GOOGLE_API_KEY_ENV,
-    GOOGLE_APPLICATION_CREDENTIALS_ENV,
-    "GOOGLE_CLOUD_PROJECT",
-    "VERTEX_PROJECT",
-    "VERTEX_LOCATION",
-    HOME_ENV,
-    AGY_FORCE_FILE_TOKEN_STORAGE_ENV,
-];
-/// Whole families of Google and Vertex configuration are stripped the same way.
-pub const STRIPPED_ENV_PREFIXES: [&str; 2] = ["GOOGLE_", "VERTEX_"];
-
-/// The only ambient variables an `agy` child inherits from the Host process. `HOME`
-/// is never inherited: the profile pins its own.
-pub const LAUNCH_ENV_ALLOWLIST: [&str; 13] = [
-    "PATH",
-    "LANG",
-    "LC_ALL",
-    "LC_CTYPE",
-    "TERM",
-    "TMPDIR",
-    "USER",
-    "LOGNAME",
-    "SHELL",
-    "CARGO_HOME",
-    "RUSTUP_HOME",
-    "DEVELOPER_DIR",
-    "SSH_AUTH_SOCK",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "GOOGLE_VERTEX_BASE_URL",
+    "CODEX_ROUTER_TOKEN",
+    "GEMINI_HOME",
 ];
 
-pub fn is_stripped_variable(name: &str) -> bool {
-    STRIPPED_LAUNCH_ENV.contains(&name)
-        || STRIPPED_ENV_PREFIXES
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-}
-
-/// Keep only allowlisted, unstripped ambient variables. The Host supplies its environment.
-pub fn filter_launch_allowlist(
+pub(crate) fn provider_environment(
     ambient: impl IntoIterator<Item = (String, String)>,
-) -> Vec<(String, String)> {
+) -> BTreeMap<String, String> {
     ambient
         .into_iter()
-        .filter(|(name, _)| {
-            LAUNCH_ENV_ALLOWLIST.contains(&name.as_str()) && !is_stripped_variable(name)
-        })
+        .filter(|(name, _)| !STRIPPED_LAUNCH_ENV.contains(&name.as_str()))
         .collect()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommercialDeliveryKind {
-    GatewayBearer,
-    ShortLivedCloudSts,
-    DirectApiKey,
+#[derive(Debug, Clone)]
+pub(crate) enum AntigravityCredentialSource {
+    OAuth,
+    ApiKey(Arc<HarnessToken>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AntigravityCredentialSource {
-    /// `agy login` state inside the isolated home; no credential variable is set.
-    PersonalOAuthLogin,
-    /// The owner's sealed Gemini API key delivered as `GEMINI_API_KEY`.
-    PersonalApiKey,
-    /// A commercial vault lease, held only in memory.
-    CommercialLease {
-        lease_id: LeaseId,
-        expires_at_ms: i64,
-        delivery: CommercialDeliveryKind,
-    },
+impl AntigravityCredentialSource {
+    pub(crate) fn api_key(&self) -> Option<&HarnessToken> {
+        match self {
+            Self::OAuth => None,
+            Self::ApiKey(key) => Some(key),
+        }
+    }
 }
 
-/// What an `agy acp` child needs. Deliberately not `Serialize`; `Debug` names variables only.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Serialize)]
+struct AuthenticateParams<'a> {
+    #[serde(rename = "methodId")]
+    method_id: &'static str,
+    #[serde(rename = "_meta")]
+    meta: AuthenticateMeta<'a>,
+}
+
+#[derive(Serialize)]
+struct AuthenticateMeta<'a> {
+    #[serde(rename = "apiKey")]
+    api_key: &'a str,
+}
+
+/// Only the ACP authentication parameters can serialize the profile's sealed key.
+#[derive(Debug, Clone)]
 pub struct AntigravityLaunchSpec {
     pub profile_id: AccountProfileId,
     pub epoch: DoorEpoch,
     pub mode: LaunchMode,
     pub profile_home: PathBuf,
-    pub app_data_dir_relative: String,
     pub arguments: Vec<String>,
-    pub env_overrides: Vec<(String, Zeroizing<String>)>,
-    pub strip_env_vars: Vec<&'static str>,
     pub read_only_skill_roots: Vec<PathBuf>,
-    pub credential_source: AntigravityCredentialSource,
+    credential_source: AntigravityCredentialSource,
 }
 
-impl fmt::Debug for AntigravityLaunchSpec {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let overrides: Vec<_> = self
-            .env_overrides
-            .iter()
-            .map(|(name, _)| format!("{name}=[redacted]"))
-            .collect();
-        f.debug_struct("AntigravityLaunchSpec")
-            .field("profile_id", &self.profile_id)
-            .field("epoch", &self.epoch)
-            .field("mode", &self.mode)
-            .field("profile_home", &self.profile_home)
-            .field("app_data_dir_relative", &self.app_data_dir_relative)
-            .field("arguments", &self.arguments)
-            .field("env_overrides", &overrides)
-            .field("strip_env_vars", &self.strip_env_vars)
-            .field("read_only_skill_roots", &self.read_only_skill_roots)
-            .field("credential_source", &self.credential_source)
-            .finish()
-    }
-}
-
-pub(crate) fn validate_variable_name(name: &str) -> Result<(), Error> {
-    let valid = !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-        && !name.starts_with(|c: char| c.is_ascii_digit());
-    if !valid
-        || matches!(
-            name,
-            HOME_ENV | AGY_FORCE_FILE_TOKEN_STORAGE_ENV | "PATH" | "AGY_EXECUTABLE"
-        )
-    {
-        return Err(Error::InvalidLeaseVariable);
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_credentials(
-    credentials: &[(String, Zeroizing<String>)],
-) -> Result<(), Error> {
-    let mut names = std::collections::BTreeSet::new();
-    for (name, value) in credentials {
-        validate_variable_name(name)?;
-        if !names.insert(name) || value.contains('\0') {
-            return Err(Error::InvalidLeaseVariable);
-        }
-    }
-    Ok(())
-}
-
-fn set(environment: &mut Vec<(String, String)>, name: &str, value: &str) {
-    environment.retain(|(existing, _)| existing != name);
-    environment.push((name.to_owned(), value.to_owned()));
-}
-
-fn utf8(path: &std::path::Path) -> Result<&str, Error> {
-    path.to_str().ok_or(Error::InvalidProfileDirectory {
-        reason: "profile path is not UTF-8",
-    })
-}
-
-/// `acp --gemini-dir <host> --app-data-dir <relative> --disable-telemetry --log-file <home>/acp.log`.
-fn acp_arguments(
-    home: &AntigravityProfileHome,
-    host_gemini_dir: &std::path::Path,
-    app_data_dir_relative: &str,
-) -> Result<Vec<String>, Error> {
+fn acp_arguments(gemini_dir: &Path) -> Result<Vec<String>, Error> {
+    let path = gemini_dir
+        .to_str()
+        .filter(|_| gemini_dir.is_absolute())
+        .ok_or(Error::InvalidProfileDirectory {
+            reason: "expected absolute UTF-8 Gemini directory",
+        })?;
     Ok(vec![
         "acp".to_owned(),
         "--gemini-dir".to_owned(),
-        utf8(host_gemini_dir)?.to_owned(),
+        path.to_owned(),
         "--app-data-dir".to_owned(),
-        app_data_dir_relative.to_owned(),
-        "--disable-telemetry".to_owned(),
-        "--log-file".to_owned(),
-        utf8(&home.home.join(LOG_FILE))?.to_owned(),
+        "app-data".to_owned(),
     ])
 }
 
-/// Build the specification. Credentials come first; `HOME` and file token storage are
-/// pinned after them, and a credential naming either is refused, so no lease redirects the home.
 pub(crate) fn build_launch_spec(
     home: &AntigravityProfileHome,
-    host_gemini_dir: &std::path::Path,
-    app_data_dir_relative: String,
     epoch: DoorEpoch,
     mode: LaunchMode,
     credential_source: AntigravityCredentialSource,
-    credentials: Vec<(String, Zeroizing<String>)>,
 ) -> Result<AntigravityLaunchSpec, Error> {
-    validate_credentials(&credentials)?;
-    let mut env_overrides = credentials;
-    env_overrides.push((
-        HOME_ENV.to_owned(),
-        Zeroizing::new(utf8(&home.home)?.to_owned()),
-    ));
-    env_overrides.push((
-        AGY_FORCE_FILE_TOKEN_STORAGE_ENV.to_owned(),
-        Zeroizing::new(FILE_TOKEN_STORAGE_ON.to_owned()),
-    ));
     Ok(AntigravityLaunchSpec {
         profile_id: home.profile_id,
         epoch,
         mode,
         profile_home: home.home.clone(),
-        arguments: acp_arguments(home, host_gemini_dir, &app_data_dir_relative)?,
-        app_data_dir_relative,
-        env_overrides,
-        strip_env_vars: STRIPPED_LAUNCH_ENV.to_vec(),
+        arguments: acp_arguments(&home.gemini_dir)?,
         read_only_skill_roots: home.skill_roots.clone(),
         credential_source,
     })
 }
 
 impl AntigravityLaunchSpec {
-    pub(crate) fn check_lease(&self, now_ms: i64) -> Result<(), Error> {
-        if let AntigravityCredentialSource::CommercialLease { expires_at_ms, .. } =
-            self.credential_source
-            && now_ms >= expires_at_ms
-        {
-            return Err(Error::CommercialLeaseExpired);
+    /// Owned by the ACP behavior until the worker connection closes.
+    pub fn acp_api_key(&self) -> Option<zeroize::Zeroizing<String>> {
+        self.credential_source
+            .api_key()
+            .map(|key| zeroize::Zeroizing::new(key.expose_secret().to_owned()))
+    }
+
+    /// Send these parameters with ACP `authenticate` after initialization and before
+    /// creating or restoring a session. OAuth already uses the CLI's own login.
+    pub fn acp_authenticate_params(&self) -> Option<impl Serialize + '_> {
+        match &self.credential_source {
+            AntigravityCredentialSource::OAuth => None,
+            AntigravityCredentialSource::ApiKey(key) => Some(AuthenticateParams {
+                method_id: GEMINI_API_KEY_KIND,
+                meta: AuthenticateMeta {
+                    api_key: key.expose_secret(),
+                },
+            }),
         }
-        Ok(())
-    }
-    pub fn override_value(&self, name: &str) -> Option<&str> {
-        self.env_overrides
-            .iter()
-            .find(|(existing, _)| existing == name)
-            .map(|(_, value)| value.as_str())
     }
 
-    fn pinned_once(&self, name: &str, expected: &str) -> bool {
-        let values: Vec<_> = self
-            .env_overrides
-            .iter()
-            .filter(|(existing, _)| existing == name)
-            .collect();
-        matches!(values.as_slice(), [(_, value)] if value.as_str() == expected)
-    }
-
-    fn check_invariants(&self) -> Result<(), Error> {
-        let home_pinned = self
-            .profile_home
-            .to_str()
-            .is_some_and(|home| self.pinned_once(HOME_ENV, home));
-        let storage_pinned =
-            self.pinned_once(AGY_FORCE_FILE_TOKEN_STORAGE_ENV, FILE_TOKEN_STORAGE_ON);
-        let strips_all = STRIPPED_LAUNCH_ENV
-            .iter()
-            .all(|name| self.strip_env_vars.contains(name));
-        let app_data = self
-            .arguments
-            .windows(2)
-            .any(|pair| matches!(pair, [flag, value] if flag == "--app-data-dir" && *value == self.app_data_dir_relative));
-        if !home_pinned || !storage_pinned || !strips_all || !app_data {
-            return Err(Error::InvalidProfileDirectory {
-                reason: "launch specification lost its pinned home, token storage or strip list",
-            });
-        }
-        Ok(())
-    }
-
-    /// The complete child environment for a cleared, allowlisted launch: allowlisted
-    /// ambient values, then configured values, then this profile's own values. Stripped
-    /// names never survive from the first two sources.
+    /// Apply to a cleared process environment. Even a configured key must not
+    /// escape into the shells that an ACP worker starts.
     pub fn launch_environment(
         &self,
         configured: &[(String, String)],
         ambient: &[(String, String)],
     ) -> Result<Vec<(String, String)>, Error> {
-        self.check_invariants()?;
-        let stripped =
-            |name: &str| is_stripped_variable(name) || self.strip_env_vars.contains(&name);
-        let mut environment = Vec::new();
-        for (name, value) in ambient {
-            if LAUNCH_ENV_ALLOWLIST.contains(&name.as_str()) && !stripped(name) {
-                set(&mut environment, name, value);
-            }
+        if self.arguments != acp_arguments(&self.profile_home.join("gemini"))? {
+            return Err(Error::InvalidProfileDirectory {
+                reason: "launch arguments redirect the profile",
+            });
         }
-        for (name, value) in configured {
-            if !stripped(name) {
-                set(&mut environment, name, value);
-            }
+        let mut environment = provider_environment(ambient.iter().chain(configured).cloned());
+        if matches!(self.credential_source, AntigravityCredentialSource::OAuth) {
+            environment.insert(AGY_FORCE_FILE_TOKEN_STORAGE_ENV.to_owned(), "1".to_owned());
         }
-        for (name, value) in &self.env_overrides {
-            set(&mut environment, name, value);
-        }
-        Ok(environment)
+        Ok(environment.into_iter().collect())
     }
 
-    /// The supervisor consumes the environment, so a restore must carry this exact home.
     pub(crate) fn matches_home(&self, home: &AntigravityProfileHome) -> bool {
         self.profile_id == home.profile_id
             && self.profile_home == home.home
             && self.read_only_skill_roots == home.skill_roots
-            && self.check_invariants().is_ok()
+            && acp_arguments(&home.gemini_dir).is_ok_and(|args| args == self.arguments)
     }
 }
 

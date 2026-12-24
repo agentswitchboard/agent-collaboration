@@ -1,206 +1,198 @@
-//! Descriptor-relative traversal. Never open a special file, even for cleanup.
-use super::{
-    SkillProjectionError as Error,
-    directories::{child, verify_file},
-    workspace_skill_bundle_digest,
-};
-use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
+//! A complete directory is prepared beside its destination. Atomic exchange
+//! leaves existing readers on the old tree until they reopen the path.
+use super::SkillProjectionError as Error;
 use std::{
-    fs::File,
-    io::{Read, Write},
+    fs::{self, File},
+    io::{self, Write},
+    os::unix::fs::PermissionsExt,
+    path::Path,
 };
 use switchboard_account_contracts::{
     MAX_SKILL_BUNDLE_BYTES, MAX_WORKSPACE_SKILL_FILES, MAX_WORKSPACE_SKILLS, WorkspaceSkillFile,
     WorkspaceSkillSpec,
 };
 
-pub(super) fn kind(parent: &File, name: &str) -> Result<Option<FileType>, Error> {
-    match fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) => Ok(Some(FileType::from_raw_mode(stat.st_mode))),
-        Err(rustix::io::Errno::NOENT) => Ok(None),
-        Err(_) => Err(Error::UnsafeTree),
+pub(super) fn replace_directory(
+    destination: &Path,
+    build: impl FnOnce(&Path) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let parent = destination.parent().ok_or(Error::UnsafeTree)?;
+    fs::create_dir_all(parent)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".workspace-stage-")
+        .tempdir_in(parent)?;
+    let next = staging.path().join("ready");
+    fs::create_dir(&next)?;
+    build(&next)?;
+    File::open(&next)?.sync_all()?;
+    match fs::symlink_metadata(destination) {
+        Ok(_) => {
+            #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+            rustix::fs::renameat_with(
+                rustix::fs::CWD,
+                &next,
+                rustix::fs::CWD,
+                destination,
+                rustix::fs::RenameFlags::EXCHANGE,
+            )?;
+            #[cfg(not(any(
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "android"
+            )))]
+            return Err(Error::Io(io::ErrorKind::Unsupported.into()));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => fs::rename(next, destination)?,
+        Err(err) => return Err(err.into()),
+    }
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+fn mode(content: &str) -> u32 {
+    if content.starts_with("#!") {
+        0o755
+    } else {
+        0o644
     }
 }
 
-fn entries(dir: &File) -> Result<Vec<String>, Error> {
+pub(super) fn write_skill(dir: &Path, skill: &WorkspaceSkillSpec) -> Result<(), Error> {
+    for file in &skill.relative_files {
+        let path = dir.join(&file.path);
+        fs::create_dir_all(path.parent().ok_or(Error::UnsafeTree)?)?;
+        let mut output = File::create_new(path)?;
+        output.write_all(file.content.as_bytes())?;
+        output.set_permissions(fs::Permissions::from_mode(mode(&file.content)))?;
+        output.sync_all()?;
+    }
+    Ok(())
+}
+
+pub(super) fn write_skills(dir: &Path, skills: &[WorkspaceSkillSpec]) -> Result<(), Error> {
+    fs::create_dir_all(dir)?;
+    for skill in skills {
+        write_skill(&dir.join(&skill.name), skill)?;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Budget {
+    remaining: usize,
+    files: usize,
+}
+
+fn entries(dir: &Path) -> Result<Vec<String>, Error> {
     let mut names = Vec::new();
-    for entry in fs::Dir::read_from(dir)? {
-        let entry = entry?;
-        let name = entry.file_name().to_str().map_err(|_| Error::UnsafeTree)?;
-        if name != "." && name != ".." {
-            if names.len() >= MAX_WORKSPACE_SKILL_FILES {
-                return Err(Error::UnsafeTree);
-            }
-            names.push(name.to_owned());
+    for entry in fs::read_dir(dir)? {
+        names.push(
+            entry?
+                .file_name()
+                .into_string()
+                .map_err(|_| Error::UnsafeTree)?,
+        );
+        if names.len() > MAX_WORKSPACE_SKILL_FILES {
+            return Err(Error::UnsafeTree);
         }
     }
     names.sort_unstable();
     Ok(names)
 }
 
-fn checked_file(parent: &File, name: &str) -> Result<File, Error> {
-    let file = File::from(fs::openat(
-        parent,
-        name,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    )?);
-    verify_file(&file)?;
-    Ok(file)
-}
-
-#[derive(Default)]
-struct Readback {
-    skills: Vec<WorkspaceSkillSpec>,
-    bytes: usize,
-    files: usize,
-    invalid: bool,
-}
-impl Readback {
-    fn read_file(&mut self, parent: &File, name: &str, path: String) -> Result<(), Error> {
-        let file = checked_file(parent, name)?;
-        self.files += 1;
-        let remaining = MAX_SKILL_BUNDLE_BYTES.saturating_sub(self.bytes + path.len());
-        if self.files > MAX_WORKSPACE_SKILL_FILES || file.metadata()?.len() > remaining as u64 {
-            return Err(Error::UnsafeTree);
-        }
-        let mut bytes = Vec::new();
-        file.take(remaining as u64 + 1).read_to_end(&mut bytes)?;
-        if bytes.len() > remaining {
-            return Err(Error::UnsafeTree);
-        }
-        self.bytes += bytes.len() + path.len();
-        if let (Some(skill), Ok(content)) = (self.skills.last_mut(), String::from_utf8(bytes)) {
-            skill
-                .relative_files
-                .push(WorkspaceSkillFile { path, content });
-        } else {
-            self.invalid = true;
-        }
-        Ok(())
+fn read_files(
+    root: &Path,
+    relative: &Path,
+    budget: &mut Budget,
+    files: &mut Vec<WorkspaceSkillFile>,
+) -> Result<(), Error> {
+    let names = entries(&root.join(relative))?;
+    if names.is_empty() {
+        return Err(Error::UnsafeTree);
     }
-
-    fn read_directory(&mut self, dir: &File, prefix: &str) -> Result<(), Error> {
-        let names = entries(dir)?;
-        if names.is_empty() {
-            self.invalid = true;
+    for name in names {
+        let path = relative.join(name);
+        let text = path.to_str().ok_or(Error::UnsafeTree)?;
+        if text.len() > 512 {
+            return Err(Error::UnsafeTree);
         }
-        for name in names {
-            let path = format!("{prefix}{name}");
-            if path.len() > 512 {
+        let full = root.join(&path);
+        let meta = fs::symlink_metadata(&full)?;
+        if meta.is_dir() {
+            read_files(root, &path, budget, files)?;
+        } else {
+            budget.files += 1;
+            if !meta.is_file()
+                || budget.files > MAX_WORKSPACE_SKILL_FILES
+                || meta.len() > budget.remaining as u64
+            {
                 return Err(Error::UnsafeTree);
             }
-            match kind(dir, &name)? {
-                Some(FileType::Directory) => {
-                    self.read_directory(&child(dir, &name)?, &format!("{path}/"))?
-                }
-                Some(FileType::RegularFile) => self.read_file(dir, &name, path)?,
-                _ => return Err(Error::UnsafeTree),
-            }
-        }
-        Ok(())
-    }
-}
-
-pub(super) fn read_digest(dir: &File) -> Result<Option<String>, Error> {
-    let mut tree = Readback::default();
-    for name in entries(dir)? {
-        match kind(dir, &name)? {
-            Some(FileType::Directory) => {
-                if tree.skills.len() >= MAX_WORKSPACE_SKILLS {
-                    return Err(Error::UnsafeTree);
-                }
-                let skill = child(dir, &name)?;
-                tree.skills.push(WorkspaceSkillSpec {
-                    name,
-                    relative_files: Vec::new(),
-                });
-                tree.read_directory(&skill, "")?;
-            }
-            Some(FileType::RegularFile) => {
-                checked_file(dir, &name)?;
-                tree.invalid = true;
-            }
-            _ => return Err(Error::UnsafeTree),
+            let content = fs::read_to_string(full)?;
+            budget.remaining = budget
+                .remaining
+                .checked_sub(text.len() + content.len())
+                .ok_or(Error::UnsafeTree)?;
+            files.push(WorkspaceSkillFile {
+                path: text.to_owned(),
+                content,
+            });
         }
     }
-    if tree.invalid {
-        return Ok(None);
-    }
-    match workspace_skill_bundle_digest(&tree.skills) {
-        Ok(digest) => Ok(Some(digest)),
-        Err(Error::InvalidBundle(_)) => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-pub(super) type Step<'a> = dyn FnMut() -> Result<(), Error> + 'a;
-
-pub(super) fn create_dir(parent: &File, name: &str, step: &mut Step<'_>) -> Result<File, Error> {
-    fs::mkdirat(parent, name, Mode::from_raw_mode(0o700))?;
-    step()?;
-    child(parent, name)
-}
-
-fn write_file(dir: &File, path: &str, bytes: &[u8], step: &mut Step<'_>) -> Result<(), Error> {
-    if let Some((first, rest)) = path.split_once('/') {
-        let next = if kind(dir, first)?.is_some() {
-            child(dir, first)?
-        } else {
-            create_dir(dir, first, step)?
-        };
-        write_file(&next, rest, bytes, step)?;
-        next.sync_all()?;
-        return Ok(());
-    }
-    let flags = OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-    let mut file = File::from(fs::openat(dir, path, flags, Mode::from_raw_mode(0o600))?);
-    step()?;
-    verify_file(&file)?;
-    file.write_all(bytes)?;
-    step()?;
-    file.sync_all()?;
-    verify_file(&file)
-}
-
-pub(super) fn stage(
-    dir: &File,
-    skills: &[WorkspaceSkillSpec],
-    step: &mut Step<'_>,
-) -> Result<(), Error> {
-    for skill in skills {
-        let folder = create_dir(dir, &skill.name, step)?;
-        for file in &skill.relative_files {
-            write_file(&folder, &file.path, file.content.as_bytes(), step)?;
-        }
-        folder.sync_all()?;
-    }
-    dir.sync_all()?;
     Ok(())
 }
 
-pub(super) fn remove_tree(
-    parent: &File,
-    name: &str,
-    depth: usize,
-    step: &mut Step<'_>,
-) -> Result<(), Error> {
-    if depth > 258 {
-        return Err(Error::UnsafeTree);
-    }
-    let dir = child(parent, name)?;
-    for entry in entries(&dir)? {
-        match kind(&dir, &entry)? {
-            Some(FileType::Directory) => remove_tree(&dir, &entry, depth + 1, step)?,
-            Some(FileType::RegularFile) => {
-                checked_file(&dir, &entry)?;
-                fs::unlinkat(&dir, &entry, AtFlags::empty())?;
-                step()?;
-            }
-            _ => return Err(Error::UnsafeTree),
+pub(super) fn read_skills(root: &Path) -> Result<Vec<WorkspaceSkillSpec>, Error> {
+    let mut budget = Budget {
+        remaining: MAX_SKILL_BUNDLE_BYTES,
+        files: 0,
+    };
+    let mut skills = Vec::new();
+    for name in entries(root)? {
+        let path = root.join(&name);
+        if !fs::symlink_metadata(&path)?.is_dir() || skills.len() >= MAX_WORKSPACE_SKILLS {
+            return Err(Error::UnsafeTree);
         }
+        let mut relative_files = Vec::new();
+        read_files(&path, Path::new(""), &mut budget, &mut relative_files)?;
+        skills.push(WorkspaceSkillSpec {
+            name,
+            relative_files,
+        });
     }
-    dir.sync_all()?;
-    fs::unlinkat(parent, name, AtFlags::REMOVEDIR)?;
-    step()
+    Ok(skills)
+}
+
+/// Check the desired executable bits independently from the canonical digest.
+pub(super) fn matches_skill(dir: &Path, skill: &WorkspaceSkillSpec) -> bool {
+    let mut files = Vec::new();
+    let mut budget = Budget {
+        remaining: skill
+            .relative_files
+            .iter()
+            .map(|file| file.path.len() + file.content.len())
+            .sum(),
+        files: 0,
+    };
+    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+        || read_files(dir, Path::new(""), &mut budget, &mut files).is_err()
+    {
+        return false;
+    }
+    let mut wanted = skill.relative_files.iter().collect::<Vec<_>>();
+    wanted.sort_unstable_by_key(|file| &file.path);
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    files.iter().eq(wanted)
+        && files.iter().all(|file| {
+            fs::metadata(dir.join(&file.path))
+                .is_ok_and(|m| m.permissions().mode() & 0o777 == mode(&file.content))
+        })
+}
+
+pub(super) fn matches_tree(dir: &Path, skills: &[WorkspaceSkillSpec]) -> bool {
+    fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir())
+        && entries(dir).is_ok_and(|items| items.len() == skills.len())
+        && skills
+            .iter()
+            .all(|skill| matches_skill(&dir.join(&skill.name), skill))
 }

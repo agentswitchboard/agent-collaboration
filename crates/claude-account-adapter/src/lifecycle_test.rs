@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ClaudeCredentialSource, launch_spec::build_launch_spec, test_fixtures::manual_clock};
+use crate::{ClaudeLaunchAuth, launch_spec::build_launch_spec, test_fixtures::manual_clock};
 use hegel::generators as gs;
 use reach_test_support::ReachTracker;
 use std::path::PathBuf;
@@ -24,14 +24,7 @@ fn session(home: &ClaudeProfileHome, name: &str) -> SessionRef {
 }
 
 fn build(home: &ClaudeProfileHome, epoch: DoorEpoch, mode: LaunchMode) -> ClaudeLaunchSpec {
-    build_launch_spec(
-        home,
-        epoch,
-        mode,
-        ClaudeCredentialSource::PersonalLogin,
-        Vec::new(),
-    )
-    .unwrap()
+    build_launch_spec(home, epoch, mode, ClaudeLaunchAuth::OAuth).unwrap()
 }
 
 /// An independent model: a pin is usable only in the generation where attach or

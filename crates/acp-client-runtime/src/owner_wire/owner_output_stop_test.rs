@@ -190,6 +190,7 @@ async fn stopped_writer_settles_each_queued_frame_once_as_unsent() {
     }
     let setup = || OwnerSessionOpenSetup {
         cwd: "/".into(),
+        workspace_plugin_paths: Vec::new(),
         work_roots: Default::default(),
         scratch_folder: None,
         mcp_session_auth: None,

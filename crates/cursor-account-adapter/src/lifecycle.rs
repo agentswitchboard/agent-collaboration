@@ -1,6 +1,4 @@
-use crate::{
-    CursorAdapterError as Error, CursorLaunchSpec, CursorProfileHome, launch_spec::check_expiry,
-};
+use crate::{CursorAdapterError as Error, CursorLaunchSpec, CursorProfileHome};
 use router_clock::RuntimeClock;
 use state_machine_core::StateMachine;
 use std::{
@@ -193,9 +191,6 @@ impl CursorDoorLifecycleOwner {
         Ok(())
     }
     pub(crate) fn confirm_runtime(&mut self, spec: &CursorLaunchSpec) -> Result<(), Error> {
-        if let Some(expires) = spec.expires_at_ms {
-            check_expiry(self.now(), expires)?;
-        }
         let door = self
             .doors
             .get_mut(&spec.profile_id())

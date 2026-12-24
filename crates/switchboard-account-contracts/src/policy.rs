@@ -23,7 +23,7 @@ pub enum ProfileIneligibilityReason {
     RateLimitReached,
     BucketExhausted,
     CooldownActive,
-    PersonalCrossPersonForbidden,
+    OwnerMismatch,
     BelowWeeklyQuotaFloor,
     CreditsBlockedByPolicy,
     HarnessMismatch,
@@ -32,13 +32,11 @@ pub enum ProfileIneligibilityReason {
 
 pub const WEEKLY_QUOTA_FLOOR_CUSHION_BPS: u16 = 300;
 
-/// A pool contains exactly one credential ownership class.
-pub type EligibilityScope = crate::CredentialClass;
 #[derive(
     Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub struct ExhaustionScope {
     pub machine_id: workspace_ids::MachineId,
     pub harness: crate::AccountHarnessKind,
-    pub eligibility: EligibilityScope,
+    pub owner_person_id: crate::PersonId,
 }

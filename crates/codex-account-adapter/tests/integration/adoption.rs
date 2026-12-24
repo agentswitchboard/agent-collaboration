@@ -5,7 +5,11 @@ use codex_account_adapter::{
     wire::{CentralProfileSnapshot, CodexWireNotification},
 };
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::symlink, path::PathBuf};
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::PathBuf,
+};
 use vendor_protocol::codex::PlanType;
 
 fn auth_document(account: &str, token: &str) -> String {
@@ -91,6 +95,7 @@ async fn adoption_requires_a_matching_cached_token_after_rotation() {
         ),
     ] {
         fs::write(&path, auth_document("workspace", "original")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         let mut rpc = Reload {
             path: path.clone(),
             account,
@@ -119,6 +124,7 @@ fn fingerprint_refuses_links_invalid_and_oversized_input_and_redacts_debug() {
     let path = root.join("auth.json");
     let link = root.join("link");
     fs::write(&path, auth_document("workspace", "sensitive-fixture")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(
         format!("{:?}", read_auth_file_fingerprint(&path).unwrap()),
         "AuthFileFingerprint([redacted])"
@@ -135,6 +141,7 @@ fn fingerprint_refuses_links_invalid_and_oversized_input_and_redacts_debug() {
         auth_document("a", &"x".repeat(1024 * 1024)),
     ] {
         fs::write(&other, bad).unwrap();
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o600)).unwrap();
         assert!(read_auth_file_fingerprint(&other).is_err());
     }
 }

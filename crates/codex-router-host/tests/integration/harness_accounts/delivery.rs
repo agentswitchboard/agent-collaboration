@@ -148,13 +148,14 @@ async fn scoped_exhaustion_notifies_each_parent_once_and_rearms_on_restart_and_r
     let runtime = f.runtime(dispatch()).await;
     let ctrl = runtime.controller();
     for id in [3, 4] {
-        ctrl.store().save_profile(&f.profile(id)).await.unwrap();
+        let mut profile = f.profile(id);
+        if id == 4 {
+            profile.auth_method = HarnessAuthMethod::ApiKey;
+        }
+        ctrl.store().save_profile(&profile).await.unwrap();
     }
     let mut other = f.profile(5);
-    let other_owner = String::from(key(6)).parse().unwrap();
-    other.credential = CredentialClass::Personal {
-        owner_person_id: other_owner,
-    };
+    other.owner_person_id = String::from(key(6)).parse().unwrap();
     ctrl.store().save_profile(&other).await.unwrap();
     for session in &sessions {
         f.pins.pin_if_absent(session, a).await.unwrap();

@@ -127,6 +127,19 @@ fn generated_ceremonies_spend_at_most_one_claim_across_reopen() {
                                 reason: MachineOnboardingRefusal::CeremonyNotReady {}
                             }
                         );
+                        let calls = f.mac.calls.load(Ordering::SeqCst);
+                        assert_eq!(
+                            f.onboard(cancel(&ceremony)).await,
+                            Answer::Refused {
+                                reason: MachineOnboardingRefusal::CeremonyNotReady {}
+                            }
+                        );
+                        assert_eq!(f.mac.calls.load(Ordering::SeqCst), calls);
+                        assert_eq!(
+                            state(f.onboard(status(&ceremony)).await),
+                            State::EnvelopeRelayed
+                        );
+                        reached.hit("cancel-after-relay");
                         settle(&f, &ceremony).await;
                         reached.hit("expiry-1");
                         State::Completed
@@ -155,7 +168,14 @@ fn generated_ceremonies_spend_at_most_one_claim_across_reopen() {
     reached.check(
         "P19",
         &[
-            "cancel", "lost", "restart", "offline", "expiry", "expiry-1", "expiry+1",
+            "cancel",
+            "cancel-after-relay",
+            "lost",
+            "restart",
+            "offline",
+            "expiry",
+            "expiry-1",
+            "expiry+1",
         ],
     );
     rt.block_on(f.close());
@@ -194,6 +214,41 @@ async fn settle(f: &Fixture, ceremony: &CeremonyIdWire) {
             .await,
         SettleMachineOnboardingCeremonyReply::Accepted {}
     );
+}
+
+#[tokio::test]
+async fn ceremony_refuses_zero_and_caps_the_stored_deadline_at_fifteen_minutes() {
+    let f = Fixture::ready().await;
+    let request = |seconds| {
+        let mut op = begin();
+        let MachineOnboardingOp::Begin {
+            expires_in_seconds, ..
+        } = &mut op
+        else {
+            panic!()
+        };
+        *expires_in_seconds = Some(seconds);
+        op
+    };
+    assert_eq!(
+        f.onboard(request(0)).await,
+        Answer::Refused {
+            reason: MachineOnboardingRefusal::CeremonyExpired {}
+        }
+    );
+    let answer = f.onboard(request(86_400)).await;
+    let Answer::Status { expires_at_ms, .. } = &answer else {
+        panic!("missing status")
+    };
+    assert_eq!(expires_at_ms.0, NOW + 900_000);
+    assert_eq!(
+        f.scalar("SELECT expires_at_ms FROM machine_onboarding_ceremonies")
+            .await,
+        NOW + 900_000
+    );
+    let ceremony = started(answer);
+    assert_eq!(state(f.onboard(cancel(&ceremony)).await), State::Cancelled);
+    f.close().await;
 }
 
 #[tokio::test]

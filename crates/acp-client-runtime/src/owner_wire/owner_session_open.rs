@@ -198,8 +198,7 @@ impl OpenFrame {
                 #[cfg(feature = "test-observation")]
                 let created_handoff_fault = self.created_handoff_fault;
                 let folders = crate::session_start_folders::session_start_folders(
-                    setup.scratch_folder.as_deref(),
-                    &setup.work_roots,
+                    &setup,
                     config.behavior.as_ref(),
                     config.capabilities.supports_additional_directories,
                 );
@@ -282,8 +281,7 @@ impl OpenFrame {
                 setup,
             } => {
                 let folders = crate::session_start_folders::session_start_folders(
-                    setup.scratch_folder.as_deref(),
-                    &setup.work_roots,
+                    &setup,
                     config.behavior.as_ref(),
                     config.capabilities.supports_additional_directories,
                 );

@@ -27,6 +27,7 @@ async fn measured(
     sql: &'static str,
     args: &[Value],
     size: usize,
+    snapshots: Option<&[(String, String)]>,
 ) -> usize {
     let mut plan = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")));
     let mut run = sqlx::query(sql);
@@ -43,13 +44,25 @@ async fn measured(
     if detail.is_empty() {
         eprintln!("{name} {size} EQP [] (VALUES write)")
     }
-    for row in detail {
+    for row in &detail {
         eprintln!(
             "{name} {size} EQP {} {} {} {}",
             row.get::<i64, _>(0),
             row.get::<i64, _>(1),
             row.get::<i64, _>(2),
             row.get::<String, _>(3)
+        );
+    }
+    if snapshots.is_some() {
+        let plan: Vec<_> = detail.iter().map(|row| row.get::<&str, _>(3)).collect();
+        assert!(
+            plan.iter().all(|step| !step.starts_with("SCAN ")),
+            "{name}: {plan:?}"
+        );
+        assert!(
+            plan.iter().any(|step| step.starts_with("SEARCH s ")
+                && step.contains("idx_machine_harness_snapshots_org_owner")),
+            "{name}: {plan:?}"
         );
     }
     let count = Arc::new(AtomicUsize::new(0));
@@ -65,7 +78,13 @@ async fn measured(
     db.lock_handle().await.unwrap().remove_progress_handler();
     let count = count.load(Ordering::Relaxed);
     eprintln!("{name} {size} rows={} instructions={count}", rows.len());
-    if sql.starts_with("SELECT") {
+    if let Some(expected) = snapshots {
+        let actual: Vec<(String, String)> = rows
+            .iter()
+            .map(|row| (row.get("machine_id"), row.get("harness")))
+            .collect();
+        assert_eq!(actual, expected, "{name}");
+    } else if sql.starts_with("SELECT") {
         assert_eq!(rows.len(), usize::from(!name.ends_with("miss")), "{name}")
     } else {
         assert_eq!(
@@ -85,15 +104,18 @@ async fn measure(size: usize) -> BTreeMap<&'static str, usize> {
     let mut c = f.db("central").await;
     let mut w = SqliteConnection::connect("sqlite::memory:").await.unwrap();
     workspace_migrator().run(&mut w).await.unwrap();
+    // Exercise both sides of the caller's machine (019f...) so an early hit
+    // cannot hide a walk of earlier history or a scan beyond the cursor.
     let ids = format!(
-        "CREATE TEMP TABLE ids AS WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<{size}) SELECT printf('018f0000-0000-7000-8000-%012x',x) AS id FROM n;"
+        "CREATE TEMP TABLE ids AS WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<{size})
+         SELECT printf('%s0000-0000-7000-8000-%012x', CASE WHEN x%2=1 THEN '018f' ELSE '01af' END, (x+1)/2) AS id FROM n;"
     );
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("{ids}
       INSERT INTO login_machines(machine_id,label,state,enrollment_generation,created_at,updated_at) SELECT id,'Mac','enrolled',1,'t','t' FROM ids;
       INSERT INTO login_machine_approvals(approval_id,request_id,machine_id,label,allowed_workspaces,state,approved_by_person_id,permission_checked,base_generation,code_expires_at,created_at,updated_at) SELECT id,id,id,'Mac','[]','enrolled',id,'allow',0,'t','t','t' FROM ids;
       INSERT INTO login_machine_allowances(allowance_id,machine_id,workspace_id,state,change_request_id,change_origin,created_at,updated_at) SELECT id,id,'{}','withdrawn',id,'test','t','t' FROM ids;
       INSERT INTO machine_handoff_keys SELECT id,'{}',id,id,'k','p','t','t' FROM ids;
-      INSERT INTO machine_harness_snapshots SELECT id,'{}',id,id,id,'codex','personal:'||id,id,1,1,'{{}}','t','t' FROM ids;
+      INSERT INTO machine_harness_snapshots SELECT id,'{}',id,id,id,'codex',id,1,1,'{{}}','t','t' FROM ids;
       INSERT INTO machine_onboarding_ceremonies(ceremony_id,organization_id,machine_id,enrollment_id,owner_person_id,harness,method,profile_label,state,expires_at_ms,created_at,updated_at) SELECT id,'{}',id,id,id,'codex','setup_token','x','pending_challenge',1,'t','t' FROM ids;",id(6),id(1),id(1),id(1)))).execute(&mut c).await.unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("{ids}
       INSERT INTO workspace_extension_bundles SELECT id,id,1,'digest','{{}}',id,'t','t' FROM ids;
@@ -104,7 +126,15 @@ async fn measure(size: usize) -> BTreeMap<&'static str, usize> {
             let values = json!($args);
             counts.insert(
                 $name,
-                measured(&mut $db, $name, $sql, values.as_array().unwrap(), size).await,
+                measured(
+                    &mut $db,
+                    $name,
+                    $sql,
+                    values.as_array().unwrap(),
+                    size,
+                    None,
+                )
+                .await,
             );
         }};
     }
@@ -125,7 +155,6 @@ async fn measure(size: usize) -> BTreeMap<&'static str, usize> {
     );
     check!(c, "key", central!("read_key"), [id(1), id(2), id(3)]);
     check!(c, "key-miss", central!("read_key"), [id(1), id(2), id(44)]);
-    let scope = format!("personal:{}", id(5));
     check!(
         c,
         "publish",
@@ -137,7 +166,6 @@ async fn measure(size: usize) -> BTreeMap<&'static str, usize> {
             id(3),
             id(4),
             "codex",
-            scope,
             id(5),
             1,
             1,
@@ -149,36 +177,35 @@ async fn measure(size: usize) -> BTreeMap<&'static str, usize> {
         c,
         "first",
         central!("page_snapshots"),
-        [id(1), "", "", "", "", "", id(5), 0, 11]
+        [id(1), "", "", id(5), "", 11]
     );
     check!(
         c,
         "cursor",
         central!("page_snapshots"),
-        [id(1), id(1), "codex", scope, "", "", id(5), 0, 11]
+        [id(1), id(1), "codex", id(5), "", 11]
     );
     check!(
         c,
         "usage-first",
         central!("page_workspace_usage"),
-        [id(1), "", "", "", id(6), id(5), 11]
+        [id(1), "", "", id(5), id(6), 11]
     );
     check!(
         c,
         "usage-cursor",
         central!("page_workspace_usage"),
-        [id(1), id(1), "codex", scope, id(6), id(5), 11]
+        [id(1), id(1), "codex", id(5), id(6), 11]
     );
     // Other workspaces in the same organization can have many active Macs.
     // A machine-first index must not hide a linear walk of their allowances.
     sqlx::query("INSERT INTO directory_workspaces(workspace_id,name,state,created_at,updated_at) VALUES (?,'Elsewhere','active','t','t')").bind(id(7)).execute(&mut c).await.unwrap();
     sqlx::query("UPDATE login_machine_allowances SET state='active', workspace_id=? WHERE state='withdrawn'").bind(id(7)).execute(&mut c).await.unwrap();
-    sqlx::query("UPDATE machine_harness_snapshots SET owner_person_id=NULL,scope_key='org_commercial:'||organization_id WHERE machine_id<>?").bind(id(2)).execute(&mut c).await.unwrap();
     check!(
         c,
         "usage-other-workspaces",
         central!("page_workspace_usage"),
-        [id(1), "", "", "", id(6), id(5), 11]
+        [id(1), "", "", id(5), id(6), 11]
     );
     check!(
         c,
@@ -188,12 +215,50 @@ async fn measure(size: usize) -> BTreeMap<&'static str, usize> {
             id(1),
             "017f0000-0000-7000-8000-000000000001",
             "codex",
-            scope,
-            id(6),
             id(5),
+            id(6),
             11
         ]
     );
+    // Even when every unrelated Mac is allowed in this workspace, its
+    // snapshots belong only to the enrolled owner.
+    sqlx::query("UPDATE login_machine_allowances SET workspace_id=? WHERE workspace_id=?")
+        .bind(id(6))
+        .bind(id(7))
+        .execute(&mut c)
+        .await
+        .unwrap();
+    check!(
+        c,
+        "usage-same-workspace",
+        central!("page_workspace_usage"),
+        [id(1), "", "", id(5), id(6), 11]
+    );
+    check!(
+        c,
+        "usage-same-workspace-cursor",
+        central!("page_workspace_usage"),
+        [id(1), id(1), "codex", id(5), id(6), 11]
+    );
+    check!(
+        c,
+        "publish-second-harness",
+        central!("publish_snapshot"),
+        [
+            id(46),
+            id(1),
+            id(2),
+            id(3),
+            id(4),
+            "claude",
+            id(5),
+            1,
+            1,
+            "{}",
+            "t"
+        ]
+    );
+    measure_owner_pages(&mut c, size, &mut counts).await;
     check!(
         c,
         "begin",
@@ -296,6 +361,90 @@ async fn measure(size: usize) -> BTreeMap<&'static str, usize> {
     );
     f.close().await;
     counts
+}
+
+async fn measure_owner_pages(
+    db: &mut SqliteConnection,
+    size: usize,
+    counts: &mut BTreeMap<&'static str, usize>,
+) {
+    let own = [(id(2), "claude".to_owned()), (id(2), "codex".to_owned())];
+    // Admin authority does not widen snapshot visibility. Give the admin
+    // their own enrolled Mac so both cursor pages must return a real row.
+    sqlx::query("INSERT INTO login_machines(machine_id,label,state,enrollment_generation,created_at,updated_at) VALUES (?,'Mac','enrolled',1,'t','t')")
+        .bind(id(90)).execute(&mut *db).await.unwrap();
+    sqlx::query("INSERT INTO login_machine_approvals(approval_id,request_id,machine_id,label,allowed_workspaces,state,approved_by_person_id,permission_checked,base_generation,code_expires_at,created_at,updated_at) VALUES (?,?,?,'Mac','[]','enrolled',?,'allow',0,'t','t','t')")
+        .bind(id(91)).bind(id(92)).bind(id(90)).bind(id(9)).execute(&mut *db).await.unwrap();
+    for (key, harness) in [(93, "claude"), (94, "codex")] {
+        sqlx::query(central!("publish_snapshot"))
+            .bind(id(key))
+            .bind(id(1))
+            .bind(id(90))
+            .bind(id(91))
+            .bind(id(95))
+            .bind(harness)
+            .bind(id(9))
+            .bind(1)
+            .bind(1)
+            .bind("{}")
+            .bind("t")
+            .execute(&mut *db)
+            .await
+            .unwrap();
+    }
+    let admin = [(id(90), "claude".to_owned()), (id(90), "codex".to_owned())];
+    for (person, machine, expected, names) in [
+        (
+            5,
+            2,
+            own,
+            [
+                "member-first",
+                "member-cursor",
+                "member-named-first",
+                "member-named-cursor",
+            ],
+        ),
+        (
+            9,
+            90,
+            admin,
+            [
+                "admin-first",
+                "admin-cursor",
+                "admin-named-first",
+                "admin-named-cursor",
+            ],
+        ),
+    ] {
+        for (offset, after, harness) in [(0, String::new(), ""), (1, id(machine), "claude")] {
+            for (name, sql, args) in [
+                (
+                    names[offset],
+                    central!("page_snapshots"),
+                    json!([id(1), after, harness, id(person), "", 11]),
+                ),
+                (
+                    names[2 + offset],
+                    central!("page_snapshots_by_machine"),
+                    json!([id(1), after, harness, id(person), id(machine), "", 11]),
+                ),
+            ] {
+                counts.insert(
+                    name,
+                    measured(
+                        db,
+                        name,
+                        sql,
+                        args.as_array().unwrap(),
+                        size,
+                        Some(&expected[offset..]),
+                    )
+                    .await,
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]

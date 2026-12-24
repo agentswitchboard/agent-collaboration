@@ -2,10 +2,7 @@
 use crate::{
     AntigravityAdapterError as Error, AntigravityClock,
     clock::within,
-    launch_spec::{
-        AGY_FORCE_FILE_TOKEN_STORAGE_ENV, HOME_ENV, LAUNCH_ENV_ALLOWLIST, is_stripped_variable,
-        validate_credentials,
-    },
+    launch_spec::{AGY_FORCE_FILE_TOKEN_STORAGE_ENV, GEMINI_API_KEY_ENV, provider_environment},
     parse_agy_login_status, parse_agy_usage_json,
 };
 use std::{
@@ -16,41 +13,32 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use switchboard_account_contracts::{ProfileQuotaHealth, ProjectionReport};
-use zeroize::Zeroizing;
+use switchboard_account_contracts::ProfileQuotaHealth;
+use switchboard_credential_custody::HarnessToken;
 
 pub type AntigravityCliFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>;
 
-/// Every call names the isolated home. `extra_env` carries only profile credentials (a
-/// sealed Gemini API key or a commercial lease), never ambient values.
+/// Non-interactive probes accept only the profile's own key or OAuth login.
 pub trait AntigravityCliPort: Send + Sync {
     /// `Ok(Some(id))` when signed in through Google OAuth, `Ok(None)` when signed out.
     fn probe_auth_status<'a>(
         &'a self,
-        profile_home: &'a Path,
-        extra_env: &'a [(String, Zeroizing<String>)],
+        gemini_dir: &'a Path,
+        api_key: Option<&'a HarnessToken>,
     ) -> AntigravityCliFuture<'a, Option<String>>;
     fn probe_quota<'a>(
         &'a self,
-        profile_home: &'a Path,
-        extra_env: &'a [(String, Zeroizing<String>)],
+        gemini_dir: &'a Path,
+        api_key: Option<&'a HarnessToken>,
         observed_at_ms: i64,
     ) -> AntigravityCliFuture<'a, ProfileQuotaHealth>;
-    fn project_extensions<'a>(
-        &'a self,
-        profile_home: &'a Path,
-        revision: u64,
-        digest: &'a str,
-    ) -> AntigravityCliFuture<'a, ProjectionReport>;
 }
 
-/// Runs the installed `agy` with a cleared environment: the allowlisted ambient values
-/// the Host captured, the profile's credentials, then the pinned home and file token storage.
 pub struct NativeAntigravityCli {
     executable: std::sync::OnceLock<PathBuf>,
     clock: Arc<dyn AntigravityClock>,
     timeout: Duration,
-    ambient: Vec<(String, String)>,
+    ambient: zeroize::Zeroizing<Vec<(String, String)>>,
 }
 
 /// The CLI exits 1 with this text on stderr when the profile is signed out.
@@ -79,7 +67,7 @@ impl NativeAntigravityCli {
             executable: std::sync::OnceLock::new(),
             clock,
             timeout,
-            ambient: crate::filter_launch_allowlist(ambient),
+            ambient: zeroize::Zeroizing::new(provider_environment(ambient).into_iter().collect()),
         }
     }
 
@@ -96,11 +84,11 @@ impl NativeAntigravityCli {
 
     fn command(
         &self,
-        profile_home: &Path,
-        extra_env: &[(String, Zeroizing<String>)],
+        gemini_dir: &Path,
+        api_key: Option<&HarnessToken>,
         arguments: &[&str],
     ) -> Result<tokio::process::Command, Error> {
-        if !profile_home.is_absolute() {
+        if !gemini_dir.is_absolute() {
             return Err(Error::InvalidProfileDirectory {
                 reason: "profile home must be absolute",
             });
@@ -109,34 +97,33 @@ impl NativeAntigravityCli {
             tokio::process::Command::new(self.executable.get().ok_or(Error::CliUnavailable)?);
         command
             .args(arguments)
+            .arg("--gemini-dir")
+            .arg(gemini_dir)
+            .args(["--app-data-dir", "app-data"])
             .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        for (name, value) in &self.ambient {
-            if LAUNCH_ENV_ALLOWLIST.contains(&name.as_str()) && !is_stripped_variable(name) {
-                command.env(name, value);
-            }
+        for (name, value) in self.ambient.iter() {
+            command.env(name, value);
         }
-        validate_credentials(extra_env)?;
-        for (name, value) in extra_env {
-            command.env(name, value.as_str());
+        if let Some(key) = api_key {
+            command.env(GEMINI_API_KEY_ENV, key.expose_secret());
+        } else {
+            command.env(AGY_FORCE_FILE_TOKEN_STORAGE_ENV, "1");
         }
-        command
-            .env(HOME_ENV, profile_home)
-            .env(AGY_FORCE_FILE_TOKEN_STORAGE_ENV, "1");
         Ok(command)
     }
 
     async fn run(
         &self,
-        profile_home: &Path,
-        extra_env: &[(String, Zeroizing<String>)],
+        gemini_dir: &Path,
+        api_key: Option<&HarnessToken>,
         arguments: &[&str],
     ) -> Result<Output, Error> {
         let child = self
-            .command(profile_home, extra_env, arguments)?
+            .command(gemini_dir, api_key, arguments)?
             .spawn()
             .map_err(|_| Error::CliUnavailable)?;
         // Dropping the future on timeout drops the child, which kills it.
@@ -173,12 +160,12 @@ fn login_status(output: &Output) -> Result<Option<String>, Error> {
 impl AntigravityCliPort for NativeAntigravityCli {
     fn probe_auth_status<'a>(
         &'a self,
-        profile_home: &'a Path,
-        extra_env: &'a [(String, Zeroizing<String>)],
+        gemini_dir: &'a Path,
+        api_key: Option<&'a HarnessToken>,
     ) -> AntigravityCliFuture<'a, Option<String>> {
         Box::pin(async move {
             let output = self
-                .run(profile_home, extra_env, &["login", "--status"])
+                .run(gemini_dir, api_key, &["login", "--status"])
                 .await?;
             login_status(&output)
         })
@@ -186,29 +173,17 @@ impl AntigravityCliPort for NativeAntigravityCli {
 
     fn probe_quota<'a>(
         &'a self,
-        profile_home: &'a Path,
-        extra_env: &'a [(String, Zeroizing<String>)],
+        gemini_dir: &'a Path,
+        api_key: Option<&'a HarnessToken>,
         observed_at_ms: i64,
     ) -> AntigravityCliFuture<'a, ProfileQuotaHealth> {
         Box::pin(async move {
-            let output = self
-                .run(profile_home, extra_env, &["usage", "--json"])
-                .await?;
+            let output = self.run(gemini_dir, api_key, &["usage", "--json"]).await?;
             if !output.status.success() || output.stdout.is_empty() {
                 return Err(Error::CliUnavailable);
             }
             parse_agy_usage_json(&output.stdout, observed_at_ms)
         })
-    }
-
-    /// `agy plugin` and `agy mcp` projection is not wired yet; the truthful answer is unsupported.
-    fn project_extensions<'a>(
-        &'a self,
-        _profile_home: &'a Path,
-        _revision: u64,
-        _digest: &'a str,
-    ) -> AntigravityCliFuture<'a, ProjectionReport> {
-        Box::pin(std::future::ready(Err(Error::ProjectionUnsupported)))
     }
 }
 

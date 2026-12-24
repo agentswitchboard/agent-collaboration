@@ -120,8 +120,6 @@ export type CreateOrganizationWorkspaceRefusal = { kind: "notPermitted" } | { ki
 
 export type CreateOrganizationWorkspaceResult = { result: "created"; workspace: OrganizationWorkspace } | { result: "refused"; reason: CreateOrganizationWorkspaceRefusal };
 
-export type CredentialClassWire = { kind: "personal"; ownerPersonId: PersonId } | { kind: "orgCommercial"; organizationId: OrganizationId };
-
 export type CreditBalanceWire = string;
 
 export type CreditUsagePolicyWire = "allow" | "disallow";
@@ -147,6 +145,8 @@ export type DeviceUserCode = string;
 export type EnrollmentId = RecordId;
 
 export type ExhaustionEpisodeStateWire = "available" | "opening" | "retryOpening" | "exhausted" | "closing";
+
+export type ExtensionDiscoveryStatusWire = "unchecked" | "matched" | "partial" | "failed";
 
 export type ExtensionProjectionStateWire = "unprojected" | "syncing" | "projected" | "drifted" | "failed";
 
@@ -198,9 +198,9 @@ export type HandoffNonce = string;
 
 export type HarnessAccountKindWire = "codex" | "claude" | "antigravity" | "grok" | "cursor";
 
-export type HarnessKind = "codex" | "claude" | "cursor" | "antigravity";
+export type HarnessAuthMethodWire = "oauth" | "setupToken" | "apiKey";
 
-export type HarnessScopeKey = string;
+export type HarnessKind = "codex" | "claude" | "cursor" | "antigravity";
 
 export type InvalidAnswer = { kind: "wrongKind" } | { kind: "unofferedOption"; optionId: OfferedOptionId } | { kind: "unofferedField"; fieldId: QuestionFieldId } | { kind: "missingRequiredField"; fieldId: QuestionFieldId } | { kind: "repeatedField"; fieldId: QuestionFieldId } | { kind: "wrongValueType"; fieldId: QuestionFieldId } | { kind: "repeatedSelection"; fieldId: QuestionFieldId; optionId: OfferedOptionId } | { kind: "wrongSelectionCount"; fieldId: QuestionFieldId };
 
@@ -403,7 +403,6 @@ export type MachineHandoffPublicKeyWire = {
 export type MachineHarnessSnapshotCursor = {
 	machineId: MachineId,
 	harness: HarnessAccountKindWire,
-	scopeKey: HarnessScopeKey,
 };
 
 export type MachineHarnessSnapshotWire = MachineHarnessSnapshotWire_Serialize | MachineHarnessSnapshotWire_Deserialize;
@@ -413,7 +412,6 @@ export type MachineHarnessSnapshotWire_Deserialize = {
 	enrollmentId: EnrollmentId,
 	routerRunId: RouterRunId,
 	harness: HarnessAccountKindWire,
-	scopeKey: HarnessScopeKey,
 	snapshotRevision: SnapshotRevision,
 	observedAtMs: UnixMillis,
 	handoffKey: MachineHandoffPublicKeyWire | null,
@@ -426,7 +424,6 @@ export type MachineHarnessSnapshotWire_Serialize = {
 	enrollmentId: EnrollmentId,
 	routerRunId: RouterRunId,
 	harness: HarnessAccountKindWire,
-	scopeKey: HarnessScopeKey,
 	snapshotRevision: SnapshotRevision,
 	observedAtMs: UnixMillis,
 	handoffKey: MachineHandoffPublicKeyWire | null,
@@ -462,12 +459,13 @@ export type MachineProfileStatusWire_Deserialize = {
 	principalSlotId: PrincipalSlotIdWire | null,
 	label: ProfileLabelWire,
 	harness: HarnessAccountKindWire,
-	credentialClass: CredentialClassWire,
+	ownerPersonId: PersonId,
+	authMethod: HarnessAuthMethodWire,
+	extensionDiscoveries: ProfileExtensionDiscoveryWire_Deserialize[],
 	adminStatus: ProfileAdminStatusWire,
 	healthState: AccountHealthStateWire,
 	principalState: PrincipalHealthStateWire,
 	runtimeState: ProfileRuntimeStateWire,
-	vaultLeaseState: VaultLeaseStateWire,
 	creditPolicy: CreditUsagePolicyWire,
 	creditsSummary: CreditsSummaryWire,
 	creditsBlockedByPolicy: boolean,
@@ -482,12 +480,13 @@ export type MachineProfileStatusWire_Serialize = {
 	principalSlotId: PrincipalSlotIdWire | null,
 	label: ProfileLabelWire,
 	harness: HarnessAccountKindWire,
-	credentialClass: CredentialClassWire,
+	ownerPersonId: PersonId,
+	authMethod: HarnessAuthMethodWire,
+	extensionDiscoveries: ProfileExtensionDiscoveryWire_Serialize[],
 	adminStatus: ProfileAdminStatusWire,
 	healthState: AccountHealthStateWire,
 	principalState: PrincipalHealthStateWire,
 	runtimeState: ProfileRuntimeStateWire,
-	vaultLeaseState: VaultLeaseStateWire,
 	creditPolicy: CreditUsagePolicyWire,
 	creditsSummary: CreditsSummaryWire,
 	creditsBlockedByPolicy: boolean,
@@ -608,9 +607,9 @@ export type OfferedOptions = OfferedOption[];
 
 export type OnboardingCeremonyStateWire = "pendingChallenge" | "challengeReady" | "envelopeRelayed" | "completed" | "cancelled" | "expired" | "failed" | "macOffline" | "unknownOutcome";
 
-export type OnboardingChallengeWire = { kind: "sealedMachineHandoff"; ceremonyId: CeremonyIdWire; machineId: MachineId; harness: HarnessAccountKindWire; kid: MachineKeyIdWire; method: OnboardingMethodWire; expiresAtMs: UnixMillis; algorithm: HandoffAlgorithmWire; ephemeralMlKem768EkB64: MlKemEncapsulationKey; mlDsa65SignatureB64: MlDsaSignature } | { kind: "signedDeviceCode"; ceremonyId: CeremonyIdWire; machineId: MachineId; harness: HarnessAccountKindWire; kid: MachineKeyIdWire; verificationUri: string; userCode: DeviceUserCode; expiresAtMs: UnixMillis; mlDsa65SignatureB64: MlDsaSignature } | { kind: "localCliInstruction"; commandHint: string } | { kind: "cloudVaultBind"; vaultAccountId: string };
+export type OnboardingChallengeWire = { kind: "sealedMachineHandoff"; ceremonyId: CeremonyIdWire; machineId: MachineId; harness: HarnessAccountKindWire; kid: MachineKeyIdWire; method: OnboardingMethodWire; expiresAtMs: UnixMillis; algorithm: HandoffAlgorithmWire; ephemeralMlKem768EkB64: MlKemEncapsulationKey; mlDsa65SignatureB64: MlDsaSignature } | { kind: "signedDeviceCode"; ceremonyId: CeremonyIdWire; machineId: MachineId; harness: HarnessAccountKindWire; kid: MachineKeyIdWire; verificationUri: string; userCode: DeviceUserCode; expiresAtMs: UnixMillis; mlDsa65SignatureB64: MlDsaSignature } | { kind: "localCliInstruction"; commandHint: string };
 
-export type OnboardingMethodWire = "deviceCode" | "browserCodePaste" | "setupToken" | "nativeApiKey" | "cloudVaultLease";
+export type OnboardingMethodWire = "deviceCode" | "browserCodePaste" | "setupToken" | "nativeApiKey";
 
 export type OptionEffect = "allow" | "decline" | "abort";
 
@@ -1034,7 +1033,33 @@ export type PrincipalSlotIdWire = string;
 
 export type ProfileAdminStatusWire = "enabled" | "draining" | "disabled" | "retired";
 
-export type ProfileIneligibilityReasonWire = "disabled" | "draining" | "retired" | "principalMismatch" | "signedOut" | "reauthRequired" | "authUnavailable" | "quotaUnavailable" | "ordinaryUsageDisallowed" | "spendControlReached" | "rateLimitReached" | "bucketExhausted" | "cooldownActive" | "personalCrossPersonForbidden" | "belowWeeklyQuotaFloor" | "creditsBlockedByPolicy" | "harnessMismatch" | "runtimeUnhealthy";
+export type ProfileExtensionDiscoveryWire = ProfileExtensionDiscoveryWire_Serialize | ProfileExtensionDiscoveryWire_Deserialize;
+
+export type ProfileExtensionDiscoveryWire_Deserialize = {
+	workspaceId: WorkspaceId,
+	bundleRevision: number,
+	writtenState: ExtensionProjectionStateWire,
+	discoveryStatus: ExtensionDiscoveryStatusWire,
+	expectedSkillNames: string[],
+	discoveredSkillNames: string[],
+	missingSkillNames: string[],
+	observedAtMs: UnixMillis | null,
+	errorCode: string | null,
+};
+
+export type ProfileExtensionDiscoveryWire_Serialize = {
+	workspaceId: WorkspaceId,
+	bundleRevision: number,
+	writtenState: ExtensionProjectionStateWire,
+	discoveryStatus: ExtensionDiscoveryStatusWire,
+	expectedSkillNames: string[],
+	discoveredSkillNames: string[],
+	missingSkillNames: string[],
+	observedAtMs: UnixMillis | null,
+	errorCode: string | null,
+};
+
+export type ProfileIneligibilityReasonWire = "disabled" | "draining" | "retired" | "principalMismatch" | "signedOut" | "reauthRequired" | "authUnavailable" | "quotaUnavailable" | "ordinaryUsageDisallowed" | "spendControlReached" | "rateLimitReached" | "bucketExhausted" | "cooldownActive" | "ownerMismatch" | "belowWeeklyQuotaFloor" | "creditsBlockedByPolicy" | "harnessMismatch" | "runtimeUnhealthy";
 
 export type ProfileLabelWire = string;
 
@@ -1476,8 +1501,6 @@ export type TypedCallResult_Deserialize<Reply> = { kind: "answered"; reply: Repl
 export type TypedCallResult_Serialize<Reply> = { kind: "answered"; reply: Reply } | { kind: "refused"; reason: LinkCallRefusal };
 
 export type UnixMillis = number;
-
-export type VaultLeaseStateWire = "unconfigured" | "heldVaultSeamUnavailable" | "awaitingApproval" | "active" | "renewing" | "expired" | "revoked";
 
 export type WaitingStatus = "pending" | "passedOn";
 

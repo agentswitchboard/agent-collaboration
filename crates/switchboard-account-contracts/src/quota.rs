@@ -189,7 +189,8 @@ pub struct WindowExhaustionSummary {
 pub struct ProfileExhaustionBreakdown {
     pub profile_id: crate::AccountProfileId,
     pub label: crate::ProfileLabel,
-    pub credential: crate::CredentialClass,
+    pub owner_person_id: crate::PersonId,
+    pub auth_method: crate::HarnessAuthMethod,
     pub credit_policy: crate::CreditUsagePolicy,
     pub credits_summary: CreditsSummary,
     pub credits_blocked_by_policy: bool,

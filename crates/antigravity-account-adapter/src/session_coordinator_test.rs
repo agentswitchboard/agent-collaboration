@@ -2,17 +2,15 @@ use super::*;
 use crate::{
     AntigravityHomeManager,
     adapter::tests::ScriptedCli,
-    test_fixtures::{commercial, manual_clock, person, personal, private_root},
+    test_fixtures::{api_key_profile, manual_clock, oauth_profile, person, private_root},
 };
-use switchboard_account_contracts::EpochBoundAppServerLiveness;
-use switchboard_credential_custody::{
-    CustodyStoreId, HeldVaultCustodyPort, MemorySecretCustodyBackend,
-};
+use switchboard_account_contracts::{EpochBoundAppServerLiveness, HarnessAccountAdapter};
+use switchboard_credential_custody::{CustodyStoreId, MemorySecretCustodyBackend};
 
 fn coordinator() -> (
     tempfile::TempDir,
     Arc<router_clock::ManualClock>,
-    AntigravitySessionCoordinator<ScriptedCli, HeldVaultCustodyPort>,
+    AntigravitySessionCoordinator<ScriptedCli>,
 ) {
     let (dir, root, default_home) = private_root();
     let clock = manual_clock();
@@ -20,11 +18,9 @@ fn coordinator() -> (
         AntigravityHomeManager::for_router_root(&root, default_home).unwrap(),
         ScriptedCli {
             signed_in_as: Some("test-user"),
-            ..Default::default()
         },
         Arc::new(MemorySecretCustodyBackend::default()),
         CustodyStoreId::new_v7_from(1, [5; 10]),
-        HeldVaultCustodyPort,
         clock.clone(),
     );
     let coordinator =
@@ -42,7 +38,7 @@ pub(crate) async fn prepare_boot_history(
     AntigravityLaunchSpec,
 ) {
     let (_dir, clock, coordinator) = coordinator();
-    let profile = personal(seed, 1);
+    let profile = oauth_profile(seed, 1);
     let home = coordinator.adapter().homes().home_paths(&profile).unwrap();
     let spec = coordinator
         .prepare_startup_door(&[profile], &person(1))
@@ -66,7 +62,7 @@ fn session(name: &str) -> SessionRef {
 #[tokio::test]
 async fn a_prepared_launch_dispatches_only_after_its_worker_confirms() {
     let (_dir, _clock, coordinator) = coordinator();
-    let profile = personal(1, 1);
+    let profile = oauth_profile(1, 1);
     let one = session("one");
     let spec = coordinator
         .prepare_launch(&profile, &person(1), &one, LaunchMode::Create)
@@ -99,7 +95,7 @@ async fn a_prepared_launch_dispatches_only_after_its_worker_confirms() {
 #[tokio::test]
 async fn a_failed_worker_start_fences_the_session_and_backs_off_the_door() {
     let (_dir, clock, coordinator) = coordinator();
-    let profile = personal(1, 1);
+    let profile = oauth_profile(1, 1);
     let one = session("one");
     let spec = coordinator
         .prepare_launch(&profile, &person(1), &one, LaunchMode::Create)
@@ -142,18 +138,17 @@ async fn a_failed_worker_start_fences_the_session_and_backs_off_the_door() {
         .unwrap();
 }
 
-/// A specification that cannot be built (here: no vault seam for a commercial
-/// profile) must not leave the door half-started or the session waiting.
+/// A missing sealed key must not leave a half-started door or waiting session.
 #[tokio::test]
 async fn an_unbuildable_specification_releases_the_door_it_started() {
     let (_dir, _clock, coordinator) = coordinator();
-    let profile = commercial(2);
+    let profile = api_key_profile(2);
     let one = session("one");
     assert!(matches!(
         coordinator
             .prepare_launch(&profile, &person(1), &one, LaunchMode::Create)
             .await,
-        Err(Error::VaultSeamUnavailable)
+        Err(Error::MissingApiKey)
     ));
     assert!(matches!(
         coordinator.door_state(profile.profile_id).unwrap(),
@@ -171,20 +166,26 @@ async fn an_unbuildable_specification_releases_the_door_it_started() {
 #[tokio::test]
 async fn the_boot_door_runs_the_owners_profile_and_readies_only_on_confirmation() {
     let (_dir, _clock, coordinator) = coordinator();
-    let mut disabled = personal(1, 1);
+    let mut disabled = oauth_profile(1, 1);
     disabled.admin_status = switchboard_account_contracts::ProfileAdminStatus::Disabled;
-    let someone_else = personal(2, 2);
-    let mut later = personal(3, 1);
+    let someone_else = oauth_profile(2, 2);
+    let mut later = oauth_profile(3, 1);
     later.created_at_ms = 5;
-    let owned = personal(4, 1);
-    let profiles = [disabled, someone_else, later, owned.clone(), commercial(5)];
+    let owned = oauth_profile(4, 1);
+    let profiles = [
+        disabled,
+        someone_else,
+        later,
+        owned.clone(),
+        api_key_profile(5),
+    ];
     let spec = coordinator
         .prepare_startup_door(&profiles, &person(1))
         .await
         .unwrap();
     assert_eq!(
         spec.profile_id, owned.profile_id,
-        "own personal, earliest first"
+        "earliest enabled profile for the owner"
     );
     assert_eq!(spec.mode, LaunchMode::Create);
     assert!(matches!(
@@ -210,7 +211,7 @@ async fn the_boot_door_runs_the_owners_profile_and_readies_only_on_confirmation(
 #[tokio::test]
 async fn no_profile_for_the_owner_refuses_the_boot_door() {
     let (_dir, _clock, coordinator) = coordinator();
-    let profiles = [personal(2, 2)];
+    let profiles = [oauth_profile(2, 2)];
     assert!(matches!(
         coordinator
             .prepare_startup_door(&profiles, &person(1))
@@ -230,7 +231,7 @@ async fn no_profile_for_the_owner_refuses_the_boot_door() {
 #[tokio::test]
 async fn failed_start_cannot_be_confirmed_or_retried_before_backoff() {
     let (_dir, clock, coordinator) = coordinator();
-    let profile = personal(1, 1);
+    let profile = oauth_profile(1, 1);
     let profiles = [profile];
     let spec = coordinator
         .prepare_startup_door(&profiles, &person(1))
@@ -263,7 +264,7 @@ async fn failed_start_cannot_be_confirmed_or_retried_before_backoff() {
 #[tokio::test]
 async fn live_cache_survives_probes_and_joins_until_the_next_epoch() {
     let (_dir, clock, coordinator) = coordinator();
-    let profile = personal(1, 1);
+    let profile = oauth_profile(1, 1);
     let adapter = coordinator.adapter();
     let mcp = adapter
         .prepare_door(&profile)
@@ -336,7 +337,7 @@ async fn live_cache_survives_probes_and_joins_until_the_next_epoch() {
 #[tokio::test]
 async fn a_prune_failure_never_blocks_a_new_epoch_or_follows_a_cache_link() {
     let (dir, _, coordinator) = coordinator();
-    let profile = personal(1, 1);
+    let profile = oauth_profile(1, 1);
     let adapter = coordinator.adapter();
     let home = adapter.prepare_door(&profile).await.unwrap();
     let outside = dir.path().join("router-session_deadbeef");

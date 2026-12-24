@@ -1,10 +1,10 @@
 use super::super::{MACHINE_PAGE_BODY_BUDGET_BYTES, MachinePageBudgetError};
 use super::{
-    AccountProfileIdWire, CreditBalanceWire, HarnessScopeKey, MachineHandoffPublicKeyWire,
-    PrincipalSlotIdWire, ProfileLabelWire, SnapshotRevision, person_wire_record, person_wire_union,
-    policy::check_floor,
+    AccountProfileIdWire, CreditBalanceWire, ExtensionProjectionStateWire,
+    MachineHandoffPublicKeyWire, PrincipalSlotIdWire, ProfileLabelWire, SnapshotRevision,
+    person_wire_record, person_wire_union, policy::check_floor,
 };
-use fleet_identity_protocol::{EnrollmentId, OrganizationId, UnixMillis};
+use fleet_identity_protocol::{EnrollmentId, UnixMillis};
 
 use std::num::NonZeroU32;
 use workspace_ids::{MachineId, PersonId, RequestId, RouterRunId, WorkspaceId};
@@ -44,14 +44,17 @@ wire_tags!(ProfileRuntimeStateWire {
     Unhealthy,
     Stopping
 });
-wire_tags!(VaultLeaseStateWire {
-    Unconfigured,
-    HeldVaultSeamUnavailable,
-    AwaitingApproval,
-    Active,
-    Renewing,
-    Expired,
-    Revoked
+wire_tags!(HarnessAuthMethodWire {
+    #[serde(rename = "oauth")]
+    OAuth,
+    SetupToken,
+    ApiKey
+});
+wire_tags!(ExtensionDiscoveryStatusWire {
+    Unchecked,
+    Matched,
+    Partial,
+    Failed
 });
 wire_tags!(CreditUsagePolicyWire { Allow, Disallow });
 wire_tags!(ExhaustionEpisodeStateWire {
@@ -88,19 +91,54 @@ wire_tags!(ProfileIneligibilityReasonWire {
     RateLimitReached,
     BucketExhausted,
     CooldownActive,
-    PersonalCrossPersonForbidden,
+    OwnerMismatch,
     BelowWeeklyQuotaFloor,
     CreditsBlockedByPolicy,
     HarnessMismatch,
     RuntimeUnhealthy,
 });
 
-person_wire_union! {
-    tag = "kind";
-    pub enum CredentialClassWire {
-        Personal { owner_person_id: PersonId },
-        OrgCommercial { organization_id: OrganizationId },
+person_wire_record! {
+    check = check_discovery;
+    pub struct ProfileExtensionDiscoveryWire {
+        pub workspace_id: WorkspaceId,
+        pub bundle_revision: u32,
+        pub written_state: ExtensionProjectionStateWire,
+        pub discovery_status: ExtensionDiscoveryStatusWire,
+        pub expected_skill_names: Vec<String>,
+        pub discovered_skill_names: Vec<String>,
+        pub missing_skill_names: Vec<String>,
+        pub observed_at_ms: Option<UnixMillis> => "Option::deserialize",
+        pub error_code: Option<String> => "Option::deserialize",
     }
+}
+
+fn check_discovery(report: &ProfileExtensionDiscoveryWire) -> Result<(), &'static str> {
+    use ExtensionDiscoveryStatusWire as Status;
+    use ExtensionProjectionStateWire as Written;
+    use std::collections::BTreeSet;
+    let expected: BTreeSet<_> = report.expected_skill_names.iter().collect();
+    let discovered: BTreeSet<_> = report.discovered_skill_names.iter().collect();
+    let missing: BTreeSet<_> = report.missing_skill_names.iter().collect();
+    if report.bundle_revision == 0
+        || missing.len() != report.missing_skill_names.len()
+        || !expected.difference(&discovered).eq(missing.iter())
+    {
+        return Err("invalid extension discovery difference");
+    }
+    let status = match report.written_state {
+        Written::Failed => Status::Failed,
+        Written::Unprojected | Written::Syncing | Written::Drifted => Status::Unchecked,
+        Written::Projected if report.observed_at_ms.is_none() => Status::Unchecked,
+        Written::Projected if report.error_code.is_some() => Status::Failed,
+        Written::Projected if missing.is_empty() => Status::Matched,
+        Written::Projected if discovered.is_empty() => Status::Failed,
+        Written::Projected => Status::Partial,
+    };
+    if report.discovery_status != status {
+        return Err("inconsistent extension discovery status");
+    }
+    Ok(())
 }
 
 person_wire_union! {
@@ -151,12 +189,13 @@ person_wire_record! {
         pub principal_slot_id: Option<PrincipalSlotIdWire> => "serde::Deserialize::deserialize",
         pub label: ProfileLabelWire,
         pub harness: HarnessAccountKindWire,
-        pub credential_class: CredentialClassWire,
+        pub owner_person_id: PersonId,
+        pub auth_method: HarnessAuthMethodWire,
+        pub extension_discoveries: Vec<ProfileExtensionDiscoveryWire>,
         pub admin_status: ProfileAdminStatusWire,
         pub health_state: AccountHealthStateWire,
         pub principal_state: PrincipalHealthStateWire,
         pub runtime_state: ProfileRuntimeStateWire,
-        pub vault_lease_state: VaultLeaseStateWire,
         pub credit_policy: CreditUsagePolicyWire,
         pub credits_summary: CreditsSummaryWire,
         pub credits_blocked_by_policy: bool,
@@ -196,7 +235,6 @@ person_wire_record! {
         pub enrollment_id: EnrollmentId,
         pub router_run_id: RouterRunId,
         pub harness: HarnessAccountKindWire,
-        pub scope_key: HarnessScopeKey,
         pub snapshot_revision: SnapshotRevision,
         pub observed_at_ms: UnixMillis,
         pub handoff_key: Option<MachineHandoffPublicKeyWire> => "serde::Deserialize::deserialize",
@@ -214,16 +252,13 @@ fn check_snapshot(snapshot: &MachineHarnessSnapshotWire) -> Result<(), &'static 
         return Err("handoff key belongs to another enrollment");
     }
     for profile in &snapshot.profiles {
-        let scope = match &profile.credential_class {
-            CredentialClassWire::Personal { owner_person_id } => {
-                format!("personal:{owner_person_id}")
-            }
-            CredentialClassWire::OrgCommercial { organization_id } => {
-                format!("org_commercial:{}", organization_id.as_str())
-            }
-        };
-        if profile.harness != snapshot.harness || scope != snapshot.scope_key.as_str() {
-            return Err("profile outside snapshot scope");
+        if profile.harness != snapshot.harness
+            || snapshot
+                .profiles
+                .first()
+                .is_some_and(|first| first.owner_person_id != profile.owner_person_id)
+        {
+            return Err("profile outside snapshot owner or harness");
         }
     }
     Ok(())
@@ -233,7 +268,6 @@ person_wire_record! {
     pub struct MachineHarnessSnapshotCursor {
         pub machine_id: MachineId,
         pub harness: HarnessAccountKindWire,
-        pub scope_key: HarnessScopeKey,
     }
 }
 
@@ -304,13 +338,11 @@ impl MachineHarnessSnapshotWire {
         MachineHarnessSnapshotCursor {
             machine_id: self.machine_id.clone(),
             harness: self.harness,
-            scope_key: self.scope_key.clone(),
         }
     }
 }
 
-// Both read surfaces have the same page shape. Price the actual last cursor,
-// including a possibly longer scope key, before committing to each row.
+// Price the actual cursor before committing to each row.
 macro_rules! snapshot_pages {
     ($reply:ident) => {
         impl $reply {

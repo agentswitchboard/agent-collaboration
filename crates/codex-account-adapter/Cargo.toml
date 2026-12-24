@@ -23,6 +23,7 @@ switchboard-account-machines.workspace = true
 switchboard-credential-custody.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+toml = "1.1.2"
 vendor-protocol.workspace = true
 workspace-ids.workspace = true
 zeroize.workspace = true

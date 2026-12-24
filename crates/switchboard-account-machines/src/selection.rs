@@ -1,11 +1,12 @@
 use crate::{BurnDown, QuotaRunRateEstimate, WeightedDeficitSelector, assess_burn_down};
 use std::collections::BTreeMap;
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfileId, CredentialClass, CreditUsagePolicy, PersonId,
-    ProfileAdminStatus, ProfileExhaustionBreakdown, ProfileIneligibilityReason as Reason,
-    ProfileLabel, ProfileLoadSnapshot, ProfileQuotaHealth, QuotaWindowKind, WeeklyQuotaFloorBps,
+    AccountHarnessKind, AccountProfileId, CreditUsagePolicy, HarnessAuthMethod, ProfileAdminStatus,
+    ProfileExhaustionBreakdown, ProfileIneligibilityReason as Reason, ProfileLabel,
+    ProfileLoadSnapshot, ProfileQuotaHealth, QuotaWindowKind, WeeklyQuotaFloorBps,
     WindowExhaustionSummary,
 };
+use workspace_ids::PersonId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrincipalHealth {
@@ -25,7 +26,8 @@ pub struct SelectionCandidate {
     pub weekly_quota_floor_bps: Option<WeeklyQuotaFloorBps>,
     pub load_snapshot: ProfileLoadSnapshot,
     pub run_rate: BTreeMap<u32, QuotaRunRateEstimate>,
-    pub credential: CredentialClass,
+    pub owner_person_id: PersonId,
+    pub auth_method: HarnessAuthMethod,
     pub admin_status: ProfileAdminStatus,
     pub principal: PrincipalHealth,
     pub runtime_alive: bool,
@@ -57,21 +59,21 @@ pub fn acquire_pinned_profile(
     candidate: &SelectionCandidate,
     requester_person_id: PersonId,
 ) -> Result<AccountProfileId, PinnedProfileError> {
-    check_pin(candidate, &requester_person_id)
+    check_owner(candidate, &requester_person_id).map_err(|reason| PinnedProfileError {
+        profile_id: candidate.profile_id,
+        reason,
+    })?;
+    check_runtime(candidate)
 }
 
-fn check_pin(
+fn check_owner(
     candidate: &SelectionCandidate,
     requester_person_id: &PersonId,
-) -> Result<AccountProfileId, PinnedProfileError> {
-    let profile_id = candidate.profile_id;
-    let refuse = |reason| PinnedProfileError { profile_id, reason };
-    if let CredentialClass::Personal { owner_person_id } = &candidate.credential
-        && owner_person_id != requester_person_id
-    {
-        return Err(refuse(Reason::PersonalCrossPersonForbidden));
+) -> Result<(), Reason> {
+    if &candidate.owner_person_id != requester_person_id {
+        return Err(Reason::OwnerMismatch);
     }
-    check_runtime(candidate)
+    Ok(())
 }
 
 fn check_runtime(candidate: &SelectionCandidate) -> Result<AccountProfileId, PinnedProfileError> {
@@ -141,14 +143,8 @@ pub fn evaluate_candidate(
     if candidate.harness != requested_harness {
         return Err(Reason::HarnessMismatch);
     }
-    match candidate.admin_status {
-        ProfileAdminStatus::Disabled => return Err(Reason::Disabled),
-        ProfileAdminStatus::Draining => return Err(Reason::Draining),
-        ProfileAdminStatus::Retired => return Err(Reason::Retired),
-        ProfileAdminStatus::Enabled => {}
-    }
-    check_pin(candidate, requester).map_err(|e| e.reason)?;
-    check_capacity(candidate, now_ms, limit_id)
+    check_owner(candidate, requester)?;
+    check_runtime_and_capacity(candidate, now_ms, limit_id)
 }
 
 /// A warm turn uses an existing session's durable pin, never a new caller's authority.
@@ -157,18 +153,18 @@ pub fn evaluate_pinned_warm(
     now_ms: i64,
     limit_id: Option<&str>,
 ) -> Result<BurnDown, Reason> {
-    if candidate.admin_status == ProfileAdminStatus::Draining {
-        return Err(Reason::Draining);
-    }
-    check_runtime(candidate).map_err(|error| error.reason)?;
-    check_capacity(candidate, now_ms, limit_id)
+    check_runtime_and_capacity(candidate, now_ms, limit_id)
 }
 
-fn check_capacity(
+fn check_runtime_and_capacity(
     candidate: &SelectionCandidate,
     now_ms: i64,
     limit_id: Option<&str>,
 ) -> Result<BurnDown, Reason> {
+    if candidate.admin_status == ProfileAdminStatus::Draining {
+        return Err(Reason::Draining);
+    }
+    check_runtime(candidate).map_err(|error| error.reason)?;
     if candidate
         .cooldown_until_ms
         .is_some_and(|until| until > now_ms)
@@ -253,7 +249,8 @@ impl SelectionCandidate {
         ProfileExhaustionBreakdown {
             profile_id: self.profile_id,
             label: self.label.clone(),
-            credential: self.credential.clone(),
+            owner_person_id: self.owner_person_id.clone(),
+            auth_method: self.auth_method,
             reason,
             credit_policy: self.credit_usage_policy,
             credits_summary: self
@@ -324,7 +321,7 @@ impl SelectionError {
                     per_profile_reasons.get(&c.profile_id),
                     Some(
                         Reason::HarnessMismatch
-                            | Reason::PersonalCrossPersonForbidden
+                            | Reason::OwnerMismatch
                             | Reason::Disabled
                             | Reason::Retired
                     )

@@ -93,6 +93,7 @@ async fn load_replay_live_events_and_requests_across_all_three_windows_never_gra
                     SessionRestoreSetup {
                         requested_mode: Some("auto".to_owned()),
                         scratch_folder: Some(cwd),
+                        workspace_plugin_paths: Vec::new(),
                         work_roots: SessionWorkRoots {
                             router_auto: true,
                             ..SessionWorkRoots::default()

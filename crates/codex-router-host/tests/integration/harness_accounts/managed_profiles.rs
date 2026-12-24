@@ -1,3 +1,4 @@
+//! Controller and adapter checks for deferred providers, independent of Host boot routing.
 use super::*;
 use AccountRouterHookEvent as Event;
 use codex_router_host::MessageUnitExhaustionDelivery;
@@ -178,9 +179,7 @@ async fn cursor_pins_restore_and_parser_driven_exhaustion_reaches_the_delegate_p
         .unwrap();
     store.save_profile(&enrolled(&f, 4)).await.unwrap();
     let mut outsider = enrolled(&f, 5);
-    outsider.credential = CredentialClass::Personal {
-        owner_person_id: String::from(key(9)).parse().unwrap(),
-    };
+    outsider.owner_person_id = String::from(key(9)).parse().unwrap();
     store.save_profile(&outsider).await.unwrap();
     let mut foreign = f.profile(6);
     foreign.harness = AccountHarnessKind::Codex;
@@ -371,9 +370,7 @@ async fn grok_pins_restore_and_parser_driven_exhaustion_reaches_the_delegate_par
         .unwrap();
     store.save_profile(&enrolled(&f, 4)).await.unwrap();
     let mut outsider = enrolled(&f, 5);
-    outsider.credential = CredentialClass::Personal {
-        owner_person_id: String::from(key(9)).parse().unwrap(),
-    };
+    outsider.owner_person_id = String::from(key(9)).parse().unwrap();
     store.save_profile(&outsider).await.unwrap();
     let mut foreign = f.profile(6);
     foreign.harness = AccountHarnessKind::Codex;

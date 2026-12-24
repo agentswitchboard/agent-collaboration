@@ -1,9 +1,9 @@
 #![cfg(test)]
 
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort, CredentialClass,
-    ObservationId, ProfileAdminStatus, ProfileHomeKind, ProfileLabel, QuotaRunRateObservation,
-    WeeklyQuotaFloorBps,
+    AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
+    HarnessAuthMethod, LocalPrincipalDigest, ObservationId, ProfileAdminStatus, ProfileLabel,
+    QuotaRunRateObservation, WeeklyQuotaFloorBps,
 };
 use switchboard_account_store::{AccountStore, HARNESS_ACCOUNTS_DATABASE};
 
@@ -13,12 +13,11 @@ fn profile() -> AccountProfile {
         profile_id,
         harness: AccountHarnessKind::Codex,
         label: ProfileLabel::try_from("fixture".to_owned()).unwrap(),
-        home: ProfileHomeKind::ManagedIsolated,
-        credential: CredentialClass::Personal {
-            owner_person_id: String::from(AccountProfileId::new_v7(1, [3; 10]))
-                .parse()
-                .unwrap(),
-        },
+        owner_person_id: String::from(AccountProfileId::new_v7(1, [3; 10]))
+            .parse()
+            .unwrap(),
+        auth_method: HarnessAuthMethod::OAuth,
+        local_principal_digest: None,
         admin_status: ProfileAdminStatus::Enabled,
         principal_slot_id: None,
         credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
@@ -108,14 +107,12 @@ async fn invalid_rows_fail_closed_and_profiles_cannot_change_owners() {
     let mut row = profile();
     let id = row.profile_id;
     store.save_profile(&row).await.unwrap();
-    row.credential = CredentialClass::OrgCommercial {
-        organization_id: "org".into(),
-        workspace_id: String::from(id).parse().unwrap(),
-    };
+    row.owner_person_id = String::from(id).parse().unwrap();
     assert!(store.save_profile(&row).await.is_err());
+    assert_eq!(store.load_profile(id).await.unwrap(), Some(profile()));
     row.profile_id = AccountProfileId::new_v7(2, [3; 10]);
     assert!(store.save_profile(&row).await.is_err());
-    row.label = ProfileLabel::try_from("commercial".to_owned()).unwrap();
+    row.label = ProfileLabel::try_from("another".to_owned()).unwrap();
     store.save_profile(&row).await.unwrap();
     assert_eq!(store.load_profile(row.profile_id).await.unwrap(), Some(row));
     let mut raw = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
@@ -124,16 +121,16 @@ async fn invalid_rows_fail_closed_and_profiles_cannot_change_owners() {
     for (column, bad, good) in [
         ("admin_status", Some("invalid"), Some("enabled")),
         ("harness", Some("invalid"), Some("codex")),
-        ("credential_class", Some("invalid"), Some("personal")),
-        ("home_kind", Some("bad"), Some("managed_isolated")),
+        ("auth_method", Some("invalid"), Some("oauth")),
+        ("auth_method", Some("OAuth"), Some("oauth")),
+        ("local_principal_digest", Some(" "), None),
         ("weekly_quota_floor_bps", Some("1501"), None),
         ("weekly_quota_floor_bps", Some("-1"), None),
-        ("organization_id", Some("unexpected"), None),
         ("principal_slot_id", Some("invalid"), None),
         ("label", Some(" padded "), Some("fixture")),
         (
             "owner_person_id",
-            None,
+            Some("invalid"),
             Some("00000000-0001-7000-8000-000000000001"),
         ),
     ] {
@@ -145,6 +142,15 @@ async fn invalid_rows_fail_closed_and_profiles_cannot_change_owners() {
             .await
             .unwrap();
         assert!(store.load_profile(id).await.is_err(), "{column}");
+        if column != "harness" {
+            assert!(
+                store
+                    .list_profiles(AccountHarnessKind::Codex)
+                    .await
+                    .is_err(),
+                "{column}"
+            );
+        }
         sqlx::query(sqlx::AssertSqlSafe(update))
             .bind(good)
             .bind(String::from(id))
@@ -176,6 +182,55 @@ async fn invalid_rows_fail_closed_and_profiles_cannot_change_owners() {
         .await
         .unwrap();
     assert!(store.load_run_rate_observations(id, 0).await.is_err());
+}
+
+#[tokio::test]
+async fn auth_method_and_bound_principal_survive_reopening_and_refuse_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(HARNESS_ACCOUNTS_DATABASE);
+    let store = AccountStore::open(&path).await.unwrap();
+    let mut row = profile();
+    row.harness = AccountHarnessKind::Antigravity;
+    store.save_profile(&row).await.unwrap();
+    row.local_principal_digest = Some(LocalPrincipalDigest::try_from("first".to_owned()).unwrap());
+    row.updated_at_ms = 2;
+    store.save_profile(&row).await.unwrap();
+    store.close().await.unwrap();
+
+    let store = AccountStore::open(&path).await.unwrap();
+    row.updated_at_ms = 3;
+    store.save_profile(&row).await.unwrap();
+    let mut replacement = row.clone();
+    replacement.updated_at_ms = 4;
+    replacement.auth_method = HarnessAuthMethod::ApiKey;
+    assert!(store.save_profile(&replacement).await.is_err());
+    replacement.auth_method = row.auth_method;
+    replacement.local_principal_digest = None;
+    assert!(store.save_profile(&replacement).await.is_err());
+    replacement.local_principal_digest =
+        Some(LocalPrincipalDigest::try_from("second".to_owned()).unwrap());
+    assert!(store.save_profile(&replacement).await.is_err());
+    assert_eq!(
+        store.load_profile(row.profile_id).await.unwrap().as_ref(),
+        Some(&row)
+    );
+    assert_eq!(store.list_profiles(row.harness).await.unwrap(), [row]);
+
+    for (index, method) in [
+        (2, HarnessAuthMethod::ApiKey),
+        (3, HarnessAuthMethod::SetupToken),
+    ] {
+        let mut fresh = profile();
+        fresh.profile_id = AccountProfileId::new_v7(index, [4; 10]);
+        fresh.harness = AccountHarnessKind::Claude;
+        fresh.auth_method = method;
+        fresh.label = format!("fresh-{index}").try_into().unwrap();
+        store.save_profile(&fresh).await.unwrap();
+        assert_eq!(
+            store.load_profile(fresh.profile_id).await.unwrap(),
+            Some(fresh)
+        );
+    }
 }
 
 #[test]
@@ -348,8 +403,8 @@ async fn credit_policy_default_and_invalid_tags_are_decided_on_read() {
         .unwrap();
     let row = profile();
     let key = String::from(row.profile_id);
-    sqlx::query("INSERT INTO account_profiles (id,harness,label,home_kind,credential_class,owner_person_id,admin_status,created_at,updated_at)
-VALUES (?,'codex','fixture','managed_isolated','personal',?,'enabled',1,1)")
+    sqlx::query("INSERT INTO account_profiles (id,harness,label,auth_method,owner_person_id,admin_status,created_at,updated_at)
+VALUES (?,'codex','fixture','oauth',?,'enabled',1,1)")
 .bind(&key).bind(String::from(AccountProfileId::new_v7(1,[3;10]))).execute(&mut db).await.unwrap();
     assert_eq!(
         store

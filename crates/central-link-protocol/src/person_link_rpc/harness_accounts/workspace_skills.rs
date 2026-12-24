@@ -4,7 +4,10 @@ use super::{
 };
 use fleet_identity_protocol::UnixMillis;
 use serde::{Deserialize, Deserializer};
-use std::{collections::BTreeSet, num::NonZeroU32};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+};
 use workspace_ids::{MachineId, PersonId, RequestId, WorkspaceId};
 
 wire_tags!(ExtensionProjectionStateWire {
@@ -23,34 +26,6 @@ person_wire_record! {
     }
 }
 
-// Skill documentation may link to public pages. Reject embedded userinfo
-// and credential parameters, including markdown links and fragments.
-fn contains_credential_url(content: &str) -> bool {
-    content.split("://").skip(1).any(|tail| {
-        let address = tail.split_whitespace().next().unwrap_or_default();
-        let host = address.split(['/', '?', '#']).next().unwrap_or_default();
-        host.contains('@')
-            || address.split(['?', '&', '#', ';']).skip(1).any(|field| {
-                field.split_once('=').is_some_and(|(key, _)| {
-                    let key = key.to_ascii_lowercase();
-                    key.contains('%')
-                        || [
-                            "token",
-                            "password",
-                            "secret",
-                            "key",
-                            "signature",
-                            "auth",
-                            "sig",
-                            "code",
-                        ]
-                        .iter()
-                        .any(|suffix| key.ends_with(suffix))
-                })
-            })
-    })
-}
-
 fn check_file(file: &WorkspaceSkillFileWire) -> Result<(), &'static str> {
     let safe = file.path.len() <= 512
         && file.path.split('/').all(|part| {
@@ -61,13 +36,8 @@ fn check_file(file: &WorkspaceSkillFileWire) -> Result<(), &'static str> {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
         });
-    if !safe
-        || !(file.path.ends_with(".md") || file.path.ends_with(".txt"))
-        || file.content.contains('\0')
-        || file.content.trim_start().starts_with("#!")
-        || contains_credential_url(&file.content)
-    {
-        return Err("expected a relative skill markdown or text file");
+    if !safe || file.content.contains('\0') {
+        return Err("invalid skill file path or NUL in content");
     }
     Ok(())
 }
@@ -91,6 +61,7 @@ fn check_entry(skill: &WorkspaceSkillEntryWire) -> Result<(), &'static str> {
         return Err("invalid skill name");
     }
     let mut paths = BTreeSet::new();
+    let mut directories = BTreeMap::new();
     if !skill.relative_files.iter().any(|f| f.path == "SKILL.md") {
         return Err("missing SKILL.md");
     }
@@ -98,27 +69,114 @@ fn check_entry(skill: &WorkspaceSkillEntryWire) -> Result<(), &'static str> {
         if !paths.insert(file.path.to_ascii_lowercase()) {
             return Err("duplicate skill path");
         }
+        for (i, _) in file.path.match_indices('/') {
+            let dir = file.path.get(..i).ok_or("invalid skill path")?;
+            if directories
+                .insert(dir.to_ascii_lowercase(), dir)
+                .is_some_and(|prior| prior != dir)
+            {
+                return Err("conflicting skill directory case");
+            }
+        }
     }
-    for path in &paths {
-        if path
-            .match_indices('/')
-            .any(|(i, _)| path.get(..i).is_some_and(|prefix| paths.contains(prefix)))
-        {
-            return Err("skill file shadows a directory");
+    if directories.keys().any(|dir| paths.contains(dir)) {
+        return Err("skill file shadows a directory");
+    }
+    Ok(())
+}
+
+// Same canonical byte layout and bounds as switchboard-account-contracts/projection.rs.
+const MAX_SKILL_BUNDLE_BYTES: usize = 512 * 1024;
+const MAX_WORKSPACE_SKILLS: usize = MAX_SKILL_BUNDLE_BYTES / 64;
+const MAX_WORKSPACE_SKILL_FILES: usize = MAX_SKILL_BUNDLE_BYTES / 24;
+
+fn check_budget_and_names(skills: &[WorkspaceSkillEntryWire]) -> Result<(), &'static str> {
+    if skills.len() > MAX_WORKSPACE_SKILLS {
+        return Err("too many skills");
+    }
+    let mut remaining = MAX_SKILL_BUNDLE_BYTES - 4;
+    let mut files_left = MAX_WORKSPACE_SKILL_FILES;
+    let mut names = BTreeSet::new();
+    for skill in skills {
+        if !names.insert(&skill.name) {
+            return Err("duplicate skill name");
+        }
+        files_left = files_left
+            .checked_sub(skill.relative_files.len())
+            .ok_or("too many skill files")?;
+        remaining = remaining
+            .checked_sub(8 + skill.name.len())
+            .ok_or("skill bundle too large")?;
+        for file in &skill.relative_files {
+            remaining = remaining
+                .checked_sub(8 + file.path.len())
+                .and_then(|n| n.checked_sub(file.content.len()))
+                .ok_or("skill bundle too large")?;
         }
     }
     Ok(())
 }
+
+impl WorkspaceSkillEntryWire {
+    pub fn check_skills(skills: &[Self]) -> Result<(), &'static str> {
+        check_budget_and_names(skills)?;
+        for skill in skills {
+            for file in &skill.relative_files {
+                check_file(file)?;
+            }
+            check_entry(skill)?;
+        }
+        Ok(())
+    }
+}
+
 fn decode_skills<'de, D: Deserializer<'de>>(
     input: D,
 ) -> Result<Vec<WorkspaceSkillEntryWire>, D::Error> {
     let entries = Vec::<WorkspaceSkillEntryWire>::deserialize(input)?;
-    let mut names = BTreeSet::new();
-    if !entries.iter().all(|s| names.insert(&s.name)) {
-        return Err(serde::de::Error::custom("duplicate skill name"));
-    }
+    check_budget_and_names(&entries).map_err(serde::de::Error::custom)?;
     Ok(entries)
 }
+
+// Only an upsert can carry invalid content to the handler for a typed refusal.
+// Keep named-map decoding at both levels, including rejection of unknown fields.
+mod upsert {
+    use super::{WorkspaceSkillEntryWire, WorkspaceSkillFileWire, person_wire_record};
+    use serde::{Deserialize, Deserializer};
+
+    person_wire_record! {
+        pub struct SubmittedFile {
+            pub path: String,
+            pub content: String,
+        }
+    }
+    person_wire_record! {
+        pub struct SubmittedSkill {
+            pub name: String,
+            pub relative_files: Vec<SubmittedFile>,
+        }
+    }
+
+    pub(super) fn decode<'de, D: Deserializer<'de>>(
+        input: D,
+    ) -> Result<Vec<WorkspaceSkillEntryWire>, D::Error> {
+        Ok(Vec::<SubmittedSkill>::deserialize(input)?
+            .into_iter()
+            .map(|skill| WorkspaceSkillEntryWire {
+                name: skill.name,
+                relative_files: skill
+                    .relative_files
+                    .into_iter()
+                    .map(|file| WorkspaceSkillFileWire {
+                        path: file.path,
+                        content: file.content,
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+}
+
 person_wire_record! {
     pub struct WorkspaceExtensionBundleWire {
         pub workspace_id: WorkspaceId,
@@ -159,7 +217,7 @@ person_wire_union! {
             operation_id: RequestId,
             workspace_id: WorkspaceId,
             expected_revision: Option<u32> => "Option::deserialize",
-            skills: Vec<WorkspaceSkillEntryWire> => "decode_skills",
+            skills: Vec<WorkspaceSkillEntryWire> => "upsert::decode",
         },
         ListProjections {
             workspace_id: WorkspaceId,

@@ -1,8 +1,7 @@
 use crate::{
-    AccountHarnessKind, AccountProfile, AccountProfileId, AuthProbeResult, CeremonyId,
-    CommercialLeaseOutcome, DoorEpoch, ObservationId, OnboardingChallenge, OnboardingMethod,
-    ProfileAdminStatus, ProfileQuotaHealth, ProjectionError, ProjectionReport,
-    ProviderPolicyDescriptor, QuotaRunRateObservation, WeeklyQuotaFloorBps,
+    AccountHarnessKind, AccountProfile, AccountProfileId, AuthProbeResult, CeremonyId, DoorEpoch,
+    ObservationId, OnboardingChallenge, OnboardingMethod, PersonId, ProfileAdminStatus,
+    ProfileQuotaHealth, ProviderPolicyDescriptor, QuotaRunRateObservation, WeeklyQuotaFloorBps,
 };
 use workspace_ids::SessionRef;
 
@@ -44,15 +43,10 @@ pub trait HarnessAccountAdapter {
     fn launch_spec(
         &self,
         profile: &AccountProfile,
+        requester: &PersonId,
         epoch: DoorEpoch,
         mode: LaunchMode,
     ) -> impl Future<Output = Result<Self::LaunchSpec, AdapterPortError>> + Send;
-    fn project_extensions(
-        &self,
-        profile: &AccountProfile,
-        revision: u64,
-        digest: &str,
-    ) -> impl Future<Output = Result<ProjectionReport, AdapterPortError>> + Send;
 }
 
 pub trait EpochBoundAppServerLiveness {
@@ -135,24 +129,4 @@ pub trait AccountDirectoryLockPort {
         &self,
         profile: &AccountProfile,
     ) -> impl Future<Output = Result<Self::Guard, AdapterPortError>> + Send;
-}
-
-pub type CommercialLeaseFuture<'a> = std::pin::Pin<
-    Box<dyn Future<Output = Result<CommercialLeaseOutcome, AdapterPortError>> + Send + 'a>,
->;
-
-pub trait AccountCredentialCustodyPort: Send + Sync {
-    fn acquire_commercial_lease<'a>(
-        &'a self,
-        profile: &'a AccountProfile,
-    ) -> CommercialLeaseFuture<'a>;
-}
-
-pub trait WorkspaceExtensionProjectionPort {
-    fn apply_bundle(
-        &self,
-        profile: AccountProfileId,
-        revision: u64,
-        digest: &str,
-    ) -> impl Future<Output = Result<ProjectionReport, ProjectionError>> + Send;
 }

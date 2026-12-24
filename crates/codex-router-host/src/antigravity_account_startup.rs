@@ -61,7 +61,7 @@ impl PendingAntigravityDoor {
         accounts: Arc<HarnessAccountsRuntime>,
         owner: Option<&PersonId>,
         launch: &mut ExternalProviderLaunch,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<(Self, acp_provider_adapters::AntigravityAcpBehavior), &'static str> {
         let owner = owner.ok_or("No enrolled account owner for Antigravity")?;
         launch.executable =
             resolve_executable(launch).ok_or("Antigravity executable unavailable")?;
@@ -76,7 +76,11 @@ impl PendingAntigravityDoor {
         let spec = door.spec.as_ref().ok_or("Missing Antigravity launch")?;
         apply_antigravity_launch_spec(launch, spec)
             .map_err(|_| "Invalid managed Antigravity launch")?;
-        Ok(door)
+        let behavior = spec.acp_api_key().map_or_else(
+            acp_provider_adapters::AntigravityAcpBehavior::default,
+            acp_provider_adapters::AntigravityAcpBehavior::with_api_key,
+        );
+        Ok((door, behavior))
     }
 
     pub(super) fn confirm(mut self) -> Result<RetiringAntigravityDoor, AntigravityAdapterError> {
@@ -122,3 +126,7 @@ impl Drop for RetiringAntigravityDoor {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "antigravity_account_startup_test.rs"]
+mod tests;

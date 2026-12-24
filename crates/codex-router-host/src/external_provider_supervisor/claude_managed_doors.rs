@@ -50,6 +50,7 @@ pub(crate) struct ClaudeManagedBoot {
     pub(crate) accounts:
         Arc<dyn ClaudeManagedAccounts<Pending = Pending, Guard = ReservationGuard>>,
     pub(crate) fences: Arc<dyn ClaudeSessionFences>,
+    pub(crate) plugins: crate::claude_workspace_plugins::ClaudeWorkspacePlugins,
     pub(crate) starter: Arc<dyn ClaudeWorkerStarter>,
     pub(crate) machine: workspace_ids::MachineId,
     pub(crate) profile: AccountProfileId,
@@ -69,6 +70,7 @@ pub(super) struct ClaudeManagedTopology {
 }
 impl ClaudeManagedTopology {
     pub(super) fn new(boot: &ClaudeManagedBoot, door: Arc<RuntimeBinding>) -> Arc<Self> {
+        door.owners.install_workspace_plugins(boot.plugins.clone());
         let retirement = door.retirement.clone();
         let worker = StartedClaudeWorker {
             door: ClaudeDoor(door),
@@ -166,6 +168,8 @@ impl ClaudeWorkerSpawner<ClaudeDoor> for ClaudeSpawner<'_> {
                 entry.owner_sequence(),
                 entry.requested_modes.clone(),
             );
+            door.owners
+                .install_workspace_plugins(self.topology.boot.plugins.clone());
             door.owners
                 .install_binding_permit(inner.uncertainty.slot(&entry.identity.endpoint));
             self.topology.watch(door.retirement.clone(), profile, epoch);

@@ -1,11 +1,11 @@
 use crate::{
     AccountStore,
-    rows::{ProfileRow, admin_tag, credit_policy_tag, harness_tag, home_tag, valid_organization},
+    rows::{ProfileRow, admin_tag, auth_method_tag, credit_policy_tag, harness_tag},
 };
 use Error::Unavailable;
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
-    AdapterPortError as Error, CredentialClass, CreditUsagePolicy, ObservationId,
+    AdapterPortError as Error, CreditUsagePolicy, LocalPrincipalDigest, ObservationId,
     ProfileAdminStatus, QuotaRunRateObservation as Observation, WeeklyQuotaFloorBps,
 };
 
@@ -37,9 +37,9 @@ impl AccountProfileStorePort for AccountStore {
         let key = String::from(id);
         sqlx::query_as!(
             ProfileRow,
-            "SELECT id, harness, label, home_kind, credential_class, owner_person_id,
-                    organization_id, workspace_id, admin_status, weekly_quota_floor_bps, credit_usage_policy,
-                    principal_slot_id, created_at, updated_at
+            "SELECT id, harness, label, owner_person_id, auth_method,
+                    admin_status, weekly_quota_floor_bps, credit_usage_policy,
+                    principal_slot_id, local_principal_digest, created_at, updated_at
              FROM account_profiles WHERE id=?",
             key
         )
@@ -59,9 +59,9 @@ impl AccountProfileStorePort for AccountStore {
         let kind = harness_tag(harness);
         sqlx::query_as!(
             ProfileRow,
-            "SELECT id, harness, label, home_kind, credential_class, owner_person_id,
-                    organization_id, workspace_id, admin_status, weekly_quota_floor_bps, credit_usage_policy,
-                    principal_slot_id, created_at, updated_at
+            "SELECT id, harness, label, owner_person_id, auth_method,
+                    admin_status, weekly_quota_floor_bps, credit_usage_policy,
+                    principal_slot_id, local_principal_digest, created_at, updated_at
              FROM account_profiles WHERE harness=? ORDER BY id",
             kind
         )
@@ -79,29 +79,15 @@ impl AccountProfileStorePort for AccountStore {
         if profile.created_at_ms < 0 || profile.updated_at_ms < profile.created_at_ms {
             return Err(Unavailable);
         }
-        let (class, owner, org, workspace) = match &profile.credential {
-            CredentialClass::Personal { owner_person_id } => {
-                ("personal", Some(owner_person_id.as_str()), None, None)
-            }
-            CredentialClass::OrgCommercial {
-                organization_id,
-                workspace_id,
-            } => {
-                if !valid_organization(organization_id) {
-                    return Err(Unavailable);
-                }
-                (
-                    "org_commercial",
-                    None,
-                    Some(organization_id.as_str()),
-                    Some(workspace_id.as_str()),
-                )
-            }
-        };
         let key = String::from(profile.profile_id);
         let harness = harness_tag(profile.harness);
         let label = profile.label.as_str();
-        let home = home_tag(profile.home);
+        let owner = profile.owner_person_id.as_str();
+        let auth_method = auth_method_tag(profile.auth_method);
+        let digest = profile
+            .local_principal_digest
+            .as_ref()
+            .map(LocalPrincipalDigest::as_storage_str);
         let policy = credit_policy_tag(profile.credit_usage_policy);
         let admin = admin_tag(profile.admin_status);
         let floor = profile
@@ -111,32 +97,31 @@ impl AccountProfileStorePort for AccountStore {
         changed(
             sqlx::query!(
                 "INSERT INTO account_profiles
-                    (id, harness, label, home_kind, credential_class, owner_person_id,
-                     organization_id, workspace_id, admin_status, weekly_quota_floor_bps, credit_usage_policy,
-                     principal_slot_id, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, harness, label, owner_person_id, auth_method,
+                     admin_status, weekly_quota_floor_bps, credit_usage_policy,
+                     principal_slot_id, local_principal_digest, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(id) DO UPDATE SET
                     label=excluded.label, admin_status=excluded.admin_status,
                     credit_usage_policy=excluded.credit_usage_policy,
                     weekly_quota_floor_bps=excluded.weekly_quota_floor_bps,
-                    principal_slot_id=excluded.principal_slot_id, updated_at=excluded.updated_at
-                 WHERE harness=excluded.harness AND credential_class=excluded.credential_class
-                   AND owner_person_id IS excluded.owner_person_id
-                   AND organization_id IS excluded.organization_id
-                   AND workspace_id IS excluded.workspace_id AND home_kind=excluded.home_kind
+                    principal_slot_id=excluded.principal_slot_id,
+                    local_principal_digest=excluded.local_principal_digest,
+                    updated_at=excluded.updated_at
+                 WHERE harness=excluded.harness AND owner_person_id=excluded.owner_person_id
+                   AND auth_method=excluded.auth_method
+                   AND (local_principal_digest IS NULL OR local_principal_digest=excluded.local_principal_digest)
                    AND created_at=excluded.created_at AND updated_at<=excluded.updated_at",
                 key,
                 harness,
                 label,
-                home,
-                class,
                 owner,
-                org,
-                workspace,
+                auth_method,
                 admin,
                 floor,
                 policy,
                 principal,
+                digest,
                 profile.created_at_ms,
                 profile.updated_at_ms
             )

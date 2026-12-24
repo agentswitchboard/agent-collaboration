@@ -7,7 +7,6 @@ pub enum OnboardingMethod {
     BrowserCodePaste,
     SetupToken,
     NativeApiKey,
-    CloudVaultLease,
 }
 
 pub enum OnboardingChallenge {
@@ -29,9 +28,6 @@ pub enum OnboardingChallenge {
     },
     LocalCliInstruction {
         command_hint: String,
-    },
-    CloudVaultBind {
-        vault_account_id: String,
     },
 }
 

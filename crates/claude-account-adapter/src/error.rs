@@ -15,10 +15,10 @@ pub enum ClaudeAdapterError {
     InvalidProfileDirectory { reason: &'static str },
     #[error("Claude profile directory lock busy")]
     DirectoryLockBusy,
-    #[error("a personal Claude profile serves only its owner")]
-    CrossPersonForbidden,
-    #[error("credential class does not allow this operation")]
-    CredentialClassMismatch,
+    #[error("a Claude profile serves only its owner")]
+    OwnerMismatch,
+    #[error("operation does not match Claude profile auth method")]
+    AuthMethodMismatch,
     #[error("malformed Claude auth status: {reason}")]
     MalformedAuthStatus { reason: &'static str },
     #[error("malformed Claude usage report: {reason}")]
@@ -31,20 +31,10 @@ pub enum ClaudeAdapterError {
     CliTimedOut,
     #[error("credential custody failed: {0}")]
     Custody(#[from] CustodyError),
-    #[error("commercial vault seam unavailable")]
-    VaultSeamUnavailable,
-    #[error("commercial lease is not active yet")]
-    CommercialLeasePending,
-    #[error("commercial lease refused")]
-    CommercialLeaseRefused,
-    #[error("commercial lease expired")]
-    CommercialLeaseExpired,
-    #[error("commercial lease variable is invalid or protected")]
-    InvalidLeaseVariable,
+    #[error("Claude profile has no sealed credential")]
+    MissingCredential,
     #[error("Claude launches never use --bare")]
     BareFlagForbidden,
-    #[error("extension projection unsupported")]
-    ProjectionUnsupported,
     #[error("stale door epoch: expected {expected:?}, observed {observed:?}")]
     StaleDoorEpoch {
         expected: DoorEpoch,
@@ -77,10 +67,9 @@ impl From<ClaudeAdapterError> for AdapterPortError {
         match error {
             E::WrongHarness
             | E::DefaultHomeProtected
-            | E::CrossPersonForbidden
-            | E::CredentialClassMismatch
-            | E::BareFlagForbidden
-            | E::ProjectionUnsupported => Self::NotSupported,
+            | E::OwnerMismatch
+            | E::AuthMethodMismatch
+            | E::BareFlagForbidden => Self::NotSupported,
             E::InvalidProfileDirectory { .. }
             | E::DirectoryLockBusy
             | E::MalformedAuthStatus { .. }
@@ -89,11 +78,7 @@ impl From<ClaudeAdapterError> for AdapterPortError {
             | E::CliUnavailable
             | E::CliTimedOut
             | E::Custody(_)
-            | E::VaultSeamUnavailable
-            | E::CommercialLeasePending
-            | E::CommercialLeaseRefused
-            | E::CommercialLeaseExpired
-            | E::InvalidLeaseVariable
+            | E::MissingCredential
             | E::StaleDoorEpoch { .. }
             | E::PinnedSessionFenced { .. }
             | E::PinnedProfileMismatch { .. }

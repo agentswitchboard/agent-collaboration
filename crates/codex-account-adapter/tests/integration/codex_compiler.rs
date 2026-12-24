@@ -1,0 +1,261 @@
+use super::{fixture_root, profile};
+use codex_account_adapter::CodexHomeManager;
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    path::Path,
+};
+use toml::Table;
+
+fn snapshot(path: &Path) -> (u64, Vec<u8>) {
+    (
+        fs::symlink_metadata(path).unwrap().ino(),
+        fs::read(path).unwrap(),
+    )
+}
+
+#[test]
+fn refresh_copies_hooks_and_rules_links_tools_and_preserves_the_running_profile() {
+    let (_guard, root) = fixture_root();
+    let user = std::path::absolute(root.join("user/.codex")).unwrap();
+    let homes = CodexHomeManager::new(root.join("state"), user.clone());
+    let account = profile(1);
+    let profile_dir = homes.prepare_profile_home(&account).unwrap().root_dir;
+    let links = [
+        "plugins/cache",
+        ".tmp/bundled-marketplaces/openai-bundled",
+        "prompts",
+        "themes",
+    ];
+    for path in links {
+        fs::create_dir_all(user.join(path)).unwrap();
+    }
+    fs::write(user.join("AGENTS.md"), "first").unwrap();
+    fs::create_dir_all(profile_dir.join("plugins/cache")).unwrap();
+    symlink("dangling", profile_dir.join("themes")).unwrap();
+    fs::create_dir(user.join("rules")).unwrap();
+    fs::write(user.join("rules/default.rules"), "allow").unwrap();
+    fs::write(user.join("rules/readme.md"), "skip").unwrap();
+    fs::create_dir(profile_dir.join("rules")).unwrap();
+    fs::write(profile_dir.join("rules/manual.rules"), "manual").unwrap();
+    fs::write(user.join("hooks.json"), r#"{"hooks":{}}"#).unwrap();
+    let protected = [
+        "auth.json",
+        "auth.lock",
+        "state_5.sqlite",
+        "logs_1.sqlite",
+        "models_cache.json",
+        "sessions/a",
+        "archived_sessions/b",
+        "sqlite/db",
+        "future/runtime",
+        "rules/manual.rules",
+    ];
+    let snapshots = protected.map(|name| {
+        let path = profile_dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, name).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        snapshot(&path)
+    });
+    let lock = snapshot(&profile_dir.join("profile.lock"));
+    homes.sync_profile(&account).unwrap();
+    for path in links.into_iter().chain(["AGENTS.md"]) {
+        assert_eq!(
+            fs::read_link(profile_dir.join(path)).unwrap(),
+            user.join(path)
+        );
+    }
+    fs::write(user.join("AGENTS.md"), "second").unwrap();
+    assert_eq!(fs::read(profile_dir.join("AGENTS.md")).unwrap(), b"second");
+    let rule = profile_dir.join("rules/_switchboard-global-default.rules");
+    let hooks = profile_dir.join("hooks.json");
+    assert_eq!(fs::read(&rule).unwrap(), b"allow");
+    assert!(
+        !profile_dir
+            .join("rules/_switchboard-global-readme.md")
+            .exists()
+    );
+    assert_eq!(fs::read(&hooks).unwrap(), br#"{"hooks":{}}"#);
+    for path in [&rule, &hooks] {
+        assert!(path.symlink_metadata().unwrap().is_file());
+    }
+    let managed = [&rule, &hooks, &profile_dir.join("config.toml")];
+    let before = managed.map(|path| snapshot(path));
+    homes.prepare_profile_home(&account).unwrap();
+    assert_eq!(managed.map(|path| snapshot(path)), before);
+    fs::write(user.join("rules/default.rules"), "refreshed").unwrap();
+    fs::write(user.join("hooks.json"), "{}").unwrap();
+    homes.sync_profile(&account).unwrap();
+    assert_eq!(fs::read(&rule).unwrap(), b"refreshed");
+    assert_eq!(fs::read(&hooks).unwrap(), b"{}");
+    assert_eq!(
+        protected.map(|name| snapshot(&profile_dir.join(name))),
+        snapshots
+    );
+    assert_eq!(snapshot(&profile_dir.join("profile.lock")), lock);
+}
+
+#[test]
+fn config_rebases_paths_and_hook_keys_preserves_existing_approvals_and_isolates_auth_and_state() {
+    let (_guard, root) = fixture_root();
+    let user = std::path::absolute(root.join("user/.codex")).unwrap();
+    let homes = CodexHomeManager::new(root.join("state"), user.clone());
+    let account = profile(1);
+    let home = std::path::absolute(homes.prepare_profile_home(&account).unwrap().root_dir).unwrap();
+    fs::create_dir_all(user.join(".tmp/marketplaces/acme-local")).unwrap();
+    let source = user.join("config.toml");
+    let destination = home.join("config.toml");
+    fs::write(
+        &source,
+        format!(
+            r#"
+model_provider = "router"
+openai_base_url = "http://127.0.0.1:19741/v1"
+chatgpt_base_url = "https://localhost:8070/"
+model_instructions_file = "prompt.md"
+sqlite_home = "store"
+log_dir = "logs"
+cli_auth_credentials_store = "keyring"
+[model_providers.router]
+base_url = "http://localhost:19741"
+[profiles.work]
+model_provider = "router"
+[agents.review]
+config_file = "agents/review.toml"
+[[skills.config]]
+path = "skills/example"
+enabled = true
+[[skills.config]]
+path = "/absolute/example"
+enabled = false
+[marketplaces.acme-local]
+source_type = "git"
+source = "https://example.invalid"
+[marketplaces.remote-only]
+source_type = "git"
+source = "https://example.invalid/uncloned"
+[marketplaces.openai-bundled]
+source_type = "local"
+source = "outdated"
+[mcp_servers.dev]
+url = "http://localhost:8081/mcp"
+[hooks.state."{user}/hooks.json:stop:0:0"]
+trusted_hash = "copied"
+[hooks.state."{user}/hooks.json:start:0:0"]
+trusted_hash = "stale"
+"#,
+            user = user.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &destination,
+        format!(
+            r#"
+profile_only = "preserve"
+sqlite_home = "/unsafe"
+base_url = "http://[::1]:88"
+[hooks.state."{home}/hooks.json:start:0:0"]
+trusted_hash = "local"
+"#,
+            home = home.display()
+        ),
+    )
+    .unwrap();
+    let original = snapshot(&source);
+    homes.sync_profile(&account).unwrap();
+    let compiled = snapshot(&destination);
+    let config = std::str::from_utf8(&compiled.1)
+        .unwrap()
+        .parse::<Table>()
+        .unwrap();
+    for key in [
+        "model_provider",
+        "model_providers",
+        "openai_base_url",
+        "chatgpt_base_url",
+        "sqlite_home",
+        "log_dir",
+        "base_url",
+    ] {
+        assert!(!config.contains_key(key), "{key}");
+    }
+    assert!(config["profiles"]["work"].get("model_provider").is_none());
+    assert_eq!(config["profile_only"].as_str(), Some("preserve"));
+    assert_eq!(config["cli_auth_credentials_store"].as_str(), Some("file"));
+    assert_eq!(
+        config["mcp_servers"]["dev"]["url"].as_str(),
+        Some("http://localhost:8081/mcp")
+    );
+    assert_eq!(
+        config["model_instructions_file"].as_str(),
+        user.join("prompt.md").to_str()
+    );
+    assert_eq!(
+        config["agents"]["review"]["config_file"].as_str(),
+        user.join("agents/review.toml").to_str()
+    );
+    assert_eq!(
+        config["skills"]["config"][0]["path"].as_str(),
+        user.join("skills/example").to_str()
+    );
+    assert_eq!(
+        config["skills"]["config"][1]["path"].as_str(),
+        Some("/absolute/example")
+    );
+    let markets = &config["marketplaces"];
+    assert_eq!(markets["remote-only"]["source_type"].as_str(), Some("git"));
+    assert_eq!(
+        markets["remote-only"]["source"].as_str(),
+        Some("https://example.invalid/uncloned")
+    );
+    assert_eq!(markets["acme-local"]["source_type"].as_str(), Some("local"));
+    assert_eq!(
+        markets["acme-local"]["source"].as_str(),
+        user.join(".tmp/marketplaces/acme-local").to_str()
+    );
+    assert_eq!(
+        markets["openai-bundled"]["source"].as_str(),
+        home.join(".tmp/bundled-marketplaces/openai-bundled")
+            .to_str()
+    );
+    let state = config["hooks"]["state"].as_table().unwrap();
+    assert_eq!(state.len(), 2);
+    for (event, hash) in [("stop", "copied"), ("start", "local")] {
+        let key = format!("{}/hooks.json:{event}:0:0", home.display());
+        assert_eq!(state[key.as_str()]["trusted_hash"].as_str(), Some(hash));
+    }
+    homes.sync_profile(&account).unwrap();
+    assert_eq!(snapshot(&source), original);
+    assert_eq!(snapshot(&destination), compiled);
+    fs::write(&source, "model = \"new-default\"").unwrap();
+    homes.sync_profile(&account).unwrap();
+    let refreshed = snapshot(&destination);
+    let updated = std::str::from_utf8(&refreshed.1)
+        .unwrap()
+        .parse::<Table>()
+        .unwrap();
+    assert_eq!(updated["model"].as_str(), Some("new-default"));
+    assert!(!updated.contains_key("mcp_servers"));
+    assert_eq!(updated["hooks"]["state"], config["hooks"]["state"]);
+    fs::write(&source, "[malformed").unwrap();
+    assert!(homes.sync_profile(&account).is_err());
+    assert_eq!(snapshot(&destination), refreshed);
+}
+
+#[test]
+fn profile_outputs_cannot_write_through_a_link_into_user_rules() {
+    let (_guard, root) = fixture_root();
+    let user = std::path::absolute(root.join("user/.codex")).unwrap();
+    let homes = CodexHomeManager::new(root.join("state"), user.clone());
+    let account = profile(1);
+    let profile_dir = homes.prepare_profile_home(&account).unwrap().root_dir;
+    let rules = user.join("rules");
+    fs::create_dir_all(&rules).unwrap();
+    fs::write(rules.join("default.rules"), "keep").unwrap();
+    symlink(&rules, profile_dir.join("rules")).unwrap();
+    assert!(homes.sync_profile(&account).is_err());
+    assert_eq!(fs::read_dir(&rules).unwrap().count(), 1);
+    assert_eq!(fs::read(rules.join("default.rules")).unwrap(), b"keep");
+}

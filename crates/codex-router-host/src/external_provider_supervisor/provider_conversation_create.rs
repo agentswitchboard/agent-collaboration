@@ -343,6 +343,18 @@ impl ExternalProviderSupervisor {
                         let work_roots = crate::provider_session_setup::session_work_roots(&configured_roots, &cwd, &named_roots, auto);
                         let resume = crate::provider_operation_settlement::created_session_resume_inputs(requested_settings.mode.clone(), named_work_roots, scratch_folder.as_deref());
                         let owner_door = runtime.owners.clone();
+                        let mut setup = OpenSetup { cwd, scratch_folder, work_roots, workspace_plugin_paths: Vec::new(), mcp_session_auth };
+                        let workspace = registration.as_ref().map(PreparedRegistration::workspace_id);
+                        if owner_door.prepare_workspace_plugins(&mut setup, workspace).await.is_err() {
+                            return ProviderOperationCompletion::Failure(failure(
+                                ConversationOperationFailureKind::Unavailable,
+                                ConversationOperationFailureStage::Dispatch,
+                                ProviderOperationEffect::None,
+                                "could not load Claude workspace plugins",
+                                operation_id,
+                                None,
+                            ));
+                        }
                         let registration = registration.map(|registration| {
                             let (cwd, policy, creator, approver, resume) = (working_directory.clone(), requested_policy.clone(), created_by.clone(), approver.clone(), resume.clone());
                             registration.with_record(move |target, now| provider_session_record(account, target, cwd, policy, creator, approver, resume, now))
@@ -350,7 +362,7 @@ impl ExternalProviderSupervisor {
                         let result = owner_door.create_with_registration(
                             endpoint.clone(),
                             operation_id.clone(),
-                            OpenSetup { cwd, scratch_folder, work_roots, mcp_session_auth },
+                            setup,
                             RequestedProviderSettings {
                                 mode: requested_settings.mode,
                                 model: requested_settings.model,

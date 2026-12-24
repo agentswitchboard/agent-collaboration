@@ -30,6 +30,8 @@ fn policy_keeps_omission_clear_and_zero_distinct() {
         (Value::Null, None),
         (json!(0), Some(0)),
         (json!(1500), Some(1500)),
+        (json!(1501), Some(1501)),
+        (json!(u16::MAX), Some(u16::MAX)),
     ] {
         let mut patch = base.clone();
         patch["weeklyQuotaFloorBps"] = floor;
@@ -38,11 +40,13 @@ fn policy_keeps_omission_clear_and_zero_distinct() {
             Some(expected)
         );
     }
-    patch["weeklyQuotaFloorBps"] = json!(1501);
-    assert_refused::<SetMachineProfilePolicy>(&patch);
+    for invalid in [json!(-1), json!(65536), json!("1")] {
+        patch["weeklyQuotaFloorBps"] = invalid;
+        assert_refused::<SetMachineProfilePolicy>(&patch);
+    }
     patch["harness"] = json!("cursor");
     patch["weeklyQuotaFloorBps"] = json!(1);
-    assert_refused::<SetMachineProfilePolicy>(&patch);
+    closed::<SetMachineProfilePolicy>(&patch);
     patch["weeklyQuotaFloorBps"] = json!(0);
     closed::<SetMachineProfilePolicy>(&patch);
     assert_refused::<SetMachineProfilePolicy>(&json!([ID, ID, "cursor", ID, "allow", 0]));
@@ -122,6 +126,17 @@ fn challenges_preserve_every_signed_field_and_redact_the_device_code() {
     assert_refused::<OnboardingChallengeWire>(&common);
 }
 
+fn assert_invalid_upsert_content(wire: &Value) {
+    let WorkspaceExtensionsOp::UpsertBundle { skills, .. } = closed(wire) else {
+        panic!("expected skill upsert")
+    };
+    assert!(WorkspaceSkillEntryWire::check_skills(&skills).is_err());
+    assert_refused::<WorkspaceExtensionBundleWire>(&json!({
+        "workspaceId":ID,"bundleRevision":1,"digest":"a".repeat(128),
+        "skills":skills,"updatedByPersonId":ID,"updatedAt":100
+    }));
+}
+
 #[test]
 fn skill_bundles_refuse_executable_fields_traversal_and_aliases() {
     let file = json!({"path":"SKILL.md","content":"# Guide"});
@@ -134,7 +149,6 @@ fn skill_bundles_refuse_executable_fields_traversal_and_aliases() {
         "a/../x.md",
         "a//x.md",
         "a\\x.md",
-        "foo.sh",
         "skill.MD",
         "skill.md",
         "SKILL.md/x.txt",
@@ -142,23 +156,34 @@ fn skill_bundles_refuse_executable_fields_traversal_and_aliases() {
     ] {
         let mut bad = wire.clone();
         bad["skills"][0]["relativeFiles"][1]["path"] = json!(path);
-        assert_refused::<WorkspaceExtensionsOp>(&bad);
+        assert_invalid_upsert_content(&bad);
     }
     for key in ["mcpServers", "commandOrUrl", "args", "plugins"] {
         let mut bad = wire.clone();
         bad[key] = json!([]);
         assert_refused::<WorkspaceExtensionsOp>(&bad);
     }
-    wire["skills"][0]["relativeFiles"][1]["content"] = json!("#!/bin/sh");
-    assert_refused::<WorkspaceExtensionsOp>(&wire);
+    for malformed in [
+        json!(["file.md", "text"]),
+        json!({"path":"file.md","content":1}),
+    ] {
+        let mut bad = wire.clone();
+        bad["skills"][0]["relativeFiles"][1] = malformed;
+        assert_refused::<WorkspaceExtensionsOp>(&bad);
+    }
+    let mut duplicate = wire.clone();
+    duplicate["skills"] = json!([wire["skills"][0], wire["skills"][0]]);
+    assert_invalid_upsert_content(&duplicate);
+    wire["skills"][0]["relativeFiles"][1]["content"] = json!("bad\0content");
+    assert_invalid_upsert_content(&wire);
 }
 
 fn snapshot(index: u16) -> Value {
     json!({"machineId":format!("019ac19f-aa00-7000-8000-{index:012x}"),"enrollmentId":ID,"routerRunId":ID,
-        "harness":"codex","scopeKey":format!("personal:{ID}"),"snapshotRevision":"18446744073709551615",
+        "harness":"codex","snapshotRevision":"18446744073709551615",
         "observedAtMs":100,"handoffKey":null,"profiles":[{"profileId":ID,"principalSlotId":null,"label":"Work",
-        "harness":"codex","credentialClass":{"kind":"personal","ownerPersonId":ID},"adminStatus":"enabled",
-        "healthState":"healthy","principalState":"authenticated","runtimeState":"ready","vaultLeaseState":"heldVaultSeamUnavailable",
+        "harness":"codex","ownerPersonId":ID,"authMethod":"oauth","extensionDiscoveries":[],"adminStatus":"enabled",
+        "healthState":"healthy","principalState":"authenticated","runtimeState":"ready",
         "creditPolicy":"disallow","creditsSummary":{"kind":"limited","balance":"12.25"},"creditsBlockedByPolicy":false,
         "weeklyQuotaFloorBps":0,"windows":[],"ineligibilityReason":null,"load":{"activeSessions":0,
         "inFlightReservations":0,"fiveMinLoadUnits":0,"runRateBpsPerHour":null,"confidence":"unknown"}}],
@@ -170,6 +195,12 @@ fn snapshot(index: u16) -> Value {
 fn snapshots_are_scoped_and_revisions_are_exact() {
     let mut wire = snapshot(1);
     closed::<MachineHarnessSnapshotWire>(&wire);
+    for (harness, floor) in [("codex", 1501), ("cursor", 1)] {
+        let mut profile = wire["profiles"][0].clone();
+        profile["harness"] = json!(harness);
+        profile["weeklyQuotaFloorBps"] = json!(floor);
+        assert_refused::<MachineProfileStatusWire>(&profile);
+    }
     for v in [
         json!(1),
         json!("0"),
@@ -180,7 +211,9 @@ fn snapshots_are_scoped_and_revisions_are_exact() {
         bad["snapshotRevision"] = v;
         assert_refused::<MachineHarnessSnapshotWire>(&bad);
     }
-    wire["scopeKey"] = json!(format!("org_commercial:{ID}"));
+    let mut other = wire["profiles"][0].clone();
+    other["ownerPersonId"] = json!("019ac19f-aa00-7000-8000-0000000000bb");
+    wire["profiles"].as_array_mut().unwrap().push(other);
     assert_refused::<MachineHarnessSnapshotWire>(&wire);
 }
 
@@ -370,7 +403,7 @@ fn machine_reports_round_trip_only_as_registered_central_calls() {
 }
 
 #[test]
-fn tags_are_strings_and_skills_do_not_transport_url_credentials() {
+fn tags_are_strings_and_skill_content_is_opaque() {
     assert_refused::<HarnessAccountKindWire>(&json!({"claude":null}));
     assert_refused::<HandoffAlgorithmWire>(&json!({(ALGORITHM):null}));
     for content in [
@@ -378,7 +411,78 @@ fn tags_are_strings_and_skills_do_not_transport_url_credentials() {
         "https://example.invalid?a=1&token=example",
         "https://example.invalid/#access_token=example",
     ] {
-        assert_refused::<WorkspaceSkillFileWire>(&json!({"path":"SKILL.md","content":content}));
+        closed::<WorkspaceSkillFileWire>(
+            &json!({"path":"scripts/run","content":format!("#!/bin/sh\n# {content}")}),
+        );
+    }
+}
+
+#[test]
+fn discovery_requires_exact_missing_names_and_consistent_status() {
+    for (written, observed, error, found, missing, status) in [
+        ("failed", None, None, vec![], vec!["one", "two"], "failed"),
+        (
+            "syncing",
+            Some(1),
+            None,
+            vec![],
+            vec!["one", "two"],
+            "unchecked",
+        ),
+        (
+            "projected",
+            None,
+            None,
+            vec![],
+            vec!["one", "two"],
+            "unchecked",
+        ),
+        (
+            "projected",
+            Some(1),
+            Some("error"),
+            vec!["one", "two"],
+            vec![],
+            "failed",
+        ),
+        (
+            "projected",
+            Some(1),
+            None,
+            vec![],
+            vec!["one", "two"],
+            "failed",
+        ),
+        (
+            "projected",
+            Some(1),
+            None,
+            vec!["two"],
+            vec!["one"],
+            "partial",
+        ),
+        (
+            "projected",
+            Some(1),
+            None,
+            vec!["two", "one"],
+            vec![],
+            "matched",
+        ),
+    ] {
+        let mut wire = json!({"workspaceId":ID,"bundleRevision":1,"writtenState":written,
+            "discoveryStatus":status,"expectedSkillNames":["one","two"],"discoveredSkillNames":found,
+            "missingSkillNames":missing,"observedAtMs":observed,"errorCode":error});
+        closed::<ProfileExtensionDiscoveryWire>(&wire);
+        wire["discoveryStatus"] = json!(if status == "matched" {
+            "failed"
+        } else {
+            "matched"
+        });
+        assert_refused::<ProfileExtensionDiscoveryWire>(&wire);
+        wire["discoveryStatus"] = json!(status);
+        wire["missingSkillNames"] = json!(["other"]);
+        assert_refused::<ProfileExtensionDiscoveryWire>(&wire);
     }
 }
 

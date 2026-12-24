@@ -23,33 +23,22 @@ use reqwest_websocket::Message;
 
 fn snapshot(
     l: &Links,
-    personal: bool,
+    harness: &str,
     revision: u32,
     now: i64,
 ) -> Result<MachineHarnessSnapshotWire> {
-    let org = &l.target.organization_id;
-    let (scope, credential, label, id) = if personal {
-        (
-            format!("personal:{OWNER}"),
-            json!({"kind":"personal","ownerPersonId":OWNER}),
-            "Owner only",
-            0xaa21,
-        )
+    let (label, id, method) = if harness == "codex" {
+        ("Codex", 0xaa21, "oauth")
     } else {
-        (
-            format!("org_commercial:{}", org.as_str()),
-            json!({"kind":"orgCommercial","organizationId":org}),
-            "Shared",
-            0xaa22,
-        )
+        ("Claude", 0xaa22, "setupToken")
     };
     Ok(serde_json::from_value(json!({
         "machineId":l.target.machine_id,"enrollmentId":l.target.enrollment_id,"routerRunId":l.target.router_run_id,
-        "harness":"codex","scopeKey":scope,"snapshotRevision":revision.to_string(),"observedAtMs":now*1000,
+        "harness":harness,"snapshotRevision":revision.to_string(),"observedAtMs":now*1000,
         "handoffKey":null,"profiles":[{
-            "profileId":uuid_key(id),"principalSlotId":null,"label":label,"harness":"codex",
-            "credentialClass":credential,"adminStatus":"enabled","healthState":"healthy","principalState":"authenticated",
-            "runtimeState":"ready","vaultLeaseState":"unconfigured","creditPolicy":"disallow","creditsSummary":{"kind":"none"},
+            "profileId":uuid_key(id),"principalSlotId":null,"label":label,"harness":harness,
+            "ownerPersonId":OWNER,"authMethod":method,"extensionDiscoveries":[],"adminStatus":"enabled","healthState":"healthy","principalState":"authenticated",
+            "runtimeState":"ready","creditPolicy":"disallow","creditsSummary":{"kind":"none"},
             "creditsBlockedByPolicy":false,"weeklyQuotaFloorBps":null,"windows":[],"ineligibilityReason":null,
             "load":{"activeSessions":0,"inFlightReservations":0,"fiveMinLoadUnits":0,"runRateBpsPerHour":null,"confidence":"unknown"}
         }],"exhaustion":{"exhaustionEpisodeStateTag":"available","earliestResetAtMs":null,
@@ -98,12 +87,12 @@ async fn pages(l: &mut Links, expected: &[MachineHarnessSnapshotWire]) -> Result
 async fn visibility(
     f: &impl HarnessAccountsFixture,
     l: &mut Links,
-    shared: &MachineHarnessSnapshotWire,
-    private: &MachineHarnessSnapshotWire,
+    claude: &MachineHarnessSnapshotWire,
+    codex: &MachineHarnessSnapshotWire,
 ) -> Result<()> {
-    pages(l, &[shared.clone(), private.clone()]).await?;
+    pages(l, &[claude.clone(), codex.clone()]).await?;
     let owner = std::mem::replace(&mut l.owner, person(f, Actor::Operator).await?);
-    pages(l, std::slice::from_ref(shared)).await?;
+    pages(l, &[]).await?;
     l.owner = owner;
     Ok(())
 }
@@ -181,9 +170,21 @@ pub(super) async fn register_and_reopen(
             reason: KeyDenied::HandoffKeyAlreadyRegistered {}
         }
     );
-    let mut private = snapshot(&l, true, 3, f.now_seconds())?;
-    let mut shared = snapshot(&l, false, 3, f.now_seconds())?;
-    for row in [&private, &shared] {
+    let mut codex = snapshot(&l, "codex", 3, f.now_seconds())?;
+    let mut claude = snapshot(&l, "claude", 3, f.now_seconds())?;
+    let mut forged = codex.clone();
+    forged
+        .profiles
+        .first_mut()
+        .ok_or("missing profile")?
+        .owner_person_id = uuid_key(0xaa99).parse()?;
+    assert_eq!(
+        publish(&mut l, forged).await?,
+        Publish::Refused {
+            reason: Denied::InvalidSnapshot {}
+        }
+    );
+    for row in [&codex, &claude] {
         assert_eq!(publish(&mut l, row.clone()).await?, Publish::Accepted {});
         for revision in ["2", "3"] {
             let mut stale = row.clone();
@@ -196,23 +197,23 @@ pub(super) async fn register_and_reopen(
             );
         }
     }
-    shared.handoff_key = Some(key.clone());
-    private.handoff_key = Some(key.clone());
-    visibility(f, &mut l, &shared, &private).await?;
+    claude.handoff_key = Some(key.clone());
+    codex.handoff_key = Some(key.clone());
+    visibility(f, &mut l, &claude, &codex).await?;
     let mut l = l.reopen(f, 0xaa34).await?;
-    visibility(f, &mut l, &shared, &private).await?;
+    visibility(f, &mut l, &claude, &codex).await?;
     assert_eq!(
         register(&mut l, other).await?,
         KeyReply::Refused {
             reason: KeyDenied::HandoffKeyAlreadyRegistered {}
         }
     );
-    let mut restarted = snapshot(&l, true, 1, f.now_seconds())?;
+    let mut restarted = snapshot(&l, "codex", 1, f.now_seconds())?;
     assert_eq!(
         publish(&mut l, restarted.clone()).await?,
         Publish::Accepted {}
     );
     restarted.handoff_key = Some(key);
-    visibility(f, &mut l, &shared, &restarted).await?;
+    visibility(f, &mut l, &claude, &restarted).await?;
     Ok(l)
 }

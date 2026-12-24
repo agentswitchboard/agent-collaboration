@@ -18,9 +18,8 @@ fn candidate(owner: &PersonId, index: u8, used: u8) -> SelectionCandidate {
         weekly_quota_floor_bps: None,
         load_snapshot: Default::default(),
         run_rate: Default::default(),
-        credential: CredentialClass::Personal {
-            owner_person_id: owner.clone(),
-        },
+        owner_person_id: owner.clone(),
+        auth_method: HarnessAuthMethod::OAuth,
         admin_status: ProfileAdminStatus::Enabled,
         principal: PrincipalHealth::Authenticated,
         runtime_alive: true,
@@ -46,7 +45,7 @@ fn enabled_accounts_balance_in_stable_order_and_keep_pins() {
             "tie",
             "lower",
             "unknown",
-            "commercial",
+            "api_key",
             "failover",
             "pinned",
             "draining_blocked",
@@ -77,12 +76,9 @@ fn enabled_accounts_balance_in_stable_order_and_keep_pins() {
             assert_eq!(select(&a), Ok(b.profile_id));
             reach.mark("unknown");
             a = candidate(&owner, 1, 0);
-            a.credential = CredentialClass::OrgCommercial {
-                organization_id: "org".into(),
-                workspace_id: String::from(a.profile_id).parse().unwrap(),
-            };
+            a.auth_method = HarnessAuthMethod::ApiKey;
             assert_eq!(select(&a), Ok(a.profile_id));
-            reach.mark("commercial");
+            reach.mark("api_key");
             a.runtime_alive = false;
             assert_eq!(select(&a), Ok(b.profile_id));
             reach.mark("failover");
@@ -181,14 +177,12 @@ fn all_candidates_receive_reasons_and_pins_enforce_their_own_fences() {
                         (Reason::RuntimeUnhealthy, "runtime", true)
                     }
                     7 => {
-                        c.credential = CredentialClass::Personal {
-                            owner_person_id: if requester == person(0) {
-                                person(1)
-                            } else {
-                                person(0)
-                            },
+                        c.owner_person_id = if requester == person(0) {
+                            person(1)
+                        } else {
+                            person(0)
                         };
-                        (Reason::PersonalCrossPersonForbidden, "cross_person", true)
+                        (Reason::OwnerMismatch, "cross_person", true)
                     }
                     8 => {
                         quota.ordinary_usage_allowed = Some(false);
@@ -396,9 +390,7 @@ fn reset_time_excludes_foreign_and_closed_profiles_but_keeps_their_reasons() {
         exhausted(5, 200),
     ];
     pool[0].harness = Harness::Claude;
-    pool[1].credential = CredentialClass::Personal {
-        owner_person_id: person(2),
-    };
+    pool[1].owner_person_id = person(2);
     pool[2].admin_status = ProfileAdminStatus::Disabled;
     pool[3].admin_status = ProfileAdminStatus::Retired;
     for (count, expected) in [(5, Some(200)), (4, None)] {
@@ -419,7 +411,7 @@ fn reset_time_excludes_foreign_and_closed_profiles_but_keeps_their_reasons() {
         assert_eq!(per_profile_reasons.len(), count);
         for (profile, reason) in pool[..count].iter().zip([
             Reason::HarnessMismatch,
-            Reason::PersonalCrossPersonForbidden,
+            Reason::OwnerMismatch,
             Reason::Disabled,
             Reason::Retired,
             Reason::RateLimitReached,

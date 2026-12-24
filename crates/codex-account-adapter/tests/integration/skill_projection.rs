@@ -11,13 +11,14 @@ use std::{
     path::{Path, PathBuf},
 };
 use switchboard_account_contracts::{
-    AccountHarnessKind as Harness, AccountProfile, AdapterPortError, ProfileHomeKind,
+    AccountHarnessKind as Harness, AccountProfile, DoorEpoch, HarnessAccountAdapter, LaunchMode,
     ProjectionReport, ProjectionState, WorkspaceSkillBundle as Bundle,
     WorkspaceSkillFile as Document, WorkspaceSkillSpec as Skill, validate_workspace_skill_bundle,
 };
 use switchboard_credential_custody::skill_projection::{
-    SkillProjectionError, apply_workspace_skill_bundle, workspace_skill_bundle_digest as digest,
+    sync_workspace_bundle, workspace_skill_bundle_digest as digest,
 };
+use workspace_ids::WorkspaceId;
 
 fn fixture() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
@@ -63,6 +64,9 @@ fn document(path: &str, content: &str) -> Document {
 }
 fn bundle(revision: u64) -> Bundle {
     let (mut skills, _) = central();
+    skills[0]
+        .relative_files
+        .push(document("run.sh", "#!/bin/sh\necho ok\n"));
     if revision == 1 {
         skills.push(Skill {
             name: "obsolete".into(),
@@ -78,17 +82,12 @@ fn bundle(revision: u64) -> Bundle {
     }
 }
 
-type Outcome = Result<ProjectionReport, AdapterPortError>;
 trait Target {
-    fn apply(&self, profile: &AccountProfile, bundle: &Bundle) -> Outcome;
-    fn inspect(&self, profile: &AccountProfile, bundle: &Bundle) -> Outcome;
     fn roots(&self, profile: &AccountProfile) -> Result<Vec<PathBuf>, ()>;
 }
 macro_rules! targets {
     ($($manager:ty),*)=>{$(
         impl Target for $manager{
-            fn apply(&self,p:&AccountProfile,b:&Bundle)->Outcome{self.apply_workspace_skill_bundle(p,b)}
-            fn inspect(&self,p:&AccountProfile,b:&Bundle)->Outcome{self.inspect_workspace_skill_projection(p,b.revision,&b.expected_digest)}
             fn roots(&self,p:&AccountProfile)->Result<Vec<PathBuf>,()>{self.profile_skill_read_only_roots(p).map_err(|_|())}
         }
     )*};
@@ -148,7 +147,7 @@ fn lanes(ambient: &Path) -> Vec<Lane> {
             let parent = root.join(dir).join(String::from(account.profile_id));
             let home = match harness {
                 Harness::Claude => parent.join("config"),
-                Harness::Antigravity => parent.join("home/.gemini/antigravity-cli"),
+                Harness::Antigravity => parent.join("gemini/app-data"),
                 Harness::Codex | Harness::Cursor | Harness::GrokBuild => parent,
             };
             Lane {
@@ -171,161 +170,129 @@ fn file_snapshot(path: &Path) -> (u64, i64, i64, Vec<u8>) {
     )
 }
 
+fn workspace(seed: u8) -> WorkspaceId {
+    String::from(profile(seed).profile_id).parse().unwrap()
+}
+
 #[test]
-fn every_adapter_reconciles_the_exact_tree_without_rewriting_or_touching_manual_files() {
+fn isolated_profiles_compile_only_locally_synced_workspaces_and_prune_independently() {
     let (_temp, ambient) = fixture();
-    let first = bundle(1);
-    let second = bundle(2);
+    let targets = lanes(&ambient);
+    let root = ambient.join("r");
+    let (a, b) = (workspace(1), workspace(2));
+    for id in [&a, &b] {
+        let initial = bundle(1);
+        let report = sync_workspace_bundle(&root, id, &initial).unwrap();
+        assert_eq!(
+            report,
+            ProjectionReport {
+                state: ProjectionState::Projected,
+                revision: 1,
+                observed_digest: Some(initial.expected_digest)
+            }
+        );
+    }
+    for lane in &targets {
+        let mut wrong = lane.account.clone();
+        wrong.harness = if wrong.harness == Harness::Claude {
+            Harness::Codex
+        } else {
+            Harness::Claude
+        };
+        assert!(lane.manager.roots(&wrong).is_err());
+        assert!(!lane.home.exists());
+        lane.manager.roots(&lane.account).unwrap();
+        let manual = lane.home.join("skills/manual.md");
+        fs::write(&manual, "manual").unwrap();
+    }
+    let namespace = |lane: &Lane, id: &WorkspaceId, skill: &str| match lane.account.harness {
+        Harness::Codex => lane
+            .home
+            .join("skills/switchboard.managed")
+            .join(id.as_str())
+            .join(skill),
+        Harness::Antigravity => lane
+            .home
+            .join("skills")
+            .join(format!("switchboard-{}-{skill}", id.as_str())),
+        Harness::Claude => root
+            .join("workspace-plugins")
+            .join(id.as_str())
+            .join("skills")
+            .join(skill),
+        Harness::Cursor | Harness::GrokBuild => panic!("deferred harness"),
+    };
+    let live = || {
+        targets.iter().filter(|lane| {
+            matches!(
+                lane.account.harness,
+                Harness::Codex | Harness::Antigravity | Harness::Claude
+            )
+        })
+    };
+    for lane in live() {
+        for id in [&a, &b] {
+            let dir = namespace(lane, id, "demo");
+            let script = dir.join("run.sh");
+            assert_eq!(fs::read(&script).unwrap(), b"#!/bin/sh\necho ok\n");
+            assert_eq!(script.metadata().unwrap().mode() & 0o7777, 0o755);
+            assert_eq!(
+                dir.join("SKILL.md").metadata().unwrap().mode() & 0o7777,
+                0o644
+            );
+            assert!(namespace(lane, id, "obsolete").join("SKILL.md").is_file());
+            let note = dir.join("references/note.txt");
+            let before = file_snapshot(&note);
+            assert_eq!(before.3, "café\n".as_bytes());
+            lane.manager.roots(&lane.account).unwrap();
+            assert_eq!(file_snapshot(&note), before);
+            if lane.account.harness == Harness::Claude {
+                assert!(!lane.home.join("skills/switchboard.managed").exists());
+            }
+        }
+    }
+    sync_workspace_bundle(&root, &a, &bundle(2)).unwrap();
+    for lane in live() {
+        lane.manager.roots(&lane.account).unwrap();
+        assert!(!namespace(lane, &a, "obsolete").exists());
+        assert!(namespace(lane, &b, "obsolete").is_dir());
+        assert_eq!(
+            fs::read(lane.home.join("skills/manual.md")).unwrap(),
+            b"manual"
+        );
+    }
+}
+
+#[test]
+fn active_profile_paths_allow_linked_and_group_writable_user_skills() {
+    let (_guard, ambient) = fixture();
+    let shared = ambient.join(".agents/skills");
+    fs::create_dir_all(shared.parent().unwrap()).unwrap();
+    let real = ambient.join("real");
+    fs::create_dir(&real).unwrap();
+    mode(&real, 0o775);
+    symlink(&real, &shared).unwrap();
     for Lane {
         manager,
         account,
         home,
     } in lanes(&ambient)
     {
-        let root = home.join("skills");
-        manager.roots(&account).unwrap();
-        let manual = root.join("manual.md");
-        fs::write(&manual, b"manual").unwrap();
-        let before = file_snapshot(&manual);
-        let managed = root.join("switchboard.managed");
-        let snapshot = || {
-            first
-                .skills
-                .iter()
-                .flat_map(|skill| {
-                    skill.relative_files.iter().map(|file| {
-                        let path = managed.join(&skill.name).join(&file.path);
-                        let stamp = file_snapshot(&path);
-                        assert_eq!(stamp.3, file.content.as_bytes());
-                        assert_eq!(path.metadata().unwrap().mode() & 0o7777, 0o600);
-                        stamp
-                    })
-                })
-                .collect::<Vec<_>>()
-        };
-        let expected = ProjectionReport {
-            state: ProjectionState::Projected,
-            revision: 1,
-            observed_digest: Some(first.expected_digest.clone()),
-        };
-        assert_eq!(manager.apply(&account, &first).unwrap(), expected);
-        assert_eq!(manager.inspect(&account, &first).unwrap(), expected);
-        assert_eq!(fs::read_dir(&managed).unwrap().count(), 2);
-        let files = snapshot();
-        assert_eq!(files.len(), 3);
-        assert_eq!(manager.apply(&account, &first).unwrap(), expected);
-        assert_eq!(snapshot(), files);
-        assert_eq!(
-            manager.apply(&account, &second).unwrap().state,
-            ProjectionState::Projected
-        );
-        assert!(!managed.join("obsolete").exists());
-        assert_eq!(fs::read_dir(&managed).unwrap().count(), 1);
-        assert_eq!(
-            fs::read(managed.join("demo/SKILL.md")).unwrap(),
-            b"# Demo\n"
-        );
-        assert_eq!(
-            fs::read_to_string(managed.join("demo/references/note.txt")).unwrap(),
-            "café\n"
-        );
-        assert_eq!(file_snapshot(&manual), before);
-        fs::write(managed.join("demo/SKILL.md"), "drift").unwrap();
-        assert_eq!(
-            manager.inspect(&account, &second).unwrap().state,
-            ProjectionState::DriftDetected
-        );
-    }
-}
-
-#[test]
-fn rejected_profiles_never_provision_and_one_failed_harness_leaves_four_projected() {
-    let (_dir, ambient) = fixture();
-    let targets = lanes(&ambient);
-    let input = bundle(2);
-    for lane in &targets {
-        let mut wrong = lane.account.clone();
-        wrong.home = ProfileHomeKind::DefaultHome;
-        assert_eq!(
-            lane.manager.apply(&wrong, &input),
-            Err(AdapterPortError::NotSupported)
-        );
-        wrong.home = ProfileHomeKind::ManagedIsolated;
-        wrong.harness = if wrong.harness == Harness::Claude {
-            Harness::Codex
-        } else {
-            Harness::Claude
-        };
-        assert_eq!(
-            lane.manager.apply(&wrong, &input),
-            Err(AdapterPortError::NotSupported)
-        );
-        assert!(lane.manager.inspect(&wrong, &input).is_err());
-    }
-    assert_eq!(fs::read_dir(ambient.join("r")).unwrap().count(), 0);
-    let failed = &targets[2];
-    failed.manager.roots(&failed.account).unwrap();
-    let bad = failed.home.join("skills");
-    fs::remove_dir(&bad).unwrap();
-    symlink(&ambient, &bad).unwrap();
-    let outcomes: Vec<_> = targets
-        .iter()
-        .map(|lane| lane.manager.apply(&lane.account, &input))
-        .collect();
-    for (lane, result) in targets.iter().zip(outcomes) {
-        let report = result.unwrap();
-        if lane.account.harness == Harness::Antigravity {
-            assert_eq!(report.state, ProjectionState::Failed);
-            assert_eq!(report.observed_digest, None);
-            assert!(!ambient.join("switchboard.managed").exists());
-            assert!(!ambient.join(".switchboard.managed.lock").exists());
-        } else {
-            assert_eq!(report.state, ProjectionState::Projected);
-            assert_eq!(
-                fs::read(lane.home.join("skills/switchboard.managed/demo/SKILL.md")).unwrap(),
-                b"# Demo\n"
-            );
-        }
-    }
-}
-
-#[test]
-fn exact_active_profile_paths_and_only_safe_ambient_skills() {
-    let (_guard, ambient) = fixture();
-    let targets = lanes(&ambient);
-    let shared = ambient.join(".agents/skills");
-    for Lane {
-        manager,
-        account,
-        home,
-    } in &targets
-    {
         let mut sibling = profile(2);
         sibling.harness = account.harness;
         manager.roots(&sibling).unwrap();
         let mut expected = vec![home.join("skills")];
-        if matches!(
-            account.harness,
-            Harness::Claude | Harness::Antigravity | Harness::Cursor
-        ) {
-            expected.push(home.join("plugins"));
+        match account.harness {
+            Harness::Antigravity => {
+                let gemini = home.parent().unwrap();
+                expected.extend([gemini.join("config/skills"), gemini.join("config/plugins")]);
+            }
+            Harness::Claude | Harness::Cursor => {
+                expected.extend([home.join("plugins"), shared.clone()])
+            }
+            Harness::Codex | Harness::GrokBuild => expected.push(shared.clone()),
         }
-        assert_eq!(manager.roots(account).unwrap(), expected);
-        assert!(!shared.exists());
-        fs::create_dir_all(&shared).unwrap();
-        expected.push(shared.clone());
-        for permission in [0o755, 0o700] {
-            mode(&shared, permission);
-            assert_eq!(manager.roots(account).unwrap(), expected);
-        }
-        for permission in [0o775, 0o777] {
-            mode(&shared, permission);
-            assert!(manager.roots(account).is_err());
-        }
-        fs::remove_dir(&shared).unwrap();
-        symlink(home.join("skills"), &shared).unwrap();
-        assert!(manager.roots(account).is_err());
-        fs::remove_file(&shared).unwrap();
+        assert_eq!(manager.roots(&account).unwrap(), expected);
     }
 }
 
@@ -376,7 +343,7 @@ fn hostile_skill_inputs_are_rejected_before_any_disk_effect() {
             case.draw(gs::integers::<u8>().max_value(u8::try_from(labels.len() - 1).unwrap())),
         );
         let label = labels[index];
-        // Construct exactly one contract violation in an otherwise valid tree.
+        // Vary one aspect of an otherwise valid tree.
         // Expected acceptance is determined by the draw, independently of the validator.
         let file = &mut skill.relative_files[1];
         match label {
@@ -396,7 +363,7 @@ fn hostile_skill_inputs_are_rejected_before_any_disk_effect() {
             "missing" => {
                 skill.relative_files.remove(0);
             }
-            "too large" => file.content = "x".repeat(192 * 1024),
+            "too large" => file.content = "x".repeat(512 * 1024),
             "duplicate" => {}
             "suffix" => file.path = format!("refs/{seed}.sh"),
             "folder case" => skill
@@ -415,20 +382,18 @@ fn hostile_skill_inputs_are_rejected_before_any_disk_effect() {
         } else {
             vec![skill]
         };
-        assert_eq!(
-            validate_workspace_skill_bundle(&skills).is_ok(),
-            label == "valid"
+        let allowed = matches!(
+            label,
+            "valid" | "shebang" | "userinfo" | "token" | "suffix" | "fragment"
         );
-        if label != "valid" {
+        assert_eq!(validate_workspace_skill_bundle(&skills).is_ok(), allowed);
+        if !allowed {
             let input = Bundle {
                 revision: 1,
                 expected_digest: "0".repeat(128),
                 skills,
             };
-            assert!(matches!(
-                apply_workspace_skill_bundle(&root, &input),
-                Err(SkillProjectionError::InvalidBundle(_))
-            ));
+            assert!(sync_workspace_bundle(&root, &workspace(1), &input).is_err());
             assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
         }
         reach.mark(label);
@@ -454,6 +419,25 @@ impl antigravity_account_adapter::AntigravityClock for Clock {
     }
 }
 
+async fn launch_as_owner<A: HarnessAccountAdapter>(
+    adapter: &A,
+    account: &AccountProfile,
+    epoch: DoorEpoch,
+    mode: LaunchMode,
+) -> A::LaunchSpec {
+    let stranger = String::from(profile(2).profile_id).parse().unwrap();
+    assert!(
+        adapter
+            .launch_spec(account, &stranger, epoch, mode.clone())
+            .await
+            .is_err()
+    );
+    adapter
+        .launch_spec(account, &account.owner_person_id, epoch, mode)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn real_adapter_launch_and_digest_ports_share_the_prepared_profile() {
     use antigravity_account_adapter::{AntigravityAccountAdapter, NativeAntigravityCli};
@@ -464,12 +448,8 @@ async fn real_adapter_launch_and_digest_ports_share_the_prepared_profile() {
     use cursor_account_adapter::{CursorAccountAdapter, SystemCursorCliPort};
     use grok_account_adapter::{GrokAccountAdapter, SystemGrokCliPort};
     use std::{sync::Arc, time::Duration};
-    use switchboard_account_contracts::{
-        CredentialClass, DoorEpoch, HarnessAccountAdapter, LaunchMode,
-    };
     use switchboard_credential_custody::{
-        CoreDataKeyCustody, DataKeyCreation, HarnessTokenSealer, HeldVaultCustodyPort,
-        SealedFileCustodyBackend,
+        CoreDataKeyCustody, DataKeyCreation, HarnessTokenSealer, SealedFileCustodyBackend,
     };
     let (_temp, ambient) = fixture();
     let targets = lanes(&ambient);
@@ -489,18 +469,16 @@ async fn real_adapter_launch_and_digest_ports_share_the_prepared_profile() {
     ));
     let epoch = DoorEpoch::initial().next().unwrap();
     let input = bundle(2);
+    let active = workspace(1);
+    sync_workspace_bundle(&root, &active, &input).unwrap();
     for Lane {
         manager, account, ..
     } in targets
     {
-        let CredentialClass::Personal {
-            owner_person_id: owner,
-        } = &account.credential
-        else {
-            panic!("expected a personal account fixture")
-        };
         let expected = manager.roots(&account).unwrap();
-        assert_eq!(expected.last(), Some(&shared));
+        if account.harness != Harness::Antigravity {
+            assert_eq!(expected.last(), Some(&shared));
+        }
         let session = workspace_ids::SessionRef {
             machine_id: String::from(account.profile_id).parse().unwrap(),
             session_id: "restore".parse().unwrap(),
@@ -515,8 +493,11 @@ async fn real_adapter_launch_and_digest_ports_share_the_prepared_profile() {
                     .unwrap();
                 assert_eq!(written.state, ProjectionState::Projected);
                 let inspected = $adapter
-                    .project_extensions(&account, input.revision, &input.expected_digest)
-                    .await
+                    .inspect_workspace_skill_projection(
+                        &account,
+                        input.revision,
+                        &input.expected_digest,
+                    )
                     .unwrap();
                 assert_eq!(inspected, written);
                 assert_eq!(
@@ -538,13 +519,22 @@ async fn real_adapter_launch_and_digest_ports_share_the_prepared_profile() {
                     false,
                     timeout,
                 );
-                project!(adapter);
                 let mut lifecycle = AppServerLifecycleOwner::new(clock.clone(), timeout);
                 let ready = lifecycle.bind_probed_door(&home).unwrap();
-                let spec = adapter
-                    .launch_spec_for_requester(&account, owner, ready, launch)
-                    .await
-                    .unwrap();
+                let mut changed = bundle(3);
+                changed.skills[0]
+                    .relative_files
+                    .push(document("revision.txt", "third"));
+                changed.expected_digest = digest(&changed.skills).unwrap();
+                let projected = home
+                    .skills_root()
+                    .join("switchboard.managed")
+                    .join(active.as_str())
+                    .join("demo/revision.txt");
+                sync_workspace_bundle(&root, &active, &changed).unwrap();
+                assert!(!projected.exists());
+                let spec = launch_as_owner(&adapter, &account, ready, launch).await;
+                assert_eq!(fs::read(&projected).unwrap(), b"third");
                 let mut altered = spec.clone();
                 altered.read_only_skill_roots.pop();
                 assert!(
@@ -563,14 +553,14 @@ async fn real_adapter_launch_and_digest_ports_share_the_prepared_profile() {
                     NativeClaudeCli::new("/usr/bin/false".into(), clock.clone(), timeout, vec![]),
                     backend.clone(),
                     store,
-                    HeldVaultCustodyPort,
                     clock.clone(),
                 );
-                project!(adapter);
-                adapter
-                    .launch_spec_for_requester(&account, owner, epoch, launch)
+                assert_eq!(
+                    adapter.workspace_plugin_paths(&active).unwrap(),
+                    [root.join("workspace-plugins").join(active.as_str())]
+                );
+                launch_as_owner(&adapter, &account, epoch, launch)
                     .await
-                    .unwrap()
                     .read_only_skill_roots
             }
             Harness::Antigravity => {
@@ -585,14 +575,10 @@ async fn real_adapter_launch_and_digest_ports_share_the_prepared_profile() {
                     ),
                     backend.clone(),
                     store,
-                    HeldVaultCustodyPort,
                     agy_clock.clone(),
                 );
-                project!(adapter);
-                adapter
-                    .launch_spec_for_requester(&account, owner, epoch, launch)
+                launch_as_owner(&adapter, &account, epoch, launch)
                     .await
-                    .unwrap()
                     .read_only_skill_roots
             }
             Harness::Cursor => {
@@ -601,15 +587,12 @@ async fn real_adapter_launch_and_digest_ports_share_the_prepared_profile() {
                     clock.clone(),
                     "/usr/bin/false".into(),
                     SystemCursorCliPort,
-                    HeldVaultCustodyPort,
                     backend.clone(),
                     sealer.clone(),
                 );
                 project!(adapter);
-                adapter
-                    .launch_for(&account, Some(owner), epoch, launch)
+                launch_as_owner(&adapter, &account, epoch, launch)
                     .await
-                    .unwrap()
                     .read_only_skill_roots
             }
             Harness::GrokBuild => {
@@ -618,15 +601,12 @@ async fn real_adapter_launch_and_digest_ports_share_the_prepared_profile() {
                     clock.clone(),
                     "/usr/bin/false".into(),
                     SystemGrokCliPort,
-                    HeldVaultCustodyPort,
                     backend.clone(),
                     sealer.clone(),
                 );
                 project!(adapter);
-                adapter
-                    .launch_for(&account, Some(owner), epoch, launch)
+                launch_as_owner(&adapter, &account, epoch, launch)
                     .await
-                    .unwrap()
                     .read_only_skill_roots
             }
         };

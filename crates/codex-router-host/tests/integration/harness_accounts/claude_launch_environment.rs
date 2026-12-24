@@ -1,16 +1,31 @@
-//! A profile's launch specification becomes a cleared, allowlisted child environment.
+//! A managed Claude worker retains the user's environment except conflicting provider settings.
 #![deny(clippy::wildcard_enum_match_arm)]
 use super::*;
 use acp_client_runtime::{LaunchEnvPolicy, ProviderPersistenceTarget};
 use claude_account_adapter::{ClaudeAdapterError, ClaudeLaunchSpec};
 use codex_router_host::{ExternalProviderLaunch, apply_claude_launch_spec};
-use std::{path::Path, process::Command};
+use std::process::Command;
 
 const CHILD_MARKER: &str = "HOST_CLAUDE_AMBIENT_CHILD";
-const CANARIES: [(&str, &str); 3] = [
+const CANARIES: [(&str, &str); 12] = [
     ("ANTHROPIC_API_KEY", "sk-ant-ambient-canary"),
     ("ANTHROPIC_BASE_URL", "http://127.0.0.1:19999/anthropic"),
     ("ANTHROPIC_AUTH_TOKEN", "router-token-canary"),
+    ("ANTHROPIC_CUSTOM_HEADERS", "ambient-headers"),
+    ("CLAUDE_CODE_OAUTH_TOKEN", "ambient-setup-token"),
+    ("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1"),
+    ("AWS_BEARER_TOKEN_BEDROCK", "ambient-bearer"),
+    ("CLAUDE_CODE_USE_BEDROCK", "1"),
+    ("CLAUDE_CODE_USE_VERTEX", "1"),
+    ("CLAUDE_CODE_USE_FOUNDRY", "1"),
+    ("CODEX_ROUTER_TOKEN", "ambient-router"),
+    ("CLAUDE_CONFIG_DIR", "/sibling"),
+];
+const RETAINED: [(&str, &str); 4] = [
+    ("ANTHROPIC_MODEL", "fixture-model"),
+    ("SSH_AUTH_SOCK", "/fixture/socket"),
+    ("MISE_FIXTURE", "fixture-mise"),
+    ("LANG", "C"),
 ];
 
 fn legacy_launch(executable: PathBuf) -> ExternalProviderLaunch {
@@ -84,11 +99,18 @@ async fn applying_a_spec_clears_the_proxy_pair_and_pins_the_isolated_directory()
         value("CLAUDE_CODE_EXECUTABLE").as_deref(),
         Some("/opt/claude/bin/claude")
     );
-    assert!(
-        launch
-            .environment
-            .iter()
-            .all(|(name, value)| !name.starts_with("ANTHROPIC_") && !value.contains("canary"))
+    for (name, _) in CANARIES {
+        if name != "CLAUDE_CONFIG_DIR" {
+            assert!(
+                value(name).is_none(),
+                "{name} must be absent for stored login"
+            );
+        }
+    }
+    assert_eq!(value("HOME"), std::env::var("HOME").ok());
+    assert_eq!(
+        value("CLAUDE_CODE_SYNC_PLUGIN_INSTALL").as_deref(),
+        Some("1")
     );
     let mut bare = legacy_launch(PathBuf::from("claude-agent-acp"));
     bare.arguments = vec!["--bare".to_owned()];
@@ -117,15 +139,6 @@ fn spawn_like_transport(launch: &ExternalProviderLaunch) {
     assert!(status.success());
 }
 
-fn recorded(path: &Path) -> Vec<(String, String)> {
-    std::fs::read_to_string(path)
-        .unwrap()
-        .lines()
-        .filter_map(|line| line.split_once('='))
-        .map(|(n, v)| (n.to_owned(), v.to_owned()))
-        .collect()
-}
-
 #[test]
 fn ambient_anthropic_variables_never_reach_an_applied_claude_child() {
     let (_, module) = module_path!().split_once("::").unwrap();
@@ -137,6 +150,7 @@ fn ambient_anthropic_variables_never_reach_an_applied_claude_child() {
         ])
         .env(CHILD_MARKER, "1")
         .envs(CANARIES)
+        .envs(RETAINED)
         .output()
         .unwrap();
     assert!(
@@ -165,27 +179,51 @@ async fn ambient_launch_child() {
     let spec = personal_spec(&f).await;
     let record = f.root.join("child-env");
     let recorder = f.root.join("recorder");
-    std::fs::write(
-        &recorder,
-        format!("#!/bin/sh\n/usr/bin/env > '{}'\n", record.display()),
-    )
-    .unwrap();
+    let mut names = CANARIES.map(|(name, _)| name).to_vec();
+    names.extend(RETAINED.map(|(name, _)| name));
+    names.extend([
+        "HOME",
+        "PATH",
+        "CLAUDE_CODE_PLUGIN_SEED_DIR",
+        "CLAUDE_CODE_SYNC_PLUGIN_INSTALL",
+    ]);
+    let script = environment_recorder(&record, &names);
+    std::fs::write(&recorder, format!("#!/bin/sh\n{script}")).unwrap();
     std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o700)).unwrap();
     // The unapplied legacy policy inherits the ambient canaries: the control is not vacuous.
     let legacy = legacy_launch(recorder.clone());
     spawn_like_transport(&legacy);
-    assert!(recorded(&record).contains(&(
+    assert!(recorded_environment(&record).unwrap().contains(&(
         "ANTHROPIC_API_KEY".to_owned(),
         "sk-ant-ambient-canary".to_owned()
     )));
     let mut applied = legacy_launch(recorder);
     apply_claude_launch_spec(&mut applied, &spec).unwrap();
     spawn_like_transport(&applied);
-    let child = recorded(&record);
-    for (name, value) in &child {
-        assert!(!name.starts_with("ANTHROPIC_"), "{name} reached the child");
-        assert!(!value.contains("canary"), "{name} carries a canary");
+    let child = recorded_environment(&record).unwrap();
+    for (name, _) in CANARIES {
+        if name != "CLAUDE_CONFIG_DIR" {
+            assert!(!child.iter().any(|(key, _)| key == name), "{name} leaked");
+        }
     }
+    for (name, expected) in RETAINED {
+        assert!(
+            child.contains(&(name.to_owned(), expected.to_owned())),
+            "missing {name}"
+        );
+    }
+    for name in ["HOME", "PATH"] {
+        assert!(
+            child.contains(&(name.to_owned(), std::env::var(name).unwrap())),
+            "missing {name}"
+        );
+    }
+    let seed = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".claude/plugins");
+    assert!(child.contains(&(
+        "CLAUDE_CODE_PLUGIN_SEED_DIR".to_owned(),
+        seed.to_str().unwrap().to_owned()
+    )));
+    assert!(child.contains(&("CLAUDE_CODE_SYNC_PLUGIN_INSTALL".to_owned(), "1".to_owned())));
     assert!(child.contains(&(
         "CLAUDE_CONFIG_DIR".to_owned(),
         spec.config_dir.to_string_lossy().into_owned()

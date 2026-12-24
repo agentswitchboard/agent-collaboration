@@ -6,6 +6,7 @@ use codex_native_integration::{NativeConnectionError, NativeProtocolConnection};
 use router_clock::{RuntimeClock, timeout};
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
+use switchboard_account_contracts::HarnessAuthMethod;
 use vendor_protocol::codex::{CodexRequest, LoginAccountParams};
 
 pub trait CodexRpcTransport: Send + Sync {
@@ -37,6 +38,7 @@ impl UnixSocketCodexConnector {
     }
 }
 pub struct UnixSocketCodexTransport {
+    auth_method: HarnessAuthMethod,
     connection: NativeProtocolConnection,
     clock: Arc<dyn RuntimeClock>,
     wait: Duration,
@@ -66,6 +68,7 @@ impl CodexTransportConnector for UnixSocketCodexConnector {
         .map_err(|_| Error::RequestTimedOut)?
         .map_err(native_error)?;
         Ok(UnixSocketCodexTransport {
+            auth_method: spec.auth_method,
             connection,
             clock: self.clock.clone(),
             wait: self.wait,
@@ -76,11 +79,26 @@ impl CodexTransportConnector for UnixSocketCodexConnector {
 impl CodexRpcTransport for UnixSocketCodexTransport {
     async fn request(&mut self, method: &str, params: Value) -> Result<Value, Error> {
         if method == LoginAccountParams::METHOD {
-            if params.get("type").and_then(Value::as_str) == Some("chatgptAuthTokens") {
-                return Err(Error::ForbiddenAuthTokenInjection);
-            }
-            if params != serde_json::json!({"type":"chatgptDeviceCode"}) {
-                return Err(invalid("expected device code request"));
+            let auth_method = match params.get("type").and_then(Value::as_str) {
+                Some("chatgptAuthTokens") => return Err(Error::ForbiddenAuthTokenInjection),
+                Some("chatgptDeviceCode")
+                    if params.as_object().is_some_and(|map| map.len() == 1) =>
+                {
+                    HarnessAuthMethod::OAuth
+                }
+                Some("apiKey") if params.as_object().is_some_and(|map| map.len() == 2) => {
+                    wire::validate_api_key(
+                        params
+                            .get("apiKey")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| invalid("missing API key"))?,
+                    )?;
+                    HarnessAuthMethod::ApiKey
+                }
+                _ => return Err(invalid("unsupported login request")),
+            };
+            if auth_method != self.auth_method {
+                return Err(Error::UnsupportedAuthMethod);
             }
         }
         let mut result = timeout(

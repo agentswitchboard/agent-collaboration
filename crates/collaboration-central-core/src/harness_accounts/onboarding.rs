@@ -16,6 +16,8 @@ use MachineOnboardingReply as Reply;
 use OnboardingCeremonyStateWire as State;
 use ceremony_store::{Ceremony, Change, public_code};
 
+const MAX_ONBOARDING_EXPIRY_SECONDS: u32 = 900;
+
 fn refuse(reason: Refusal) -> Reply {
     Reply::Refused { reason }
 }
@@ -155,6 +157,7 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
                 if seconds == 0 {
                     return Ok(refuse(Refusal::CeremonyExpired {}));
                 }
+                let seconds = seconds.min(MAX_ONBOARDING_EXPIRY_SECONDS);
                 let expires = self
                     .execution
                     .now()?
@@ -253,6 +256,9 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
             return self
                 .after_mac(caller, &row.id, State::EnvelopeRelayed, change)
                 .await;
+        }
+        if !matches!(row.state, State::PendingChallenge | State::ChallengeReady) {
+            return Ok(refuse(Refusal::CeremonyNotReady {}));
         }
         let target = match self.harness_target(
             &row.machine,

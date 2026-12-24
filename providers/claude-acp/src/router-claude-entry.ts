@@ -5,7 +5,7 @@ import { SkillMetadataDecorator, notificationSchema } from "./skill-metadata.ts"
 import type { MetadataQuery } from "./skill-metadata.ts";
 import { ModelMetadataDecorator, decorateSessionMethods } from "./model-metadata.ts";
 import type { ModelMetadataSession } from "./model-metadata.ts";
-import { captureHostRoute, prepareClaudeRoute } from "./route-preparation.ts";
+import { applyClaudePolicy, captureHostRoute, prepareClaudeRoute } from "./route-preparation.ts";
 import { SettingsFiles } from "./settings-files.ts";
 
 function isPublicObject(value: unknown): value is Record<string, unknown> {
@@ -31,7 +31,7 @@ const resolveSettings = publicFunction(publicObject(sdk).resolveSettings);
 const policy = z
   .object({ effective: z.object({ env: z.optional(z.record(z.string(), z.string())) }) })
   .parse(await resolveSettings({ settingSources: [] }));
-for (const [key, value] of Object.entries(policy.effective.env ?? {})) process.env[key] = value;
+applyClaudePolicy(process.env, hostRoute, policy.effective.env ?? {});
 console.log = console.error;
 console.info = console.error;
 console.warn = console.error;

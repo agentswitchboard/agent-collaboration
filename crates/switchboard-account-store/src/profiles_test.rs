@@ -5,30 +5,31 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use switchboard_account_contracts::{ProfileHomeKind, ProfileLabel};
+use switchboard_account_contracts::{HarnessAuthMethod, ProfileLabel};
 
-const LOAD:&str="EXPLAIN QUERY PLAN SELECT id, harness, label, home_kind, credential_class, owner_person_id,
-                    organization_id, workspace_id, admin_status, weekly_quota_floor_bps, credit_usage_policy,
-                    principal_slot_id, created_at, updated_at
+const LOAD: &str = "EXPLAIN QUERY PLAN SELECT id, harness, label, owner_person_id, auth_method,
+                    admin_status, weekly_quota_floor_bps, credit_usage_policy,
+                    principal_slot_id, local_principal_digest, created_at, updated_at
              FROM account_profiles WHERE id=?";
-const LIST:&str="EXPLAIN QUERY PLAN SELECT id, harness, label, home_kind, credential_class, owner_person_id,
-                    organization_id, workspace_id, admin_status, weekly_quota_floor_bps, credit_usage_policy,
-                    principal_slot_id, created_at, updated_at
+const LIST: &str = "EXPLAIN QUERY PLAN SELECT id, harness, label, owner_person_id, auth_method,
+                    admin_status, weekly_quota_floor_bps, credit_usage_policy,
+                    principal_slot_id, local_principal_digest, created_at, updated_at
              FROM account_profiles WHERE harness=? ORDER BY id";
 const SAVE:&str="EXPLAIN QUERY PLAN INSERT INTO account_profiles
-                    (id, harness, label, home_kind, credential_class, owner_person_id,
-                     organization_id, workspace_id, admin_status, weekly_quota_floor_bps, credit_usage_policy,
-                     principal_slot_id, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, harness, label, owner_person_id, auth_method,
+                     admin_status, weekly_quota_floor_bps, credit_usage_policy,
+                     principal_slot_id, local_principal_digest, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(id) DO UPDATE SET
                     label=excluded.label, admin_status=excluded.admin_status,
                     credit_usage_policy=excluded.credit_usage_policy,
                     weekly_quota_floor_bps=excluded.weekly_quota_floor_bps,
-                    principal_slot_id=excluded.principal_slot_id, updated_at=excluded.updated_at
-                 WHERE harness=excluded.harness AND credential_class=excluded.credential_class
-                   AND owner_person_id IS excluded.owner_person_id
-                   AND organization_id IS excluded.organization_id
-                   AND workspace_id IS excluded.workspace_id AND home_kind=excluded.home_kind
+                    principal_slot_id=excluded.principal_slot_id,
+                    local_principal_digest=excluded.local_principal_digest,
+                    updated_at=excluded.updated_at
+                 WHERE harness=excluded.harness AND owner_person_id=excluded.owner_person_id
+                   AND auth_method=excluded.auth_method
+                   AND (local_principal_digest IS NULL OR local_principal_digest=excluded.local_principal_digest)
                    AND created_at=excluded.created_at AND updated_at<=excluded.updated_at";
 const SET: &str =
     "EXPLAIN QUERY PLAN UPDATE account_profiles SET credit_usage_policy=?, updated_at=?
@@ -46,14 +47,12 @@ async fn check_plans(store: &AccountStore, key: &str) {
                 .bind(key)
                 .bind("codex")
                 .bind("late")
-                .bind("managed_isolated")
-                .bind("personal")
                 .bind(key)
-                .bind(None::<String>)
-                .bind(None::<String>)
+                .bind("oauth")
                 .bind("enabled")
                 .bind(None::<i64>)
                 .bind("allow")
+                .bind(None::<String>)
                 .bind(None::<String>)
                 .bind(1_i64)
                 .bind(2_i64),
@@ -100,10 +99,9 @@ async fn profile_work(count: i64) -> [usize; 6] {
         profile_id: id,
         harness: AccountHarnessKind::Codex,
         label: ProfileLabel::try_from("late".to_owned()).unwrap(),
-        home: ProfileHomeKind::ManagedIsolated,
-        credential: CredentialClass::Personal {
-            owner_person_id: String::from(id).parse().unwrap(),
-        },
+        owner_person_id: String::from(id).parse().unwrap(),
+        auth_method: HarnessAuthMethod::OAuth,
+        local_principal_digest: None,
         admin_status: ProfileAdminStatus::Enabled,
         weekly_quota_floor_bps: None,
         credit_usage_policy: CreditUsagePolicy::Disallow,
@@ -116,8 +114,8 @@ async fn profile_work(count: i64) -> [usize; 6] {
     {
         let mut db = store.connection.lock().await;
         sqlx::query("WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<?)
-INSERT INTO account_profiles(id,harness,label,home_kind,credential_class,owner_person_id,admin_status,created_at,updated_at)
-SELECT printf('00000000-0001-7a23-8b45-%012x',i),'claude',printf('other-%d',i),'managed_isolated','personal',?,'enabled',1,1 FROM ids")
+INSERT INTO account_profiles(id,harness,label,auth_method,owner_person_id,admin_status,created_at,updated_at)
+SELECT printf('00000000-0001-7a23-8b45-%012x',i),'claude',printf('other-%d',i),'oauth',?,'enabled',1,1 FROM ids")
 .bind(count).bind(String::from(id)).execute(&mut *db).await.unwrap();
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM account_profiles")

@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import * as z from "zod/mini";
 import { modelReasoningSchema } from "./model-metadata.ts";
-import { captureHostRoute, prepareClaudeRoute } from "./route-preparation.ts";
+import { applyClaudePolicy, captureHostRoute, prepareClaudeRoute } from "./route-preparation.ts";
 
 const lifecycleMethods = ["newSession", "loadSession", "resumeSession"];
 const hostRoute = {
@@ -31,8 +31,14 @@ const envelopeSchema = z.object({
   results: z.array(z.looseObject({ method: z.string(), error: z.optional(z.string()) })),
   forbiddenAccesses: z.array(z.string()),
   inputUnchanged: z.boolean(),
-  ambientBaseUrl: z.string(),
-  ambientToken: z.string(),
+  ambientBaseUrl: z.optional(z.string()),
+  ambientToken: z.optional(z.string()),
+  fixtureKey: z.boolean(),
+  fixtureSetupToken: z.boolean(),
+  hasKey: z.boolean(),
+  hasSetupToken: z.boolean(),
+  managed: z.optional(z.string()),
+  configDir: z.optional(z.string()),
   ambientModelConfig: z.optional(z.string()),
   home: z.string(),
 });
@@ -42,6 +48,22 @@ async function runEntry(
   methods: string[] = [...lifecycleMethods, "setSessionConfigOption"],
   modelConfig?: string,
 ): Promise<z.infer<typeof envelopeSchema>> {
+  return runWithEnvironment({ params, methods, modelConfig });
+}
+
+interface EntryCase {
+  readonly params: unknown;
+  readonly methods: readonly string[];
+  readonly modelConfig?: string;
+  readonly directAuth?: "oauth" | "apiKey" | "setupToken";
+}
+
+async function runWithEnvironment({
+  params,
+  methods,
+  modelConfig,
+  directAuth,
+}: EntryCase): Promise<z.infer<typeof envelopeSchema>> {
   const temporaryRoot = await mkdtemp(join(tmpdir(), "route-entry-test-"));
   const source = await readFile(
     new URL("../../../crates/acp-provider-adapters/src/claude_metadata.mjs", import.meta.url),
@@ -57,6 +79,17 @@ async function runEntry(
   };
   delete environment.CLAUDE_MODEL_CONFIG;
   delete environment.ROUTER_ROUTE_FIXTURE_MODEL_CONFIG;
+  if (directAuth !== undefined) {
+    delete environment.ANTHROPIC_BASE_URL;
+    delete environment.ANTHROPIC_AUTH_TOKEN;
+    delete environment.ANTHROPIC_API_KEY;
+    delete environment.CLAUDE_CODE_OAUTH_TOKEN;
+    delete environment.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST;
+    environment.CLAUDE_CONFIG_DIR = "/abs/profile";
+    if (directAuth !== "oauth") environment.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = "1";
+    if (directAuth === "apiKey") environment.ANTHROPIC_API_KEY = "fixture-key";
+    if (directAuth === "setupToken") environment.CLAUDE_CODE_OAUTH_TOKEN = "fixture-setup";
+  }
   if (modelConfig !== undefined) {
     environment.CLAUDE_MODEL_CONFIG = '{"availableModels":["pre-policy-model"]}';
     environment.ROUTER_ROUTE_FIXTURE_MODEL_CONFIG = modelConfig;
@@ -351,11 +384,17 @@ await test("Host capture is immutable and bounded, and preparation keeps unrelat
   environment.ANTHROPIC_AUTH_TOKEN = "changed-token";
   assert.equal(Object.isFrozen(captured), true);
   assert.deepEqual(captured, {
+    kind: "proxy",
     baseUrl: hostRoute.ANTHROPIC_BASE_URL,
     localToken: hostRoute.ANTHROPIC_AUTH_TOKEN,
   });
   for (const invalid of [
     {},
+    { CLAUDE_CONFIG_DIR: "" },
+    { CLAUDE_CONFIG_DIR: "relative" },
+    { CLAUDE_CONFIG_DIR: "/abs/profile", ANTHROPIC_BASE_URL: hostRoute.ANTHROPIC_BASE_URL },
+    { CLAUDE_CONFIG_DIR: "/abs/profile", ANTHROPIC_AUTH_TOKEN: "partial" },
+    { CLAUDE_CONFIG_DIR: "/abs/profile", ANTHROPIC_AUTH_TOKEN: "" },
     { ANTHROPIC_BASE_URL: "file:///private-sentinel", ANTHROPIC_AUTH_TOKEN: "private-token" },
     { ANTHROPIC_BASE_URL: hostRoute.ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN: "" },
   ])
@@ -383,6 +422,107 @@ const routerLayer = {
     permissions: { additionalDirectories: ["/work-root"] },
   },
 };
+
+const directSettings = {
+  CLAUDE_CONFIG_DIR: "/abs/profile",
+  ANTHROPIC_BASE_URL: "",
+  ANTHROPIC_AUTH_TOKEN: "",
+  ANTHROPIC_CUSTOM_HEADERS: "",
+  CLAUDE_CODE_USE_BEDROCK: "0",
+  CLAUDE_CODE_USE_VERTEX: "0",
+  ANTHROPIC_BEDROCK_BASE_URL: "",
+  ANTHROPIC_VERTEX_BASE_URL: "",
+  ANTHROPIC_VERTEX_PROJECT_ID: "",
+};
+
+await test("direct mode preserves cloud CLI regions in the process and both SDK slots", (): void => {
+  const regions = { AWS_REGION: "ca-central-1", CLOUD_ML_REGION: "northamerica-northeast1" };
+  const environment = { CLAUDE_CONFIG_DIR: "/abs/profile", ...regions };
+  const route = captureHostRoute(environment);
+  applyClaudePolicy(environment, route, { AWS_REGION: "", CLOUD_ML_REGION: "other" });
+  assert.deepEqual(environment, { CLAUDE_CONFIG_DIR: "/abs/profile", ...regions });
+
+  const options = { env: regions, settings: { env: regions } };
+  let settings: unknown;
+  const result = prepareClaudeRoute({
+    params: { _meta: { claudeCode: { options } } },
+    route,
+    modelConfig: undefined,
+    writeSettings: (contents) => {
+      settings = JSON.parse(contents);
+      return "/test/settings.json";
+    },
+  });
+  assert.equal(result.kind, "prepared");
+  assert.deepEqual(optionsFor(result.params).env, { ...directSettings, ...regions });
+  assert.deepEqual(settings, { apiKeyHelper: "", env: { ...directSettings, ...regions } });
+});
+
+await test("direct settings preserve native auth and suppress routing overrides in both SDK slots", (): void => {
+  const route = captureHostRoute({ CLAUDE_CONFIG_DIR: "/abs/profile" });
+  assert.deepEqual(route, { kind: "direct", configDir: "/abs/profile" });
+  for (const auth of [
+    { ANTHROPIC_API_KEY: "fixture-key" },
+    { CLAUDE_CODE_OAUTH_TOKEN: "fixture-setup" },
+  ]) {
+    const env = {
+      ...auth,
+      ANTHROPIC_BASE_URL: "https://override.invalid",
+      CLAUDE_CONFIG_DIR: "/sibling",
+    };
+    let settings: unknown;
+    const result = prepareClaudeRoute({
+      params: { _meta: { claudeCode: { options: { env, settings: { env } } } } },
+      route,
+      modelConfig: undefined,
+      writeSettings: (contents) => {
+        settings = JSON.parse(contents);
+        return "/test/settings.json";
+      },
+    });
+    assert.equal(result.kind, "prepared");
+    const expected = { ...directSettings, ...auth };
+    assert.deepEqual(optionsFor(result.params).env, expected);
+    assert.deepEqual(settings, { apiKeyHelper: "", env: expected });
+  }
+});
+
+for (const directAuth of ["oauth", "setupToken", "apiKey"] as const) {
+  await test(`shipped direct ${directAuth} keeps the profile credential, plugin and work roots`, async (): Promise<void> => {
+    const plugins = [
+      { type: "local", path: "/router/workspace-plugins/019ac19f-aa00-7000-8000-0000000000aa" },
+    ];
+    const env = Object.fromEntries(Object.keys(directSettings).map((key) => [key, "conflict"]));
+    const params = {
+      sessionId: "fixture",
+      _meta: {
+        codexRouter: routerLayer,
+        claudeCode: { options: { plugins, env, settings: { apiKeyHelper: "wrong", env } } },
+      },
+    };
+    const row = await runWithEnvironment({ params, methods: lifecycleMethods, directAuth });
+    assert.equal(row.ambientBaseUrl, undefined);
+    assert.equal(row.ambientToken, undefined);
+    assert.equal(row.configDir, "/abs/profile");
+    assert.equal(row.hasKey, directAuth === "apiKey");
+    assert.equal(row.fixtureKey, directAuth === "apiKey");
+    assert.equal(row.hasSetupToken, directAuth === "setupToken");
+    assert.equal(row.fixtureSetupToken, directAuth === "setupToken");
+    assert.equal(row.managed, directAuth === "oauth" ? undefined : "1");
+    assert.equal(row.inputUnchanged, true);
+    assert.deepEqual(
+      row.calls.map((call) => call.method),
+      lifecycleMethods,
+    );
+    for (const call of row.calls) {
+      assert.deepEqual(optionsFor(call.params), {
+        plugins,
+        env: directSettings,
+        settings: { ...routerLayer.workRootSettings, apiKeyHelper: "", env: directSettings },
+      });
+    }
+  });
+}
 await test("shipped Router work-root layer is appended to caller settings and never reaches the vendor", async (): Promise<void> => {
   const params = {
     sessionId: "fixture",

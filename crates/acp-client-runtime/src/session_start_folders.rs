@@ -11,19 +11,18 @@ pub(crate) struct SessionStartFolders {
 }
 
 pub(crate) fn session_start_folders(
-    scratch_folder: Option<&Path>,
-    work_roots: &crate::SessionWorkRoots,
+    setup: &switchboard_harness_contracts::OpenSetup,
     behavior: &dyn crate::ProviderBehavior,
     supports_additional_directories: bool,
 ) -> SessionStartFolders {
-    let folders = session_folders(scratch_folder, &work_roots.roots);
-    let meta = behavior.session_new_meta(&crate::SessionWorkRoots {
-        roots: folders.clone(),
-        router_auto: work_roots.router_auto,
-    });
+    let work_roots = crate::SessionWorkRoots {
+        roots: session_folders(setup.scratch_folder.as_deref(), &setup.work_roots.roots),
+        router_auto: setup.work_roots.router_auto,
+    };
+    let meta = behavior.session_new_meta(&work_roots, &setup.workspace_plugin_paths);
     SessionStartFolders {
         additional_directories: if supports_additional_directories {
-            folders
+            work_roots.roots
         } else {
             Vec::new()
         },

@@ -57,19 +57,24 @@ async fn cache_warm_preserves_load_and_refuses_an_unavailable_pin_without_failov
 }
 
 #[tokio::test]
-async fn stored_warm_pin_checks_only_its_own_door_for_both_credential_classes() {
-    for commercial in [false, true] {
+async fn stored_warm_pin_checks_only_the_pinned_profile_for_each_auth_method() {
+    for auth_method in [
+        HarnessAuthMethod::OAuth,
+        HarnessAuthMethod::SetupToken,
+        HarnessAuthMethod::ApiKey,
+    ] {
         let ports = Ports::default();
         let (owner, mut own) = scope(1);
-        if commercial {
-            own.eligibility = CredentialClass::OrgCommercial {
-                organization_id: "fixture".into(),
-                workspace_id: String::from(Id::new_v7(1, [2; 10])).parse().unwrap(),
-            };
-        }
+        own.harness = Harness::Claude;
         let ctrl = controller(&ports, 0);
         let session = session(&own, "warm");
-        let a = add(&ports, &own, 3).await;
+        ports
+            .0
+            .session_harnesses
+            .lock()
+            .unwrap()
+            .insert(session.clone(), own.harness);
+        let a = add_profile_with_auth(&ports, &own, 3, auth_method).await;
         let b = add(&ports, &own, 4).await;
         let warm = || ctrl.acquire_cache_warm_pin_for_pinned(&own.machine_id, &session);
         assert!(warm().await.unwrap().is_none());

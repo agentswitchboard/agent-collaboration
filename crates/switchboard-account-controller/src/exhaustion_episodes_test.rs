@@ -1,8 +1,6 @@
 use super::*;
 use std::task::{Context, Poll, Waker};
-use switchboard_account_contracts::{
-    AccountHarnessKind, AccountRouterHookEventId, CredentialClass,
-};
+use switchboard_account_contracts::{AccountHarnessKind, AccountRouterHookEventId};
 
 #[derive(Default)]
 struct Hooks {
@@ -39,9 +37,7 @@ async fn overlap_confirms_once_and_failed_or_cancelled_close_restores_exact_rece
         let scope = ExhaustionScope {
             machine_id: String::from(id).parse().unwrap(),
             harness: AccountHarnessKind::Claude,
-            eligibility: CredentialClass::Personal {
-                owner_person_id: String::from(id).parse().unwrap(),
-            },
+            owner_person_id: String::from(id).parse().unwrap(),
         };
         let event_id = AccountRouterHookEventId::new_v7(42, [2; 10]);
         let open = |_: Option<ExhaustionEpisodeId>| {

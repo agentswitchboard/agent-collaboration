@@ -65,7 +65,11 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .store()
             .load_profile(id)
             .await?
-            .filter(|p| p.credential == request.scope.eligibility)
+            .filter(|p| {
+                p.profile_id == id
+                    && p.harness == request.scope.harness
+                    && p.owner_person_id == request.scope.owner_person_id
+            })
             .ok_or(ControllerError::OutsideScope)?;
         let spec = self
             .cursor
@@ -153,56 +157,4 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .await?;
         Ok(())
     }
-    pub async fn prepare_cursor_startup_launch(
-        &self,
-        requester: &workspace_ids::PersonId,
-        executable: &std::path::Path,
-    ) -> Result<CursorLaunchSpec, Error> {
-        let profiles = self
-            .controller()
-            .store()
-            .list_profiles(AccountHarnessKind::Cursor)
-            .await?;
-        Ok(self
-            .cursor
-            .prepare_startup_door(profiles, requester, executable)
-            .await?)
-    }
-    pub fn confirm_cursor_startup_door_ready(&self, spec: &CursorLaunchSpec) -> Result<(), Error> {
-        Ok(self.cursor.confirm_startup(spec)?)
-    }
-}
-
-pub(crate) fn apply_cursor_launch_spec(
-    launch: &mut crate::ExternalProviderLaunch,
-    spec: &CursorLaunchSpec,
-) {
-    launch.env_policy = acp_client_runtime::LaunchEnvPolicy::ClearAndAllowlist;
-    launch.environment.retain(|(name, _)| {
-        matches!(
-            name.as_str(),
-            "PATH" | "LANG" | "LC_ALL" | "TERM" | "TMPDIR"
-        )
-    });
-    for (key, value) in spec.environment.entries() {
-        if !launch.environment.iter().any(|(k, _)| k == key) {
-            launch.environment.push((key.clone(), value.clone()));
-        }
-    }
-    let mut args = std::mem::take(&mut launch.arguments).into_iter();
-    while let Some(arg) = args.next() {
-        if arg == "--plugin-dir" {
-            args.next();
-        } else if !arg.starts_with("--plugin-dir=") {
-            launch.arguments.push(arg);
-        }
-    }
-    let at = launch
-        .arguments
-        .iter()
-        .position(|a| a == "acp")
-        .unwrap_or(0);
-    launch
-        .arguments
-        .splice(at..at, spec.arguments.iter().cloned());
 }

@@ -1,75 +1,20 @@
-//! The adapter refuses raw Google OAuth token extraction and its sources never read a token file.
+//! The Router checks credential-file metadata without handling OAuth token bytes.
 use super::*;
-use antigravity_account_adapter::AntigravityAdapterError;
-use switchboard_account_contracts::{
-    AdapterPortError, DoorEpoch, HarnessAccountAdapter, LaunchMode,
-};
-
-/// Words that would mean the adapter reads or forwards the official CLI's OAuth tokens.
-const TOKEN_WORDS: [&str; 5] = [
-    "oauth_creds",
-    "refresh_token",
-    "access_token",
-    "id_token",
-    "Authorization: Bearer",
-];
-
-fn production_sources(directory: &Path, found: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(directory).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if path.is_dir() {
-            production_sources(&path, found);
-        } else if name.ends_with(".rs") && !name.ends_with("_test.rs") && name != "test_fixtures.rs"
-        {
-            found.push(path);
-        }
-    }
-}
-
-#[test]
-fn no_production_source_names_an_oauth_token_file_or_field() {
-    let mut sources = Vec::new();
-    production_sources(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut sources,
-    );
-    assert!(sources.len() >= 10, "the scan must see the crate");
-    for path in &sources {
-        let source = std::fs::read_to_string(path).unwrap();
-        for word in TOKEN_WORDS {
-            assert!(!source.contains(word), "{} names {word}", path.display());
-        }
-    }
-    let guarded =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adapter.rs"))
-            .unwrap();
-    assert!(guarded.contains("Err(Error::OAuthTokenExtractionForbidden)"));
-}
+use switchboard_account_contracts::{DoorEpoch, HarnessAccountAdapter, LaunchMode};
 
 #[tokio::test]
-async fn extraction_is_refused_and_a_token_file_never_reaches_a_launch() {
+async fn token_file_is_unchanged_and_never_reaches_a_launch() {
     let fixture = Fixture::new();
     let clock = manual_clock();
     let adapter = fixture.adapter(fixture.custody(), &clock, Vec::new());
-    let profile = personal(1, 1);
+    let profile = oauth_profile(1, 1);
     let home = adapter.prepare_door(&profile).await.unwrap();
-    let token_file = home.app_data_dir.join("oauth_creds.json");
+    let token_file = home.app_data_dir.join("antigravity-oauth-token");
     let token = br#"{"access_token":"ya29.oauth-canary","refresh_token":"1//refresh-canary"}"#;
     std::fs::write(&token_file, token).unwrap();
-    for profile in [personal(1, 1), commercial(2)] {
-        let refused = adapter.extract_oauth_tokens_for_proxy(&profile);
-        assert!(matches!(
-            refused,
-            Err(AntigravityAdapterError::OAuthTokenExtractionForbidden)
-        ));
-        assert_eq!(
-            AdapterPortError::from(refused.unwrap_err()),
-            AdapterPortError::NotSupported
-        );
-    }
+    std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let spec = adapter
-        .launch_spec_for_requester(
+        .launch_spec(
             &profile,
             &person(1),
             DoorEpoch::initial().next().unwrap(),
@@ -77,6 +22,7 @@ async fn extraction_is_refused_and_a_token_file_never_reaches_a_launch() {
         )
         .await
         .unwrap();
+    assert!(spec.acp_authenticate_params().is_none());
     let environment = spec.launch_environment(&[], &[]).unwrap();
     assert!(
         environment
@@ -96,4 +42,39 @@ async fn extraction_is_refused_and_a_token_file_never_reaches_a_launch() {
             .all(|(_, value)| !value.contains("canary"))
     );
     assert_eq!(std::fs::read(&token_file).unwrap(), token);
+}
+
+#[tokio::test]
+async fn unsafe_oauth_files_and_mixed_profile_login_are_refused_before_launch() {
+    use std::{fs, os::unix::fs::symlink};
+    let fixture = Fixture::new();
+    let adapter = fixture.adapter(fixture.custody(), &manual_clock(), Vec::new());
+    let profile = oauth_profile(1, 1);
+    let token = adapter
+        .prepare_door(&profile)
+        .await
+        .unwrap()
+        .app_data_dir
+        .join("antigravity-oauth-token");
+    let alias = fixture.base.join("alias");
+    fs::write(&token, b"opaque").unwrap();
+    fs::set_permissions(&token, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(adapter.prepare_door(&profile).await.is_err());
+    fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::hard_link(&token, &alias).unwrap();
+    assert!(adapter.prepare_door(&profile).await.is_err());
+    fs::remove_file(&token).unwrap();
+    symlink(&alias, &token).unwrap();
+    assert!(adapter.prepare_door(&profile).await.is_err());
+    let key_profile = api_key_profile(2);
+    let key_home = adapter.prepare_door(&key_profile).await.unwrap();
+    fs::rename(
+        &alias,
+        key_home.app_data_dir.join("antigravity-oauth-token"),
+    )
+    .unwrap();
+    assert!(matches!(
+        adapter.prepare_door(&key_profile).await,
+        Err(antigravity_account_adapter::AntigravityAdapterError::AuthMethodMismatch)
+    ));
 }

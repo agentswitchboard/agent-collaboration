@@ -2,6 +2,7 @@
 //! Exercises the adapter at its public ports with synthetic identities.
 mod home_safety;
 mod native_cli;
+mod profile_compiler;
 mod setup_token_restart;
 
 use claude_account_adapter::{ClaudeAccountAdapter, ClaudeHomeManager, NativeClaudeCli};
@@ -12,10 +13,10 @@ use std::{
     time::Duration,
 };
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfile, AccountProfileId, CredentialClass, PersonId,
-    PrincipalSlotId, ProfileAdminStatus, ProfileHomeKind,
+    AccountHarnessKind, AccountProfile, AccountProfileId, HarnessAuthMethod, PersonId,
+    PrincipalSlotId, ProfileAdminStatus,
 };
-use switchboard_credential_custody::{HeldVaultCustodyPort, SealedFileCustodyBackend};
+use switchboard_credential_custody::SealedFileCustodyBackend;
 
 fn person(seed: u8) -> PersonId {
     String::from(AccountProfileId::new_v7(2, [seed; 10]))
@@ -28,10 +29,9 @@ fn personal(seed: u8, owner: u8) -> AccountProfile {
         profile_id: AccountProfileId::new_v7(1, [seed; 10]),
         label: format!("claude-{seed}").try_into().unwrap(),
         harness: AccountHarnessKind::Claude,
-        home: ProfileHomeKind::ManagedIsolated,
-        credential: CredentialClass::Personal {
-            owner_person_id: person(owner),
-        },
+        owner_person_id: person(owner),
+        auth_method: HarnessAuthMethod::OAuth,
+        local_principal_digest: None,
         admin_status: ProfileAdminStatus::Enabled,
         credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
         weekly_quota_floor_bps: None,
@@ -41,14 +41,9 @@ fn personal(seed: u8, owner: u8) -> AccountProfile {
     }
 }
 
-fn commercial(seed: u8) -> AccountProfile {
+fn api_key_profile(seed: u8) -> AccountProfile {
     AccountProfile {
-        credential: CredentialClass::OrgCommercial {
-            organization_id: "fixture-org".to_owned(),
-            workspace_id: String::from(AccountProfileId::new_v7(3, [seed; 10]))
-                .parse()
-                .unwrap(),
-        },
+        auth_method: HarnessAuthMethod::ApiKey,
         ..personal(seed, 1)
     }
 }
@@ -99,6 +94,8 @@ impl Fixture {
 if [ "$1 $2 $3" != "auth status --json" ]; then exit 2; fi
 if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
   printf '{{"loggedIn":true,"authMethod":"oauth_token","apiProvider":"firstParty","configDirectory":"%s"}}\n' "$CLAUDE_CONFIG_DIR"
+elif [ -n "$ANTHROPIC_API_KEY" ]; then
+  printf '{{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty","configDirectory":"%s"}}\n' "$CLAUDE_CONFIG_DIR"
 else
   printf '{{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty","configDirectory":"%s","loginExpiresAt":null}}\n' "$CLAUDE_CONFIG_DIR"
 fi
@@ -124,7 +121,7 @@ fi
         custody: Arc<SealedFileCustodyBackend>,
         clock: Arc<router_clock::ManualClock>,
         ambient: Vec<(String, String)>,
-    ) -> ClaudeAccountAdapter<NativeClaudeCli, HeldVaultCustodyPort> {
+    ) -> ClaudeAccountAdapter<NativeClaudeCli> {
         let store = custody.store_id();
         ClaudeAccountAdapter::new(
             self.homes(),
@@ -136,7 +133,6 @@ fi
             ),
             custody,
             store,
-            HeldVaultCustodyPort,
             clock,
         )
     }

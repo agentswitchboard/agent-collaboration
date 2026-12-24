@@ -40,6 +40,7 @@ async fn acp_duplicate_configure_waits_while_a_missing_hold_can_reopen() {
     let setup = OpenSetup {
         cwd: fixture._root.path().to_owned(),
         work_roots: Default::default(),
+        workspace_plugin_paths: Vec::new(),
         scratch_folder: None,
         mcp_session_auth: None,
     };

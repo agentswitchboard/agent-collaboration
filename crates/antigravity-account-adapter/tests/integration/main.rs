@@ -5,6 +5,7 @@ mod home_safety;
 mod native_cli;
 mod oauth_refusal;
 mod principal_binding;
+mod profile_compiler;
 
 use antigravity_account_adapter::{
     AntigravityAccountAdapter, AntigravityClock, AntigravityHomeManager, ClockSleep,
@@ -18,10 +19,10 @@ use std::{
     time::Duration,
 };
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfile, AccountProfileId, CredentialClass, PersonId,
-    PrincipalSlotId, ProfileAdminStatus, ProfileHomeKind,
+    AccountHarnessKind, AccountProfile, AccountProfileId, HarnessAuthMethod, PersonId,
+    PrincipalSlotId, ProfileAdminStatus,
 };
-use switchboard_credential_custody::{HeldVaultCustodyPort, SealedFileCustodyBackend};
+use switchboard_credential_custody::SealedFileCustodyBackend;
 
 /// The manual clock seen through the adapter's chrono-free clock port.
 struct TestClock(Arc<ManualClock>);
@@ -48,15 +49,14 @@ fn person(seed: u8) -> PersonId {
         .unwrap()
 }
 
-fn personal(seed: u8, owner: u8) -> AccountProfile {
+fn oauth_profile(seed: u8, owner: u8) -> AccountProfile {
     AccountProfile {
         profile_id: AccountProfileId::new_v7(1, [seed; 10]),
         label: format!("antigravity-{seed}").try_into().unwrap(),
         harness: AccountHarnessKind::Antigravity,
-        home: ProfileHomeKind::ManagedIsolated,
-        credential: CredentialClass::Personal {
-            owner_person_id: person(owner),
-        },
+        owner_person_id: person(owner),
+        auth_method: HarnessAuthMethod::OAuth,
+        local_principal_digest: None,
         admin_status: ProfileAdminStatus::Enabled,
         credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
         weekly_quota_floor_bps: None,
@@ -66,19 +66,14 @@ fn personal(seed: u8, owner: u8) -> AccountProfile {
     }
 }
 
-fn commercial(seed: u8) -> AccountProfile {
+fn api_key_profile(seed: u8) -> AccountProfile {
     AccountProfile {
-        credential: CredentialClass::OrgCommercial {
-            organization_id: "fixture-org".to_owned(),
-            workspace_id: String::from(AccountProfileId::new_v7(3, [seed; 10]))
-                .parse()
-                .unwrap(),
-        },
-        ..personal(seed, 1)
+        auth_method: HarnessAuthMethod::ApiKey,
+        ..oauth_profile(seed, 1)
     }
 }
 
-type NativeAdapter = AntigravityAccountAdapter<NativeAntigravityCli, HeldVaultCustodyPort>;
+type NativeAdapter = AntigravityAccountAdapter<NativeAntigravityCli>;
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -120,7 +115,8 @@ impl Fixture {
     /// login state and usage report come from files the test controls.
     fn fake_agy(&self) -> PathBuf {
         let body = format!(
-            r#"/usr/bin/env > '{base}/probe-env'
+            r#"printf '%s\n' "$@" > '{base}/probe-args'
+/usr/bin/env > '{base}/probe-env'
 case "$1 $2" in
   "login --status")
     if [ -f '{base}/signed-in' ]; then
@@ -174,7 +170,6 @@ esac"#,
             self.cli(self.fake_agy(), clock, ambient),
             custody,
             store,
-            HeldVaultCustodyPort,
             port(clock),
         )
     }

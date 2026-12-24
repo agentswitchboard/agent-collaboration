@@ -1,5 +1,5 @@
 use switchboard_account_contracts::{
-    AccountProfile, AccountProfileId, AdapterPortError, CredentialClass, ExhaustionScope, PersonId,
+    AccountProfile, AccountProfileId, AdapterPortError, ExhaustionScope, PersonId,
     ProfileQuotaHealth,
 };
 use switchboard_account_machines::{PrincipalHealth, SelectionCandidate, evaluate_candidate};
@@ -15,14 +15,11 @@ pub struct PoolRequest<'a> {
 impl PoolRequest<'_> {
     pub(crate) fn allows(&self, profile: &AccountProfile) -> bool {
         profile.harness == self.scope.harness
-            && profile.credential == self.scope.eligibility
+            && profile.owner_person_id == self.scope.owner_person_id
             && self.authorized()
     }
     pub(crate) fn authorized(&self) -> bool {
-        match &self.scope.eligibility {
-            CredentialClass::Personal { owner_person_id } => owner_person_id == self.requester,
-            CredentialClass::OrgCommercial { .. } => true,
-        }
+        &self.scope.owner_person_id == self.requester
     }
     pub(crate) fn health(
         &self,

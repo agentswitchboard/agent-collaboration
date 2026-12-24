@@ -501,6 +501,11 @@ impl<
         }
         let selected = self.select_reserved(request, true).await?;
         let (pool, now) = (&selected.pool, selected.now);
+        let auth_method = pool
+            .iter()
+            .find(|candidate| candidate.profile_id == selected.id)
+            .ok_or(ControllerError::OutsideScope)?
+            .auth_method;
         let healthy = pool
             .iter()
             .filter(|c| request.health(c, now).is_ok())
@@ -510,7 +515,7 @@ impl<
             .await;
         Ok(PendingSessionReservation {
             scope: request.scope.clone(),
-            requester: request.requester.clone(),
+            auth_method,
             profile_id: selected.id,
             guard: selected.guard,
         })
@@ -520,7 +525,7 @@ impl<
     /// selection. The returned guard is the session's active load: hold it for as
     /// long as the session lives. Refused, with the reserved load released, unless
     /// this controller selected it for the same pool and person, the session runs
-    /// the pool's harness, the profile still belongs to the pool, and no other
+    /// the pool's harness, the profile still has the same owner and auth method, and no other
     /// profile already holds the session: a created session never moves.
     pub async fn pin_created_session(
         &self,
@@ -532,7 +537,6 @@ impl<
             || !request.authorized()
             || !pending.belongs_to(&self.balancer)
             || pending.scope != *request.scope
-            || pending.requester != *request.requester
         {
             return Err(ControllerError::OutsideScope);
         }
@@ -542,7 +546,11 @@ impl<
         self.store
             .load_profile(id)
             .await?
-            .filter(|profile| request.allows(profile))
+            .filter(|profile| {
+                profile.profile_id == id
+                    && request.allows(profile)
+                    && profile.auth_method == pending.auth_method
+            })
             .ok_or(ControllerError::OutsideScope)?;
         if self.pins.pin_if_absent(session, id).await? != id {
             return Err(AdapterPortError::NotSupported.into());
@@ -619,28 +627,15 @@ impl<
         profile: switchboard_account_contracts::AccountProfile,
         limit: Option<&str>,
     ) -> Result<(AccountProfileId, ReservationGuard), ControllerError> {
-        use switchboard_account_contracts::CredentialClass;
         let id = profile.profile_id;
         let now = self.now();
         let candidate = self.candidate(profile, now).await?;
-        match &candidate.credential {
-            CredentialClass::Personal { owner_person_id } => {
-                switchboard_account_machines::evaluate_candidate(
-                    candidate.harness,
-                    &candidate,
-                    owner_person_id,
-                    now,
-                    limit,
-                )
-            }
-            CredentialClass::OrgCommercial { .. } => {
-                switchboard_account_machines::evaluate_pinned_warm(&candidate, now, limit)
-            }
-        }
-        .map_err(|reason| PinnedProfileError {
-            profile_id: id,
-            reason,
-        })?;
+        switchboard_account_machines::evaluate_pinned_warm(&candidate, now, limit).map_err(
+            |reason| PinnedProfileError {
+                profile_id: id,
+                reason,
+            },
+        )?;
         Ok((
             id,
             ReservationGuard {

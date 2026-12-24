@@ -7,12 +7,11 @@ use std::{
     time::Duration,
 };
 use switchboard_account_contracts::{
-    AccountCredentialCustodyPort, AccountProfile, AccountProfileId, DoorEpoch, LaunchMode, PersonId,
+    AccountProfile, AccountProfileId, DoorEpoch, LaunchMode, PersonId,
 };
-use switchboard_credential_custody::HeldVaultCustodyPort;
 use workspace_ids::SessionRef;
 
-// Dropping a cancelled lease acquisition must release the lock and fence the pending epoch.
+// Cancelling a pending key read must release the lock and fence the pending epoch.
 struct PendingLaunch<'a> {
     owner: &'a Mutex<GrokDoorLifecycleOwner>,
     profile: AccountProfileId,
@@ -30,16 +29,16 @@ impl Drop for PendingLaunch<'_> {
     }
 }
 
-pub struct GrokSessionCoordinator<C = SystemGrokCliPort, V = HeldVaultCustodyPort> {
-    adapter: GrokAccountAdapter<C, V>,
+pub struct GrokSessionCoordinator<C = SystemGrokCliPort> {
+    adapter: GrokAccountAdapter<C>,
     owner: Mutex<GrokDoorLifecycleOwner>,
 }
-impl<C: GrokCliPort, V: AccountCredentialCustodyPort + Send + Sync> GrokSessionCoordinator<C, V> {
-    pub fn new(adapter: GrokAccountAdapter<C, V>, backoff: Duration) -> Self {
+impl<C: GrokCliPort> GrokSessionCoordinator<C> {
+    pub fn new(adapter: GrokAccountAdapter<C>, backoff: Duration) -> Self {
         let owner = Mutex::new(GrokDoorLifecycleOwner::new(adapter.clock.clone(), backoff));
         Self { adapter, owner }
     }
-    pub fn adapter(&self) -> &GrokAccountAdapter<C, V> {
+    pub fn adapter(&self) -> &GrokAccountAdapter<C> {
         &self.adapter
     }
     pub fn lifecycle(&self) -> Result<MutexGuard<'_, GrokDoorLifecycleOwner>, Error> {
@@ -65,7 +64,7 @@ impl<C: GrokCliPort, V: AccountCredentialCustodyPort + Send + Sync> GrokSessionC
         session: Option<&SessionRef>,
         mode: LaunchMode,
     ) -> Result<GrokLaunchSpec, Error> {
-        let home = self.adapter.homes.prepare_profile_home(p)?;
+        let home = self.adapter.prepare_launch_home(p, requester)?;
         let id = p.profile_id;
         let epoch = {
             let mut owner = self.lifecycle()?;
@@ -93,7 +92,7 @@ impl<C: GrokCliPort, V: AccountCredentialCustodyPort + Send + Sync> GrokSessionC
         };
         let mut spec = self
             .adapter
-            .launch_in_home(home, p, Some(requester), epoch, mode)
+            .launch_in_home(home, p, requester, epoch, mode)
             .await?;
         spec.session = session.cloned();
         pending.prepared = true;

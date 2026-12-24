@@ -60,7 +60,6 @@ fn only_a_confirmed_generation_can_dispatch() {
                 arguments: vec![],
                 environment: CursorLaunchEnvironment::isolated(&home).unwrap(),
                 session: Some(session.clone()),
-                expires_at_ms: None,
             };
             spec.read_only_skill_roots.push("/sibling/skills".into());
             assert!(matches!(

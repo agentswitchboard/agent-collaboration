@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_fixtures::{commercial, personal, private_root};
+use crate::test_fixtures::{api_key_profile, oauth_profile, private_root};
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 fn mode(path: &Path) -> u32 {
@@ -14,19 +14,18 @@ fn set_mode(path: &Path, mode: u32) {
 fn prepares_the_full_private_chain_and_the_profiles_own_skill_roots() {
     let (_dir, root, default_gemini) = private_root();
     let homes = AntigravityHomeManager::for_router_root(&root, default_gemini.clone()).unwrap();
-    let profile = personal(1, 1);
+    let profile = oauth_profile(1, 1);
     let home = homes.prepare_profile_home(&profile).unwrap();
     let profile_root = root
         .join("accounts/antigravity")
         .join(String::from(profile.profile_id));
-    assert_eq!(home.home, profile_root.join("home"));
-    assert_eq!(home.gemini_dir, home.home.join(".gemini"));
-    assert_eq!(home.app_data_dir, home.home.join(".gemini/antigravity-cli"));
+    assert_eq!(home.home, profile_root);
+    assert_eq!(home.gemini_dir, home.home.join("gemini"));
+    assert_eq!(home.app_data_dir, home.home.join("gemini/app-data"));
     for dir in [
         root.join("accounts"),
         root.join("accounts/antigravity"),
         profile_root,
-        home.home.clone(),
         home.gemini_dir.clone(),
         home.app_data_dir.clone(),
     ] {
@@ -37,10 +36,11 @@ fn prepares_the_full_private_chain_and_the_profiles_own_skill_roots() {
         roots,
         vec![
             home.app_data_dir.join("skills"),
-            home.app_data_dir.join("plugins")
+            home.gemini_dir.join("config/skills"),
+            home.gemini_dir.join("config/plugins")
         ]
     );
-    let sibling = homes.prepare_profile_home(&commercial(2)).unwrap();
+    let sibling = homes.prepare_profile_home(&api_key_profile(2)).unwrap();
     assert!(roots.iter().all(|r| !r.starts_with(&sibling.home)));
     assert!(
         !default_gemini.exists(),
@@ -49,57 +49,10 @@ fn prepares_the_full_private_chain_and_the_profiles_own_skill_roots() {
 }
 
 #[test]
-fn the_app_data_argument_is_relative_to_the_host_gemini_directory() {
+fn refuses_wrong_harness_and_traversal() {
     let (_dir, root, default_gemini) = private_root();
     let homes = AntigravityHomeManager::for_router_root(&root, default_gemini.clone()).unwrap();
-    let home = homes.home_paths(&personal(1, 1)).unwrap();
-    let relative = homes.app_data_dir_relative(&home).unwrap();
-    assert!(
-        relative.starts_with("../router/accounts/antigravity/"),
-        "{relative}"
-    );
-    // Resolve the argument exactly as `agy` does: against `--gemini-dir`.
-    let mut resolved = default_gemini;
-    for part in Path::new(&relative).components() {
-        match part {
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::Prefix(_)
-            | Component::RootDir
-            | Component::CurDir
-            | Component::Normal(_) => {
-                resolved.push(part);
-            }
-        }
-    }
-    assert_eq!(resolved, home.app_data_dir);
-    for (from, to, expected) in [
-        ("/a/b", "/a/c/d", "../c/d"),
-        ("/a/./b", "/a/b/c", "c"),
-        ("/a/b/../x", "/a/y", "../y"),
-    ] {
-        assert_eq!(
-            relative_path_between(Path::new(from), Path::new(to)).unwrap(),
-            expected
-        );
-    }
-    for (from, to) in [("/a", "/a"), ("relative", "/a"), ("/a", "relative")] {
-        assert!(relative_path_between(Path::new(from), Path::new(to)).is_err());
-    }
-}
-
-#[test]
-fn refuses_default_home_kind_wrong_harness_and_traversal() {
-    let (_dir, root, default_gemini) = private_root();
-    let homes = AntigravityHomeManager::for_router_root(&root, default_gemini.clone()).unwrap();
-    let mut profile = personal(1, 1);
-    profile.home = ProfileHomeKind::DefaultHome;
-    assert!(matches!(
-        homes.prepare_profile_home(&profile),
-        Err(Error::DefaultHomeProtected)
-    ));
-    profile.home = ProfileHomeKind::ManagedIsolated;
+    let mut profile = oauth_profile(1, 1);
     profile.harness = AccountHarnessKind::Claude;
     assert!(matches!(
         homes.home_paths(&profile),
@@ -122,13 +75,13 @@ fn refuses_every_overlap_with_the_default_gemini_directory() {
         root.join("accounts/antigravity"),
         root.join("accounts"),
         root.clone(),
-        root.join("accounts/antigravity/profile/home/.gemini"),
+        root.join("accounts/antigravity/profile/gemini"),
         base.clone(),
     ] {
         assert!(
             matches!(
                 AntigravityHomeManager::for_router_root(&root, default_gemini.clone()),
-                Err(Error::DefaultHomeProtected)
+                Err(Error::GeminiDirectoryOverlap)
             ),
             "{}",
             default_gemini.display()
@@ -140,7 +93,7 @@ fn refuses_every_overlap_with_the_default_gemini_directory() {
     symlink(root.join("accounts/antigravity"), &alias).unwrap();
     assert!(matches!(
         AntigravityHomeManager::for_router_root(&root, alias),
-        Err(Error::DefaultHomeProtected)
+        Err(Error::GeminiDirectoryOverlap)
     ));
 }
 
@@ -150,17 +103,15 @@ fn refuses_shared_setgid_foreign_mode_and_linked_ancestors() {
         ("accounts", 0o755),
         ("accounts/antigravity", 0o2700),
         ("profile", 0o750),
-        ("home", 0o711),
         ("gemini", 0o700 | 0o1000),
         ("app-data", 0o500),
     ] {
         let (_dir, root, default_gemini) = private_root();
         let homes = AntigravityHomeManager::for_router_root(&root, default_gemini).unwrap();
-        let profile = personal(1, 1);
+        let profile = oauth_profile(1, 1);
         let home = homes.prepare_profile_home(&profile).unwrap();
         let path = match component {
-            "profile" => home.home.parent().unwrap().to_path_buf(),
-            "home" => home.home.clone(),
+            "profile" => home.home.clone(),
             "gemini" => home.gemini_dir.clone(),
             "app-data" => home.app_data_dir.clone(),
             other => root.join(other),
@@ -188,9 +139,7 @@ fn refuses_shared_setgid_foreign_mode_and_linked_ancestors() {
         let homes = AntigravityHomeManager::for_router_root(&root, default_gemini).unwrap();
         let link = match component {
             "gemini" => {
-                let home = homes.prepare_profile_home(&personal(1, 1)).unwrap();
-                fs::remove_dir(home.app_data_dir.join("skills")).unwrap();
-                fs::remove_dir(home.app_data_dir.join("plugins")).unwrap();
+                let home = homes.prepare_chain(&oauth_profile(1, 1)).unwrap();
                 fs::remove_dir(&home.app_data_dir).unwrap();
                 fs::remove_dir(&home.gemini_dir).unwrap();
                 home.gemini_dir
@@ -205,7 +154,7 @@ fn refuses_shared_setgid_foreign_mode_and_linked_ancestors() {
         symlink(&target, &link).unwrap();
         assert!(
             matches!(
-                homes.prepare_profile_home(&personal(1, 1)),
+                homes.prepare_profile_home(&oauth_profile(1, 1)),
                 Err(Error::InvalidProfileDirectory { .. })
             ),
             "{component}"
@@ -215,10 +164,47 @@ fn refuses_shared_setgid_foreign_mode_and_linked_ancestors() {
 }
 
 #[test]
+fn prepare_profile_home_respects_the_launch_lock_before_syncing_instructions() {
+    let (_dir, root, default_home) = private_root();
+    fs::create_dir(&default_home).unwrap();
+    let instructions = default_home.join("GEMINI.md");
+    fs::write(&instructions, "personal instructions").unwrap();
+    let profile = api_key_profile(1);
+    let homes = AntigravityHomeManager::for_router_root(&root, default_home.clone()).unwrap();
+    let guard = homes.acquire_lock(&profile).unwrap();
+    let target = homes
+        .home_paths(&profile)
+        .unwrap()
+        .gemini_dir
+        .join("GEMINI.md");
+
+    assert!(matches!(
+        crate::prepare_profile_home(&root, default_home.clone(), &profile),
+        Err(Error::DirectoryLockBusy)
+    ));
+    assert!(!target.try_exists().unwrap());
+    drop(guard);
+    crate::prepare_profile_home(&root, default_home, &profile).unwrap();
+    assert_eq!(fs::read_link(target).unwrap(), instructions);
+}
+
+#[test]
+fn prepare_profile_home_refuses_setup_tokens_before_writing() {
+    let (_dir, root, default_home) = private_root();
+    let mut profile = oauth_profile(1, 1);
+    profile.auth_method = HarnessAuthMethod::SetupToken;
+    assert!(matches!(
+        crate::prepare_profile_home(&root, default_home, &profile),
+        Err(Error::AuthMethodMismatch)
+    ));
+    assert!(!root.join("accounts").try_exists().unwrap());
+}
+
+#[test]
 fn profile_lock_is_exclusive_per_profile_and_refuses_unsafe_files() {
     let (_dir, root, default_gemini) = private_root();
     let homes = AntigravityHomeManager::for_router_root(&root, default_gemini).unwrap();
-    let (first, second) = (personal(1, 1), personal(2, 1));
+    let (first, second) = (oauth_profile(1, 1), oauth_profile(2, 1));
     let guard = homes.acquire_lock(&first).unwrap();
     assert!(matches!(
         homes.acquire_lock(&first),
@@ -229,9 +215,9 @@ fn profile_lock_is_exclusive_per_profile_and_refuses_unsafe_files() {
     drop(homes.acquire_lock(&first).unwrap());
     drop(other);
     let home = homes.home_paths(&first).unwrap().home;
-    let lock = home.parent().unwrap().join("profile.lock");
+    let lock = home.join("profile.lock");
     assert_eq!(mode(&lock), 0o600);
-    assert!(!home.join("profile.lock").exists());
+    assert!(!home.join("gemini/profile.lock").exists());
     assert!(!root.join("host.lock").exists());
     let link = lock.with_file_name("hard.lock");
     fs::hard_link(&lock, &link).unwrap();

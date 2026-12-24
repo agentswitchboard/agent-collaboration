@@ -12,7 +12,6 @@ use super::{
     batch, corrupt, encode_json, exact, format_utc_millis, harness_code, integer, json, number,
     optional, string, text,
 };
-use crate::workspace_governance_store::workspace_access::discovers_all_workspaces;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha512};
 
@@ -20,6 +19,7 @@ const REGISTER: &str = include_str!("queries/register_key.sql");
 const KEY: &str = include_str!("queries/read_key.sql");
 const PUBLISH: &str = include_str!("queries/publish_snapshot.sql");
 
+const PAGE_BY_MACHINE: &str = include_str!("queries/page_snapshots_by_machine.sql");
 const PAGE: &str = include_str!("queries/page_snapshots.sql");
 const USAGE: &str = include_str!("queries/page_workspace_usage.sql");
 
@@ -61,17 +61,19 @@ fn read_key(
 fn decode_snapshot(rows: &ReadOutcome, r: &[SqlValue]) -> StoreResult<MachineHarnessSnapshotWire> {
     let s = |name| string(rows, r, name);
     let mut value: MachineHarnessSnapshotWire = json(s("snapshot_json")?, "snapshot_json")?;
-    let scope = match optional(rows, r, "owner_person_id")? {
-        Some(owner) if owner == s("approved_by_person_id")? => format!("personal:{owner}"),
-        None => format!("org_commercial:{}", s("organization_id")?),
-        _ => return Err(corrupt("owner_person_id")),
-    };
+    let owner = s("owner_person_id")?;
+    if owner != s("approved_by_person_id")?
+        || value
+            .profiles
+            .iter()
+            .any(|profile| profile.owner_person_id.as_str() != owner)
+    {
+        return Err(corrupt("owner_person_id"));
+    }
     if value.machine_id.as_str() != s("machine_id")?
         || value.enrollment_id.as_str() != s("enrollment_id")?
         || value.router_run_id.as_str() != s("router_run_id")?
         || harness_code(value.harness) != s("harness")?
-        || value.scope_key.as_str() != scope
-        || s("scope_key")? != scope
         || value.snapshot_revision.as_str() != integer(rows, r, "snapshot_revision")?.to_string()
         || value.observed_at_ms.0 != integer(rows, r, "observed_at_ms")?
         || value.handoff_key.is_some()
@@ -168,18 +170,12 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
         if v.machine_id != target.machine_id
             || v.enrollment_id != target.enrollment_id
             || v.router_run_id != target.router_run_id
+            || v.profiles
+                .iter()
+                .any(|profile| &profile.owner_person_id != owner)
         {
             return Ok(invalid);
         }
-        let personal = if v.scope_key.as_str() == format!("personal:{owner}") {
-            text(owner)
-        } else if v.scope_key.as_str()
-            == format!("org_commercial:{}", target.organization_id.as_str())
-        {
-            SqlValue::Null
-        } else {
-            return Ok(invalid);
-        };
         let Some(revision) = v
             .snapshot_revision
             .as_str()
@@ -212,8 +208,7 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
                 text(v.enrollment_id.as_str()),
                 text(v.router_run_id.as_str()),
                 text(harness_code(v.harness)),
-                text(v.scope_key.as_str()),
-                personal,
+                text(owner),
                 revision,
                 number(v.observed_at_ms.0)?,
                 encoded,
@@ -243,18 +238,16 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
             text(caller.organization().as_str()),
             text(cursor.map_or("", |c| c.machine_id.as_str())),
             text(cursor.map_or("", |c| harness_code(c.harness))),
-            text(cursor.map_or("", |c| c.scope_key.as_str())),
+            text(caller.person()),
         ];
         let sql = if let Some(workspace) = page.workspace {
-            args.extend([text(workspace), text(caller.person())]);
+            args.push(text(workspace));
             USAGE
+        } else if let Some(machine) = page.machine {
+            args.extend([text(machine), text(page.harness.map_or("", harness_code))]);
+            PAGE_BY_MACHINE
         } else {
-            args.extend([
-                text(page.machine.as_ref().map_or("", MachineId::as_str)),
-                text(page.harness.map_or("", harness_code)),
-                text(caller.person()),
-                number(i64::from(discovers_all_workspaces(|p| caller.permits(p))))?,
-            ]);
+            args.push(text(page.harness.map_or("", harness_code)));
             PAGE
         };
         args.push(number(i64::from(u16::from(page.limit)) + 1)?);

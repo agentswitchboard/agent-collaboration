@@ -1,7 +1,12 @@
-//! Pure-data launch specification and the launch-environment policy it implies.
+//! Shared environment policy for Claude workers and isolated CLI probes.
 use crate::{ClaudeAdapterError as Error, ClaudeProfileHome};
-use std::{fmt, path::PathBuf};
-use switchboard_account_contracts::{AccountProfileId, DoorEpoch, LaunchMode, LeaseId};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+};
+use switchboard_account_contracts::{AccountProfileId, DoorEpoch, HarnessAuthMethod, LaunchMode};
+use switchboard_credential_custody::HarnessToken;
 use zeroize::Zeroizing;
 
 pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
@@ -10,56 +15,93 @@ pub const ANTHROPIC_BASE_URL_ENV: &str = "ANTHROPIC_BASE_URL";
 pub const ANTHROPIC_AUTH_TOKEN_ENV: &str = "ANTHROPIC_AUTH_TOKEN";
 pub const ANTHROPIC_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 
-/// Removed from every configured and ambient source before the profile's own values apply.
-/// This drops the legacy loopback proxy pair and any other profile's credentials.
-pub const STRIPPED_LAUNCH_ENV: [&str; 5] = [
+pub const CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST_ENV: &str = "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST";
+
+pub const STRIPPED_LAUNCH_ENV: [&str; 12] = [
     ANTHROPIC_BASE_URL_ENV,
-    ANTHROPIC_AUTH_TOKEN_ENV,
     ANTHROPIC_API_KEY_ENV,
+    ANTHROPIC_AUTH_TOKEN_ENV,
+    "ANTHROPIC_CUSTOM_HEADERS",
     CLAUDE_CODE_OAUTH_TOKEN_ENV,
+    CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST_ENV,
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CODEX_ROUTER_TOKEN",
     CLAUDE_CONFIG_DIR_ENV,
 ];
 
-/// The only ambient variables a Claude child inherits from the Host process.
-pub const LAUNCH_ENV_ALLOWLIST: [&str; 7] = [
-    "PATH",
-    "HOME",
-    "LANG",
-    "LC_ALL",
-    "TERM",
-    "TMPDIR",
-    "CLAUDE_CODE_EXECUTABLE",
-];
-
-/// Keep only allowlisted ambient variables. The Host supplies its environment.
-pub fn filter_launch_allowlist(
-    ambient: impl IntoIterator<Item = (String, String)>,
-) -> Vec<(String, String)> {
-    ambient
-        .into_iter()
-        .filter(|(name, _)| LAUNCH_ENV_ALLOWLIST.contains(&name.as_str()))
-        .collect()
+/// Only stored login lets Claude choose credentials from its isolated directory.
+#[derive(Debug)]
+pub enum ClaudeLaunchAuth {
+    OAuth,
+    SetupToken(HarnessToken),
+    ApiKey(HarnessToken),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommercialDeliveryKind {
-    GatewayBearer,
-    ShortLivedCloudSts,
-    DirectApiKey,
+impl ClaudeLaunchAuth {
+    fn method(&self) -> HarnessAuthMethod {
+        match self {
+            Self::OAuth => HarnessAuthMethod::OAuth,
+            Self::SetupToken(_) => HarnessAuthMethod::SetupToken,
+            Self::ApiKey(_) => HarnessAuthMethod::ApiKey,
+        }
+    }
+
+    pub(crate) fn profile_environment(
+        &self,
+        config_dir: &Path,
+    ) -> Result<Vec<(String, Zeroizing<String>)>, Error> {
+        let config_dir = config_dir.to_str().ok_or(Error::InvalidProfileDirectory {
+            reason: "configuration directory is not UTF-8",
+        })?;
+        let mut env = vec![(
+            CLAUDE_CONFIG_DIR_ENV.to_owned(),
+            Zeroizing::new(config_dir.to_owned()),
+        )];
+        let (name, secret) = match self {
+            Self::OAuth => return Ok(env),
+            Self::SetupToken(token) => (CLAUDE_CODE_OAUTH_TOKEN_ENV, token),
+            Self::ApiKey(key) => (ANTHROPIC_API_KEY_ENV, key),
+        };
+        env.push((
+            CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST_ENV.to_owned(),
+            Zeroizing::new("1".to_owned()),
+        ));
+        env.push((
+            name.to_owned(),
+            Zeroizing::new(secret.expose_secret().to_owned()),
+        ));
+        Ok(env)
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClaudeCredentialSource {
-    /// `claude auth login` state inside the isolated directory.
-    PersonalLogin,
-    /// A sealed `claude setup-token` delivered as `CLAUDE_CODE_OAUTH_TOKEN`.
-    PersonalSetupToken,
-    /// A commercial vault lease, held only in memory.
-    CommercialLease {
-        lease_id: LeaseId,
-        expires_at_ms: i64,
-        delivery: CommercialDeliveryKind,
-    },
+/// Merge the supplied sources before applying profile values. Never read process
+/// state here, so a worker and its probes use the same injected environment.
+pub(crate) fn base_environment(
+    ambient: &[(String, String)],
+    configured: &[(String, String)],
+) -> BTreeMap<String, String> {
+    let mut env: BTreeMap<_, _> = ambient
+        .iter()
+        .chain(configured)
+        .filter(|(name, _)| !STRIPPED_LAUNCH_ENV.contains(&name.as_str()))
+        .cloned()
+        .collect();
+    // Configured overrides must not move the user home or plugin seed.
+    if let Some((_, home)) = ambient.iter().rev().find(|(name, _)| name == "HOME") {
+        env.insert("HOME".to_owned(), home.clone());
+    }
+    if let Some(home) = env.get("HOME") {
+        let seed = Path::new(home).join(".claude/plugins");
+        env.insert(
+            "CLAUDE_CODE_PLUGIN_SEED_DIR".to_owned(),
+            seed.to_string_lossy().into_owned(),
+        );
+    }
+    env.insert("CLAUDE_CODE_SYNC_PLUGIN_INSTALL".to_owned(), "1".to_owned());
+    env
 }
 
 /// What a Claude child needs. Deliberately not `Serialize`; `Debug` names variables only.
@@ -69,10 +111,10 @@ pub struct ClaudeLaunchSpec {
     pub epoch: DoorEpoch,
     pub mode: LaunchMode,
     pub config_dir: PathBuf,
-    pub env_overrides: Vec<(String, Zeroizing<String>)>,
-    pub strip_env_vars: Vec<&'static str>,
+    pub(crate) env_overrides: Vec<(String, Zeroizing<String>)>,
+    pub(crate) strip_env_vars: Vec<&'static str>,
     pub read_only_skill_roots: Vec<PathBuf>,
-    pub credential_source: ClaudeCredentialSource,
+    pub auth_method: HarnessAuthMethod,
 }
 
 impl fmt::Debug for ClaudeLaunchSpec {
@@ -90,7 +132,7 @@ impl fmt::Debug for ClaudeLaunchSpec {
             .field("env_overrides", &overrides)
             .field("strip_env_vars", &self.strip_env_vars)
             .field("read_only_skill_roots", &self.read_only_skill_roots)
-            .field("credential_source", &self.credential_source)
+            .field("auth_method", &self.auth_method)
             .finish()
     }
 }
@@ -105,89 +147,25 @@ pub fn assert_no_bare_flag(arguments: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn validate_variable_name(name: &str) -> Result<(), Error> {
-    let valid = !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-        && !name.starts_with(|c: char| c.is_ascii_digit());
-    if !valid {
-        return Err(Error::InvalidLeaseVariable);
-    }
-    Ok(())
-}
-
-/// The one check every credential variable passes before any Claude child sees it,
-/// whether it launches the worker or only probes sign-in: a valid name, never the
-/// isolated directory, never a variable the Host controls, never twice.
-pub(crate) fn validate_lease_env_entries(
-    extra_env: &[(String, Zeroizing<String>)],
-) -> Result<(), Error> {
-    for (index, (name, _)) in extra_env.iter().enumerate() {
-        validate_variable_name(name)?;
-        if name == CLAUDE_CONFIG_DIR_ENV
-            || LAUNCH_ENV_ALLOWLIST.contains(&name.as_str())
-            || extra_env
-                .iter()
-                .take(index)
-                .any(|(earlier, _)| earlier == name)
-        {
-            return Err(Error::InvalidLeaseVariable);
-        }
-    }
-    Ok(())
-}
-
-fn set(environment: &mut Vec<(String, String)>, name: &str, value: &str) {
-    environment.retain(|(existing, _)| existing != name);
-    environment.push((name.to_owned(), value.to_owned()));
-}
-
-/// Build the specification. The isolated directory is pinned last, so no credential
-/// source can redirect it.
 pub(crate) fn build_launch_spec(
     home: &ClaudeProfileHome,
     epoch: DoorEpoch,
     mode: LaunchMode,
-    credential_source: ClaudeCredentialSource,
-    credentials: Vec<(String, Zeroizing<String>)>,
+    auth: ClaudeLaunchAuth,
 ) -> Result<ClaudeLaunchSpec, Error> {
-    // A lease that moved `HOME`, `PATH` or `CLAUDE_CODE_EXECUTABLE` could redirect
-    // the profile home or swap the executable.
-    validate_lease_env_entries(&credentials)?;
-    let mut env_overrides = credentials;
-    let config_dir = home
-        .config_dir
-        .to_str()
-        .ok_or(Error::InvalidProfileDirectory {
-            reason: "configuration directory is not UTF-8",
-        })?;
-    env_overrides.push((
-        CLAUDE_CONFIG_DIR_ENV.to_owned(),
-        Zeroizing::new(config_dir.to_owned()),
-    ));
     Ok(ClaudeLaunchSpec {
         profile_id: home.profile_id,
         epoch,
         mode,
         config_dir: home.config_dir.clone(),
-        env_overrides,
+        env_overrides: auth.profile_environment(&home.config_dir)?,
         strip_env_vars: STRIPPED_LAUNCH_ENV.to_vec(),
         read_only_skill_roots: home.skill_roots.clone(),
-        credential_source,
+        auth_method: auth.method(),
     })
 }
 
 impl ClaudeLaunchSpec {
-    pub(crate) fn check_lease(&self, now_ms: i64) -> Result<(), Error> {
-        if let ClaudeCredentialSource::CommercialLease { expires_at_ms, .. } =
-            self.credential_source
-            && now_ms >= expires_at_ms
-        {
-            return Err(Error::CommercialLeaseExpired);
-        }
-        Ok(())
-    }
     pub fn override_value(&self, name: &str) -> Option<&str> {
         self.env_overrides
             .iter()
@@ -196,27 +174,39 @@ impl ClaudeLaunchSpec {
     }
 
     fn check_invariants(&self) -> Result<(), Error> {
-        let config_dirs: Vec<_> = self
-            .env_overrides
-            .iter()
-            .filter(|(name, _)| name == CLAUDE_CONFIG_DIR_ENV)
-            .collect();
-        let pinned = matches!(config_dirs.as_slice(), [(_, value)]
-            if std::path::Path::new(value.as_str()) == self.config_dir);
-        let strips_all = STRIPPED_LAUNCH_ENV
-            .iter()
-            .all(|name| self.strip_env_vars.contains(name));
-        if !pinned || !strips_all {
+        let Some(((name, value), auth)) = self.env_overrides.split_first() else {
+            return Err(Error::InvalidProfileDirectory {
+                reason: "launch specification lost its isolated directory",
+            });
+        };
+        if name != CLAUDE_CONFIG_DIR_ENV
+            || Path::new(value.as_str()) != self.config_dir
+            || self.strip_env_vars != STRIPPED_LAUNCH_ENV
+        {
             return Err(Error::InvalidProfileDirectory {
                 reason: "launch specification lost its isolated directory or strip list",
             });
         }
-        Ok(())
+        let expected_name = match self.auth_method {
+            HarnessAuthMethod::OAuth if auth.is_empty() => return Ok(()),
+            HarnessAuthMethod::OAuth => return Err(Error::AuthMethodMismatch),
+            HarnessAuthMethod::SetupToken => CLAUDE_CODE_OAUTH_TOKEN_ENV,
+            HarnessAuthMethod::ApiKey => ANTHROPIC_API_KEY_ENV,
+        };
+        match auth {
+            [(managed, on), (key, secret)]
+                if managed == CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST_ENV
+                    && on.as_str() == "1"
+                    && key == expected_name
+                    && !secret.is_empty() =>
+            {
+                Ok(())
+            }
+            _ => Err(Error::AuthMethodMismatch),
+        }
     }
 
-    /// The complete child environment for a cleared, allowlisted launch:
-    /// allowlisted ambient values, then configured values, then this profile's own
-    /// values. Stripped names never survive from the first two sources.
+    /// Complete environment for a child launched with env_clear().
     pub fn launch_environment(
         &self,
         arguments: &[String],
@@ -225,22 +215,11 @@ impl ClaudeLaunchSpec {
     ) -> Result<Vec<(String, String)>, Error> {
         assert_no_bare_flag(arguments)?;
         self.check_invariants()?;
-        let stripped = |name: &str| self.strip_env_vars.contains(&name);
-        let mut environment = Vec::new();
-        for (name, value) in ambient {
-            if LAUNCH_ENV_ALLOWLIST.contains(&name.as_str()) && !stripped(name) {
-                set(&mut environment, name, value);
-            }
-        }
-        for (name, value) in configured {
-            if !stripped(name) {
-                set(&mut environment, name, value);
-            }
-        }
+        let mut environment = base_environment(ambient, configured);
         for (name, value) in &self.env_overrides {
-            set(&mut environment, name, value);
+            environment.insert(name.clone(), value.as_str().to_owned());
         }
-        Ok(environment)
+        Ok(environment.into_iter().collect())
     }
 
     /// The supervisor consumes the environment, so a restore must carry this exact home.

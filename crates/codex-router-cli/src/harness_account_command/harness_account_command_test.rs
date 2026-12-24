@@ -16,6 +16,21 @@ fn legacy_and_harness_accounts_parse_separately() {
     assert!(
         parse("codex-router harness-account codex add --label test --organization-id org").is_err()
     );
+    let id = String::from(AccountProfileId::new_v7(1, [5; 10]));
+    let base =
+        format!("codex-router harness-account codex add --label test --owner-person-id {id}");
+    for opt in ["", " --auth-method oauth", " --auth-method api-key"] {
+        assert!(parse(&format!("{base}{opt}")).is_ok());
+    }
+    for opt in [
+        "--auth-method setup-token",
+        "--auth-method apiKey",
+        "--workspace-id invalid",
+        "--organization-id invalid",
+    ] {
+        assert!(parse(&format!("{base} {opt}")).is_err());
+    }
+    assert!(parse("codex-router harness-account sync-profile --profile invalid").is_err());
     assert!(parse("codex-router harness-account floor invalid clear").is_err());
 }
 #[test]
@@ -36,8 +51,8 @@ use super::{CliContext, HarnessAccountCommandError as Error, run_harness_account
 use std::sync::Arc;
 use switchboard_account_contracts::{
     AccountHarnessKind as Harness, AccountProfile, AccountProfileId, AccountProfileStorePort,
-    AccountRouterHookEvent, AccountRouterHookPort, AdapterPortError, CredentialClass,
-    CreditUsagePolicy, ExhaustionScope, ProfileAdminStatus, ProfileHomeKind, ProfileQuotaHealth,
+    AccountRouterHookEvent, AccountRouterHookPort, AdapterPortError, CreditUsagePolicy,
+    ExhaustionScope, HarnessAuthMethod, ProfileAdminStatus, ProfileQuotaHealth,
 };
 use switchboard_account_controller::{AccountAdapterRegistry, AccountController, RuntimeStatus};
 use switchboard_account_store::{AccountStore, HARNESS_ACCOUNTS_DATABASE};
@@ -119,17 +134,16 @@ async fn policy_commands_update_all_harnesses_across_store_handles_and_keep_code
         let scope = ExhaustionScope {
             harness,
             machine_id: identity.parse().unwrap(),
-            eligibility: CredentialClass::Personal {
-                owner_person_id: owner.clone(),
-            },
+            owner_person_id: owner.clone(),
         };
         ctrl.store()
             .save_profile(&AccountProfile {
                 profile_id,
                 harness,
                 label: format!("profile-{seed}").try_into().unwrap(),
-                credential: scope.eligibility.clone(),
-                home: ProfileHomeKind::ManagedIsolated,
+                owner_person_id: owner.clone(),
+                auth_method: HarnessAuthMethod::OAuth,
+                local_principal_digest: None,
                 admin_status: ProfileAdminStatus::Enabled,
                 credit_usage_policy: CreditUsagePolicy::Disallow,
                 weekly_quota_floor_bps: None,
@@ -191,5 +205,87 @@ async fn policy_commands_update_all_harnesses_across_store_handles_and_keep_code
                 ));
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn sync_profile_compiles_local_files_for_each_primary_harness_and_defers_phase_two() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+    let store = AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
+        .await
+        .unwrap();
+    let owner = String::from(AccountProfileId::new_v7(1, [91; 10]));
+    for (seed, harness, source, target) in [
+        (
+            1,
+            Harness::Codex,
+            ".codex/AGENTS.md",
+            "harness-profiles/ID/AGENTS.md",
+        ),
+        (
+            2,
+            Harness::Claude,
+            ".claude/CLAUDE.md",
+            "accounts/claude/ID/config/CLAUDE.md",
+        ),
+        (
+            3,
+            Harness::Antigravity,
+            ".gemini/GEMINI.md",
+            "accounts/antigravity/ID/gemini/GEMINI.md",
+        ),
+        (4, Harness::Cursor, "", ""),
+        (5, Harness::GrokBuild, "", ""),
+    ] {
+        let profile_id = AccountProfileId::new_v7(1, [seed; 10]);
+        let id = String::from(profile_id);
+        let profile = AccountProfile {
+            profile_id,
+            harness,
+            label: format!("sync-{seed}").try_into().unwrap(),
+            owner_person_id: owner.parse().unwrap(),
+            auth_method: HarnessAuthMethod::OAuth,
+            local_principal_digest: None,
+            admin_status: ProfileAdminStatus::Enabled,
+            credit_usage_policy: CreditUsagePolicy::Disallow,
+            weekly_quota_floor_bps: None,
+            principal_slot_id: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+        store.save_profile(&profile).await.unwrap();
+        let command = ["sync-profile", "--profile", &id];
+        if matches!(harness, Harness::Cursor | Harness::GrokBuild) {
+            assert!(matches!(
+                invoke(root, &command).await,
+                Err(Error::Phase2HarnessDeferred)
+            ));
+            continue;
+        }
+        let source = root.join(source);
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "local instructions").unwrap();
+        let target = root.join(target.replace("ID", &id));
+        assert!(!target.exists());
+        let output = invoke(root, &["sync-profile", "--profile", &id, "--json"])
+            .await
+            .unwrap();
+        let row: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(row["profile_id"], id);
+        assert_eq!(row["harness"], format!("{harness:?}"));
+        assert_eq!(row["synced"], true);
+        assert_eq!(row["discovery_status"], "unchecked");
+        assert_eq!(fs::read_link(&target).unwrap(), source);
+        assert_eq!(fs::read(&target).unwrap(), b"local instructions");
+        let human = invoke(root, &command).await.unwrap();
+        assert!(
+            human.contains("Synced")
+                && human.contains(&id)
+                && human.contains("discovery unchecked")
+        );
+        assert_eq!(store.load_profile(profile_id).await.unwrap(), Some(profile));
     }
 }

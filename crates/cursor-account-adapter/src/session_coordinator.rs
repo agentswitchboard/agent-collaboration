@@ -7,12 +7,11 @@ use std::{
     time::Duration,
 };
 use switchboard_account_contracts::{
-    AccountCredentialCustodyPort, AccountProfile, AccountProfileId, DoorEpoch, LaunchMode, PersonId,
+    AccountProfile, AccountProfileId, DoorEpoch, LaunchMode, PersonId,
 };
-use switchboard_credential_custody::HeldVaultCustodyPort;
 use workspace_ids::SessionRef;
 
-// Dropping a cancelled lease acquisition must release the lock and fence the pending epoch.
+// Cancelling a pending key read must release the lock and fence the pending epoch.
 struct PendingLaunch<'a> {
     owner: &'a Mutex<CursorDoorLifecycleOwner>,
     profile: AccountProfileId,
@@ -30,21 +29,19 @@ impl Drop for PendingLaunch<'_> {
     }
 }
 
-pub struct CursorSessionCoordinator<C = SystemCursorCliPort, V = HeldVaultCustodyPort> {
-    adapter: CursorAccountAdapter<C, V>,
+pub struct CursorSessionCoordinator<C = SystemCursorCliPort> {
+    adapter: CursorAccountAdapter<C>,
     owner: Mutex<CursorDoorLifecycleOwner>,
 }
-impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync>
-    CursorSessionCoordinator<C, V>
-{
-    pub fn new(adapter: CursorAccountAdapter<C, V>, backoff: Duration) -> Self {
+impl<C: CursorCliPort> CursorSessionCoordinator<C> {
+    pub fn new(adapter: CursorAccountAdapter<C>, backoff: Duration) -> Self {
         let owner = Mutex::new(CursorDoorLifecycleOwner::new(
             adapter.clock.clone(),
             backoff,
         ));
         Self { adapter, owner }
     }
-    pub fn adapter(&self) -> &CursorAccountAdapter<C, V> {
+    pub fn adapter(&self) -> &CursorAccountAdapter<C> {
         &self.adapter
     }
     pub fn lifecycle(&self) -> Result<MutexGuard<'_, CursorDoorLifecycleOwner>, Error> {
@@ -69,8 +66,7 @@ impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync>
         executable: &std::path::Path,
     ) -> Result<CursorLaunchSpec, Error> {
         use switchboard_account_contracts::{
-            AccountHarnessKind, AuthProbeResult, CredentialClass, ProfileAdminStatus,
-            ProfileHomeKind,
+            AccountHarnessKind, AuthProbeResult, ProfileAdminStatus,
         };
         use switchboard_account_machines::{
             PrincipalHealth, SelectionCandidate, select_for_new_session,
@@ -78,9 +74,8 @@ impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync>
         let mut candidates = Vec::new();
         for profile in &profiles {
             if profile.harness != AccountHarnessKind::Cursor
-                || profile.home != ProfileHomeKind::ManagedIsolated
                 || profile.admin_status != ProfileAdminStatus::Enabled
-                || !matches!(&profile.credential,CredentialClass::Personal{owner_person_id} if owner_person_id==requester)
+                || &profile.owner_person_id != requester
             {
                 continue;
             }
@@ -99,7 +94,8 @@ impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync>
                 profile_id: profile.profile_id,
                 harness: profile.harness,
                 label: profile.label.clone(),
-                credential: profile.credential.clone(),
+                owner_person_id: profile.owner_person_id.clone(),
+                auth_method: profile.auth_method,
                 admin_status: profile.admin_status,
                 credit_usage_policy: profile.credit_usage_policy,
                 weekly_quota_floor_bps: profile.weekly_quota_floor_bps,
@@ -141,7 +137,7 @@ impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync>
         session: Option<&SessionRef>,
         mode: LaunchMode,
     ) -> Result<CursorLaunchSpec, Error> {
-        let home = self.adapter.homes.prepare_profile_home(p)?;
+        let home = self.adapter.prepare_launch_home(p, requester)?;
         let id = p.profile_id;
         let epoch = {
             let mut owner = self.lifecycle()?;
@@ -169,7 +165,7 @@ impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync>
         };
         let mut spec = self
             .adapter
-            .launch_in_home(home, p, Some(requester), epoch, mode)
+            .launch_in_home(home, p, requester, epoch, mode)
             .await?;
         spec.session = session.cloned();
         pending.prepared = true;

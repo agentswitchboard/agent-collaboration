@@ -1,11 +1,11 @@
 //! The injected Claude CLI boundary and its native implementation.
 use crate::{
-    ClaudeAdapterError as Error, ClaudeAuthStatus, launch_spec::CLAUDE_CONFIG_DIR_ENV,
-    launch_spec::LAUNCH_ENV_ALLOWLIST, launch_spec::STRIPPED_LAUNCH_ENV,
+    ClaudeAdapterError as Error, ClaudeAuthStatus, ClaudeLaunchAuth, launch_spec::base_environment,
     parse_claude_auth_status_json,
 };
 use router_clock::RuntimeClock;
 use std::{
+    collections::BTreeMap,
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
@@ -13,39 +13,30 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use switchboard_account_contracts::{ProfileQuotaHealth, ProjectionReport};
-use zeroize::Zeroizing;
+use switchboard_account_contracts::ProfileQuotaHealth;
 
 pub type ClaudeCliFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>;
 
-/// Every call names the isolated directory. `extra_env` carries only profile
-/// credentials (a sealed setup token or a commercial lease), never ambient values.
+/// Probes share the worker’s isolated directory and single auth method.
 pub trait ClaudeCliPort: Send + Sync {
     fn probe_auth_status<'a>(
         &'a self,
         config_dir: &'a Path,
-        extra_env: &'a [(String, Zeroizing<String>)],
+        auth: &'a ClaudeLaunchAuth,
     ) -> ClaudeCliFuture<'a, ClaudeAuthStatus>;
     fn probe_quota<'a>(
         &'a self,
         config_dir: &'a Path,
-        extra_env: &'a [(String, Zeroizing<String>)],
+        auth: &'a ClaudeLaunchAuth,
     ) -> ClaudeCliFuture<'a, ProfileQuotaHealth>;
-    fn project_extensions<'a>(
-        &'a self,
-        config_dir: &'a Path,
-        revision: u64,
-        digest: &'a str,
-    ) -> ClaudeCliFuture<'a, ProjectionReport>;
 }
 
-/// Runs the installed `claude` with a cleared environment: the allowlisted ambient
-/// values the Host captured, the isolated directory and the profile's credentials.
+/// Runs the installed Claude CLI with the environment captured by the Host.
 pub struct NativeClaudeCli {
     executable: PathBuf,
     clock: Arc<dyn RuntimeClock>,
     timeout: Duration,
-    ambient: Vec<(String, String)>,
+    environment: BTreeMap<String, String>,
 }
 
 impl NativeClaudeCli {
@@ -59,14 +50,14 @@ impl NativeClaudeCli {
             executable,
             clock,
             timeout,
-            ambient: crate::filter_launch_allowlist(ambient),
+            environment: base_environment(&ambient, &[]),
         }
     }
 
     fn command(
         &self,
         config_dir: &Path,
-        extra_env: &[(String, Zeroizing<String>)],
+        auth: &ClaudeLaunchAuth,
         arguments: &[&str],
     ) -> Result<tokio::process::Command, Error> {
         let mut command = tokio::process::Command::new(&self.executable);
@@ -77,29 +68,21 @@ impl NativeClaudeCli {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        for (name, value) in &self.ambient {
-            if LAUNCH_ENV_ALLOWLIST.contains(&name.as_str())
-                && !STRIPPED_LAUNCH_ENV.contains(&name.as_str())
-            {
-                command.env(name, value);
-            }
-        }
-        crate::launch_spec::validate_lease_env_entries(extra_env)?;
-        for (name, value) in extra_env {
+        command.envs(&self.environment);
+        for (name, value) in auth.profile_environment(config_dir)? {
             command.env(name, value.as_str());
         }
-        command.env(CLAUDE_CONFIG_DIR_ENV, config_dir);
         Ok(command)
     }
 
     async fn run(
         &self,
         config_dir: &Path,
-        extra_env: &[(String, Zeroizing<String>)],
+        auth: &ClaudeLaunchAuth,
         arguments: &[&str],
     ) -> Result<Vec<u8>, Error> {
         let child = self
-            .command(config_dir, extra_env, arguments)?
+            .command(config_dir, auth, arguments)?
             .spawn()
             .map_err(|_| Error::CliUnavailable)?;
         // Dropping the future on timeout drops the child, which kills it.
@@ -118,11 +101,11 @@ impl ClaudeCliPort for NativeClaudeCli {
     fn probe_auth_status<'a>(
         &'a self,
         config_dir: &'a Path,
-        extra_env: &'a [(String, Zeroizing<String>)],
+        auth: &'a ClaudeLaunchAuth,
     ) -> ClaudeCliFuture<'a, ClaudeAuthStatus> {
         Box::pin(async move {
             let stdout = self
-                .run(config_dir, extra_env, &["auth", "status", "--json"])
+                .run(config_dir, auth, &["auth", "status", "--json"])
                 .await?;
             parse_claude_auth_status_json(&stdout)
         })
@@ -133,7 +116,7 @@ impl ClaudeCliPort for NativeClaudeCli {
     fn probe_quota<'a>(
         &'a self,
         _config_dir: &'a Path,
-        _extra_env: &'a [(String, Zeroizing<String>)],
+        _auth: &'a ClaudeLaunchAuth,
     ) -> ClaudeCliFuture<'a, ProfileQuotaHealth> {
         Box::pin(async move {
             Ok(ProfileQuotaHealth {
@@ -141,14 +124,5 @@ impl ClaudeCliPort for NativeClaudeCli {
                 ..ProfileQuotaHealth::default()
             })
         })
-    }
-
-    fn project_extensions<'a>(
-        &'a self,
-        _config_dir: &'a Path,
-        _revision: u64,
-        _digest: &'a str,
-    ) -> ClaudeCliFuture<'a, ProjectionReport> {
-        Box::pin(std::future::ready(Err(Error::ProjectionUnsupported)))
     }
 }

@@ -41,6 +41,7 @@ fn restore_request(
         setup: OpenSetup {
             cwd: fixture._root.path().to_owned(),
             work_roots: Default::default(),
+            workspace_plugin_paths: Vec::new(),
             scratch_folder: None,
             mcp_session_auth: None,
         },
@@ -113,6 +114,7 @@ async fn a_pending_restore_waits_and_a_held_restore_needs_its_owner_to_continue(
         setup: OpenSetup {
             cwd: fixture._root.path().to_owned(),
             work_roots: Default::default(),
+            workspace_plugin_paths: Vec::new(),
             scratch_folder: None,
             mcp_session_auth: None,
         },

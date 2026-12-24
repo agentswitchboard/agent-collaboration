@@ -22,6 +22,12 @@ const base = {operationId:id, machineId:id, profileId:id, harness:"grok"} as con
 ({ operation:"readBundle", workspaceId:id } satisfies Wire.WorkspaceExtensionsOp);
 ({ kind:"limited", balance:"58395.01" } satisfies Wire.CreditsSummaryWire);
 ({ kind:"secondFactorRequired", withinSeconds:900 } satisfies Wire.MachineOnboardingRefusal);
+(["oauth","setupToken","apiKey"] satisfies Wire.HarnessAuthMethodWire[]);
+({workspaceId:id,bundleRevision:1,writtenState:"projected",discoveryStatus:"matched",
+  expectedSkillNames:["demo"],discoveredSkillNames:["demo"],missingSkillNames:[],
+  observedAtMs:100,errorCode:null} satisfies Wire.ProfileExtensionDiscoveryWire);
+// @ts-expect-error unknown auth method
+("password" satisfies Wire.HarnessAuthMethodWire);
 const envelope = {ceremonyId:id,algorithm:"ML-KEM-768+ML-DSA-65+HKDF-SHA512+AES-256-GCM-v2",kemCiphertextB64:"",nonceB64:"",aeadCiphertextB64:""} as const;
 (envelope satisfies Wire.SealedHandoffEnvelopeWire);
 // @ts-expect-error plaintext is never part of the envelope

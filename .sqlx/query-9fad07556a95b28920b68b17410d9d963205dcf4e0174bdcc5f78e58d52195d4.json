@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, harness, label, home_kind, credential_class, owner_person_id,\n                    organization_id, workspace_id, admin_status, weekly_quota_floor_bps, credit_usage_policy,\n                    principal_slot_id, created_at, updated_at\n             FROM account_profiles WHERE id=?",
+  "query": "SELECT id, harness, label, owner_person_id, auth_method,\n                    admin_status, weekly_quota_floor_bps, credit_usage_policy,\n                    principal_slot_id, local_principal_digest, created_at, updated_at\n             FROM account_profiles WHERE harness=? ORDER BY id",
   "describe": {
     "columns": [
       {
@@ -37,30 +37,8 @@
         }
       },
       {
-        "name": "home_kind",
-        "ordinal": 3,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "account_profiles",
-            "name": "home_kind"
-          }
-        }
-      },
-      {
-        "name": "credential_class",
-        "ordinal": 4,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "account_profiles",
-            "name": "credential_class"
-          }
-        }
-      },
-      {
         "name": "owner_person_id",
-        "ordinal": 5,
+        "ordinal": 3,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -70,30 +48,19 @@
         }
       },
       {
-        "name": "organization_id",
-        "ordinal": 6,
+        "name": "auth_method",
+        "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "account_profiles",
-            "name": "organization_id"
-          }
-        }
-      },
-      {
-        "name": "workspace_id",
-        "ordinal": 7,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "account_profiles",
-            "name": "workspace_id"
+            "name": "auth_method"
           }
         }
       },
       {
         "name": "admin_status",
-        "ordinal": 8,
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -104,7 +71,7 @@
       },
       {
         "name": "weekly_quota_floor_bps",
-        "ordinal": 9,
+        "ordinal": 6,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -115,7 +82,7 @@
       },
       {
         "name": "credit_usage_policy",
-        "ordinal": 10,
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -126,7 +93,7 @@
       },
       {
         "name": "principal_slot_id",
-        "ordinal": 11,
+        "ordinal": 8,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -136,8 +103,19 @@
         }
       },
       {
+        "name": "local_principal_digest",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "local_principal_digest"
+          }
+        }
+      },
+      {
         "name": "created_at",
-        "ordinal": 12,
+        "ordinal": 10,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -148,7 +126,7 @@
       },
       {
         "name": "updated_at",
-        "ordinal": 13,
+        "ordinal": 11,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -167,16 +145,14 @@
       false,
       false,
       false,
-      true,
-      true,
-      true,
       false,
       true,
       false,
+      true,
       true,
       false,
       false
     ]
   },
-  "hash": "57b535bb7cebd8ec2c5c0d84b376f697bb76e48f47ae561abbad05af4cfa3854"
+  "hash": "9fad07556a95b28920b68b17410d9d963205dcf4e0174bdcc5f78e58d52195d4"
 }

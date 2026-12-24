@@ -3,28 +3,58 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
 };
-use switchboard_account_contracts::{
-    CommercialCredentialDelivery as Delivery, LeaseId, validate_commercial_lease_delivery,
-};
 use switchboard_account_contracts::{DoorEpoch, LaunchMode};
-use zeroize::Zeroizing;
 
-#[derive(Clone, PartialEq, Eq)]
-struct LeaseBinding {
-    id: LeaseId,
-    expires_at_ms: i64,
-    entries: Zeroizing<Vec<(String, String)>>,
+const CONFLICTING_ENVIRONMENT: [&str; 8] = [
+    "OPENAI_BASE_URL",
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "CODEX_ACCESS_TOKEN",
+    "CODEX_AUTHAPI_BASE_URL",
+    "CODEX_SQLITE_HOME",
+    "CODEX_ROUTER_TOKEN",
+    "CODEX_HOME",
+];
+
+pub(crate) fn api_key_login_hint(home: &Path, executable: &Path) -> Result<String, Error> {
+    let quote_path = |path: &Path| {
+        path.to_str().map(|text| text.replace('\'', "'\\''")).ok_or(
+            Error::InvalidProfileDirectory {
+                reason: "non-UTF-8 login path",
+            },
+        )
+    };
+    let mut command = String::from("env");
+    for name in CONFLICTING_ENVIRONMENT {
+        command.push_str(" -u ");
+        command.push_str(name);
+    }
+    let home = quote_path(home)?;
+    let executable = quote_path(executable)?;
+    Ok(format!(
+        r#"{command} CODEX_HOME='{home}' '{executable}' -c 'cli_auth_credentials_store="file"' login --with-api-key"#
+    ))
+}
+
+fn launch_environment(
+    ambient: impl Iterator<Item = (OsString, OsString)>,
+    home: &Path,
+) -> Vec<(OsString, OsString)> {
+    ambient
+        .filter(|(name, _)| !CONFLICTING_ENVIRONMENT.iter().any(|key| name == *key))
+        .chain([("CODEX_HOME".into(), home.as_os_str().to_owned())])
+        .collect()
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct CodexLaunchSpec {
-    lease: Option<LeaseBinding>,
     pub read_only_skill_roots: Vec<PathBuf>,
-    bound_skill_roots: Vec<PathBuf>,
+    default_codex_home: Option<PathBuf>,
     pub executable: PathBuf,
     pub codex_home: PathBuf,
     pub socket_path: PathBuf,
     pub arguments: Vec<OsString>,
+    /// Complete child environment. Clear inheritance before applying these entries.
     pub environment: Vec<(OsString, OsString)>,
     pub door_epoch: DoorEpoch,
     pub mode: LaunchMode,
@@ -41,8 +71,12 @@ pub fn build_launch_spec(
     for setting in codex_native_integration::router_permission_profile_overrides() {
         arguments.extend(["-c".into(), setting.into()]);
     }
-    arguments.push("app-server".into());
-    let mut environment = vec![("CODEX_HOME".into(), home.root_dir.clone().into_os_string())];
+    arguments.extend([
+        "-c".into(),
+        r#"cli_auth_credentials_store="file""#.into(),
+        "app-server".into(),
+    ]);
+    let mut environment = launch_environment(std::env::vars_os(), &home.root_dir);
     if remote_control {
         arguments.push("--remote-control".into());
     } else {
@@ -54,14 +88,9 @@ pub fn build_launch_spec(
     let mut endpoint = OsString::from("unix://");
     endpoint.push(&home.socket_path);
     arguments.extend(["--listen".into(), endpoint]);
-    let roots = match home.kind {
-        switchboard_account_contracts::ProfileHomeKind::ManagedIsolated => vec![home.skills_root()],
-        switchboard_account_contracts::ProfileHomeKind::DefaultHome => Vec::new(),
-    };
     CodexLaunchSpec {
-        read_only_skill_roots: roots.clone(),
-        bound_skill_roots: roots,
-        lease: None,
+        read_only_skill_roots: vec![home.skills_root()],
+        default_codex_home: None,
         executable: executable.to_owned(),
         codex_home: home.root_dir.clone(),
         socket_path: home.socket_path.clone(),
@@ -83,96 +112,50 @@ impl std::fmt::Debug for CodexLaunchSpec {
 }
 
 impl CodexLaunchSpec {
-    // ProfileHomeSpec is also constructed by the CLI and carries no ambient home.
-    // Bind the manager's validated list before the spec leaves the adapter.
-    pub(crate) fn bind_skill_roots(&mut self, roots: Vec<PathBuf>) {
-        self.read_only_skill_roots = roots.clone();
-        self.bound_skill_roots = roots;
-    }
-
-    pub(crate) fn apply_lease(
+    pub(crate) fn bind_skill_roots(
         &mut self,
-        id: LeaseId,
-        delivery: Delivery,
-        expires_at_ms: i64,
-        now_ms: i64,
+        home: &ProfileHomeSpec,
+        default_codex_home: &Path,
     ) -> Result<(), Error> {
-        if now_ms >= expires_at_ms {
-            return Err(Error::CommercialLeaseExpired);
-        }
-        validate_commercial_lease_delivery(&delivery)
-            .map_err(|_| Error::InvalidCommercialDelivery)?;
-        let entries = match delivery {
-            Delivery::GatewayBearerLease {
-                endpoint_url,
-                bearer_token,
-                ..
-            } => Zeroizing::new(vec![
-                ("OPENAI_BASE_URL".into(), endpoint_url),
-                ("OPENAI_API_KEY".into(), bearer_token.to_string()),
-            ]),
-            Delivery::DirectApiKeyLease { env_vars } => {
-                if !matches!(env_vars.as_slice(),[(name,_)] if name=="OPENAI_API_KEY") {
-                    return Err(Error::InvalidCommercialDelivery);
-                }
-                env_vars
-            }
-            Delivery::ShortLivedCloudStsLease { env_vars, .. } => {
-                if !env_vars.iter().all(|(name, _)| {
-                    matches!(
-                        name.as_str(),
-                        "AWS_ACCESS_KEY_ID"
-                            | "AWS_SECRET_ACCESS_KEY"
-                            | "AWS_SESSION_TOKEN"
-                            | "AWS_REGION"
-                            | "AWS_DEFAULT_REGION"
-                    )
-                }) {
-                    return Err(Error::InvalidCommercialDelivery);
-                }
-                env_vars
-            }
-        };
-        self.environment
-            .extend(entries.iter().map(|(k, v)| (k.into(), v.into())));
-        self.lease = Some(LeaseBinding {
-            id,
-            expires_at_ms,
-            entries,
-        });
+        self.read_only_skill_roots = home.launch_roots(default_codex_home)?;
+        self.default_codex_home = Some(default_codex_home.to_owned());
         Ok(())
     }
 
-    pub(crate) fn check_lease(&self, now_ms: i64) -> Result<(), Error> {
-        if self
-            .lease
-            .as_ref()
-            .is_some_and(|lease| now_ms >= lease.expires_at_ms)
-        {
-            return Err(Error::CommercialLeaseExpired);
+    // Re-resolve against the registered door. Standalone CLI specs have no ambient home.
+    pub(crate) fn expected_skill_roots(
+        &self,
+        home: &ProfileHomeSpec,
+    ) -> Result<Vec<PathBuf>, Error> {
+        match &self.default_codex_home {
+            Some(default_home) => home.launch_roots(default_home),
+            None => Ok(vec![home.skills_root()]),
         }
-        Ok(())
     }
 
     // The supervisor consumes argv and environment. Checking only the metadata
     // would let a sibling's CODEX_HOME survive an otherwise correct restore.
-    pub(crate) fn matches_home_spec(&self, expected: &ProfileHomeSpec) -> bool {
+    pub(crate) fn matches_home_spec(
+        &self,
+        expected: &ProfileHomeSpec,
+        expected_skill_roots: &[PathBuf],
+    ) -> bool {
         let remote_control = self.arguments.iter().any(|arg| arg == "--remote-control");
-        let mut base = build_launch_spec(
+        let base = build_launch_spec(
             &self.executable,
             expected,
             self.door_epoch,
             self.mode.clone(),
             remote_control,
         );
-        if let Some(lease) = &self.lease {
-            base.environment
-                .extend(lease.entries.iter().map(|(k, v)| (k.into(), v.into())));
-        }
         self.codex_home == expected.root_dir
-            && self.read_only_skill_roots == self.bound_skill_roots
+            && self.read_only_skill_roots == expected_skill_roots
             && self.socket_path == expected.socket_path
             && self.arguments == base.arguments
             && self.environment == base.environment
     }
 }
+
+#[cfg(test)]
+#[path = "launch_spec_test.rs"]
+mod tests;

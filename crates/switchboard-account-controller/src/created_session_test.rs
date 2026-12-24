@@ -113,12 +113,12 @@ async fn a_selection_settles_only_where_it_was_made() {
         assert_eq!(s.load(id), (0, 0));
     }
 
-    // The profile left the pool between selection and settlement.
+    // Even if the store returns a different owner at settlement, neither pool may pin.
     let pending = s.ctrl.select_for_new_session(&s.request()).await.unwrap();
     let id = pending.profile_id();
     let mut moved = s.ports.load_profile(id).await.unwrap().unwrap();
     let original = moved.clone();
-    moved.credential = strangers.eligibility.clone();
+    moved.owner_person_id = strangers.owner_person_id.clone();
     s.ports.save_profile(&moved).await.unwrap();
     let session_three = s.claude_session("left-the-pool");
     assert!(refused(&s.request(), &session_three, pending).await);
@@ -198,17 +198,19 @@ async fn selecting_past_an_exhausted_profile_reports_one_failover() {
     assert_eq!(moves, [(from, to)]);
 }
 
-/// A commercial pool serves many people, but a selection belongs to one of them.
 #[tokio::test]
-async fn a_commercial_selection_settles_only_for_the_person_it_was_made_for() {
-    let (mut s, _) = setup(&[]).await;
-    s.scope.eligibility = CredentialClass::OrgCommercial {
-        organization_id: "fixture-org".into(),
-        workspace_id: String::from(Id::new_v7(3, [3; 10])).parse().unwrap(),
-    };
-    let id = add(&s.ports, &s.scope, 7).await;
+async fn a_selection_settles_only_for_the_person_it_was_made_for() {
+    let (s, _) = setup(&[]).await;
+    let id = add_profile_with_auth(&s.ports, &s.scope, 7, HarnessAuthMethod::ApiKey).await;
     let (colleague, _) = scope(2);
-    let created = s.claude_session("commercial");
+    let created = s.claude_session("owner-only");
+    assert!(matches!(
+        s.ctrl
+            .select_for_new_session(&personal_pool(&colleague, &s.scope))
+            .await,
+        Err(ControllerError::OutsideScope)
+    ));
+    assert_eq!(s.ports.0.probes.load(Ordering::Relaxed), 0);
     let pending = s.ctrl.select_for_new_session(&s.request()).await.unwrap();
     assert!(matches!(
         s.ctrl
@@ -217,6 +219,7 @@ async fn a_commercial_selection_settles_only_for_the_person_it_was_made_for() {
         Err(ControllerError::OutsideScope)
     ));
     assert_eq!(s.pin(&created).await, None);
+    assert_eq!(s.load(id), (0, 0));
     let pending = s.ctrl.select_for_new_session(&s.request()).await.unwrap();
     let request = s.request();
     let settled = s.ctrl.pin_created_session(&request, &created, pending);
@@ -224,28 +227,136 @@ async fn a_commercial_selection_settles_only_for_the_person_it_was_made_for() {
     assert_eq!(s.pin(&created).await, Some(id));
 }
 
-/// One person's own pool and the commercial pool they also use stay apart, even for
-/// a profile that moved from the first into the second.
 #[tokio::test]
-async fn a_selection_never_settles_in_another_pool_of_the_same_person() {
+async fn a_selection_never_settles_on_another_machine_of_the_same_person() {
     let (s, ids) = setup(&[4]).await;
-    let commercial = ExhaustionScope {
-        eligibility: CredentialClass::OrgCommercial {
-            organization_id: "fixture-org".into(),
-            workspace_id: String::from(Id::new_v7(3, [3; 10])).parse().unwrap(),
-        },
+    let other_machine = ExhaustionScope {
+        machine_id: String::from(Id::new_v7(3, [3; 10])).parse().unwrap(),
         ..s.scope.clone()
     };
     let pending = s.ctrl.select_for_new_session(&s.request()).await.unwrap();
-    let mut moved = s.ports.load_profile(ids[0]).await.unwrap().unwrap();
-    moved.credential = commercial.eligibility.clone();
-    s.ports.save_profile(&moved).await.unwrap();
-    let created = s.claude_session("other-pool");
+    let created = session(&other_machine, "other-pool");
+    s.ports
+        .0
+        .session_harnesses
+        .lock()
+        .unwrap()
+        .insert(created.clone(), Harness::Claude);
     assert!(matches!(
         s.ctrl
-            .pin_created_session(&personal_pool(&s.person, &commercial), &created, pending)
+            .pin_created_session(&personal_pool(&s.person, &other_machine), &created, pending)
             .await,
         Err(ControllerError::OutsideScope)
     ));
     assert_eq!(s.pin(&created).await, None);
+    assert_eq!(s.load(ids[0]), (0, 0));
+}
+
+#[tokio::test]
+async fn a_selection_cannot_settle_if_the_store_returns_another_auth_method() {
+    let (s, ids) = setup(&[4]).await;
+    let pending = s.ctrl.select_for_new_session(&s.request()).await.unwrap();
+    let mut changed = s.ports.load_profile(ids[0]).await.unwrap().unwrap();
+    changed.auth_method = HarnessAuthMethod::ApiKey;
+    s.ports.save_profile(&changed).await.unwrap();
+    let created = s.claude_session("changed-auth");
+    assert!(matches!(
+        s.ctrl
+            .pin_created_session(&s.request(), &created, pending)
+            .await,
+        Err(ControllerError::OutsideScope)
+    ));
+    assert_eq!(s.pin(&created).await, None);
+    assert_eq!(s.load(ids[0]), (0, 0));
+}
+
+#[tokio::test]
+async fn one_owner_fails_over_across_all_three_auth_methods_before_exhaustion() {
+    let (s, ids) = setup(&[4]).await;
+    let token = add_profile_with_auth(&s.ports, &s.scope, 5, HarnessAuthMethod::SetupToken).await;
+    let api_key = add_profile_with_auth(&s.ports, &s.scope, 6, HarnessAuthMethod::ApiKey).await;
+    let mut other = s.scope.clone();
+    other.owner_person_id = scope(2).0;
+    add_profile_with_auth(&s.ports, &other, 1, HarnessAuthMethod::ApiKey).await;
+
+    let pending = s.ctrl.select_for_new_session(&s.request()).await.unwrap();
+    assert_eq!(pending.profile_id(), ids[0]);
+    drop(pending);
+    let snapshot = s
+        .ctrl
+        .pool_status_snapshot(&s.scope, &s.person, None)
+        .await
+        .unwrap();
+    assert_eq!(snapshot.pool.usable_count, 3);
+    assert!(
+        snapshot
+            .profiles
+            .iter()
+            .all(|p| p.owner_person_id == s.person)
+    );
+    assert_eq!(
+        snapshot
+            .profiles
+            .iter()
+            .map(|p| (p.profile_id, p.auth_method))
+            .collect::<Vec<_>>(),
+        [
+            (ids[0], HarnessAuthMethod::OAuth),
+            (token, HarnessAuthMethod::SetupToken),
+            (api_key, HarnessAuthMethod::ApiKey)
+        ]
+    );
+    for (spent, next) in [(ids[0], token), (token, api_key)] {
+        s.ctrl
+            .observe_quota(
+                &s.request(),
+                spent,
+                quota(100),
+                Kind::AuthoritativeFull,
+                true,
+            )
+            .await
+            .unwrap();
+        let pending = s.ctrl.select_for_new_session(&s.request()).await.unwrap();
+        assert_eq!(pending.profile_id(), next);
+    }
+    s.ctrl
+        .observe_quota(
+            &s.request(),
+            api_key,
+            quota(100),
+            Kind::AuthoritativeFull,
+            true,
+        )
+        .await
+        .unwrap();
+    let events = s.ports.0.events.lock().unwrap();
+    let [
+        Event::AccountFailoverTriggered {
+            from_profile_id: a,
+            to_profile_id: b,
+            ..
+        },
+        Event::AccountFailoverTriggered {
+            from_profile_id: c,
+            to_profile_id: d,
+            ..
+        },
+        Event::AllAccountsExhausted {
+            scope,
+            per_profile_breakdowns,
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("expected two failovers then a single exhaustion: {events:?}");
+    };
+    assert_eq!((*a, *b, *c, *d), (ids[0], token, token, api_key));
+    assert_eq!(*scope, s.scope);
+    assert_eq!(per_profile_breakdowns.len(), 3);
+    assert!(
+        per_profile_breakdowns
+            .iter()
+            .all(|b| b.owner_person_id == s.person)
+    );
 }

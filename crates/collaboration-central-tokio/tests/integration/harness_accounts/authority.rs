@@ -80,13 +80,21 @@ async fn policy_floor_boundaries_and_capability_preflight() {
     }
     let mut cursor = policy(1);
     cursor.harness = HarnessAccountKindWire::Cursor;
-    for request in [policy(1501), cursor] {
-        assert!(matches!(
-            f.invoke::<SetMachineProfilePolicyRpc>(&owner(), request)
-                .await
-                .unwrap(),
-            TypedCallResult::Refused { .. }
-        ));
+    for (request, reason) in [
+        (
+            policy(1501),
+            SetMachineProfilePolicyRefusal::InvalidWeeklyQuotaFloor {},
+        ),
+        (
+            cursor,
+            SetMachineProfilePolicyRefusal::CursorFloorUnsupported {},
+        ),
+    ] {
+        assert_eq!(
+            f.person::<SetMachineProfilePolicyRpc>(&owner(), request)
+                .await,
+            SetMachineProfilePolicyReply::Refused { reason }
+        );
     }
     for mode in [Mode::Offline, Mode::Unsupported] {
         *f.mac.mode.lock().unwrap() = mode;
@@ -116,6 +124,52 @@ async fn policy_floor_boundaries_and_capability_preflight() {
     );
     f.close().await;
 }
+#[tokio::test]
+async fn invalid_skills_never_replace_the_bundle() {
+    use WorkspaceExtensionsReply::{Bundle, Refused};
+    let f = Fixture::new().await;
+    let mut request = upsert(None);
+    let WorkspaceExtensionsOp::UpsertBundle { skills, .. } = &mut request else {
+        panic!()
+    };
+    let files = &mut skills[0].relative_files;
+    for path in ["Docs/a.md", "docs/b.md"] {
+        files.push(WorkspaceSkillFileWire {
+            path: path.into(),
+            content: "help".into(),
+        });
+    }
+    let invalid = Refused {
+        reason: WorkspaceExtensionsRefusal::InvalidSkillBundle {},
+    };
+    assert_eq!(f.extensions(request).await, invalid);
+
+    // Canonical counts and lengths, plus "demo" and "SKILL.md", take 32 bytes.
+    let mut exact = upsert(None);
+    let WorkspaceExtensionsOp::UpsertBundle { skills, .. } = &mut exact else {
+        panic!()
+    };
+    skills[0].relative_files[0].content = "x".repeat(512 * 1024 - 32);
+    let mut oversized = exact.clone();
+    let WorkspaceExtensionsOp::UpsertBundle { skills, .. } = &mut oversized else {
+        panic!()
+    };
+    skills[0].relative_files[0].content.push('x');
+    assert_eq!(f.extensions(oversized).await, invalid);
+    let Bundle { bundle } = f.extensions(exact).await else {
+        panic!("exact limit refused")
+    };
+    assert_eq!(bundle.bundle_revision, 1);
+    assert_eq!(
+        f.extensions(WorkspaceExtensionsOp::ReadBundle {
+            workspace_id: bundle.workspace_id.clone()
+        })
+        .await,
+        Bundle { bundle }
+    );
+    f.close().await;
+}
+
 #[tokio::test]
 async fn bundle_revision_projection_and_corrupt_state() {
     use WorkspaceExtensionsReply::*;

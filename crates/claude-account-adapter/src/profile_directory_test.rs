@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_fixtures::{commercial, personal, private_root};
+use crate::test_fixtures::{api_key_profile, personal, private_root};
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 fn mode(path: &Path) -> u32 {
@@ -36,21 +36,15 @@ fn prepares_the_full_private_chain_and_the_profiles_own_skill_roots() {
             home.config_dir.join("plugins")
         ]
     );
-    let sibling = homes.prepare_profile_home(&commercial(2)).unwrap();
+    let sibling = homes.prepare_profile_home(&api_key_profile(2)).unwrap();
     assert!(roots.iter().all(|r| !r.starts_with(&sibling.config_dir)));
 }
 
 #[test]
-fn refuses_default_home_kind_wrong_harness_and_traversal() {
+fn refuses_wrong_harness_and_traversal() {
     let (_dir, root, default_home) = private_root();
     let homes = ClaudeHomeManager::for_router_root(&root, default_home.clone()).unwrap();
     let mut profile = personal(1, 1);
-    profile.home = ProfileHomeKind::DefaultHome;
-    assert!(matches!(
-        homes.prepare_profile_home(&profile),
-        Err(Error::DefaultHomeProtected)
-    ));
-    profile.home = ProfileHomeKind::ManagedIsolated;
     profile.harness = AccountHarnessKind::Codex;
     assert!(matches!(
         homes.home_paths(&profile),
@@ -135,6 +129,31 @@ fn refuses_shared_setgid_foreign_mode_and_linked_ancestors() {
             "{component}"
         );
     }
+}
+
+#[test]
+fn prepare_profile_home_respects_the_launch_lock_before_syncing_instructions() {
+    let (_dir, root, default_home) = private_root();
+    fs::create_dir(&default_home).unwrap();
+    let instructions = default_home.join("CLAUDE.md");
+    fs::write(&instructions, "personal instructions").unwrap();
+    let profile = api_key_profile(1);
+    let homes = ClaudeHomeManager::for_router_root(&root, default_home.clone()).unwrap();
+    let guard = homes.acquire_lock(&profile).unwrap();
+    let target = homes
+        .home_paths(&profile)
+        .unwrap()
+        .config_dir
+        .join("CLAUDE.md");
+
+    assert!(matches!(
+        crate::prepare_profile_home(&root, default_home.clone(), &profile),
+        Err(Error::DirectoryLockBusy)
+    ));
+    assert!(!target.try_exists().unwrap());
+    drop(guard);
+    crate::prepare_profile_home(&root, default_home, &profile).unwrap();
+    assert_eq!(fs::read_link(target).unwrap(), instructions);
 }
 
 #[test]

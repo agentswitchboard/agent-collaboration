@@ -51,7 +51,7 @@ fn failed(reason: &'static str) -> Error {
     Error::AdoptionFailed { reason }
 }
 
-pub fn read_auth_file_fingerprint(path: &Path) -> Result<AuthFileFingerprint, Error> {
+fn read_private_auth(path: &Path) -> Result<Zeroizing<Vec<u8>>, Error> {
     check_auth_path(path)?;
     let file = File::from(
         open(
@@ -62,7 +62,11 @@ pub fn read_auth_file_fingerprint(path: &Path) -> Result<AuthFileFingerprint, Er
         .map_err(|_| failed("cannot open auth file"))?,
     );
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.nlink() != 1 || meta.len() > 1_048_576 {
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.mode() & 0o7777 != 0o600
+        || meta.len() > 1_048_576
+    {
         return Err(failed("invalid auth file"));
     }
     // Allocate the full bound up front so growth cannot discard an unwiped allocation.
@@ -71,7 +75,38 @@ pub fn read_auth_file_fingerprint(path: &Path) -> Result<AuthFileFingerprint, Er
     if bytes.len() > MAX_AUTH_BYTES {
         return Err(failed("oversized auth file"));
     }
-    fingerprint_document(&bytes)
+    Ok(bytes)
+}
+
+pub fn read_auth_file_fingerprint(path: &Path) -> Result<AuthFileFingerprint, Error> {
+    fingerprint_document(&read_private_auth(path)?)
+}
+
+#[derive(Deserialize)]
+struct ApiKeyDocument<'a> {
+    #[serde(rename = "OPENAI_API_KEY")]
+    api_key: &'a str,
+    tokens: Option<serde::de::IgnoredAny>,
+}
+
+pub(crate) async fn verify_api_key_file(
+    path: std::path::PathBuf,
+    expected: Option<Zeroizing<String>>,
+) -> Result<(), Error> {
+    tokio::task::spawn_blocking(move || {
+        let bytes = read_private_auth(&path)?;
+        let document: ApiKeyDocument<'_> =
+            serde_json::from_slice(&bytes).map_err(|_| failed("invalid API key file"))?;
+        if document.tokens.is_some()
+            || crate::wire::validate_api_key(document.api_key).is_err()
+            || expected.is_some_and(|key| key.as_str() != document.api_key)
+        {
+            return Err(failed("unexpected API key file"));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| failed("auth read interrupted"))?
 }
 
 fn fingerprint_document(bytes: &[u8]) -> Result<AuthFileFingerprint, Error> {

@@ -3,65 +3,6 @@ use crate::custody_backend::CustodyStoreId;
 use crate::test_support::MemorySecretCustodyBackend;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
-#[cfg(unix)]
-#[test]
-fn principal_binding_accepts_readable_router_root_but_requires_private_children() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
-    use switchboard_account_contracts::LocalPrincipalDigest;
-
-    let temp = tempfile::tempdir().unwrap();
-    let base = temp.path().canonicalize().unwrap();
-    let root = base.join("router");
-    std::fs::create_dir(&root).unwrap();
-    let set_mode = |dir: &std::path::Path, mode| {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
-    };
-    let custody = CoreDataKeyCustody::new(
-        MemorySecretCustodyBackend::default(),
-        CustodyStoreId::generate(100).unwrap(),
-    );
-    let sealer = HarnessTokenSealer::from_key(custody.load(DataKeyCreation::MayCreate).unwrap());
-    let id = AccountProfileId::new_v7(100, [7; 10]);
-    let bind = |dir: &std::path::Path, subject: &str| {
-        sealer.bind_or_check_principal(dir, id, "cursor", subject, 100)
-    };
-    set_mode(&root, 0o755);
-    assert_eq!(bind(&root, "first"), Ok(None));
-    assert_eq!(bind(&root, "first"), Ok(None));
-    assert_eq!(
-        bind(&root, "other"),
-        Ok(Some(
-            LocalPrincipalDigest::try_from("first".to_owned()).unwrap()
-        ))
-    );
-    assert_eq!(
-        root.metadata().unwrap().permissions().mode() & 0o7777,
-        0o755
-    );
-    let bindings = root.join("harness-principal-bindings");
-    assert_eq!(
-        bindings.metadata().unwrap().permissions().mode() & 0o7777,
-        0o700
-    );
-    for mode in [0o775, 0o777] {
-        set_mode(&root, mode);
-        assert_eq!(bind(&root, "first"), Err(CustodyError::UnsafeStorage));
-    }
-    set_mode(&root, 0o700);
-    assert_eq!(bind(&root, "first"), Ok(None));
-    let alias = base.join("alias");
-    symlink(&root, &alias).unwrap();
-    for path in [
-        alias,
-        root.join("../router"),
-        std::path::PathBuf::from("router"),
-    ] {
-        assert_eq!(bind(&path, "first"), Err(CustodyError::UnsafeStorage));
-    }
-    set_mode(&bindings, 0o755);
-    assert_eq!(bind(&root, "first"), Err(CustodyError::UnsafeStorage));
-}
-
 // Independently encoded in Node with key 05*32, nonce 09*12 and a 16-byte tag.
 #[test]
 fn fixed_v1_credentials_open_only_with_the_expected_domain_and_field_encoding() {

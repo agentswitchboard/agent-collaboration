@@ -33,18 +33,10 @@ use tokio_util::sync::CancellationToken;
 #[cfg(test)]
 use {collaboration_protocol::ObservationTimestamp, std::path::Path};
 
-#[derive(Clone)]
-struct CursorStartupDoor {
-    accounts: std::sync::Weak<crate::HarnessAccountsRuntime>,
-    profile: switchboard_account_contracts::AccountProfileId,
-    epoch: switchboard_account_contracts::DoorEpoch,
-}
-
 /// What retires with a provider process: the signal that it has gone, and the
 /// account door each managed harness started it under.
 pub(crate) struct ProviderRetirement {
     signal: CancellationToken,
-    cursor_door: Option<CursorStartupDoor>,
     antigravity_door: Option<RetiringAntigravityDoor>,
     /// The managed Claude endpoint's usage feed.
     claude_usage: Option<crate::claude_account_startup::ClaudeUsageFeed>,
@@ -87,10 +79,7 @@ pub(crate) async fn compose_provider_startup(
     let mut retirements = Vec::new();
     let mut cache_warm_endpoints = Vec::new();
     let mut work_roots = Vec::new();
-    for mut provider in configured {
-        if harness_accounts.is_some() {
-            provider.resolve_managed_cursor()?;
-        }
+    for provider in configured {
         match provider {
             ExternalProviderStartup::Unavailable {
                 provider,
@@ -134,8 +123,8 @@ pub(crate) async fn compose_provider_startup(
                 // Every further managed Claude worker starts from this same launch,
                 // before any account configuration is applied to it.
                 let claude_template_launch = launch.clone();
-                // With accounts on, Claude starts only under one of the owner's
-                // managed profiles, never on the Host's ambient environment.
+                // Keep the user's environment, with sign-in and configuration
+                // supplied by the owner's selected Claude profile.
                 let claude_account = if binding.provider == ProviderKind::ClaudeCode
                     && let Some(accounts) = &harness_accounts
                 {
@@ -167,11 +156,35 @@ pub(crate) async fn compose_provider_startup(
                     service_id: service_id.clone(),
                     endpoint_id: binding.endpoint_id.clone(),
                 };
+                let mut pending_door = None;
                 let behavior: Arc<dyn acp_client_runtime::ProviderBehavior> = match binding.provider
                 {
                     ProviderKind::Cursor => Arc::new(acp_provider_adapters::CursorAcpBehavior),
                     ProviderKind::Antigravity => {
-                        Arc::new(acp_provider_adapters::AntigravityAcpBehavior)
+                        if let Some(accounts) = &harness_accounts {
+                            match PendingAntigravityDoor::prepare(
+                                accounts.clone(),
+                                account_owner.as_ref(),
+                                &mut launch,
+                            )
+                            .await
+                            {
+                                Ok((door, behavior)) => {
+                                    pending_door = Some(door);
+                                    Arc::new(behavior)
+                                }
+                                Err(reason) => {
+                                    endpoints.push(unavailable_endpoint(
+                                        service_id, binding.provider, text(reason)?,
+                                        text("Check the configured Antigravity executable and sign in to a managed profile, then restart the Host")?,
+                                        clock.as_ref(),
+                                    )?);
+                                    continue;
+                                }
+                            }
+                        } else {
+                            Arc::new(acp_provider_adapters::AntigravityAcpBehavior::default())
+                        }
                     }
                     ProviderKind::ClaudeCode => {
                         let prepared =
@@ -234,56 +247,6 @@ pub(crate) async fn compose_provider_startup(
                         endpoint_id: String::from(binding.endpoint_id.clone()),
                     }
                 });
-                let cursor_start = if let (ProviderKind::Cursor, Some(runtime)) =
-                    (binding.provider, harness_accounts.as_ref())
-                {
-                    let spec = match &account_owner {
-                        Some(person) => runtime
-                            .prepare_cursor_startup_launch(person, &launch.executable)
-                            .await
-                            .ok(),
-                        None => None,
-                    };
-                    let Some(spec) = spec else {
-                        endpoints.push(unavailable_endpoint(
-                            service_id,
-                            binding.provider,
-                            text("No eligible managed Cursor account")?,
-                            text("Sign in to an isolated Cursor profile for this machine owner")?,
-                            clock.as_ref(),
-                        )?);
-                        continue;
-                    };
-                    crate::apply_cursor_launch_spec(&mut launch, &spec);
-                    Some((runtime, spec))
-                } else {
-                    None
-                };
-                let pending_door = if binding.provider == ProviderKind::Antigravity
-                    && let Some(accounts) = &harness_accounts
-                {
-                    match PendingAntigravityDoor::prepare(
-                        accounts.clone(),
-                        account_owner.as_ref(),
-                        &mut launch,
-                    )
-                    .await
-                    {
-                        Ok(door) => Some(door),
-                        Err(reason) => {
-                            endpoints.push(unavailable_endpoint(
-                                service_id,
-                                binding.provider,
-                                text(reason)?,
-                                text("Check the configured Antigravity executable and sign in to a managed profile, then restart the Host")?,
-                                clock.as_ref(),
-                            )?);
-                            continue;
-                        }
-                    }
-                } else {
-                    None
-                };
                 let mut accounts = Vec::new();
                 let mut first = None;
                 let runtime = if binding.provider == ProviderKind::Antigravity
@@ -393,35 +356,6 @@ pub(crate) async fn compose_provider_startup(
                             ));
                     }
                 }
-                let cursor_door = if let Some((accounts, spec)) = cursor_start {
-                    if runtime.is_ok() && accounts.confirm_cursor_startup_door_ready(&spec).is_ok()
-                    {
-                        Some(CursorStartupDoor {
-                            accounts: Arc::downgrade(accounts),
-                            profile: spec.profile_id(),
-                            epoch: spec.door_epoch,
-                        })
-                    } else {
-                        if let Err(error) =
-                            accounts.fail_cursor_door_start(spec.profile_id(), spec.door_epoch)
-                        {
-                            tracing::warn!(%error, "could not mark failed Cursor startup unhealthy");
-                        }
-                        if runtime.is_ok() {
-                            endpoints.push(unavailable_endpoint(
-                                service_id,
-                                binding.provider,
-                                text("Cursor account initialization expired")?,
-                                text("Restart the Host")?,
-                                clock.as_ref(),
-                            )?);
-                            continue;
-                        }
-                        None
-                    }
-                } else {
-                    None
-                };
                 match runtime {
                     Ok(runtime) => {
                         runtime
@@ -509,7 +443,6 @@ pub(crate) async fn compose_provider_startup(
                         retirements.push((
                             ProviderRetirement {
                                 signal: retirement,
-                                cursor_door,
                                 antigravity_door,
                                 claude_usage: claude_usage.flatten(),
                             },
@@ -577,7 +510,6 @@ pub(crate) async fn publish_provider_retirement(
 ) -> io::Result<()> {
     let ProviderRetirement {
         signal,
-        cursor_door,
         antigravity_door,
         claude_usage,
     } = retirement;
@@ -587,12 +519,6 @@ pub(crate) async fn publish_provider_retirement(
         usage.stop().await;
     }
     drop(antigravity_door);
-    if let Some(door) = cursor_door
-        && let Some(accounts) = door.accounts.upgrade()
-        && let Err(error) = accounts.on_cursor_door_crashed(door.profile, door.epoch)
-    {
-        tracing::warn!(%error, "could not mark retired Cursor startup door unhealthy");
-    }
     description.availability = EndpointAvailability::Unavailable {
         observed_at: observed_at(clock.as_ref())?,
         reason: text("provider process retired")?,

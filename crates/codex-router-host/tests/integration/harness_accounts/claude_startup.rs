@@ -70,11 +70,10 @@ pub(super) fn claude_profile(seed: u8, owner: PersonId) -> AccountProfile {
         profile_id: key(seed),
         label: ProfileLabel::try_from(format!("claude-{seed}")).unwrap(),
         harness: AccountHarnessKind::Claude,
-        credential: CredentialClass::Personal {
-            owner_person_id: owner,
-        },
+        owner_person_id: owner,
+        auth_method: HarnessAuthMethod::OAuth,
+        local_principal_digest: None,
         admin_status: ProfileAdminStatus::Enabled,
-        home: ProfileHomeKind::ManagedIsolated,
         credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
         weekly_quota_floor_bps: None,
         created_at_ms: 1,
@@ -83,7 +82,7 @@ pub(super) fn claude_profile(seed: u8, owner: PersonId) -> AccountProfile {
     }
 }
 
-/// A provider executable that records its whole environment, then becomes the agent.
+/// Record the managed launch inputs, then become the fixture agent.
 fn recording_agent(root: &Path, agent: Agent) -> PathBuf {
     let fixture = root.join("fixture-agent.ts");
     let (program, configuration) = match agent {
@@ -102,13 +101,26 @@ fn recording_agent(root: &Path, agent: Agent) -> PathBuf {
     };
     node_test_fixture::write_node_fixture(&fixture, program, &configuration).unwrap();
     let wrapper = root.join("claude-agent-acp");
+    let record = environment_recorder(
+        &root.join("child-env"),
+        &[
+            "CLAUDE_CONFIG_DIR",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+            "HOME",
+            "PATH",
+            "NEXTEST",
+            "CARGO",
+            "CARGO_MANIFEST_DIR",
+            "NEXTEST_RUN_ID",
+            "NEXTEST_PROFILE",
+            "CLAUDE_CODE_SYNC_PLUGIN_INSTALL",
+        ],
+    );
     std::fs::write(
         &wrapper,
-        format!(
-            "#!/bin/sh\n/usr/bin/env -0 > '{}'\nexec '{}'\n",
-            root.join("child-env").display(),
-            fixture.display()
-        ),
+        format!("#!/bin/sh\n{record}exec '{}'\n", fixture.display()),
     )
     .unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -218,17 +230,7 @@ pub(super) async fn boot_in(
             )
         })
         .unwrap();
-    let child_environment = std::fs::read(root.join("child-env")).ok().map(|bytes| {
-        bytes
-            .split(|byte| *byte == 0)
-            .filter(|entry| !entry.is_empty())
-            .map(|entry| {
-                let text = String::from_utf8_lossy(entry);
-                let (name, value) = text.split_once('=').unwrap();
-                (name.to_owned(), value.to_owned())
-            })
-            .collect()
-    });
+    let child_environment = recorded_environment(&root.join("child-env"));
     Boot {
         home,
         root,
@@ -247,7 +249,7 @@ fn value<'a>(environment: &'a [(String, String)], name: &str) -> Option<&'a str>
         .map(|(_, value)| value.as_str())
 }
 
-/// Variables the test runner itself sets: present in an inheriting child only.
+/// Runner variables should survive both managed and unmanaged launches.
 fn runner_ambient(environment: &[(String, String)]) -> bool {
     environment
         .iter()
@@ -255,9 +257,19 @@ fn runner_ambient(environment: &[(String, String)]) -> bool {
 }
 
 #[tokio::test]
-async fn with_accounts_the_boot_worker_runs_cleared_under_the_owners_profile() {
+async fn with_accounts_the_boot_worker_uses_the_owners_compiled_profile_and_tool_environment() {
     let profile = claude_profile(3, owner());
-    let boot = boot(
+    let home = HostHome::new();
+    let personal_home = home.root.join(".claude");
+    std::fs::create_dir(&personal_home).unwrap();
+    std::fs::write(personal_home.join("CLAUDE.md"), "fixture instructions").unwrap();
+    std::fs::write(
+        personal_home.join("settings.json"),
+        br#"{"env":{"ANTHROPIC_MODEL":"fixture","ANTHROPIC_API_KEY":"foreign"}}"#,
+    )
+    .unwrap();
+    let boot = boot_in(
+        home,
         true,
         std::slice::from_ref(&profile),
         Some(owner()),
@@ -275,8 +287,29 @@ async fn with_accounts_the_boot_worker_runs_cleared_under_the_owners_profile() {
     assert_eq!(value(environment, "ANTHROPIC_BASE_URL"), None);
     assert_eq!(value(environment, "ANTHROPIC_AUTH_TOKEN"), None);
     assert!(
-        !runner_ambient(environment),
-        "the child environment was not cleared"
+        runner_ambient(environment),
+        "the worker lost normal tool variables"
+    );
+    assert_eq!(
+        value(environment, "HOME"),
+        std::env::var("HOME").ok().as_deref()
+    );
+    assert_eq!(
+        value(environment, "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"),
+        None
+    );
+    assert_eq!(
+        value(environment, "CLAUDE_CODE_SYNC_PLUGIN_INSTALL"),
+        Some("1")
+    );
+    assert_eq!(
+        std::fs::read_link(config_dir.join("CLAUDE.md")).unwrap(),
+        personal_home.join("CLAUDE.md")
+    );
+    let settings = std::fs::read(config_dir.join("settings.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&settings).unwrap(),
+        serde_json::json!({"env":{"ANTHROPIC_MODEL":"fixture"}})
     );
     let accounts = boot.runtime.harness_accounts().unwrap();
     assert!(matches!(
@@ -352,7 +385,10 @@ async fn without_accounts_the_boot_worker_keeps_the_legacy_environment() {
         value(environment, "ANTHROPIC_AUTH_TOKEN"),
         Some("proxy-canary")
     );
-    assert_eq!(value(environment, "CLAUDE_CONFIG_DIR"), None);
+    assert_eq!(
+        value(environment, "CLAUDE_CONFIG_DIR"),
+        std::env::var("CLAUDE_CONFIG_DIR").ok().as_deref()
+    );
     assert!(
         runner_ambient(environment),
         "the legacy child inherits the Host environment"
@@ -436,9 +472,7 @@ fn claude_scope(boot: &Boot, owner: &PersonId) -> ExhaustionScope {
             .unwrap()
             .enrolled_machine_for_test()
             .clone(),
-        eligibility: CredentialClass::Personal {
-            owner_person_id: owner.clone(),
-        },
+        owner_person_id: owner.clone(),
     }
 }
 

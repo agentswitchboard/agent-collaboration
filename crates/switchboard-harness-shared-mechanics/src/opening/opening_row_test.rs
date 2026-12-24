@@ -10,6 +10,7 @@ fn queued_create(attempt: OpenAttempt, instance: OpeningInstance) -> OpeningRow<
             setup: OpenSetup {
                 cwd: "/".into(),
                 work_roots: Default::default(),
+                workspace_plugin_paths: Vec::new(),
                 scratch_folder: None,
                 mcp_session_auth: None,
             },

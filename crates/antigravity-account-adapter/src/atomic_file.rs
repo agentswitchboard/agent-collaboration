@@ -1,4 +1,4 @@
-//! Publish a complete private file in the already verified parent directory.
+//! Publish a complete settings file in the already verified parent directory.
 use crate::AntigravityAdapterError as Error;
 use rustix::{
     fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat},
@@ -13,10 +13,15 @@ pub(crate) fn write_atomically(
     destination: &str,
     write: impl FnOnce(&mut File) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
     for slot in 0..TEMPORARY_SLOTS {
         let name = format!(".{destination}.{}.{slot}.tmp", std::process::id());
-        let fd = match openat(directory, &name, flags, Mode::RUSR | Mode::WUSR) {
+        let fd = match openat(
+            directory,
+            &name,
+            flags,
+            Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::ROTH,
+        ) {
             Ok(fd) => fd,
             Err(Errno::EXIST) => continue,
             Err(errno) => return Err(std::io::Error::from(errno).into()),
@@ -35,7 +40,7 @@ pub(crate) fn write_atomically(
         return Ok(());
     }
     Err(Error::InvalidProfileDirectory {
-        reason: "no free private temporary file name",
+        reason: "no free temporary file name",
     })
 }
 

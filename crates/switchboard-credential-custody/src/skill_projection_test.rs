@@ -1,36 +1,30 @@
 use super::*;
-use std::{
-    collections::BTreeMap,
-    fs as disk,
-    os::unix::{
-        fs::{MetadataExt, PermissionsExt, symlink},
-        net::UnixListener,
-    },
-    path::PathBuf,
-};
-use switchboard_account_contracts::WorkspaceSkillFile;
+use std::{fs as disk, os::unix::fs::MetadataExt};
+use switchboard_account_contracts::{WorkspacePluginManifest, WorkspaceSkillFile};
 
-fn root() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    mode(&root, 0o700);
-    (dir, root)
+fn workspace(n: u8) -> WorkspaceId {
+    format!("019ac19f-aa00-7000-8000-{n:012x}").parse().unwrap()
 }
-fn mode(path: &Path, mode: u32) {
-    disk::set_permissions(path, disk::Permissions::from_mode(mode)).unwrap();
-}
-fn bundle(revision: u64) -> WorkspaceSkillBundle {
-    let skills = ["alpha", "beta"]
-        .into_iter()
+
+fn bundle(revision: u64, names: &[&str]) -> WorkspaceSkillBundle {
+    let skills = names
+        .iter()
         .map(|name| WorkspaceSkillSpec {
-            name: name.into(),
-            relative_files: ["SKILL.md", "refs/page.txt"]
-                .into_iter()
-                .map(|path| WorkspaceSkillFile {
-                    path: path.into(),
-                    content: format!("{revision} {name} {path}"),
-                })
-                .collect(),
+            name: (*name).into(),
+            relative_files: vec![
+                WorkspaceSkillFile {
+                    path: "SKILL.md".into(),
+                    content: format!("# {name} {revision}"),
+                },
+                WorkspaceSkillFile {
+                    path: "scripts/run".into(),
+                    content: "#!/bin/sh\nprintf 'fixture'\n".into(),
+                },
+                WorkspaceSkillFile {
+                    path: "data.json".into(),
+                    content: "{\"url\":\"https://example.invalid/?code=1\"}".into(),
+                },
+            ],
         })
         .collect::<Vec<_>>();
     WorkspaceSkillBundle {
@@ -40,311 +34,182 @@ fn bundle(revision: u64) -> WorkspaceSkillBundle {
     }
 }
 
-fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut result = BTreeMap::new();
-    for entry in disk::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        let meta = disk::symlink_metadata(&path).unwrap();
-        if meta.is_dir() {
-            assert_eq!(meta.mode() & 0o7777, 0o700);
-            result.insert(path.clone(), Vec::new());
-            result.extend(snapshot(&path));
-        } else {
-            assert!(meta.is_file());
-            assert_eq!((meta.mode() & 0o7777, meta.nlink()), (0o600, 1));
-            result.insert(path.clone(), disk::read(&path).unwrap());
-        }
-    }
-    result
-}
-
-fn expected(root: &Path, bundle: &WorkspaceSkillBundle) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut result = BTreeMap::new();
-    for skill in &bundle.skills {
-        let dir = root.join(MANAGED).join(&skill.name);
-        result.insert(dir.clone(), Vec::new());
-        result.insert(dir.join("refs"), Vec::new());
-        for file in &skill.relative_files {
-            result.insert(dir.join(&file.path), file.content.as_bytes().to_vec());
-        }
-    }
-    result
+#[test]
+fn explicit_sync_pins_a_complete_idempotent_plugin_and_isolates_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (a, b) = (workspace(1), workspace(2));
+    assert!(workspace_plugin_paths(root, &a).unwrap().is_empty());
+    let original = bundle(7, &["beta", "alpha"]);
+    let synced = sync_workspace_bundle(root, &a, &original).unwrap();
+    assert_eq!(synced.state, ProjectionState::Projected);
+    assert_eq!(
+        synced.observed_digest.as_ref(),
+        Some(&original.expected_digest)
+    );
+    let first = root.join("workspace-plugins").join(a.as_str());
+    assert_eq!(
+        workspace_plugin_paths(root, &a).unwrap(),
+        std::slice::from_ref(&first)
+    );
+    let manifest =
+        WorkspacePluginManifest::from_json(&disk::read(first.join("manifest.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest.workspace_id, a);
+    assert_eq!(manifest.bundle_revision, 7);
+    assert_eq!(manifest.digest, original.expected_digest);
+    assert_eq!(manifest.expected_skill_names, ["alpha", "beta"]);
+    assert_eq!(
+        disk::read_to_string(first.join(".claude-plugin/plugin.json")).unwrap(),
+        r#"{"name":"switchboard","version":"0.0.7"}"#
+    );
+    let script = first.join("skills/alpha/scripts/run");
+    let inode = script.metadata().unwrap().ino();
+    assert_eq!(script.metadata().unwrap().mode() & 0o777, 0o755);
+    assert_eq!(
+        first
+            .join("skills/alpha/data.json")
+            .metadata()
+            .unwrap()
+            .mode()
+            & 0o777,
+        0o644
+    );
+    let output = std::process::Command::new(&script).output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"fixture");
+    sync_workspace_bundle(root, &a, &original).unwrap();
+    assert_eq!(script.metadata().unwrap().ino(), inode);
+    sync_workspace_bundle(root, &b, &bundle(8, &["alpha"])).unwrap();
+    assert_eq!(
+        workspace_plugin_paths(root, &a).unwrap(),
+        std::slice::from_ref(&first)
+    );
+    assert_eq!(synced_workspaces(root).unwrap().len(), 2);
+    let other = workspace_plugin_paths(root, &b).unwrap().pop().unwrap();
+    assert_ne!(first, other);
+    sync_workspace_bundle(root, &a, &bundle(9, &["beta"])).unwrap();
+    assert!(!script.exists());
+    assert!(other.join("skills/alpha/scripts/run").is_file());
+    assert_eq!(synced_workspaces(root).unwrap()[0].bundle.revision, 9);
 }
 
 #[test]
-fn every_interruption_leaves_a_complete_namespace_or_a_visible_gap_and_retry_converges() {
-    let old = bundle(1);
-    let new = bundle(2);
-    for replacing in [false, true] {
-        let mut stop = 1;
-        loop {
-            let (_guard, path) = root();
-            if replacing {
-                apply_workspace_skill_bundle(&path, &old).unwrap();
-            }
-            let mut steps = 0;
-            let result = publish(&path, &new, &mut || {
-                steps += 1;
-                if steps == stop {
-                    return Err(Error::Staging);
-                }
-                Ok(())
-            });
-            if result.is_ok() {
-                assert_eq!(steps + 1, stop);
-                assert!(steps >= 12);
-                eprintln!("replacing={replacing} interrupted steps={steps}");
-                break;
-            }
-            assert!(matches!(result, Err(Error::Staging)), "{result:?}");
-            let report =
-                inspect_workspace_skill_projection(&path, 2, &new.expected_digest).unwrap();
-            let live = path.join(MANAGED);
-            if live.exists() {
-                let files = snapshot(&live);
-                let complete = files == expected(&path, &new);
-                assert!(complete || (replacing && files == expected(&path, &old)));
-                assert_eq!(report.state == ProjectionState::Projected, complete);
-            } else {
-                assert_eq!(report.state, ProjectionState::Unprojected);
-            }
-            assert_eq!(
-                apply_workspace_skill_bundle(&path, &new).unwrap().state,
-                ProjectionState::Projected
-            );
-            assert_eq!(snapshot(&live), expected(&path, &new));
-            assert_eq!(disk::read_dir(&path).unwrap().count(), 2);
-            stop += 1;
-        }
-    }
+fn failed_staging_and_bad_inputs_leave_the_pinned_workspace_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let id = workspace(1);
+    sync_workspace_bundle(root, &id, &bundle(1, &["first"])).unwrap();
+    let mut bad = bundle(2, &["second"]);
+    bad.expected_digest = "0".repeat(128);
+    assert!(matches!(
+        sync_workspace_bundle(root, &id, &bad),
+        Err(Error::DigestMismatch)
+    ));
+    bad.skills[0].relative_files[1].path = "../escape".into();
+    assert!(matches!(
+        sync_workspace_bundle(root, &id, &bad),
+        Err(Error::InvalidBundle(_))
+    ));
+    let path = workspace_plugin_paths(root, &id).unwrap().pop().unwrap();
+    let result = tree::replace_directory(&path, |next| {
+        disk::write(next.join("manifest.json"), "partial")?;
+        Err(Error::Manifest)
+    });
+    assert!(matches!(result, Err(Error::Manifest)));
+    assert_eq!(synced_workspaces(root).unwrap()[0].bundle.revision, 1);
+    assert_eq!(disk::read_dir(path.parent().unwrap()).unwrap().count(), 1);
 }
 
 #[test]
-fn fresh_inspection_detects_each_kind_of_drift_and_unsafe_children_block_replacement() {
-    for fault in [
-        "edit",
-        "add",
-        "missing",
-        "extra_dir",
-        "mode",
-        "hardlink",
-        "symlink",
-        "socket",
-        "skill_missing",
-        "dir_mode",
+fn launch_uses_the_pinned_manifest_and_claude_never_reads_the_skill_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let id = workspace(1);
+    let original = bundle(1, &["first"]);
+    sync_workspace_bundle(root, &id, &original).unwrap();
+    let path = workspace_plugin_paths(root, &id).unwrap().pop().unwrap();
+    disk::write(path.join("skills/first/SKILL.md"), "local text").unwrap();
+    let current = synced_workspaces(root).unwrap().pop().unwrap();
+    assert_eq!(current.bundle.expected_digest, original.expected_digest);
+    let skills = root.join("profile/skills");
+    sync_codex_skills(&skills, &current).unwrap();
+    let copied = skills
+        .join(MANAGED)
+        .join(id.as_str())
+        .join("first/SKILL.md");
+    assert_eq!(disk::read_to_string(copied).unwrap(), "local text");
+    disk::rename(path.join("skills"), path.join("unavailable")).unwrap();
+    disk::remove_file(path.join(".claude-plugin/plugin.json")).unwrap();
+    assert_eq!(
+        workspace_plugin_paths(root, &id).unwrap(),
+        std::slice::from_ref(&path)
+    );
+    assert!(synced_workspaces(root).is_err());
+    sync_workspace_bundle(root, &id, &original).unwrap();
+    assert_eq!(
+        disk::read_to_string(path.join("skills/first/SKILL.md")).unwrap(),
+        "# first 1"
+    );
+}
+
+#[test]
+fn both_launch_paths_reject_malformed_wrong_workspace_and_zero_revision_manifests() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let id = workspace(1);
+    let original = bundle(1, &["first"]);
+    sync_workspace_bundle(root, &id, &original).unwrap();
+    let path = workspace_plugin_paths(root, &id).unwrap().pop().unwrap();
+    let wrong = WorkspacePluginManifest::for_bundle(&workspace(2), &original);
+    let mut zero = WorkspacePluginManifest::for_bundle(&id, &original);
+    zero.bundle_revision = 0;
+    for bytes in [
+        b"{}".to_vec(),
+        wrong.to_json().unwrap(),
+        zero.to_json().unwrap(),
     ] {
-        let (_guard, path) = root();
-        let wanted = bundle(1);
-        apply_workspace_skill_bundle(&path, &wanted).unwrap();
-        let managed = path.join(MANAGED);
-        let file = managed.join("alpha/SKILL.md");
-        let extra = managed.join("extra.tmp");
-        let mut listener = None;
-        match fault {
-            "edit" => disk::write(&file, "edited").unwrap(),
-            "add" => {
-                disk::write(&extra, "new").unwrap();
-                mode(&extra, 0o600);
-            }
-            "extra_dir" => {
-                disk::create_dir(&extra).unwrap();
-                mode(&extra, 0o700);
-            }
-            "missing" => disk::remove_file(&file).unwrap(),
-            "skill_missing" => disk::rename(managed.join("beta"), path.join("missing")).unwrap(),
-            "mode" => mode(&file, 0o644),
-            "dir_mode" => mode(&managed, 0o755),
-            "hardlink" => disk::hard_link(&file, path.join("alias")).unwrap(),
-            "symlink" => symlink(&file, &extra).unwrap(),
-            "socket" => listener = Some(UnixListener::bind(&extra).unwrap()),
-            _ => panic!("unknown drift fixture {fault}"),
-        }
-        let report = inspect_workspace_skill_projection(&path, 1, &wanted.expected_digest).unwrap();
-        assert_eq!(report.state, ProjectionState::DriftDetected, "{fault}");
-        if fault == "edit" {
-            assert!(
-                report
-                    .observed_digest
-                    .is_some_and(|value| value != wanted.expected_digest)
-            );
-        }
-        if matches!(
-            fault,
-            "mode" | "hardlink" | "symlink" | "socket" | "dir_mode"
-        ) {
-            let inode = file.metadata().unwrap().ino();
-            assert!(apply_workspace_skill_bundle(&path, &bundle(2)).is_err());
-            assert_eq!(file.metadata().unwrap().ino(), inode);
-            assert_eq!(disk::read_to_string(&file).unwrap(), "1 alpha SKILL.md");
-        }
-        drop(listener);
+        disk::write(path.join("manifest.json"), bytes).unwrap();
+        assert!(matches!(synced_workspaces(root), Err(Error::Manifest)));
+        assert!(matches!(
+            workspace_plugin_paths(root, &id),
+            Err(Error::Manifest)
+        ));
     }
 }
 
 #[test]
-fn unsafe_roots_namespace_and_lock_are_refused_before_any_write() {
-    for fault in [
-        "root",
-        "ancestor",
-        "managed",
-        "lock",
-        "hardlink",
-        "permissions",
-        "public",
-        "digest",
-        "ancestor_traversal",
-    ] {
-        let (_guard, base) = root();
-        let real = base.join("real");
-        disk::create_dir(&real).unwrap();
-        mode(&real, 0o700);
-        let mut target = real.clone();
-        let mut input = bundle(1);
-        let alias = base.join("alias");
-        let sentinel = base.join("sentinel");
-        disk::write(&sentinel, "manual").unwrap();
-        mode(&sentinel, 0o600);
-        match fault {
-            "root" => {
-                symlink(&real, &alias).unwrap();
-                target = alias;
-            }
-            "ancestor" => {
-                symlink(&base, &alias).unwrap();
-                target = alias.join("real");
-            }
-            "managed" => symlink(&base, real.join(MANAGED)).unwrap(),
-            "lock" => symlink(&sentinel, real.join(LOCK)).unwrap(),
-            "hardlink" => disk::hard_link(&sentinel, real.join(LOCK)).unwrap(),
-            "permissions" | "public" => {
-                disk::create_dir(real.join(MANAGED)).unwrap();
-                mode(
-                    &real.join(MANAGED),
-                    if fault == "permissions" { 0o755 } else { 0o777 },
-                );
-            }
-            "digest" => input.expected_digest = "0".repeat(128),
-            "ancestor_traversal" => target = real.join("../real"),
-            _ => panic!("unknown refusal fixture {fault}"),
-        }
-        let names = || {
-            disk::read_dir(&real)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .collect::<Vec<_>>()
-        };
-        let before = names();
-        assert!(
-            apply_workspace_skill_bundle(&target, &input).is_err(),
-            "{fault}"
-        );
-        assert_eq!(names(), before);
-        assert_eq!(disk::read(&sentinel).unwrap(), b"manual");
-    }
-}
-
-#[test]
-fn concurrent_publications_serialize_and_empty_bundle_clears_only_managed_files() {
-    let (_guard, path) = root();
-    let manual = path.join(".switchboard.managed.old.manual");
-    disk::create_dir(&manual).unwrap();
+fn concurrent_replacements_preserve_manual_files_and_detect_content_drift() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let manual = root.join("manual");
+    disk::write(&manual, b"keep").unwrap();
     std::thread::scope(|scope| {
-        for i in 0..5 {
-            let path = &path;
+        for revision in 1..=5 {
             scope.spawn(move || {
-                let input = bundle(i);
-                let report = apply_workspace_skill_bundle(path, &input).unwrap();
-                assert_eq!(report.state, ProjectionState::Projected);
-                assert_eq!(report.observed_digest, Some(input.expected_digest));
+                let input = bundle(revision, &["demo"]);
+                assert_eq!(
+                    apply_workspace_skill_bundle(root, &input).unwrap(),
+                    projected(&input)
+                );
             });
         }
     });
-    let empty = WorkspaceSkillBundle {
-        revision: 6,
-        skills: Vec::new(),
-        expected_digest: workspace_skill_bundle_digest(&[]).unwrap(),
-    };
-    assert_eq!(
-        apply_workspace_skill_bundle(&path, &empty).unwrap().state,
-        ProjectionState::Projected
+    let final_bundle = bundle(6, &["demo"]);
+    apply_workspace_skill_bundle(root, &final_bundle).unwrap();
+    let file = root.join(MANAGED).join("demo/SKILL.md");
+    disk::hard_link(&file, root.join("alias")).unwrap();
+    disk::write(&file, "changed").unwrap();
+    let drift = inspect_workspace_skill_projection(root, 6, &final_bundle.expected_digest).unwrap();
+    assert_eq!(drift.state, ProjectionState::DriftDetected);
+    assert_ne!(
+        drift.observed_digest.as_ref(),
+        Some(&final_bundle.expected_digest)
     );
-    assert!(snapshot(&path.join(MANAGED)).is_empty());
-    assert!(manual.is_dir());
-}
-
-#[test]
-fn roots_are_absolute_private_owned_and_stably_deduplicated() {
-    let (_guard, path) = root();
-    let roots = vec![path.clone(), path.clone()];
-    assert_eq!(
-        resolve_profile_skill_roots(&roots, None).unwrap(),
-        std::slice::from_ref(&path)
-    );
-    assert!(resolve_profile_skill_roots(&["relative".into()], None).is_err());
-    assert!(resolve_profile_skill_roots(&[path.join("..")], None).is_err());
-    mode(&path, 0o755);
-    assert!(resolve_profile_skill_roots(&roots, None).is_err());
-    // System root is owned by a different uid on a developer Mac.
-    if rustix::process::geteuid().as_raw() != 0 {
-        assert!(resolve_profile_skill_roots(&[PathBuf::from("/")], None).is_err());
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn macos_var_alias_permits_real_roots_but_no_links_below_it() {
-    // Use the system temp location even when the test runner overrides TMPDIR.
-    let output = std::process::Command::new("/usr/bin/getconf")
-        .arg("DARWIN_USER_TEMP_DIR")
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let temp = String::from_utf8(output.stdout).unwrap();
-    let temp = Path::new(temp.trim());
-    let alias = Path::new("/var").join(
-        temp.strip_prefix("/var")
-            .or_else(|_| temp.strip_prefix("/private/var"))
-            .unwrap(),
-    );
-    let fixture = tempfile::tempdir_in(alias).unwrap();
-    let home = fixture.path();
-    assert!(home.starts_with("/var"));
-    let router = home.join("router");
-    let accounts = router.join("accounts");
-    let skills = accounts.join("skills");
-    let managed = skills.join(MANAGED);
-    let agents = home.join(".agents");
-    let shared = agents.join("skills");
-    for dir in [&router, &accounts, &skills, &agents, &shared] {
-        disk::create_dir(dir).unwrap();
-        mode(dir, 0o700);
-    }
-    mode(&shared, 0o755);
-    let list = || resolve_profile_skill_roots(std::slice::from_ref(&skills), Some(home));
-    assert_eq!(list().unwrap(), [skills.clone(), shared.clone()]);
-    let original = bundle(1);
-    let report = apply_workspace_skill_bundle(&skills, &original).unwrap();
-    assert_eq!(report.state, ProjectionState::Projected);
-    assert_eq!(snapshot(&managed), expected(&skills, &original));
-
-    // Each link points to the very same safe inode. Following it would make
-    // all ownership, mode and digest checks pass.
-    let saved = home.join("saved");
-    for path in [&router, &accounts, &skills, &managed, &agents, &shared] {
-        disk::rename(path, &saved).unwrap();
-        symlink(&saved, path).unwrap();
-        if path != &managed {
-            assert!(list().is_err(), "listed {}", path.display());
-        }
-        if path.starts_with(&router) {
-            assert!(
-                apply_workspace_skill_bundle(&skills, &bundle(2)).is_err(),
-                "published through {}",
-                path.display()
-            );
-        }
-        disk::remove_file(path).unwrap();
-        disk::rename(&saved, path).unwrap();
-        assert_eq!(snapshot(&managed), expected(&skills, &original));
-    }
+    apply_workspace_skill_bundle(root, &final_bundle).unwrap();
+    assert_eq!(disk::read_to_string(root.join("alias")).unwrap(), "changed");
+    assert_eq!(disk::read_to_string(file).unwrap(), "# demo 6");
+    apply_workspace_skill_bundle(root, &bundle(7, &[])).unwrap();
+    assert_eq!(disk::read_dir(root.join(MANAGED)).unwrap().count(), 0);
+    assert_eq!(disk::read(manual).unwrap(), b"keep");
 }

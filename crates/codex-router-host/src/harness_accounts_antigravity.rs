@@ -1,8 +1,7 @@
 //! Connect the shared controller to the Antigravity coordinator and ACP launch.
 use crate::{
-    HarnessAccountsError, HarnessAccountsRuntime,
-    harness_accounts_antigravity_compose::antigravity_launch_ambient,
-    harness_accounts_composition::selection_refusal,
+    HarnessAccountsError, HarnessAccountsRuntime, harness_accounts_error::selection_refusal,
+    harness_accounts_startup::harness_launch_ambient,
 };
 use acp_client_runtime::{ExternalProviderLaunch, LaunchEnvPolicy};
 use antigravity_account_adapter::{
@@ -162,14 +161,12 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
     }
 }
 
-/// Copy a profile's launch specification onto an Antigravity provider launch: the
-/// adapter's `acp` arguments and a cleared, allowlisted environment it builds from this
-/// process's environment. A refused specification leaves the launch untouched.
+/// Apply the adapter's complete arguments and environment only after validation.
 pub(crate) fn apply_antigravity_launch_spec(
     launch: &mut ExternalProviderLaunch,
     spec: &AntigravityLaunchSpec,
 ) -> Result<(), AntigravityAdapterError> {
-    let ambient = antigravity_launch_ambient();
+    let ambient = harness_launch_ambient();
     let environment = spec.launch_environment(&launch.environment, &ambient)?;
     launch.environment = environment;
     launch.arguments.clone_from(&spec.arguments);

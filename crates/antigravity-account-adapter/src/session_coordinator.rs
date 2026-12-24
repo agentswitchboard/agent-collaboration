@@ -4,15 +4,15 @@ use crate::AntigravityClock;
 use crate::{
     AntigravityAccountAdapter, AntigravityAdapterError as Error, AntigravityCliPort,
     AntigravityDoorLifecycleOwner, AntigravityEpochLivenessHandle, AntigravityLaunchSpec,
+    AntigravityProfileHome,
 };
 use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 use switchboard_account_contracts::{
-    AccountCredentialCustodyPort, AccountHarnessKind, AccountProfile, AccountProfileId,
-    AuthProbeResult, CredentialClass, DoorEpoch, HarnessAccountAdapter, LaunchMode, PersonId,
-    ProfileAdminStatus, ProfileHomeKind,
+    AccountHarnessKind, AccountProfile, AccountProfileId, AuthProbeResult, DoorEpoch, LaunchMode,
+    PersonId, ProfileAdminStatus,
 };
 use switchboard_account_machines::{DoorAvailability, RuntimeState};
 use workspace_ids::SessionRef;
@@ -43,18 +43,17 @@ enum SessionRequest {
     Restore,
 }
 
-pub struct AntigravitySessionCoordinator<C, V> {
-    adapter: AntigravityAccountAdapter<C, V>,
+pub struct AntigravitySessionCoordinator<C> {
+    adapter: AntigravityAccountAdapter<C>,
     lifecycle: Mutex<AntigravityDoorLifecycleOwner>,
 }
 
-impl<C, V> AntigravitySessionCoordinator<C, V>
+impl<C> AntigravitySessionCoordinator<C>
 where
     C: AntigravityCliPort,
-    V: AccountCredentialCustodyPort + Send + Sync,
 {
     pub fn new(
-        adapter: AntigravityAccountAdapter<C, V>,
+        adapter: AntigravityAccountAdapter<C>,
         clock: Arc<dyn AntigravityClock>,
         crash_backoff: Duration,
     ) -> Self {
@@ -64,7 +63,7 @@ where
         }
     }
 
-    pub fn adapter(&self) -> &AntigravityAccountAdapter<C, V> {
+    pub fn adapter(&self) -> &AntigravityAccountAdapter<C> {
         &self.adapter
     }
 
@@ -123,9 +122,6 @@ where
         if profile.profile_id != id || profile.harness != AccountHarnessKind::Antigravity {
             return Err(Error::WrongHarness.into());
         }
-        if profile.home != ProfileHomeKind::ManagedIsolated {
-            return Err(Error::DefaultHomeProtected.into());
-        }
         let spec = self
             .prepare_launch(&profile, pool.requester(), session, mode)
             .await?;
@@ -137,10 +133,10 @@ where
     async fn prepare_epoch(
         &self,
         profile: &AccountProfile,
+        home: &AntigravityProfileHome,
         session: Option<(&SessionRef, &LaunchMode)>,
     ) -> Result<DoorEpoch, Error> {
-        let home = self.adapter.prepare_door(profile).await?;
-        let gate = self.lifecycle()?.preparation_gate(&home)?;
+        let gate = self.lifecycle()?.preparation_gate(home)?;
         let permit = gate.lock_owned().await;
         {
             let mut lifecycle = self.lifecycle()?;
@@ -149,7 +145,7 @@ where
                 Some(RuntimeState::Starting { .. } | RuntimeState::Ready { .. })
             ) {
                 let (session, mode) = session.ok_or(Error::DoorUnavailable)?;
-                return lifecycle.prepare_session_door(&home, session, mode);
+                return lifecycle.prepare_session_door(home, session, mode);
             }
             if let Some((session, mode)) = session {
                 lifecycle.check_session_entry(session, home.profile_id, mode)?;
@@ -174,8 +170,8 @@ where
         .map_err(|_| Error::DoorUnavailable)?;
         let mut lifecycle = self.lifecycle()?;
         match session {
-            Some((session, mode)) => lifecycle.prepare_session_door(&home, session, mode),
-            None => lifecycle.begin_door_start(&home),
+            Some((session, mode)) => lifecycle.prepare_session_door(home, session, mode),
+            None => lifecycle.begin_door_start(home),
         }
     }
 
@@ -190,10 +186,16 @@ where
         session: &SessionRef,
         mode: LaunchMode,
     ) -> Result<AntigravityLaunchSpec, Error> {
-        let epoch = self.prepare_epoch(profile, Some((session, &mode))).await?;
+        if &profile.owner_person_id != requester {
+            return Err(Error::OwnerMismatch);
+        }
+        let home = self.adapter.prepare_door(profile).await?;
+        let epoch = self
+            .prepare_epoch(profile, &home, Some((session, &mode)))
+            .await?;
         match self
             .adapter
-            .launch_spec_for_requester(profile, requester, epoch, mode)
+            .launch_prepared(profile, &home, epoch, mode)
             .await
         {
             Ok(spec) => Ok(spec),
@@ -205,9 +207,7 @@ where
         }
     }
 
-    /// The Antigravity worker the Host starts at boot runs under one profile the owner
-    /// may use: their own personal profiles first, then commercial ones, each in
-    /// creation order. The first whose specification builds wins; its door waits in
+    /// Boot tries the owner's enabled profiles in creation order. The chosen door waits in
     /// Starting until `confirm_startup_door_ready`. A candidate whose specification
     /// cannot be built has its door failed before the next is tried. `None` of them
     /// usable is a refusal, never a launch on the ambient environment.
@@ -220,23 +220,24 @@ where
             .iter()
             .filter(|profile| startup_candidate(profile, owner))
             .collect();
-        candidates.sort_by_key(|profile| {
-            (
-                !matches!(profile.credential, CredentialClass::Personal { .. }),
-                profile.created_at_ms,
-                profile.profile_id,
-            )
-        });
+        candidates.sort_by_key(|profile| (profile.created_at_ms, profile.profile_id));
         let mut refusal = Error::NoEligibleProfile;
         for profile in candidates {
             // A boot launch has no session selection pass to check the bound identity.
+            let home = match self.adapter.prepare_door(profile).await {
+                Ok(home) => home,
+                Err(error) => {
+                    refusal = error;
+                    continue;
+                }
+            };
             if !matches!(
-                self.adapter.probe_auth(profile).await,
+                self.adapter.probe_prepared_auth(profile, &home).await,
                 Ok(AuthProbeResult::Authenticated { .. })
             ) {
                 continue;
             }
-            let epoch = match self.prepare_epoch(profile, None).await {
+            let epoch = match self.prepare_epoch(profile, &home, None).await {
                 Ok(epoch) => epoch,
                 Err(error) => {
                     refusal = error;
@@ -245,7 +246,7 @@ where
             };
             match self
                 .adapter
-                .launch_spec_for_requester(profile, owner, epoch, LaunchMode::Create)
+                .launch_prepared(profile, &home, epoch, LaunchMode::Create)
                 .await
             {
                 Ok(spec) => return Ok(spec),
@@ -319,16 +320,10 @@ where
     }
 }
 
-/// An enabled, managed Antigravity profile this person may launch: their own personal
-/// profile, or a commercial one (whose lease decides the rest).
 fn startup_candidate(profile: &AccountProfile, owner: &PersonId) -> bool {
     profile.harness == AccountHarnessKind::Antigravity
-        && profile.home == ProfileHomeKind::ManagedIsolated
         && profile.admin_status == ProfileAdminStatus::Enabled
-        && match &profile.credential {
-            CredentialClass::Personal { owner_person_id } => owner_person_id == owner,
-            CredentialClass::OrgCommercial { .. } => true,
-        }
+        && &profile.owner_person_id == owner
 }
 
 #[cfg(test)]

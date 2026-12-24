@@ -189,6 +189,10 @@ pub(crate) fn managed_claude_endpoint(
     let boot = ClaudeManagedBoot {
         accounts: workers.clone(),
         fences: accounts.claude.fences(),
+        plugins: crate::claude_workspace_plugins::ClaudeWorkspacePlugins {
+            coordinator: accounts.claude.clone(),
+            pins: accounts.pins.clone(),
+        },
         starter: workers,
         machine: accounts.pins.machine.clone(),
         profile: spec.profile_id,

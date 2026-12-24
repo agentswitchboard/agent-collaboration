@@ -458,10 +458,14 @@ async fn serve_managed_canaries(socket: std::ffi::OsString) {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::{accept_async, tungstenite::Message};
     let managed = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let root = PathBuf::from(std::env::var_os("SWITCHBOARD_FM2_ROOT").unwrap());
+    assert_eq!(
+        std::env::var_os("HOME"),
+        std::env::var_os("SWITCHBOARD_FM2_USER_HOME")
+    );
     assert_eq!(
         managed,
-        home.join("harness-profiles").join(String::from(key(3)))
+        root.join("harness-profiles").join(String::from(key(3)))
     );
     assert_eq!(
         std::fs::read(managed.join("auth.json")).unwrap(),
@@ -520,6 +524,7 @@ async fn fm2_managed_child_and_native_probes_ignore_depleted_default_auth() {
     fs::create_dir(&default).unwrap();
     let ambient = default.join("auth.json");
     fs::write(&ambient,br#"{"auth_mode":"chatgpt","tokens":{"account_id":"depleted-canary","access_token":"ambient-canary"}}"#).unwrap();
+    fs::set_permissions(&ambient, fs::Permissions::from_mode(0o600)).unwrap();
     let before = read_auth_file_fingerprint(&ambient).unwrap();
     fs::set_permissions(&ambient, fs::Permissions::from_mode(0o0)).unwrap();
     assert_eq!(
@@ -530,7 +535,7 @@ async fn fm2_managed_child_and_native_probes_ignore_depleted_default_auth() {
     let mut p = f.profile(3);
     let slot = PrincipalSlotId::new_v7(1, [4; 10]);
     p.principal_slot_id = Some(slot);
-    let homes = CodexHomeManager::new(root.clone(), default, vec![]);
+    let homes = CodexHomeManager::new(root.clone(), default);
     let adapter = CodexAccountAdapter::new(
         homes,
         UnixSocketCodexConnector::new(f.clock.clone(), Duration::from_secs(3)),
@@ -540,7 +545,7 @@ async fn fm2_managed_child_and_native_probes_ignore_depleted_default_auth() {
         Duration::from_secs(60),
     );
     let spec = adapter
-        .launch_spec_for_requester(
+        .launch_spec(
             &p,
             &f.owner,
             DoorEpoch::initial().next().unwrap(),
@@ -552,7 +557,9 @@ async fn fm2_managed_child_and_native_probes_ignore_depleted_default_auth() {
         fs::metadata(&spec.codex_home).unwrap().permissions().mode() & 0o777,
         0o700
     );
-    fs::write(spec.codex_home.join("auth.json"), b"managed-canary").unwrap();
+    let auth = spec.codex_home.join("auth.json");
+    fs::write(&auth, b"managed-canary").unwrap();
+    fs::set_permissions(auth, fs::Permissions::from_mode(0o600)).unwrap();
     let selector = format!(
         "{}::fm2_managed_child_and_native_probes_ignore_depleted_default_auth",
         module_path!().split_once("::").unwrap().1
@@ -560,9 +567,14 @@ async fn fm2_managed_child_and_native_probes_ignore_depleted_default_auth() {
     let mut child = tokio::process::Command::new(&spec.executable)
         .args(["--exact", &selector, "--nocapture"])
         .env_clear()
-        .env("HOME", &root)
+        .env("HOME", "/wrong-home")
         .env("CODEX_HOME", root.join(".codex"))
         .envs(spec.environment)
+        .env("SWITCHBOARD_FM2_ROOT", &root)
+        .env(
+            "SWITCHBOARD_FM2_USER_HOME",
+            std::env::var_os("HOME").unwrap(),
+        )
         .env(CHILD_SOCKET, &spec.socket_path)
         .stdout(std::process::Stdio::piped())
         .kill_on_drop(true)

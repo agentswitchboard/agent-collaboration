@@ -11,8 +11,7 @@ wire_tags!(OnboardingMethodWire {
     DeviceCode,
     BrowserCodePaste,
     SetupToken,
-    NativeApiKey,
-    CloudVaultLease
+    NativeApiKey
 });
 wire_tags!(OnboardingCeremonyStateWire {
     PendingChallenge,
@@ -73,7 +72,6 @@ person_wire_union! {
             ml_dsa_65_signature_b64: MlDsaSignature,
         },
         LocalCliInstruction { command_hint: String },
-        CloudVaultBind { vault_account_id: String },
     }
 }
 

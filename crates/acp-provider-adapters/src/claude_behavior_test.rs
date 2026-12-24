@@ -189,11 +189,43 @@ fn malformed_annotation_containers_report_errors_without_hiding_valid_rows() {
     }
 }
 
-/// Oracle: D1 R18 and V33, "Claude's settings carry the roots and the hook"
-/// (wrong build: "the hook missing"): a session with work roots and a hook
-/// command gets per-session settings naming every root as an additional
-/// directory and the hook on every write and the shell; with no hook command
-/// it gets none.
+#[test]
+fn workspace_plugins_are_per_session_and_independent_of_auto_permissions() {
+    let behavior = ClaudeAcpBehavior::new(ClaudeSkillSource::Annotated);
+    let mut roots = acp_client_runtime::SessionWorkRoots {
+        roots: vec!["/scratch/s".into()],
+        ..Default::default()
+    };
+    let first = "/router/workspace-plugins/019abcde-f001-7a23-8b45-6789abcdef21";
+    let second = "/router/workspace-plugins/019abcde-f001-7a23-8b45-6789abcdef22";
+    let first_session = behavior.session_new_meta(&roots, &[first.into()]);
+    roots.router_auto = true;
+    let second_session = behavior.session_new_meta(&roots, &[second.into()]);
+    let unbound_session = behavior.session_new_meta(&roots, &[]);
+
+    assert_eq!(
+        first_session.map(serde_json::Value::Object),
+        Some(json!({
+            "claudeCode": {"options": {"plugins": [{"type": "local", "path": first}]}}
+        })),
+    );
+    let auto = json!({
+        "startMode": "auto",
+        "workRootSettings": {"permissions": {"additionalDirectories": ["/scratch/s"]}}
+    });
+    assert_eq!(
+        second_session.map(serde_json::Value::Object),
+        Some(json!({
+            "codexRouter": auto,
+            "claudeCode": {"options": {"plugins": [{"type": "local", "path": second}]}}
+        })),
+    );
+    assert_eq!(
+        unbound_session.map(serde_json::Value::Object),
+        Some(json!({"codexRouter": auto})),
+    );
+}
+
 #[test]
 fn native_auto_receives_directories_without_router_hooks() {
     // Arrange
@@ -213,9 +245,9 @@ fn native_auto_receives_directories_without_router_hooks() {
     };
 
     // Act
-    let meta = behavior.session_new_meta(&work_roots);
-    let none = behavior.session_new_meta(&acp_client_runtime::SessionWorkRoots::default());
-    let marked = behavior.session_new_meta(&auto_without_hook);
+    let meta = behavior.session_new_meta(&work_roots, &[]);
+    let none = behavior.session_new_meta(&acp_client_runtime::SessionWorkRoots::default(), &[]);
+    let marked = behavior.session_new_meta(&auto_without_hook, &[]);
 
     // Assert
     let settings = &meta.expect("Claude session settings")["codexRouter"]["workRootSettings"];

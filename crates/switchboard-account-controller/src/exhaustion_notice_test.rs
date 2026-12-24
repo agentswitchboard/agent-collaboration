@@ -3,24 +3,17 @@ use super::*;
 use switchboard_account_contracts::*;
 
 #[test]
-fn both_scopes_share_exact_time_capacity_and_load_details() {
+fn exhaustion_identifies_the_owner_and_reports_profile_auth_time_capacity_and_load() {
     let id = AccountProfileId::new_v7(1, [1; 10]);
     let key = String::from(id);
     let episode_id = ExhaustionEpisodeId::new_v7(2, [2; 10]);
     let event_id = AccountRouterHookEventId::new_v7(3, [3; 10]);
-    for eligibility in [
-        CredentialClass::Personal {
-            owner_person_id: key.parse().unwrap(),
-        },
-        CredentialClass::OrgCommercial {
-            organization_id: "org".into(),
-            workspace_id: key.parse().unwrap(),
-        },
-    ] {
+    let owner = String::from(AccountProfileId::new_v7(4, [4; 10]));
+    for auth_method in [HarnessAuthMethod::OAuth, HarnessAuthMethod::ApiKey] {
         let scope = ExhaustionScope {
             machine_id: key.parse().unwrap(),
             harness: AccountHarnessKind::Codex,
-            eligibility,
+            owner_person_id: owner.parse().unwrap(),
         };
         let load = ProfileLoadSnapshot {
             active_sessions: 2,
@@ -32,7 +25,8 @@ fn both_scopes_share_exact_time_capacity_and_load_details() {
         let profiles = vec![ProfileExhaustionBreakdown {
             profile_id: id,
             label: ProfileLabel::try_from("alpha".to_owned()).unwrap(),
-            credential: scope.eligibility.clone(),
+            owner_person_id: scope.owner_person_id.clone(),
+            auth_method,
             credit_policy: CreditUsagePolicy::Disallow,
             credits_summary: CreditsSummary::None,
             credits_blocked_by_policy: false,
@@ -77,7 +71,8 @@ fn both_scopes_share_exact_time_capacity_and_load_details() {
         );
         for expected in [
             &String::from(episode_id),
-            &format!("{:?}", scope.eligibility),
+            &format!("owner_person_id={owner}"),
+            &format!("auth_method={auth_method:?}"),
             "earliest_reset_at_ms=750005",
             "time_until_earliest_reset_ms=750000 (12m30s)",
             "alpha",
@@ -113,9 +108,7 @@ fn only_the_human_refusal_offers_a_paid_credit_command() {
     let scope = ExhaustionScope {
         machine_id: String::from(id).parse().unwrap(),
         harness: AccountHarnessKind::Codex,
-        eligibility: CredentialClass::Personal {
-            owner_person_id: String::from(id).parse().unwrap(),
-        },
+        owner_person_id: String::from(id).parse().unwrap(),
     };
     for (credits_summary, expected) in [
         (CreditsSummary::Unlimited, "unlimited credits available"),
@@ -133,7 +126,8 @@ fn only_the_human_refusal_offers_a_paid_credit_command() {
         let profiles = vec![ProfileExhaustionBreakdown {
             profile_id: id,
             label: "paid".to_owned().try_into().unwrap(),
-            credential: scope.eligibility.clone(),
+            owner_person_id: scope.owner_person_id.clone(),
+            auth_method: HarnessAuthMethod::OAuth,
             reason: ProfileIneligibilityReason::CreditsBlockedByPolicy,
             credit_policy: CreditUsagePolicy::Disallow,
             credits_summary,

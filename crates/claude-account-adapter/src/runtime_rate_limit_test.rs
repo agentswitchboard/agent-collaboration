@@ -145,7 +145,7 @@ mod selection {
     //! Rejections through actual candidate selection, at the injected instant.
     use super::*;
     use switchboard_account_contracts::{
-        AccountHarnessKind, AccountProfileId, CredentialClass, PersonId, ProfileAdminStatus,
+        AccountHarnessKind, AccountProfileId, HarnessAuthMethod, PersonId, ProfileAdminStatus,
         ProfileIneligibilityReason as Reason, ProfileLabel,
     };
     use switchboard_account_machines::{
@@ -168,9 +168,8 @@ mod selection {
             weekly_quota_floor_bps: None,
             load_snapshot: Default::default(),
             run_rate: Default::default(),
-            credential: CredentialClass::Personal {
-                owner_person_id: owner(),
-            },
+            owner_person_id: owner(),
+            auth_method: HarnessAuthMethod::OAuth,
             admin_status: ProfileAdminStatus::Enabled,
             principal: PrincipalHealth::Authenticated,
             runtime_alive: true,

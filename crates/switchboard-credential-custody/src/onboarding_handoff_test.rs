@@ -229,7 +229,6 @@ fn persistent_seed_identifies_the_machine_and_never_stores_ephemeral_keys() {
         (OnboardingMethod::BrowserCodePaste, "browser_code_paste"),
         (OnboardingMethod::SetupToken, "setup_token"),
         (OnboardingMethod::NativeApiKey, "native_api_key"),
-        (OnboardingMethod::CloudVaultLease, "cloud_vault_lease"),
     ] {
         assert_eq!(onboarding_method_tag(method), tag);
         let challenge = opener

@@ -8,8 +8,7 @@ use codex_native_integration::CodexPaths;
 use router_clock::timeout;
 use std::{io::Write, path::PathBuf, process::Stdio, time::Duration};
 use switchboard_account_contracts::{
-    AccountDirectoryLockPort, AccountProfileId, CeremonyId, CredentialClass, DoorEpoch, LaunchMode,
-    OnboardingChallenge, ProfileHomeKind,
+    AccountProfileId, CeremonyId, DoorEpoch, HarnessAuthMethod, LaunchMode, OnboardingChallenge,
 };
 use tokio::process::Command;
 
@@ -18,10 +17,8 @@ const STARTUP_BUDGET: Duration = Duration::from_secs(20);
 
 fn apply_login_environment(command: &mut Command, spec: &codex_account_adapter::CodexLaunchSpec) {
     command
-        .envs(spec.environment.iter().map(|(name, value)| (name, value)))
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("OPENAI_BASE_URL")
-        .env_remove("CODEX_API_KEY");
+        .env_clear()
+        .envs(spec.environment.iter().map(|(name, value)| (name, value)));
 }
 
 impl Accounts {
@@ -33,15 +30,19 @@ impl Accounts {
         json: bool,
     ) -> Result<(), Error> {
         let profile = self.profile(id).await?;
-        if profile.home == ProfileHomeKind::DefaultHome {
-            return Err(Error::DefaultHomeDisabled);
+        if profile.auth_method != HarnessAuthMethod::OAuth {
+            return Err(Error::OAuthRequired);
         }
-        if !matches!(profile.credential, CredentialClass::Personal { .. }) {
-            return Err(Error::LoginFailed);
-        }
-        let homes = CodexHomeManager::for_router_root(&self.root, self.default_home.clone())?;
-        let _lock = homes.lock_directory(&profile).await?;
-        let home = homes.prepare_profile_home(&profile)?;
+        let homes = CodexHomeManager::for_router_root(
+            &std::path::absolute(&self.root)?,
+            self.default_home.clone(),
+        )?;
+        let (homes, home, _lock) = tokio::task::spawn_blocking(move || {
+            let (home, guard) = homes.prepare_locked_profile_home(&profile)?;
+            Ok::<_, Error>((homes, home, guard))
+        })
+        .await
+        .map_err(|_| Error::PreparationInterrupted)??;
         let executable = executable.unwrap_or_else(|| {
             let managed =
                 CodexPaths::from_codex_home(self.default_home.clone()).managed_executable();
@@ -61,7 +62,7 @@ impl Accounts {
             DEVICE_CODE_LIFETIME,
         );
         let epoch = DoorEpoch::initial().next().ok_or(Error::LoginFailed)?;
-        // Device login bootstraps the isolated personal home before a session exists.
+        // Device login bootstraps the isolated profile before a session exists.
         let spec = codex_account_adapter::build_launch_spec(
             &executable,
             &home,

@@ -76,7 +76,7 @@ impl NativeAccountStarter {
             self.servers.clone(),
             self.hub.clone(),
             self.endpoint.clone(),
-            Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
+            Arc::new(acp_provider_adapters::AntigravityAcpBehavior::default()),
             self.clock.clone(),
         )
         .await

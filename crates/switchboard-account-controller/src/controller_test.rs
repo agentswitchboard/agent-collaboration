@@ -10,8 +10,8 @@ use std::{
 use switchboard_account_contracts::{
     AccountHarnessKind as Harness, AccountProfile, AccountProfileId as Id, AccountProfileStorePort,
     AccountRouterHookEvent as Event, AccountRouterHookPort, AdapterPortError as Error,
-    CredentialClass, ExhaustionScope, ObservationId, PersonId, ProfileAdminStatus as Admin,
-    ProfileHomeKind, ProfileIneligibilityReason as Reason, ProfileLabel, ProfileQuotaHealth,
+    ExhaustionScope, HarnessAuthMethod, ObservationId, PersonId, ProfileAdminStatus as Admin,
+    ProfileIneligibilityReason as Reason, ProfileLabel, ProfileQuotaHealth,
     QuotaRunRateObservation as Observation, QuotaUpdateKind as Kind, QuotaWindow,
     SessionPinStorePort, WeeklyQuotaFloorBps,
 };
@@ -270,9 +270,7 @@ fn scope(owner: u8) -> (PersonId, ExhaustionScope) {
         ExhaustionScope {
             machine_id: String::from(Id::new_v7(2, [1; 10])).parse().unwrap(),
             harness: Harness::Codex,
-            eligibility: CredentialClass::Personal {
-                owner_person_id: person,
-            },
+            owner_person_id: person,
         },
     )
 }
@@ -283,14 +281,23 @@ fn session(scope: &ExhaustionScope, name: &str) -> SessionRef {
     }
 }
 async fn add(ports: &Ports, scope: &ExhaustionScope, key: u8) -> Id {
+    add_profile_with_auth(ports, scope, key, HarnessAuthMethod::OAuth).await
+}
+async fn add_profile_with_auth(
+    ports: &Ports,
+    scope: &ExhaustionScope,
+    key: u8,
+    auth_method: HarnessAuthMethod,
+) -> Id {
     let id = Id::new_v7(u64::from(key), [key; 10]);
     ports
         .save_profile(&AccountProfile {
             profile_id: id,
             harness: scope.harness,
             label: ProfileLabel::try_from(key.to_string()).unwrap(),
-            home: ProfileHomeKind::ManagedIsolated,
-            credential: scope.eligibility.clone(),
+            owner_person_id: scope.owner_person_id.clone(),
+            auth_method,
+            local_principal_digest: None,
             admin_status: Admin::Enabled,
             principal_slot_id: None,
             credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,

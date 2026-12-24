@@ -27,8 +27,12 @@ pub enum HarnessAccountCommandError {
     HomeUnavailable,
     #[error("unknown Switchboard harness profile")]
     UnknownProfile,
-    #[error("supply a valid person or both an organization and a workspace")]
-    InvalidOwner,
+    #[error("profile sync for Cursor and Grok Build is deferred to Phase 2")]
+    Phase2HarnessDeferred,
+    #[error("profile preparation was interrupted")]
+    PreparationInterrupted,
+    #[error(transparent)]
+    ProfileCompiler(#[from] codex_router_host::HarnessAccountsError),
     #[error("weekly floor readback mismatch")]
     FloorMismatch,
     #[error("Switchboard credit policy readback mismatch")]
@@ -39,8 +43,8 @@ pub enum HarnessAccountCommandError {
     CursorFloorUnsupported,
     #[error("randomness unavailable")]
     Entropy,
-    #[error("default home activation disabled")]
-    DefaultHomeDisabled,
+    #[error("Codex device login requires an OAuth profile")]
+    OAuthRequired,
     #[error("Codex device login failed")]
     LoginFailed,
     #[error("Codex login timed out")]
@@ -81,9 +85,31 @@ impl Accounts {
             .filter(|p| p.harness == AccountHarnessKind::Codex)
             .ok_or(Error::UnknownProfile)
     }
+    async fn sync_profile(&self, profile: &AccountProfile) -> Result<(), Error> {
+        if matches!(
+            profile.harness,
+            AccountHarnessKind::Cursor | AccountHarnessKind::GrokBuild
+        ) {
+            return Err(Error::Phase2HarnessDeferred);
+        }
+        codex_router_host::HarnessDefaultHomes::beside_codex_home(&self.default_home)?
+            .prepare_profile_home(
+                std::path::absolute(&self.root)?,
+                profile,
+                self.clock.clone(),
+            )
+            .await?;
+        Ok(())
+    }
+
     async fn execute(&self, action: Action) -> Result<Vec<AccountProfile>, Error> {
         let now = self.clock.utc_now().timestamp_millis();
         let (id, status) = match action {
+            Action::SyncProfile { profile } => {
+                let row = self.load_profile(profile).await?;
+                self.sync_profile(&row).await?;
+                return Ok(vec![row]);
+            }
             Action::Floor { profile, value } => {
                 let row = self.load_profile(profile).await?;
                 if row.harness == AccountHarnessKind::Cursor
@@ -121,11 +147,10 @@ impl Accounts {
                 Codex::Add {
                     label,
                     owner_person_id,
-                    organization_id,
-                    workspace_id,
+                    auth_method,
                 } => {
                     return self
-                        .add(label, owner_person_id, organization_id, workspace_id)
+                        .add(label, owner_person_id, auth_method)
                         .await
                         .map(|p| vec![p]);
                 }
@@ -177,7 +202,6 @@ pub(crate) async fn run_harness_account_command(
     };
     if let Action::Codex(Codex::Login {
         profile,
-        confirm_default_home: _,
         codex_executable,
     }) = args.action
     {
@@ -189,20 +213,27 @@ pub(crate) async fn run_harness_account_command(
         args.action,
         Action::Codex(Codex::List | Codex::Status { profile: None })
     );
+    let sync = matches!(args.action, Action::SyncProfile { .. });
     let profiles = accounts.execute(args.action).await?;
     if args.json {
         let mut rows = profiles
             .iter()
             .map(|profile| {
-                json!({
+                let mut row = json!({
                     "profile_id": profile.profile_id,
                     "label": profile.label,
                     "harness": profile.harness,
                     "credit_usage_policy": profile.credit_usage_policy,
-                    "credential": profile.credential,
+                    "owner_person_id": profile.owner_person_id,
+                    "auth_method": profile.auth_method,
                     "admin_status": profile.admin_status,
                     "weekly_quota_floor_bps": profile.weekly_quota_floor_bps
-                })
+                });
+                if sync && let Some(object) = row.as_object_mut() {
+                    object.insert("synced".into(), json!(true));
+                    object.insert("discovery_status".into(), json!("unchecked"));
+                }
+                row
             })
             .collect::<Vec<_>>();
         let response = if profiles.len() == 1 && !list {
@@ -213,6 +244,15 @@ pub(crate) async fn run_harness_account_command(
         writeln!(stdout, "{response}")?;
     } else {
         for p in profiles {
+            if sync {
+                writeln!(
+                    stdout,
+                    "Synced {:?} profile {} from local files (discovery unchecked)",
+                    p.harness,
+                    String::from(p.profile_id)
+                )?;
+                continue;
+            }
             writeln!(
                 stdout,
                 "Switchboard {}  {}  {:?}  harness={:?}  credit_usage_policy={}  weekly floor {}",

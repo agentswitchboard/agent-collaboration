@@ -60,11 +60,17 @@ async fn claude_failover_is_sticky_per_session_and_stays_on_the_provider() {
         0o700
     );
     assert_eq!(spec.override_value("CLAUDE_CONFIG_DIR"), expected.to_str());
-    assert!(
-        spec.env_overrides
-            .iter()
-            .all(|(n, _)| !n.starts_with("ANTHROPIC_"))
-    );
+    assert_eq!(spec.auth_method, HarnessAuthMethod::OAuth);
+    for name in [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+    ] {
+        assert_eq!(spec.override_value(name), None, "{name}");
+    }
     runtime
         .record_claude_rate_limit_response(&req, a, WEEKLY_REJECTION)
         .await
@@ -304,9 +310,7 @@ async fn personal_claude_profiles_refuse_other_people_on_create_and_restore() {
         .unwrap();
     let intruder: PersonId = String::from(key(9)).parse().unwrap();
     let foreign_scope = ExhaustionScope {
-        eligibility: CredentialClass::Personal {
-            owner_person_id: intruder.clone(),
-        },
+        owner_person_id: intruder.clone(),
         ..f.scope.clone()
     };
     for scope in [&foreign_scope, &f.scope] {
@@ -351,15 +355,14 @@ async fn the_host_registry_dispatches_codex_claude_and_antigravity() {
     .await
     .unwrap();
     let registry = captured.lock().unwrap().clone().unwrap();
-    let mut commercial = f.profile(3);
-    commercial.credential = CredentialClass::OrgCommercial {
-        organization_id: "fixture-org".into(),
-        workspace_id: String::from(key(8)).parse().unwrap(),
+    let claude = AccountProfile {
+        auth_method: HarnessAuthMethod::SetupToken,
+        ..f.profile(3)
     };
-    let status = registry.runtime_status(&commercial).await.unwrap();
-    assert!(matches!(status.principal, PrincipalHealth::Unavailable));
+    let status = registry.runtime_status(&claude).await.unwrap();
+    assert!(matches!(status.principal, PrincipalHealth::SignedOut));
     assert!(matches!(
-        registry.initial_quota(&commercial).await,
+        registry.initial_quota(&claude).await,
         Err(AdapterPortError::Unavailable)
     ));
     let mut codex = f.profile(4);
@@ -368,18 +371,23 @@ async fn the_host_registry_dispatches_codex_claude_and_antigravity() {
         registry.runtime_status(&codex).await,
         Err(AdapterPortError::Unavailable)
     ));
-    let mut antigravity = commercial.clone();
-    antigravity.harness = AccountHarnessKind::Antigravity;
+    let antigravity = AccountProfile {
+        auth_method: HarnessAuthMethod::ApiKey,
+        harness: AccountHarnessKind::Antigravity,
+        ..f.profile(5)
+    };
     let status = registry.runtime_status(&antigravity).await.unwrap();
-    assert!(matches!(status.principal, PrincipalHealth::Unavailable));
+    assert!(matches!(status.principal, PrincipalHealth::SignedOut));
     assert!(matches!(
         registry.initial_quota(&antigravity).await,
         Err(AdapterPortError::Unavailable)
     ));
-    let mut default_home = commercial.clone();
-    default_home.home = ProfileHomeKind::DefaultHome;
+    let invalid = AccountProfile {
+        auth_method: HarnessAuthMethod::SetupToken,
+        ..antigravity
+    };
     assert!(matches!(
-        registry.runtime_status(&default_home).await,
+        registry.runtime_status(&invalid).await,
         Err(AdapterPortError::NotSupported)
     ));
     drop(runtime);

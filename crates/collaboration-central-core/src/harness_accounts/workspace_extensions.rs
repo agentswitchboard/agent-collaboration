@@ -200,6 +200,9 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
         skills: Vec<WorkspaceSkillEntryWire>,
         expected: Option<u32>,
     ) -> StoreResult<Reply> {
+        if WorkspaceSkillEntryWire::check_skills(&skills).is_err() {
+            return Ok(refused(Denied::InvalidSkillBundle {}));
+        }
         let current = self.bundle(id).await?.map_or(0, |v| v.bundle_revision);
         if expected.unwrap_or(0) != current {
             return Ok(refused(Denied::RevisionConflict {}));
@@ -217,11 +220,8 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
             updated_at: UnixMillis::try_from(now.timestamp_millis())
                 .map_err(|_| StoreFailure::Unavailable)?,
         };
-        // The closed wire decoder validates names, case collisions, file kinds and credential URLs.
         let encoded = serde_json::to_string(&bundle).map_err(|_| corrupt("bundle"))?;
-        if encoded.len() + 1024 > MACHINE_PAGE_BODY_BUDGET_BYTES
-            || serde_json::from_str::<WorkspaceExtensionBundleWire>(&encoded).is_err()
-        {
+        if encoded.len() + 1024 > MACHINE_PAGE_BODY_BUDGET_BYTES {
             return Ok(refused(Denied::InvalidSkillBundle {}));
         }
         let stamp = text(format_utc_millis(now));

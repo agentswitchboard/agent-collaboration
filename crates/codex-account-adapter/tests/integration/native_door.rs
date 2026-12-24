@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::{ffi::OsString, fs, path::Path, time::Duration};
 use switchboard_account_contracts::{
     AdapterPortError, AuthProbeResult, CeremonyId, DoorEpoch, EpochBoundAppServerLiveness,
-    HarnessAccountAdapter, LaunchMode, OnboardingChallenge, OnboardingMethod, ProfileHomeKind,
+    HarnessAccountAdapter, HarnessAuthMethod, LaunchMode, OnboardingChallenge, OnboardingMethod,
 };
 use tokio::net::{UnixListener, UnixStream};
 use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
@@ -37,7 +37,7 @@ async fn initialized(listener: &UnixListener) -> WebSocketStream<UnixStream> {
 async fn crash_mid_request_and_rebind_fences_every_pin_until_exact_restore() {
     let (_dir, root) = fixture_root();
     let clock = manual_clock();
-    let homes = CodexHomeManager::new(root.clone(), root.join("default"), vec![]);
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"));
     let home = homes.prepare_profile_home(&profile(1)).unwrap();
     let sibling = homes.prepare_profile_home(&profile(2)).unwrap();
     let id = home.profile_id;
@@ -159,8 +159,8 @@ async fn crash_mid_request_and_rebind_fences_every_pin_until_exact_restore() {
 #[tokio::test]
 async fn native_account_ports_negotiate_and_preserve_direct_launch() {
     let (_guard, root) = fixture_root();
-    let homes = CodexHomeManager::new(root.clone(), root.join("default"), vec![]);
-    let mut account = profile(1);
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"));
+    let account = profile(1);
     let home = homes.prepare_profile_home(&account).unwrap();
     let clock = manual_clock();
     let adapter = CodexAccountAdapter::new(
@@ -171,25 +171,18 @@ async fn native_account_ports_negotiate_and_preserve_direct_launch() {
         false,
         Duration::from_secs(600),
     );
-    assert!(!adapter.policy().supports_extension_projection);
-    assert!(matches!(
-        adapter.project_extensions(&account, 1, "fixture").await,
-        Err(AdapterPortError::NotSupported)
-    ));
+    assert!(adapter.policy().supports_extension_projection);
     let epoch = DoorEpoch::initial().next().unwrap();
+    let owner_person_id = &account.owner_person_id;
+    let stranger = String::from(profile(2).profile_id).parse().unwrap();
     assert!(matches!(
         adapter
-            .launch_spec(&account, epoch, LaunchMode::Create)
+            .launch_spec(&account, &stranger, epoch, LaunchMode::Create)
             .await,
         Err(AdapterPortError::NotSupported)
     ));
-    let switchboard_account_contracts::CredentialClass::Personal { owner_person_id } =
-        &account.credential
-    else {
-        panic!("personal fixture")
-    };
     let spec = adapter
-        .launch_spec_for_requester(&account, owner_person_id, epoch, LaunchMode::Create)
+        .launch_spec(&account, owner_person_id, epoch, LaunchMode::Create)
         .await
         .unwrap();
     let mut expected: Vec<OsString> = Vec::new();
@@ -202,26 +195,40 @@ async fn native_account_ports_negotiate_and_preserve_direct_launch() {
         expected.extend(["-c".into(), setting.into()]);
     }
     expected.extend([
+        "-c".into(),
+        r#"cli_auth_credentials_store="file""#.into(),
         "app-server".into(),
         "--listen".into(),
         format!("unix://{}", home.socket_path.display()).into(),
     ]);
     assert_eq!(spec.arguments, expected);
-    assert_eq!(
-        spec.environment,
-        vec![
-            (
-                OsString::from("CODEX_HOME"),
-                home.root_dir.clone().into_os_string()
-            ),
-            (
-                "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED".into(),
-                "1".into()
-            )
-        ]
+    assert!(
+        spec.environment
+            .iter()
+            .any(|(name, value)| name == "CODEX_HOME" && value == home.root_dir.as_os_str())
     );
+    assert!(spec.environment.iter().any(|(name, value)| name
+        == "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED"
+        && value == "1"));
     let remote = build_launch_spec(Path::new("codex"), &home, epoch, LaunchMode::Create, true);
-    assert_eq!(remote.environment.len(), 1);
+    for (name, value) in std::env::vars_os() {
+        if [
+            "OPENAI_BASE_URL",
+            "OPENAI_API_KEY",
+            "CODEX_API_KEY",
+            "CODEX_ACCESS_TOKEN",
+            "CODEX_AUTHAPI_BASE_URL",
+            "CODEX_SQLITE_HOME",
+            "CODEX_ROUTER_TOKEN",
+            "CODEX_HOME",
+        ]
+        .iter()
+        .any(|conflict| name == *conflict)
+        {
+            continue;
+        }
+        assert!(remote.environment.contains(&(name, value)));
+    }
     expected.insert(expected.len() - 2, "--remote-control".into());
     assert_eq!(remote.arguments, expected);
     let listener = UnixListener::bind(&home.socket_path).unwrap();
@@ -287,27 +294,7 @@ async fn native_account_ports_negotiate_and_preserve_direct_launch() {
         assert_eq!(verification_uri, "https://example.invalid/verify");
         assert_eq!(&*user_code, "test-code");
         assert_eq!(expires_at_ms, clock.utc_now().timestamp_millis() + 600_000);
-        account.home = ProfileHomeKind::DefaultHome;
-        assert!(matches!(
-            adapter.begin_device_login(&account, ceremony, false).await,
-            Err(Error::DefaultHomeConfirmationRequired)
-        ));
-        assert!(matches!(
-            adapter.logout(&account, false).await,
-            Err(Error::DefaultHomeConfirmationRequired)
-        ));
-        let lock = fs::File::create(root.join("host.lock")).unwrap();
-        lock.try_lock().unwrap();
-        assert!(matches!(
-            adapter.begin_device_login(&account, ceremony, true).await,
-            Err(Error::HostLockHeld)
-        ));
-        assert!(matches!(
-            adapter.logout(&account, true).await,
-            Err(Error::HostLockHeld)
-        ));
-        drop(lock);
-        adapter.logout(&account, true).await.unwrap();
+        adapter.logout(&account).await.unwrap();
         assert!(!root.join("default").exists());
     };
     tokio::join!(server, client);
@@ -316,7 +303,7 @@ async fn native_account_ports_negotiate_and_preserve_direct_launch() {
 #[tokio::test]
 async fn native_notifications_and_stalled_request_respect_the_injected_deadline() {
     let (_guard, root) = fixture_root();
-    let homes = CodexHomeManager::new(root.clone(), root.join("default"), vec![]);
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"));
     let home = homes.prepare_profile_home(&profile(1)).unwrap();
     let clock = manual_clock();
     let connector = UnixSocketCodexConnector::new(clock.clone(), Duration::from_secs(5));
@@ -345,6 +332,14 @@ async fn native_notifications_and_stalled_request_respect_the_injected_deadline(
                 .await,
             Err(Error::ForbiddenAuthTokenInjection)
         ));
+        assert!(matches!(
+            rpc.request(
+                "account/login/start",
+                json!({"type":"apiKey","apiKey":"fixture-key"})
+            )
+            .await,
+            Err(Error::UnsupportedAuthMethod)
+        ));
         rpc.request("account/read", json!({})).await.unwrap();
         let mut owner = AppServerLifecycleOwner::new(clock.clone(), Duration::from_secs(1));
         for at in [3, 4] {
@@ -372,7 +367,7 @@ async fn native_notifications_and_stalled_request_respect_the_injected_deadline(
 #[tokio::test]
 async fn native_framing_refuses_corrupt_json_and_unrelated_responses() {
     let (_guard, root) = fixture_root();
-    let homes = CodexHomeManager::new(root.clone(), root.join("default"), vec![]);
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"));
     let home = homes.prepare_profile_home(&profile(1)).unwrap();
     let listener = UnixListener::bind(&home.socket_path).unwrap();
     let connector = UnixSocketCodexConnector::new(manual_clock(), Duration::from_secs(5));
@@ -391,23 +386,18 @@ async fn native_framing_refuses_corrupt_json_and_unrelated_responses() {
 }
 
 #[test]
-fn restore_rejects_default_sibling_even_with_the_pinned_socket() {
-    restore_with_wrong_home(ProfileHomeKind::DefaultHome, false);
-}
-
-#[test]
 fn restore_rejects_managed_sibling_even_with_the_pinned_socket() {
-    restore_with_wrong_home(ProfileHomeKind::ManagedIsolated, false);
+    restore_with_wrong_home(false);
 }
 
 #[test]
 fn restore_rejects_the_same_profile_in_a_foreign_root() {
-    restore_with_wrong_home(ProfileHomeKind::ManagedIsolated, true);
+    restore_with_wrong_home(true);
 }
 
-fn restore_with_wrong_home(kind: ProfileHomeKind, foreign: bool) {
+fn restore_with_wrong_home(foreign: bool) {
     let (_guard, root) = fixture_root();
-    let homes = CodexHomeManager::new(root.clone(), root.join("default"), vec![]);
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"));
     let home = homes.prepare_profile_home(&profile(1)).unwrap();
     let id = home.profile_id;
     let session = SessionRef {
@@ -426,12 +416,11 @@ fn restore_with_wrong_home(kind: ProfileHomeKind, foreign: bool) {
     let next = owner.start_door(&home).unwrap();
     owner.mark_ready(id, next).unwrap();
     let candidate = if foreign {
-        CodexHomeManager::new(root.join("foreign"), root.join("default"), vec![])
+        CodexHomeManager::new(root.join("foreign"), root.join("default"))
             .prepare_profile_home(&profile(1))
             .unwrap()
     } else {
-        let mut sibling = profile(2);
-        sibling.home = kind;
+        let sibling = profile(2);
         let mut spec = homes.prepare_profile_home(&sibling).unwrap();
         spec.socket_path = home.socket_path.clone();
         spec
@@ -462,4 +451,110 @@ fn restore_with_wrong_home(kind: ProfileHomeKind, foreign: bool) {
         })
         .unwrap();
     owner.validate_prompt_dispatch(&session, id, next).unwrap();
+}
+
+#[tokio::test]
+async fn api_key_login_requires_native_ack_and_matching_private_auth_file() {
+    use std::os::unix::fs::PermissionsExt;
+    use zeroize::Zeroizing;
+    let (_guard, root) = fixture_root();
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"));
+    let mut account = profile(1);
+    account.auth_method = HarnessAuthMethod::ApiKey;
+    let home = homes.prepare_profile_home(&account).unwrap();
+    let clock = manual_clock();
+    let adapter = CodexAccountAdapter::new(
+        homes,
+        UnixSocketCodexConnector::new(clock.clone(), Duration::from_secs(3)),
+        clock,
+        "codex".into(),
+        false,
+        Duration::from_secs(600),
+    );
+    let ceremony = CeremonyId::new_v7(1, [2; 10]);
+    assert!(
+        adapter
+            .onboarding_methods()
+            .await
+            .unwrap()
+            .contains(&OnboardingMethod::NativeApiKey)
+    );
+    assert!(matches!(
+        adapter
+            .begin_onboarding(&account, ceremony, OnboardingMethod::NativeApiKey)
+            .await
+            .unwrap(),
+        OnboardingChallenge::LocalCliInstruction { .. }
+    ));
+    assert!(matches!(
+        adapter
+            .begin_onboarding(&account, ceremony, OnboardingMethod::DeviceCode)
+            .await,
+        Err(AdapterPortError::NotSupported)
+    ));
+    assert_eq!(
+        adapter.probe_quota(&account).await,
+        Err(AdapterPortError::NotSupported)
+    );
+    let key = || Zeroizing::new("fixture-key".to_owned());
+    assert!(
+        adapter
+            .login_with_api_key(&profile(2), key())
+            .await
+            .is_err()
+    );
+    let path = home.root_dir.join("auth.json");
+    std::os::unix::fs::symlink("missing", &path).unwrap();
+    assert!(matches!(
+        adapter.login_with_api_key(&account, key()).await,
+        Err(Error::InvalidProfileDirectory { .. })
+    ));
+    fs::remove_file(&path).unwrap();
+    let listener = UnixListener::bind(&home.socket_path).unwrap();
+    for (reply, stored, mode, success) in [
+        ("chatgptAuthTokens", None, 0o600, false),
+        ("apiKey", None, 0o600, false),
+        ("apiKey", Some("another-key"), 0o600, false),
+        ("apiKey", Some("fixture-key"), 0o644, false),
+        ("apiKey", Some("fixture-key"), 0o600, true),
+    ] {
+        let server = async {
+            let mut socket = initialized(&listener).await;
+            let request = read(&mut socket).await;
+            assert_eq!(request["method"], "account/login/start");
+            assert_eq!(
+                request["params"],
+                json!({"type":"apiKey","apiKey":"fixture-key"})
+            );
+            if let Some(stored) = stored {
+                fs::write(
+                    &path,
+                    json!({"auth_mode":"apikey", "OPENAI_API_KEY":stored}).to_string(),
+                )
+                .unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            }
+            send(
+                &mut socket,
+                json!({"id":request["id"],"result":{"type":reply}}),
+            )
+            .await;
+        };
+        let ((), outcome) = tokio::join!(server, adapter.login_with_api_key(&account, key()));
+        assert_eq!(outcome.is_ok(), success);
+        if !success && stored.is_some() {
+            fs::remove_file(&path).unwrap();
+        }
+    }
+    let server = async {
+        let mut socket = initialized(&listener).await;
+        let request = read(&mut socket).await;
+        assert_eq!(request["method"], "account/read");
+        send(&mut socket, json!({"id":request["id"],"result":{"requiresOpenaiAuth":true,"account":{"type":"apiKey"}}})).await;
+    };
+    let ((), probe) = tokio::join!(server, adapter.probe_auth(&account));
+    assert!(
+        matches!(probe.unwrap(),AuthProbeResult::Authenticated { auth_mode, plan_type:None, .. } if auth_mode == "apiKey")
+    );
+    assert!(!root.join("default").exists());
 }

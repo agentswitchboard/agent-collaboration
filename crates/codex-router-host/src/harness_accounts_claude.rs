@@ -3,7 +3,7 @@
 //! the quota semantics of runtime reports; this file only adapts the controller.
 #![deny(clippy::wildcard_enum_match_arm)]
 use crate::{
-    HarnessAccountsError, HarnessAccountsRuntime, harness_accounts_composition::selection_refusal,
+    HarnessAccountsError, HarnessAccountsRuntime, harness_accounts_error::selection_refusal,
 };
 use acp_client_runtime::{ExternalProviderLaunch, LaunchEnvPolicy};
 use claude_account_adapter::{
@@ -382,14 +382,13 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
     }
 }
 
-/// Copy a profile's launch specification onto a Claude provider launch: a cleared,
-/// allowlisted environment built by the adapter from this process's environment.
+/// Use the complete environment the adapter builds for this profile.
 /// Arguments stay as configured so `prepare_claude_launch` still qualifies them.
 pub fn apply_claude_launch_spec(
     launch: &mut ExternalProviderLaunch,
     spec: &ClaudeLaunchSpec,
 ) -> Result<(), ClaudeAdapterError> {
-    let ambient = crate::harness_accounts_composition::claude_launch_ambient();
+    let ambient = crate::harness_accounts_startup::harness_launch_ambient();
     launch.environment =
         spec.launch_environment(&launch.arguments, &launch.environment, &ambient)?;
     launch.env_policy = LaunchEnvPolicy::ClearAndAllowlist;

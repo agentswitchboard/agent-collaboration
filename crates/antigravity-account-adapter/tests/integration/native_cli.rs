@@ -1,76 +1,69 @@
 //! The native probe runs the real CLI boundary against a stand-in `agy` script.
 use super::*;
-use antigravity_account_adapter::{
-    AntigravityAdapterError, AntigravityCliPort, LAUNCH_ENV_ALLOWLIST,
-};
+use antigravity_account_adapter::{AntigravityAdapterError, AntigravityCliPort};
 use switchboard_account_contracts::{
-    AuthProbeResult, DoorEpoch, HarnessAccountAdapter, LaunchMode,
+    AdapterPortError, AuthProbeResult, DoorEpoch, HarnessAccountAdapter, LaunchMode,
 };
 use switchboard_credential_custody::HarnessToken;
-use zeroize::Zeroizing;
 
 const CHILD_MARKER: &str = "ANTIGRAVITY_ADAPTER_AMBIENT_CHILD";
-const CANARIES: [(&str, &str); 6] = [
+const CANARIES: [(&str, &str); 7] = [
     ("GEMINI_API_KEY", "AIza-ambient-canary"),
     ("GOOGLE_API_KEY", "AIza-google-canary"),
-    (
-        "GOOGLE_APPLICATION_CREDENTIALS",
-        "/home/user/adc-canary.json",
-    ),
-    ("GOOGLE_CLOUD_PROJECT", "ambient-project-canary"),
-    ("VERTEX_PROJECT", "ambient-vertex-canary"),
-    ("VERTEX_LOCATION", "ambient-location-canary"),
+    ("GOOGLE_GEMINI_BASE_URL", "google-canary"),
+    ("GOOGLE_GENAI_USE_VERTEXAI", "vertex-canary"),
+    ("GOOGLE_VERTEX_BASE_URL", "vertex-base-canary"),
+    ("CODEX_ROUTER_TOKEN", "router-canary"),
+    ("GEMINI_HOME", "state-canary"),
 ];
-/// Variables `/bin/sh` itself exports to the recorder.
-const SHELL_ADDED: [&str; 3] = ["PWD", "SHLVL", "_"];
 const SEALED: &str = "AIza-sealed-canary";
 
-fn assert_isolated(recorded: &[(String, String)], expected_home: &Path) {
-    for (name, value) in recorded {
+fn assert_isolated(fixture: &Fixture, profile: &AccountProfile) {
+    let recorded = fixture.recorded_env();
+    for (name, value) in CANARIES {
         assert!(
-            LAUNCH_ENV_ALLOWLIST.contains(&name.as_str())
-                || SHELL_ADDED.contains(&name.as_str())
-                || ["HOME", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "GEMINI_API_KEY"]
-                    .contains(&name.as_str()),
-            "unexpected child variable {name}"
+            !recorded.contains(&(name.to_owned(), value.to_owned())),
+            "{name}"
         );
-        assert!(!value.contains("canary") || value == SEALED, "{name}");
     }
-    let value = |wanted: &str| {
-        recorded
-            .iter()
-            .find(|(name, _)| name == wanted)
-            .map(|(_, value)| value.clone())
-    };
+    let contains =
+        |name: &str, value: &str| recorded.contains(&(name.to_owned(), value.to_owned()));
+    assert!(contains("HOME", "/home/user"));
+    assert!(contains("MISE_TOOL", "keep"));
+    match profile.auth_method {
+        HarnessAuthMethod::OAuth => {
+            assert!(contains("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"));
+            assert!(!recorded.iter().any(|(name, _)| name == "GEMINI_API_KEY"));
+        }
+        HarnessAuthMethod::ApiKey => assert!(contains("GEMINI_API_KEY", SEALED)),
+        HarnessAuthMethod::SetupToken => panic!("unsupported profile"),
+    }
+    let args = std::fs::read_to_string(fixture.base.join("probe-args")).unwrap();
+    let dir = fixture.homes().home_paths(profile).unwrap().gemini_dir;
     assert_eq!(
-        value("HOME").map(PathBuf::from).as_deref(),
-        Some(expected_home)
-    );
-    assert_eq!(
-        value("AGY_CLI_FORCE_FILE_TOKEN_STORAGE").as_deref(),
-        Some("1")
+        args,
+        format!(
+            "login\n--status\n--gemini-dir\n{}\n--app-data-dir\napp-data\n",
+            dir.display()
+        )
     );
 }
 
 #[tokio::test]
-async fn probes_clear_the_environment_and_pin_the_isolated_home() {
+async fn probes_keep_the_real_home_and_pin_the_gemini_directory() {
     let fixture = Fixture::new();
-    let ambient: Vec<_> = std::env::vars().collect();
-    assert!(
-        ambient
-            .iter()
-            .any(|(name, _)| !LAUNCH_ENV_ALLOWLIST.contains(&name.as_str())),
-        "the parent must hold variables the child may not inherit"
-    );
+    let ambient = vec![
+        ("HOME".into(), "/home/user".into()),
+        ("MISE_TOOL".into(), "keep".into()),
+    ];
     let clock = manual_clock();
     let adapter = fixture.adapter(fixture.custody(), &clock, ambient);
-    let profile = personal(1, 1);
+    let profile = oauth_profile(1, 1);
     assert_eq!(
         adapter.probe_auth(&profile).await.unwrap(),
         AuthProbeResult::SignedOut
     );
-    let home = fixture.homes().home_paths(&profile).unwrap().home;
-    assert_isolated(&fixture.recorded_env(), &home);
+    assert_isolated(&fixture, &profile);
     assert!(
         !fixture
             .recorded_env()
@@ -83,22 +76,21 @@ async fn probes_clear_the_environment_and_pin_the_isolated_home() {
         AuthProbeResult::Authenticated { ref auth_mode, .. } if auth_mode == "google-oauth"
     ));
     std::fs::remove_file(fixture.base.join("signed-in")).unwrap();
+    let profile = api_key_profile(2);
     let key = HarnessToken::copy_from(SEALED).unwrap();
     adapter.seal_gemini_api_key(&profile, &key).await.unwrap();
     assert!(matches!(
         adapter.probe_auth(&profile).await.unwrap(),
         AuthProbeResult::Authenticated { ref auth_mode, .. } if auth_mode == "gemini-api-key"
     ));
-    let recorded = fixture.recorded_env();
-    assert_isolated(&recorded, &home);
-    assert!(recorded.contains(&("GEMINI_API_KEY".to_owned(), SEALED.to_owned())));
+    assert_isolated(&fixture, &profile);
 }
 
 #[tokio::test]
 async fn an_api_key_only_profile_requires_a_recognised_cli_status() {
     let fixture = Fixture::new();
     let adapter = fixture.adapter(fixture.custody(), &manual_clock(), Vec::new());
-    let profile = personal(1, 1);
+    let profile = api_key_profile(1);
     let key = HarnessToken::copy_from(SEALED).unwrap();
     adapter.seal_gemini_api_key(&profile, &key).await.unwrap();
     assert!(matches!(
@@ -121,7 +113,7 @@ async fn native_usage_is_parsed_and_bad_reports_are_refused() {
     let fixture = Fixture::new();
     let clock = manual_clock();
     let adapter = fixture.adapter(fixture.custody(), &clock, Vec::new());
-    let profile = personal(1, 1);
+    let profile = oauth_profile(1, 1);
     std::fs::write(
         fixture.base.join("usage.json"),
         br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[
@@ -167,7 +159,7 @@ async fn crashes_unknown_output_and_missing_binaries_are_refused() {
         ("signed-out-exit-zero", "echo 'not signed in'", "signed-out"),
     ] {
         let cli = fixture.cli(fixture.script(name, body), &clock, Vec::new());
-        let label = match cli.probe_auth_status(&home, &[]).await {
+        let label = match cli.probe_auth_status(&home, None).await {
             Ok(None) => "signed-out",
             Ok(Some(_)) => "signed-in",
             Err(AntigravityAdapterError::InvalidProbeOutput { .. }) => "invalid",
@@ -178,19 +170,12 @@ async fn crashes_unknown_output_and_missing_binaries_are_refused() {
     }
     let missing = fixture.cli(fixture.base.join("missing"), &clock, Vec::new());
     assert!(matches!(
-        missing.probe_auth_status(&home, &[]).await,
+        missing.probe_auth_status(&home, None).await,
         Err(AntigravityAdapterError::CliUnavailable)
     ));
     let cli = fixture.cli(fixture.fake_agy(), &clock, Vec::new());
-    for protected in ["HOME", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "lower"] {
-        let redirect = [(protected.to_owned(), Zeroizing::new("/x".to_owned()))];
-        assert!(matches!(
-            cli.probe_auth_status(&home, &redirect).await,
-            Err(AntigravityAdapterError::InvalidLeaseVariable)
-        ));
-    }
     assert!(
-        cli.probe_auth_status(Path::new("relative"), &[])
+        cli.probe_auth_status(Path::new("relative"), None)
             .await
             .is_err()
     );
@@ -209,7 +194,7 @@ async fn the_injected_clock_bounds_a_hung_probe() {
     let home = fixture.base.join("home");
     let probe = tokio::spawn({
         let cli = cli.clone();
-        async move { cli.probe_auth_status(&home, &[]).await.map(|_| ()) }
+        async move { cli.probe_auth_status(&home, None).await.map(|_| ()) }
     });
     while clock.active_waits().is_empty() {
         tokio::task::yield_now().await;
@@ -231,6 +216,9 @@ fn ambient_google_credentials_never_reach_an_agy_child() {
             &child_selector(module_path!(), "ambient_child"),
             "--nocapture",
         ])
+        .env_clear()
+        .env("HOME", "/home/user")
+        .env("MISE_TOOL", "keep")
         .env(CHILD_MARKER, "1")
         .envs(CANARIES)
         .output()
@@ -257,41 +245,33 @@ async fn ambient_child() {
     let ambient: Vec<_> = std::env::vars().collect();
     let clock = manual_clock();
     let adapter = fixture.adapter(fixture.custody(), &clock, ambient.clone());
-    let profile = personal(1, 1);
+    let profile = oauth_profile(1, 1);
     assert_eq!(
         adapter.probe_auth(&profile).await.unwrap(),
         AuthProbeResult::SignedOut
     );
-    let home = fixture.homes().home_paths(&profile).unwrap().home;
-    assert_isolated(&fixture.recorded_env(), &home);
+    assert_isolated(&fixture, &profile);
     let epoch = DoorEpoch::initial().next().unwrap();
     let spec = adapter
-        .launch_spec_for_requester(&profile, &person(1), epoch, LaunchMode::Create)
+        .launch_spec(&profile, &person(1), epoch, LaunchMode::Create)
         .await
         .unwrap();
     let environment = spec.launch_environment(&[], &ambient).unwrap();
-    assert!(environment.iter().all(|(name, value)| {
-        !name.starts_with("GOOGLE_")
-            && !name.starts_with("VERTEX_")
-            && name != "GEMINI_API_KEY"
-            && !value.contains("canary")
-    }));
-    // A commercial profile with a held vault seam never falls back to the ambient key.
+    assert!(
+        CANARIES
+            .iter()
+            .all(|(conflict, _)| !environment.iter().any(|(name, _)| name == conflict))
+    );
+    assert!(environment.contains(&("HOME".to_owned(), "/home/user".to_owned())));
     assert!(matches!(
         adapter
-            .launch_spec_for_requester(&commercial(2), &person(9), epoch, LaunchMode::Create)
+            .launch_spec(&api_key_profile(2), &person(1), epoch, LaunchMode::Create)
             .await,
-        Err(AntigravityAdapterError::VaultSeamUnavailable)
+        Err(AdapterPortError::Unavailable)
     ));
-    assert!(
-        adapter
-            .launch_spec(&commercial(2), epoch, LaunchMode::Create)
-            .await
-            .is_err()
-    );
     assert_eq!(
-        adapter.probe_auth(&commercial(2)).await.unwrap(),
-        AuthProbeResult::Unavailable
+        adapter.probe_auth(&api_key_profile(2)).await.unwrap(),
+        AuthProbeResult::SignedOut
     );
     println!("ANTIGRAVITY-AMBIENT-CHILD-OK");
 }

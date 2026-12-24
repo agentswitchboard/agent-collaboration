@@ -4,13 +4,13 @@ use hegel::generators as gs;
 use reach_test_support::ReachTracker;
 use router_clock::ManualClock;
 use std::path::Path;
-use switchboard_account_contracts::ProfileHomeKind;
+use switchboard_account_contracts::HarnessAuthMethod;
 
 fn managed_home(root: &str, id: AccountProfileId) -> ProfileHomeSpec {
     let root = Path::new(root);
     ProfileHomeSpec {
         profile_id: id,
-        kind: ProfileHomeKind::ManagedIsolated,
+        auth_method: HarnessAuthMethod::OAuth,
         root_dir: root.join("harness-profiles").join(String::from(id)),
         socket_path: socket_path_for(root, id).unwrap(),
     }
@@ -64,10 +64,9 @@ fn check_wrong_builder(
     let fault = case.draw(gs::integers::<u8>().max_value(6));
     let label = match fault {
         0 => {
-            candidate.kind = ProfileHomeKind::DefaultHome;
             candidate.profile_id = sibling;
             candidate.root_dir = "default".into();
-            "default sibling"
+            "unmanaged sibling"
         }
         1 => {
             candidate = managed_home("state", sibling);
@@ -133,8 +132,8 @@ fn history(case: &hegel::TestCase, reach: &mut ReachTracker) {
             let mut changed = home.clone();
             let change = match case.draw(gs::integers::<u8>().max_value(2)) {
                 0 => {
-                    changed.kind = ProfileHomeKind::DefaultHome;
-                    "changed kind"
+                    changed.auth_method = HarnessAuthMethod::ApiKey;
+                    "changed method"
                 }
                 1 => {
                     changed.root_dir = "elsewhere".into();
@@ -261,13 +260,13 @@ fn lifecycle_histories_restore_only_the_pinned_home_on_the_current_generation() 
     let mut reach = ReachTracker::new(&[
         "history",
         "start",
-        "changed kind",
+        "changed method",
         "changed directory",
         "changed socket",
         "ready",
         "attach",
         "fenced",
-        "default sibling",
+        "unmanaged sibling",
         "managed sibling",
         "foreign root",
         "wrong socket",

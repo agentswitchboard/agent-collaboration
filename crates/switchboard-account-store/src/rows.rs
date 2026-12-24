@@ -1,7 +1,7 @@
 use Error::Unavailable;
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfile, AdapterPortError as Error, CredentialClass,
-    CreditUsagePolicy, ProfileAdminStatus, ProfileHomeKind, ProfileLabel, WeeklyQuotaFloorBps,
+    AccountHarnessKind, AccountProfile, AdapterPortError as Error, CreditUsagePolicy,
+    HarnessAuthMethod, ProfileAdminStatus, ProfileLabel, WeeklyQuotaFloorBps,
 };
 
 macro_rules! storage_tags {
@@ -38,20 +38,19 @@ storage_tags!(admin_tag, decode_admin, ProfileAdminStatus,
     Disabled => "disabled",
     Retired => "retired"
 );
-storage_tags!(home_tag, decode_home, ProfileHomeKind,
-    DefaultHome => "default_home",
-    ManagedIsolated => "managed_isolated"
+storage_tags!(auth_method_tag, decode_auth_method, HarnessAuthMethod,
+    OAuth => "oauth",
+    SetupToken => "setup_token",
+    ApiKey => "api_key"
 );
 
 pub(super) struct ProfileRow {
     pub id: String,
     pub harness: String,
     pub label: String,
-    pub home_kind: String,
-    pub credential_class: String,
-    pub owner_person_id: Option<String>,
-    pub organization_id: Option<String>,
-    pub workspace_id: Option<String>,
+    pub owner_person_id: String,
+    pub auth_method: String,
+    pub local_principal_digest: Option<String>,
     pub admin_status: String,
     pub credit_usage_policy: String,
     pub weekly_quota_floor_bps: Option<i64>,
@@ -60,32 +59,9 @@ pub(super) struct ProfileRow {
     pub updated_at: i64,
 }
 
-pub(super) fn valid_organization(value: &str) -> bool {
-    !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
-}
-
 impl TryFrom<ProfileRow> for AccountProfile {
     type Error = Error;
     fn try_from(row: ProfileRow) -> Result<Self, Error> {
-        let credential = match (
-            row.credential_class.as_str(),
-            row.owner_person_id,
-            row.organization_id,
-            row.workspace_id,
-        ) {
-            ("personal", Some(owner), None, None) => CredentialClass::Personal {
-                owner_person_id: owner.parse().map_err(|_| Unavailable)?,
-            },
-            ("org_commercial", None, Some(organization_id), Some(workspace))
-                if valid_organization(&organization_id) =>
-            {
-                CredentialClass::OrgCommercial {
-                    organization_id,
-                    workspace_id: workspace.parse().map_err(|_| Unavailable)?,
-                }
-            }
-            _ => return Err(Unavailable),
-        };
         if row.created_at < 0 || row.updated_at < row.created_at || row.label.trim() != row.label {
             return Err(Unavailable);
         }
@@ -93,8 +69,13 @@ impl TryFrom<ProfileRow> for AccountProfile {
             profile_id: row.id.try_into().map_err(|_| Unavailable)?,
             harness: decode_harness(&row.harness)?,
             label: ProfileLabel::try_from(row.label).map_err(|_| Unavailable)?,
-            home: decode_home(&row.home_kind)?,
-            credential,
+            owner_person_id: row.owner_person_id.try_into().map_err(|_| Unavailable)?,
+            auth_method: decode_auth_method(&row.auth_method)?,
+            local_principal_digest: row
+                .local_principal_digest
+                .map(TryInto::try_into)
+                .transpose()
+                .map_err(|_| Unavailable)?,
             admin_status: decode_admin(&row.admin_status)?,
             principal_slot_id: row
                 .principal_slot_id

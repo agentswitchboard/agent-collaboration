@@ -12,8 +12,8 @@ use collaboration_protocol::{
 use collaboration_runtime::new_service_uuid;
 use std::{os::unix::fs::PermissionsExt, sync::atomic::Ordering};
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort, CredentialClass,
-    CreditUsagePolicy, PrincipalSlotId, ProfileAdminStatus, ProfileHomeKind,
+    AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
+    CreditUsagePolicy, HarnessAuthMethod, PrincipalSlotId, ProfileAdminStatus,
 };
 use tokio::sync::{Mutex, oneshot};
 
@@ -95,10 +95,9 @@ async fn check_managed_catalog(scenario: Scenario) {
             profile_id: AccountProfileId::new_v7(1, [1; 10]),
             label: "managed".to_owned().try_into().unwrap(),
             harness: AccountHarnessKind::Claude,
-            home: ProfileHomeKind::ManagedIsolated,
-            credential: CredentialClass::Personal {
-                owner_person_id: owner.clone(),
-            },
+            owner_person_id: owner.clone(),
+            auth_method: HarnessAuthMethod::OAuth,
+            local_principal_digest: None,
             admin_status: ProfileAdminStatus::Enabled,
             credit_usage_policy: CreditUsagePolicy::Disallow,
             weekly_quota_floor_bps: None,
@@ -142,6 +141,10 @@ async fn check_managed_catalog(scenario: Scenario) {
         "managed Switchboard startup: {:?}",
         startup.endpoints[0].availability
     );
+    if scenario == Scenario::Created {
+        let door = host.inner.endpoints[&endpoint].live_doors().pop().unwrap();
+        check_workspace_plugins(&root, &door.owners, &host.inner.store, &endpoint).await;
+    }
     let operation_id = OperationId::generate();
     let mut requester = crate::external_provider_supervisor::tests::requester();
     requester.endpoint.service_id = identity;
@@ -233,6 +236,107 @@ async fn check_managed_catalog(scenario: Scenario) {
             Some("plan")
         );
     }
+}
+
+async fn check_workspace_plugins(
+    root: &std::path::Path,
+    owners: &crate::session_owner_door::SessionOwnerDoor,
+    store: &Mutex<switchboard_session_store::ProviderOperationStore>,
+    endpoint: &collaboration_protocol::EndpointRef,
+) {
+    use switchboard_credential_custody::skill_projection::{
+        sync_workspace_bundle, workspace_skill_bundle_digest,
+    };
+    use switchboard_session_store::{
+        ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+        ProviderSessionBinding, ProviderSessionRecord, StoredHarness, StoredSessionKind,
+    };
+    let workspace: workspace_ids::WorkspaceId =
+        "019f0000-0000-7000-8000-00000000d9ff".parse().unwrap();
+    sync_workspace_bundle(
+        root,
+        &workspace,
+        &switchboard_account_contracts::WorkspaceSkillBundle {
+            revision: 1,
+            skills: vec![],
+            expected_digest: workspace_skill_bundle_digest(&[]).unwrap(),
+        },
+    )
+    .unwrap();
+    let plugin = root.join("workspace-plugins").join(workspace.as_str());
+    let mut setup = crate::provider_session_setup::restore_setup(
+        &Default::default(),
+        root.to_owned(),
+        &Default::default(),
+    );
+    owners
+        .prepare_workspace_plugins(&mut setup, Some(&workspace))
+        .await
+        .unwrap();
+    assert_eq!(setup.workspace_plugin_paths, std::slice::from_ref(&plugin));
+    assert!(setup.work_roots.roots.is_empty());
+    owners
+        .prepare_workspace_plugins(&mut setup, None)
+        .await
+        .unwrap();
+    assert!(setup.workspace_plugin_paths.is_empty());
+
+    let target = SessionRef {
+        endpoint: endpoint.clone(),
+        session_id: "workspace-plugin-restore".to_owned().try_into().unwrap(),
+    };
+    let resolver = owners.workspace_plugins().unwrap();
+    assert!(resolver.restore_paths(&target).await.unwrap().is_empty());
+    let record = ProviderSessionRecord {
+        target: target.clone(),
+        antigravity_account_id: None,
+        working_directory: root.display().to_string().try_into().unwrap(),
+        created_by: target.clone().into(),
+        approver: target.clone().into(),
+        requested_policy: ProviderRequestedPolicy {
+            access: RouterAccess::WorkspaceWrite,
+        },
+        updated_at_ms: 1,
+        resume: Default::default(),
+    };
+    let attachment = ProviderRegistrationAttachment {
+        machine_id: String::from(endpoint.service_id.clone()).parse().unwrap(),
+        enrollment_id: "019f0000-0000-7000-8000-00000000d901".parse().unwrap(),
+        organization_id: "019f0000-0000-7000-8000-00000000d902".parse().unwrap(),
+        workspace_id: workspace,
+    };
+    let launch = ProviderRegistrationLaunch {
+        agent_program: StoredHarness::Claude,
+        session_kind: StoredSessionKind::Ordinary {},
+        creator: ProviderRegistrationCreator::RouterOperator,
+    };
+    store
+        .lock()
+        .await
+        .record_provider_launch(&record, &attachment, &launch)
+        .await
+        .unwrap();
+    assert!(resolver.restore_paths(&target).await.is_err());
+    let binding =
+        ProviderSessionBinding::new("019f0000-0000-7000-8000-00000000d903".parse().unwrap());
+    store
+        .lock()
+        .await
+        .save_provider_registration(&target, &attachment, &binding, 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        resolver.restore_paths(&target).await.unwrap(),
+        std::slice::from_ref(&plugin)
+    );
+    std::fs::write(plugin.join("manifest.json"), "{}").unwrap();
+    assert!(resolver.restore_paths(&target).await.is_err());
+    assert!(
+        owners
+            .prepare_workspace_plugins(&mut setup, Some(&attachment.workspace_id))
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

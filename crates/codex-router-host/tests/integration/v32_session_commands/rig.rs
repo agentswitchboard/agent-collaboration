@@ -100,7 +100,7 @@ impl FixtureAgent {
                     "antigravity-acp-agent.ts",
                     vec!["reactive".to_owned(), receipt],
                 ),
-                Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
+                Arc::new(acp_provider_adapters::AntigravityAcpBehavior::default()),
             ),
             Self::HeldOutput { echo_prompt } => (
                 super::agent_output::held_output_agent(

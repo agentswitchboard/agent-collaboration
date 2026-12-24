@@ -1,21 +1,26 @@
-//! Publish only declarative documentation in a private, managed namespace.
-//! A projected report attests to disk bytes, not native CLI discovery.
+//! Persist verified workspace bundles separately from profiles. Only an
+//! explicit sync changes the local revision that a launch can observe.
 mod directories;
 mod tree;
+mod workspace_store;
 
-pub use directories::{SkillRootError, check_skill_root_location, resolve_profile_skill_roots};
-use directories::{child, private_root, verify_file};
-use rustix::fs::{self, FileType, FlockOperation, Mode, OFlags};
-use std::{fs::File, path::Path};
+pub use directories::{
+    SkillRootError, check_skill_root_location, link_if_present, write_if_changed,
+};
+use std::{
+    fs::{self, File},
+    path::Path,
+};
 use switchboard_account_contracts::{
     ProjectionReport, ProjectionState, SkillBundleValidationError, WorkspaceSkillBundle,
-    WorkspaceSkillSpec, canonical_skill_bundle_bytes,
+    WorkspaceSkillSpec, canonical_skill_bundle_bytes, validate_compiled_skills,
 };
-use tree::{Step, kind, read_digest, remove_tree};
+use workspace_ids::WorkspaceId;
+pub use workspace_store::{
+    SyncedWorkspace, sync_workspace_bundle, synced_workspaces, workspace_plugin_paths,
+};
+
 const MANAGED: &str = "switchboard.managed";
-const LOCK: &str = ".switchboard.managed.lock";
-const STAGING: &str = ".switchboard.managed.staging.";
-const OLD: &str = ".switchboard.managed.old.";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SkillProjectionError {
@@ -23,14 +28,14 @@ pub enum SkillProjectionError {
     InvalidBundle(#[from] SkillBundleValidationError),
     #[error("skill bundle digest mismatch")]
     DigestMismatch,
+    #[error("invalid local workspace plugin manifest")]
+    Manifest,
     #[error(transparent)]
     Root(#[from] SkillRootError),
-    #[error("unsafe workspace skill tree")]
+    #[error("invalid workspace skill tree")]
     UnsafeTree,
     #[error("skill projection I/O failed")]
     Io(#[from] std::io::Error),
-    #[error("could not allocate a unique staging name")]
-    Staging,
 }
 use SkillProjectionError as Error;
 
@@ -62,24 +67,90 @@ pub fn verify_workspace_skill_bundle(bundle: &WorkspaceSkillBundle) -> Result<()
     Ok(())
 }
 
-fn existing_digest(root: &File) -> Result<Option<String>, Error> {
-    read_digest(&child(root, MANAGED)?)
+fn projected(bundle: &WorkspaceSkillBundle) -> ProjectionReport {
+    ProjectionReport {
+        state: ProjectionState::Projected,
+        revision: bundle.revision,
+        observed_digest: Some(bundle.expected_digest.clone()),
+    }
 }
 
-fn inspect(root: &File, revision: u64, expected: &str) -> Result<ProjectionReport, Error> {
-    if kind(root, MANAGED)?.is_none() {
+fn write_namespace(
+    destination: &Path,
+    bundle: &WorkspaceSkillBundle,
+) -> Result<ProjectionReport, Error> {
+    if !tree::matches_tree(destination, &bundle.skills) {
+        tree::replace_directory(destination, |dir| tree::write_skills(dir, &bundle.skills))?;
+    }
+    Ok(projected(bundle))
+}
+
+/// The caller holds the profile lock. A workspace owns only its UUID directory.
+pub fn sync_codex_skills(
+    root: &Path,
+    workspace: &SyncedWorkspace,
+) -> Result<ProjectionReport, Error> {
+    validate_compiled_skills(&workspace.bundle.skills)?;
+    write_namespace(
+        &root.join(MANAGED).join(workspace.workspace_id.as_str()),
+        &workspace.bundle,
+    )
+}
+
+/// Antigravity reads flat skill directories. The caller rewrites the discovery
+/// name in each entry document before publishing under the profile lock.
+pub fn sync_flat_skills(
+    root: &Path,
+    workspace_id: &WorkspaceId,
+    skills: &[WorkspaceSkillSpec],
+) -> Result<(), Error> {
+    validate_compiled_skills(skills)?;
+    fs::create_dir_all(root)?;
+    let prefix = format!("switchboard-{workspace_id}-");
+    let mut keep = std::collections::BTreeSet::new();
+    for skill in skills {
+        let name = format!("{prefix}{}", skill.name);
+        let path = root.join(&name);
+        if !tree::matches_skill(&path, skill) {
+            tree::replace_directory(&path, |dir| tree::write_skill(dir, skill))?;
+        }
+        keep.insert(name);
+    }
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let Some(name) = entry.file_name().into_string().ok() else {
+            continue;
+        };
+        if name.starts_with(&prefix) && !keep.contains(&name) && entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+pub fn inspect_workspace_skill_projection(
+    skills_root: &Path,
+    revision: u64,
+    expected_digest: &str,
+) -> Result<ProjectionReport, Error> {
+    let root = File::open(skills_root)?;
+    root.lock_shared()?;
+    let managed = skills_root.join(MANAGED);
+    if !managed.try_exists()? {
         return Ok(ProjectionReport {
             state: ProjectionState::Unprojected,
             revision,
             observed_digest: None,
         });
     }
-    let observed_digest = match existing_digest(root) {
-        Ok(digest) => digest,
-        Err(Error::UnsafeTree) => None,
-        Err(e) => return Err(e),
+    let observed_digest = match tree::read_skills(&managed)
+        .and_then(|skills| workspace_skill_bundle_digest(&skills))
+    {
+        Ok(digest) => Some(digest),
+        Err(Error::UnsafeTree | Error::InvalidBundle(_)) => None,
+        Err(error) => return Err(error),
     };
-    let state = if observed_digest.as_deref() == Some(expected) {
+    let state = if observed_digest.as_deref() == Some(expected_digest) {
         ProjectionState::Projected
     } else {
         ProjectionState::DriftDetected
@@ -91,59 +162,6 @@ fn inspect(root: &File, revision: u64, expected: &str) -> Result<ProjectionRepor
     })
 }
 
-/// Read freshly through a shared directory lock. Inspection creates no files.
-pub fn inspect_workspace_skill_projection(
-    skills_root: &Path,
-    expected_revision: u64,
-    expected_digest: &str,
-) -> Result<ProjectionReport, Error> {
-    let root = private_root(skills_root)?;
-    fs::flock(&root, FlockOperation::LockShared)?;
-    inspect(&root, expected_revision, expected_digest)
-}
-
-fn lock_file(root: &File, step: &mut Step<'_>) -> Result<File, Error> {
-    let mut flags = OFlags::RDWR | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    match kind(root, LOCK)? {
-        None => flags |= OFlags::CREATE | OFlags::EXCL,
-        Some(FileType::RegularFile) => {}
-        _ => return Err(Error::UnsafeTree),
-    }
-    let file = File::from(fs::openat(root, LOCK, flags, Mode::from_raw_mode(0o600))?);
-    if flags.contains(OFlags::CREATE) {
-        step()?;
-    }
-    verify_file(&file)?;
-    fs::flock(&file, FlockOperation::LockExclusive)?;
-    verify_file(&file)?;
-    Ok(file)
-}
-
-// Only exact, projector-issued UUIDv7 names are reserved. A similarly
-// prefixed manual directory is outside our ownership.
-fn interrupted(root: &File) -> Result<Vec<String>, Error> {
-    let mut names = Vec::new();
-    for entry in fs::Dir::read_from(root)? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().to_str() else {
-            continue;
-        };
-        if name
-            .strip_prefix(STAGING)
-            .or_else(|| name.strip_prefix(OLD))
-            .and_then(crate::custody_backend::canonical_uuid)
-            .is_some()
-        {
-            read_digest(&child(root, name)?)?;
-            names.push(name.to_owned());
-        }
-    }
-    names.sort_unstable();
-    Ok(names)
-}
-
-/// Validate the target and payload before provisioning a new profile. Existing
-/// skill roots need no provisioning, including when a managed child is unsafe.
 pub fn apply_to_profile<E>(
     root: &Path,
     bundle: &WorkspaceSkillBundle,
@@ -154,67 +172,25 @@ pub fn apply_to_profile<E>(
     if !root.try_exists()? {
         prepare().map_err(|_| Error::UnsafeTree)?;
     }
-    apply_workspace_skill_bundle(root, bundle)
+    publish_verified_bundle(root, bundle)
 }
 
+/// The deferred adapters have a single managed directory.
 pub fn apply_workspace_skill_bundle(
     skills_root: &Path,
     bundle: &WorkspaceSkillBundle,
 ) -> Result<ProjectionReport, Error> {
-    publish(skills_root, bundle, &mut || Ok(()))
+    verify_workspace_skill_bundle(bundle)?;
+    publish_verified_bundle(skills_root, bundle)
 }
 
-fn publish(
+fn publish_verified_bundle(
     skills_root: &Path,
     bundle: &WorkspaceSkillBundle,
-    step: &mut Step<'_>,
 ) -> Result<ProjectionReport, Error> {
-    verify_workspace_skill_bundle(bundle)?;
-    let root = private_root(skills_root)?;
-    // Serialize first-use safety checks before even creating a lock file.
-    fs::flock(&root, FlockOperation::LockExclusive)?;
-    let present = kind(&root, MANAGED)?.is_some();
-    if present {
-        existing_digest(&root)?;
-    }
-    let leftovers = interrupted(&root)?;
-    let _lock = lock_file(&root, step)?;
-    let current = if present {
-        existing_digest(&root)?
-    } else {
-        None
-    };
-    if !leftovers.is_empty() {
-        for name in leftovers {
-            remove_tree(&root, &name, 0, step)?;
-        }
-        root.sync_all()?;
-    }
-    let expected = &bundle.expected_digest;
-    if current.as_ref() != Some(expected) {
-        let entropy = crate::sealed_envelope::random_bytes::<10>().map_err(|_| Error::Staging)?;
-        let nonce =
-            uuid::Builder::from_unix_timestamp_millis(bundle.revision, &entropy).into_uuid();
-        let staging = format!("{STAGING}{nonce}");
-        let old = format!("{OLD}{nonce}");
-        let dir = tree::create_dir(&root, &staging, step)?;
-        tree::stage(&dir, &bundle.skills, step)?;
-        if read_digest(&dir)?.as_ref() != Some(expected) {
-            return Err(Error::DigestMismatch);
-        }
-        if present {
-            fs::renameat(&root, MANAGED, &root, &old)?;
-            step()?;
-        }
-        fs::renameat(&root, &staging, &root, MANAGED)?;
-        step()?;
-        root.sync_all()?;
-        if present {
-            remove_tree(&root, &old, 0, step)?;
-            root.sync_all()?;
-        }
-    }
-    inspect(&root, bundle.revision, expected)
+    let directory = File::open(skills_root)?;
+    directory.lock()?;
+    write_namespace(&skills_root.join(MANAGED), bundle)
 }
 
 #[cfg(test)]

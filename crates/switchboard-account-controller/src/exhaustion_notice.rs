@@ -43,10 +43,10 @@ fn details(
     loads: &[(AccountProfileId, ProfileLoadSnapshot)],
 ) -> String {
     let mut text = format!(
-        "All accounts exhausted. Staying with the same provider. harness={:?} machine_id={} scope={:?}\nearliest_reset_at_ms={} time_until_earliest_reset_ms={}",
+        "All accounts exhausted. Staying with the same provider. harness={:?} machine_id={} owner_person_id={}\nearliest_reset_at_ms={} time_until_earliest_reset_ms={}",
         scope.harness,
         scope.machine_id.as_str(),
-        scope.eligibility,
+        scope.owner_person_id.as_str(),
         value(reset),
         duration(left)
     );
@@ -57,9 +57,10 @@ fn details(
             .map_or(profile.load, |(_, load)| *load);
         let _ = write!(
             text,
-            "\nprofile_id={} label={:?} reason={:?} active_sessions={} in_flight_reservations={} five_min_load_units={} run_rate_bps_per_hour={}",
+            "\nprofile_id={} label={:?} auth_method={:?} reason={:?} active_sessions={} in_flight_reservations={} five_min_load_units={} run_rate_bps_per_hour={}",
             String::from(profile.profile_id),
             profile.label.as_str(),
+            profile.auth_method,
             profile.reason,
             load.active_sessions,
             load.in_flight_reservations,

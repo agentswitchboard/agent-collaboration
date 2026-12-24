@@ -315,14 +315,28 @@ pub fn map_account_updated(notif: AccountUpdatedNotification) -> AccountUpdateSi
     }
 }
 
+pub(crate) fn validate_api_key(key: &str) -> Result<(), Error> {
+    if key.is_empty()
+        || key.len() > switchboard_credential_custody::MAX_ONBOARDING_SECRET_BYTES
+        || key
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err(invalid("invalid API key"));
+    }
+    Ok(())
+}
+
 pub fn validate_login_start_params(params: &LoginAccountParams) -> Result<(), Error> {
     match params {
         LoginAccountParams::ChatgptAuthTokens(_) => Err(Error::ForbiddenAuthTokenInjection),
         LoginAccountParams::ChatgptDeviceCode(_) => Ok(()),
+        LoginAccountParams::ApiKey(params) => validate_api_key(&params.api_key),
         LoginAccountParams::Chatgpt(_)
-        | LoginAccountParams::ApiKey(_)
         | LoginAccountParams::AmazonBedrock(_)
-        | LoginAccountParams::AmazonBedrockAccessKeys(_) => Err(invalid("device code required")),
+        | LoginAccountParams::AmazonBedrockAccessKeys(_) => {
+            Err(invalid("unsupported login method"))
+        }
     }
 }
 

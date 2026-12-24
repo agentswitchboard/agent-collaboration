@@ -46,6 +46,39 @@ fn isolated() -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
+/// Record only the named fixture signals. The full ambient environment can
+/// contain unrelated user credentials and must never be written to a test log.
+fn environment_recorder(path: &std::path::Path, names: &[&str]) -> String {
+    use std::fmt::Write;
+    let mut script = String::from("{\n");
+    for name in names {
+        writeln!(
+            script,
+            r#"if [ "${{{name}+set}}" ]; then printf '%s=%s\000' '{name}' "${name}"; fi"#
+        )
+        .unwrap();
+    }
+    writeln!(script, "}} > '{}'", path.display()).unwrap();
+    script
+}
+
+fn recorded_environment(path: &std::path::Path) -> Option<Vec<(String, String)>> {
+    if !path.try_exists().unwrap() {
+        return None;
+    }
+    let bytes = std::fs::read(path).unwrap();
+    Some(
+        bytes
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                let (name, value) = std::str::from_utf8(entry).unwrap().split_once('=').unwrap();
+                (name.to_owned(), value.to_owned())
+            })
+            .collect(),
+    )
+}
+
 #[tokio::test]
 async fn only_opt_in_composes_account_storage() {
     for enabled in [false, true] {
@@ -128,9 +161,7 @@ impl Fixture {
         let scope = ExhaustionScope {
             harness: AccountHarnessKind::Codex,
             machine_id: service.parse().unwrap(),
-            eligibility: CredentialClass::Personal {
-                owner_person_id: owner.clone(),
-            },
+            owner_person_id: owner.clone(),
         };
         let pins = ProviderSessionAccountPinStore::new(
             store.clone(),
@@ -237,9 +268,10 @@ impl Fixture {
             profile_id: key(id),
             label: ProfileLabel::try_from(format!("profile-{id}")).unwrap(),
             harness: self.scope.harness,
-            credential: self.scope.eligibility.clone(),
+            owner_person_id: self.scope.owner_person_id.clone(),
+            auth_method: HarnessAuthMethod::OAuth,
+            local_principal_digest: None,
             admin_status: ProfileAdminStatus::Enabled,
-            home: ProfileHomeKind::ManagedIsolated,
             credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
             weekly_quota_floor_bps: None,
             created_at_ms: 1,
@@ -277,12 +309,19 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
     let req = f.request(std::slice::from_ref(&session));
     let store = ctrl.store();
     store.save_profile(&f.profile(3)).await.unwrap();
+    let default_codex = f.default_homes().codex;
+    std::fs::create_dir_all(&default_codex).unwrap();
+    std::fs::write(default_codex.join("hooks.json"), b"{}").unwrap();
     let (a, spec, guard) = runtime
         .select_and_pin_codex_session(&req, &session, None)
         .await
         .unwrap();
     assert_eq!(a, key(3));
     assert_eq!(spec.mode, LaunchMode::Create);
+    assert_eq!(
+        std::fs::read(spec.codex_home.join("hooks.json")).unwrap(),
+        b"{}"
+    );
     assert_eq!(f.pins.pinned_profile(&session).await.unwrap(), Some(a));
     store.save_profile(&f.profile(4)).await.unwrap();
     let b = key(4);
@@ -357,6 +396,8 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
             .is_err()
     );
     f.clock.advance(Duration::from_secs(2)).unwrap();
+    let updated_hooks = br#"{"hooks":{}}"#;
+    std::fs::write(default_codex.join("hooks.json"), updated_hooks).unwrap();
     let (restored, next, _guard) = runtime
         .restore_pinned_codex_session(&req, &session)
         .await
@@ -369,6 +410,10 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
         }
     );
     assert_eq!(next.codex_home, spec.codex_home);
+    assert_eq!(
+        std::fs::read(next.codex_home.join("hooks.json")).unwrap(),
+        updated_hooks
+    );
     assert_ne!(next.door_epoch, spec.door_epoch);
     runtime
         .validate_prompt_dispatch(&session, a, next.door_epoch)

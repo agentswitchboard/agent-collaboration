@@ -128,41 +128,35 @@ async fn a_failed_claude_door_start_backs_the_profile_out_of_selection_until_its
     .await
     .unwrap();
     let registry = captured.lock().unwrap().clone().unwrap();
-    // A commercial profile with no vault seam: selection succeeds, the launch
-    // specification cannot be built, and the door it started fails.
-    let mut commercial = f.profile(3);
-    commercial.credential = CredentialClass::OrgCommercial {
-        organization_id: "fixture-org".into(),
-        workspace_id: String::from(key(8)).parse().unwrap(),
+    // The signed-in registry double admits the profile. Missing sealed material
+    // must fail launch and put the actual door into backoff.
+    let profile = AccountProfile {
+        auth_method: HarnessAuthMethod::SetupToken,
+        ..f.profile(3)
     };
-    let fresh = registry.runtime_status(&commercial).await.unwrap();
+    let fresh = registry.runtime_status(&profile).await.unwrap();
     assert!(fresh.runtime_alive);
     assert_eq!(fresh.cooldown_until_ms, None);
-    let mut scope = f.scope.clone();
-    scope.eligibility = commercial.credential.clone();
     runtime
         .controller()
         .store()
-        .save_profile(&commercial)
+        .save_profile(&profile)
         .await
         .unwrap();
     let sessions = [
         f.record("first", None).await,
         f.record("second", None).await,
     ];
-    let req = PoolRequest {
-        scope: &scope,
-        requester: &f.owner,
-        limit_id: None,
-        active_sessions: &sessions,
-    };
+    let req = f.request(&sessions);
     assert!(matches!(
         runtime
             .select_and_pin_claude_session(&req, &sessions[0], None)
             .await,
-        Err(HarnessAccountsError::ClaudeAdapter(_))
+        Err(HarnessAccountsError::ClaudeAdapter(
+            claude_account_adapter::ClaudeAdapterError::MissingCredential
+        ))
     ));
-    let cooling = registry.runtime_status(&commercial).await.unwrap();
+    let cooling = registry.runtime_status(&profile).await.unwrap();
     assert!(!cooling.runtime_alive);
     assert_eq!(cooling.cooldown_until_ms, Some(1_100));
     assert!(matches!(
@@ -173,7 +167,7 @@ async fn a_failed_claude_door_start_backs_the_profile_out_of_selection_until_its
     ));
     assert_eq!(f.pins.pinned_profile(&sessions[1]).await.unwrap(), None);
     f.clock.advance(Duration::from_secs(1)).unwrap();
-    let recovered = registry.runtime_status(&commercial).await.unwrap();
+    let recovered = registry.runtime_status(&profile).await.unwrap();
     assert!(recovered.runtime_alive);
     assert_eq!(recovered.cooldown_until_ms, None);
 }

@@ -25,12 +25,11 @@ const STATES: [(State, &str); 9] = [
     (State::MacOffline, "mac_offline"),
     (State::UnknownOutcome, "unknown_outcome"),
 ];
-const METHODS: [(Method, &str); 5] = [
+const METHODS: [(Method, &str); 4] = [
     (Method::DeviceCode, "device_code"),
     (Method::BrowserCodePaste, "browser_code_paste"),
     (Method::SetupToken, "setup_token"),
     (Method::NativeApiKey, "native_api_key"),
-    (Method::CloudVaultLease, "cloud_vault_lease"),
 ];
 fn code<T: Eq>(table: &[(T, &'static str)], value: T) -> StoreResult<SqlValue> {
     table

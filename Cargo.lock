@@ -1206,6 +1206,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "unicode-normalization",
  "workspace-ids",
  "zeroize",
 ]
@@ -1267,6 +1268,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tokio-tungstenite",
+ "toml",
  "turmoil",
  "vendor-protocol",
  "workspace-ids",

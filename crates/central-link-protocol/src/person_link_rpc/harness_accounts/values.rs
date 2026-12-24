@@ -57,9 +57,6 @@ checked_text!(CeremonyIdWire, identifier);
 checked_text!(ProfileLabelWire, |s: &str| !s.trim().is_empty()
     && s.chars().count() <= 128
     && !s.chars().any(char::is_control));
-checked_text!(HarnessScopeKey, |s: &str| s.split_once(':').is_some_and(
-    |(kind, id)| matches!(kind, "personal" | "org_commercial") && identifier(id)
-));
 checked_text!(SnapshotRevision, |s: &str| s
     .parse::<std::num::NonZeroU64>()
     .is_ok_and(|n| n.to_string() == s));

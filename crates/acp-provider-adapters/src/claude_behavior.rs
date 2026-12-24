@@ -166,26 +166,38 @@ impl ProviderBehavior for ClaudeAcpBehavior {
         ]))
     }
 
-    /// Claude's native auto mode receives session roots through its settings.
+    /// Session plugins apply in every mode. Only auto receives the permission roots.
     fn session_new_meta(
         &self,
         work_roots: &acp_client_runtime::SessionWorkRoots,
+        workspace_plugin_paths: &[std::path::PathBuf],
     ) -> Option<serde_json::Map<String, serde_json::Value>> {
-        if !work_roots.router_auto {
-            return None;
+        let mut metadata = serde_json::Map::new();
+        if work_roots.router_auto {
+            let directories = work_roots
+                .roots
+                .iter()
+                .map(|root| root.to_string_lossy())
+                .collect::<Vec<_>>();
+            metadata.insert(
+                "codexRouter".into(),
+                serde_json::json!({
+                    "startMode": "auto",
+                    "workRootSettings": {"permissions": {"additionalDirectories": directories}},
+                }),
+            );
         }
-        let directories = work_roots
-            .roots
-            .iter()
-            .map(|root| root.to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-        let settings = serde_json::json!({
-            "permissions": {"additionalDirectories": directories},
-        });
-        Some(serde_json::Map::from_iter([(
-            "codexRouter".to_owned(),
-            serde_json::json!({"startMode": "auto", "workRootSettings": settings}),
-        )]))
+        if !workspace_plugin_paths.is_empty() {
+            let plugins = workspace_plugin_paths
+                .iter()
+                .map(|path| serde_json::json!({"type": "local", "path": path.to_string_lossy()}))
+                .collect::<Vec<_>>();
+            metadata.insert(
+                "claudeCode".into(),
+                serde_json::json!({"options": {"plugins": plugins}}),
+            );
+        }
+        (!metadata.is_empty()).then_some(metadata)
     }
 }
 

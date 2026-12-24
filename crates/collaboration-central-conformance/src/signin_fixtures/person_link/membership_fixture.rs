@@ -95,6 +95,7 @@ pub(super) async fn add_member_as(
 }
 
 /// A workspace manager on `socket` changes the Member's role in `workspace` to `role`.
+#[cfg(feature = "ticket-authority-test-support")]
 pub(super) async fn update_member_role(
     socket: &mut WebSocket,
     organization: &str,

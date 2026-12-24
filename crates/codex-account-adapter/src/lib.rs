@@ -1,6 +1,8 @@
 //! Codex profile homes, account RPCs and per-door session fences.
 #![deny(clippy::wildcard_enum_match_arm)]
 mod error;
+mod profile_compiler;
+mod profile_config;
 mod profile_directory;
 pub use error::CodexAdapterError;
 pub use profile_directory::{

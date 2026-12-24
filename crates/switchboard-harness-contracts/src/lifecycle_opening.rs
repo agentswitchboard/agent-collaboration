@@ -71,6 +71,8 @@ impl std::fmt::Debug for McpSessionAuth {
 pub struct OpenSetup {
     pub cwd: PathBuf,
     pub work_roots: SessionWorkRoots,
+    /// Local plugins selected for this session. These paths grant no directory access.
+    pub workspace_plugin_paths: Vec<PathBuf>,
     pub scratch_folder: Option<PathBuf>,
     pub mcp_session_auth: Option<McpSessionAuth>,
 }
@@ -106,7 +108,7 @@ pub enum FastRequest {
     Explicit(String),
 }
 
-/// Additional work roots for the native provider.
+/// Additional directory permissions for the native provider.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionWorkRoots {
     pub roots: Vec<PathBuf>,

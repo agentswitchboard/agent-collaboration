@@ -7,7 +7,7 @@ use std::{
 };
 use switchboard_account_contracts::{
     AccountDirectoryLockPort, AccountHarnessKind, AccountProfile, AccountProfileId,
-    AdapterPortError, ProfileHomeKind,
+    AdapterPortError,
 };
 use switchboard_credential_custody::ensure_private_child;
 
@@ -45,15 +45,12 @@ pub struct CursorProfileHomeManager {
     root: PathBuf,
     ambient_home: PathBuf,
 }
-use switchboard_account_contracts::{ProjectionReport, WorkspaceSkillBundle};
-use switchboard_account_machines::drive_workspace_skill_projection;
+use switchboard_account_contracts::{ProjectionReport, ProjectionState, WorkspaceSkillBundle};
 use switchboard_credential_custody::skill_projection;
 
 impl CursorProfileHomeManager {
     fn projection_root(&self, profile: &AccountProfile) -> Result<PathBuf, AdapterPortError> {
-        if profile.harness != AccountHarnessKind::Cursor
-            || profile.home != ProfileHomeKind::ManagedIsolated
-        {
+        if profile.harness != AccountHarnessKind::Cursor {
             return Err(AdapterPortError::NotSupported);
         }
         Ok(self
@@ -69,11 +66,14 @@ impl CursorProfileHomeManager {
         bundle: &WorkspaceSkillBundle,
     ) -> Result<ProjectionReport, AdapterPortError> {
         let root = self.projection_root(profile)?;
-        drive_workspace_skill_projection(bundle.revision, &bundle.expected_digest, || {
-            skill_projection::apply_to_profile(&root, bundle, || {
-                self.prepare_profile_home(profile).map(drop)
-            })
+        Ok(skill_projection::apply_to_profile(&root, bundle, || {
+            self.prepare_profile_home(profile).map(drop)
         })
+        .unwrap_or(ProjectionReport {
+            state: ProjectionState::Failed,
+            revision: bundle.revision,
+            observed_digest: None,
+        }))
     }
 
     pub fn inspect_workspace_skill_projection(
@@ -86,13 +86,14 @@ impl CursorProfileHomeManager {
         if !skill_projection::valid_skill_digest(digest) {
             return Err(AdapterPortError::NotSupported);
         }
-        drive_workspace_skill_projection(revision, digest, || {
+        Ok(
             skill_projection::inspect_workspace_skill_projection(&root, revision, digest)
-        })
-    }
-
-    pub(crate) fn router_root(&self) -> &Path {
-        &self.root
+                .unwrap_or(ProjectionReport {
+                    state: ProjectionState::Failed,
+                    revision,
+                    observed_digest: None,
+                }),
+        )
     }
 
     pub fn new(root: &Path, ambient: &Path) -> Result<Self, Error> {
@@ -119,7 +120,7 @@ impl CursorProfileHomeManager {
         })
     }
     fn open_home(&self, p: &AccountProfile) -> Result<(CursorProfileHome, File), Error> {
-        if p.harness != AccountHarnessKind::Cursor || p.home != ProfileHomeKind::ManagedIsolated {
+        if p.harness != AccountHarnessKind::Cursor {
             return Err(Error::OutsideScope);
         }
         let id = String::from(p.profile_id);
@@ -148,7 +149,7 @@ impl CursorProfileHomeManager {
         for name in ["harness-profiles", "cursor", &id] {
             parent = ensure_private_child(&parent, name).map_err(|_| Error::UnsafeDirectory)?;
         }
-        for name in ["xdg-config", "xdg-data", "skills", "plugins"] {
+        for name in ["xdg-config", "xdg-data"] {
             ensure_private_child(&parent, name).map_err(|_| Error::UnsafeDirectory)?;
         }
 
@@ -157,11 +158,14 @@ impl CursorProfileHomeManager {
             profile_id: p.profile_id,
             read_only_skill_roots: Vec::new(),
         };
-        home.read_only_skill_roots = skill_projection::resolve_profile_skill_roots(
-            &home.skill_roots(),
-            Some(&self.ambient_home),
-        )
-        .map_err(|_| Error::UnsafeDirectory)?;
+        home.read_only_skill_roots = home.skill_roots();
+        for path in &home.read_only_skill_roots {
+            std::fs::create_dir_all(path).map_err(|_| Error::UnsafeDirectory)?;
+        }
+        let shared = self.ambient_home.join(".agents/skills");
+        if shared.is_dir() {
+            home.read_only_skill_roots.push(shared);
+        }
         Ok((home, parent))
     }
     pub fn profile_skill_read_only_roots(
