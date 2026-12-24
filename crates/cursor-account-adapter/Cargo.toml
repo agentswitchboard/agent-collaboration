@@ -21,7 +21,6 @@ switchboard-account-machines.workspace = true
 switchboard-credential-custody.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-url.workspace = true
 workspace-ids.workspace = true
 zeroize.workspace = true
 

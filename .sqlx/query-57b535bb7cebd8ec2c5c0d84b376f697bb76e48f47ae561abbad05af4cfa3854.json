@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, harness, label, home_kind, credential_class, owner_person_id,\n                    organization_id, workspace_id, admin_status, weekly_quota_floor_bps,\n                    principal_slot_id, created_at, updated_at\n             FROM account_profiles WHERE id=?",
+  "query": "SELECT id, harness, label, home_kind, credential_class, owner_person_id,\n                    organization_id, workspace_id, admin_status, weekly_quota_floor_bps, credit_usage_policy,\n                    principal_slot_id, created_at, updated_at\n             FROM account_profiles WHERE id=?",
   "describe": {
     "columns": [
       {
@@ -114,8 +114,19 @@
         }
       },
       {
-        "name": "principal_slot_id",
+        "name": "credit_usage_policy",
         "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "credit_usage_policy"
+          }
+        }
+      },
+      {
+        "name": "principal_slot_id",
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -126,7 +137,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 11,
+        "ordinal": 12,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -137,7 +148,7 @@
       },
       {
         "name": "updated_at",
-        "ordinal": 12,
+        "ordinal": 13,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -161,10 +172,11 @@
       true,
       false,
       true,
+      false,
       true,
       false,
       false
     ]
   },
-  "hash": "2c9106b654a2ff71a425be5960eb2f29d19a05bc3de1b7e8cb1d5321c518e9c4"
+  "hash": "57b535bb7cebd8ec2c5c0d84b376f697bb76e48f47ae561abbad05af4cfa3854"
 }

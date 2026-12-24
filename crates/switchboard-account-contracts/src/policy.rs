@@ -5,7 +5,10 @@ pub struct ProviderPolicyDescriptor {
     pub supports_extension_projection: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum ProfileIneligibilityReason {
     Disabled,
     Draining,
@@ -22,31 +25,12 @@ pub enum ProfileIneligibilityReason {
     CooldownActive,
     PersonalCrossPersonForbidden,
     BelowWeeklyQuotaFloor,
+    CreditsBlockedByPolicy,
     HarnessMismatch,
     RuntimeUnhealthy,
 }
 
-pub const MAX_WEEKLY_QUOTA_FLOOR_BPS: u16 = 1_500;
 pub const WEEKLY_QUOTA_FLOOR_CUSHION_BPS: u16 = 300;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(try_from = "u16")]
-pub struct WeeklyQuotaFloorBps(u16);
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("weekly quota floor exceeds 1500 basis points")]
-pub struct InvalidWeeklyQuotaFloor;
-impl TryFrom<u16> for WeeklyQuotaFloorBps {
-    type Error = InvalidWeeklyQuotaFloor;
-    fn try_from(value: u16) -> Result<Self, Self::Error> {
-        (value <= MAX_WEEKLY_QUOTA_FLOOR_BPS)
-            .then_some(Self(value))
-            .ok_or(InvalidWeeklyQuotaFloor)
-    }
-}
-impl WeeklyQuotaFloorBps {
-    pub const fn as_bps(self) -> u16 {
-        self.0
-    }
-}
 
 /// A pool contains exactly one credential ownership class.
 pub type EligibilityScope = crate::CredentialClass;

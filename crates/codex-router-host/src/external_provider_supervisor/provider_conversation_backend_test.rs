@@ -362,6 +362,21 @@ async fn start_and_show_report_requested_and_actual_mode_with_the_reason() {
         else {
             panic!("{:?}", settled.output);
         };
+        assert_eq!(
+            backend
+                .inner
+                .catalog_writes
+                .load(std::sync::atomic::Ordering::Relaxed),
+            backend.inner.settings_catalogs.lock().await.len()
+        );
+        assert!(
+            backend
+                .inner
+                .settings_catalogs
+                .lock()
+                .await
+                .contains_key(&target)
+        );
         assert_eq!(effective_settings.mode.as_deref(), Some(actual));
         assert_eq!(effective_settings.requested_mode.as_deref(), requested);
         assert_eq!(effective_settings.mode_reason, reason);

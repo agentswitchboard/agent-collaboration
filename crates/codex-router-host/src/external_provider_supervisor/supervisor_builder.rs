@@ -433,6 +433,10 @@ impl ExternalProviderSupervisor {
                 allow_unregistered_create_for_test: std::sync::atomic::AtomicBool::new(false),
                 owner_hub,
                 #[cfg(test)]
+                catalog_lookup_pause: StdMutex::new(None),
+                #[cfg(test)]
+                catalog_writes: Default::default(),
+                #[cfg(test)]
                 admission_test_pause: StdMutex::new(None),
                 #[cfg(test)]
                 admission_before_reservation_test_pause: StdMutex::new(None),

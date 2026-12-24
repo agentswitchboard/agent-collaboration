@@ -180,6 +180,49 @@ impl PrivateDirectory {
         Ok(file)
     }
 
+    /// The caller holds the same exclusive lock that protects publish through rename.
+    pub(crate) fn sweep_interrupted_writes(&self) -> Result<(), CustodyError> {
+        self.verify_root()?;
+        let mut removed = false;
+        for entry in fs::Dir::read_from(&self.directory).map_err(storage_error)? {
+            let entry = entry.map_err(storage_error)?;
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            if name
+                .strip_prefix('.')
+                .and_then(|s| s.strip_suffix(".tmp"))
+                .and_then(crate::custody_backend::canonical_uuid)
+                .is_none()
+            {
+                continue;
+            }
+            // Never open special files. Recheck the descriptor and inode without following links.
+            let Ok(stat) = fs::statat(&self.directory, name, AtFlags::SYMLINK_NOFOLLOW) else {
+                continue;
+            };
+            if fs::FileType::from_raw_mode(stat.st_mode) != fs::FileType::RegularFile {
+                continue;
+            }
+            let Ok(Some(file)) = self.checked_file(name) else {
+                continue;
+            };
+            let metadata = file.metadata().map_err(storage_error)?;
+            if metadata.ino() != stat.st_ino {
+                continue;
+            }
+            match fs::unlinkat(&self.directory, name, AtFlags::empty()) {
+                Ok(()) => removed = true,
+                Err(Errno::NOENT) => {}
+                Err(e) => return Err(storage_error(e)),
+            }
+        }
+        if removed {
+            self.directory.sync_all().map_err(storage_error)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn has_records(&self) -> Result<bool, CustodyError> {
         for entry in fs::Dir::read_from(&self.directory).map_err(storage_error)? {
             if entry

@@ -22,9 +22,10 @@ use std::{
     time::Duration,
 };
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
-    AccountRouterHookPort, AdapterPortError, AuthProbeResult, DoorEpoch, HarnessAccountAdapter,
-    LaunchMode, ProfileHomeKind, ProfileQuotaHealth,
+    AccountHarnessKind, AccountPoolStatusSnapshot, AccountProfile, AccountProfileId,
+    AccountProfileStorePort, AccountRouterHookPort, AdapterPortError, AuthProbeResult,
+    CreditUsagePolicy, DoorEpoch, ExhaustionScope, HarnessAccountAdapter, LaunchMode, PersonId,
+    ProfileHomeKind, ProfileQuotaHealth,
 };
 use switchboard_account_controller::{
     AccountAdapterRegistry, AccountController, ControllerError, ExhaustionDispatch, PoolRequest,
@@ -456,6 +457,18 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         })
     }
 
+    /// Only fixtures whose registry releases its adapter copy can replace custody.
+    #[cfg(feature = "runtime-test-support")]
+    pub fn with_codex_custody_for_test(
+        mut self,
+        vault: Arc<dyn switchboard_account_contracts::AccountCredentialCustodyPort>,
+    ) -> std::io::Result<Self> {
+        let adapter = Arc::try_unwrap(self.adapter)
+            .map_err(|_| std::io::Error::other("Codex adapter is already shared"))?;
+        self.adapter = Arc::new(adapter.with_custody(vault));
+        Ok(self)
+    }
+
     #[cfg(feature = "runtime-test-support")]
     pub fn enrolled_machine_for_test(&self) -> &workspace_ids::MachineId {
         &self.pins.machine
@@ -474,6 +487,23 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         &self.controller
     }
 
+    pub async fn set_credit_usage_policy(
+        &self,
+        id: AccountProfileId,
+        policy: CreditUsagePolicy,
+    ) -> Result<(), ControllerError> {
+        self.controller.set_credit_usage_policy(id, policy).await
+    }
+    pub async fn pool_status_snapshot(
+        &self,
+        scope: &ExhaustionScope,
+        requester: &PersonId,
+        limit_id: Option<&str>,
+    ) -> Result<AccountPoolStatusSnapshot, ControllerError> {
+        self.controller
+            .pool_status_snapshot(scope, requester, limit_id)
+            .await
+    }
     pub async fn select_and_pin_codex_session(
         &self,
         request: &PoolRequest<'_>,
@@ -488,7 +518,9 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .select_and_pin_new_session(request, session, previous, true)
             .await
             .map_err(|err| selection_refusal(request, err))?;
-        let spec = self.launch(id, session, LaunchMode::Create).await?;
+        let spec = self
+            .launch(id, request.requester, session, LaunchMode::Create)
+            .await?;
         Ok((id, spec, guard))
     }
 
@@ -507,6 +539,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         let spec = self
             .launch(
                 id,
+                request.requester,
                 session,
                 LaunchMode::RestorePinned {
                     session: session.clone(),
@@ -519,6 +552,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
     async fn launch(
         &self,
         id: AccountProfileId,
+        requester: &PersonId,
         session: &SessionRef,
         mode: LaunchMode,
     ) -> Result<CodexLaunchSpec, HarnessAccountsError> {
@@ -530,10 +564,16 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .filter(|p| p.home == ProfileHomeKind::ManagedIsolated)
             .ok_or(ControllerError::OutsideScope)?;
         let home = self.homes.prepare_profile_home(&profile)?;
-        let mut lifecycle = self.lifecycle.lock().await;
-        let epoch = lifecycle.bind_probed_door(&home)?;
-        let spec = self.adapter.launch_spec(&profile, epoch, mode).await?;
-        Ok(lifecycle.bind_session_launch(session, id, spec)?)
+        let epoch = self.lifecycle.lock().await.bind_probed_door(&home)?;
+        let spec = self
+            .adapter
+            .launch_spec_for_requester(&profile, requester, epoch, mode)
+            .await?;
+        Ok(self
+            .lifecycle
+            .lock()
+            .await
+            .bind_session_launch(session, id, spec)?)
     }
 
     pub async fn acquire_cache_warm_pin(

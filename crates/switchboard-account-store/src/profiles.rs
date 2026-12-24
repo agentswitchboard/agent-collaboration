@@ -1,12 +1,12 @@
 use crate::{
     AccountStore,
-    rows::{ProfileRow, admin_tag, harness_tag, home_tag, valid_organization},
+    rows::{ProfileRow, admin_tag, credit_policy_tag, harness_tag, home_tag, valid_organization},
 };
 use Error::Unavailable;
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
-    AdapterPortError as Error, CredentialClass, ObservationId, ProfileAdminStatus,
-    QuotaRunRateObservation as Observation, WeeklyQuotaFloorBps,
+    AdapterPortError as Error, CredentialClass, CreditUsagePolicy, ObservationId,
+    ProfileAdminStatus, QuotaRunRateObservation as Observation, WeeklyQuotaFloorBps,
 };
 
 fn changed(result: Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error>) -> Result<(), Error> {
@@ -38,7 +38,7 @@ impl AccountProfileStorePort for AccountStore {
         sqlx::query_as!(
             ProfileRow,
             "SELECT id, harness, label, home_kind, credential_class, owner_person_id,
-                    organization_id, workspace_id, admin_status, weekly_quota_floor_bps,
+                    organization_id, workspace_id, admin_status, weekly_quota_floor_bps, credit_usage_policy,
                     principal_slot_id, created_at, updated_at
              FROM account_profiles WHERE id=?",
             key
@@ -50,6 +50,8 @@ impl AccountProfileStorePort for AccountStore {
         .transpose()
     }
 
+    // The (harness, label) index limits the search to this harness. SQLite uses
+    // a temporary B-tree to order those matches by id instead of label.
     async fn list_profiles(
         &self,
         harness: AccountHarnessKind,
@@ -58,7 +60,7 @@ impl AccountProfileStorePort for AccountStore {
         sqlx::query_as!(
             ProfileRow,
             "SELECT id, harness, label, home_kind, credential_class, owner_person_id,
-                    organization_id, workspace_id, admin_status, weekly_quota_floor_bps,
+                    organization_id, workspace_id, admin_status, weekly_quota_floor_bps, credit_usage_policy,
                     principal_slot_id, created_at, updated_at
              FROM account_profiles WHERE harness=? ORDER BY id",
             kind
@@ -71,6 +73,8 @@ impl AccountProfileStorePort for AccountStore {
         .collect()
     }
 
+    // A full save replaces policy too. Use the targeted setters for partial edits
+    // so a stale profile with a newer timestamp cannot revert another edit.
     async fn save_profile(&self, profile: &AccountProfile) -> Result<(), Error> {
         if profile.created_at_ms < 0 || profile.updated_at_ms < profile.created_at_ms {
             return Err(Unavailable);
@@ -98,6 +102,7 @@ impl AccountProfileStorePort for AccountStore {
         let harness = harness_tag(profile.harness);
         let label = profile.label.as_str();
         let home = home_tag(profile.home);
+        let policy = credit_policy_tag(profile.credit_usage_policy);
         let admin = admin_tag(profile.admin_status);
         let floor = profile
             .weekly_quota_floor_bps
@@ -107,11 +112,12 @@ impl AccountProfileStorePort for AccountStore {
             sqlx::query!(
                 "INSERT INTO account_profiles
                     (id, harness, label, home_kind, credential_class, owner_person_id,
-                     organization_id, workspace_id, admin_status, weekly_quota_floor_bps,
+                     organization_id, workspace_id, admin_status, weekly_quota_floor_bps, credit_usage_policy,
                      principal_slot_id, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(id) DO UPDATE SET
                     label=excluded.label, admin_status=excluded.admin_status,
+                    credit_usage_policy=excluded.credit_usage_policy,
                     weekly_quota_floor_bps=excluded.weekly_quota_floor_bps,
                     principal_slot_id=excluded.principal_slot_id, updated_at=excluded.updated_at
                  WHERE harness=excluded.harness AND credential_class=excluded.credential_class
@@ -129,6 +135,7 @@ impl AccountProfileStorePort for AccountStore {
                 workspace,
                 admin,
                 floor,
+                policy,
                 principal,
                 profile.created_at_ms,
                 profile.updated_at_ms
@@ -149,6 +156,28 @@ impl AccountProfileStorePort for AccountStore {
         changed(
             sqlx::query!(
                 "UPDATE account_profiles SET admin_status=?, updated_at=?
+                 WHERE id=? AND updated_at<=?",
+                value,
+                updated_at_ms,
+                key,
+                updated_at_ms
+            )
+            .execute(&mut *self.connection.lock().await)
+            .await,
+        )
+    }
+
+    async fn set_credit_usage_policy(
+        &self,
+        id: AccountProfileId,
+        policy: CreditUsagePolicy,
+        updated_at_ms: i64,
+    ) -> Result<(), Error> {
+        let key = String::from(id);
+        let value = credit_policy_tag(policy);
+        changed(
+            sqlx::query!(
+                "UPDATE account_profiles SET credit_usage_policy=?, updated_at=?
                  WHERE id=? AND updated_at<=?",
                 value,
                 updated_at_ms,
@@ -274,3 +303,7 @@ impl AccountProfileStorePort for AccountStore {
         .collect()
     }
 }
+
+#[cfg(test)]
+#[path = "profiles_test.rs"]
+mod tests;

@@ -92,6 +92,7 @@ impl SixthHarness {
             profile_id: AccountProfileId::new_v7(1, [index; 10]),
             label: ProfileLabel::try_from(index.to_string()).unwrap(),
             harness: AccountHarnessKind::Codex,
+            credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
             weekly_quota_floor_bps: None,
             load_snapshot: Default::default(),
             run_rate: Default::default(),

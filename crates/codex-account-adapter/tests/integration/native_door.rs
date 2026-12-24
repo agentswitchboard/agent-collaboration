@@ -177,8 +177,19 @@ async fn native_account_ports_negotiate_and_preserve_direct_launch() {
         Err(AdapterPortError::NotSupported)
     ));
     let epoch = DoorEpoch::initial().next().unwrap();
+    assert!(matches!(
+        adapter
+            .launch_spec(&account, epoch, LaunchMode::Create)
+            .await,
+        Err(AdapterPortError::NotSupported)
+    ));
+    let switchboard_account_contracts::CredentialClass::Personal { owner_person_id } =
+        &account.credential
+    else {
+        panic!("personal fixture")
+    };
     let spec = adapter
-        .launch_spec(&account, epoch, LaunchMode::Create)
+        .launch_spec_for_requester(&account, owner_person_id, epoch, LaunchMode::Create)
         .await
         .unwrap();
     let mut expected: Vec<OsString> = Vec::new();

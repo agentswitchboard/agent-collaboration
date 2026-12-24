@@ -261,6 +261,7 @@ impl AppServerLifecycleOwner {
         profile_id: AccountProfileId,
         spec: CodexLaunchSpec,
     ) -> Result<CodexLaunchSpec, Error> {
+        spec.check_lease(self.clock.utc_now().timestamp_millis())?;
         let epoch = spec.door_epoch;
         match &spec.mode {
             LaunchMode::Create => {
@@ -336,6 +337,7 @@ impl AppServerLifecycleOwner {
             session: session.clone(),
         };
         let spec = build(mode.clone())?;
+        spec.check_lease(self.clock.utc_now().timestamp_millis())?;
         if spec.door_epoch != epoch || spec.mode != mode || !spec.matches_home_spec(home) {
             return Err(fenced(session, profile_id));
         }

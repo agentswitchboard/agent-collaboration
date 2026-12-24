@@ -157,6 +157,10 @@ struct SupervisorInner {
     allow_unregistered_create_for_test: std::sync::atomic::AtomicBool,
     owner_hub: Arc<switchboard_session_events::ProviderSessionEventHub>,
     #[cfg(test)]
+    catalog_lookup_pause: StdMutex<Option<AdmissionTestPause>>,
+    #[cfg(test)]
+    catalog_writes: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
     admission_test_pause: StdMutex<Option<AdmissionTestPause>>,
     #[cfg(test)]
     admission_before_reservation_test_pause: StdMutex<Option<AdmissionTestPause>>,
@@ -533,6 +537,9 @@ impl SupervisorInner {
         catalog: provider_session_machines::ProviderSettingsCatalog,
     ) {
         self.settings_catalogs.lock().await.insert(target, catalog);
+        #[cfg(test)]
+        self.catalog_writes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Registers the settlement for retention before making it visible to waiters.

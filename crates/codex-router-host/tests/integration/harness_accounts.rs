@@ -27,6 +27,8 @@ mod claude_startup;
 mod claude_usage_notice;
 mod cursor_startup;
 mod delivery;
+mod five_harness_conformance;
+mod legacy_failure_modes;
 mod managed_profiles;
 mod warm_scope;
 
@@ -239,6 +241,7 @@ impl Fixture {
             credential: self.scope.eligibility.clone(),
             admin_status: ProfileAdminStatus::Enabled,
             home: ProfileHomeKind::ManagedIsolated,
+            credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
             weekly_quota_floor_bps: None,
             created_at_ms: 1,
             updated_at_ms: 1,

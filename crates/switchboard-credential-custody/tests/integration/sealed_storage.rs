@@ -281,3 +281,139 @@ fn injected_key_record_uses_raw_uuid_salt_and_textual_store_aad() {
         b"fixture"
     );
 }
+
+fn private_fixture(path: &Path) {
+    fs::write(path, b"retained").unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+#[test]
+fn injected_restore_never_provisions_and_authenticates_on_read() {
+    use switchboard_credential_custody::DataKeyCreation::MustExist;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("store");
+    let key = |seed| SealedStoreRootKey::new(Zeroizing::new([seed; 32]));
+    let restore = |seed| Backend::open_with_root_key_and_creation(&root, key(seed), 1, MustExist);
+    assert!(matches!(restore(1), Err(CustodyError::KeyMissing)));
+    assert!(!root.exists());
+    let original = Backend::open_with_root_key(&root, key(1), 1).unwrap();
+    let account = CustodyAccountKey::core_data_key(original.store_id());
+    original.put_secret(&account, b"original").unwrap();
+    assert_eq!(
+        restore(1)
+            .unwrap()
+            .read_secret(&account)
+            .unwrap()
+            .unwrap()
+            .as_slice(),
+        b"original"
+    );
+    assert!(matches!(
+        restore(2).unwrap().read_secret(&account),
+        Err(CustodyError::InvalidEnvelope)
+    ));
+    let temp = root.join(format!(".{}.tmp", super::ID));
+    private_fixture(&temp);
+    fs::rename(root.join("store-id"), dir.path().join("saved")).unwrap();
+    let snapshot = || {
+        fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name(), fs::read(entry.path()).unwrap())
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = snapshot();
+    assert!(matches!(restore(1), Err(CustodyError::KeyMissing)));
+    assert_eq!(snapshot(), before);
+}
+
+#[test]
+fn reopen_sweeps_only_private_single_link_canonical_temps_after_key_validation() {
+    use std::os::unix::fs::FileTypeExt;
+    use switchboard_credential_custody::DataKeyCreation::MustExist;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("store");
+    let store = Backend::open(&root, 1).unwrap();
+    let account = CustodyAccountKey::core_data_key(store.store_id());
+    store.put_secret(&account, b"sample").unwrap();
+    let temp = |i| root.join(format!(".{}.tmp", CustodyStoreId::new_v7_from(i, [1; 10])));
+    private_fixture(&temp(1));
+    let foreign = root.join(".orphan.tmp");
+    let upper = root.join(format!(".{}.tmp", super::ID.to_uppercase()));
+    let wrong_version = root.join(format!(".{}.tmp", super::ID.replace("-7444", "-6444")));
+    for path in [&foreign, &upper, &wrong_version, &temp(2)] {
+        private_fixture(path)
+    }
+    fs::set_permissions(temp(2), fs::Permissions::from_mode(0o640)).unwrap();
+    symlink(&foreign, temp(3)).unwrap();
+    fs::create_dir(temp(4)).unwrap();
+    fs::hard_link(&foreign, temp(5)).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(temp(6))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let wrap = root.join("wrap-key.bin");
+    let bytes = fs::read(&wrap).unwrap();
+    fs::write(&wrap, [0; 31]).unwrap();
+    let reopen = || Backend::open_with_creation(&root, 2, MustExist);
+    assert!(matches!(reopen(), Err(CustodyError::InvalidKey)));
+    assert_eq!(fs::read(temp(1)).unwrap(), b"retained");
+    fs::write(&wrap, bytes).unwrap();
+    let paths = [
+        wrap,
+        root.join("store-id"),
+        root.join(filename(&account)),
+        foreign,
+        upper,
+        wrong_version,
+        temp(2),
+        temp(5),
+    ];
+    let contents = || paths.each_ref().map(|p| fs::read(p).unwrap());
+    let before = contents();
+    let reopened = reopen().unwrap();
+    assert!(!temp(1).exists());
+    assert_eq!(contents(), before);
+    assert!(temp(3).is_symlink());
+    assert!(temp(4).is_dir());
+    assert!(fs::symlink_metadata(temp(6)).unwrap().file_type().is_fifo());
+    assert_eq!(
+        reopened.read_secret(&account).unwrap().unwrap().as_slice(),
+        b"sample"
+    );
+}
+
+#[test]
+fn reopening_and_publishing_share_one_directory_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("store");
+    let store = Backend::open(&root, 1).unwrap();
+    let account = CustodyAccountKey::core_data_key(store.store_id());
+    let gate = Barrier::new(2);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            gate.wait();
+            for _ in 0..32 {
+                Backend::open(&root, 2).unwrap();
+            }
+        });
+        gate.wait();
+        for n in 0..32 {
+            store.put_secret(&account, &[n]).unwrap();
+        }
+    });
+    assert_eq!(
+        Backend::open(&root, 3)
+            .unwrap()
+            .read_secret(&account)
+            .unwrap()
+            .unwrap()
+            .as_slice(),
+        [31]
+    );
+}

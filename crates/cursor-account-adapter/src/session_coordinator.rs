@@ -101,6 +101,7 @@ impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync>
                 label: profile.label.clone(),
                 credential: profile.credential.clone(),
                 admin_status: profile.admin_status,
+                credit_usage_policy: profile.credit_usage_policy,
                 weekly_quota_floor_bps: profile.weekly_quota_floor_bps,
                 principal: PrincipalHealth::Authenticated,
                 runtime_alive,

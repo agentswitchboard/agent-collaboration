@@ -3,6 +3,18 @@ use workspace_ids::SessionRef;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CodexAdapterError {
+    #[error("Switchboard requires the personal profile owner")]
+    PersonalCrossPersonForbidden,
+    #[error("Switchboard requires an isolated Codex profile")]
+    DefaultHomeProtected,
+    #[error("Switchboard commercial vault is unavailable")]
+    HeldVaultSeamUnavailable,
+    #[error("Switchboard requires an active commercial lease")]
+    CommercialLeaseInactive,
+    #[error("Switchboard commercial lease expired")]
+    CommercialLeaseExpired,
+    #[error("Switchboard refused the commercial credential delivery")]
+    InvalidCommercialDelivery,
     #[error("socket path has {length} bytes, maximum {limit}")]
     SocketPathTooLong { length: usize, limit: usize },
     #[error("invalid profile directory: {reason}")]
@@ -43,8 +55,15 @@ impl From<CodexAdapterError> for AdapterPortError {
     fn from(error: CodexAdapterError) -> Self {
         use CodexAdapterError as E;
         match error {
-            E::ForbiddenAuthTokenInjection | E::DefaultHomeRemovalForbidden => Self::NotSupported,
-            E::SocketPathTooLong { .. }
+            E::PersonalCrossPersonForbidden
+            | E::DefaultHomeProtected
+            | E::ForbiddenAuthTokenInjection
+            | E::DefaultHomeRemovalForbidden => Self::NotSupported,
+            E::HeldVaultSeamUnavailable
+            | E::CommercialLeaseExpired
+            | E::CommercialLeaseInactive
+            | E::InvalidCommercialDelivery
+            | E::SocketPathTooLong { .. }
             | E::InvalidProfileDirectory { .. }
             | E::DefaultHomeConfirmationRequired
             | E::HostLockHeld

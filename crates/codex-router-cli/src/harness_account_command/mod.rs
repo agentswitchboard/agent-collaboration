@@ -25,12 +25,18 @@ pub enum HarnessAccountCommandError {
     AsyncDispatchRequired,
     #[error("HOME is not set")]
     HomeUnavailable,
-    #[error("unknown Codex profile")]
+    #[error("unknown Switchboard harness profile")]
     UnknownProfile,
     #[error("supply a valid person or both an organization and a workspace")]
     InvalidOwner,
     #[error("weekly floor readback mismatch")]
     FloorMismatch,
+    #[error("Switchboard credit policy readback mismatch")]
+    CreditPolicyMismatch,
+    #[error(
+        "Switchboard cannot enforce a positive floor because Cursor reports no weekly quota windows"
+    )]
+    CursorFloorUnsupported,
     #[error("randomness unavailable")]
     Entropy,
     #[error("default home activation disabled")]
@@ -62,6 +68,12 @@ struct Accounts {
 }
 
 impl Accounts {
+    async fn load_profile(&self, id: AccountProfileId) -> Result<AccountProfile, Error> {
+        self.store
+            .load_profile(id)
+            .await?
+            .ok_or(Error::UnknownProfile)
+    }
     async fn profile(&self, id: AccountProfileId) -> Result<AccountProfile, Error> {
         self.store
             .load_profile(id)
@@ -73,11 +85,27 @@ impl Accounts {
         let now = self.clock.utc_now().timestamp_millis();
         let (id, status) = match action {
             Action::Floor { profile, value } => {
-                self.profile(profile).await?;
+                let row = self.load_profile(profile).await?;
+                if row.harness == AccountHarnessKind::Cursor
+                    && value.0.is_some_and(|f| f.as_bps() > 0)
+                {
+                    return Err(Error::CursorFloorUnsupported);
+                }
                 self.store.set_weekly_floor(profile, value.0, now).await?;
-                let row = self.profile(profile).await?;
+                let row = self.load_profile(profile).await?;
                 if row.weekly_quota_floor_bps != value.0 {
                     return Err(Error::FloorMismatch);
+                }
+                return Ok(vec![row]);
+            }
+            Action::CreditPolicy { profile, value } => {
+                self.load_profile(profile).await?;
+                self.store
+                    .set_credit_usage_policy(profile, value, now)
+                    .await?;
+                let row = self.load_profile(profile).await?;
+                if row.credit_usage_policy != value {
+                    return Err(Error::CreditPolicyMismatch);
                 }
                 return Ok(vec![row]);
             }
@@ -169,6 +197,8 @@ pub(crate) async fn run_harness_account_command(
                 json!({
                     "profile_id": profile.profile_id,
                     "label": profile.label,
+                    "harness": profile.harness,
+                    "credit_usage_policy": profile.credit_usage_policy,
                     "credential": profile.credential,
                     "admin_status": profile.admin_status,
                     "weekly_quota_floor_bps": profile.weekly_quota_floor_bps
@@ -185,10 +215,15 @@ pub(crate) async fn run_harness_account_command(
         for p in profiles {
             writeln!(
                 stdout,
-                "{}  {}  {:?}  weekly floor {}",
+                "Switchboard {}  {}  {:?}  harness={:?}  credit_usage_policy={}  weekly floor {}",
                 String::from(p.profile_id),
                 p.label.as_str(),
                 p.admin_status,
+                p.harness,
+                match p.credit_usage_policy {
+                    switchboard_account_contracts::CreditUsagePolicy::Allow => "allow",
+                    switchboard_account_contracts::CreditUsagePolicy::Disallow => "disallow",
+                },
                 p.weekly_quota_floor_bps
                     .map_or_else(|| "clear".into(), |v| format!("{} bps", v.as_bps()))
             )?;

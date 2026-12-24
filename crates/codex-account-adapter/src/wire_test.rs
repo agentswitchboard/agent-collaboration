@@ -174,3 +174,166 @@ fn account_null_and_omission_are_distinct_signals() {
         );
     }
 }
+
+fn mapped_limits(limits: Value) -> [ProfileQuotaHealth; 2] {
+    let body = json!({"rateLimits":limits}).to_string();
+    [
+        map_rate_limits_read(
+            NullableGetAccountRateLimitsParams::decode_response(body.as_bytes()).unwrap(),
+            42,
+        )
+        .unwrap(),
+        map_rate_limits_updated(serde_json::from_str(&body).unwrap(), 42).unwrap(),
+    ]
+}
+
+#[test]
+fn credit_observations_and_workspace_limits_reach_selection() {
+    use switchboard_account_contracts::{CredentialClass, PersonId, ProfileAdminStatus};
+    use switchboard_account_contracts::{
+        CreditUsagePolicy as Policy, ProfileIneligibilityReason as Reason,
+    };
+    use switchboard_account_machines::{
+        CapacityTier, PrincipalHealth, SelectionCandidate, evaluate_candidate,
+    };
+    let profile_id = AccountProfileId::new_v7(1, [1; 10]);
+    let owner: PersonId = String::from(profile_id).parse().unwrap();
+    let verdict = |quota: &ProfileQuotaHealth, policy| {
+        let candidate = SelectionCandidate {
+            profile_id,
+            harness: AccountHarnessKind::Codex,
+            label: "quota".to_owned().try_into().unwrap(),
+            credential: CredentialClass::Personal {
+                owner_person_id: owner.clone(),
+            },
+            admin_status: ProfileAdminStatus::Enabled,
+            principal: PrincipalHealth::Authenticated,
+            runtime_alive: true,
+            cooldown_until_ms: None,
+            quota_unavailable: false,
+            credit_usage_policy: policy,
+            weekly_quota_floor_bps: None,
+            quota: Some(quota.clone()),
+            run_rate: Default::default(),
+            load_snapshot: Default::default(),
+        };
+        evaluate_candidate(AccountHarnessKind::Codex, &candidate, &owner, 42, None)
+            .map(|burn| burn.tier)
+    };
+    let limited = |value| CreditsSummary::Limited {
+        balance: CreditBalance::new(value).unwrap(),
+    };
+    let paid = json!({"hasCredits":true,"unlimited":false,"balance":"58395"});
+    for (credits, expected) in [
+        (Value::Null, None),
+        (
+            json!({"hasCredits":false,"unlimited":true}),
+            Some(CreditsSummary::Unlimited),
+        ),
+        (
+            json!({"hasCredits":true,"unlimited":false}),
+            Some(CreditsSummary::AvailableUnknownBalance),
+        ),
+        (
+            json!({"hasCredits":true,"unlimited":false,"balance":null}),
+            Some(CreditsSummary::AvailableUnknownBalance),
+        ),
+        (
+            json!({"hasCredits":false,"unlimited":false}),
+            Some(CreditsSummary::None),
+        ),
+        (
+            json!({"hasCredits":false,"unlimited":false,"balance":"1"}),
+            Some(CreditsSummary::None),
+        ),
+        (paid.clone(), Some(limited("58395"))),
+    ]
+    .into_iter()
+    .chain(
+        ["0.25", "62500.0000000000000000", "18446744073709551616"].map(|raw| {
+            (
+                json!({"hasCredits":true,"unlimited":false,"balance":raw}),
+                Some(limited(raw)),
+            )
+        }),
+    )
+    .chain(
+        [
+            "", "0", "0.00", "-1", "+1", ".5", "1.", "1e3", "1,000", "1.2.3",
+        ]
+        .map(|raw| {
+            (
+                json!({"hasCredits":true,"unlimited":false,"balance":raw}),
+                Some(CreditsSummary::None),
+            )
+        }),
+    ) {
+        for health in
+            mapped_limits(json!({"credits":credits,"rateLimitReachedType":"rate_limit_reached"}))
+        {
+            assert_eq!(health.credits_availability, expected);
+            assert_eq!(
+                health.rate_limit_reached_type,
+                Some(RateLimitReachedType::OrdinaryQuotaReached)
+            );
+            if matches!(expected, None | Some(CreditsSummary::None)) {
+                assert_eq!(
+                    verdict(&health, Policy::Allow),
+                    Err(Reason::RateLimitReached)
+                );
+                assert_eq!(
+                    verdict(&health, Policy::Disallow),
+                    Err(Reason::RateLimitReached)
+                );
+            } else {
+                assert_eq!(
+                    verdict(&health, Policy::Allow),
+                    Ok(CapacityTier::CreditReserve)
+                );
+                assert_eq!(
+                    verdict(&health, Policy::Disallow),
+                    Err(Reason::CreditsBlockedByPolicy)
+                );
+            }
+        }
+    }
+    for (kind, expected) in [
+        (
+            "workspace_owner_usage_limit_reached",
+            RateLimitReachedType::AccountQuota,
+        ),
+        (
+            "workspace_member_usage_limit_reached",
+            RateLimitReachedType::AccountQuota,
+        ),
+        (
+            "workspace_owner_credits_depleted",
+            RateLimitReachedType::SpendLimit,
+        ),
+        (
+            "workspace_member_credits_depleted",
+            RateLimitReachedType::SpendLimit,
+        ),
+    ] {
+        for health in mapped_limits(json!({"credits":paid,"rateLimitReachedType":kind})) {
+            assert_eq!(health.rate_limit_reached_type, Some(expected));
+            assert_eq!(
+                verdict(&health, Policy::Allow),
+                Err(Reason::RateLimitReached)
+            );
+        }
+    }
+    for omitted in mapped_limits(json!({})) {
+        assert_eq!(omitted.credits_availability, None);
+    }
+    let body = json!({"ordinaryUsageAllowed":false,"rateLimits":{"credits":paid}});
+    let read = map_rate_limits_read(serde_json::from_value(body).unwrap(), 42).unwrap();
+    assert_eq!(
+        verdict(&read, Policy::Disallow),
+        Err(Reason::CreditsBlockedByPolicy)
+    );
+    assert_eq!(
+        verdict(&read, Policy::Allow),
+        Ok(CapacityTier::CreditReserve)
+    );
+}

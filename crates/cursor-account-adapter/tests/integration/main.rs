@@ -40,6 +40,7 @@ fn profile() -> AccountProfile {
             owner_person_id: owner(),
         },
         admin_status: ProfileAdminStatus::Enabled,
+        credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
         weekly_quota_floor_bps: None,
         created_at_ms: 1,
         updated_at_ms: 1,
@@ -222,11 +223,11 @@ async fn only_managed_homes_are_private_and_exclusively_locked() {
 
 struct SuspendedLease;
 impl AccountCredentialCustodyPort for SuspendedLease {
-    async fn acquire_commercial_lease(
-        &self,
-        _: &AccountProfile,
-    ) -> Result<CommercialLeaseOutcome, AdapterPortError> {
-        std::future::pending().await
+    fn acquire_commercial_lease<'a>(
+        &'a self,
+        _: &'a AccountProfile,
+    ) -> switchboard_account_contracts::CommercialLeaseFuture<'a> {
+        Box::pin(async move { std::future::pending().await })
     }
 }
 
@@ -268,23 +269,25 @@ async fn cancelling_a_pending_lease_fences_the_start_and_releases_the_directory(
 
 struct Lease(i64);
 impl AccountCredentialCustodyPort for Lease {
-    async fn acquire_commercial_lease(
-        &self,
-        p: &AccountProfile,
-    ) -> Result<CommercialLeaseOutcome, AdapterPortError> {
-        assert!(matches!(
-            p.credential,
-            CredentialClass::OrgCommercial { .. }
-        ));
-        Ok(CommercialLeaseOutcome::Active {
-            lease_id: LeaseId::new_v7(1, [4; 10]),
-            expires_at_ms: self.0,
-            delivery: CommercialCredentialDelivery::DirectApiKeyLease {
-                env_vars: Zeroizing::new(vec![(
-                    "CURSOR_API_KEY".into(),
-                    "commercial-marker".into(),
-                )]),
-            },
+    fn acquire_commercial_lease<'a>(
+        &'a self,
+        p: &'a AccountProfile,
+    ) -> switchboard_account_contracts::CommercialLeaseFuture<'a> {
+        Box::pin(async move {
+            assert!(matches!(
+                p.credential,
+                CredentialClass::OrgCommercial { .. }
+            ));
+            Ok(CommercialLeaseOutcome::Active {
+                lease_id: LeaseId::new_v7(1, [4; 10]),
+                expires_at_ms: self.0,
+                delivery: CommercialCredentialDelivery::DirectApiKeyLease {
+                    env_vars: Zeroizing::new(vec![(
+                        "CURSOR_API_KEY".into(),
+                        "commercial-marker".into(),
+                    )]),
+                },
+            })
         })
     }
 }

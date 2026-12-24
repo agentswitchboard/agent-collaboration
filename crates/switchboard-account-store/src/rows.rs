@@ -1,7 +1,7 @@
 use Error::Unavailable;
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AdapterPortError as Error, CredentialClass,
-    ProfileAdminStatus, ProfileHomeKind, ProfileLabel, WeeklyQuotaFloorBps,
+    CreditUsagePolicy, ProfileAdminStatus, ProfileHomeKind, ProfileLabel, WeeklyQuotaFloorBps,
 };
 
 macro_rules! storage_tags {
@@ -28,6 +28,10 @@ storage_tags!(harness_tag, decode_harness, AccountHarnessKind,
     GrokBuild => "grok_build",
     Cursor => "cursor"
 );
+storage_tags!(credit_policy_tag, decode_credit_policy, CreditUsagePolicy,
+    Allow => "allow",
+    Disallow => "disallow"
+);
 storage_tags!(admin_tag, decode_admin, ProfileAdminStatus,
     Enabled => "enabled",
     Draining => "draining",
@@ -49,6 +53,7 @@ pub(super) struct ProfileRow {
     pub organization_id: Option<String>,
     pub workspace_id: Option<String>,
     pub admin_status: String,
+    pub credit_usage_policy: String,
     pub weekly_quota_floor_bps: Option<i64>,
     pub principal_slot_id: Option<String>,
     pub created_at: i64,
@@ -96,6 +101,7 @@ impl TryFrom<ProfileRow> for AccountProfile {
                 .map(TryInto::try_into)
                 .transpose()
                 .map_err(|_| Unavailable)?,
+            credit_usage_policy: decode_credit_policy(&row.credit_usage_policy)?,
             weekly_quota_floor_bps: row
                 .weekly_quota_floor_bps
                 .map(|raw| {

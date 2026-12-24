@@ -31,3 +31,165 @@ fn weekly_floor_requires_a_bounded_integer_or_clear() {
         )
     }
 }
+
+use super::{CliContext, HarnessAccountCommandError as Error, run_harness_account_command};
+use std::sync::Arc;
+use switchboard_account_contracts::{
+    AccountHarnessKind as Harness, AccountProfile, AccountProfileId, AccountProfileStorePort,
+    AccountRouterHookEvent, AccountRouterHookPort, AdapterPortError, CredentialClass,
+    CreditUsagePolicy, ExhaustionScope, ProfileAdminStatus, ProfileHomeKind, ProfileQuotaHealth,
+};
+use switchboard_account_controller::{AccountAdapterRegistry, AccountController, RuntimeStatus};
+use switchboard_account_store::{AccountStore, HARNESS_ACCOUNTS_DATABASE};
+
+struct NoProbes;
+impl AccountAdapterRegistry for NoProbes {
+    async fn runtime_status(&self, _: &AccountProfile) -> Result<RuntimeStatus, AdapterPortError> {
+        panic!("status started a probe")
+    }
+    async fn initial_quota(
+        &self,
+        _: &AccountProfile,
+    ) -> Result<ProfileQuotaHealth, AdapterPortError> {
+        panic!("status read live quota")
+    }
+}
+impl AccountRouterHookPort for NoProbes {
+    async fn emit(&self, _: AccountRouterHookEvent) -> Result<(), AdapterPortError> {
+        panic!("status emitted a hook")
+    }
+}
+
+async fn invoke(root: &std::path::Path, args: &[&str]) -> Result<String, Error> {
+    let mut command = vec![OsString::from("--router-root"), root.as_os_str().to_owned()];
+    command.extend(args.iter().map(OsString::from));
+    let mut stdout = Vec::new();
+    let clock =
+        router_clock::ManualClock::new(chrono::DateTime::from_timestamp_millis(100).unwrap());
+    let context = CliContext::new(vec![("HOME".into(), root.to_str().unwrap().to_owned())]);
+    run_harness_account_command(
+        super::parse(command)?,
+        &context,
+        &mut stdout,
+        Arc::new(clock),
+    )
+    .await?;
+    Ok(String::from_utf8(stdout).unwrap())
+}
+
+#[tokio::test]
+async fn policy_commands_update_all_harnesses_across_store_handles_and_keep_codex_scoped() {
+    use codex_router_host::ProviderSessionAccountPinStore;
+    use switchboard_session_store::ProviderOperationStore;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let store = AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
+        .await
+        .unwrap();
+    let identity = String::from(AccountProfileId::new_v7(1, [99; 10]));
+    let owner: switchboard_account_contracts::PersonId = identity.parse().unwrap();
+    let sessions = ProviderOperationStore::open(&root.join("sessions.sqlite"))
+        .await
+        .unwrap();
+    let pins = ProviderSessionAccountPinStore::new(
+        Arc::new(tokio::sync::Mutex::new(sessions)),
+        identity.clone().try_into().unwrap(),
+        identity.parse().unwrap(),
+    );
+    let clock =
+        router_clock::ManualClock::new(chrono::DateTime::from_timestamp_millis(100).unwrap());
+    let ctrl = AccountController::new(
+        Arc::new(clock),
+        || panic!("status requested entropy"),
+        store,
+        pins,
+        NoProbes,
+        NoProbes,
+        1000,
+    );
+    for (seed, harness) in [
+        (1, Harness::Codex),
+        (2, Harness::Claude),
+        (3, Harness::Antigravity),
+        (4, Harness::GrokBuild),
+        (5, Harness::Cursor),
+    ] {
+        let profile_id = AccountProfileId::new_v7(1, [seed; 10]);
+        let id = String::from(profile_id);
+        let scope = ExhaustionScope {
+            harness,
+            machine_id: identity.parse().unwrap(),
+            eligibility: CredentialClass::Personal {
+                owner_person_id: owner.clone(),
+            },
+        };
+        ctrl.store()
+            .save_profile(&AccountProfile {
+                profile_id,
+                harness,
+                label: format!("profile-{seed}").try_into().unwrap(),
+                credential: scope.eligibility.clone(),
+                home: ProfileHomeKind::ManagedIsolated,
+                admin_status: ProfileAdminStatus::Enabled,
+                credit_usage_policy: CreditUsagePolicy::Disallow,
+                weekly_quota_floor_bps: None,
+                principal_slot_id: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        for (value, expected) in [
+            ("allow", CreditUsagePolicy::Allow),
+            ("disallow", CreditUsagePolicy::Disallow),
+        ] {
+            let out = invoke(root, &["credit-policy", &id, value, "--json"])
+                .await
+                .unwrap();
+            let row: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(row["harness"], format!("{harness:?}"));
+            assert_eq!(row["credit_usage_policy"], value);
+            assert_eq!(row["profile_id"], id);
+            let status = ctrl
+                .pool_status_snapshot(&scope, &owner, None)
+                .await
+                .unwrap();
+            assert_eq!(status.profiles[0].credit_policy, expected);
+            let text = invoke(root, &["credit-policy", &id, value]).await.unwrap();
+            assert!(text.contains(&format!("harness={harness:?}")));
+            assert!(text.contains(&format!("credit_usage_policy={value}")));
+        }
+        let result = invoke(root, &["floor", &id, "1500", "--json"]).await;
+        if harness == Harness::Cursor {
+            assert!(matches!(result, Err(Error::CursorFloorUnsupported)));
+            assert!(
+                ctrl.store()
+                    .load_profile(profile_id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .weekly_quota_floor_bps
+                    .is_none()
+            );
+        } else {
+            let row: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
+            assert_eq!(row["weekly_quota_floor_bps"], 1500);
+            assert_eq!(row["harness"], format!("{harness:?}"));
+        }
+        for clear in ["0", "clear"] {
+            invoke(root, &["floor", &id, clear]).await.unwrap();
+        }
+        assert!(matches!(
+            invoke(root, &["credit-policy", &id, "yes"]).await,
+            Err(Error::Arguments(_))
+        ));
+        if harness == Harness::Claude {
+            for action in ["status", "login", "disable", "enable", "drain", "retire"] {
+                assert!(matches!(
+                    invoke(root, &["codex", action, "--profile", &id]).await,
+                    Err(Error::UnknownProfile)
+                ));
+            }
+        }
+    }
+}

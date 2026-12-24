@@ -21,6 +21,7 @@ fn profile() -> AccountProfile {
         },
         admin_status: ProfileAdminStatus::Enabled,
         principal_slot_id: None,
+        credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
         weekly_quota_floor_bps: None,
         created_at_ms: 1,
         updated_at_ms: 1,
@@ -333,4 +334,98 @@ async fn pruning_only_removes_observations_strictly_before_cutoff() {
             .collect::<Vec<_>>(),
         [3, 4]
     );
+}
+
+#[tokio::test]
+async fn credit_policy_default_and_invalid_tags_are_decided_on_read() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    use switchboard_account_contracts::{AdapterPortError::Unavailable, CreditUsagePolicy};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(HARNESS_ACCOUNTS_DATABASE);
+    let store = AccountStore::open(&path).await.unwrap();
+    let mut db = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    let row = profile();
+    let key = String::from(row.profile_id);
+    sqlx::query("INSERT INTO account_profiles (id,harness,label,home_kind,credential_class,owner_person_id,admin_status,created_at,updated_at)
+VALUES (?,'codex','fixture','managed_isolated','personal',?,'enabled',1,1)")
+.bind(&key).bind(String::from(AccountProfileId::new_v7(1,[3;10]))).execute(&mut db).await.unwrap();
+    assert_eq!(
+        store
+            .load_profile(row.profile_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .credit_usage_policy,
+        CreditUsagePolicy::Disallow
+    );
+    store.close().await.unwrap();
+    let reopened = AccountStore::open(&path).await.unwrap();
+    assert_eq!(
+        reopened
+            .load_profile(row.profile_id)
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(&row)
+    );
+    for bad in ["bogus", "Allow", " allow", ""] {
+        sqlx::query("UPDATE account_profiles SET credit_usage_policy=? WHERE id=?")
+            .bind(bad)
+            .bind(&key)
+            .execute(&mut db)
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened.load_profile(row.profile_id).await,
+            Err(Unavailable)
+        );
+        assert_eq!(reopened.list_profiles(row.harness).await, Err(Unavailable));
+    }
+}
+
+#[tokio::test]
+async fn targeted_policy_write_checks_time_but_newer_full_save_replaces_policy() {
+    use switchboard_account_contracts::{
+        AdapterPortError::Unavailable,
+        CreditUsagePolicy::{Allow, Disallow},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(HARNESS_ACCOUNTS_DATABASE);
+    let store = AccountStore::open(&path).await.unwrap();
+    let mut row = profile();
+    row.weekly_quota_floor_bps = Some(1200.try_into().unwrap());
+    row.updated_at_ms = 5;
+    row.credit_usage_policy = Allow;
+    let id = row.profile_id;
+    store.save_profile(&row).await.unwrap();
+    assert_eq!(store.load_profile(id).await.unwrap().as_ref(), Some(&row));
+    assert_eq!(
+        store.set_credit_usage_policy(id, Disallow, 4).await,
+        Err(Unavailable)
+    );
+    assert_eq!(
+        store
+            .set_credit_usage_policy(AccountProfileId::new_v7(7, [7; 10]), Disallow, 6)
+            .await,
+        Err(Unavailable)
+    );
+    assert_eq!(store.load_profile(id).await.unwrap().as_ref(), Some(&row));
+    store
+        .set_credit_usage_policy(id, Disallow, 5)
+        .await
+        .unwrap();
+    row.credit_usage_policy = Disallow;
+    assert_eq!(store.load_profile(id).await.unwrap().as_ref(), Some(&row));
+    let mut stale = row.clone();
+    store.set_credit_usage_policy(id, Allow, 6).await.unwrap();
+    row.credit_usage_policy = Allow;
+    row.updated_at_ms = 6;
+    store.close().await.unwrap();
+    let store = AccountStore::open(&path).await.unwrap();
+    assert_eq!(store.load_profile(id).await.unwrap().as_ref(), Some(&row));
+    stale.updated_at_ms = 7;
+    store.save_profile(&stale).await.unwrap();
+    assert_eq!(store.load_profile(id).await.unwrap(), Some(stale));
 }

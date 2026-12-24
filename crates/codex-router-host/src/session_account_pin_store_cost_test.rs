@@ -31,7 +31,7 @@ const CENTRAL_TARGET: &str = "SELECT target_service_id,target_endpoint_id,target
              WHERE central_session_id = ? AND registration_phase = 'registered'"; // delegate_parent.rs session_target_by_central_id
 const LOAD_PROFILE: &str =
     "SELECT id, harness, label, home_kind, credential_class, owner_person_id,
-                    organization_id, workspace_id, admin_status, weekly_quota_floor_bps,
+                    organization_id, workspace_id, admin_status, weekly_quota_floor_bps, credit_usage_policy,
                     principal_slot_id, created_at, updated_at
              FROM account_profiles WHERE id=?"; // switchboard-account-store profiles.rs
 
@@ -140,6 +140,7 @@ async fn seeded(rows: u32) -> Seeded {
                     },
                     admin_status: ProfileAdminStatus::Enabled,
                     home: ProfileHomeKind::ManagedIsolated,
+                    credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
                     weekly_quota_floor_bps: None,
                     created_at_ms: 1,
                     updated_at_ms: 1,

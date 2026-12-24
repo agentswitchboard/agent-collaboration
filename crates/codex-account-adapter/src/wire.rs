@@ -3,8 +3,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha512};
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfileId, AuthProbeResult, BucketQuotaHealth, CeremonyId,
-    LocalPrincipalDigest, OnboardingChallenge, PrincipalSlotId, ProfileQuotaHealth, QuotaWindow,
-    RateLimitReachedType,
+    CreditBalance, CreditsSummary, LocalPrincipalDigest, OnboardingChallenge, PrincipalSlotId,
+    ProfileQuotaHealth, QuotaWindow, RateLimitReachedType,
 };
 use vendor_protocol::codex::{
     self, Account, AccountLoginCompletedNotification, AccountRateLimitsUpdatedNotification,
@@ -224,8 +224,10 @@ fn map_snapshot(
         .rate_limit_reached_type
         .flatten()
         .map(|kind| match kind {
-            codex::RateLimitReachedType::RateLimitReached
-            | codex::RateLimitReachedType::WorkspaceOwnerUsageLimitReached
+            codex::RateLimitReachedType::RateLimitReached => {
+                RateLimitReachedType::OrdinaryQuotaReached
+            }
+            codex::RateLimitReachedType::WorkspaceOwnerUsageLimitReached
             | codex::RateLimitReachedType::WorkspaceMemberUsageLimitReached => {
                 RateLimitReachedType::AccountQuota
             }
@@ -234,12 +236,30 @@ fn map_snapshot(
                 RateLimitReachedType::SpendLimit
             }
         });
+    let credits_availability = limits.credits.flatten().map(|credits| {
+        if credits.unlimited {
+            return CreditsSummary::Unlimited;
+        }
+        if !credits.has_credits {
+            return CreditsSummary::None;
+        }
+        match credits.balance.flatten() {
+            None => CreditsSummary::AvailableUnknownBalance,
+            Some(raw) => match CreditBalance::new(raw) {
+                Ok(balance) if balance.is_positive() => CreditsSummary::Limited { balance },
+                _ => CreditsSummary::None,
+            },
+        }
+    });
     Ok(ProfileQuotaHealth {
         observed_at_ms,
         windows,
         rate_limit_reached_type,
         spend_control_reached: limits.spend_control_reached.flatten(),
-        credits_unlimited: limits.credits.flatten().map(|c| c.unlimited),
+        credits_unlimited: credits_availability
+            .as_ref()
+            .map(|c| *c == CreditsSummary::Unlimited),
+        credits_availability,
         ..Default::default()
     })
 }
