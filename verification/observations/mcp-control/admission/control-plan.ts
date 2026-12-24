@@ -28,6 +28,7 @@ import {
   reloadContinuityProblem,
 } from "./continuation-record.ts";
 import {
+  checkSchemaFeatures,
   extractLockedNames,
   extractSessionUpdates,
   inventoryDefects,
@@ -731,6 +732,7 @@ function checkInventory(plan: ControlPlan): void {
   );
   if (version !== inventory.schemaVersion)
     throw new Error(`Cargo.lock locks ${inventory.schemaCrate} ${version ?? "nothing"}`);
+  checkSchemaFeatures(inventory, readFileSync(join(plan.repository, "Cargo.toml"), "utf8"));
   const source =
     plan.schemaSource ?? registrySource(inventory.schemaCrate, inventory.schemaVersion);
   const v1 = join(source, "src", "v1");

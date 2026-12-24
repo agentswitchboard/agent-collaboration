@@ -68,6 +68,7 @@ impl SessionCommandRuntime {
 
 /// The command owner, with its title publisher and turn-end and agent-output watches running
 /// until it stops or the Host shuts down.
+#[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn compose_session_commands(inputs: CommandInputs) -> SessionCommandRuntime {
     compose_for_owner(inputs, None)

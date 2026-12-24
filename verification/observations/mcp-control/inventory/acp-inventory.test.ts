@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  checkSchemaFeatures,
   extractLockedNames,
   extractSessionUpdates,
   inventoryDefects,
@@ -23,10 +24,25 @@ const lockedFromInventory = (rows: AcpInventory["rows"]): LockedName[] =>
     row.kind === "extension" ? [] : [{ name: row.name, kind: row.kind, gate: row.gate }],
   );
 
-test("the inventory is keyed to the schema version this workspace locks", () => {
+test("the inventory matches the workspace schema version and features", () => {
   const cargoLock = readFileSync(join(repository, "Cargo.lock"), "utf8");
   assert.equal(lockedSchemaVersion(cargoLock, inventory.schemaCrate), inventory.schemaVersion);
+  checkSchemaFeatures(inventory, readFileSync(join(repository, "Cargo.toml"), "utf8"));
   assert.deepEqual(inventoryDefects(inventory), []);
+});
+
+test("the schema dependency alone determines the enabled features, independent of order", () => {
+  const manifest = [
+    "[workspace.dependencies]",
+    'agent-client-protocol = { features = ["unrelated"] }',
+    'agent-client-protocol-schema = { features = ["second", "first"] }',
+  ].join("\n");
+  checkSchemaFeatures({ ...inventory, enabledFeatures: ["first", "second"] }, manifest);
+  for (const enabledFeatures of [[], ["first"], ["first", "second", "unrelated"]])
+    assert.throws(
+      () => checkSchemaFeatures({ ...inventory, enabledFeatures }, manifest),
+      /Cargo.toml enables/,
+    );
 });
 
 test("an added, removed or re-gated locked member fails coverage", () => {
@@ -59,11 +75,11 @@ test("a guessed positive, a proof without a claim and an unoffered tool are defe
   const ungated: AcpInventory = {
     ...inventory,
     rows: inventory.rows.map((row) =>
-      row.name === "session/fork" ? { ...row, disposition: "represented" } : row,
+      row.name === "providers/list" ? { ...row, disposition: "represented" } : row,
     ),
   };
   assert.deepEqual(inventoryDefects(ungated), [
-    "session/fork: compile gate and disposition disagree",
+    "providers/list: compile gate and disposition disagree",
   ]);
   const offered = inventory.rows
     .flatMap((row) => row.tools)

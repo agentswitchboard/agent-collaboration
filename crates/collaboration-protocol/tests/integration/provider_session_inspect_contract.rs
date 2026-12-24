@@ -6,9 +6,9 @@ fn provider_inspect_preserves_capability_auth_and_advertised_values() {
     let target = json!({"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"claude-local"},"sessionId":"provider-session"});
     let request = json!({"target":target});
     let _: ProviderSessionInspectRequest = serde_json::from_value(request).expect("request");
-    let result = json!({
+    let mut result = json!({
         "target":target,"state":"idle","history":"historyUnavailable",
-        "capabilities":{"load":true,"resume":true,"close":true,"list":true,"steer":false,
+        "capabilities":{"load":true,"resume":true,"close":true,"list":true,"fork":true,"steer":false,
             "queue":{"kind":"router","canCancel":true},"modes":true,"configOptions":true,
             "elicitation":true,"usage":false,"promptContent":{"image":false,"audio":false,"embeddedContext":false},
             "authStatus":{"kind":"apiKey","label":"API key"}},
@@ -20,4 +20,13 @@ fn provider_inspect_preserves_capability_auth_and_advertised_values() {
     let decoded: ProviderSessionInspectResult =
         serde_json::from_value(result.clone()).expect("inspect result");
     assert_eq!(serde_json::to_value(decoded).expect("round trip"), result);
+
+    result["capabilities"]
+        .as_object_mut()
+        .expect("capability report")
+        .remove("fork")
+        .expect("fixture has a fork capability");
+    let without_fork: ProviderSessionInspectResult =
+        serde_json::from_value(result).expect("inspect result without fork");
+    assert!(!without_fork.capabilities.fork);
 }

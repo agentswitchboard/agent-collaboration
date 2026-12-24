@@ -2,7 +2,7 @@
   "schemaCrate": "agent-client-protocol-schema",
   "schemaVersion": "1.9.1",
   "protocol": "v1",
-  "enabledFeatures": [],
+  "enabledFeatures": ["unstable_session_fork"],
   "dispositions": {
     "qualified": "First-PR representation with a deciding lifecycle case; claimed only when that case passes on the declared target, currently the controlled peer. Actual provider profiles still require F3.",
     "represented": "An existing MCP tool or observation represents it, but the first PR does not qualify it.",
@@ -151,10 +151,10 @@
       "kind": "method",
       "direction": "clientToAgent",
       "gate": "unstable_session_fork",
-      "disposition": "compileGated",
-      "tools": [],
+      "disposition": "represented",
+      "tools": ["session_command_submit"],
       "proof": null,
-      "note": ""
+      "note": "A session command requests the fork and the Host registers the new session. Each provider needs a successful live case before we claim support."
     },
     {
       "name": "session/resume",

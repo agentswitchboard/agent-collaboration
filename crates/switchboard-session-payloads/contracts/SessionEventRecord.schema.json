@@ -203,9 +203,7 @@
             "compactUnsupported",
             "closeRefused",
             "sessionEnded",
-            "sessionArchived",
-            "sideChatUnsupported",
-            "sideChatBusy"
+            "sessionArchived"
           ],
           "type": "string"
         },
