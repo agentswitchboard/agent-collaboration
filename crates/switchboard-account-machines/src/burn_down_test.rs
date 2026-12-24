@@ -112,6 +112,39 @@ fn mixed_refusals_preserve_the_untimed_block() {
     }
 }
 
+/// The same window reported used up twice, once without its reset: whichever comes
+/// first, the block has no end. Reported with its reset both times, it has one.
+#[test]
+fn a_dated_report_never_dates_an_undated_block_of_the_same_window() {
+    use switchboard_account_contracts::QuotaUpdateKind;
+    let refusal = Some(RateLimitReachedType::ShortWindow);
+    for limit in [refusal, None] {
+        let report = |resets_at_ms| ProfileQuotaHealth {
+            ordinary_usage_allowed: limit.map(|_| false),
+            rate_limit_reached_type: limit,
+            windows: vec![QuotaWindow::from_minutes(300, 100, resets_at_ms).unwrap()],
+            ..Default::default()
+        };
+        let merged = |first, second| {
+            crate::merge_quota_health(
+                Some(&report(first)),
+                &report(second),
+                QuotaUpdateKind::SparseIncremental,
+            )
+            .0
+        };
+        for (first, second) in [(None, Some(20)), (Some(20), None)] {
+            let quota = merged(first, second);
+            for now_ms in [19, 20, 21, i64::MAX] {
+                assert!(rate_only_capacity(&quota, now_ms).is_err(), "{quota:?}");
+            }
+        }
+        let dated = merged(Some(10), Some(20));
+        assert!(rate_only_capacity(&dated, 19).is_err());
+        assert!(rate_only_capacity(&dated, 20).is_ok());
+    }
+}
+
 #[test]
 fn rate_only_deadlines_release_at_the_exact_injected_millisecond() {
     campaign(

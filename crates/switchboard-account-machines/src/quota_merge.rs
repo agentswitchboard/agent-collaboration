@@ -87,6 +87,10 @@ pub fn merge_quota_health(
                 *window = *previous;
                 refresh = true;
             }
+            // A later report's reset is its own: it never dates an undated block.
+            Some(window) if previous.exhausted() && previous.resets_at_ms.is_none() => {
+                *window = *previous;
+            }
             None if sparse || previous.exhausted() => merged.windows.push(*previous),
             Some(_) | None => {}
         }

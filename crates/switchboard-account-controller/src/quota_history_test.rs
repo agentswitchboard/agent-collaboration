@@ -7,8 +7,8 @@ use reach_test_support::ReachTracker;
 use std::time::Duration;
 use switchboard_account_contracts::{BucketQuotaHealth, RateLimitReachedType as Limit};
 
-/// What a Claude worker reports for a used-up window that resets at `at`.
-fn windowed(minutes: u32, at: i64) -> ProfileQuotaHealth {
+/// What a Claude worker reports for a used-up window, with its reset if named.
+fn windowed(minutes: u32, at: impl Into<Option<i64>>) -> ProfileQuotaHealth {
     ProfileQuotaHealth {
         ordinary_usage_allowed: Some(false),
         spend_control_reached: Some(false),
@@ -17,7 +17,7 @@ fn windowed(minutes: u32, at: i64) -> ProfileQuotaHealth {
         } else {
             Limit::WeeklyWindow
         }),
-        windows: vec![QuotaWindow::from_minutes(minutes, 100, Some(at)).unwrap()],
+        windows: vec![QuotaWindow::from_minutes(minutes, 100, at.into()).unwrap()],
         ..Default::default()
     }
 }
@@ -128,9 +128,13 @@ async fn a_windowless_refusal_after_an_expired_window_ends_at_its_own_deadline()
 #[tokio::test]
 async fn overlapping_dated_refusals_end_with_the_later_one_in_either_order() {
     for (window_at, deadline) in [(3_000, 6_000), (6_000, 3_000)] {
-        for window_first in [true, false] {
+        for (overage, window_first) in [(false, true), (false, false), (true, true), (true, false)]
+        {
             let h = History::new().await;
-            let mut reports = [windowed(300, window_at), windowless(false, Some(deadline))];
+            let mut reports = [
+                windowed(300, window_at),
+                windowless(overage, Some(deadline)),
+            ];
             if !window_first {
                 reports.reverse();
             }
@@ -174,6 +178,25 @@ async fn an_undated_refusal_outlasts_every_dated_one_until_a_full_healthy_read()
     }
 }
 
+/// A five-hour rejection that names no reset, then the same rejection naming one:
+/// the first is not explained by the second, so only a full healthy read ends it.
+#[tokio::test]
+async fn a_window_refused_without_a_reset_is_not_dated_by_a_later_report() {
+    let h = History::new().await;
+    h.observe(windowed(300, None), Kind::SparseIncremental)
+        .await;
+    h.observe(windowed(300, 60_000), Kind::SparseIncremental)
+        .await;
+    for at in [59_999, 60_000, 60_001] {
+        h.advance_to(at);
+        assert!(!h.admits(None).await, "at {at}");
+    }
+    h.observe(healthy(), Kind::SparseIncremental).await;
+    assert!(!h.admits(None).await);
+    h.observe(healthy(), Kind::AuthoritativeFull).await;
+    assert!(h.admits(None).await);
+}
+
 /// Each cause on its own: the resets of the two windows, the account's deadline,
 /// the model's reset, and whether an undated refusal stands.
 #[derive(Default, Debug)]
@@ -182,6 +205,9 @@ struct Oracle {
     account: Option<i64>,
     model: Option<i64>,
     undated: bool,
+    /// Windows refused without a reset, and those dated again afterwards.
+    undated_windows: [bool; 2],
+    redated_windows: [bool; 2],
 }
 impl Oracle {
     fn account_end(&self) -> Option<i64> {
@@ -192,7 +218,9 @@ impl Oracle {
             .flatten()
     }
     fn blocks(&self, now: i64) -> bool {
-        self.undated || self.account_end().is_some_and(|end| now < end)
+        self.undated
+            || self.undated_windows.contains(&true)
+            || self.account_end().is_some_and(|end| now < end)
     }
 }
 
@@ -209,6 +237,8 @@ fn refusal_histories_end_exactly_when_their_last_cause_does() {
         "open at the last end",
         "window and deadline together",
         "undated outlasts dated",
+        "undated window",
+        "undated window outlasts its own later reset",
         "model blocked alone",
     ]);
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -229,7 +259,7 @@ async fn history(case: &hegel::TestCase, reach: &mut ReachTracker) {
             |case: &hegel::TestCase| case.draw(gs::integers::<i64>().min_value(1).max_value(5_000));
         let now = h.now();
         let mut event = None;
-        match case.draw(gs::integers::<u8>().max_value(8)) {
+        match case.draw(gs::integers::<u8>().max_value(9)) {
             0 | 1 => {
                 let weekly = case.draw(gs::booleans());
                 let at = now + ahead(case);
@@ -238,7 +268,9 @@ async fn history(case: &hegel::TestCase, reach: &mut ReachTracker) {
                     Kind::SparseIncremental,
                 )
                 .await;
-                oracle.windows[usize::from(weekly)] = Some(at);
+                let window = usize::from(weekly);
+                oracle.windows[window] = Some(at);
+                oracle.redated_windows[window] = oracle.undated_windows[window];
                 event = Some("window");
             }
             2 | 3 => {
@@ -259,6 +291,16 @@ async fn history(case: &hegel::TestCase, reach: &mut ReachTracker) {
                 .await;
                 oracle.undated = true;
                 event = Some("undated");
+            }
+            9 => {
+                let weekly = case.draw(gs::booleans());
+                h.observe(
+                    windowed(if weekly { 10_080 } else { 300 }, None),
+                    Kind::SparseIncremental,
+                )
+                .await;
+                oracle.undated_windows[usize::from(weekly)] = true;
+                event = Some("undated window");
             }
             5 => {
                 let at = now + ahead(case);
@@ -295,7 +337,9 @@ async fn history(case: &hegel::TestCase, reach: &mut ReachTracker) {
         check(&h, &oracle, reach).await;
         if oracle.undated {
             reach.mark("undated outlasts dated");
-        } else {
+        } else if oracle.redated_windows.contains(&true) {
+            reach.mark("undated window outlasts its own later reset");
+        } else if !oracle.undated_windows.contains(&true) {
             reach.mark("open at the last end");
             if oracle.account.is_some() && oracle.windows.iter().any(Option::is_some) {
                 reach.mark("window and deadline together");
