@@ -40,6 +40,50 @@ if [[ "$(uname -s)" != Darwin ]]; then
 fi
 
 readonly DEVELOPER_ID_TEAM="974QD84WVC"
+readonly lockf=/usr/bin/lockf
+
+# Keep the lock file in place. All waiters must lock the same inode, even
+# after an interrupted launch. Closing descriptor 9 releases our lock.
+profile_locked=false
+lock_profile() {
+  if [[ -x "$lockf" ]] && { exec 9>>"$1/.debug-signing-lock"; } 2>/dev/null; then
+    if "$lockf" 9; then
+      profile_locked=true
+    else
+      exec 9>&-
+    fi
+  fi
+}
+
+unlock_profile() {
+  if [[ "$profile_locked" == true ]]; then
+    exec 9>&-
+    profile_locked=false
+  fi
+}
+
+# The EXIT trap also runs after a refusal deep inside a sweep. Keep the
+# paths here so the trap still knows which files belong to this launch.
+signed_copy=""
+sweep_listing=""
+sweep_verified=""
+remove_private_copy() {
+  if [[ -n "$signed_copy" ]]; then
+    rm -f -- "$signed_copy"
+    signed_copy=""
+  fi
+}
+
+cleanup_signing_files() {
+  remove_private_copy
+  if [[ -n "$sweep_listing" ]]; then rm -f -- "$sweep_listing"; fi
+  if [[ -n "$sweep_verified" ]]; then rm -f -- "$sweep_verified"; fi
+}
+
+trap cleanup_signing_files EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 debug_identifier_for() {
   case "$(basename "$1")" in
@@ -90,6 +134,17 @@ sign_with_debug_identity() {
     return 0
   fi
 
+  # SIGKILL can leave a partial copy. Without the lock another signer
+  # might still be using it, so only clean up under the profile lock.
+  if [[ "$profile_locked" == true ]]; then
+    local leftover
+    for leftover in "${executable}".signing.??????; do
+      if [[ -f "$leftover" && ! -L "$leftover" ]]; then
+        rm -f -- "$leftover"
+      fi
+    done
+  fi
+
   # Drain the listing under pipefail; selecting an identity must not break
   # later security writes or hide a failure after the first match.
   signing_identity="$(
@@ -105,31 +160,30 @@ sign_with_debug_identity() {
   # test). Re-signing the file in place while another launch is executing it
   # invalidates that process's code signature and macOS kills it (SIGKILL,
   # no output). Sign a private copy instead and rename it over the original:
-  # the rename is atomic, a process already running keeps the old file, and
-  # concurrent signers each install a complete signed file.
-  # Any failure (no space for the copy, codesign, the rename) removes the copy
-  # and leaves the original in place, which then runs linker-signed.
-  local signed_copy
-  if ! signed_copy="$(mktemp "${executable}.signing.XXXXXX" 2>&1)"; then
-    warn_unsigned "${executable}" "could not create a private copy: ${signed_copy}"
+  # the rename is atomic and a process already running keeps the old file.
+  # cp clones where supported and otherwise copies the bytes. A failure
+  # leaves the original in place. Only GitHub Actions may run it unsigned.
+  if ! signed_copy="$(mktemp "${executable}.signing.XXXXXX")"; then
+    warn_unsigned "${executable}" "could not create a private copy"
     return 0
   fi
-  if ! signing_output="$(cp -p "${executable}" "${signed_copy}" 2>&1)"; then
-    rm -f "${signed_copy}"
+  if ! signing_output="$(cp -cp "${executable}" "${signed_copy}" 2>&1)"; then
+    remove_private_copy
     warn_unsigned "${executable}" "could not copy for signing: ${signing_output}"
     return 0
   fi
   # Debug builds skip Apple's timestamp server so signing works offline.
   if ! signing_output="$(codesign --force --sign "${signing_identity}" --identifier "${debug_identifier}" --options runtime,hard,kill --timestamp=none "${signed_copy}" 2>&1)" ||
      ! has_debug_identity "${signed_copy}" "${debug_identifier}"; then
-    rm -f "${signed_copy}"
+    remove_private_copy
     warn_unsigned "${executable}" "codesign failed: ${signing_output}"
     return 0
   fi
   if ! signing_output="$(mv -f "${signed_copy}" "${executable}" 2>&1)"; then
-    rm -f "${signed_copy}"
+    remove_private_copy
     warn_unsigned "${executable}" "could not install the signed copy: ${signing_output}"
   fi
+  signed_copy=""
 }
 
 # Bin targets sit directly in the profile directory; test binaries in its
@@ -156,46 +210,76 @@ file_identity() {
   fi
 }
 
-# Sign every executable at the top of the profile directory, so a test that
-# launches CARGO_BIN_EXE_<name> directly, or a copy of it, starts a signed
-# build. A list of files already verified (path, inode, change time) keeps
-# repeated launches (nextest runs each test binary many times) to a stat per
-# file; any file not on the list as it is now is checked and signed.
-sign_profile_bins() {
-  local profile_directory="$1"
-  # Optional: the executable about to run, checked against the same list.
-  local requested="${2:-}"
-  local verified="${profile_directory}/.debug-signing-verified"
-  local candidate identity
-  # Globals, so the EXIT trap can still see them after a refusal exits. The
-  # trap is installed before either file exists, so no failure path leaks one.
-  sweep_listing=""
-  sweep_verified=""
-  trap 'rm -f ${sweep_listing:+"$sweep_listing"} ${sweep_verified:+"$sweep_verified"}' EXIT
-  if ! sweep_listing="$(mktemp "${verified}.listing.XXXXXX" 2>&1)"; then
-    sweep_listing=""
-    warn_unsigned "${profile_directory}" "could not create sweep files"
-    return 0
-  fi
-  if ! sweep_verified="$(mktemp "${verified}.next.XXXXXX" 2>&1)"; then
-    sweep_verified=""
-    warn_unsigned "${profile_directory}" "could not create sweep files"
-    return 0
-  fi
+list_profile_programs() {
+  local profile_directory="$1" requested="$2"
   # Enumerate into a file so a failed or partial scan is a refusal, not a
   # silently shorter list.
   if ! find "${profile_directory}" -maxdepth 1 -type f -perm -u+x ! -name '*.dylib' ! -name '*.signing.*' -print0 > "${sweep_listing}"; then
-    warn_unsigned "${profile_directory}" "could not list its executables"
-    return 0
+    return 1
   fi
   # The executable about to run is always checked, whatever its name or kind:
-  # the scan above skips symlinks and some names, and a duplicate check of a
-  # listed file costs only a line in the verified list.
-  if [[ -n "${requested}" ]]; then
-    printf '%s\0' "${requested}" >> "${sweep_listing}"
+  # the scan above skips symlinks and some names.
+  printf '%s\0' "${requested}" >> "${sweep_listing}"
+}
+
+profile_is_verified() {
+  local verified="$1" candidate identity
+  [[ -f "$verified" ]] || return 1
+  while IFS= read -r -d '' candidate; do
+    identity="$(file_identity "$candidate")" || return 1
+    grep -Fqx -- "runtime-hard-kill:$identity $candidate" "$verified" || return 1
+  done < "$sweep_listing"
+}
+
+# A sweep lists only the requested test or example alongside the profile bins.
+# Keep other programs' recorded identities until their next launch checks them.
+# The first slash starts the absolute path, even when stat's time contains spaces.
+keep_unlisted_programs() {
+  local verified="$1" entry
+  [[ -f "$verified" ]] || return 0
+  LC_ALL=C tr '\0' '\n' < "$sweep_listing" |
+    LC_ALL=C awk '
+      FILENAME == "-" { seen[$0] = 1; next }
+      index($0, "/") {
+        path = substr($0, index($0, "/"))
+        if (!seen[path]++) print
+      }
+    ' - "$verified" |
+    while IFS= read -r entry; do
+      if [[ -f "/${entry#*/}" ]]; then
+        printf '%s\n' "$entry"
+      fi
+    done >> "$sweep_verified"
+}
+
+sign_profile_bins() {
+  local profile_directory="$1" requested="$2"
+  local verified="${profile_directory}/.debug-signing-verified"
+  local candidate identity pass
+  if ! sweep_listing="$(mktemp "${verified}.listing.XXXXXX")" ||
+     ! sweep_verified="$(mktemp "${verified}.next.XXXXXX")"; then
+    warn_unsigned "${profile_directory}" "could not create sweep files"
+    return 0
   fi
+  # An unchanged launch never waits for a signer or replaces its list.
+  # Another launch may have finished signing while we waited. Start again
+  # with the current directory contents and the latest verified identities.
+  for pass in initial recheck; do
+    if [[ "$pass" == recheck ]]; then lock_profile "$profile_directory"; fi
+    if ! list_profile_programs "$profile_directory" "$requested"; then
+      warn_unsigned "$profile_directory" "could not list its executables"
+      return 0
+    fi
+    if profile_is_verified "$verified"; then
+      return 0
+    fi
+  done
   while IFS= read -r -d '' candidate; do
     identity="runtime-hard-kill:$(file_identity "${candidate}")"
+    # Only the explicitly requested program can also appear in the scan.
+    if [[ "$candidate" == "$requested" ]] && grep -Fqx -- "${identity} ${candidate}" "${sweep_verified}"; then
+      continue
+    fi
     if [[ -f "${verified}" ]] && grep -Fqx -- "${identity} ${candidate}" "${verified}"; then
       echo "${identity} ${candidate}" >> "${sweep_verified}"
       continue
@@ -205,15 +289,17 @@ sign_profile_bins() {
       echo "runtime-hard-kill:$(file_identity "${candidate}") ${candidate}" >> "${sweep_verified}"
     fi
   done < "${sweep_listing}"
+  keep_unlisted_programs "$verified"
   mv -f "${sweep_verified}" "${verified}"
-  rm -f "${sweep_listing}"
-  trap - EXIT
+  sweep_verified=""
 }
 
 if [[ "${1:-}" == "--sign-only" ]]; then
   shift
   for executable in "$@"; do
+    lock_profile "$(profile_directory_for "$executable")"
     sign_with_debug_identity "${executable}" "$(debug_identifier_for "${executable}")"
+    unlock_profile
   done
   exit 0
 fi
@@ -223,4 +309,7 @@ shift
 # The sweep also checks (and signs) the executable itself, so an unchanged
 # build costs a stat, not a full signature verification, on every launch.
 sign_profile_bins "$(profile_directory_for "${executable}")" "$(cd "$(dirname "${executable}")" && pwd)/$(basename "${executable}")"
+cleanup_signing_files
+unlock_profile
+trap - EXIT HUP INT TERM
 exec "${executable}" "$@"
