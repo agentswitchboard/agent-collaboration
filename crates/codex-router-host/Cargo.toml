@@ -7,10 +7,15 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-harness-work-observation = ["acp-client-runtime/harness-work-observation"]
+harness-work-observation = [
+    "acp-client-runtime/harness-work-observation",
+    "switchboard-harness-controller/harness-work-observation",
+    "switchboard-harness-shared-mechanics/harness-work-observation",
+]
 # Scenario tests only (design note §11.8): the terminal-write named point and
 # the FIFO's retry delay. Enabled only from this crate's own dev-dependencies.
 test-support = [
+    "switchboard-harness-controller/test-support",
     "harness-work-observation",
     "acp-client-runtime/test-observation",
     "switchboard-session-events/test-support",
@@ -31,6 +36,8 @@ keychain-test-support = [
 workspace = true
 
 [dependencies]
+switchboard-harness-controller.workspace = true
+switchboard-harness-shared-mechanics.workspace = true
 codex-account-adapter.workspace = true
 claude-account-adapter.workspace = true
 antigravity-account-adapter.workspace = true
@@ -104,6 +111,9 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+switchboard-harness-controller = { workspace = true, features = ["test-support"] }
+turmoil = { version = "=0.7.2", features = ["unstable-barriers"] }
+switchboard-harness-contracts = { workspace = true, features = ["test-support"] }
 switchboard-account-machines.workspace = true
 zeroize.workspace = true
 switchboard-credential-custody = { workspace = true, features = ["keychain-test-guard"] }
@@ -117,7 +127,6 @@ switchboard-outbound-tls.workspace = true
 approval-request-protocol.workspace = true
 switchboard-approval-custody = { workspace = true, features = ["test-support"] }
 central-link-protocol.workspace = true
-switchboard-harness-contracts.workspace = true
 fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.156" }
 workspace-ids.workspace = true
 switchboard-session-registration = { workspace = true, features = ["test-support"] }

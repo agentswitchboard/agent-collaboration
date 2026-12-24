@@ -81,6 +81,7 @@
   "switchboard-approval-ports": [],
   "switchboard-central-link": [],
   "switchboard-harness-contracts": [],
+  "switchboard-harness-controller": [],
   "switchboard-harness-shared-mechanics": [],
   "switchboard-link-lease": [],
   "switchboard-machine-core-store": [],

@@ -80,8 +80,8 @@ async fn assert_uncertainty_admission(targetless: bool, previous_generation: boo
 
     // Act: exercise the owning admission boundary with the actual live identity.
     let admitted = backend
-        .prepare_operation(
-            backend.admission_deadline(),
+        .prepare_operation_for_test(
+            backend.admission_deadline_for_test(),
             requested_id.clone(),
             ProviderOperationKind::ConversationPrompt,
             live_binding,

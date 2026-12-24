@@ -1,0 +1,170 @@
+//! Directional conflicts between one admission and an existing operation.
+
+use collaboration_protocol::{OperationId, ProviderOperationKind, SessionRef};
+use provider_session_machines::session_owner::earlier_send_in_flight_answer;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DispatchMark {
+    BeforeHandoff,
+    Deferred,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NoticeAdmissionPlacement {
+    StartTurn,
+    SteerExactTurn,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AdmissionClass {
+    Independent,
+    OwnerPlaced,
+    Notice { placement: NoticeAdmissionPlacement },
+    RefuseWhileRunning { foreground: uuid::Uuid },
+}
+
+impl AdmissionClass {
+    pub const fn holds_admission(self) -> bool {
+        matches!(self, Self::Independent)
+    }
+
+    pub const fn is_notice(self) -> bool {
+        matches!(self, Self::Notice { .. })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct AdmissionMode {
+    pub account: Option<uuid::Uuid>,
+    pub mark: DispatchMark,
+    pub class: AdmissionClass,
+    pub cancel_target: Option<uuid::Uuid>,
+}
+
+impl AdmissionMode {
+    pub const HANDOFF: Self = Self {
+        mark: DispatchMark::BeforeHandoff,
+        class: AdmissionClass::Independent,
+        cancel_target: None,
+        account: None,
+    };
+
+    pub const fn deferred(class: AdmissionClass) -> Self {
+        Self {
+            mark: DispatchMark::Deferred,
+            class,
+            cancel_target: None,
+            account: None,
+        }
+    }
+
+    pub fn canceling(target: &OperationId) -> Self {
+        Self {
+            cancel_target: uuid::Uuid::parse_str(target.as_str()).ok(),
+            ..Self::HANDOFF
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct AdmissionRequest<'a> {
+    pub operation: &'a OperationId,
+    pub kind: ProviderOperationKind,
+    pub target: Option<&'a SessionRef>,
+    pub mode: AdmissionMode,
+}
+
+pub enum EarlierOperation<'a> {
+    Unknown,
+    InFlight { target: Option<&'a SessionRef> },
+}
+
+impl AdmissionRequest<'_> {
+    /// Only a lane mark leaves the exact cancel and its input to the owner.
+    pub fn is_own_cancel_holder(
+        self,
+        holder_kind: Option<ProviderOperationKind>,
+        target: Option<uuid::Uuid>,
+    ) -> bool {
+        holder_kind == Some(ProviderOperationKind::ConversationCancel)
+            && target.is_some()
+            && uuid::Uuid::parse_str(self.operation.as_str()).ok() == target
+    }
+    pub fn checks_blockers(self) -> bool {
+        self.kind != ProviderOperationKind::ConversationCancel
+    }
+
+    pub fn blocked_by(
+        self,
+        earlier: &OperationId,
+        evidence: EarlierOperation<'_>,
+        unconfirmed_cancel: Option<&str>,
+    ) -> bool {
+        use ProviderOperationKind::ConversationClose;
+
+        if !self.checks_blockers() {
+            return false;
+        }
+        match evidence {
+            // Close may recover its own unconfirmed foreground cancel.
+            EarlierOperation::Unknown => {
+                self.kind != ConversationClose || unconfirmed_cancel != Some(earlier.as_str())
+            }
+            // Close can interrupt live work. Line placement belongs
+            // to the owner, and same-ID reuse consults the existing operation.
+            EarlierOperation::InFlight { .. }
+                if self.kind == ConversationClose
+                    || matches!(
+                        self.mode.class,
+                        AdmissionClass::OwnerPlaced
+                            | AdmissionClass::Notice {
+                                placement: NoticeAdmissionPlacement::SteerExactTurn
+                            }
+                    )
+                    || self.operation == earlier =>
+            {
+                false
+            }
+            EarlierOperation::InFlight { target: None } => true,
+            EarlierOperation::InFlight { target: Some(held) } => {
+                self.target == Some(held)
+                    && !matches!(self.mode.class, AdmissionClass::RefuseWhileRunning { foreground }
+                        if uuid::Uuid::parse_str(earlier.as_str()).ok() == Some(foreground))
+            }
+        }
+    }
+}
+
+/// The two blocker types retain their existing caller guidance.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AdmissionBlockers {
+    pub unknown: Vec<OperationId>,
+    pub in_flight: Vec<OperationId>,
+}
+
+impl AdmissionBlockers {
+    pub fn answer(&self) -> Option<String> {
+        let ids = |operations: &[OperationId]| {
+            operations
+                .iter()
+                .map(OperationId::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut clauses = Vec::new();
+        if !self.unknown.is_empty() {
+            clauses.push(format!(
+                "an earlier prompt's outcome is unknown; check the session, then run operation reconcile for {}",
+                ids(&self.unknown)
+            ));
+        }
+        if !self.in_flight.is_empty() {
+            clauses.push(earlier_send_in_flight_answer(ids(&self.in_flight)));
+        }
+        (!clauses.is_empty()).then(|| clauses.join("; "))
+    }
+}
+
+#[cfg(test)]
+#[path = "provider_admission_policy_test.rs"]
+mod tests;

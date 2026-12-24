@@ -163,7 +163,7 @@ async fn host_retries_startup_recovery_when_the_selected_carrier_retires_before_
     .await;
     let (selected, release) = host
         .supervisor
-        .inner
+        .services
         .central_start_admission
         .get()
         .unwrap()

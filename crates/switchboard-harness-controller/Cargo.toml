@@ -1,0 +1,52 @@
+[package]
+name = "switchboard-harness-controller"
+autotests = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+test-support = ["router-clock/test-support", "switchboard-harness-contracts/test-support"]
+harness-work-observation = ["switchboard-harness-shared-mechanics/harness-work-observation"]
+
+[dependencies]
+workspace-ids.workspace = true
+serde_json.workspace = true
+message-board = { path = "../message-board", version = "0.1.20" }
+switchboard-session-events.workspace = true
+switchboard-session-payloads.workspace = true
+agent-automation = { path = "../agent-automation", version = "0.1.16" }
+chrono.workspace = true
+futures-util.workspace = true
+state-machine-core.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+collaboration-contracts = { version = "0.1.105", path = "../collaboration-contracts" }
+collaboration-protocol = { version = "0.1.14", path = "../collaboration-protocol" }
+provider-session-machines.workspace = true
+router-clock.workspace = true
+serde.workspace = true
+session-event-model = { version = "0.1.40", path = "../session-event-model" }
+switchboard-harness-contracts.workspace = true
+switchboard-harness-shared-mechanics.workspace = true
+switchboard-session-store-contracts.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+[dev-dependencies]
+switchboard-harness-controller = { path = ".", features = ["test-support"] }
+workspace-ids.workspace = true
+tempfile.workspace = true
+switchboard-session-store = { workspace = true, features = ["test-support"] }
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+router-clock = { workspace = true, features = ["test-support"] }
+switchboard-harness-contracts = { workspace = true, features = ["test-support"] }

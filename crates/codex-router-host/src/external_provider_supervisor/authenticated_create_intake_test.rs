@@ -231,7 +231,7 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
     let workspace_id: collaboration_protocol::WorkspaceId =
         SESSION_WORKSPACE.parse().expect("workspace id");
     let admitted_parent = supervisor
-        .inner
+        .services
         .central_start_admission
         .get()
         .expect("registrar")

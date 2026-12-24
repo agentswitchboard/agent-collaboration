@@ -30,6 +30,7 @@ const FLEET_WASM_SUPPORT_PACKAGES: &[&str] = &["futures-core", "futures-task", "
 pub(in crate::crate_layers) fn check_workspace_package_trees(
     workspace_root: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::crate_layers::controller_boundary_policy::check_package_trees(workspace_root)?;
     for package_name in PURE_CRATES
         .into_iter()
         .chain(FLEET_PURE_CRATES)

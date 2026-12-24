@@ -3,7 +3,7 @@ use acp_client_runtime::{
 };
 use session_event_model::{PromptContent, ProviderSubmission};
 
-pub(crate) struct TestProviderBehavior;
+pub struct TestProviderBehavior;
 impl ProviderBehavior for TestProviderBehavior {
     fn initialization_authentication(
         &self,
@@ -46,7 +46,7 @@ impl ProviderBehavior for TestProviderBehavior {
 
 /// Claude's declaration of auto: its own `auto`, with `acceptEdits` as the
 /// fallback it may land on. Everything else is the plain test behaviour.
-pub(crate) struct ClaudeLikeAutoBehavior;
+pub struct ClaudeLikeAutoBehavior;
 impl ProviderBehavior for ClaudeLikeAutoBehavior {
     fn initialization_authentication(
         &self,

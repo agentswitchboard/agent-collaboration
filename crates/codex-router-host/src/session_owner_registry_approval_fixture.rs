@@ -1,9 +1,6 @@
 //! Shared deterministic test fixture for `session_owner_registry_approval_test.rs`.
 
 use super::*;
-use acp_client_runtime::session_owner_task::{
-    OwnerCallerWakes, OwnerCompletionPort, OwnerTaskError, SessionOwnerPorts,
-};
 use approval_request_protocol::{
     ApprovalWindow, CentralTime, Raise, RaiseReceipt, RaiseReply, RegisterRunReply, StopRequest,
 };
@@ -28,6 +25,9 @@ use switchboard_approval_ports::{
     MacWaitCause, ReplyHandoverKind, ReplyKind, ReplySubmissionKind, ReplySubmissionOutcome,
     SessionBindingCustodyPort, StartedReplySubmission, UnstartedWaitRelease, WaitBindingRevocation,
     WaitReleaseKind, WaitReleaseOutcome, WaitingRequestId, approval_value_builders,
+};
+use switchboard_harness_controller::session_owner_task::{
+    OwnerCallerWakes, OwnerCompletionPort, OwnerTaskError, SessionOwnerPorts,
 };
 use tokio::sync::{Notify, oneshot};
 use workspace_ids::{ApprovalRequestId, CentralSessionId, RouterRunId};

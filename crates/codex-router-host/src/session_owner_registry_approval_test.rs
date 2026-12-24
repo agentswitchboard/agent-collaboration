@@ -4,7 +4,6 @@
 //! retires it with zero stale bindings left behind).
 
 use super::*;
-use crate::session_store_lane::tests::StoreFixture;
 use approval_request_protocol::{
     ApprovalOffer, DecidedBy, DeliverEndingReply, DeliverEndingRequest, Ending, Label,
     OfferedOption, OfferedOptionId, OfferedOptions, OptionEffect, OptionLifetime, ProviderAnswer,
@@ -19,6 +18,7 @@ use std::sync::PoisonError;
 use switchboard_approval_ports::{
     ApprovalCustodyPort, ApprovalScope, ApprovalTurnId, ProviderAskOffer,
 };
+use switchboard_session_store::store_fixture::StoreFixture;
 use tokio::sync::{Notify, oneshot};
 use workspace_ids::RequestId;
 
@@ -29,7 +29,10 @@ use fixture::{BarrierClosePorts, build_custody_and_bindings};
 
 #[tokio::test]
 async fn committed_close_emits_session_closed_before_retirement_and_pending_record_terminal() {
-    let store_fixture = StoreFixture::new().await;
+    let store_fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+    .await;
     let target = store_fixture
         .record_session("rev01a-pending-terminal")
         .await;
@@ -46,7 +49,9 @@ async fn committed_close_emits_session_closed_before_retirement_and_pending_reco
         NonZeroUsize::new(8).expect("cap"),
         NonZeroUsize::new(8).expect("cap"),
     );
-    registry.install_approval_binding_hook(rig.bindings);
+    registry.install_approval_binding_hook(Arc::new(
+        crate::session_authority_adapters::ApprovalHooks(rig.bindings),
+    ));
 
     let (launch, _lane) = registry
         .get_or_insert(target, ConnectionEpoch(Uuid::from_u128(101)))
@@ -220,7 +225,10 @@ async fn committed_close_emits_session_closed_before_retirement_and_pending_reco
 
 #[tokio::test]
 async fn loading_run_gets_keyed_binding_and_close_while_loading_retires_cleanly() {
-    let store_fixture = StoreFixture::new().await;
+    let store_fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+    .await;
     let target = store_fixture.record_session("rev01b-loading-close").await;
     let idle_target = store_fixture.record_session("rev01b-not-loaded").await;
     let session_id = String::from(target.session_id.clone());
@@ -237,7 +245,9 @@ async fn loading_run_gets_keyed_binding_and_close_while_loading_retires_cleanly(
         NonZeroUsize::new(8).expect("cap"),
         NonZeroUsize::new(8).expect("cap"),
     );
-    registry.install_approval_binding_hook(rig.bindings);
+    registry.install_approval_binding_hook(Arc::new(
+        crate::session_authority_adapters::ApprovalHooks(rig.bindings),
+    ));
 
     let _idle_reg = registry.get_or_insert(idle_target, ConnectionEpoch(Uuid::from_u128(200)));
     assert!(rig.harness.binding_for(&idle_session_id).is_none());

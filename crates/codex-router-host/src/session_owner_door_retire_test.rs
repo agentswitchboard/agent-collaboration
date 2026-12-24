@@ -1,8 +1,8 @@
 use super::*;
-use crate::session_store_lane::tests::StoreFixture;
 use hegel::generators as gs;
 use reach_test_support::ReachTracker;
 use switchboard_session_store::SharedSessionStore;
+use switchboard_session_store::store_fixture::StoreFixture;
 use switchboard_session_store_contracts::{
     ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
     ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding, StoredHarness,
@@ -40,7 +40,10 @@ fn s6_only_an_ended_registration_retires_subscribers() {
 }
 
 async fn check_retirement(route: usize, id: u32) {
-    let fixture = StoreFixture::new().await;
+    let fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+    .await;
     let store = Arc::new(SharedSessionStore::new(fixture.store.clone()));
     let mut target = fixture.record_session(&format!("legacy-{id}")).await;
     if route == 0 {

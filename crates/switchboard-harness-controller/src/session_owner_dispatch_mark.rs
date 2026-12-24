@@ -1,0 +1,229 @@
+//! Track dispatch eligibility and the disposition of the accepted mark.
+use super::{
+    CancellationToken, ClockInstant, EffectOutcome, LaneDispatchKind, OperationId, OwnerAddress,
+    OwnerCompletionPort, OwnerEvent, OwnerInput, OwnerTaskError, SessionOwnerStorage,
+    SessionSnapshot, SessionStoreLane, SessionStoreOfferError, SessionStoreResult,
+    SessionStoreTicket, lock, operation_id, store_effect, watch,
+};
+
+impl SessionOwnerStorage {
+    pub(super) fn report_dispatch(
+        &self,
+        address: OwnerAddress,
+        input: OwnerInput,
+        kind: LaneDispatchKind,
+        deadline: Option<ClockInstant>,
+        completions: &OwnerCompletionPort,
+    ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
+        let completion = completions.reserve(address)?;
+        let operation = operation_id(input.operation)?;
+        let lane = self.lane.clone();
+        let mut changes = lane.subscribe_dispatch_eligibility();
+        let snapshots = self.snapshots.clone();
+        let offer = offer_dispatch(
+            &lane, &snapshots, address, &operation, &input, kind, deadline,
+        );
+        #[cfg(any(test, feature = "test-support"))]
+        if kind == LaneDispatchKind::QueuedPrompt {
+            lane.notice_fixture_wait(
+                crate::binding_store_fixture::BindingFixtureWait::QueuedDispatchOffered(
+                    operation.clone(),
+                ),
+            );
+        }
+        if kind == LaneDispatchKind::QueuedPrompt
+            && matches!(offer, Err(SessionStoreOfferError::DispatchBusy { .. }))
+            && let Some(mut changes) = changes.take()
+        {
+            let attempt = uuid::Uuid::now_v7();
+            let cancelled = CancellationToken::new();
+            if let Some(previous) =
+                lock(&self.parked_dispatches).insert(input.operation, cancelled.clone())
+            {
+                previous.cancel();
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                use crate::binding_store_fixture::BindingFixtureWait;
+                lane.notice_fixture_wait(BindingFixtureWait::QueuedDispatchParked);
+                lane.notice_fixture_wait(BindingFixtureWait::QueuedDispatchObserved(
+                    operation.clone(),
+                ));
+            }
+            let ready_input = input.clone();
+            self.tasks.spawn(async move {
+                let ready = async {
+                    // Subscribe before the original decision. An intervening
+                    // release is visible either here or through changed().
+                    while lane.waits_for_live_dispatch_blocker(&operation, kind) {
+                        if changes.changed().await.is_err() {
+                            return false;
+                        }
+                    }
+                    true
+                };
+                tokio::select! {
+                    biased;
+                    () = cancelled.cancelled() => {},
+                    ready = ready => if ready {
+                        completion.send(OwnerEvent::Store(
+                            SessionStoreResult::QueuedDispatchReady { input: ready_input, attempt }
+                        ));
+                    },
+                }
+            });
+            return Ok(Some(OwnerEvent::Store(
+                SessionStoreResult::QueuedDispatchBusy { input, attempt },
+            )));
+        }
+        if let Err(SessionStoreOfferError::EarlierOutcomeUnknown { operation }) = offer {
+            return Ok(Some(OwnerEvent::Store(
+                SessionStoreResult::DispatchBlockedByUnknown { input, operation },
+            )));
+        }
+        let clock = lane.dispatch_clock();
+        let wait_until = deadline.unwrap_or_else(|| {
+            clock
+                .monotonic_now()
+                .after(crate::session_store_lane::STORE_WAIT)
+        });
+        self.tasks.spawn(async move {
+            let mut offer = offer;
+            if matches!(
+                offer,
+                Err(SessionStoreOfferError::DispatchBusy {
+                    wait_for_eligibility: true,
+                    ..
+                })
+            ) && let Some(mut changes) = changes
+            {
+                let waiting = async {
+                    loop {
+                        changes
+                            .changed()
+                            .await
+                            .map_err(|_| SessionStoreOfferError::Stopped)?;
+                        if clock.monotonic_now() >= wait_until {
+                            return Err(SessionStoreOfferError::Stopped);
+                        }
+                        let reply = offer_dispatch(
+                            &lane, &snapshots, address, &operation, &input, kind, deadline,
+                        );
+                        if !matches!(
+                            reply,
+                            Err(SessionStoreOfferError::DispatchBusy {
+                                wait_for_eligibility: true,
+                                ..
+                            })
+                        ) {
+                            return reply;
+                        }
+                    }
+                };
+                offer = router_clock::timeout_at(clock.as_ref(), wait_until, waiting)
+                    .await
+                    .unwrap_or(Err(SessionStoreOfferError::Stopped));
+                #[cfg(any(test, feature = "test-support"))]
+                if offer.is_err() && clock.monotonic_now() >= wait_until {
+                    lane.notice_fixture_wait(
+                        crate::binding_store_fixture::BindingFixtureWait::DispatchWaitExpired(
+                            operation.clone(),
+                        ),
+                    );
+                }
+            }
+            let outcome = match offer {
+                Ok(ticket) => store_effect(ticket.settlement().await),
+                Err(SessionStoreOfferError::EarlierOutcomeUnknown { operation }) => {
+                    completion.send(OwnerEvent::Store(
+                        SessionStoreResult::DispatchBlockedByUnknown { input, operation },
+                    ));
+                    return;
+                }
+                Err(SessionStoreOfferError::DispatchBusy {
+                    operation: earlier,
+                    wait_for_eligibility: false,
+                }) if kind == LaneDispatchKind::Prompt => {
+                    #[cfg(any(test, feature = "test-support"))]
+                    lane.notice_fixture_wait(
+                        crate::binding_store_fixture::BindingFixtureWait::DirectDispatchBlocked(
+                            operation,
+                        ),
+                    );
+                    completion.send(OwnerEvent::Store(
+                        SessionStoreResult::DispatchBlockedByLive {
+                            input,
+                            operation: earlier,
+                        },
+                    ));
+                    return;
+                }
+                Err(_) => EffectOutcome::Failed,
+            };
+            let result = if kind == LaneDispatchKind::Steer {
+                #[cfg(any(test, feature = "test-support"))]
+                if outcome == EffectOutcome::Applied {
+                    lane.hold_steer_mark_receipt(&operation).await;
+                }
+                SessionStoreResult::SteerDispatch { input, outcome }
+            } else {
+                SessionStoreResult::Dispatch { input, outcome }
+            };
+            completion.send(OwnerEvent::Store(result));
+        });
+        Ok(None)
+    }
+}
+
+fn offer_dispatch(
+    lane: &SessionStoreLane,
+    snapshots: &watch::Receiver<SessionSnapshot>,
+    address: OwnerAddress,
+    operation: &OperationId,
+    input: &OwnerInput,
+    kind: LaneDispatchKind,
+    deadline: Option<ClockInstant>,
+) -> Result<SessionStoreTicket, SessionStoreOfferError> {
+    let ended_turn = if kind == LaneDispatchKind::Prompt {
+        let snapshot = snapshots.borrow();
+        snapshot
+            .live_idle_ended_turn()
+            .filter(|ended| snapshot.owner == address && ended.generation == input.generation)
+            .map(|ended| ended.operation)
+    } else {
+        None
+    };
+    let attempted = lane.offer_dispatch(
+        address.incarnation,
+        operation.clone(),
+        input.clone(),
+        kind,
+        ended_turn,
+        deadline,
+    );
+    #[cfg(any(test, feature = "test-support"))]
+    if kind == LaneDispatchKind::Prompt && attempted.is_ok() {
+        lane.notice_fixture_wait(
+            crate::binding_store_fixture::BindingFixtureWait::DirectDispatchAccepted(
+                operation.clone(),
+            ),
+        );
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    if kind == LaneDispatchKind::Prompt
+        && matches!(
+            attempted,
+            Err(SessionStoreOfferError::DispatchBusy {
+                wait_for_eligibility: true,
+                ..
+            })
+        )
+    {
+        lane.notice_fixture_wait(
+            crate::binding_store_fixture::BindingFixtureWait::DirectDispatchWaiting(
+                operation.clone(),
+            ),
+        );
+    }
+    attempted
+}

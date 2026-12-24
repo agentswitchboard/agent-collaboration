@@ -37,7 +37,10 @@ async fn probe_save(log: &SessionLogWriter, turn: &str) -> Result<(), SessionLog
 async fn load_with_session_log(
     controls: ScriptControls,
 ) -> (ScriptedSession, Arc<SessionLogWriter>, std::path::PathBuf) {
-    let fixture = StoreFixture::new().await;
+    let fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+    .await;
     let target = fixture.record_session(SCRIPTED_SESSION).await;
     let log_path = fixture
         .path

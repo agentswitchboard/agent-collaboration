@@ -69,12 +69,12 @@ export const section: LedgerSection = {
     {
       file: "crates/codex-router-host/src/external_provider_supervisor.rs",
       disposition: { kind: "converts", owners: ["router-vocabulary"] },
-      note: "admission and settlement of provider operations; catalog refresh builds protocol SessionRef from the provider session id String (267-273); terminal stop reason dropped from storage when ProviderPromptStopReason::Unknown (583-595)",
+      note: "Host composition and authenticated entry points delegate operation handling to the controller.",
     },
     {
       file: "crates/codex-router-host/src/external_provider_supervisor/provider_conversation_backend.rs",
       disposition: { kind: "converts", owners: ["router-vocabulary"] },
-      note: "create/load/cancel as ConversationOperation requests; protocol requested settings to acp_client_runtime RequestedProviderSettings by field copy (128-132) and created/effective settings back (147-153); provider_session_id String to protocol SessionRef (138-143,188-190,228-230); calls create_session_with_settings (125), load_session (313), cancel_prompt_operation (442)",
+      note: "Host composition and authenticated entry points delegate operation handling to the controller.",
     },
     {
       file: "crates/codex-router-host/src/external_provider_supervisor/provider_delivery_submission.rs",
@@ -88,36 +88,6 @@ export const section: LedgerSection = {
         reason:
           "cfg(test)-only module: included only as mod trace_capture by #[path] at provider_error_category_test.rs:13-14, itself declared at supervisor_test.rs:942-943 under #[cfg(test)] external_provider_supervisor.rs:833-835",
       },
-    },
-    {
-      file: "crates/codex-router-host/src/external_provider_supervisor/provider_operation_failure.rs",
-      disposition: { kind: "converts", owners: ["router-vocabulary"] },
-      note: "ExternalProviderRuntimeError and ProviderError to ConversationOperationFailureKind/Stage/Effect table (166-384); switchboard-harness-contracts InvalidSettingSessionDisposition to protocol (40-51); acp ProviderErrorCorrelationId to DeliveryCorrelationId by to_string/try_from (398-400); provider_code kept",
-    },
-    {
-      file: "crates/codex-router-host/src/external_provider_supervisor/provider_prompt_contents.rs",
-      disposition: { kind: "converts", owners: ["router-vocabulary"] },
-      note: "prepared push MessageText and API MessageContent (Agent/HumanUser/Router flattened to text) to PromptContent::text (26-78); ProviderDispatchRefusal to ConversationOperationFailureKind (179-210); calls submit_with_approval_dispatch_for_input (122)",
-    },
-    {
-      file: "crates/codex-router-host/src/external_provider_supervisor/provider_session_inspection.rs",
-      disposition: { kind: "converts", owners: ["router-vocabulary"] },
-      note: "protocol SessionRef to board SessionRef by JSON round trip (61-64); acp ProviderSettingsCatalog to ProviderSettingsCatalogView incl. ProviderConfigValue mapping (94-129); SessionState to ProviderSessionState (131-140)",
-    },
-    {
-      file: "crates/codex-router-host/src/external_provider_supervisor/provider_session_lifecycle.rs",
-      disposition: { kind: "none" },
-      note: "resume and close operations; calls resume_session (63) and close_session (159); typed settlements only",
-    },
-    {
-      file: "crates/codex-router-host/src/external_provider_supervisor/provider_session_scratch.rs",
-      disposition: { kind: "none" },
-      note: "prepares session-<uuidv7> scratch folder (13-26)",
-    },
-    {
-      file: "crates/codex-router-host/src/external_provider_supervisor/provider_settings_control.rs",
-      disposition: { kind: "converts", owners: ["router-vocabulary"] },
-      note: "ProviderSettingName to ProviderSettingKind table (77-81), the reverse of provider_operation_settlement provider_setting_name; ExternalProviderRuntimeError to ProviderSettingsFailureKind (195-266); ProviderSettingsFailureKind to CommandFailure (296-316); calls set_setting (83) and accept_session_settings (133)",
     },
     {
       file: "crates/codex-router-host/src/global_claude_executable.rs",
@@ -339,21 +309,6 @@ export const section: LedgerSection = {
       file: "crates/codex-router-host/src/provider_acp_session_loading.rs",
       disposition: { kind: "converts", owners: ["router-vocabulary"] },
       note: "ExternalProviderRuntimeError to ProviderSessionLoadOutcome/Rejection with ACP code and reference texts (125-187, 234-247); ProviderErrorCorrelationId to DeliveryCorrelationId by to_string (134,153,239); calls load_session (126)",
-    },
-    {
-      file: "crates/codex-router-host/src/provider_model_catalog.rs",
-      disposition: { kind: "converts", owners: ["router-vocabulary"] },
-      note: "ACP model config choices and ModelReasoning to ProviderModelEntry/ProviderReasoningChoice (16-55), provider-default fallback (7-14); the Host keeps the board-to-protocol conversion in provider_model_catalog_adapter.rs:26-29",
-    },
-    {
-      file: "crates/codex-router-host/src/provider_operation_settlement.rs",
-      disposition: { kind: "converts", owners: ["router-vocabulary"] },
-      note: "ProviderSettingKind to ProviderSettingName (72-80) and applied/failed/not-applied setting copies (82-108), reverse of provider_settings_control.rs:78; PermissionModeReason and AutoRealization enum-to-enum (135-159)",
-    },
-    {
-      file: "crates/codex-router-host/src/provider_queue_operation_registry.rs",
-      disposition: { kind: "converts", owners: ["router-vocabulary"] },
-      note: "in-memory registry; text preview from the first Text PromptContent (61-68, 283-291); NotSubmitted reason queueCancelled (157); hand-built ConversationOperationSnapshot (256-279)",
     },
     {
       file: "crates/codex-router-host/src/provider_session_command_port.rs",

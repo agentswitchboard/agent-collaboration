@@ -76,6 +76,7 @@ import { section as sessionEventModel } from "./source-coverage-ledger/session-e
 import { section as sqliteStorageMaintenance } from "./source-coverage-ledger/sqlite-storage-maintenance.ts";
 import { section as sqlxDurableObjectCore } from "./source-coverage-ledger/sqlx-durable-object-core.ts";
 import { section as sqlxDurableObject } from "./source-coverage-ledger/sqlx-durable-object.ts";
+import { section as harnessController } from "./source-coverage-ledger/switchboard-harness-controller.ts";
 import { section as switchboardSessionEvents } from "./source-coverage-ledger/switchboard-session-events.ts";
 import {
   contracts as switchboardSessionStoreContracts,
@@ -97,6 +98,71 @@ export const LEDGER_BASE = {
 
 /** Current locations of historical entries whose ownership moved or split. */
 export const LEDGER_RELOCATIONS = new Map<string, readonly string[]>([
+  [
+    "crates/codex-router-host/src/external_provider_supervisor.rs",
+    [
+      "crates/codex-router-host/src/external_provider_supervisor.rs",
+      "crates/switchboard-harness-controller/src/external_provider_supervisor.rs",
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_operation_finish.rs",
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_conversation_create.rs",
+    ],
+  ],
+  [
+    "crates/codex-router-host/src/external_provider_supervisor/provider_conversation_backend.rs",
+    [
+      "crates/codex-router-host/src/external_provider_supervisor/provider_conversation_backend.rs",
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_conversation_backend.rs",
+    ],
+  ],
+  [
+    "crates/codex-router-host/src/external_provider_supervisor/provider_operation_failure.rs",
+    [
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_operation_failure.rs",
+    ],
+  ],
+  [
+    "crates/codex-router-host/src/external_provider_supervisor/provider_prompt_contents.rs",
+    [
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_prompt_contents.rs",
+    ],
+  ],
+  [
+    "crates/codex-router-host/src/external_provider_supervisor/provider_session_inspection.rs",
+    [
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_session_inspection.rs",
+      "crates/switchboard-harness-controller/src/session_owner_door.rs",
+    ],
+  ],
+  [
+    "crates/codex-router-host/src/external_provider_supervisor/provider_session_lifecycle.rs",
+    [
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_session_lifecycle.rs",
+    ],
+  ],
+  [
+    "crates/codex-router-host/src/external_provider_supervisor/provider_session_scratch.rs",
+    [
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_session_scratch.rs",
+    ],
+  ],
+  [
+    "crates/codex-router-host/src/external_provider_supervisor/provider_settings_control.rs",
+    [
+      "crates/switchboard-harness-controller/src/external_provider_supervisor/provider_settings_control.rs",
+    ],
+  ],
+  [
+    "crates/codex-router-host/src/provider_model_catalog.rs",
+    ["crates/switchboard-harness-controller/src/provider_model_catalog.rs"],
+  ],
+  [
+    "crates/codex-router-host/src/provider_operation_settlement.rs",
+    ["crates/switchboard-harness-controller/src/provider_operation_settlement.rs"],
+  ],
+  [
+    "crates/codex-router-host/src/provider_queue_operation_registry.rs",
+    ["crates/switchboard-harness-controller/src/provider_queue_operation_registry.rs"],
+  ],
   // Route A now launches the authenticated variant; the original automation Host stays intact for existing callers.
   [
     "crates/codex-router-debug-hosts/src/bin/automation-debug-host.rs",
@@ -167,6 +233,7 @@ export const LEDGER_SECTIONS: readonly LedgerSection[] = [
   codexRouterDebugHosts,
   codexRouterHost1,
   codexRouterHost2,
+  harnessController,
   codexRouterProxy2,
   codexRouterProxy,
   codexRouterQuotaResetTestHarness,

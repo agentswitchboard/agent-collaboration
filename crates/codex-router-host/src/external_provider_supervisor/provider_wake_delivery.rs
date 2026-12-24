@@ -37,7 +37,7 @@ struct ManagedAcpWakeAdapter {
     machine_label: MachineLabel,
 }
 
-impl ExternalProviderSupervisor {
+impl crate::external_provider_supervisor::HostSupervisor {
     pub(crate) fn wake_delivery_tier(
         self: &Arc<Self>,
         machine: MachineId,
@@ -77,8 +77,7 @@ impl ManagedAcpWakeAdapter {
     ) -> Result<WakeHandoverOutcome, WakeHandoverUncertain> {
         let Ok(Some(record)) = self
             .supervisor
-            .inner
-            .store
+            .schedule_store()
             .lock()
             .await
             .session_record(&target)
@@ -93,7 +92,7 @@ impl ManagedAcpWakeAdapter {
             return Ok(WakeHandoverOutcome::Deferred);
         };
         // A proved non-write can be retried through a fresh provider operation on a later mark.
-        let clock = &self.supervisor.inner.clock;
+        let clock = &self.supervisor.clock();
         let attempt = String::from(NoticeAttemptId::mint(clock.utc_now()));
         let (Ok(operation_id), Ok(input_id)) = (
             OperationId::try_from(attempt.clone()),
@@ -107,7 +106,7 @@ impl ManagedAcpWakeAdapter {
             target,
             requested_by: record.created_by,
             approver: record.approver,
-            input: acp_client_runtime::ProviderTurnInput::Prompt(
+            input: session_event_model::ProviderTurnInput::Prompt(
                 session_event_model::ProviderSubmission::plain(vec![content]),
             ),
             busy: PromptBusyPolicy::RefuseBusy,
@@ -130,28 +129,15 @@ impl ManagedAcpWakeAdapter {
         use WakeHandoverOutcome::{Deferred, Refused};
         let id = SessionId::try_from(request.target.session_id.as_str().to_owned())
             .map_err(|_| Refused(MessageRefusal::UnknownSession))?;
-        let mut owners = self
-            .supervisor
-            .inner
-            .live_doors()
-            .into_iter()
-            .map(|binding| (binding.identity.endpoint.clone(), binding))
-            .filter_map(|(endpoint, binding)| {
-                let target = SessionRef {
-                    endpoint,
-                    session_id: id.clone(),
-                };
-                let snapshot = binding
-                    .owners
-                    .existing(&target)?
-                    .snapshots()
-                    .borrow()
-                    .clone();
-                let SessionLifecycle::Live { generation } = snapshot.lifecycle else {
-                    return None;
-                };
-                Some((target, snapshot, generation))
-            });
+        let mut owners =
+            self.supervisor
+                .session_snapshots_for_id(id)
+                .filter_map(|(target, _, snapshot)| {
+                    let SessionLifecycle::Live { generation } = snapshot.lifecycle else {
+                        return None;
+                    };
+                    Some((target, snapshot, generation))
+                });
         let Some((target, snapshot, generation)) = owners.next() else {
             return Ok(None);
         };

@@ -27,6 +27,9 @@ pub mod session_setting_machine;
 pub mod session_turn_machine;
 pub mod tool_ownership;
 pub mod uncertainty_cell_machine;
+mod warm_run;
+
+pub use warm_run::WarmRun;
 
 pub use monotonic_instant::MonotonicInstant;
 pub use provider_model_reasoning::{

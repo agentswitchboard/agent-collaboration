@@ -254,13 +254,6 @@ impl HarnessConnection for MockConnection {
         self.client.frame_limit_exceeded()
     }
 
-    fn attach_approval_custody(
-        &self,
-        attachment: acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment,
-    ) {
-        self.client.attach_approval_custody(attachment);
-    }
-
     fn shutdown(&self) -> RequestFuture<'_, ConnectionShutdown> {
         Box::pin(async move {
             self.stopped.cancel();
@@ -425,5 +418,14 @@ impl AntigravityCliPort for Cli {
                 third_party: bucket("opus"),
             })
         })
+    }
+}
+
+impl crate::external_provider_supervisor::harness_connection::HostConnection for MockConnection {
+    fn attach_approval_custody(
+        &self,
+        attachment: acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment,
+    ) {
+        self.client.attach_approval_custody(attachment);
     }
 }

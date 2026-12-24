@@ -47,7 +47,7 @@ impl ExternalProviderRuntime {
     pub(super) async fn fixture(&self) -> Result<&RuntimeFixture, ExternalProviderRuntimeError> {
         self.fixture
             .get_or_try_init(|| async {
-                let binding = crate::session_store_lane::tests::mock_binding();
+                let binding = switchboard_session_store::store_fixture::mock_binding();
                 let (directory, store, hub, binding) = if let Some((hub, endpoint)) =
                     &self.fixture_hub
                 {

@@ -1,15 +1,18 @@
 //! Foreground lifecycle control for one shared Codex app-server.
 
 mod app_server_endpoint_guard;
-mod binding_dispatch_permit;
 #[cfg(any(test, feature = "test-support"))]
-mod binding_store_fixture;
+use switchboard_harness_controller::binding_dispatch_permit;
+#[cfg(any(test, feature = "test-support"))]
+use switchboard_harness_controller::binding_store_fixture;
 mod built_in_provider_profile;
-mod host_request_policy;
+use switchboard_harness_controller::host_request_policy;
 mod live_session_ownership_check;
-mod operation_machines;
-mod provider_operation_custody;
 pub use live_session_ownership_check::{LiveSessionOwnership, LiveSessionOwnershipCheck};
+#[cfg(test)]
+use switchboard_harness_controller::operation_machines;
+#[cfg(any(test, feature = "test-support"))]
+use switchboard_harness_controller::provider_operation_custody;
 mod app_server_shutdown;
 mod auth_file_reload;
 mod login_reload_outcome;
@@ -46,47 +49,46 @@ mod provider_acp_delivery_route;
 #[path = "provider_acp_restore_seam_test.rs"]
 mod provider_acp_restore_seam_tests;
 mod provider_acp_route_claim;
-mod provider_queue_operation_registry;
+use switchboard_harness_controller::provider_queue_operation_registry;
 mod provider_session_command_port;
 mod provider_session_scratch;
-mod provider_session_setup;
+use switchboard_harness_controller::provider_session_setup;
 #[cfg(any(test, feature = "test-support"))]
 pub mod provider_test_support;
-pub mod session_close_evidence;
+pub use switchboard_harness_controller::session_close_evidence;
+mod session_authority_adapters;
 mod session_command_adapter;
-pub mod session_owner_calls;
-mod session_owner_delivery_evidence;
+mod session_mcp_token_adapter;
+use switchboard_harness_controller::session_mcp_token_port;
+pub use switchboard_harness_controller::session_owner_calls;
 pub mod session_owner_door;
 pub mod session_owner_execution;
-mod session_owner_ingress;
-mod session_owner_lifecycle_reports;
-mod session_owner_notice;
+use switchboard_harness_controller::session_owner_ingress;
+use switchboard_harness_controller::session_owner_lifecycle_reports;
+use switchboard_harness_controller::session_owner_notice;
 #[cfg(any(test, feature = "test-support"))]
-mod session_owner_preparation_fixture;
-pub mod session_owner_publication;
+use switchboard_harness_controller::session_owner_preparation_fixture;
+pub use switchboard_harness_controller::session_owner_publication;
 pub mod session_owner_registry;
 #[cfg(test)]
 mod session_owner_scripted_harness_test;
-pub mod session_owner_storage;
+pub use switchboard_harness_controller::session_owner_storage;
 #[path = "external_provider_supervisor/wake_notice.rs"]
 mod wake_notice;
 #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
 mod session_owner_work_observation {
-    pub(crate) use acp_client_runtime::work_call_observation::{
-        WorkObservationKind, WorkObservationSink,
-    };
+    pub(crate) use switchboard_harness_shared_mechanics::work_observation::WorkObservationSink;
 }
-pub mod session_store_lane;
 pub use provider_queue_operation_registry::{ProviderQueueCancellationError, ProviderQueuedInput};
 pub use provider_session_command_port::HostSessionCommandPort;
+pub use switchboard_harness_controller::session_store_lane;
 mod provider_cache_warm;
-mod provider_model_catalog;
 mod provider_model_catalog_adapter;
 pub use provider_acp_delivery_route::{
     ProviderAcpDeliveryRoute, ProviderCancelActiveTurnError, ProviderPromptContentsError,
     ProviderQueueAdmissionError, ProviderSteerContentsError,
 };
-mod external_provider_approval_context;
+use switchboard_harness_controller::external_provider_approval_context;
 mod provider_acp_session_loading;
 /// The command that carries an agent without HTTP MCP to the Router's MCP endpoints.
 pub use acp_client_runtime::McpStdioBridge;
@@ -142,9 +144,9 @@ pub use router_settings::{
 };
 mod provider_mcp_servers;
 mod provider_startup_composition;
-pub use provider_startup_composition::ExternalProviderStartup;
-mod provider_operation_settlement;
 pub use provider_session_machines::ProviderSessionActivity;
+pub use provider_startup_composition::ExternalProviderStartup;
+use switchboard_harness_controller::provider_operation_settlement;
 pub type ProviderSteeringOutcome = acp_client_runtime::ProviderSteeringOutcome<
     collaboration_protocol::OperationId,
     external_provider_approval_context::ExternalProviderApprovalContext,

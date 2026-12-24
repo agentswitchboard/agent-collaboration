@@ -30,3 +30,7 @@ fn timestamp_from_millis(milliseconds: i64) -> Result<ObservationTimestamp, &'st
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     ObservationTimestamp::try_from(timestamp)
 }
+
+#[cfg(test)]
+#[path = "conversation_operation_projection_test.rs"]
+mod tests;

@@ -20,7 +20,7 @@ impl SessionOwnerPorts for RealHubPorts {
         owner: OwnerAddress,
         effect: OwnerEffect,
         completions: &OwnerCompletionPort,
-        caller_wakes: &mut acp_client_runtime::session_owner_task::OwnerCallerWakes,
+        caller_wakes: &mut switchboard_harness_controller::session_owner_task::OwnerCallerWakes,
     ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
         match effect {
             OwnerEffect::Publish(batch) => {
@@ -54,7 +54,10 @@ impl SessionOwnerPorts for RealHubPorts {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_refused_closed_batch_rebases_the_real_hub_without_another_owner_command() {
-    let fixture = StoreFixture::new().await;
+    let fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+    .await;
     let target = fixture.record_session("publication").await;
     let board_session: message_board::SessionRef =
         collaboration_protocol::ProviderIdentity::session_to_board(&target).expect("board session");
@@ -258,7 +261,8 @@ async fn a_refused_closed_batch_rebases_the_real_hub_without_another_owner_comma
 
 #[tokio::test(flavor = "current_thread")]
 async fn controller_replacement_while_watcher_attached_restarts_stream_with_resync_required() {
-    let setup = SessionOwnerDoor::scripted_watcher_fixture().await;
+    let setup =
+        crate::session_owner_scripted_harness_test::recovery::scripted_watcher_fixture().await;
     let board_session = collaboration_protocol::ProviderIdentity::session_to_board(&setup.target)
         .expect("board target");
     let old = setup.owner();
@@ -297,7 +301,11 @@ async fn controller_replacement_while_watcher_attached_restarts_stream_with_resy
     );
 
     let installed = setup.preparation.observe_replacement_installation();
-    old.fail_scripted_owner_for_watcher(input.generation).await;
+    crate::session_owner_scripted_harness_test::recovery::force_owner_failure(
+        &old,
+        input.generation,
+    )
+    .await;
     installed
         .await
         .expect("production door installed the successor inbox");

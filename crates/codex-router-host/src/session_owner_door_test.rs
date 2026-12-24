@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
     ExternalProviderRuntime, external_provider_runtime::acp_scripted_fixture::launch_fixture_agent,
-    session_store_lane::tests::StoreFixture,
 };
+use switchboard_session_store::store_fixture::StoreFixture;
 
 use collaboration_protocol::{ConversationBindingIdentity, OperationId, ProviderOperationKind};
 use provider_session_machines::{
@@ -16,29 +16,8 @@ use provider_session_machines::{
 use session_event_model::{InputId, PreparedPrompt, PromptContent, SessionState};
 use switchboard_session_store_contracts::ProviderOperationAdmission;
 
-impl SessionOwnerDoor {
-    pub(crate) fn registry_for_test(&self) -> &SessionOwnerRegistry {
-        &self.registry
-    }
-
-    pub(crate) fn remove_address_for_test(&self, target: &SessionRef) -> Arc<SessionOwnerAddress> {
-        self.sessions
-            .lock()
-            .expect("owner directory")
-            .remove(target)
-            .expect("registered owner")
-    }
-}
-
-impl SessionOwnerAddress {
-    #[cfg(debug_assertions)]
-    pub(crate) fn recovery_storage_for_test(&self) -> &SessionOwnerStorage {
-        &self.storage
-    }
-}
-
 async fn operation(
-    fixture: &StoreFixture,
+    fixture: &StoreFixture<router_clock::ManualClock>,
     target: &SessionRef,
     kind: ProviderOperationKind,
 ) -> Uuid {
@@ -65,7 +44,10 @@ async fn operation(
 
 #[tokio::test]
 async fn owner_door_uses_the_real_acp_connection_for_restore_prompt_and_close() {
-    let fixture = StoreFixture::new().await;
+    let fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+    .await;
     let target = fixture.record_session("saved-session").await;
     let board: message_board::SessionRef =
         collaboration_protocol::ProviderIdentity::session_to_board(&target)
@@ -271,13 +253,13 @@ async fn observer_flushes_live_snapshot_on_shutdown() {
     let (sent, mut probe) = tokio::sync::mpsc::unbounded_channel();
     let observers: SnapshotObservers =
         Arc::new(Mutex::new(vec![(1, Arc::new(SnapshotRecorder(sent)))]));
-    fixture.door.tasks.spawn(observe_snapshots(
+    fixture.door.spawn_observer_for_test(observe_snapshots(
         "held".into(),
         sequence,
         rx,
         observers,
-        fixture.door.observer_installed.subscribe(),
-        fixture.door.shutdown.clone(),
+        fixture.door.observer_updates_for_test(),
+        fixture.door.shutdown_token_for_test(),
         CancellationToken::new(),
     ));
     next_live(&mut probe).await;
@@ -451,7 +433,7 @@ async fn next_live(events: &mut SnapshotEvents) -> (u64, SessionSnapshot, Sessio
 }
 
 struct LiveDoorFixture {
-    store: StoreFixture,
+    store: StoreFixture<router_clock::ManualClock>,
     target: SessionRef,
     runtime: ExternalProviderRuntime,
     door: Arc<SessionOwnerDoor>,
@@ -498,7 +480,10 @@ impl LiveDoorFixture {
         warm
     }
     async fn start(follow_up: Option<&str>) -> Self {
-        let store = StoreFixture::new().await;
+        let store = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
+            chrono::DateTime::UNIX_EPOCH,
+        )))
+        .await;
         let target = store.record_session("observer-session").await;
         let board =
             collaboration_protocol::ProviderIdentity::session_to_board(&target).expect("board");

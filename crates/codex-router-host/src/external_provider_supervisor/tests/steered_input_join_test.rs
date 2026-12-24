@@ -801,7 +801,8 @@ async fn operation_cancel_interrupts_an_input_taken_while_cancel_waited_for_admi
     let (entered, reached) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
     *rig.supervisor
-        .inner
+        .controller
+        .test_state()
         .cancel_admission_test_pause
         .lock()
         .expect("test pause") = Some(AdmissionTestPause {
