@@ -303,6 +303,11 @@ Apply the reference checklists at `<merge-base>` to the affected paths.
   primitives only (no manually padded strings or terminal-filling child panels)
   and keeps terminal input hooks disallowed in consumer crates
   (`check-tui-input-ownership.ts`).
+- **Harness-native auto mode & approval escalation (`D184`).** `--mode auto`
+  and tool/shell approvals belong strictly to each harness natively; never
+  inject Router-side `PreToolUse` hooks or shell/folder approval classifiers —
+  Router auto-allows only its own MCP tools and escalates whatever a harness
+  asks straight up the approval tree.
 - **Clean start, no stand-ins & three-surface hygiene.** Per `AGENTS.md` ("Where
   This Repository Is Going"): zero migrations/readers for old stored state, zero
   backward-compatibility shims or old request forms, zero stand-ins for decided
