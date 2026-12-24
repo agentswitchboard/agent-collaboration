@@ -1,5 +1,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
+use crate::harness_accounts_antigravity_compose::{AntigravityCoordinator, compose_antigravity};
 use crate::{AccountExhaustionNoticeBridge, ProviderSessionAccountPinStore};
+use antigravity_account_adapter::AntigravityAdapterError;
 use claude_account_adapter::{
     ClaudeAccountAdapter, ClaudeAdapterError, ClaudeSessionCoordinator, NativeClaudeCli,
 };
@@ -73,6 +75,29 @@ type Launch = (AccountProfileId, CodexLaunchSpec, ReservationGuard);
 const HARNESS_TOKEN_CUSTODY: &str = "harness-token-custody";
 const CLAUDE_EXECUTABLE: &str = "claude";
 
+/// The person's own provider homes. The Router never manages, writes or overlaps them.
+#[derive(Clone, Debug)]
+pub struct HarnessDefaultHomes {
+    pub codex: PathBuf,
+    pub claude: PathBuf,
+    /// `~/.gemini`, also the `--gemini-dir` a managed Antigravity child is given.
+    pub gemini: PathBuf,
+}
+
+impl HarnessDefaultHomes {
+    /// `~/.codex` pairs with `~/.claude` and `~/.gemini`.
+    pub fn beside_codex_home(codex_home: &Path) -> std::io::Result<Self> {
+        let home = codex_home
+            .parent()
+            .ok_or_else(|| std::io::Error::other("Codex home has no parent for sibling homes"))?;
+        Ok(Self {
+            codex: codex_home.to_owned(),
+            claude: home.join(".claude"),
+            gemini: home.join(".gemini"),
+        })
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum HarnessAccountsError {
     #[error(transparent)]
@@ -81,6 +106,8 @@ pub enum HarnessAccountsError {
     Adapter(#[from] CodexAdapterError),
     #[error(transparent)]
     ClaudeAdapter(#[from] ClaudeAdapterError),
+    #[error(transparent)]
+    AntigravityAdapter(#[from] AntigravityAdapterError),
     #[error(transparent)]
     Port(#[from] AdapterPortError),
     #[error("{0}")]
@@ -113,6 +140,7 @@ pub struct HostAccountAdapters {
     pub codex: Arc<Adapter>,
     pub codex_lifecycle: Arc<Mutex<AppServerLifecycleOwner>>,
     pub claude: Arc<ClaudeCoordinator>,
+    pub antigravity: Arc<AntigravityCoordinator>,
     pub grok: Arc<GrokSessionCoordinator>,
     pub cursor: Arc<CursorSessionCoordinator>,
 }
@@ -179,7 +207,11 @@ impl AccountAdapterRegistry for HostAccountAdapterRegistry {
                 self.0.cursor.adapter().probe_auth(p).await?,
                 self.0.cursor.runtime_status(p.profile_id)?,
             ),
-            AccountHarnessKind::Antigravity => return Err(AdapterPortError::NotSupported),
+            AccountHarnessKind::Antigravity => {
+                let probe = self.0.antigravity.adapter().probe_auth(p).await?;
+                let door = self.0.antigravity.door_availability(p.profile_id)?;
+                (probe, (door.serves_new_sessions, door.cooldown_until_ms))
+            }
         };
         Ok(RuntimeStatus {
             principal: principal_health(probe),
@@ -199,7 +231,7 @@ impl AccountAdapterRegistry for HostAccountAdapterRegistry {
             AccountHarnessKind::Claude => self.0.claude.adapter().probe_quota(p).await,
             AccountHarnessKind::GrokBuild => self.0.grok.adapter().probe_quota(p).await,
             AccountHarnessKind::Cursor => self.0.cursor.adapter().probe_quota(p).await,
-            AccountHarnessKind::Antigravity => Err(AdapterPortError::NotSupported),
+            AccountHarnessKind::Antigravity => self.0.antigravity.adapter().probe_quota(p).await,
         }
     }
 }
@@ -213,6 +245,7 @@ pub struct HarnessAccountsRuntime<R = HostAccountAdapterRegistry, H = Hooks> {
     adapter: Arc<Adapter>,
     pub(crate) lifecycle: Arc<Mutex<AppServerLifecycleOwner>>,
     pub(crate) claude: Arc<ClaudeCoordinator>,
+    pub(crate) antigravity: Arc<AntigravityCoordinator>,
 }
 
 /// Host environment variables a Claude child may inherit, read at the composition root.
@@ -292,8 +325,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
     /// Accounts whose sign-in probes run each harness's default executable.
     pub async fn compose(
         root: &Path,
-        default_home: &Path,
-        default_claude_home: &Path,
+        default_homes: &HarnessDefaultHomes,
         clock: Arc<dyn RuntimeClock>,
         pins: ProviderSessionAccountPinStore,
         hooks: H,
@@ -301,8 +333,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
     ) -> std::io::Result<Self> {
         Self::compose_with_cli_paths(
             root,
-            default_home,
-            default_claude_home,
+            default_homes,
             clock,
             pins,
             hooks,
@@ -314,20 +345,16 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
 
     /// Accounts whose sign-in probes run the executables the harness workers
     /// themselves run.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "composition passes each root, executable and port explicitly"
-    )]
     pub async fn compose_with_cli_paths(
         root: &Path,
-        default_home: &Path,
-        default_claude_home: &Path,
+        default_homes: &HarnessDefaultHomes,
         clock: Arc<dyn RuntimeClock>,
         pins: ProviderSessionAccountPinStore,
         hooks: H,
         registry: impl FnOnce(HostAccountAdapters) -> R,
         cli: HarnessCliPaths,
     ) -> std::io::Result<Self> {
+        let default_home = default_homes.codex.as_path();
         let store = AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
             .await
             .map_err(std::io::Error::other)?;
@@ -383,11 +410,18 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         ));
         let claude = Arc::new(compose_claude(
             root,
-            default_claude_home.to_owned(),
+            default_homes.claude.clone(),
             cli.claude
                 .unwrap_or_else(|| PathBuf::from(CLAUDE_EXECUTABLE)),
             clock.clone(),
             &custody,
+        )?);
+        let antigravity = Arc::new(compose_antigravity(
+            root,
+            default_homes.gemini.clone(),
+            clock.clone(),
+            custody.backend.clone(),
+            custody.store,
         )?);
         let lifecycle = Arc::new(Mutex::new(AppServerLifecycleOwner::new(
             clock.clone(),
@@ -403,6 +437,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
                 codex: adapter.clone(),
                 codex_lifecycle: lifecycle.clone(),
                 claude: claude.clone(),
+                antigravity: antigravity.clone(),
                 grok: grok.clone(),
                 cursor: cursor.clone(),
             }),
@@ -417,6 +452,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             adapter,
             lifecycle,
             claude,
+            antigravity,
         })
     }
 
@@ -536,7 +572,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             AccountHarnessKind::GrokBuild => self.grok.validate_warm_dispatch(session, id)?,
             AccountHarnessKind::Cursor => self.cursor.validate_warm_dispatch(session, id)?,
             AccountHarnessKind::Antigravity => {
-                return Err(AdapterPortError::NotSupported.into());
+                self.antigravity.validate_warm_dispatch(session, id)?
             }
         }
         Ok(())
@@ -576,14 +612,6 @@ fn entropy() -> Result<[u8; 10], AdapterPortError> {
     Ok(bytes)
 }
 
-/// Claude's default home sits beside Codex's: `~/.codex` pairs with `~/.claude`.
-fn default_claude_home_beside(codex_home: &Path) -> std::io::Result<PathBuf> {
-    codex_home
-        .parent()
-        .map(|home| home.join(".claude"))
-        .ok_or_else(|| std::io::Error::other("Codex home has no parent for the Claude home"))
-}
-
 pub(crate) async fn compose_host_accounts(
     root: &Path,
     default_home: &Path,
@@ -594,8 +622,7 @@ pub(crate) async fn compose_host_accounts(
 ) -> std::io::Result<Arc<HarnessAccountsRuntime>> {
     HarnessAccountsRuntime::compose_with_cli_paths(
         root,
-        default_home,
-        &default_claude_home_beside(default_home)?,
+        &HarnessDefaultHomes::beside_codex_home(default_home)?,
         clock,
         pins,
         hooks,

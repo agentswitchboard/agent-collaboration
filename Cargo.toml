@@ -29,6 +29,7 @@ members = [
     "crates/switchboard-account-controller",
     "crates/codex-account-adapter",
     "crates/claude-account-adapter",
+    "crates/antigravity-account-adapter",
     "crates/grok-account-adapter",
     "crates/cursor-account-adapter",
     "crates/provider-session-machines",
@@ -146,6 +147,7 @@ grok-account-adapter = { path = "crates/grok-account-adapter", version = "0.1.25
 cursor-account-adapter = { path = "crates/cursor-account-adapter", version = "0.1.254" }
 codex-account-adapter = { path = "crates/codex-account-adapter", version = "0.1.254" }
 claude-account-adapter = { path = "crates/claude-account-adapter", version = "0.1.254" }
+antigravity-account-adapter = { path = "crates/antigravity-account-adapter", version = "0.1.254" }
 switchboard-account-contracts = { path = "crates/switchboard-account-contracts", version = "0.1.254" }
 switchboard-account-machines = { path = "crates/switchboard-account-machines", version = "0.1.254" }
 switchboard-credential-custody = { path = "crates/switchboard-credential-custody", version = "0.1.254" }

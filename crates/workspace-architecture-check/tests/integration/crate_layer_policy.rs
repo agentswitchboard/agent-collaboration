@@ -1,12 +1,13 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 78] = [
+const LAYER_POLICY: [(&str, &[&str]); 79] = [
     workspace_boundaries::GROK_ACCOUNT_ADAPTER,
     workspace_boundaries::CURSOR_ACCOUNT_ADAPTER,
     workspace_boundaries::CREDENTIAL_CUSTODY,
     workspace_boundaries::CODEX_ACCOUNT_ADAPTER,
     workspace_boundaries::CLAUDE_ACCOUNT_ADAPTER,
+    workspace_boundaries::ANTIGRAVITY_ACCOUNT_ADAPTER,
     workspace_boundaries::ACCOUNT_CONTRACTS,
     workspace_boundaries::ACCOUNT_MACHINES,
     workspace_boundaries::ACCOUNT_STORE,
@@ -549,6 +550,8 @@ const LAYER_POLICY: [(&str, &[&str]); 78] = [
             "codex-account-adapter",
             // The Host wires the Claude, Grok and Cursor adapters and composes their custody.
             "claude-account-adapter",
+            // The Host wires the Antigravity adapter over the same custody.
+            "antigravity-account-adapter",
             "grok-account-adapter",
             "cursor-account-adapter",
             "switchboard-credential-custody",

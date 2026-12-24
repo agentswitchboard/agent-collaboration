@@ -20,6 +20,14 @@ directories (with in-memory mutations as positive controls), require custody in
 the shipping CLI tree without test features, and check that no workspace member
 unifies a custody test feature on a normal or build edge.
 
+The Antigravity account boundary cases keep `antigravity-account-adapter`'s whole
+normal and build closure (macOS and Linux trees) free of `chrono`, the legacy
+Antigravity pool, proxy, secret store and state crates, the Host, provider adapters,
+sibling account adapters, legacy crypto, SQLx and custody test features; check its
+manifest has no direct `chrono` or `router-clock` edge; and scan the Host sources so
+only the adapter creates managed Antigravity homes, sets the CLI's file token storage
+or parses `agy` output (with in-memory mutations as positive controls).
+
 Each aggregate declares shared helper implementations once. Existing fixture
 directories remain in place. Only nonempty test categories are declared in
 Cargo.toml; CI selects no separate e2e category for this package.
