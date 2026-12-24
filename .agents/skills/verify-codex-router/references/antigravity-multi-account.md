@@ -52,7 +52,7 @@ node verification/tooling/check-rust-file-size.ts
 env -u CC -u CXX cargo gc nextest run --locked --profile ci -p workspace-architecture-check --test integration --run-ignored only --no-tests=fail -E 'test(module_cycles_do_not_grow)'
 ```
 
-The ignored cycle gate needs cargo-modules `0.28.0` and zero baseline growth; never bless growth. Follow `REVIEW.md` for other affected gates and judged-check dispositions; exit 0 does not dismiss findings or uncertainty. Keep behavioral red/restore for pre-dispatch pin commit, managed-launch pin persistence, scoped/idle-create concurrency, environment scrub, duplicate-principal/mismatch refusal and per-turn attribution. Map each mutant to the actual changed guard and failed assertion; file counts or exit 100 alone do not establish distinct guard coverage.
+The ignored cycle gate needs cargo-modules `0.28.0` and zero baseline growth; never bless growth. Follow `REVIEW.md` for other affected gates and judged-check dispositions; exit 0 does not dismiss findings or uncertainty. Keep direct behavioral positive and negative-control tests covering pre-dispatch pin commit, managed-launch pin persistence, scoped/idle-create concurrency, environment scrub, duplicate-principal/mismatch refusal and per-turn attribution (do not run manual code-mutation/recompile loops).
 
 ## Manual native journey: Tier 5
 
