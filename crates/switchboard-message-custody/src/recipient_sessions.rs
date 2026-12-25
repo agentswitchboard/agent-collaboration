@@ -210,7 +210,7 @@ fn count_admitted_once(
 /// For Claude, a terminal sighting of the same ID has no separate address even
 /// when someone reuses the ID in another project (Claude Code 2.1.331) or opens
 /// the pre-clear conversation after a context reset kept the ACP ID but minted
-/// a new native ID (claude-agent-acp 0.81.0). For Antigravity, an ACP-managed
+/// a new native ID (claude-agent-acp 0.117.0). For Antigravity, an ACP-managed
 /// `agy` session also writes its `<uuid>.db` file under
 /// `~/.gemini/antigravity-cli/conversations/`, so both sightings belong to the
 /// same session and must count once.

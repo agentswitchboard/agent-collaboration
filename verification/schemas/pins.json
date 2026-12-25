@@ -23,10 +23,10 @@
     },
     {
       "protocol": "claudeAcpExtra",
-      "file": "claude-agent-acp-0.81.0.extensions.json",
-      "version": "@agentclientprotocol/claude-agent-acp 0.81.0",
-      "source": "written by hand from verification/node_modules/@agentclientprotocol/claude-agent-acp (0.81.0, the verification devDependency) dist/acp-agent.d.ts:49-77, dist/acp-agent.js:191-214, 956-963 (steering), and dist/auth-status.d.ts with dist/acp-agent.js:1096 (_auth/status_update); correction 3 (F): dist/goal-extension.d.ts:3-30 with dist/acp-agent.js:959-969, 1625-1650, 7876 (_session/goal, _meta.goal) and dist/air-extension.js:12-35 (_meta.jetbrains.air); correction 4 (V5): dist/goal-extension.js:20-35 parseGoalRequest constraints (non-empty sessionId, non-blank set objective)",
-      "sha256": "fd51ac1ec04de59e58a79dfbe4ad23aaaa80f82404a0b0c4d31ca83fffda836f"
+      "file": "claude-agent-acp-0.117.0.extensions.json",
+      "version": "@agentclientprotocol/claude-agent-acp 0.117.0",
+      "source": "Transcribed from verification/node_modules/@agentclientprotocol/claude-agent-acp 0.117.0, under dist/. Steering uses v1/steering.d.ts:7-35 and v1/steering.js:11-34. Goal uses v1/goal-extension.d.ts:2-32 and v1/goal-extension.js:20-37. Both are registered in v1/acp-agent.js:9591-9593. Initialize and session info metadata follow v1/acp-agent.js:665-687,1884-1899, session-read.js:19-26 and air-extension.js:82,104-134. The agent notification uses auth-status.d.ts:53-78 and v1/acp-agent.js:385. The adapter also sends auth/status_update and quota/status_update (v1/acp-agent.js:385-400, v1/client-connection.js:41-46, auth-status-reporter.js:63-90, quota-status.js:323-332). The Router ignores both. Their wire types follow @agentclientprotocol/sdk 2.14.0 dist/v1/unstable/schema/index.d.ts:42-43 and types.gen.d.ts:2487-2590,2623-2802,4873-4931.",
+      "sha256": "0ba6d01a90af090a76575484c36b3ca62dfd3a20f96f6f3543c70bb4ff669f91"
     }
   ],
   "noTrueDefinition": [

@@ -66,6 +66,7 @@ impl ClaudeManagedWorkers {
         let prepared =
             acp_provider_adapters::prepare_claude_launch(launch, |budget| clock.sleep_for(budget))
                 .await;
+        crate::claude_launch_log::log_claude_launch_qualification(&prepared.qualification);
         let runtime = match ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
             prepared.launch,
             built_in_provider_profile(ProviderKind::ClaudeCode).model_picker,

@@ -17,12 +17,12 @@ const METADATA_MODULE: &str = include_str!("claude_metadata.mjs");
 /// The npm package that provides Claude's ACP adapter.
 pub const CLAUDE_ACP_PACKAGE_NAME: &str = "@agentclientprotocol/claude-agent-acp";
 
-/// The one `claude-agent-acp` release this Router qualifies: its `runAcp`
-/// export and the session hooks the Router's entry decorates.
-pub const QUALIFIED_CLAUDE_ACP_VERSION: &str = "0.81.0";
+/// The one `claude-agent-acp` release this Router qualifies: its v1 protocol
+/// router and the session hooks the Router's entry decorates.
+pub const QUALIFIED_CLAUDE_ACP_VERSION: &str = "0.117.0";
 
 /// The `@anthropic-ai/claude-agent-sdk` release the qualified adapter resolves.
-pub const QUALIFIED_CLAUDE_SDK_VERSION: &str = "0.3.280";
+pub const QUALIFIED_CLAUDE_SDK_VERSION: &str = "0.3.341";
 
 pub struct PreparedClaudeLaunch {
     pub launch: ExternalProviderLaunch,
@@ -33,6 +33,8 @@ pub struct PreparedClaudeLaunch {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClaudeLaunchIdentity {
     pub library: PathBuf,
+    pub serve: PathBuf,
+    pub protocol: PathBuf,
     pub sdk: PathBuf,
     pub node: PathBuf,
     pub node_version: String,
@@ -58,6 +60,7 @@ struct PackageManifest {
 
 #[derive(Deserialize)]
 struct QualifiedImports {
+    protocol: PathBuf,
     sdk: PathBuf,
     node_version: String,
 }
@@ -69,21 +72,23 @@ pub async fn prepare_claude_launch<Deadline: Future<Output = ()>>(
     let qualification = qualify_launch(&launch, deadline)
         .await
         .and_then(|identity| {
-            let library_url = file_url(&identity.library)?;
-            let sdk_url = file_url(&identity.sdk)?;
-            Ok((identity, library_url, sdk_url))
+            let modules = [
+                file_url(&identity.serve)?,
+                file_url(&identity.protocol)?,
+                file_url(&identity.sdk)?,
+            ];
+            Ok((identity, modules))
         });
     match qualification {
-        Ok((identity, library_url, sdk_url)) => {
+        Ok((identity, modules)) => {
             launch.executable = identity.node.clone();
             launch.arguments = vec![
                 "--input-type=module".into(),
                 "--eval".into(),
                 METADATA_MODULE.into(),
                 "--".into(),
-                library_url,
-                sdk_url,
             ];
+            launch.arguments.extend(modules);
             PreparedClaudeLaunch {
                 launch,
                 skill_source: ClaudeSkillSource::Annotated,
@@ -99,7 +104,7 @@ pub async fn prepare_claude_launch<Deadline: Future<Output = ()>>(
 }
 
 fn file_url(path: &Path) -> Result<String, ClaudeLaunchUnavailable> {
-    // Both paths have been canonicalized; URL conversion preserves spaces and Unicode.
+    // Module paths have been canonicalized; URL conversion preserves spaces and Unicode.
     url::Url::from_file_path(path)
         .map(Into::into)
         .map_err(|()| ClaudeLaunchUnavailable::UnqualifiedPackage)
@@ -148,12 +153,15 @@ async fn qualify_launch<Deadline: Future<Output = ()>>(
     }
     let library = std::fs::canonicalize(package.join("dist/lib.js"))
         .map_err(|_| ClaudeLaunchUnavailable::UnqualifiedPackage)?;
+    let serve = std::fs::canonicalize(package.join("dist/serve.js"))
+        .map_err(|_| ClaudeLaunchUnavailable::UnqualifiedPackage)?;
     let node = resolve_executable(Path::new("node"), &path)
         .ok_or(ClaudeLaunchUnavailable::NodeUnavailable)?;
     let mut command = Command::new(&node);
     command
         .args(["--input-type=module", "--eval", QUALIFY_IMPORTS, "--"])
         .arg(&library)
+        .arg(&serve)
         .arg(QUALIFIED_CLAUDE_SDK_VERSION)
         .envs(launch.environment.iter().map(|(key, value)| (key, value)))
         .kill_on_drop(true);
@@ -169,6 +177,8 @@ async fn qualify_launch<Deadline: Future<Output = ()>>(
         .map_err(|_| ClaudeLaunchUnavailable::PublicApiUnavailable)?;
     Ok(ClaudeLaunchIdentity {
         library,
+        serve,
+        protocol: imports.protocol,
         sdk: imports.sdk,
         node,
         node_version: imports.node_version,
@@ -255,20 +265,26 @@ import path from 'node:path';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 const library = fs.realpathSync(process.argv[1]);
-const sdk = fs.realpathSync(createRequire(pathToFileURL(library)).resolve('@anthropic-ai/claude-agent-sdk'));
+const serve = fs.realpathSync(process.argv[2]);
+const peer = createRequire(pathToFileURL(serve));
+const sdk = fs.realpathSync(peer.resolve('@anthropic-ai/claude-agent-sdk'));
+const protocol = fs.realpathSync(peer.resolve('@agentclientprotocol/sdk/experimental/v2'));
 let directory = path.dirname(sdk);
 let qualified = false;
 while (directory !== path.dirname(directory)) {
   const manifest = path.join(directory, 'package.json');
   if (fs.existsSync(manifest)) {
     const value = JSON.parse(fs.readFileSync(manifest, 'utf8'));
-    if (value.name === '@anthropic-ai/claude-agent-sdk') { qualified = value.version === process.argv[2]; break; }
+    if (value.name === '@anthropic-ai/claude-agent-sdk') { qualified = value.version === process.argv[3]; break; }
   }
   directory = path.dirname(directory);
 }
 if (!qualified || Number(process.versions.node.split('.')[0]) < 22) process.exit(2);
 const official = await import(pathToFileURL(library).href);
+const router = await import(pathToFileURL(serve).href);
+const stream = await import(pathToFileURL(protocol).href);
 const agentSdk = await import(pathToFileURL(sdk).href);
-if (typeof official.runAcp !== 'function' || typeof agentSdk.resolveSettings !== 'function') process.exit(3);
-process.stdout.write(JSON.stringify({sdk, node_version:process.versions.node}));
+if (typeof official.serveAcp !== 'function' || typeof router.acpProtocolRouter !== 'function' ||
+    typeof stream.ndJsonStream !== 'function' || typeof agentSdk.resolveSettings !== 'function') process.exit(3);
+process.stdout.write(JSON.stringify({sdk, protocol, node_version:process.versions.node}));
 "#;

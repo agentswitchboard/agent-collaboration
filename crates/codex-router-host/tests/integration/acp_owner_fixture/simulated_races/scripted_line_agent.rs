@@ -344,6 +344,11 @@ impl ScriptedLineAgent {
         assert_eq!(plan.get("result"), Some(&json!({"outcome":"cancelled"})));
     }
 
+    pub(super) async fn send_notification(&self, method: &str, params: Value) {
+        self.send_frame(&json!({"jsonrpc":"2.0","method":method,"params":params}))
+            .await;
+    }
+
     async fn send_frame(&self, frame: &Value) {
         let writer = self
             .writer

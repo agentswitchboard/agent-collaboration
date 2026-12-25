@@ -62,7 +62,7 @@ fn classify_claude_acp_version(installed_version: Option<String>) -> ClaudeAcpVe
             "{CLAUDE_ACP_PACKAGE_NAME} {installed} is older than the {QUALIFIED_CLAUDE_ACP_VERSION} this Router qualifies; Claude sessions start without the Router's qualified launch until it is upgraded: {pin}"
         )),
         ProviderVersionStatus::UnqualifiedNewer => Some(format!(
-            "{CLAUDE_ACP_PACKAGE_NAME} {installed} is newer than the {QUALIFIED_CLAUDE_ACP_VERSION} this Router qualifies (runAcp with @anthropic-ai/claude-agent-sdk {QUALIFIED_CLAUDE_SDK_VERSION}); an unqualified adapter runs without the Router's OAuth route, work-roots settings and skill and model metadata until the Router qualifies it; pin the qualified release: {pin}"
+            "{CLAUDE_ACP_PACKAGE_NAME} {installed} is newer than the {QUALIFIED_CLAUDE_ACP_VERSION} this Router qualifies (acpProtocolRouter v1 with @anthropic-ai/claude-agent-sdk {QUALIFIED_CLAUDE_SDK_VERSION}); an unqualified adapter runs without the Router's OAuth route, work-roots settings and skill and model metadata until the Router qualifies it; pin the qualified release: {pin}"
         )),
         ProviderVersionStatus::Unknown => Some(format!(
             "could not read a {CLAUDE_ACP_PACKAGE_NAME} release version ({installed}) behind this executable; this Router qualifies {QUALIFIED_CLAUDE_ACP_VERSION}; to use it: {pin}"

@@ -186,17 +186,9 @@ pub(crate) async fn compose_provider_startup(
                                 clock.sleep_for(budget)
                             })
                             .await;
-                        match &prepared.qualification {
-                            Ok(identity) => tracing::info!(
-                                node = %identity.node.display(), node_version = %identity.node_version,
-                                library = %identity.library.display(), sdk = %identity.sdk.display(),
-                                "qualified Claude ACP metadata launch"
-                            ),
-                            Err(reason) => tracing::debug!(
-                                ?reason,
-                                "Claude skill metadata launch is unqualified"
-                            ),
-                        }
+                        crate::claude_launch_log::log_claude_launch_qualification(
+                            &prepared.qualification,
+                        );
                         launch = prepared.launch;
                         Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
                             prepared.skill_source,

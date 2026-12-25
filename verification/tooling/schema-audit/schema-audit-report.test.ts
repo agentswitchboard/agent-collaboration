@@ -366,6 +366,8 @@ test("Claude's and MCP's kinds come from their definitions, with sender roles", 
     "claude-extra client _session/goal",
     "claude-extra client _session/steering",
     "claude-extra server _auth/status_update",
+    "claude-extra server auth/status_update",
+    "claude-extra server quota/status_update",
   ]);
   assert.deepEqual(listed("mcp n11"), [
     "mcp client initialize",

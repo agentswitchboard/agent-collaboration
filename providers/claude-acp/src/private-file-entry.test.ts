@@ -13,14 +13,14 @@ const envelopeSchema = z.object({
   calls: z.array(z.object({ method: z.string(), params: objectSchema, sameReceiver: z.boolean() })),
   results: z.array(z.looseObject({ method: z.string(), error: z.optional(z.string()) })),
   priorFilesAvailable: z.array(z.boolean()),
-  sdkLaunches: z.array(z.object({ argv: z.array(z.string()), debugText: z.string() })),
+
   inputUnchanged: z.boolean(),
 });
 
 type EntryEnvelope = z.infer<typeof envelopeSchema>;
 async function verifyPrivateSettings(
   call: EntryEnvelope["calls"][number],
-  launched: EntryEnvelope["sdkLaunches"][number] | undefined,
+
   root: string,
 ): Promise<string> {
   const metadata = objectSchema.parse(call.params._meta);
@@ -51,16 +51,10 @@ async function verifyPrivateSettings(
   };
   assert.deepEqual(JSON.parse(await readFile(path, "utf8")), {
     env: expectedEnv,
+    idleCompaction: false,
     apiKeyHelper: "",
   });
   assert.deepEqual(options.env, expectedEnv);
-  // Qualified SDK0.3.280 passes a string unchanged, but JSON-stringifies an object.
-
-  assert.ok(launched);
-  assert.deepEqual(launched.argv, ["--settings", path]);
-  const debugText = launched.debugText;
-  assert.equal(debugText.includes("literal-host-local-token"), false);
-  assert.equal(debugText.includes(path), true);
   assert.equal(call.sameReceiver, true);
 
   return path;
@@ -81,6 +75,7 @@ for (const ending of ["eof", "SIGINT", "SIGTERM", "rejected-delegate"]) {
         source,
         "--",
         new URL("./fixtures/public-route-library.ts", import.meta.url).href,
+        new URL("./fixtures/protocol-router.ts", import.meta.url).href,
         new URL("./fixtures/public-sdk.ts", import.meta.url).href,
       ],
       {
@@ -90,7 +85,7 @@ for (const ending of ["eof", "SIGINT", "SIGTERM", "rejected-delegate"]) {
           ANTHROPIC_BASE_URL: "http://127.0.0.1:31415/anthropic",
           ANTHROPIC_AUTH_TOKEN: "literal-host-local-token",
           ROUTER_ROUTE_FIXTURE_REJECT: ending === "rejected-delegate" ? "loadSession" : "",
-          ROUTER_ROUTE_FIXTURE_SPAWN: "1",
+
           ROUTER_ROUTE_FIXTURE_CASE: JSON.stringify({
             params: { sessionId: "fixture" },
             methods: ["newSession", "loadSession", "resumeSession"],
@@ -118,8 +113,8 @@ for (const ending of ["eof", "SIGINT", "SIGTERM", "rejected-delegate"]) {
           row.results.every((result) => result.error === undefined),
           true,
         );
-      for (const [index, call] of row.calls.entries()) {
-        const path = await verifyPrivateSettings(call, row.sdkLaunches[index], root);
+      for (const call of row.calls) {
+        const path = await verifyPrivateSettings(call, root);
         paths.push(path);
       }
       assert.equal(new Set(paths).size, 3);
@@ -167,6 +162,7 @@ await test("shipped entry filesystem creation failure invokes no lifecycle deleg
       source,
       "--",
       new URL("./fixtures/public-route-library.ts", import.meta.url).href,
+      new URL("./fixtures/protocol-router.ts", import.meta.url).href,
       new URL("./fixtures/public-sdk.ts", import.meta.url).href,
     ],
     {
