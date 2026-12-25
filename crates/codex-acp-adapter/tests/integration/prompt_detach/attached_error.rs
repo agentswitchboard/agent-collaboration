@@ -197,7 +197,7 @@ async fn prompt_after_error(
 }
 
 #[tokio::test]
-async fn rejected_interrupt_after_a_prompt_error_blocks_the_next_turn() -> io::Result<()> {
+async fn rejected_interrupt_after_a_prompt_error_blocks_the_next_turn() {
     for (fault, detail) in [
         (
             invalid_update(),
@@ -210,7 +210,7 @@ async fn rejected_interrupt_after_a_prompt_error_blocks_the_next_turn() -> io::R
             "Unsupported native interaction or invalid update",
         ),
     ] {
-        let (replies, trace) = prompt_after_error(fault, false).await?;
+        let (replies, trace) = prompt_after_error(fault, false).await.unwrap();
 
         assert_eq!(trace.interrupt, json!({"threadId":THREAD,"turnId":TURN}));
         assert_eq!(replies.failure["error"]["code"], -32603);
@@ -227,12 +227,11 @@ async fn rejected_interrupt_after_a_prompt_error_blocks_the_next_turn() -> io::R
         );
         assert_eq!(trace.starts, 1);
     }
-    Ok(())
 }
 
 #[tokio::test]
-async fn confirmed_interrupt_after_an_invalid_update_allows_reload_and_prompt() -> io::Result<()> {
-    let (replies, trace) = prompt_after_error(invalid_update(), true).await?;
+async fn confirmed_interrupt_after_an_invalid_update_allows_reload_and_prompt() {
+    let (replies, trace) = prompt_after_error(invalid_update(), true).await.unwrap();
 
     assert_eq!(trace.interrupt, json!({"threadId":THREAD,"turnId":TURN}));
     assert_eq!(replies.failure["error"]["code"], -32603);
@@ -243,5 +242,4 @@ async fn confirmed_interrupt_after_an_invalid_update_allows_reload_and_prompt() 
     assert!(replies.reload.get("result").is_some(), "{}", replies.reload);
     assert_eq!(replies.retry["result"]["stopReason"], "end_turn");
     assert_eq!(trace.starts, 2);
-    Ok(())
 }
