@@ -6,8 +6,8 @@ use switchboard_session_calls::{
 use switchboard_session_events::{RecordingBudget, SessionLogWriter};
 use switchboard_session_log::SessionLogSessionInput;
 use switchboard_session_ports::{
-    FollowFrames, SessionReadPort, VerifiedReadPrincipal,
-    test_support::{fixture_feed_epoch, local_owner_reader},
+    FollowFrames, SessionReadPort, TicketAuthorityFloors, VerifiedReadPrincipal,
+    test_support::{fixture_feed_epoch, read_grant, workspace_ticket_reader},
 };
 use switchboard_session_read_service::{
     ApprovalWaitDisclosure, BindingChanges, BindingLease, DirectoryLookup, ReadServiceParts,
@@ -116,8 +116,15 @@ async fn idle_follow_skips_another_sessions_operation_and_ends_on_settlement() {
         router_run_id: run.clone(),
         limits: Default::default(),
     });
-    let principal =
-        local_owner_reader("019abcde-f001-7a23-8b45-6789abcdef28".parse().unwrap()).unwrap();
+    let principal = workspace_ticket_reader(
+        "019abcde-f001-7a23-8b45-6789abcdef28".parse().unwrap(),
+        TicketAuthorityFloors {
+            organization_revision: 1,
+            person_revision: 1,
+        },
+        vec![read_grant(fixture.attachment.workspace_id.clone(), 1, 1)],
+    )
+    .unwrap();
     let connection = service.connect();
     let mut idle = connection
         .follow(
