@@ -291,6 +291,10 @@ async fn generated_history(
     history.prompt(&first, false).await;
     history.assert_suppressed(&first, &second, false).await;
     drain(&history.host.supervisor).await;
+    // The clock is past the warm interval. A fresh turn moves the next warm
+    // into the future, so none can be on the wire when the program ends below.
+    history.prompt(&first, false).await;
+    drain(&history.host.supervisor).await;
     history.set_model(&first, GEMINI).await;
 
     history.exit(first_account).await;

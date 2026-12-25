@@ -411,11 +411,12 @@ async fn a_refused_explicit_mode_change_leaves_the_recorded_mode() -> TestResult
     Ok(())
 }
 
-/// An unoffered auto leaves the named record untouched. The same session
-/// accepts input, then a confirmed change survives reopening the store.
+/// An unoffered auto reaches no wire, and the caller hears success. So it is
+/// the saved choice, or the next load would silently bring the old mode back.
+/// The same session accepts input, then a confirmed change replaces it.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_no_wire_mode_change_keeps_the_saved_mode_and_allows_input() -> TestResult {
+async fn a_kept_auto_is_saved_without_a_wire_change_and_allows_input() -> TestResult {
     let fixture = ModeFixture::start(
         "claude",
         &[
@@ -479,7 +480,7 @@ async fn a_no_wire_mode_change_keeps_the_saved_mode_and_allows_input() -> TestRe
     ));
     ensure_eq!(agent["prompts"], json!([target.session_id]));
     let after_confirmed = fixture.recorded_mode(&target).await?;
-    ensure_eq!(before_confirmed.as_deref(), Some("acceptEdits"));
+    ensure_eq!(before_confirmed.as_deref(), Some("auto"));
     ensure_eq!(mode_sets_before_confirmed, ["acceptEdits"]);
     repaired.map_err(|error| format!("advertised repair failed: {error}"))?;
     ensure_eq!(after_confirmed.as_deref(), Some("plan"));
