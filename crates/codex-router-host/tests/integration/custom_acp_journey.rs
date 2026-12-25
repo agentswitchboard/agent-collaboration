@@ -369,7 +369,10 @@ async fn config_only_agent_registers_answers_restores_and_ends() {
             Ok(_) => panic!("an unsupported steer settled successfully"),
         },
     };
-    assert_eq!(refusal.kind, ConversationOperationFailureKind::CannotSteer);
+    assert_eq!(
+        refusal.kind,
+        ConversationOperationFailureKind::UnsupportedCapability
+    );
     assert_eq!(refusal.effect, ProviderOperationEffect::None);
     let message = String::from(refusal.message);
     assert!(
