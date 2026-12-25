@@ -17,6 +17,33 @@ use std::sync::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 pub type Door = Arc<RuntimeBinding>;
+/// Installed only on managed workers. The callback is bound to that exact door epoch.
+pub struct LoginRefusal {
+    pub begin: Box<dyn Fn() -> Option<u64> + Send + Sync>,
+    pub refused: Box<dyn Fn(u64) -> BoxFuture<'static, Option<String>> + Send + Sync>,
+}
+
+impl RuntimeBinding {
+    pub(super) fn begin_login_use(&self) -> Option<u64> {
+        (self.login_refusal.as_ref()?.begin)()
+    }
+
+    pub(super) async fn explain_login_refusal(
+        &self,
+        sign_ins: Option<u64>,
+        failure: &mut ConversationOperationFailure,
+    ) {
+        if failure.kind
+            == collaboration_protocol::ConversationOperationFailureKind::AuthenticationRequired
+            && let Some(report) = &self.login_refusal
+            && let Some(count) = sign_ins
+            && let Some(message) = (report.refused)(count).await
+            && let Ok(text) = message.try_into()
+        {
+            failure.message = text;
+        }
+    }
+}
 pub type EndpointDoorError = ConversationOperationFailure;
 pub trait DispatchLeaseHandle: Send + Sync {}
 pub type DispatchLease = Box<dyn DispatchLeaseHandle>;
@@ -507,6 +534,7 @@ pub(super) fn compose_door(
     };
 
     Arc::new(RuntimeBinding {
+        login_refusal: binding.login_refusal,
         identity: binding.identity,
         profile: binding.profile,
         install_approval: binding.install_approval,

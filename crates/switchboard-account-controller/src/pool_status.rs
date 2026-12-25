@@ -102,6 +102,7 @@ impl<
             let mut candidate = cached
                 .unwrap_or(&cold)
                 .candidate(profile, observed.and_then(|h| h.quota.clone()));
+            self.apply_login_refusal(&mut candidate)?;
             Self::sample_load(&balancer, std::slice::from_mut(&mut candidate), now);
             let ineligibility_reason = request.health(&candidate, now).err();
             if let Some(reason) = ineligibility_reason {

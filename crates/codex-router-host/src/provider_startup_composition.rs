@@ -461,6 +461,13 @@ pub(crate) async fn compose_provider_startup(
                                 boot.retired.clone()
                             },
                         );
+                        let mut primary = runtime.into_binding(identity.clone());
+                        if let Some((runtime, spec)) = &claude_account {
+                            primary.bind_account_login(runtime, spec.profile_id, spec.epoch);
+                        }
+                        if let Some(door) = &antigravity_door {
+                            door.bind_login(&mut primary);
+                        }
                         retirements.push((
                             ProviderRetirement {
                                 signal: retirement,
@@ -470,7 +477,6 @@ pub(crate) async fn compose_provider_startup(
                             description.clone(),
                         ));
                         endpoints.push(description);
-                        let mut primary = runtime.into_binding(identity.clone());
                         primary.profile = first;
                         primary.claude = claude_boot;
                         bindings.push(primary);

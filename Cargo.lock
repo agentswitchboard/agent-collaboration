@@ -6501,6 +6501,8 @@ dependencies = [
 name = "switchboard-account-profile-lock"
 version = "0.1.255"
 dependencies = [
+ "hegeltest",
+ "router-clock",
  "switchboard-account-contracts",
  "tokio",
  "tracing",

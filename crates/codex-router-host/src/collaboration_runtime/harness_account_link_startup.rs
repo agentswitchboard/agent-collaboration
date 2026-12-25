@@ -150,6 +150,31 @@ fn agy(error: AntigravityAdapterError) -> Failure {
 }
 
 impl ProfileSignIn for Ports {
+    fn mark_new_sign_in(&self, profile: &AccountProfile) -> Result<(), Failure> {
+        if profile.harness == Kind::Claude {
+            self.runtime
+                .claude
+                .adapter()
+                .homes()
+                .mark_unsaved_sign_in(profile)
+                .map_err(claude)?;
+        }
+        Ok(())
+    }
+    fn clear_new_sign_in(&self, profile: &AccountProfile) -> Result<(), Failure> {
+        if profile.harness == Kind::Claude {
+            self.runtime
+                .claude
+                .adapter()
+                .homes()
+                .clear_unsaved_sign_in(profile.profile_id)
+                .map_err(claude)?;
+        }
+        Ok(())
+    }
+    fn sign_in_saved<'a>(&'a self, profile: &'a AccountProfile) -> BoxFuture<'a, ()> {
+        Box::pin(self.runtime.controller().sign_in_saved(profile))
+    }
     fn store(&self) -> &switchboard_account_store::AccountStore {
         self.runtime.controller().store()
     }
@@ -348,7 +373,6 @@ impl SignInSession for Session {
     fn finish(
         self: Box<Self>,
         secret: Option<OnboardingSecretPlaintext>,
-        remaining: Duration,
         stop: CancellationToken,
     ) -> BoxFuture<'static, Result<SignInResult, Failure>> {
         Box::pin(async move {
@@ -376,11 +400,11 @@ impl SignInSession for Session {
                             .map_err(|_| Failure::Rejected);
                     }
                     Login::Claude(child) => child
-                        .finish_until(code()?, remaining, stop.cancelled())
+                        .finish_until(code()?, stop.cancelled())
                         .await
                         .map_err(|_| Failure::Rejected)?,
                     Login::Antigravity(child) => child
-                        .finish_until(code()?, remaining, stop.cancelled())
+                        .finish_until(code()?, stop.cancelled())
                         .await
                         .map_err(|_| Failure::Rejected)?,
                     Login::Credential => {

@@ -7,7 +7,8 @@ mod exhaustion_notice;
 mod pool;
 mod session_reservation;
 pub use exhaustion_notice::{
-    RenderedExhaustionNotice, format_exhaustion_notice, format_human_exhaustion_refusal,
+    PinnedRefusal, RenderedExhaustionNotice, account_refusal, format_exhaustion_notice,
+    format_human_exhaustion_refusal, format_selection_refusal,
 };
 pub use switchboard_account_machines::{PrincipalHealth, SelectionError};
 

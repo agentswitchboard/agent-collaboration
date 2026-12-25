@@ -103,7 +103,9 @@ impl ClaudeManagedWorkers {
                 crate::external_provider_supervisor::HarnessConnection::shutdown(&runtime).await;
             return Err(error.into());
         }
-        Ok((runtime.into_binding(identity), spec.epoch))
+        let mut binding = runtime.into_binding(identity);
+        binding.bind_account_login(&self.accounts, spec.profile_id, spec.epoch);
+        Ok((binding, spec.epoch))
     }
 }
 

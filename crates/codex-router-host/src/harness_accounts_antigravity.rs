@@ -93,7 +93,9 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         session: &SessionRef,
         spec: &AntigravityLaunchSpec,
     ) -> Result<AntigravityEpochLivenessHandle, AntigravityAdapterError> {
-        self.antigravity.confirm_launch(session, spec)
+        let live = self.antigravity.confirm_launch(session, spec)?;
+        self.controller().door_ready(spec.profile_id, spec.epoch);
+        Ok(live)
     }
     pub fn fail_antigravity_launch(
         &self,
@@ -126,7 +128,9 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         &self,
         spec: &AntigravityLaunchSpec,
     ) -> Result<(), AntigravityAdapterError> {
-        self.antigravity.confirm_startup_door_ready(spec)
+        self.antigravity.confirm_startup_door_ready(spec)?;
+        self.controller().door_ready(spec.profile_id, spec.epoch);
+        Ok(())
     }
 
     pub(crate) fn fail_antigravity_door_start(

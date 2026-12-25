@@ -71,7 +71,7 @@ fn exhaustion_identifies_the_owner_and_reports_profile_auth_time_capacity_and_lo
             "earliest_reset_at_ms=750005",
             "time_until_earliest_reset_ms=750000 (12m30s)",
             "alpha",
-            "BelowWeeklyQuotaFloor",
+            "weekly quota floor",
             "remaining_bps=1234 (12.34%)",
             "window_minutes=10080",
             "reset_at_ms=750005",
@@ -98,12 +98,16 @@ fn exhaustion_identifies_the_owner_and_reports_profile_auth_time_capacity_and_lo
 }
 
 #[test]
-fn only_the_human_refusal_offers_a_paid_credit_command() {
+fn paid_credit_refusals_keep_usage_details_without_commands_or_profile_ids() {
     let id = AccountProfileId::new_v7(1, [1; 10]);
     let scope = ExhaustionScope {
-        machine_id: String::from(id).parse().unwrap(),
+        machine_id: String::from(AccountProfileId::new_v7(2, [3; 10]))
+            .parse()
+            .unwrap(),
         harness: AccountHarnessKind::Codex,
-        owner_person_id: String::from(id).parse().unwrap(),
+        owner_person_id: String::from(AccountProfileId::new_v7(2, [4; 10]))
+            .parse()
+            .unwrap(),
     };
     for (credits_summary, expected) in [
         (CreditsSummary::Unlimited, "unlimited credits available"),
@@ -158,12 +162,10 @@ fn only_the_human_refusal_offers_a_paid_credit_command() {
                 assert!(text.contains(fragment), "{text}");
             }
         }
-        assert!(agent.contains("owner approval required in Switchboard UI or CLI"));
-        assert!(!agent.contains("credit-policy"));
-        assert!(human.contains(&format!(
-            "codex-router harness-account credit-policy {} allow",
-            String::from(id)
-        )));
+        for text in [&agent, &human] {
+            assert!(text.contains("Ask the owner to allow credits"));
+            assert!(!text.contains("credit-policy") && !text.contains(&String::from(id)));
+        }
     }
 }
 
@@ -189,6 +191,17 @@ fn only_nonempty_allowance_failures_describe_an_exhausted_pool() {
         load: Default::default(),
         windows: vec![],
     };
+    let large = SelectionError::from_breakdowns(
+        (1..=80).map(|n| row(n, R::ReauthRequired)).collect(),
+        None,
+        0,
+    );
+    let bounded = format_human_exhaustion_refusal(&scope, &large);
+    assert!(
+        bounded.len() <= 4096
+            && bounded.contains("sign in again")
+            && bounded.ends_with("remaining accounts.")
+    );
     let excluded = [
         R::Disabled,
         R::Draining,
@@ -246,7 +259,12 @@ fn only_nonempty_allowance_failures_describe_an_exhausted_pool() {
             assert_eq!(text.contains("All accounts exhausted"), exhausted);
             assert_eq!(text.starts_with("No account can be used now"), !exhausted);
             if !exhausted {
-                assert!(text.contains(&format!("{reason:?}")));
+                assert!(
+                    text.contains("profile-1")
+                        && !text.contains("reason=")
+                        && !text.contains("profile_id="),
+                    "{text}"
+                );
             }
         }
     }

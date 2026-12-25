@@ -1,7 +1,7 @@
 use super::{
     AccountAdapterRegistry, AccountController, AccountProfileId, AccountProfileStorePort,
-    AccountRouterHookPort, ControllerError, Event, PinnedProfileError, PoolRequest, Reason,
-    SelectionCandidate, SessionPinStorePort, SessionRef, acquire_pinned_profile, time_left,
+    AccountRouterHookPort, ControllerError, Event, PoolRequest, Reason, SelectionCandidate,
+    SessionPinStorePort, SessionRef, acquire_pinned_profile, time_left,
 };
 
 impl<
@@ -65,11 +65,14 @@ impl<
         let now = self.now();
         // An observation may have arrived while reading run-rate history.
         candidate.quota = self.quota_health(pin)?;
+        self.apply_login_refusal(&mut candidate)?;
         {
             let balancer = self.lock()?;
             Self::sample_load(&balancer, std::slice::from_mut(&mut candidate), now);
         }
-        acquire_pinned_profile(&candidate, request.requester.clone())?;
+        acquire_pinned_profile(&candidate, request.requester.clone()).map_err(|err| {
+            crate::PinnedRefusal::new(&candidate, err.reason, request.limit_id, now)
+        })?;
         if !switchboard_account_machines::pinned_model_credits_blocked(&candidate, now, model_limit)
         {
             return Ok(pin);
@@ -116,11 +119,7 @@ impl<
         let reason = Reason::CreditsBlockedByPolicy;
         self.report_pinned_exhaustion(request, session, &candidate, (&pool, complete), reason, now)
             .await?;
-        Err(PinnedProfileError {
-            profile_id: pin,
-            reason,
-        }
-        .into())
+        Err(crate::PinnedRefusal::new(&candidate, reason, request.limit_id, now).into())
     }
 
     pub(super) async fn report_pinned_exhaustion(
@@ -133,11 +132,9 @@ impl<
         now: i64,
     ) -> Result<(), ControllerError> {
         if switchboard_account_machines::AllowanceReason::try_from(event_reason).is_err() {
-            return Err(PinnedProfileError {
-                profile_id: candidate.profile_id,
-                reason: event_reason,
-            }
-            .into());
+            return Err(
+                crate::PinnedRefusal::new(candidate, event_reason, request.limit_id, now).into(),
+            );
         }
         let id = candidate.profile_id;
         let reset = candidate.earliest_blocking_reset(request.limit_id, now);

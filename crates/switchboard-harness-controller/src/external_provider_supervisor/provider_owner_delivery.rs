@@ -253,6 +253,7 @@ impl ExternalProviderSupervisor {
                 reason: Some(provider_session_machines::session_owner::RevokeReason::NotLoaded),
             });
         };
+        let sign_ins = runtime.begin_login_use();
         let binding = runtime.identity.clone();
         let snapshot = owner.snapshots().borrow().clone();
         let stale_named_run = matches!(admission,
@@ -519,7 +520,7 @@ impl ExternalProviderSupervisor {
                                 } else {
                                     completion_backend.queued_operation_registry().clear(&operation);
                                 }
-                                retained_profile_prompt(&runtime, operation, target, settled)
+                                retained_profile_prompt(&runtime, sign_ins, operation, target, settled).await
                             }
                             Err(_) => ProviderOperationCompletion::Failure(failure(
                                 ConversationOperationFailureKind::OutcomeUnknown,

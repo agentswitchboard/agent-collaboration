@@ -29,13 +29,121 @@ fn duration(ms: Option<i64>) -> String {
     )
 }
 
-enum Audience {
-    Agent,
-    Human,
+fn safe_label(label: &switchboard_account_contracts::ProfileLabel) -> &str {
+    let value = label.as_str();
+    if value.contains('@')
+        || value.starts_with("sk-")
+        || value.contains("Bearer ")
+        || AccountProfileId::try_from(value.to_owned()).is_ok()
+    {
+        "private"
+    } else {
+        value
+    }
+}
+
+/// Explain a refusal at the point where the caller can still choose what to do.
+pub fn account_refusal(
+    label: &switchboard_account_contracts::ProfileLabel,
+    reason: ProfileIneligibilityReason,
+    limit: Option<&str>,
+    reset: Option<i64>,
+    pinned: bool,
+) -> String {
+    use ProfileIneligibilityReason as R;
+    let label = safe_label(label);
+    let account = if pinned {
+        format!("This session belongs to account \"{label}\", which")
+    } else {
+        format!("Account \"{label}\"")
+    };
+    let sign_in = "The owner can sign in again in Switchboard on the Machines page, under \"Harnesses & accounts\" on this Mac.";
+    let other = "Choose another account or ask the owner.";
+    let retry = "Try again. The Router keeps starting the program.";
+    let until = reset
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|t| {
+            format!(
+                "until {}",
+                t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M %Z")
+            )
+        })
+        .unwrap_or_else(|| "until the allowance resets".to_owned());
+    let limit = limit
+        .filter(|s| !s.contains('@') && !s.starts_with("sk-"))
+        .unwrap_or("this model");
+    let allowance = |name: &str| {
+        format!(
+            "{account} has no allowance left for {limit} ({name}). Wait {until}, or choose another account or model."
+        )
+    };
+    let mut text = match reason {
+        R::SignedOut => format!("{account} is not signed in. {sign_in}"),
+        R::ReauthRequired => format!(
+            "{account} needs a new sign-in because its sign-in has ended or was revoked. {sign_in}"
+        ),
+        R::AuthUnavailable => format!(
+            "{account} has a sign-in the Router could not check just now. Try again in a minute. There is no evidence that the sign-in has ended."
+        ),
+        R::PrincipalMismatch => format!(
+            "{account} has another person's login in its folder. Sign in with the account it was added with."
+        ),
+        R::Disabled => format!("{account} was switched off by its owner. {other}"),
+        R::Draining => format!("{account} is being emptied by its owner. {other}"),
+        R::Retired => format!("{account} was removed by its owner. {other}"),
+        R::RateLimitReached => allowance("rate limit"),
+        R::BucketExhausted => allowance("model limit"),
+        R::BelowWeeklyQuotaFloor => allowance("weekly quota floor"),
+        R::SpendControlReached => allowance("spending limit"),
+        R::OrdinaryUsageDisallowed => allowance("ordinary usage limit"),
+        R::CreditsBlockedByPolicy => format!(
+            "{account} has only paid credits left and the owner has not allowed them. Ask the owner to allow credits for it, or wait {until}."
+        ),
+        R::CooldownActive => format!("{account} is restarting its program. {retry}"),
+        R::QuotaUnavailable => format!("{account} has no current usage information. {retry}"),
+        R::RuntimeUnhealthy => format!("{account} has no running program. {retry}"),
+        R::OwnerMismatch => format!("{account} belongs to someone else. Choose another account."),
+        R::HarnessMismatch => {
+            format!("{account} belongs to another program. Choose another account.")
+        }
+    };
+    if pinned {
+        text.push_str(" The session stays with it.");
+    }
+    text
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct PinnedRefusal {
+    pub profile_id: AccountProfileId,
+    pub reason: ProfileIneligibilityReason,
+    message: String,
+}
+
+impl PinnedRefusal {
+    pub(crate) fn new(
+        candidate: &switchboard_account_machines::SelectionCandidate,
+        reason: ProfileIneligibilityReason,
+        limit: Option<&str>,
+        now: i64,
+    ) -> Self {
+        Self {
+            profile_id: candidate.profile_id,
+            reason,
+            message: account_refusal(
+                &candidate.label,
+                reason,
+                limit,
+                candidate.earliest_blocking_reset(limit, now),
+                true,
+            ),
+        }
+    }
 }
 
 fn details(
-    audience: Audience,
+    limit: Option<&str>,
     scope: &ExhaustionScope,
     reset: Option<i64>,
     left: Option<i64>,
@@ -57,11 +165,20 @@ fn details(
             .map_or(profile.load, |(_, load)| *load);
         let _ = write!(
             text,
-            "\nprofile_id={} label={:?} auth_method={:?} reason={:?} active_sessions={} in_flight_reservations={} five_min_load_units={} run_rate_bps_per_hour={}",
-            String::from(profile.profile_id),
-            profile.label.as_str(),
+            "\n{} auth_method={:?} active_sessions={} in_flight_reservations={} five_min_load_units={} run_rate_bps_per_hour={}",
+            account_refusal(
+                &profile.label,
+                profile.reason,
+                limit,
+                profile
+                    .windows
+                    .iter()
+                    .filter_map(|w| w.resets_at_ms)
+                    .min()
+                    .or(reset),
+                false
+            ),
             profile.auth_method,
-            profile.reason,
             load.active_sessions,
             load.in_flight_reservations,
             load.five_min_load_units,
@@ -88,20 +205,6 @@ fn details(
                 }
             }
         }
-        if profile.reason == ProfileIneligibilityReason::CreditsBlockedByPolicy {
-            match audience {
-                Audience::Agent => text.push_str(
-                    ". Paid credits blocked, owner approval required in Switchboard UI or CLI",
-                ),
-                Audience::Human => {
-                    let _ = write!(
-                        text,
-                        ". Enable paid credits in Switchboard UI or run codex-router harness-account credit-policy {} allow",
-                        String::from(profile.profile_id)
-                    );
-                }
-            }
-        }
         for window in &profile.windows {
             let bps = window.remaining_bps;
             let _ = write!(
@@ -119,6 +222,37 @@ fn details(
 }
 
 pub fn format_human_exhaustion_refusal(scope: &ExhaustionScope, error: &SelectionError) -> String {
+    format_selection_refusal(scope, error, None)
+}
+
+pub fn format_selection_refusal(
+    scope: &ExhaustionScope,
+    error: &SelectionError,
+    limit: Option<&str>,
+) -> String {
+    let rendered = selection_text(scope, error, limit);
+    // The provider failure field (NonEmptyText) holds 4,096 UTF-8 bytes.
+    // Preserve whole explanations and explicitly direct overflow to the page.
+    const MAX_FAILURE_BYTES: usize = 4096;
+    if rendered.len() <= MAX_FAILURE_BYTES {
+        return rendered;
+    }
+    let more = "\nSee the Machines page in Switchboard for the remaining accounts.";
+    let mut bounded = String::new();
+    for line in rendered.lines() {
+        if bounded.len() + line.len() + 1 + more.len() > MAX_FAILURE_BYTES {
+            break;
+        }
+        if !bounded.is_empty() {
+            bounded.push('\n');
+        }
+        bounded.push_str(line);
+    }
+    bounded.push_str(more);
+    bounded
+}
+
+fn selection_text(scope: &ExhaustionScope, error: &SelectionError, limit: Option<&str>) -> String {
     let exhaustion = match error {
         SelectionError::Busy(_) => return error.to_string(),
         SelectionError::NoneAvailable(details) => {
@@ -126,10 +260,14 @@ pub fn format_human_exhaustion_refusal(scope: &ExhaustionScope, error: &Selectio
             for row in &details.per_profile_breakdowns {
                 let _ = write!(
                     text,
-                    "\nprofile_id={} label={:?} reason={:?}",
-                    String::from(row.profile_id),
-                    row.label.as_str(),
-                    row.reason
+                    "\n{}",
+                    account_refusal(
+                        &row.label,
+                        row.reason,
+                        limit,
+                        row.windows.iter().filter_map(|w| w.resets_at_ms).min(),
+                        false
+                    )
                 );
             }
             return text;
@@ -143,7 +281,7 @@ pub fn format_human_exhaustion_refusal(scope: &ExhaustionScope, error: &Selectio
         ..
     } = exhaustion.details();
     details(
-        Audience::Human,
+        limit,
         scope,
         *earliest_reset_at_ms,
         *time_until_earliest_reset_ms,
@@ -168,7 +306,7 @@ pub fn format_exhaustion_notice(event: &Event) -> Option<RenderedExhaustionNotic
         return None;
     };
     let mut summary_text = details(
-        Audience::Agent,
+        None,
         scope,
         *earliest_reset_at_ms,
         *time_until_earliest_reset_ms,

@@ -47,28 +47,19 @@ if [ "$code" = hang ]; then kill -STOP "$$"; fi
         session.authorization_uri,
         "https://claude.ai/oauth/authorize?state=matching"
     );
-    session
-        .finish("matching", Duration::from_secs(60))
-        .await
-        .unwrap();
+    session.finish("matching").await.unwrap();
     let session = cli.browser_login(&home).await.unwrap();
-    assert!(
-        session
-            .finish("wrong", Duration::from_secs(60))
-            .await
-            .is_err()
-    );
+    assert!(session.finish("wrong").await.is_err());
     let session = cli.browser_login(&home).await.unwrap();
     let pid = session.group.unwrap();
-    let mut finish = std::pin::pin!(session.finish("hang", Duration::from_secs(2)));
-    let deadline =
-        router_clock::RuntimeClock::monotonic_now(clock.as_ref()) + Duration::from_secs(2);
-    tokio::select! {
-        result=&mut finish=>panic!("child did not wait: {result:?}"),
-        ()=clock.not_due_check_now(deadline)=>{}
+    let cancel = tokio::sync::Notify::new();
+    let mut finish = std::pin::pin!(session.finish_until("hang", cancel.notified()));
+    for _ in 0..2 {
+        tokio::select! {biased; result=&mut finish=>panic!("child did not wait: {result:?}"), ()=tokio::task::yield_now()=>{}}
+        clock.advance(Duration::from_secs(3600)).unwrap();
     }
-    clock.advance(Duration::from_secs(2)).unwrap();
-    assert!(matches!(finish.await, Err(Error::CliTimedOut)));
+    cancel.notify_one();
+    assert!(matches!(finish.await, Err(Error::CliUnavailable)));
     assert_eq!(
         rustix::process::test_kill_process(pid),
         Err(rustix::io::Errno::SRCH)

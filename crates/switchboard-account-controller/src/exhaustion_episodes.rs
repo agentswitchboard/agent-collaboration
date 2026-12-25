@@ -105,7 +105,9 @@ impl ExhaustionEpisodeTracker {
                     Action::ConfirmClose,
                     Action::AbortClose,
                 ),
-                Event::AccountFailoverTriggered { .. }
+                Event::AccountNeedsSignIn { .. }
+                | Event::AccountSignedIn { .. }
+                | Event::AccountFailoverTriggered { .. }
                 | Event::SessionPinnedAccountExhausted { .. } => {
                     return Err(AdapterPortError::NotSupported);
                 }

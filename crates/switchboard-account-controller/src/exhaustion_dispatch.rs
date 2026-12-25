@@ -151,7 +151,9 @@ impl<R: ExhaustionRoutes> ExhaustionDispatch<R> {
                 }
                 return answer;
             }
-            Event::SessionPinnedAccountExhausted { .. }
+            Event::AccountNeedsSignIn { .. }
+            | Event::AccountSignedIn { .. }
+            | Event::SessionPinnedAccountExhausted { .. }
             | Event::AccountFailoverTriggered { .. } => {}
         }
         Ok(())

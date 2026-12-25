@@ -1,5 +1,7 @@
 #[path = "live_turn_policy.rs"]
 mod live_turn_policy;
+#[path = "login_state.rs"]
+mod login_state;
 #[path = "pool_status.rs"]
 mod pool_status;
 #[path = "profile_wait.rs"]
@@ -25,10 +27,10 @@ use switchboard_account_contracts::{
     WeeklyQuotaFloorBps,
 };
 use switchboard_account_machines::{
-    AccountHealth, AccountHealthAndSelectionMachine, HealthEvent, PinnedProfileError,
-    PrincipalHealth, QuotaRunRateEstimator, SelectionCandidate, SelectionError,
-    WeightedDeficitSelector, acquire_pinned_profile, pinned_credits_blocked_by_policy,
-    quota_capacity, select_for_new_session, time_left,
+    AccountHealth, AccountHealthAndSelectionMachine, HealthEvent, PrincipalHealth,
+    QuotaRunRateEstimator, SelectionCandidate, SelectionError, WeightedDeficitSelector,
+    acquire_pinned_profile, pinned_credits_blocked_by_policy, quota_capacity,
+    select_for_new_session, time_left,
 };
 use workspace_ids::SessionRef;
 
@@ -39,7 +41,7 @@ pub enum ControllerError {
     #[error(transparent)]
     Selection(#[from] SelectionError),
     #[error(transparent)]
-    Pinned(#[from] PinnedProfileError),
+    Pinned(#[from] crate::PinnedRefusal),
     #[error(transparent)]
     Floor(#[from] InvalidWeeklyQuotaFloor),
     #[error("no matching profile or session in this pool")]
@@ -73,6 +75,7 @@ pub struct AccountController<Store, Pins, Hooks, Adapters> {
     adapters: Adapters,
     balancer: SharedBalancer,
     health: Mutex<quota_refresh::QuotaObservations>,
+    logins: Mutex<BTreeMap<AccountProfileId, login_state::LoginState>>,
     refreshing: Mutex<BTreeSet<AccountProfileId>>,
     runtime: Mutex<BTreeMap<AccountProfileId, CachedRuntime>>,
     snapshot_revision: tokio::sync::Mutex<u64>,
@@ -106,6 +109,7 @@ impl<
             adapters,
             balancer: SharedBalancer::default(),
             health: Mutex::default(),
+            logins: Mutex::default(),
             refreshing: Mutex::default(),
             runtime: Mutex::default(),
             quota_changed: std::sync::OnceLock::new(),
@@ -239,11 +243,12 @@ impl<
                 result => result.ok(),
             }
         };
-        let runtime = runtime.unwrap_or(RuntimeStatus {
+        let mut runtime = runtime.unwrap_or(RuntimeStatus {
             principal: PrincipalHealth::Unavailable,
             runtime_alive: false,
             cooldown_until_ms: None,
         });
+        runtime.principal = self.observe_login(&profile, runtime.principal).await?;
         let observed_at_ms = self.now();
         let previous = self
             .health
@@ -306,7 +311,8 @@ impl<
             quota_unavailable,
             run_rate,
         };
-        let candidate = cached.candidate(profile, quota);
+        let mut candidate = cached.candidate(profile, quota);
+        self.apply_login_refusal(&mut candidate)?;
         self.runtime
             .lock()
             .map_err(|_| AdapterPortError::Unavailable)?
@@ -664,12 +670,8 @@ impl<
         let id = profile.profile_id;
         let now = self.now();
         let candidate = self.candidate(profile, now).await?;
-        switchboard_account_machines::evaluate_pinned_warm(&candidate, now, limit).map_err(
-            |reason| PinnedProfileError {
-                profile_id: id,
-                reason,
-            },
-        )?;
+        switchboard_account_machines::evaluate_pinned_warm(&candidate, now, limit)
+            .map_err(|reason| crate::PinnedRefusal::new(&candidate, reason, limit, now))?;
         Ok((
             id,
             ReservationGuard {
@@ -696,7 +698,9 @@ impl<
             .iter()
             .find(|c| c.profile_id == id)
             .ok_or(ControllerError::OutsideScope)?;
-        acquire_pinned_profile(candidate, request.requester.clone())?;
+        acquire_pinned_profile(candidate, request.requester.clone()).map_err(|err| {
+            crate::PinnedRefusal::new(candidate, err.reason, request.limit_id, now)
+        })?;
         if let Err(reason) = quota_capacity(candidate, now, request.limit_id) {
             let credits_blocked = pinned_credits_blocked_by_policy(candidate, now);
             let event_reason = if credits_blocked {
@@ -714,10 +718,12 @@ impl<
             )
             .await?;
             if credits_blocked {
-                return Err(PinnedProfileError {
-                    profile_id: id,
-                    reason: Reason::CreditsBlockedByPolicy,
-                }
+                return Err(crate::PinnedRefusal::new(
+                    candidate,
+                    Reason::CreditsBlockedByPolicy,
+                    request.limit_id,
+                    now,
+                )
                 .into());
             }
         }

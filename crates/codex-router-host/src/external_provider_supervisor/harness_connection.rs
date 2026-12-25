@@ -23,6 +23,30 @@ pub(super) type ApprovalInstaller = Arc<
     >,
 >;
 impl ExternalProviderBinding {
+    pub(crate) fn bind_account_login(
+        &mut self,
+        accounts: &Arc<crate::HarnessAccountsRuntime>,
+        id: switchboard_account_contracts::AccountProfileId,
+        epoch: switchboard_account_contracts::DoorEpoch,
+    ) {
+        let weak = Arc::downgrade(accounts);
+        let at_start = weak.clone();
+        self.login_refusal = Some(core::account_doors::LoginRefusal {
+            begin: Box::new(move || Some(at_start.upgrade()?.controller().sign_in_count(id))),
+            refused: Box::new(move |count| {
+                let weak = weak.clone();
+                Box::pin(async move {
+                    weak.upgrade()?
+                        .controller()
+                        .login_refused(id, epoch, count)
+                        .await
+                        .ok()
+                        .flatten()
+                })
+            }),
+        });
+    }
+
     pub(super) fn into_controller(
         self,
         approvals: ApprovalInstaller,
@@ -42,7 +66,8 @@ impl ExternalProviderBinding {
                     install(&connection, owners);
                 }
             }),
-        );
+        )
+        .with_login_refusal(self.login_refusal);
         #[cfg(any(test, feature = "test-support"))]
         let binding = binding.with_test_support(self.test_support);
         #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
@@ -51,6 +76,7 @@ impl ExternalProviderBinding {
     }
 }
 pub struct ExternalProviderBinding {
+    login_refusal: Option<core::account_doors::LoginRefusal>,
     pub(crate) profile: Option<ProfileLaunch>,
     pub(crate) claude: Option<super::ClaudeManagedBoot>,
     pub(super) identity: ProviderBindingIdentity,
@@ -75,6 +101,7 @@ impl ExternalProviderBinding {
     ) -> Self {
         Self {
             profile: None,
+            login_refusal: None,
             claude: None,
             identity,
             connection,

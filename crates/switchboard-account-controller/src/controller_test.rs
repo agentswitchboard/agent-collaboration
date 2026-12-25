@@ -889,3 +889,6 @@ async fn selection_after_floor_clear_rearms_the_next_episode() {
     assert_eq!(first, recovered);
     assert_ne!(first, second);
 }
+
+#[path = "login_state_test.rs"]
+mod login_state_tests;

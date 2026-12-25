@@ -15,7 +15,6 @@ pub enum CeremonyState {
     },
     Verifying {
         ceremony_id: CeremonyId,
-        expires_at_ms: i64,
     },
     Saving {
         ceremony_id: CeremonyId,
@@ -123,10 +122,6 @@ impl StateMachine for OnboardingCeremonyMachine {
             S::AwaitingUserAction {
                 ceremony_id,
                 expires_at_ms,
-            }
-            | S::Verifying {
-                ceremony_id,
-                expires_at_ms,
             } => {
                 if matches!(event.action, A::Start { .. } | A::Saved) {
                     return Err(refused());
@@ -138,20 +133,28 @@ impl StateMachine for OnboardingCeremonyMachine {
                     S::Expired
                 } else {
                     match event.action {
-                        A::Submit if matches!(state, S::AwaitingUserAction { .. }) => {
-                            S::Verifying {
-                                ceremony_id,
-                                expires_at_ms,
-                            }
-                        }
-                        A::Verified if matches!(state, S::Verifying { .. }) => {
-                            S::Saving { ceremony_id }
-                        }
+                        A::Submit => S::Verifying { ceremony_id },
                         A::Fail => S::Failed,
                         A::Cancel => S::Cancelled,
-                        A::CheckDeadline | A::Start { .. } | A::Submit | A::Verified | A::Saved => {
+                        A::CheckDeadline | A::Start { .. } | A::Verified | A::Saved => {
                             return Err(refused());
                         }
+                    }
+                }
+            }
+            S::Verifying { ceremony_id } => {
+                if matches!(event.action, A::Start { .. } | A::Saved) {
+                    return Err(refused());
+                }
+                if ceremony_id != event.ceremony_id {
+                    return Err(TransitionError::Stale);
+                }
+                match event.action {
+                    A::Verified => S::Saving { ceremony_id },
+                    A::Fail => S::Failed,
+                    A::Cancel => S::Cancelled,
+                    A::CheckDeadline | A::Start { .. } | A::Submit | A::Saved => {
+                        return Err(refused());
                     }
                 }
             }
@@ -172,15 +175,10 @@ impl StateMachine for OnboardingCeremonyMachine {
             finish("awaiting", "cancel", "cancelled"),
             finish("verifying", "cancel", "cancelled"),
             finish("awaiting", "deadline", "expired"),
-            finish("verifying", "deadline", "expired"),
             finish("awaiting", "submit", "expired"),
-            finish("verifying", "submit", "expired"),
             finish("awaiting", "verified", "expired"),
-            finish("verifying", "verified", "expired"),
             finish("awaiting", "fail", "expired"),
-            finish("verifying", "fail", "expired"),
             finish("awaiting", "cancel", "expired"),
-            finish("verifying", "cancel", "expired"),
         ];
         TABLE
     }

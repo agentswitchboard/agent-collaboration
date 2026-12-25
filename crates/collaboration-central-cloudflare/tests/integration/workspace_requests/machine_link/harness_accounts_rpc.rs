@@ -17,6 +17,18 @@ use serde::Deserialize;
 use serde_json::json;
 
 impl HarnessAccountsFixture for WorkerdPortableFixture {
+    async fn write_projections(&self, batch: central_storage::StatementBatch) -> Result<()> {
+        let result = self
+            .inner
+            .runtime()
+            .workspace_batch(&self.workspace_id()?, batch)
+            .await?;
+        assert!(matches!(
+            result,
+            central_storage::BatchOutcome::Applied { .. }
+        ));
+        Ok(())
+    }
     fn public_client(&self) -> Result<reqwest::Client> {
         Ok(self.inner.client.clone())
     }
@@ -162,7 +174,7 @@ async fn scan_stores(fixture: &WorkerdPortableFixture, material: &ScanMaterial) 
         &[
             ("machine_handoff_keys", 1),
             ("machine_harness_snapshots", 2),
-            ("machine_onboarding_ceremonies", 3),
+            ("machine_onboarding_ceremonies", 4),
         ],
     )
     .await?;
@@ -239,4 +251,22 @@ async fn harness_accounts_over_authenticated_links_eviction_and_logical_dumps() 
     .await;
     fixture.close().await?;
     result
+}
+
+#[tokio::test]
+async fn workerd_unreadable_account_pages() -> Result<()> {
+    use collaboration_central_conformance::harness_accounts_scenarios::unreadable;
+    let fixture = WorkerdPortableFixture::start().await?;
+    let result = Box::pin(unreadable::run(&fixture)).await;
+    if result.is_ok() {
+        fixture
+            .inner
+            .host
+            .until_log("list=WorkspaceExtensionProjections count=21")
+            .await;
+    }
+    let lines = fixture.inner.host.captured_logs();
+    fixture.close().await?;
+    result?;
+    unreadable::check_reports(&lines)
 }

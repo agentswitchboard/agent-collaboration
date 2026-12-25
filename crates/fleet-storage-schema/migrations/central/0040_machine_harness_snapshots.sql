@@ -31,6 +31,7 @@ CREATE INDEX idx_machine_harness_snapshots_org_owner
 
 CREATE TABLE machine_onboarding_ceremonies (
     ceremony_id TEXT PRIMARY KEY NOT NULL,
+    router_run_id TEXT NOT NULL,
     organization_id TEXT NOT NULL,
     machine_id TEXT NOT NULL,
     enrollment_id TEXT NOT NULL,

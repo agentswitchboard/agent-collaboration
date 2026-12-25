@@ -16,11 +16,19 @@ fn invalid(reason: &'static str) -> Error {
 }
 
 /// `agy` 1.6.3 reports `Error: not signed in; run 'agy login' to sign in` on stderr.
-/// Only that line and the two short forms mean signed out. A Google OAuth login
+/// Version 1.6.4 can include one parenthesized reason. A Google OAuth login
 /// yields its principal, and all other output fails closed.
 pub fn parse_agy_login_status(text: &str) -> Result<Option<String>, Error> {
     let line = text.trim();
-    if NOT_SIGNED_IN.contains(&line) {
+    let explained = line
+        .strip_prefix("Error: not signed in (")
+        .and_then(|tail| tail.strip_suffix("); run 'agy login' to sign in"))
+        .is_some_and(|reason| {
+            !reason.trim().is_empty()
+                && !reason.contains(['(', ')', '[', ']'])
+                && !reason.chars().any(char::is_control)
+        });
+    if NOT_SIGNED_IN.contains(&line) || explained {
         return Ok(None);
     }
     let line = line.strip_suffix('.').unwrap_or(line);

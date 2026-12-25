@@ -185,7 +185,9 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         &self,
         spec: &ClaudeLaunchSpec,
     ) -> Result<(), ClaudeAdapterError> {
-        self.claude.confirm_startup_launch(spec)
+        self.claude.confirm_startup_launch(spec)?;
+        self.controller().door_ready(spec.profile_id, spec.epoch);
+        Ok(())
     }
 
     pub fn fail_claude_door_start(
@@ -229,7 +231,9 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         session: &SessionRef,
         spec: &ClaudeLaunchSpec,
     ) -> Result<ClaudeEpochLivenessHandle, ClaudeAdapterError> {
-        self.claude.confirm_launch(session, spec)
+        let live = self.claude.confirm_launch(session, spec)?;
+        self.controller().door_ready(spec.profile_id, spec.epoch);
+        Ok(live)
     }
 
     pub fn fail_claude_launch(

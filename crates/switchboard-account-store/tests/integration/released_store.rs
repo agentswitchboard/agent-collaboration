@@ -131,6 +131,15 @@ async fn released_account_stores_keep_profiles_history_and_unreadable_records() 
                     .unwrap(),
                 1
             );
+            // Startup cleanup cannot infer absence from visibility or a failed decode.
+            assert!(store.contains_profile_row(organization).await.unwrap());
+            assert!(store.contains_profile_row(damaged).await.unwrap());
+            assert!(
+                !store
+                    .contains_profile_row(AccountProfileId::new_v7(9, [8; 10]))
+                    .await
+                    .unwrap()
+            );
             assert_eq!(store.load_profile(organization).await.unwrap(), None);
             assert_eq!(store.load_profile(damaged).await, Err(Unavailable));
             assert_eq!(

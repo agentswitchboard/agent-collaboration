@@ -19,6 +19,7 @@ use workspace_ids::WorkspaceId;
 const ACCOUNTS: &str = "accounts";
 const CLAUDE: &str = "claude";
 const CONFIG: &str = "config";
+const UNSAVED: &str = "sign-in-unsaved";
 const PROFILE_LOCK: &str = "profile.lock";
 const SKILLS: &str = "skills";
 const PLUGINS: &str = "plugins";
@@ -275,7 +276,140 @@ impl ClaudeHomeManager {
         profile: &AccountProfile,
     ) -> Result<ClaudeDirectoryLockGuard, Error> {
         self.prepare_chain(profile)?;
-        let path = self.profile_root(profile)?.join(PROFILE_LOCK);
+        self.lock_root(&self.profile_root(profile)?)
+    }
+
+    fn marker_directory(&self, id: AccountProfileId) -> Result<File, Error> {
+        self.check_default_overlap()?;
+        self.check_router_root()?;
+        let mut dir = File::from(
+            open(
+                &self.router_root,
+                OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY,
+                Mode::empty(),
+            )
+            .map_err(|_| invalid("unsafe Router root"))?,
+        );
+        let name = String::from(id);
+        for child in [ACCOUNTS, CLAUDE, name.as_str()] {
+            dir = File::from(
+                rustix::fs::openat(
+                    &dir,
+                    child,
+                    OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY,
+                    Mode::empty(),
+                )
+                .map_err(|_| invalid("unsafe profile directory"))?,
+            );
+            check_private(&dir.metadata()?)?;
+        }
+        Ok(dir)
+    }
+
+    /// Create the evidence before launching a new login. Never replace an existing entry.
+    pub fn mark_unsaved_sign_in(&self, profile: &AccountProfile) -> Result<(), Error> {
+        self.prepare_chain(profile)?;
+        let dir = self.marker_directory(profile.profile_id)?;
+        let marker = File::from(
+            rustix::fs::openat(
+                &dir,
+                UNSAVED,
+                OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .map_err(|_| invalid("cannot create sign-in marker"))?,
+        );
+        marker.sync_all()?;
+        dir.sync_all()?;
+        Ok(())
+    }
+
+    fn has_marker(dir: &File) -> Result<bool, Error> {
+        let stat = match rustix::fs::statat(dir, UNSAVED, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(rustix::io::Errno::NOENT) => return Ok(false),
+            Err(_) => return Err(invalid("cannot inspect sign-in marker")),
+        };
+        Ok(
+            rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile
+                && stat.st_mode & 0o7777 == 0o600
+                && stat.st_nlink == 1
+                && stat.st_size == 0
+                && stat.st_uid == effective_uid(),
+        )
+    }
+
+    pub fn clear_unsaved_sign_in(&self, id: AccountProfileId) -> Result<(), Error> {
+        let dir = self.marker_directory(id)?;
+        if !Self::has_marker(&dir)? {
+            return Err(invalid("sign-in marker missing or invalid"));
+        }
+        rustix::fs::unlinkat(&dir, UNSAVED, rustix::fs::AtFlags::empty())
+            .map_err(|_| invalid("cannot clear sign-in marker"))?;
+        dir.sync_all()?;
+        Ok(())
+    }
+
+    pub(crate) fn recovery_candidates(&self) -> Result<Vec<AccountProfileId>, Error> {
+        self.check_default_overlap()?;
+        self.check_router_root()?;
+        for path in [self.router_root.join(ACCOUNTS), self.managed_root()] {
+            if existing(&path)?.is_none() {
+                return Ok(Vec::new());
+            }
+            check_private(&open_directory(&path)?)?;
+        }
+        let mut ids = Vec::new();
+        for item in fs::read_dir(self.managed_root())? {
+            let entry = item?;
+            if entry.file_type()?.is_dir()
+                && let Ok(name) = entry.file_name().into_string()
+                && let Ok(id) = AccountProfileId::try_from(name)
+                && Self::has_marker(&self.marker_directory(id)?)?
+            {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    pub(crate) fn recover_home(
+        &self,
+        id: AccountProfileId,
+    ) -> Result<(ClaudeProfileHome, ClaudeDirectoryLockGuard), Error> {
+        let root = self.managed_root().join(String::from(id));
+        let config_dir = root.join(CONFIG);
+        for path in [&root, &config_dir] {
+            check_private(&open_directory(path)?)?;
+        }
+        check_login_file(&config_dir)?;
+        let lock = self.lock_root(&root)?;
+        if !Self::has_marker(&self.marker_directory(id)?)? {
+            return Err(invalid("sign-in marker no longer present"));
+        }
+        Ok((
+            ClaudeProfileHome {
+                profile_id: id,
+                config_dir,
+                skill_roots: Vec::new(),
+            },
+            lock,
+        ))
+    }
+
+    pub(crate) fn remove_recovered_home(
+        &self,
+        home: &ClaudeProfileHome,
+        _guard: &ClaudeDirectoryLockGuard,
+    ) -> Result<(), Error> {
+        let root = self.managed_root().join(String::from(home.profile_id));
+        check_private(&open_directory(&root)?)?;
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    fn lock_root(&self, root: &Path) -> Result<ClaudeDirectoryLockGuard, Error> {
+        let path = root.join(PROFILE_LOCK);
         if let Some(meta) = existing(&path)?
             && (!meta.is_file() || meta.nlink() != 1)
         {

@@ -3,9 +3,7 @@ use antigravity_account_adapter::AntigravityAdapterError;
 use claude_account_adapter::ClaudeAdapterError;
 use codex_account_adapter::CodexAdapterError;
 use switchboard_account_contracts::AdapterPortError;
-use switchboard_account_controller::{
-    ControllerError, PoolRequest, format_human_exhaustion_refusal,
-};
+use switchboard_account_controller::{ControllerError, PoolRequest, format_selection_refusal};
 
 #[derive(Debug, thiserror::Error)]
 pub enum HarnessAccountsError {
@@ -38,7 +36,7 @@ pub(crate) fn selection_refusal(
 ) -> HarnessAccountsError {
     match err {
         ControllerError::Selection(reason) => HarnessAccountsError::SelectionRefused {
-            message: format_human_exhaustion_refusal(request.scope, &reason),
+            message: format_selection_refusal(request.scope, &reason, request.limit_id),
             reason: Box::new(reason),
         },
         ControllerError::OutsideScope

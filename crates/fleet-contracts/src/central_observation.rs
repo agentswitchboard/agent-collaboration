@@ -5,6 +5,8 @@ use fleet_runtime_ports::SkippedStoredRows;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StoredList {
     PersonSessions,
+    MachineAccountSnapshots,
+    WorkspaceExtensionProjections,
     EndedSessionsSince,
     RegisteredSessions,
 }

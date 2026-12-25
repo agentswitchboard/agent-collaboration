@@ -99,7 +99,7 @@ impl Ceremonies {
                 reason: Denied::CeremonyNotFound {},
             });
         };
-        if now >= active.expires {
+        if now >= active.expires && matches!(active.state, State::AwaitingUserAction { .. }) {
             active.stop(now);
             return Ok(Refused {
                 reason: Denied::CeremonyExpired {},
@@ -152,7 +152,7 @@ impl Ceremonies {
             });
         };
         active.stop(now);
-        if now >= active.expires {
+        if active.state == State::Expired {
             return Ok(Refused {
                 reason: Denied::CeremonyExpired {},
             });

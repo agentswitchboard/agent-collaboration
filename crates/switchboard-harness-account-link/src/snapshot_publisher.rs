@@ -210,21 +210,28 @@ impl Service {
     }
 
     async fn check_quota(
-        &self,
+        self: &Arc<Self>,
         link: &AccountRegistration,
         publisher: &mut Publisher,
         key: Option<&MachineHandoffPublicKeyWire>,
     ) -> Option<()> {
-        use futures_util::{StreamExt, stream::FuturesUnordered};
         let mut sent = false;
-        let mut refreshes = ALL
-            .into_iter()
-            .map(|kind| async move { (kind, self.snapshot(link, kind, true, key.cloned()).await) })
-            .collect::<FuturesUnordered<_>>();
+        // Cached publication also needs a reader. Keep polling every refresh
+        // that may hold one while we publish, and cancel them on disconnect.
+        let mut refreshes = tokio::task::JoinSet::new();
+        for kind in ALL {
+            let service = self.clone();
+            let link = link.clone();
+            let key = key.cloned();
+            refreshes.spawn(async move { (kind, service.snapshot(&link, kind, true, key).await) });
+        }
         let mut interrupted = false;
         while !refreshes.is_empty() {
             let (kind, mut sample) = tokio::select! {
-                Some(result) = refreshes.next() => result,
+                Some(result) = refreshes.join_next() => match result {
+                    Ok(result)=>result,
+                    Err(error)=>{tracing::error!(%error,"quota refresh stopped before publication");return None;}
+                },
                 trigger = publisher.next(self.clock.as_ref(), &self.wake) => {
                     self.publish_cached(link, publisher, trigger, key).await?;
                     interrupted = true;
@@ -244,7 +251,7 @@ impl Service {
     }
 
     async fn publish_registered(
-        &self,
+        self: &Arc<Self>,
         link: AccountRegistration,
         publisher: &mut Publisher,
     ) -> Option<()> {

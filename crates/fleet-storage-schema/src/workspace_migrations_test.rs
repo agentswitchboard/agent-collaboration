@@ -605,8 +605,8 @@ async fn enrollment_keys_snapshot_owners_and_active_ceremonies_have_distinct_uni
     ] {
         let inserted=sqlx::query("INSERT INTO machine_onboarding_ceremonies
             (ceremony_id,organization_id,machine_id,enrollment_id,owner_person_id,harness,method,profile_label,
-            state,expires_at_ms,created_at,updated_at) VALUES (?, ?, ?, ?, ?, 'claude','setup_token','test', ?, 500,'t','t')")
-            .bind(id(key)).bind(id(20)).bind(id(21)).bind(id(12)).bind(id(22)).bind(state).execute(&mut db).await;
+            state,expires_at_ms,created_at,updated_at,router_run_id) VALUES (?, ?, ?, ?, ?, 'claude','setup_token','test', ?, 500,'t','t',?)")
+            .bind(id(key)).bind(id(20)).bind(id(21)).bind(id(12)).bind(id(22)).bind(state).bind(id(23)).execute(&mut db).await;
         if key == 6 || key == 9 {
             inserted.unwrap();
         } else {

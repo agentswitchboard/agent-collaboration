@@ -120,6 +120,7 @@ impl ExternalProviderSupervisor {
                 &request.operation_id,
                 Some(target.clone()),
             )?;
+            let sign_ins = runtime.begin_login_use();
             let deadline =
                 if binding.runtime.provider == collaboration_protocol::ProviderKind::ClaudeCode {
                     backend.admission_deadline()
@@ -226,9 +227,12 @@ impl ExternalProviderSupervisor {
                                     .await;
                                 }
                                 match settled {
-                                    Ok(settled) => retained_profile_prompt(
-                                        &runtime, operation, target, settled,
-                                    ),
+                                    Ok(settled) => {
+                                        retained_profile_prompt(
+                                            &runtime, sign_ins, operation, target, settled,
+                                        )
+                                        .await
+                                    }
                                     Err(_) => ProviderOperationCompletion::Failure(owner_failure(
                                         operation,
                                         target,
@@ -441,8 +445,9 @@ async fn wait_at_steer_fixture(pause: &std::sync::Mutex<Option<super::AdmissionT
     }
 }
 
-pub(crate) fn retained_profile_prompt(
+pub(crate) async fn retained_profile_prompt(
     runtime: &super::RuntimeBinding,
+    sign_ins: Option<u64>,
     operation: OperationId,
     target: SessionRef,
     settled: crate::session_owner_calls::OwnedSettlement,
@@ -465,6 +470,13 @@ pub(crate) fn retained_profile_prompt(
         && let Ok(message) = NonEmptyText::try_from(message)
     {
         failure.message = message;
+    }
+    if let ProviderOperationCompletion::Owned {
+        result: Err(failure),
+        ..
+    } = &mut completion
+    {
+        runtime.explain_login_refusal(sign_ins, failure).await;
     }
     completion
 }

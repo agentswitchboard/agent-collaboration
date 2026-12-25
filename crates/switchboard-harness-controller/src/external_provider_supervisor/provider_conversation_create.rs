@@ -111,6 +111,7 @@ impl ExternalProviderSupervisor {
                 })?;
                 (door, None, None, None)
             };
+            let sign_ins=runtime.begin_login_use();
             let reservation = reserved.as_ref().map(Arc::downgrade);
             let account = reserved.as_ref().map(|held| held.id());
             // Registration and every outcome of this create must agree at the first insert.
@@ -429,6 +430,10 @@ impl ExternalProviderSupervisor {
                                 )),
                             }
                         };
+                        let mut completion = completion;
+                        if let ProviderOperationCompletion::Failure(ref mut failure) | ProviderOperationCompletion::FailureWithSession{ref mut failure,..}=completion {
+                            runtime.explain_login_refusal(sign_ins, failure).await;
+                        }
                         let completion = match seat {
                             Some(create) => create.settle_created_session(pin_operation, managed, completion).await,
                             None => completion,

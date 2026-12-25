@@ -116,6 +116,15 @@ pub(super) struct RetiringAntigravityDoor {
     profile: AccountProfileId,
     epoch: DoorEpoch,
 }
+impl RetiringAntigravityDoor {
+    pub(super) fn bind_login(
+        &self,
+        binding: &mut crate::external_provider_supervisor::ExternalProviderBinding,
+    ) {
+        binding.bind_account_login(&self.accounts, self.profile, self.epoch);
+    }
+}
+
 impl Drop for RetiringAntigravityDoor {
     fn drop(&mut self) {
         if let Err(error) = self

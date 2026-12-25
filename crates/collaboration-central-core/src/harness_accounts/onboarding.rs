@@ -82,16 +82,6 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
                 reason: Denied::CeremonyNotFound {},
             });
         };
-        if self.expire_if_due(&mut row).await? {
-            return Ok(Refused {
-                reason: Denied::CeremonyExpired {},
-            });
-        }
-        if !row.active() {
-            return Ok(Refused {
-                reason: Denied::CeremonyNotReady {},
-            });
-        }
         let change = match report.outcome {
             OnboardingSettlementWire::Completed { .. } => Change::Complete,
             OnboardingSettlementWire::Failed { error_code } if public_code(&error_code) => {
@@ -106,8 +96,17 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
             OnboardingSettlementWire::Cancelled {} => Change::Cancel,
             OnboardingSettlementWire::UnknownOutcome {} => Change::Unknown,
         };
-        self.move_ceremony(&mut row, change).await?;
-        Ok(Accepted {})
+        if self.move_ceremony(&mut row, change).await? {
+            Ok(Accepted {})
+        } else if row.state == State::Expired {
+            Ok(Refused {
+                reason: Denied::CeremonyExpired {},
+            })
+        } else {
+            Ok(Refused {
+                reason: Denied::CeremonyNotReady {},
+            })
+        }
     }
 
     pub(super) async fn onboarding(
@@ -208,6 +207,12 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
         };
         let expired = self.expire_if_due(&mut row).await?;
         if matches!(op, ReadStatus { .. }) {
+            if row.state == State::EnvelopeRelayed
+                && let Ok(target) = self.harness_target(&row.machine, &row.enrollment, None)
+                && target.router_run_id != row.run
+            {
+                self.move_ceremony(&mut row, Change::Unknown).await?;
+            }
             return Ok(row.status());
         }
         if expired {
@@ -256,9 +261,6 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
             return self
                 .after_mac(caller, &row.id, State::EnvelopeRelayed, change)
                 .await;
-        }
-        if !matches!(row.state, State::PendingChallenge | State::ChallengeReady) {
-            return Ok(refuse(Refusal::CeremonyNotReady {}));
         }
         let target = match self.harness_target(
             &row.machine,

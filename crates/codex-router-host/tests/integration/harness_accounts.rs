@@ -473,3 +473,49 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
     assert_eq!(ctrl.prune_run_rate_observations(1999, 1).await.unwrap(), 1);
     assert!(ctrl.prune_run_rate_observations(-1, 1).await.is_err());
 }
+
+#[tokio::test]
+async fn one_codex_account_reports_a_refused_login_in_the_turn_error() {
+    let f = Fixture::new().await;
+    let hooks = Arc::new(Events::default());
+    let runtime = f.runtime(hooks.clone()).await;
+    let session = f.record("one", None).await;
+    let req = f.request(std::slice::from_ref(&session));
+    let profile = f.profile(3);
+    runtime
+        .controller()
+        .store()
+        .save_profile(&profile)
+        .await
+        .unwrap();
+    let (id, spec, _guard) = runtime
+        .select_and_pin_codex_session(&req, &session, None)
+        .await
+        .unwrap();
+    for code in ["serverOverloaded", "unauthorized"] {
+        let sign_ins = runtime.controller().sign_in_count(id);
+        let mut error: codex_account_adapter::wire::TurnError =
+            serde_json::from_value(serde_json::json!({"message":"fixture","codexErrorInfo":code}))
+                .unwrap();
+        runtime
+            .observe_codex_turn_error(&session, id, spec.door_epoch, sign_ins, &mut error)
+            .await
+            .unwrap();
+        if code == "serverOverloaded" {
+            assert_eq!(error.message, "fixture");
+            assert!(hooks.0.lock().unwrap().is_empty());
+        } else {
+            let answer = error.message;
+            assert!(answer.contains(profile.label.as_str()) && answer.contains("sign in again"));
+            assert!(
+                !answer.contains("quota")
+                    && !answer.contains("unavailable")
+                    && !answer.contains(&String::from(id))
+            );
+            assert!(matches!(
+                hooks.0.lock().unwrap().as_slice(),
+                [AccountRouterHookEvent::AccountNeedsSignIn { .. }]
+            ));
+        }
+    }
+}

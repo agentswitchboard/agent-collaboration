@@ -44,6 +44,8 @@ struct Controls {
     snapshots: counting::Probe,
     live: AtomicUsize,
     started: AtomicUsize,
+    marked: Mutex<BTreeSet<AccountProfileId>>,
+    marked_at_start: AtomicBool,
     discarded: Mutex<BTreeSet<AccountProfileId>>,
     hold: AtomicBool,
     failed: AtomicBool,
@@ -59,7 +61,7 @@ struct Ports {
     store: AccountStore,
     controls: Arc<Controls>,
 }
-struct Child(Arc<Controls>, AccountProfileId);
+struct Child(Arc<Controls>, AccountProfileId, bool);
 impl Drop for Child {
     fn drop(&mut self) {
         self.0.live.fetch_sub(1, Ordering::SeqCst);
@@ -69,11 +71,12 @@ impl SignInSession for Child {
     fn finish(
         self: Box<Self>,
         secret: Option<OnboardingSecretPlaintext>,
-        _: Duration,
         stop: CancellationToken,
     ) -> BoxFuture<'static, Result<SignInResult, Failure>> {
         Box::pin(async move {
-            if secret.as_ref().map(|s| s.expose_secret()) != Some("one-use") {
+            if secret.as_ref().map(|s| s.expose_secret())
+                != if self.2 { None } else { Some("one-use") }
+            {
                 return Err(Failure::Rejected);
             }
             let restore = switchboard_credential_custody::SealedTokenRestore::capture(
@@ -105,22 +108,54 @@ impl SignInSession for Child {
 }
 
 impl ProfileSignIn for Ports {
+    fn mark_new_sign_in(&self, profile: &AccountProfile) -> Result<(), Failure> {
+        self.controls
+            .marked
+            .lock()
+            .map_err(|_| Failure::Start)?
+            .insert(profile.profile_id)
+            .then_some(())
+            .ok_or(Failure::Start)
+    }
+    fn clear_new_sign_in(&self, profile: &AccountProfile) -> Result<(), Failure> {
+        self.controls
+            .marked
+            .lock()
+            .map_err(|_| Failure::Save)?
+            .remove(&profile.profile_id)
+            .then_some(())
+            .ok_or(Failure::Save)
+    }
     fn store(&self) -> &AccountStore {
         &self.store
     }
     fn start(
         &self,
         profile: AccountProfile,
-        _: OnboardingMethod,
+        method: OnboardingMethod,
         _: CeremonyId,
     ) -> BoxFuture<'static, Started> {
         let controls = self.controls.clone();
+        let marked = controls
+            .marked
+            .lock()
+            .unwrap()
+            .contains(&profile.profile_id);
+        controls.marked_at_start.store(marked, Ordering::SeqCst);
         Box::pin(async move {
             controls.live.fetch_add(1, Ordering::SeqCst);
             controls.started.fetch_add(1, Ordering::SeqCst);
+            let device = method == OnboardingMethod::DeviceCode;
             Ok((
-                SignInPrompt::Credential,
-                Box::new(Child(controls, profile.profile_id)) as Box<dyn SignInSession>,
+                if device {
+                    SignInPrompt::Device {
+                        uri: "https://auth.openai.com/codex/device".into(),
+                        code: zeroize::Zeroizing::new("TEST-1234".into()),
+                    }
+                } else {
+                    SignInPrompt::Credential
+                },
+                Box::new(Child(controls, profile.profile_id, device)) as Box<dyn SignInSession>,
             ))
         })
     }
@@ -378,6 +413,7 @@ impl Fixture {
         &mut self,
         request: BeginMachineOnboarding,
     ) -> ReportMachineOnboardingChallenge {
+        let new_profile = request.target_profile_id.is_none();
         assert!(matches!(
             self.account.begin(self.target(), request.clone()).await,
             Ok(BeginMachineOnboardingReply::Accepted {})
@@ -390,6 +426,10 @@ impl Fixture {
         ));
         for _ in 0..10000 {
             if let Some(report) = self.pump() {
+                assert_eq!(
+                    self.controls.marked_at_start.load(Ordering::SeqCst),
+                    new_profile
+                );
                 return report;
             }
             tokio::task::yield_now().await;
@@ -550,6 +590,7 @@ async fn verified_result_waits_an_hour_for_save_and_still_settles() {
     f.advance(3600);
     tokio::task::yield_now().await;
     assert!(f.settlements.is_empty());
+    assert_eq!(f.controls.marked.lock().unwrap().len(), 1);
     f.controls.release_save.notify_one();
     f.drive_until(|f| f.settlements.len() == 1).await;
     let saved = f
@@ -561,12 +602,82 @@ async fn verified_result_waits_an_hour_for_save_and_still_settles() {
         .await
         .expect("saved");
     assert_eq!(saved.len(), 1);
+    assert!(f.controls.marked.lock().unwrap().is_empty());
     assert!(
         saved
             .first()
             .expect("profile")
             .local_principal_digest
             .is_some()
+    );
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn submitted_code_keeps_verifying_past_expiry_and_reconnect_delivers_the_saved_result() {
+    let mut f = Fixture::new().await;
+    let mut begin = f.begin(915);
+    begin.expires_at_ms = crate::wire_mapping::time(f.account.0.now() + 900_000).unwrap();
+    let challenge = f.start_request(begin).await;
+    let envelope = test_support::answer(&f.public, &challenge.challenge, "one-use")
+        .unwrap()
+        .unwrap();
+    f.advance(899);
+    assert!(matches!(
+        f.account
+            .submit(f.target(), SubmitMachineOnboardingEnvelope { envelope })
+            .await,
+        Ok(SubmitMachineOnboardingEnvelopeReply::Accepted {})
+    ));
+    f.controls.sealed.notified().await;
+    f.advance(3600);
+    tokio::task::yield_now().await;
+    assert!(f.settlements.is_empty());
+    f.disconnect().await;
+    f.controls.release.notify_one();
+    while f
+        .account
+        .0
+        .accounts
+        .store()
+        .list_profiles(AccountHarnessKind::Claude)
+        .await
+        .unwrap()
+        .is_empty()
+    {
+        tokio::task::yield_now().await;
+    }
+    assert!(f.settlements.is_empty());
+    f.reconnect(false).await;
+    f.drive_until(|f| f.settlements.len() == 1).await;
+    assert!(f.settlements.contains(&challenge.ceremony_id));
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn device_code_waits_for_openai_after_the_mac_deadline() {
+    let mut f = Fixture::new().await;
+    let mut request = f.begin(917);
+    request.harness = HarnessAccountKindWire::Codex;
+    request.method = OnboardingMethodWire::DeviceCode;
+    request.expires_at_ms = crate::wire_mapping::time(f.account.0.now() + 900_000).unwrap();
+    let challenge = f.start_request(request).await;
+    f.controls.sealed.notified().await;
+    f.advance(899);
+    f.advance(31);
+    f.controls.release.notify_one();
+    f.drive_until(|f| f.settlements.contains(&challenge.ceremony_id))
+        .await;
+    assert_eq!(
+        f.account
+            .0
+            .accounts
+            .store()
+            .list_profiles(AccountHarnessKind::Codex)
+            .await
+            .unwrap()
+            .len(),
+        1
     );
     f.stop().await;
 }

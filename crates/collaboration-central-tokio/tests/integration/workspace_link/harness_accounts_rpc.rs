@@ -11,6 +11,18 @@ use collaboration_central_core::storage_secret_scanner::{
 use collaboration_central_tokio::test_support::harness_handoff::NativeHandoffPeer;
 
 impl HarnessAccountsFixture for TokioPortableFixture {
+    async fn write_projections(&self, batch: central_storage::StatementBatch) -> Result<()> {
+        let owner = self.link.host.central(&self.link.organization_id).await?;
+        let result = owner
+            .runtime()
+            .batch_workspace(&self.workspace_id()?, batch)
+            .await?;
+        assert!(matches!(
+            result,
+            central_storage::BatchOutcome::Applied { .. }
+        ));
+        Ok(())
+    }
     fn public_client(&self) -> Result<reqwest::Client> {
         self.link.client()
     }
@@ -86,4 +98,28 @@ async fn harness_accounts_over_authenticated_links_and_sqlite_reopen() -> Result
     let result = Box::pin(exercise_links(&mut fixture)).await;
     fixture.close().await?;
     result
+}
+
+#[tokio::test]
+async fn tokio_unreadable_account_pages() -> Result<()> {
+    use collaboration_central_conformance::harness_accounts_scenarios::unreadable;
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("account-pages.log");
+    let _capture = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(std::fs::File::create(&path)?)
+            .finish(),
+    );
+    let fixture = TokioPortableFixture::start().await?;
+    let result = Box::pin(unreadable::run(&fixture)).await;
+    fixture.close().await?;
+    result?;
+    unreadable::check_reports(
+        &std::fs::read_to_string(path)?
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>(),
+    )
 }

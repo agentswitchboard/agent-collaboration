@@ -99,8 +99,9 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
         let start = machine
             .as_ref()
             .or_else(|| after.as_ref().map(|a| &a.machine_id));
-        let mut projections = super::snapshots::readable_page(
+        let (mut projections, skipped) = super::snapshots::readable_page(
             limit,
+            "projection_id",
             text(start.map_or("", MachineId::as_str)),
             text(after.as_ref().map_or("", |a| harness_code(a.harness))),
             |machine_id, harness, count| {
@@ -115,6 +116,13 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
             |rows, row| projection(id, rows, row),
         )
         .await?;
+        if skipped.count() > 0 {
+            self.execution
+                .observe(fleet_contracts::CentralObservation::UnreadableStoredRows {
+                    list: fleet_contracts::StoredList::WorkspaceExtensionProjections,
+                    skipped,
+                });
+        }
         let next = if projections.len() > usize::from(count) {
             projections.pop();
             projections

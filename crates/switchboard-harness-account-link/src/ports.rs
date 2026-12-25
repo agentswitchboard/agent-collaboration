@@ -69,7 +69,6 @@ pub trait SignInSession: Send {
     fn finish(
         self: Box<Self>,
         secret: Option<OnboardingSecretPlaintext>,
-        remaining: std::time::Duration,
         stop: CancellationToken,
     ) -> BoxFuture<'static, Result<SignInResult, Failure>>;
     fn cancel(self: Box<Self>) -> BoxFuture<'static, ()>;
@@ -78,6 +77,11 @@ pub trait SignInSession: Send {
 pub type Started = Result<(SignInPrompt, Box<dyn SignInSession>), Failure>;
 pub trait ProfileSignIn: Send + Sync {
     fn store(&self) -> &AccountStore;
+    fn mark_new_sign_in(&self, profile: &AccountProfile) -> Result<(), Failure>;
+    fn clear_new_sign_in(&self, profile: &AccountProfile) -> Result<(), Failure>;
+    fn sign_in_saved<'a>(&'a self, _profile: &'a AccountProfile) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
     fn snapshot<'a>(
         &'a self,
         request: PoolRequest<'a>,

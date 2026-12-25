@@ -348,6 +348,45 @@ impl ClaudeAccountAdapter<crate::NativeClaudeCli> {
         Ok(file.into_save_guard(queue))
     }
 
+    /// Retry interrupted logout before accepting new sign-ins. A failed lookup
+    /// and a busy or unverified directory both leave the folder untouched.
+    pub async fn retry_unsaved_logouts<F: Future<Output = Result<bool, AdapterPortError>>>(
+        &self,
+        referenced: impl Fn(switchboard_account_contracts::AccountProfileId) -> F,
+    ) -> Result<(), Error> {
+        let mut failed = false;
+        for id in self.homes.recovery_candidates()? {
+            let retry = async {
+                if referenced(id).await.map_err(|_| Error::DoorUnavailable)? {
+                    return self.homes.clear_unsaved_sign_in(id);
+                }
+                let (home, guard) = self.homes.recover_home(id)?;
+                if referenced(id).await.map_err(|_| Error::DoorUnavailable)? {
+                    return self.homes.clear_unsaved_sign_in(id);
+                }
+                self.cli.logout(&home).await?;
+                if referenced(id).await.map_err(|_| Error::DoorUnavailable)? {
+                    return self.homes.clear_unsaved_sign_in(id);
+                }
+                self.custody(move |backend, _| {
+                    backend.delete_secret(
+                        &switchboard_credential_custody::CustodyAccountKey::harness_token(id),
+                    )?;
+                    Ok(())
+                })
+                .await?;
+                self.homes.remove_recovered_home(&home, &guard)
+            }
+            .await;
+            failed |= retry.is_err();
+        }
+        if failed {
+            Err(Error::DoorUnavailable)
+        } else {
+            Ok(())
+        }
+    }
+
     pub async fn discard_new_profile(
         &self,
         profile: &AccountProfile,

@@ -34,10 +34,7 @@ fn table_covers_all_actions_at_and_before_expiry() {
                 ceremony_id,
                 expires_at_ms,
             },
-            S::Verifying {
-                ceremony_id,
-                expires_at_ms,
-            },
+            S::Verifying { ceremony_id },
             S::Saving { ceremony_id },
             S::Completed,
             S::Cancelled,
@@ -95,13 +92,7 @@ fn ceremony_histories_fence_identity_single_flight_and_deadlines() {
                 state = Machine::transition(&state, event(A::Submit, now + 1))
                     .unwrap()
                     .0;
-                assert_eq!(
-                    state,
-                    S::Verifying {
-                        ceremony_id,
-                        expires_at_ms
-                    }
-                );
+                assert_eq!(state, S::Verifying { ceremony_id });
                 reach.mark("verifying");
             }
             assert!(matches!(
@@ -109,10 +100,12 @@ fn ceremony_histories_fence_identity_single_flight_and_deadlines() {
                 Err(TransitionError::NotAllowed { .. })
             ));
             reach.mark("early");
-            assert_eq!(
-                Machine::transition(&state, event(A::CheckDeadline, expires_at_ms)),
-                Ok((S::Expired, vec![]))
-            );
+            let expired = Machine::transition(&state, event(A::CheckDeadline, expires_at_ms));
+            if verify {
+                assert!(matches!(expired, Err(TransitionError::NotAllowed { .. })));
+            } else {
+                assert_eq!(expired, Ok((S::Expired, vec![])));
+            }
             reach.mark("at_deadline");
             let other = CeremonyId::new_v7(3, [0; 10]);
             assert!(matches!(
@@ -146,7 +139,14 @@ fn ceremony_histories_fence_identity_single_flight_and_deadlines() {
             let terminal = Machine::transition(&state, event(action, expires_at_ms + offset))
                 .unwrap()
                 .0;
-            assert_eq!(terminal, if offset >= 0 { S::Expired } else { expected });
+            assert_eq!(
+                terminal,
+                if !verify && offset >= 0 {
+                    S::Expired
+                } else {
+                    expected
+                }
+            );
             let terminal = if let S::Saving { .. } = terminal {
                 reach.mark("saving");
                 for action in [

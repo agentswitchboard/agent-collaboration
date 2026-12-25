@@ -116,7 +116,7 @@ async fn measure(size: usize) -> BTreeMap<&'static str, usize> {
       INSERT INTO login_machine_allowances(allowance_id,machine_id,workspace_id,state,change_request_id,change_origin,created_at,updated_at) SELECT id,id,'{}','withdrawn',id,'test','t','t' FROM ids;
       INSERT INTO machine_handoff_keys SELECT id,'{}',id,id,'k','p','t','t' FROM ids;
       INSERT INTO machine_harness_snapshots SELECT id,'{}',id,id,id,'codex',id,1,1,'{{}}','t','t' FROM ids;
-      INSERT INTO machine_onboarding_ceremonies(ceremony_id,organization_id,machine_id,enrollment_id,owner_person_id,harness,method,profile_label,state,expires_at_ms,created_at,updated_at) SELECT id,'{}',id,id,id,'codex','setup_token','x','pending_challenge',1,'t','t' FROM ids;",id(6),id(1),id(1),id(1)))).execute(&mut c).await.unwrap();
+      INSERT INTO machine_onboarding_ceremonies(ceremony_id,organization_id,machine_id,enrollment_id,owner_person_id,harness,method,profile_label,state,expires_at_ms,created_at,updated_at,router_run_id) SELECT id,'{}',id,id,id,'codex','setup_token','x','pending_challenge',1,'t','t',id FROM ids;",id(6),id(1),id(1),id(1)))).execute(&mut c).await.unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("{ids}
       INSERT INTO workspace_extension_bundles SELECT id,id,1,'digest','{{}}',id,'t','t' FROM ids;
       INSERT INTO workspace_extension_projections(projection_id,workspace_id,machine_id,harness,target_revision,state,created_at,updated_at) SELECT id,id,id,'codex',1,'projected','t','t' FROM ids;"))).execute(&mut w).await.unwrap();
@@ -274,7 +274,8 @@ async fn measure(size: usize) -> BTreeMap<&'static str, usize> {
             null,
             "x",
             100,
-            "t"
+            "t",
+            id(7)
         ]
     );
     check!(c, "ceremony", central!("read_ceremony"), [id(43), id(1)]);
@@ -298,6 +299,19 @@ async fn measure(size: usize) -> BTreeMap<&'static str, usize> {
         "expire",
         central!("expire_ceremonies"),
         ["t", id(1), id(2), "codex", 100]
+    );
+    sqlx::query(
+        "UPDATE machine_onboarding_ceremonies SET state='envelope_relayed' WHERE ceremony_id=?",
+    )
+    .bind(id(43))
+    .execute(&mut c)
+    .await
+    .unwrap();
+    check!(
+        c,
+        "interrupt",
+        central!("interrupt_ceremonies"),
+        ["t", id(1), id(2), id(8)]
     );
     check!(
         w,

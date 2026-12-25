@@ -304,11 +304,16 @@ async fn fm3_included_quota_and_credits_reach_both_audiences() {
                 assert_eq!(allowed.pool.reasons, snapshot.pool.reasons);
                 continue;
             }
-            assert!(human.contains(&format!(
-                "codex-router harness-account credit-policy {} allow",
-                String::from(id)
-            )));
-            assert!(notice.summary_text.contains("owner approval required"));
+            assert!(
+                human.contains("Ask the owner to allow credits")
+                    && !human.contains("credit-policy")
+            );
+            assert!(!human.contains(&String::from(id)));
+            assert!(
+                notice
+                    .summary_text
+                    .contains("Ask the owner to allow credits")
+            );
             assert_eq!(allowed.pool.usable_count, 1);
             let [row] = allowed.profiles.as_slice() else {
                 panic!("missing profile")

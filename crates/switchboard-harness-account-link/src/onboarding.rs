@@ -190,12 +190,15 @@ impl Service {
         let result = tokio::select! {
             result=&mut run=>result,
             ()=self.clock.sleep_until(deadline)=>{
-                let _=self.ceremonies.with_active(job.id,|active|{active.stop(self.now());Ok(())});
+                let _=self.ceremonies.with_active(job.id,|active|{
+                    if matches!(active.state,State::AwaitingUserAction{..}) {active.stop(self.now());}
+                    Ok(())
+                });
                 run.await
             }
         };
         let saved = result.is_ok();
-        if saved || (!job.stop.is_cancelled() && self.now() < job.begin.expires_at_ms.0) {
+        if saved || !job.stop.is_cancelled() {
             let outcome = match result {
                 Ok(profile_id) => OnboardingSettlementWire::Completed { profile_id },
                 Err(error) => OnboardingSettlementWire::Failed {
@@ -226,6 +229,9 @@ impl Service {
         let mut profile = self.resolve(job).await?;
         if job.stop.is_cancelled() {
             return Err(Failure::Rejected);
+        }
+        if job.target.is_none() {
+            self.accounts.mark_new_sign_in(&profile)?;
         }
         let result = self.verify(job, &profile).await;
         let result = match result {
@@ -289,6 +295,12 @@ impl Service {
         if let Some(restore) = confirmed.restore {
             restore.commit();
         }
+        if job.target.is_none() && self.accounts.clear_new_sign_in(profile).is_err() {
+            tracing::warn!(
+                "Sign-in was saved. Its cleanup marker will be cleared at next startup."
+            );
+        }
+        self.accounts.sign_in_saved(profile).await;
         drop(guard);
         let _ = self
             .ceremonies
@@ -309,20 +321,13 @@ impl Service {
             session.cancel().await;
             return Err(Failure::Start);
         };
-        let device = secret.is_none();
-        let remaining = job.begin.expires_at_ms.0.saturating_sub(self.now()).max(0);
-        let confirmed = session
-            .finish(
-                secret,
-                Duration::from_millis(remaining.unsigned_abs()),
-                job.stop.clone(),
-            )
-            .await?;
-        if device {
+        // A device code is answered at OpenAI. Once Central has its challenge,
+        // only the program can tell us whether it was used in time.
+        if secret.is_none() {
             self.ceremonies
                 .with_active(job.id, |c| c.advance(Action::Submit, self.now()))?;
         }
-        Ok(confirmed)
+        session.finish(secret, job.stop.clone()).await
     }
 
     async fn challenge(

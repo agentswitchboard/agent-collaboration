@@ -195,6 +195,7 @@ pub struct AdmissionTestPause {
 }
 
 pub struct RuntimeBinding {
+    pub(crate) login_refusal: Option<account_doors::LoginRefusal>,
     pub(crate) profile: Option<Arc<dyn account_doors::DoorProfile>>,
     pub(crate) install_approval: harness_connection::InstallApproval,
     pub(crate) identity: ProviderBindingIdentity,

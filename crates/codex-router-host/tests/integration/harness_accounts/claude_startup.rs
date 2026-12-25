@@ -448,6 +448,13 @@ pub(super) async fn create_target(
     boot: &Boot,
     creator: collaboration_protocol::ProviderIdentity,
 ) -> collaboration_protocol::SessionRef {
+    try_create_target(boot, creator).await.unwrap()
+}
+
+pub(super) async fn try_create_target(
+    boot: &Boot,
+    creator: collaboration_protocol::ProviderIdentity,
+) -> Result<collaboration_protocol::SessionRef, String> {
     let endpoint = boot
         .client
         .list_endpoints()
@@ -480,8 +487,8 @@ pub(super) async fn create_target(
         },
     )
     .await
-    .unwrap();
-    // A create that did not settle names no session; the unwrap fails the test.
+    .map_err(|error| format!("{error:?}"))?;
+    // A pending create has no session yet.
     match created {
         collaboration_protocol::ConversationCreateOutcome::Created { target, .. }
         | collaboration_protocol::ConversationCreateOutcome::CreatedWithoutSettings {
@@ -490,10 +497,10 @@ pub(super) async fn create_target(
         } => Some(target),
         collaboration_protocol::ConversationCreateOutcome::Pending { .. } => None,
     }
-    .unwrap()
+    .ok_or_else(|| "pending create".to_owned())
 }
 
-fn claude_scope(boot: &Boot, owner: &PersonId) -> ExhaustionScope {
+pub(super) fn claude_scope(boot: &Boot, owner: &PersonId) -> ExhaustionScope {
     ExhaustionScope {
         harness: AccountHarnessKind::Claude,
         machine_id: boot
@@ -629,6 +636,13 @@ pub(super) async fn prompt_claude(boot: &Boot, target: &collaboration_protocol::
 
 /// The same prompt: whether the Host took it.
 pub(super) async fn try_prompt(boot: &Boot, target: &collaboration_protocol::SessionRef) -> bool {
+    prompt_result(boot, target).await.is_ok()
+}
+
+pub(super) async fn prompt_result(
+    boot: &Boot,
+    target: &collaboration_protocol::SessionRef,
+) -> Result<(), String> {
     crate::provider_conversation_submission::submit_provider_prompt(
         &boot.client,
         collaboration_protocol::ConversationPromptRequest {
@@ -645,7 +659,8 @@ pub(super) async fn try_prompt(boot: &Boot, target: &collaboration_protocol::Ses
         },
     )
     .await
-    .is_ok()
+    .map(drop)
+    .map_err(|error| format!("{error:?}"))
 }
 
 /// One prompt through the ordinary collaboration entry, finished once the turn

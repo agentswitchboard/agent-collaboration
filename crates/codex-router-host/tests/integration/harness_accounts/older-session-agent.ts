@@ -1,6 +1,7 @@
 // Keep only protocol history and the presence of fixture configuration. Never log credentials.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { watch } from "node:fs/promises";
+import { setImmediate } from "node:timers/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -27,6 +28,15 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (id === undefined) continue;
   const answer = (result:unknown):void => send({ jsonrpc: "2.0", id, result });
   const error = (code:number, message:string):void => send({ jsonrpc: "2.0", id, error: { code, message } });
+  if (managed && ["session/new", "session/load", "session/prompt"].includes(method) &&
+      existsSync(join(root, "refused-login"))) {
+    if (existsSync(join(root, "hold-refusal"))) {
+      writeFileSync(join(root, "refusal-started"), "");
+      while (!existsSync(join(root, "release-refusal"))) await setImmediate();
+    }
+    error(-32000, "private-provider-text");
+    continue;
+  }
   if (method === "initialize") {
     if (!managed && existsSync(join(root, "hold-start"))) {
       const events = watch(root);

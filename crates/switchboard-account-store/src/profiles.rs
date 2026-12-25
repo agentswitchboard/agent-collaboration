@@ -10,6 +10,18 @@ use switchboard_account_contracts::{
 };
 
 impl AccountStore {
+    /// Cleanup must preserve even organization-owned and unreadable profiles.
+    pub async fn contains_profile_row(&self, id: AccountProfileId) -> Result<bool, Error> {
+        let key = String::from(id);
+        Ok(
+            sqlx::query_scalar!("SELECT id FROM account_profiles WHERE id=?", key)
+                .fetch_optional(&self.readers)
+                .await
+                .map_err(|_| Unavailable)?
+                .is_some(),
+        )
+    }
+
     /// Inspect both types of record once for a text list or the startup log.
     pub async fn account_inventory(
         &self,

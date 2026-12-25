@@ -220,6 +220,7 @@ impl ExhaustionRoutes for AccountExhaustionNoticeBridge {
     }
     fn observe(&self, event: &Event) {
         match event {
+            Event::AccountNeedsSignIn { .. } | Event::AccountSignedIn { .. } => {}
             Event::AccountFailoverTriggered {
                 harness,
                 from_profile_id,

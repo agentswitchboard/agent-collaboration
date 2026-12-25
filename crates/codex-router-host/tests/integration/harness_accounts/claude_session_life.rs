@@ -378,3 +378,194 @@ async fn paid_usage_from_acp_payload_stops_the_next_prompt_before_the_worker() {
     prompt_and_wait(&live, &target, &profile).await;
     live.runtime.shutdown().await.expect("shutdown");
 }
+
+#[tokio::test]
+async fn managed_claude_auth_required_reaches_the_agent_and_stays_on_the_page() {
+    let profile = claude_profile(3, owner());
+    let live = boot(
+        true,
+        std::slice::from_ref(&profile),
+        Some(owner()),
+        Agent::History,
+    )
+    .await;
+    let (target, _) = create_claude_session(&live).await;
+    std::fs::write(live.root.join("refused-login"), []).unwrap();
+    let check = |message: String| {
+        assert!(
+            message.contains("claude-3")
+                && message.contains("sign in again")
+                && message.contains("Harnesses & accounts"),
+            "{message}"
+        );
+        for private in [
+            "private-provider-text",
+            "proxy-canary",
+            "exhausted",
+            &String::from(profile.profile_id),
+        ] {
+            assert!(!message.contains(private));
+        }
+    };
+    check(prompt_result(&live, &target).await.unwrap_err());
+    std::fs::remove_file(live.root.join("refused-login")).unwrap();
+    check(try_create_target(&live, human()).await.unwrap_err());
+    check(load(&live, &target).await.unwrap_err());
+    check(prompt_result(&live, &target).await.unwrap_err());
+    let status = live
+        .runtime
+        .harness_accounts()
+        .unwrap()
+        .pool_status_snapshot(&claude_scope(&live, &owner()), &owner(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        status.profiles[0].principal_state_tag,
+        ProfilePrincipalStateTag::ReauthRequired
+    );
+    live.stop().await;
+}
+
+async fn save_new_login(boot: &Boot, profile: &AccountProfile) {
+    let controller = boot.runtime.harness_accounts().unwrap().controller();
+    controller.store().save_profile(profile).await.unwrap();
+    controller.sign_in_saved(profile).await;
+}
+
+#[tokio::test]
+async fn managed_claude_same_worker_can_lose_its_login_again_after_a_save() {
+    let (_capture, log) = captured_log();
+    let profile = claude_profile(3, owner());
+    let live = boot(
+        true,
+        std::slice::from_ref(&profile),
+        Some(owner()),
+        Agent::History,
+    )
+    .await;
+    let (target, _) = create_claude_session(&live).await;
+    let refused = live.root.join("refused-login");
+    for loss in 1..=2 {
+        std::fs::write(&refused, []).unwrap();
+        let message = prompt_result(&live, &target).await.unwrap_err();
+        assert!(
+            message.contains("claude-3") && message.contains("sign in again"),
+            "{message}"
+        );
+        assert_eq!(logged(&log, "account hook: AccountNeedsSignIn").len(), loss);
+        if loss == 1 {
+            std::fs::remove_file(&refused).unwrap();
+            save_new_login(&live, &profile).await;
+            prompt_and_wait(&live, &target, &profile).await;
+        }
+    }
+    assert_eq!(logged(&log, "account hook: AccountSignedIn").len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(live.root.join("launches"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    live.stop().await;
+}
+
+#[tokio::test]
+async fn managed_claude_late_refusal_cannot_invalidate_the_new_login() {
+    let (_capture, log) = captured_log();
+    let profile = claude_profile(3, owner());
+    let live = boot(
+        true,
+        std::slice::from_ref(&profile),
+        Some(owner()),
+        Agent::History,
+    )
+    .await;
+    let (target, _) = create_claude_session(&live).await;
+    std::fs::write(live.root.join("refused-login"), []).unwrap();
+    std::fs::write(live.root.join("hold-refusal"), []).unwrap();
+    let mut pending = Box::pin(prompt_result(&live, &target));
+    tokio::select! {
+        early=&mut pending=>panic!("prompt settled before the fixture released it: {early:?}"),
+        ()=wait_for_account_state("the worker to receive the old prompt", async ||live.root.join("refusal-started").is_file())=>{}
+    }
+    save_new_login(&live, &profile).await;
+    std::fs::remove_file(live.root.join("refused-login")).unwrap();
+    std::fs::write(live.root.join("release-refusal"), []).unwrap();
+    let refusal = pending.await.unwrap_err();
+    assert!(
+        refusal.contains("provider authentication is required")
+            && !refusal.contains("sign in again"),
+        "{refusal}"
+    );
+    prompt_and_wait(&live, &target, &profile).await;
+    assert!(logged(&log, "account hook:").is_empty());
+    assert_eq!(
+        std::fs::read_to_string(live.root.join("launches"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    live.stop().await;
+}
+
+#[tokio::test]
+async fn managed_claude_recovery_preserves_logins_on_a_fresh_database_and_after_a_saved_row() {
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    };
+    let home = HostHome::new();
+    let (first, second) = pair();
+    let roots = [&first, &second].map(|profile| {
+        let dir = home
+            .root
+            .join("accounts/claude")
+            .join(String::from(profile.profile_id));
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir.join("config"))
+            .unwrap();
+        fs::write(dir.join("config/login"), profile.label.as_str()).unwrap();
+        dir
+    });
+    let database = home.root.join(HARNESS_ACCOUNTS_DATABASE);
+    assert!(!database.exists());
+    let empty = boot_in(home, true, &[], Some(owner()), Agent::Starts).await;
+    assert!(!empty.available);
+    let home = empty.stop().await;
+    assert!(database.is_file());
+    for (dir, label) in roots.iter().zip(["claude-3", "claude-4"]) {
+        assert_eq!(
+            fs::read_dir(dir).unwrap().count(),
+            1,
+            "unexpected recovery lock"
+        );
+        assert_eq!(fs::read_dir(dir.join("config")).unwrap().count(), 1);
+        assert_eq!(
+            fs::read(dir.join("config/login")).unwrap(),
+            label.as_bytes()
+        );
+    }
+
+    // Recreate the on-disk state of a save interrupted before marker removal.
+    let marker = roots[0].join("sign-in-unsaved");
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&marker)
+        .unwrap();
+    let saved = boot_in(home, true, &[first], Some(owner()), Agent::Starts).await;
+    assert!(saved.available);
+    assert!(!marker.exists());
+    for (dir, label) in roots.iter().zip(["claude-3", "claude-4"]) {
+        assert_eq!(
+            fs::read(dir.join("config/login")).unwrap(),
+            label.as_bytes()
+        );
+    }
+    saved.stop().await;
+}

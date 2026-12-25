@@ -165,6 +165,8 @@ pub(super) async fn relay_across_reopen(
     );
     // Any second delivery would precede the pong on the same ordered link.
     heartbeat(&mut links.machine).await?;
+    // A new Router run has no checking program. A late completion still wins.
+    verify_erased(f, &mut links, &request, State::UnknownOutcome).await?;
     let settle = SettleMachineOnboardingCeremony {
         ceremony_id,
         outcome: OnboardingSettlementWire::Completed {
@@ -178,6 +180,7 @@ pub(super) async fn relay_across_reopen(
         SettleMachineOnboardingCeremonyReply::Accepted {}
     );
     verify_erased(f, &mut links, &request, State::Completed).await?;
+    Box::pin(verify_late_outcomes(f, &mut links, peer)).await?;
     Ok((links, material))
 }
 
@@ -219,7 +222,76 @@ pub(super) async fn device_code_erasure(
             );
             f.advance(1).await?;
             verify_erased(f, links, &request, State::Expired).await?;
+            complete_twice(links, &request).await?;
         }
     }
     Ok(())
+}
+
+async fn complete_twice(links: &mut Links, request: &BeginMachineOnboarding) -> Result<()> {
+    for _ in 0..2 {
+        assert_eq!(
+            links
+                .machine::<SettleMachineOnboardingCeremonyRpc>(SettleMachineOnboardingCeremony {
+                    ceremony_id: request.ceremony_id.clone(),
+                    outcome: OnboardingSettlementWire::Completed {
+                        profile_id: uuid_key(0xaa28).try_into()?
+                    }
+                })
+                .await?,
+            SettleMachineOnboardingCeremonyReply::Accepted {}
+        );
+    }
+    assert_eq!(
+        read_status(links, request).await?,
+        status(request, State::Completed, None)
+    );
+    Ok(())
+}
+
+async fn verify_late_outcomes(
+    f: &impl HarnessAccountsFixture,
+    links: &mut Links,
+    peer: &impl HandoffPeer,
+) -> Result<()> {
+    let request = start(links, Method::SetupToken).await?;
+    let (challenge, envelope, _) = peer.sealed_challenge(&links.target, &request)?;
+    report(links, &request, &challenge).await?;
+    f.advance(9).await?;
+    let op = Op::SubmitEnvelope {
+        operation_id: uuid_key(links.serial()?).parse()?,
+        ceremony_id: request.ceremony_id.clone(),
+        envelope,
+    };
+    let reply = links
+        .relay::<MachineOnboardingRpc>(op, |call, _| {
+            let MacCall::SubmitMachineOnboardingEnvelope(relay) = call else {
+                return Err("expected a submitted envelope".into());
+            };
+            Ok(MacCallReply::SubmitMachineOnboardingEnvelope(Envelope {
+                target: relay.target,
+                body: SubmitMachineOnboardingEnvelopeReply::Accepted {},
+            }))
+        })
+        .await?;
+    assert_eq!(reply, status(&request, State::EnvelopeRelayed, None));
+    f.advance(2).await?;
+    verify_erased(f, links, &request, State::EnvelopeRelayed).await?;
+    let op = Op::Cancel {
+        operation_id: uuid_key(links.serial()?).parse()?,
+        ceremony_id: request.ceremony_id.clone(),
+    };
+    let cancelled = links
+        .relay::<MachineOnboardingRpc>(op, |call, _| {
+            let MacCall::CancelMachineOnboarding(relay) = call else {
+                return Err("cancel did not reach the checking Mac".into());
+            };
+            Ok(MacCallReply::CancelMachineOnboarding(Envelope {
+                target: relay.target,
+                body: CancelMachineOnboardingReply::Accepted {},
+            }))
+        })
+        .await?;
+    assert_eq!(cancelled, status(&request, State::Cancelled, None));
+    complete_twice(links, &request).await
 }

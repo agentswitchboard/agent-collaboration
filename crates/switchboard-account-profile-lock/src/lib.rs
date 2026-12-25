@@ -145,3 +145,6 @@ impl ProfileLocks {
         }
     }
 }
+
+#[cfg(test)]
+mod lib_test;

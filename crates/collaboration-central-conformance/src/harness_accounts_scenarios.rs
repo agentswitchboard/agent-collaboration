@@ -3,6 +3,7 @@ mod account_visibility;
 mod authority;
 mod onboarding;
 mod projection;
+pub mod unreadable;
 
 use crate::{
     ConformanceResult as Result,
@@ -36,6 +37,10 @@ use workspace_ids::WorkspaceId;
 use workspace_model::workspace_membership::WorkspaceRole;
 
 pub trait HarnessAccountsFixture: PortableSessionFixture {
+    fn write_projections(
+        &self,
+        batch: central_storage::StatementBatch,
+    ) -> impl Future<Output = Result<()>>;
     fn public_client(&self) -> Result<reqwest::Client>;
     fn public_origin(&self) -> String;
     fn invalid_machine_frame_close(&self) -> u16;

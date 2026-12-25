@@ -13,3 +13,7 @@ workspace = true
 switchboard-account-contracts.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+router-clock = { workspace = true, features = ["test-support"] }
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }

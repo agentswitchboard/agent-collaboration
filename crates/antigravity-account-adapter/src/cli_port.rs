@@ -147,7 +147,6 @@ impl NativeAntigravityCli {
         let mut session = AntigravityBrowserLogin {
             child,
             group,
-            clock: self.clock.clone(),
             authorization_uri: String::new(),
         };
         let result = session.read_address().await;
@@ -222,7 +221,6 @@ const SIGN_IN_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/auth";
 pub struct AntigravityBrowserLogin {
     child: tokio::process::Child,
     group: Option<rustix::process::Pid>,
-    clock: Arc<dyn AntigravityClock>,
     pub authorization_uri: String,
 }
 
@@ -262,20 +260,17 @@ impl AntigravityBrowserLogin {
         Err(Error::CliUnavailable)
     }
 
-    pub async fn finish(self, code: &str, remaining: Duration) -> Result<(), Error> {
-        self.finish_until(code, remaining, std::future::pending())
-            .await
+    pub async fn finish(self, code: &str) -> Result<(), Error> {
+        self.finish_until(code, std::future::pending()).await
     }
 
     pub async fn finish_until(
         mut self,
         code: &str,
-        remaining: Duration,
         stop: impl Future<Output = ()>,
     ) -> Result<(), Error> {
         use tokio::io::AsyncWriteExt;
-        let result = if code.is_empty() || code.chars().any(char::is_control) || remaining.is_zero()
-        {
+        let result = if code.is_empty() || code.chars().any(char::is_control) {
             Err(Error::CliUnavailable)
         } else {
             let work = async {
@@ -302,7 +297,6 @@ impl AntigravityBrowserLogin {
             tokio::select! {
                 ()=stop=>Err(Error::CliUnavailable),
                 result=work=>result,
-                ()=self.clock.sleep_for(remaining)=>Err(Error::CliTimedOut)
             }
         };
         self.cancel().await?;

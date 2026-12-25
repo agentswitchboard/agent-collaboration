@@ -22,6 +22,8 @@ fn signed_in_lines_yield_the_principal_and_signed_out_lines_yield_none() {
     }
     for signed_out in [
         "Error: not signed in; run 'agy login' to sign in\n",
+        "Error: not signed in (saved credentials are expired or revoked); run 'agy login' to sign in",
+        "Error: not signed in (unrecognized saved credential format); run 'agy login' to sign in",
         "Error: not signed in",
         "not signed in\n",
         "  Error: not signed in  ",
@@ -34,6 +36,9 @@ fn signed_in_lines_yield_the_principal_and_signed_out_lines_yield_none() {
 fn crashes_and_unknown_lines_fail_closed() {
     for bad in [
         "",
+        "Error: could not verify saved credentials: HTTP 502",
+        "Error: not signed in (bad (nested)); run 'agy login' to sign in",
+        "Error: not signed in (bad\nreason); run 'agy login' to sign in",
         "Error: unknown flag",
         "Error: unknown flag: --status",
         "Error: not signed in; unexpected crash",

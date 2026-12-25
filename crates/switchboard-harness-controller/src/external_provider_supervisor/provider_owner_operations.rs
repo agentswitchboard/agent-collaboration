@@ -35,6 +35,8 @@ pub async fn restore(
 ) -> ProviderOperationCompletion {
     let target = record.target.clone();
     let policy = record.requested_policy.clone();
+    let worker = supervisor.inner.for_session(&target);
+    let sign_ins = worker.as_ref().and_then(|door| door.begin_login_use());
     let owner = match supervisor.session_owner_for(&target) {
         Ok(owner) => owner,
         Err(error) => {
@@ -139,13 +141,15 @@ pub async fn restore(
         RestoreDisposition::Retired { failure, .. }
             if let Some(coded) = failure.coded_evidence() =>
         {
-            Err(
-                super::provider_operation_failure::restore_operation_failure(
-                    operation,
-                    target.clone(),
-                    coded,
-                ),
-            )
+            let mut refusal = super::provider_operation_failure::restore_operation_failure(
+                operation,
+                target.clone(),
+                coded,
+            );
+            if let Some(worker) = worker {
+                worker.explain_login_refusal(sign_ins, &mut refusal).await;
+            }
+            Err(refusal)
         }
         RestoreDisposition::Retired {
             failure: reason,

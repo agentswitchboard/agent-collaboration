@@ -6,6 +6,7 @@ use switchboard_account_contracts::{
     CreditBalance, CreditsSummary, LocalPrincipalDigest, OnboardingChallenge, PrincipalSlotId,
     ProfileQuotaHealth, QuotaWindow, RateLimitReachedType,
 };
+pub use vendor_protocol::codex::TurnError;
 use vendor_protocol::codex::{
     self, Account, AccountLoginCompletedNotification, AccountRateLimitsUpdatedNotification,
     AccountUpdatedNotification, CodexServerNotification, GetAccountParams,
@@ -13,6 +14,16 @@ use vendor_protocol::codex::{
     NullableGetAccountRateLimitsParams, RateLimitSnapshot, RateLimitWindow,
 };
 use zeroize::Zeroizing;
+
+/// Only a typed app-server refusal can invalidate a managed login.
+pub fn login_refused(error: &TurnError) -> bool {
+    matches!(
+        &error.codex_error_info,
+        Some(Some(codex::CodexErrorInfo::Known(
+            codex::CodexErrorInfoTag::Unauthorized
+        )))
+    )
+}
 
 pub(crate) const MAX_FRAME: usize = 16 * 1024 * 1024;
 pub(crate) fn invalid(reason: &'static str) -> Error {

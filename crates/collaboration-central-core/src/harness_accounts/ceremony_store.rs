@@ -10,6 +10,7 @@ use OnboardingCeremonyStateWire as State;
 use OnboardingMethodWire as Method;
 
 const READ: &str = include_str!("queries/read_ceremony.sql");
+const INTERRUPT: &str = include_str!("queries/interrupt_ceremonies.sql");
 const LAPSED: &str = include_str!("queries/expire_ceremonies.sql");
 const INSERT: &str = include_str!("queries/begin_ceremony.sql");
 const TRANSITION: &str = include_str!("queries/move_ceremony.sql");
@@ -66,6 +67,7 @@ fn valid_handoff_authorization_uri(method: Method, uri: Option<&str>) -> bool {
 
 pub(super) struct Ceremony {
     pub id: CeremonyIdWire,
+    pub run: workspace_ids::RouterRunId,
     pub machine: MachineId,
     pub enrollment: EnrollmentId,
     pub owner: PersonId,
@@ -156,12 +158,34 @@ pub(super) enum Change {
     Fail(String),
 }
 impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
+    pub(super) async fn interrupt_previous_run(
+        &self,
+        target: &HarnessMachineTarget,
+    ) -> StoreResult<()> {
+        let update = any(
+            INTERRUPT,
+            vec![
+                text(format_utc_millis(self.execution.now()?)),
+                text(target.organization_id.as_str()),
+                text(&target.machine_id),
+                text(target.router_run_id.as_str()),
+            ],
+        );
+        crate::central_statement_values::applied(
+            self.execution
+                .statement_host()
+                .run_batch(batch(vec![update]))
+                .await?,
+        )
+    }
+
     pub(super) async fn insert_ceremony(
         &self,
         target: &HarnessMachineTarget,
         owner: &PersonId,
         request: &BeginMachineOnboarding,
     ) -> StoreResult<bool> {
+        self.interrupt_previous_run(target).await?;
         let now = self.execution.now()?;
         let stamp = text(format_utc_millis(now));
         let org = text(target.organization_id.as_str());
@@ -194,6 +218,7 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
                 text(request.profile_label.as_str()),
                 number(request.expires_at_ms.0)?,
                 stamp,
+                text(target.router_run_id.as_str()),
             ],
         );
         match self
@@ -228,6 +253,9 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
         let s = |field| string(&rows, r, field);
         let row = Ceremony {
             id: id.clone(),
+            run: s("router_run_id")?
+                .parse()
+                .map_err(|_| corrupt("router_run_id"))?,
             machine: s("machine_id")?
                 .parse()
                 .map_err(|_| corrupt("machine_id"))?,
@@ -264,25 +292,23 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
         &self,
         row: &mut Ceremony,
         change: Change,
-    ) -> StoreResult<()> {
-        let (state, challenge, error) = match change {
-            Change::Ready(ch) if row.state == State::PendingChallenge => {
-                (State::ChallengeReady, Some(ch), None)
-            }
-            Change::Relay if row.state == State::ChallengeReady => {
-                (State::EnvelopeRelayed, None, None)
-            }
-            Change::Complete => (State::Completed, None, None),
-            Change::Cancel => (State::Cancelled, None, None),
-            Change::Expire => (State::Expired, None, None),
-            Change::Offline => (State::MacOffline, None, None),
-            Change::Unknown => (State::UnknownOutcome, None, None),
-            Change::Fail(code) if public_code(&code) => (State::Failed, None, Some(code)),
-            _ => return Err(corrupt("ceremony transition")),
+    ) -> StoreResult<bool> {
+        let Some(state) = transition(row.state, &change, row.error.as_deref()) else {
+            return Ok(false);
         };
-        if !row.active() {
-            return Err(corrupt("terminal ceremony"));
+        if state == row.state {
+            return Ok(true);
         }
+        let (challenge, error) = match change {
+            Change::Ready(ch) => (Some(ch), None),
+            Change::Fail(code) => (None, Some(code)),
+            Change::Relay
+            | Change::Complete
+            | Change::Cancel
+            | Change::Expire
+            | Change::Unknown
+            | Change::Offline => (None, None),
+        };
         let write = exact(
             TRANSITION,
             vec![
@@ -309,10 +335,12 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
         row.state = state;
         row.challenge = challenge;
         row.error = error;
-        Ok(())
+        Ok(true)
     }
     pub(super) async fn expire_if_due(&self, row: &mut Ceremony) -> StoreResult<bool> {
-        if row.active() && self.execution.now()?.timestamp_millis() >= row.expires.0 {
+        if matches!(row.state, State::PendingChallenge | State::ChallengeReady)
+            && self.execution.now()?.timestamp_millis() >= row.expires.0
+        {
             self.move_ceremony(row, Change::Expire).await?;
         }
         Ok(row.state == State::Expired)
@@ -324,6 +352,37 @@ pub(super) fn public_code(code: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
+
+/// A replay returns the same state. A refused transition never writes.
+fn transition(state: State, change: &Change, previous_error: Option<&str>) -> Option<State> {
+    use State::{
+        Cancelled, ChallengeReady, Completed, EnvelopeRelayed, Expired, Failed, MacOffline,
+        PendingChallenge, UnknownOutcome,
+    };
+    match (state, change) {
+        (_, Change::Complete) => Some(Completed),
+        (PendingChallenge, Change::Ready(_)) => Some(ChallengeReady),
+        (ChallengeReady, Change::Relay) => Some(EnvelopeRelayed),
+        (PendingChallenge | ChallengeReady | EnvelopeRelayed | Cancelled, Change::Cancel) => {
+            Some(Cancelled)
+        }
+        (PendingChallenge | ChallengeReady | Expired, Change::Expire) => Some(Expired),
+        (PendingChallenge | ChallengeReady | EnvelopeRelayed, Change::Offline) => Some(MacOffline),
+        (PendingChallenge | ChallengeReady | EnvelopeRelayed | UnknownOutcome, Change::Unknown) => {
+            Some(UnknownOutcome)
+        }
+        (
+            PendingChallenge | ChallengeReady | EnvelopeRelayed | UnknownOutcome | MacOffline,
+            Change::Fail(code),
+        ) if public_code(code) => Some(Failed),
+        (Failed, Change::Fail(code)) if previous_error == Some(code.as_str()) => Some(Failed),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "ceremony_transition_test.rs"]
+mod transition_tests;
 
 #[cfg(test)]
 #[path = "ceremony_store_test.rs"]

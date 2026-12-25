@@ -21,7 +21,7 @@ use central_link_protocol::{
 use futures_util::SinkExt;
 use reqwest_websocket::Message;
 
-fn snapshot(
+pub(super) fn snapshot(
     l: &Links,
     harness: &str,
     revision: u32,
@@ -105,7 +105,10 @@ async fn register(l: &mut Links, key: MachineHandoffPublicKeyWire) -> Result<Key
     .await
 }
 
-async fn publish(l: &mut Links, snapshot: MachineHarnessSnapshotWire) -> Result<Publish> {
+pub(super) async fn publish(
+    l: &mut Links,
+    snapshot: MachineHarnessSnapshotWire,
+) -> Result<Publish> {
     l.machine::<PublishMachineHarnessSnapshotRpc>(PublishMachineHarnessSnapshot { snapshot })
         .await
 }

@@ -63,6 +63,15 @@ impl AccountRouterHookPort for StartupNoticeBridge {
         &self,
         event: switchboard_account_contracts::AccountRouterHookEvent,
     ) -> Result<(), AdapterPortError> {
+        #[cfg(feature = "runtime-test-support")]
+        {
+            use switchboard_account_contracts::AccountRouterHookEvent;
+            if matches!(&event, AccountRouterHookEvent::AccountNeedsSignIn { .. }) {
+                tracing::info!("account hook: AccountNeedsSignIn");
+            } else if matches!(&event, AccountRouterHookEvent::AccountSignedIn { .. }) {
+                tracing::info!("account hook: AccountSignedIn");
+            }
+        }
         self.0
             .get()
             .ok_or(AdapterPortError::Unavailable)?
@@ -101,9 +110,12 @@ pub struct HarnessCliPaths {
     pub cursor: Option<PathBuf>,
 }
 
-fn principal_health(probe: AuthProbeResult) -> PrincipalHealth {
+fn principal_health(profile: &AccountProfile, probe: AuthProbeResult) -> PrincipalHealth {
     match probe {
         AuthProbeResult::Authenticated { .. } => PrincipalHealth::Authenticated,
+        AuthProbeResult::SignedOut if profile.local_principal_digest.is_some() => {
+            PrincipalHealth::ReauthRequired
+        }
         AuthProbeResult::SignedOut => PrincipalHealth::SignedOut,
         AuthProbeResult::ReauthRequired { .. } => PrincipalHealth::ReauthRequired,
         AuthProbeResult::PrincipalMismatch { .. } => PrincipalHealth::PrincipalMismatch,
@@ -169,7 +181,7 @@ impl AccountAdapterRegistry for HostAccountAdapterRegistry {
             }
         };
         Ok(RuntimeStatus {
-            principal: principal_health(probe),
+            principal: principal_health(p, probe),
             runtime_alive,
             cooldown_until_ms,
         })
@@ -303,6 +315,16 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             custody.backend.clone(),
             custody.store,
         )?);
+        if claude
+            .adapter()
+            .retry_unsaved_logouts(|id| store.contains_profile_row(id))
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "Claude sign-in cleanup could not finish. Retained folders will be checked at next startup."
+            );
+        }
         let antigravity = Arc::new(compose_antigravity(
             root,
             default_homes.gemini.clone(),
@@ -463,6 +485,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .adapter
             .launch_spec(&profile, requester, epoch, mode)
             .await?;
+        self.controller.door_ready(id, epoch);
         Ok(self
             .lifecycle
             .lock()
@@ -518,6 +541,22 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
     ) -> Result<(), CodexAdapterError> {
         self.lifecycle.lock().await.on_door_crashed(id, epoch)
     }
+    pub async fn observe_codex_turn_error(
+        &self,
+        session: &SessionRef,
+        id: AccountProfileId,
+        epoch: DoorEpoch,
+        sign_ins: u64,
+        error: &mut codex_account_adapter::wire::TurnError,
+    ) -> Result<(), HarnessAccountsError> {
+        if codex_account_adapter::wire::login_refused(error) {
+            self.validate_prompt_dispatch(session, id, epoch).await?;
+            if let Some(message) = self.controller.login_refused(id, epoch, sign_ins).await? {
+                error.message = message;
+            }
+        }
+        Ok(())
+    }
     pub async fn validate_prompt_dispatch(
         &self,
         session: &SessionRef,
@@ -566,3 +605,7 @@ pub(crate) async fn compose_host_accounts(
     .await
     .map(Arc::new)
 }
+
+#[cfg(test)]
+#[path = "harness_accounts_composition_test.rs"]
+mod principal_tests;

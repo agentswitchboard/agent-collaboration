@@ -13,6 +13,7 @@ use super::{
     optional, string, text,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use fleet_runtime_ports::SkippedStoredRows;
 use sha2::{Digest, Sha512};
 
 const REGISTER: &str = include_str!("queries/register_key.sql");
@@ -87,33 +88,33 @@ fn decode_snapshot(rows: &ReadOutcome, r: &[SqlValue]) -> StoreResult<MachineHar
 /// to a damaged row, including one whose harness tag cannot be parsed.
 pub(super) async fn readable_page<T, F>(
     limit: MachineHarnessPageLimit,
+    id_column: &str,
     mut machine: SqlValue,
     mut harness: SqlValue,
     read: impl Fn(SqlValue, SqlValue, SqlValue) -> F,
     decode: impl Fn(&ReadOutcome, &[SqlValue]) -> StoreResult<T>,
-) -> StoreResult<Vec<T>>
+) -> StoreResult<(Vec<T>, SkippedStoredRows)>
 where
     F: Future<Output = StoreResult<ReadOutcome>>,
 {
     let target = usize::from(u16::from(limit)) + 1;
     let mut page = Vec::new();
+    let mut skipped = SkippedStoredRows::default();
+    // Always refill a full page, even when only the lookahead is missing.
+    let count = number(i64::from(u16::from(limit)) + 1)?;
     loop {
-        let remaining = target - page.len();
-        let count = number(i64::try_from(remaining).map_err(|_| StoreFailure::Unavailable)?)?;
-        let rows = read(machine, harness, count).await?;
+        let rows = read(machine, harness, count.clone()).await?;
         for row in &rows.rows {
-            match decode(&rows, row) {
-                Ok(value) => page.push(value),
-                Err(StoreFailure::Corrupt {
-                    reason:
-                        central_storage::CorruptReason::BadValue { .. }
-                        | central_storage::CorruptReason::UnknownKind { .. },
-                }) => continue,
-                Err(error) => return Err(error),
+            let id = string(&rows, row, id_column)?;
+            if let Some(value) = skipped.readable(id, decode(&rows, row))? {
+                page.push(value);
+                if page.len() == target {
+                    return Ok((page, skipped));
+                }
             }
         }
-        if page.len() >= target || rows.rows.len() < remaining {
-            return Ok(page);
+        if rows.rows.len() < target {
+            return Ok((page, skipped));
         }
         let last = rows.rows.last().ok_or(StoreFailure::Unavailable)?;
         machine = super::column(&rows, last, "machine_id")?.clone();
@@ -187,6 +188,7 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
             .as_ref()
             == Some(&key)
         {
+            self.interrupt_previous_run(target).await?;
             Ok(Accepted {})
         } else {
             Ok(Refused {
@@ -280,8 +282,9 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
         } else {
             (PAGE, vec![text(selected)])
         };
-        readable_page(
+        let (rows, skipped) = readable_page(
             page.limit,
+            "snapshot_id",
             text(cursor.map_or("", |c| c.machine_id.as_str())),
             text(cursor.map_or("", |c| harness_code(c.harness))),
             |machine, harness, count| {
@@ -299,7 +302,15 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
             },
             decode_snapshot,
         )
-        .await
+        .await?;
+        if skipped.count() > 0 {
+            self.execution
+                .observe(fleet_contracts::CentralObservation::UnreadableStoredRows {
+                    list: fleet_contracts::StoredList::MachineAccountSnapshots,
+                    skipped,
+                });
+        }
+        Ok(rows)
     }
     pub(super) async fn list_snapshots(
         &self,
@@ -382,3 +393,7 @@ impl<H: CentralStore, S: WorkspaceStores> HarnessAccounts<'_, H, S> {
         .map_err(|_| StoreFailure::Unavailable)
     }
 }
+
+#[cfg(test)]
+#[path = "readable_page_test.rs"]
+mod tests;

@@ -128,17 +128,9 @@ fn generated_ceremonies_spend_at_most_one_claim_across_reopen() {
                             }
                         );
                         let calls = f.mac.calls.load(Ordering::SeqCst);
-                        assert_eq!(
-                            f.onboard(cancel(&ceremony)).await,
-                            Answer::Refused {
-                                reason: MachineOnboardingRefusal::CeremonyNotReady {}
-                            }
-                        );
-                        assert_eq!(f.mac.calls.load(Ordering::SeqCst), calls);
-                        assert_eq!(
-                            state(f.onboard(status(&ceremony)).await),
-                            State::EnvelopeRelayed
-                        );
+                        assert_eq!(state(f.onboard(cancel(&ceremony)).await), State::Cancelled);
+                        assert_eq!(f.mac.calls.load(Ordering::SeqCst), calls + 1);
+                        assert_eq!(state(f.onboard(status(&ceremony)).await), State::Cancelled);
                         reached.hit("cancel-after-relay");
                         settle(&f, &ceremony).await;
                         reached.hit("expiry-1");

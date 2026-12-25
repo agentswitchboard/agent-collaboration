@@ -244,15 +244,23 @@ async fn free_profiles_finish_and_the_busy_profile_is_reported_after_a_minute() 
         f.traffic.reports.len() == 4 && f.controls.snapshots.syncs.load(Ordering::SeqCst) == 1
     })
     .await;
+    // The sync counter advances before the SQLite commit. Wait for the free
+    // profile's row while the sibling is still held and the clock is unchanged.
+    let rows = loop {
+        let rows = f
+            .account
+            .0
+            .accounts
+            .store()
+            .list_projections(AccountHarnessKind::Codex)
+            .await
+            .expect("free profile");
+        if !rows.is_empty() {
+            break rows;
+        }
+        tokio::task::yield_now().await;
+    };
     f.advance(61);
-    let rows = f
-        .account
-        .0
-        .accounts
-        .store()
-        .list_projections(AccountHarnessKind::Codex)
-        .await
-        .expect("free profile");
     assert_eq!(
         rows.iter().map(|row| row.profile_id).collect::<Vec<_>>(),
         [free]
