@@ -83,6 +83,9 @@ async fn managed_notice_fixture(
             | NoticeScript::DirectThenProviderStartsTurn
             | NoticeScript::DirectWithSteeringAvailable
     );
+    let steering = steering
+        || (matches!(notices, NoticeScript::WakeModes)
+            && provider == collaboration_protocol::ProviderKind::ClaudeCode);
     #[cfg(debug_assertions)]
     let steering = steering || matches!(notices, NoticeScript::OrdinarySteer(_));
     let script = script
@@ -110,7 +113,9 @@ async fn managed_notice_fixture(
         ),
         _ => (script, notices),
     };
-    let script = if matches!(notices, NoticeScript::SettingWork) {
+    let script = if matches!(notices, NoticeScript::WakeModes) {
+        wake_delivery::script(script, provider, &receipt)
+    } else if matches!(notices, NoticeScript::SettingWork) {
         script
             .expect_terminal_request(
                 "setter",
@@ -231,7 +236,13 @@ async fn managed_notice_fixture(
         identity,
         script.launch(),
         Arc::new(Mutex::new(store)),
-        Arc::new(acp_provider_adapters::StandardAcpBehavior),
+        if matches!(notices, NoticeScript::WakeModes)
+            && provider == collaboration_protocol::ProviderKind::Antigravity
+        {
+            Arc::new(acp_provider_adapters::AntigravityAcpBehavior)
+        } else {
+            Arc::new(acp_provider_adapters::StandardAcpBehavior)
+        },
         clock,
     )
     .await

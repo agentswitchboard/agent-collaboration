@@ -202,7 +202,7 @@ impl ManagedNoticeRun for ClaudePeerNoticeRun {
 }
 
 /// The Claude Code peer tier of wake handover. A terminal has one way in, a user
-/// message, so `Auto` and `Steer` both write the wake and `Queue` waits.
+/// message, so `Auto` and `Steer` both write the wake and `Queue` is refused.
 pub(crate) struct ClaudePeerWakeAdapter {
     rex_enabled: bool,
     terminals: ClaudePeerTerminals,
@@ -230,7 +230,9 @@ impl ClaudePeerWakeAdapter {
         match request.delivery {
             MessageDelivery::Auto | MessageDelivery::Steer => {}
             // The peer socket cannot queue behind a running turn.
-            MessageDelivery::Queue => return Ok(WakeHandoverOutcome::Deferred),
+            MessageDelivery::Queue => {
+                return Ok(WakeHandoverOutcome::Refused(MessageRefusal::CannotQueue));
+            }
         }
         let Some(rendered) =
             render_wake_notice(&self.terminals.machine, &self.machine_label, request)

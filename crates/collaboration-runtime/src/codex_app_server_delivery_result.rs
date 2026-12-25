@@ -128,11 +128,21 @@ pub fn interpret_native_response(
                 kind,
                 "nativeRejected" | "unsupportedCapability" | "localRejection"
             ) {
+                let queue_unsupported = matches!(
+                    disposition,
+                    Some(NativeFailureDisposition::Unsent(UnsentCause::Refused(
+                        collaboration_contracts::NativeRefusalCode::Rejection(
+                            DeliveryRejectionReason::QueueUnsupported
+                        )
+                    )))
+                );
                 let reason = data
                     .and_then(|value| value.get("reason"))
                     .cloned()
                     .and_then(|value| serde_json::from_value::<DeliveryRejectionReason>(value).ok())
-                    .unwrap_or(if kind == "unsupportedCapability" {
+                    .unwrap_or(if queue_unsupported {
+                        DeliveryRejectionReason::QueueUnsupported
+                    } else if kind == "unsupportedCapability" {
                         DeliveryRejectionReason::UnsupportedCapability
                     } else {
                         DeliveryRejectionReason::LocalRejection
@@ -141,7 +151,7 @@ pub fn interpret_native_response(
                     .and_then(|value| value.get("nextAction"))
                     .cloned()
                     .and_then(|value| serde_json::from_value::<DeliveryNextAction>(value).ok())
-                    .unwrap_or(if kind == "localRejection" {
+                    .unwrap_or(if kind == "localRejection" && !queue_unsupported {
                         DeliveryNextAction::InspectTarget
                     } else {
                         DeliveryNextAction::CorrectRequest
@@ -164,7 +174,12 @@ pub fn interpret_native_response(
                         client_code: data
                             .and_then(|value| value.get("clientCode"))
                             .and_then(Value::as_i64),
-                        detail: if reason == DeliveryRejectionReason::HeldByAnotherClient {
+                        detail: if queue_unsupported {
+                            Some(
+                                "This session has no queue. Use auto, or steer for a running turn."
+                                    .into(),
+                            )
+                        } else if reason == DeliveryRejectionReason::HeldByAnotherClient {
                             Some(
                                 crate::message_effect_state::HELD_BY_ANOTHER_CLIENT_GUIDANCE
                                     .to_owned(),

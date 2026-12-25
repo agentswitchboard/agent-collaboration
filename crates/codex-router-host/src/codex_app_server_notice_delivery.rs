@@ -76,6 +76,8 @@ enum CodexWriteVerdict {
     Accepted,
     /// Codex refused to steer: there was no active turn to steer, or the steer failed.
     SteerRefused,
+    /// This schema has no thread/queue/add operation.
+    QueueUnsupported,
     /// Nothing reached the thread.
     NotSubmitted,
     /// The text may have reached the thread.
@@ -89,6 +91,9 @@ fn codex_write_verdict(
         return CodexWriteVerdict::Unknown;
     };
     match result.unsent_cause() {
+        Some(UnsentCause::Refused(NativeRefusalCode::Rejection(
+            collaboration_protocol::DeliveryRejectionReason::QueueUnsupported,
+        ))) => return CodexWriteVerdict::QueueUnsupported,
         Some(UnsentCause::Refused(
             NativeRefusalCode::NoActiveTurn | NativeRefusalCode::SteerFailed,
         )) => return CodexWriteVerdict::SteerRefused,
@@ -200,6 +205,7 @@ impl CodexAppServerNoticeAdapter {
         match codex_write_verdict(&result) {
             CodexWriteVerdict::Accepted => Answer::Received,
             CodexWriteVerdict::SteerRefused
+            | CodexWriteVerdict::QueueUnsupported
             | CodexWriteVerdict::NotSubmitted
             | CodexWriteVerdict::Unknown => Answer::Failed,
         }
@@ -283,7 +289,7 @@ impl ManagedNoticeRun for CodexAppServerNoticeRun {
                 CodexWriteVerdict::SteerRefused => {
                     NoticeWriteOutcome::DefinitelyNotWritten(CannotSteer)
                 }
-                CodexWriteVerdict::NotSubmitted => {
+                CodexWriteVerdict::QueueUnsupported | CodexWriteVerdict::NotSubmitted => {
                     NoticeWriteOutcome::DefinitelyNotWritten(RejectedBeforeTake)
                 }
                 CodexWriteVerdict::Unknown => {
@@ -330,7 +336,6 @@ impl CodexAppServerWakeAdapter {
         else {
             return Ok(WakeHandoverOutcome::Deferred);
         };
-        // A proved non-write is offered again on a later mark under a fresh attempt.
         let written = self
             .route
             .write_host_text(CodexHostText {
@@ -347,9 +352,12 @@ impl CodexAppServerWakeAdapter {
             CodexWriteVerdict::SteerRefused if request.delivery == MessageDelivery::Steer => {
                 Ok(WakeHandoverOutcome::Refused(MessageRefusal::CannotSteer))
             }
-            CodexWriteVerdict::SteerRefused | CodexWriteVerdict::NotSubmitted => {
-                Ok(WakeHandoverOutcome::Deferred)
+            CodexWriteVerdict::QueueUnsupported if request.delivery == MessageDelivery::Queue => {
+                Ok(WakeHandoverOutcome::Refused(MessageRefusal::CannotQueue))
             }
+            CodexWriteVerdict::QueueUnsupported
+            | CodexWriteVerdict::SteerRefused
+            | CodexWriteVerdict::NotSubmitted => Ok(WakeHandoverOutcome::Deferred),
             CodexWriteVerdict::Unknown => Err(WakeHandoverUncertain),
         }
     }
@@ -381,6 +389,10 @@ fn native_delivery(mode: MessageDelivery) -> NativeMessageDelivery {
         MessageDelivery::Steer => NativeMessageDelivery::Steer,
     }
 }
+
+#[cfg(test)]
+#[path = "codex_wake_delivery_test.rs"]
+mod wake_delivery_tests;
 
 #[cfg(test)]
 #[path = "codex_app_server_notice_delivery_test.rs"]

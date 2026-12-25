@@ -21,7 +21,9 @@ export type MessageRefusal =
  *  The recipient session was in a turn and its harness cannot take a
  *  notice into a running turn. The Mac holds nothing for later.
  */
-"cannotSteer";
+"cannotSteer" |
+/**  The caller asked to queue, and this session has no queue. Nothing was written. */
+"cannotQueue";
 
 /**  The sender's view of a direct message's delivery. */
 export type MessageStatus = { kind: "sent"; deadlinePassed: boolean } | { kind: "delivered"; arrivedAt: string; deadlinePassed: boolean } | { kind: "seen"; completedAt: string } | { kind: "refused"; reason: MessageRefusal } | { kind: "notFound" };

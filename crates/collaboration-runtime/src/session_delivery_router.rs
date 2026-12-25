@@ -195,18 +195,32 @@ impl SessionDeliveryRouter {
     async fn deliver_through(
         &self,
         index: usize,
-        mut request: collaboration_contracts::layer_zero::DeliveryRequest,
+        request: collaboration_contracts::layer_zero::DeliveryRequest,
         evidence: &dyn AttemptEvidenceSink,
     ) -> Result<NativeDeliveryResult, DeliveryContractError> {
         let route = self
             .routes
             .get(index)
             .ok_or(DeliveryContractError::InvalidEvidence)?;
-        // Resolve unsupported queueing before dispatch so one attempt has one native effect.
+        // Only the selected route can decide whether it can honor this queue request.
         if request.mode == MessageDelivery::Queue
             && !route.supports_delivery_mode(&request.target, MessageDelivery::Queue)
         {
-            request.mode = MessageDelivery::Steer;
+            let reason = DeliveryRejectionReason::QueueUnsupported;
+            return Ok(NativeDeliveryResult::rejected(
+                DeliveryRejection {
+                    reason,
+                    next_action: DeliveryNextAction::CorrectRequest,
+                    client_code: None,
+                    detail: Some(
+                        "This session has no queue. Use auto, or steer for a running turn.".into(),
+                    ),
+                    claims: None,
+                    native_failure: None,
+                },
+                UnsentCause::for_rejection(reason),
+            )
+            .with_reachability(route.reachability()));
         }
         Ok(route
             .deliver(request, evidence)

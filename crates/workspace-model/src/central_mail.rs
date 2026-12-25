@@ -269,6 +269,8 @@ pub enum MessageRefusal {
     /// The recipient session was in a turn and its harness cannot take a
     /// notice into a running turn. The Mac holds nothing for later.
     CannotSteer,
+    /// The caller asked to queue, and this session has no queue. Nothing was written.
+    CannotQueue,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

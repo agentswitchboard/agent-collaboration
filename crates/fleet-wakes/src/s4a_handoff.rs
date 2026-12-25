@@ -53,6 +53,7 @@ pub enum PermanentFailure {
     MachineRevoked,
     /// The session's guard named another incarnation than the one at the address.
     GenerationMismatch,
+    NoQueue,
 }
 
 /// What one hand-off attempt, or a later reconciliation, found.

@@ -33,6 +33,7 @@ const HUMAN_TEXT: &str = "human prompt";
 
 #[derive(Clone, Copy)]
 enum NoticeScript {
+    WakeModes,
     NoWrite,
     SettingWork,
     HoldCancelTerminal,
@@ -50,6 +51,9 @@ enum NoticeScript {
 }
 
 include!("managed_notice_setup_test.rs");
+
+#[path = "managed_wake_delivery_test.rs"]
+mod wake_delivery;
 
 #[tokio::test]
 async fn managed_notice_provider_prompt_required_leaves_direct_delivery_for_the_next_offer() {

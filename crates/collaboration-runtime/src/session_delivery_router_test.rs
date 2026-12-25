@@ -195,7 +195,7 @@ async fn prepared_push_uses_the_selected_route_without_changing_its_line_or_poli
 }
 
 #[tokio::test]
-async fn unsupported_queue_steers_once_for_every_route_kind() {
+async fn unsupported_queue_refuses_without_dispatch_for_every_route_kind() {
     for reachability in [
         SessionReachability::CodexAppServer,
         SessionReachability::ProviderAcp,
@@ -203,7 +203,6 @@ async fn unsupported_queue_steers_once_for_every_route_kind() {
     ] {
         let push_id = PushId::try_from("018f47d2-24d5-7a68-b9ec-6f759c39458f".to_owned())
             .expect("UUIDv7 push id");
-        let expected_push_id = push_id.clone();
         let link = format!(
             "router://00000000-0000-4000-8000-000000000001/push/{}",
             push_id.as_str()
@@ -229,13 +228,13 @@ async fn unsupported_queue_steers_once_for_every_route_kind() {
                 collaboration_contracts::layer_zero::DeliveryRequest {
                     payload: collaboration_contracts::layer_zero::PreparedPush {
                         push_id,
-                        line: line.clone(),
+                        line,
                         load_policy: LoadPolicy::LoadedOnly,
                     },
-                    target: target.clone(),
+                    target,
                     mode: MessageDelivery::Queue,
                     precondition: DeliveryPrecondition::Unpinned,
-                    correlation: correlation.clone(),
+                    correlation,
                     attempt: AttemptId::generate(),
                 },
                 &collaboration_contracts::UnstoredAttemptEvidenceSink,
@@ -243,19 +242,17 @@ async fn unsupported_queue_steers_once_for_every_route_kind() {
             .await
             .expect("prepared push delivery");
 
-        assert_eq!(receipt.receipt().outcome.clone(), DeliveryOutcome::Started);
-        assert_eq!(receipt.receipt().reachability, Some(reachability));
-        let requests = route.requests.lock().expect("captured requests");
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].payload.push_id, expected_push_id);
-        assert_eq!(requests[0].payload.line.as_str(), line.as_str());
-        assert_eq!(requests[0].payload.load_policy, LoadPolicy::LoadedOnly);
-        assert_eq!(requests[0].target, target);
-        assert_eq!(requests[0].mode, MessageDelivery::Steer);
-        assert_eq!(requests[0].correlation, correlation);
         assert!(matches!(
-            &requests[0].precondition,
-            DeliveryPrecondition::Unpinned
+            &receipt.receipt().outcome,
+            DeliveryOutcome::Rejected(rejection) if rejection.reason == DeliveryRejectionReason::QueueUnsupported
         ));
+        assert_eq!(
+            receipt.unsent_cause(),
+            Some(collaboration_contracts::UnsentCause::for_rejection(
+                DeliveryRejectionReason::QueueUnsupported
+            ))
+        );
+        assert_eq!(receipt.receipt().reachability, Some(reachability));
+        assert!(route.requests.lock().expect("captured requests").is_empty());
     }
 }

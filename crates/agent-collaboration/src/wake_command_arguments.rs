@@ -67,6 +67,8 @@ pub(super) struct SendArgs {
     expiry: String,
     #[arg(long)]
     text: String,
+    /// auto joins a running turn or starts one when idle. steer targets a running turn.
+    /// queue needs a session with its own queue. A Claude terminal has none.
     #[arg(long)]
     delivery_mode: String,
     #[arg(long)]
