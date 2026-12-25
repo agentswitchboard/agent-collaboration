@@ -373,14 +373,16 @@ async fn evict_mid_write(case: &mut NetworkCustody, round: u8) -> MessageId {
     let receipt = case.enqueue(round).await;
     let held_from = case.link.network.hold_next(FrameKind::WriteAnswer);
     case.advance_to_next_mark().await;
-    let sent = case.link.network.seen(held_from, FrameKind::Batch).await;
+    case.link.network.seen(held_from, FrameKind::Batch).await;
     let stale = case
         .link
         .network
         .seen(held_from, FrameKind::WriteAnswer)
         .await;
     let canonical = queued_message(&stale);
-    case.advance_to(sent.sent_at + Duration::from_secs(7));
+    // Let the write's answer time out. The write may have left in the mark that was
+    // still open, before the clock went on to the next one, so count from now.
+    case.advance_to(case.link.clock.monotonic_now() + Duration::from_secs(7));
 
     let (after, evicted_at) = evict(case).await;
     case.wait_for_replay(&receipt.id).await;
