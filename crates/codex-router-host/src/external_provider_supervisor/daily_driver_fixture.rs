@@ -58,7 +58,7 @@ pub(super) fn script(
                 .wait_for_socket_signal(&path.with_extension("sock"));
             if matches!(scenario,DriverScenario::RefuseClose){close.respond_error("close",-32602)}else{close.respond("close",json!({}))}
         },
-        Case(scenario @ (Scenario::ForkAfterClose | Scenario::ForkAfterDisconnect | Scenario::CloseDrain | Scenario::FinalSaveDropped | Scenario::FinalSaveDeadline | Scenario::RevokedArchive | Scenario::CompactRefusal | Scenario::NativeFork)) => super::settlement::script(setup,scenario,path),
+        Case(scenario @ (Scenario::ForkAfterClose | Scenario::ForkAfterDisconnect | Scenario::CloseDrain | Scenario::FinalSaveDropped | Scenario::FinalSaveDeadline | Scenario::RevokedArchive | Scenario::CompactRefusal | Scenario::FreshCompactWhileBusy | Scenario::NativeFork)) => super::settlement::script(setup,scenario,path),
         Case(scenario @ (Scenario::CompactFailure | Scenario::PromptTrace)) => super::compaction::script(setup, scenario, path),
     };
     steps

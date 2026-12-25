@@ -1,4 +1,5 @@
 use crate::agent_output_correlation::{RecordedPlacement, steered_into};
+use crate::command_core::OwnerState;
 use crate::command_service::SessionCommandService;
 use switchboard_session_log::SessionLogKey;
 use switchboard_session_payloads::{Item, ItemOrder, TurnId};
@@ -16,7 +17,29 @@ impl SessionCommandService {
     pub async fn dispatch_waiting(&self, session: &SessionLogKey) {
         let owner = self.core.owner(session);
         let mut state = owner.lock().await;
-        self.core.dispatch_named(&mut state, session, None).await;
+        self.dispatch_waiting_locked(&mut state, session).await;
+    }
+
+    pub(crate) async fn dispatch_waiting_locked(
+        &self,
+        state: &mut OwnerState,
+        session: &SessionLogKey,
+    ) {
+        // A lagged watcher may have missed the fenced turn's end. Only a
+        // snapshot naming a different turn (or idle) proves it has settled.
+        if let Some(turn) = state.stop_fence.clone() {
+            if self
+                .core
+                .agent
+                .live_state(session)
+                .await
+                .is_some_and(|live| live.running_turn.as_ref() != Some(&turn))
+            {
+                self.core.turn_ended(state, session, &turn).await;
+            }
+            return;
+        }
+        self.core.dispatch_named(state, session, None).await;
     }
 
     /// The agent's first output carrying `request_id` arrived (R62).

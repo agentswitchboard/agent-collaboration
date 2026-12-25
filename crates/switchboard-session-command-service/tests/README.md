@@ -10,6 +10,8 @@
   `fork_reasons` checks the saved reason and replay for a fork refused before
   dispatch or by the agent. It also checks that a permanent writer refusal gets
   one readback and a stopped writer schedules no retry.
+  The queue durability cases cover hand-back, damaged entries, recovery after
+  recording stalls, and the effects of close, archive, compaction and fork.
 - `e2e/`: V29, V31 and V39. The `session-command-child` binary runs the real owner on the real
   log file and aborts the process at a named `CommandStep`, one of its own cuts (before a
   submit, after the restart repair, before a queue change, after status questions, with a save

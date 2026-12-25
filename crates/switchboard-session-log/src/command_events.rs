@@ -166,6 +166,8 @@ pub enum QueuePauseReason {
     Restart,
     /// Central could not be asked whether the sender may still drive (R70).
     AuthorityUnavailable,
+    /// The session could not send and has no pending turn to wake the queue.
+    AgentUnavailable,
 }
 
 /// How one waiting entry left or changed (R67).
@@ -174,6 +176,7 @@ pub enum QueuePauseReason {
 pub enum WaitingEntryChange {
     Cancelled,
     PulledBack,
+    /// Read old logs only. The request deadline limits arrival, never time in the queue.
     Expired,
     /// Released to run now; it stays waiting until claimed.
     Released,
@@ -234,6 +237,12 @@ pub enum CommandEvent {
         turn_id: Option<TurnId>,
         admission_id: String,
     },
+    /// The session confirmed nothing was sent. Restore the original queued prompt.
+    HandedBack {
+        queue_order: u32,
+        entry_version: u32,
+        reason: CommandRefusalCode,
+    },
     /// The agent took the prompt; the user message is placed in the same save (R71, R78).
     Placed {
         turn_id: TurnId,
@@ -250,7 +259,7 @@ pub enum CommandEvent {
         content_sha256: Sha256Hex,
         reason: CommandRefusalCode,
     },
-    /// One waiting entry changed, by this command (R67) or by its expiry.
+    /// One waiting entry changed (R67).
     EntryChanged {
         target_request_id: RequestId,
         change: WaitingEntryChange,
@@ -281,6 +290,7 @@ impl CommandEvent {
             Self::Received { .. } => "commandReceived",
             Self::Queued { .. } => "commandQueued",
             Self::Claimed { .. } => "commandClaimed",
+            Self::HandedBack { .. } => "commandHandedBack",
             Self::Placed { .. } => "commandPlaced",
             Self::SeenAtAgent => "commandSeenAtAgent",
             Self::Ended { .. } => "commandEnded",
@@ -300,7 +310,8 @@ impl CommandEvent {
             Self::Queued {
                 state: WaitingState::Queued,
                 ..
-            } => CommandReceiptState::Queued,
+            }
+            | Self::HandedBack { .. } => CommandReceiptState::Queued,
             Self::Queued {
                 state: WaitingState::Paused,
                 ..

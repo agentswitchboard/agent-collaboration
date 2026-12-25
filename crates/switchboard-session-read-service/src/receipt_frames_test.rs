@@ -72,6 +72,27 @@ fn a_reader_who_may_drive_sees_the_status_and_request_id_but_never_the_prompt() 
 }
 
 #[test]
+fn a_hand_back_publishes_only_the_existing_queued_status() {
+    let payload = SessionLogEventPayload::Command {
+        command: CommandEvent::HandedBack {
+            queue_order: 4,
+            entry_version: 8,
+            reason: switchboard_session_payloads::CommandRefusalCode::TurnRunning,
+        },
+    };
+    for detail in [
+        ReceiptDetail::Status(ReadContractVersion::V1),
+        ReceiptDetail::Status(ReadContractVersion::V2),
+        ReceiptDetail::StepOnly,
+    ] {
+        assert_eq!(
+            published_record(REQUEST, &payload, detail),
+            published_record(REQUEST, &queued(), detail)
+        );
+    }
+}
+
+#[test]
 fn a_title_change_is_published_and_turn_events_advance_silently() {
     let title = SessionLogEventPayload::TitleChanged {
         title: "Release prep".into(),

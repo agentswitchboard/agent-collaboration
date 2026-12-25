@@ -11,8 +11,8 @@
 use std::sync::Arc;
 
 use collaboration_protocol::{
-    ConversationOperationFailure, EndpointId, EndpointRef, MessageDelivery, OperationId,
-    ProviderIdentity, SessionId, SessionRef, UuidIdentity,
+    EndpointId, EndpointRef, MessageDelivery, OperationId, ProviderIdentity, SessionId, SessionRef,
+    UuidIdentity,
 };
 use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use provider_session_machines::session_turn_machine::{SessionTurn, TurnId as OwnerTurnId};
@@ -29,13 +29,13 @@ use tokio::sync::Mutex;
 use crate::external_provider_supervisor::{
     OwnerPromptPlacement, PromptBusyPolicy, ProviderPromptContentsRequest,
 };
-use crate::session_owner_calls::InputAcceptance;
+
 use crate::{ExternalProviderSupervisor, LiveSessionOwnershipCheck};
 use switchboard_session_command_service::TurnEndWatches;
 
-#[cfg(test)]
-#[path = "session_command_adapter_test.rs"]
-mod tests;
+#[path = "session_command_acceptance.rs"]
+mod acceptance;
+use acceptance::{Taken, taken};
 
 /// The Host's half of the command owner's ports.
 pub(crate) struct HostSessionCommandAdapter {
@@ -68,59 +68,6 @@ fn owner_turn(turn: &TurnId) -> Option<OwnerTurnId> {
 
 fn command_turn(turn: OwnerTurnId) -> Option<TurnId> {
     turn.0.to_string().parse().ok()
-}
-
-/// How a prompt's admission ended, before the hub places its message.
-enum Taken {
-    Into(OwnerTurnId),
-    /// The provider started a new turn instead (R65); its id is read from the owner after.
-    ProviderStarted,
-    Refused(CommandRefusalCode),
-    Lost,
-}
-
-fn taken(
-    named: OwnerTurnId,
-    placement: Result<OwnerPromptPlacement, ConversationOperationFailure>,
-) -> Taken {
-    match placement {
-        Ok(OwnerPromptPlacement {
-            acceptance: Some(InputAcceptance::Started | InputAcceptance::Steered { .. }),
-            ..
-        }) => Taken::Into(named),
-        Ok(OwnerPromptPlacement {
-            acceptance: Some(InputAcceptance::ProviderStarted),
-            ..
-        }) => Taken::ProviderStarted,
-        Ok(OwnerPromptPlacement {
-            acceptance: Some(InputAcceptance::Unsent { reason }),
-            ..
-        }) => Taken::Refused(unsent_reason(reason)),
-        // Queued by the owner, an answer that cannot be told, or an operation already on
-        // record: it may still take effect.
-        Ok(_) => Taken::Lost,
-        Err(failure) if failure.effect == collaboration_protocol::ProviderOperationEffect::None => {
-            Taken::Refused(CommandRefusalCode::TurnRunning)
-        }
-        Err(_) => Taken::Lost,
-    }
-}
-
-fn unsent_reason(
-    reason: Option<provider_session_machines::session_owner::RevokeReason>,
-) -> CommandRefusalCode {
-    use provider_session_machines::session_owner::RevokeReason;
-    match reason {
-        Some(
-            RevokeReason::TurnEnded
-            | RevokeReason::NamedSteerTurnChanged { .. }
-            | RevokeReason::NoActiveTurn,
-        ) => CommandRefusalCode::TurnEnded,
-        Some(RevokeReason::ProviderSteerRefused) => CommandRefusalCode::SteerUnsupported,
-        Some(RevokeReason::NotLoaded) => CommandRefusalCode::HistoryNotRestored,
-        Some(RevokeReason::RecordingBehind(_)) => CommandRefusalCode::RecordingBehind,
-        _ => CommandRefusalCode::TurnRunning,
-    }
 }
 
 impl HostSessionCommandAdapter {
@@ -174,7 +121,10 @@ impl HostSessionCommandAdapter {
             },
         };
         let placement = self.supervisor.owner_prompt_on_turn(request, named).await;
-        let into = match taken(named, placement) {
+        let into = match taken(
+            named,
+            placement.map(|OwnerPromptPlacement { acceptance, .. }| acceptance),
+        ) {
             Taken::Into(turn) => turn,
             Taken::ProviderStarted => match self
                 .supervisor
@@ -184,6 +134,7 @@ impl HostSessionCommandAdapter {
                 Some(SessionTurn::Running { turn } | SessionTurn::Cancelling { turn }) => turn,
                 _ => return PlacementOutcome::Lost,
             },
+            Taken::NotNow(reason) => return PlacementOutcome::NotNow(reason),
             Taken::Refused(reason) => return PlacementOutcome::Refused(reason),
             Taken::Lost => return PlacementOutcome::Lost,
         };
@@ -264,7 +215,10 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             };
             match taken(
                 named,
-                self.supervisor.owner_prompt_on_turn(request, named).await,
+                self.supervisor
+                    .owner_prompt_on_turn(request, named)
+                    .await
+                    .map(|placement| placement.acceptance),
             ) {
                 Taken::Into(actual) if actual == named => {
                     self.turn_ends.watch(session);
@@ -272,8 +226,8 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                         turn_id: turn.clone(),
                     }
                 }
-                Taken::Refused(reason) => CompactOutcome::Refused(reason),
-                _ => CompactOutcome::Lost,
+                Taken::Refused(reason) | Taken::NotNow(reason) => CompactOutcome::Refused(reason),
+                Taken::Into(_) | Taken::ProviderStarted | Taken::Lost => CompactOutcome::Lost,
             }
         })
     }
@@ -349,6 +303,34 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                 }
                 _ => CloseOutcome::Lost,
             }
+        })
+    }
+
+    fn turn_ending(
+        &self,
+        session: &SessionLogKey,
+        turn: &TurnId,
+    ) -> Option<switchboard_session_command_service::TurnEnding> {
+        use session_event_model::{LocalCause, StopReason, TurnOutcome};
+        use switchboard_session_command_service::TurnEnding;
+        let ended = self
+            .supervisor
+            .owner_session_snapshot(&provider_session(session)?)?
+            .last_live_turn?;
+        if ended.turn != owner_turn(turn)? {
+            return None;
+        }
+        Some(match ended.outcome {
+            TurnOutcome::Lost { .. }
+            | TurnOutcome::Ended {
+                local_cause: Some(LocalCause::OutputOverflow),
+                ..
+            } => TurnEnding::Failed,
+            TurnOutcome::Ended {
+                stop_reason: StopReason::Cancelled,
+                ..
+            } => TurnEnding::Cancelled,
+            TurnOutcome::Ended { .. } => TurnEnding::Finished,
         })
     }
 
@@ -429,7 +411,13 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             match owner.cancel_turn(generation, turn).await {
                 Ok(Ok(_drained)) => StopOutcome::Sent,
                 Ok(Err(_)) | Err(crate::session_owner_door::OwnerDoorError::Refused { .. }) => {
-                    StopOutcome::TurnAlreadyEnded
+                    if self.supervisor.owner_session_snapshot(&target).is_some_and(|snapshot|
+                        matches!(snapshot.turn, SessionTurn::Cancelling { turn: stopping } if stopping == turn))
+                    {
+                        StopOutcome::AlreadyStopping
+                    } else {
+                        StopOutcome::TurnAlreadyEnded
+                    }
                 }
                 Err(_) => StopOutcome::Lost,
             }

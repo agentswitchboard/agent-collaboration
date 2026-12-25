@@ -32,6 +32,7 @@ pub(super) enum Scenario {
     CloseDrain,
     RevokedArchive,
     CompactRefusal,
+    FreshCompactWhileBusy,
     NativeFork,
     LateFork,
     RefusedFork,

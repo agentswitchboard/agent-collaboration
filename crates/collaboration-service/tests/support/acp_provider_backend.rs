@@ -204,7 +204,7 @@ impl SessionCommandPort for ScriptedProviderBackend {
     fn queue_cancel(&self, _: SessionTargetCommand, _: String) -> CommandFuture<'_, ()> {
         Box::pin(async { Ok(()) })
     }
-    fn cancel(&self, _: SessionTargetCommand) -> CommandFuture<'_, ()> {
+    fn cancel(&self, _: collaboration_contracts::CancelSessionCommand) -> CommandFuture<'_, ()> {
         Box::pin(async { Ok(()) })
     }
     fn close(&self, _: SessionTargetCommand) -> CommandFuture<'_, ()> {

@@ -1,5 +1,5 @@
 //! Non-message commands. Only a confirmed effect earns a terminal receipt.
-use crate::command_core::{Admitted, CommandCore, EffectCheck, OwnerState};
+use crate::command_core::{Admitted, AfterStop, CommandCore, EffectCheck, OwnerState};
 use crate::command_ports::{CloseOutcome, CommandSender, CompactOutcome};
 use crate::command_steps::CommandStep;
 use crate::command_values::{command, unrecorded};
@@ -193,11 +193,12 @@ impl CommandCore {
             return unknown;
         };
         let paused_here: Vec<_> = waiting
+            .entries
             .into_iter()
             .filter(|entry| entry.state == WaitingState::Queued)
             .map(|entry| entry.request_id)
             .collect();
-        if !paused_here.is_empty()
+        if waiting.has_queued
             && self
                 .save(
                     key,
@@ -211,7 +212,7 @@ impl CommandCore {
         {
             return unknown;
         }
-        if !paused_here.is_empty() {
+        if waiting.has_queued {
             self.step(CommandStep::QueueChangeFlushed);
         }
         let refused = if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
@@ -244,6 +245,7 @@ impl CommandCore {
             return self.end_claimed_before_effect(admitted, id, reason).await;
         }
         state.stop_fence = None;
+        state.after_stop = AfterStop::Pause;
         if archive {
             use crate::ArchiveOutcome;
             if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
@@ -282,21 +284,28 @@ impl CommandCore {
         let Ok(entries) = self.writer.waiting_prompts(key).await else {
             return unknown;
         };
-        for entry in entries {
+        // The startup sweep reclaims bodies we cannot identify from damaged entries.
+        let readable = entries
+            .entries
+            .into_iter()
+            .map(|entry| (entry.request_id.to_string(), Some(entry.prompt.parts)));
+        let damaged = entries
+            .unreadable_request_ids
+            .into_iter()
+            .map(|id| (id, None));
+        for (request_id, parts) in readable.chain(damaged) {
             let ending = command(CommandEvent::Ended {
                 outcome: CommandEndOutcome::FailedBeforeEffect {
                     reason: Reason::SessionArchived,
                 },
             });
-            if self
-                .save(key, entry.request_id.as_str(), vec![ending])
-                .await
-                .is_err()
-            {
+            if self.save(key, &request_id, vec![ending]).await.is_err() {
                 return unknown;
             }
-            state.queued_fences.remove(entry.request_id.as_str());
-            self.release_bodies(&entry.prompt.parts).await;
+            state.queued_fences.remove(&request_id);
+            if let Some(parts) = parts {
+                self.release_bodies(&parts).await;
+            }
         }
 
         self.finish_action(admitted, id)

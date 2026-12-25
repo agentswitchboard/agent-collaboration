@@ -39,6 +39,10 @@ async fn a_busy_owner_refuses_compact_as_running() {
     Box::pin(run(Scenario::CompactRefusal)).await
 }
 #[tokio::test]
+async fn a_busy_owner_refuses_a_fresh_compaction_without_sending_it() {
+    Box::pin(run(Scenario::FreshCompactWhileBusy)).await
+}
+#[tokio::test]
 async fn child_binding_retries_beyond_the_caller_deadline() {
     Box::pin(run(Scenario::ChildBindingDeadline)).await
 }
@@ -135,7 +139,7 @@ pub(super) fn script(setup: AcpFixtureScript, scenario: Scenario, path: &Path) -
         Scenario::ForkAfterClose => fork(closing(setup)),
         Scenario::FinalSaveDeadline | Scenario::FinalSaveDropped => fork(setup),
         Scenario::RevokedArchive => closing(setup),
-        Scenario::CloseDrain | Scenario::CompactRefusal => setup
+        Scenario::CloseDrain | Scenario::CompactRefusal | Scenario::FreshCompactWhileBusy => setup
             .expect_recorded_request("running", "session/prompt", parent.clone(), path)
             .wait_for_socket_signal(&socket)
             .expect_message(json!({"method":"session/cancel","params":parent}))
@@ -175,7 +179,7 @@ impl Case<'_> {
                 self.queued_save(scenario).await
             }
             Scenario::LostRegister => self.lost_register().await,
-            Scenario::CloseDrain | Scenario::CompactRefusal | Scenario::ForkAfterDisconnect => {
+            Scenario::CloseDrain | Scenario::CompactRefusal | Scenario::FreshCompactWhileBusy | Scenario::ForkAfterDisconnect => {
                 self.running_case(scenario).await
             }
             Scenario::RevokedArchive => self.revoked().await,
@@ -214,6 +218,23 @@ impl Case<'_> {
                 .await;
             assert_eq!(answer, CompactOutcome::Refused(Reason::TurnRunning));
         }
+        if matches!(scenario, Scenario::FreshCompactWhileBusy) {
+            // A fresh compaction names its own turn, distinct from the busy one.
+            let proposed = self.writer.mint_event_id().as_str().parse().unwrap();
+            assert_ne!(turn_id, proposed);
+            let answer = self
+                .adapter
+                .compact_session(self.key, &proposed, CommandSender::LocalOwner)
+                .await;
+            assert_eq!(answer, CompactOutcome::Refused(Reason::TurnRunning));
+            assert_eq!(
+                fixture::frames(self.path)
+                    .iter()
+                    .filter(|f| f["method"] == "session/prompt")
+                    .count(),
+                1
+            );
+        }
         let queued = self
             .send(Action::QueuePrompt {
                 parts: vec![PromptPart::Text {
@@ -229,7 +250,7 @@ impl Case<'_> {
             matches!(answer, Ending::MayHaveHappened { .. }),
             "{answer:?}"
         );
-        let waiting = self.writer.waiting_prompts(self.key).await.unwrap();
+        let waiting = self.writer.waiting_prompts(self.key).await.unwrap().entries;
         assert_eq!(waiting.len(), 1);
         assert_eq!(waiting[0].state, WaitingState::Paused);
         assert_eq!(

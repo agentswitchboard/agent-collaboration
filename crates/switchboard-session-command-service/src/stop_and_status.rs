@@ -118,9 +118,9 @@ impl CommandCore {
                 expected_sequence: None,
             };
         }
-        state.stop_fence = Some(target.clone());
+        let previous = state.stop_fence.replace(target.clone());
         match self.agent.interrupt_turn(&admitted.log_key, target).await {
-            StopOutcome::Sent => {
+            StopOutcome::Sent | StopOutcome::AlreadyStopping => {
                 let ended = self
                     .save(
                         &admitted.log_key,
@@ -141,7 +141,7 @@ impl CommandCore {
                 }
             }
             outcome @ (StopOutcome::TurnAlreadyEnded | StopOutcome::Unsupported) => {
-                state.stop_fence = None;
+                state.stop_fence = previous;
                 let reason = if outcome == StopOutcome::Unsupported {
                     CommandRefusalCode::ContentUnsupported
                 } else {

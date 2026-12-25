@@ -54,22 +54,29 @@ pub(crate) fn entry_bytes(parts: &[AdmittedPart]) -> usize {
 /// The most text a user message's item carries before it is cut (D47: 320 KiB per item).
 pub(crate) const ITEM_TEXT_MAX_BYTES: usize = 320 * 1024;
 
+pub(crate) enum DeliveryOrigin<'a> {
+    Immediate(&'a CommandReceipt),
+    Waiting {
+        order: u32,
+        version: u32,
+        retrying_busy: bool,
+    },
+}
+
 /// One prompt about to be handed on.
-pub(crate) struct Delivery {
+pub(crate) struct Delivery<'a> {
     pub(crate) log_key: SessionLogKey,
     pub(crate) request_id: String,
     pub(crate) sender: PersonId,
     pub(crate) prompt: AdmittedPrompt,
-    /// The receipt to flush with the claim, for a prompt that acts at once; `None` for a
-    /// waiting entry, whose "queued" receipt is already in the log.
-    pub(crate) receipt: Option<CommandReceipt>,
+    pub(crate) origin: DeliveryOrigin<'a>,
     pub(crate) fence: Option<ReleaseFence>,
 }
 
 /// Who the agent is told sent `delivery` (Lead ruling B2): the local owner only when the
 /// sender was admitted without a workspace ticket, which only the local owner can be
 /// (`authorize_session_for`); a sender under a ticket is a person, never shown as the owner.
-pub(crate) fn command_sender(delivery: &Delivery) -> crate::command_ports::CommandSender {
+pub(crate) fn command_sender(delivery: &Delivery<'_>) -> crate::command_ports::CommandSender {
     match &delivery.fence {
         Some(fence) if fence.ticket.is_none() => crate::command_ports::CommandSender::LocalOwner,
         _ => crate::command_ports::CommandSender::Person(delivery.sender.clone()),
@@ -79,8 +86,9 @@ pub(crate) fn command_sender(delivery: &Delivery) -> crate::command_ports::Comma
 /// What came of a delivery attempt, for the owner's queue and its answer.
 pub(crate) enum Delivered {
     Answered(CommandEnding),
-    /// Central could not be asked: the waiting list paused; nothing was sent.
-    Paused,
+    HandedBack(CommandRefusalCode),
+    /// Central could not be asked. The owner must park the queue.
+    PauseForAuthority,
 }
 
 /// The text a user message's item shows, and its body reference when it is kept by one.

@@ -33,7 +33,7 @@ pub use command_ports::{
     AgentCapabilities, AgentLiveState, AgentPrompt, ArchiveOutcome, CentralRefused,
     CentralSessionCommandPort, CloseOutcome, CommandAgentPort, CommandSender, CompactOutcome,
     ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome, PortCall, PromptUserMessage,
-    RestoreOutcome, StopOutcome,
+    RestoreOutcome, StopOutcome, TurnEnding,
 };
 pub use command_service::SessionCommandService;
 pub use command_steps::{CommandStep, CommandStepProbe, NoCommandSteps};

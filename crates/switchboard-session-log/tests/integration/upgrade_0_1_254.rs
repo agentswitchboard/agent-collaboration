@@ -81,6 +81,9 @@ async fn check_receipts_and_answers(
 
 async fn check_prompt_and_title_indexes(store: &mut SessionLogStore, key: &SessionLogKey) {
     let waiting = store.waiting_prompts(key).await.expect("waiting list");
+    assert!(waiting.unreadable_request_ids.is_empty());
+    assert!(waiting.has_paused && waiting.has_queued);
+    let waiting = waiting.entries;
     assert_eq!(
         waiting,
         store
@@ -133,10 +136,9 @@ async fn check_prompt_and_title_indexes(store: &mut SessionLogStore, key: &Sessi
         store.latest_title(key).await.expect("latest"),
         Some(title.clone())
     );
-    assert_eq!(
-        store.unpublished_titles().await.expect("unpublished"),
-        vec![title]
-    );
+    let unpublished = store.unpublished_titles().await.expect("unpublished");
+    assert_eq!(unpublished.titles, vec![title]);
+    assert_eq!(unpublished.skipped, Default::default());
     let body = store
         .read_body_blob(key, &BLOB.parse().expect("blob"), 0, None)
         .await
@@ -238,13 +240,8 @@ async fn archive_after_upgrade(store: &mut SessionLogStore, key: &SessionLogKey)
         }],
     )
     .await;
-    assert!(
-        store
-            .waiting_prompts(key)
-            .await
-            .expect("after archive")
-            .is_empty()
-    );
+    let waiting = store.waiting_prompts(key).await.expect("after archive");
+    assert_eq!(waiting.entry_count(), 0);
     assert_eq!(
         store.completed_archive(&id(GOOD)).await.expect("archive"),
         Some(archive)

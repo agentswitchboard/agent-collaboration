@@ -1,5 +1,5 @@
 //! A made-up agent behind [`CommandAgentPort`] and a stand-in for Central's list behind
-//! [`CentralSessionCommandPort`]. The agent keeps one session's live state, which the test
+//! [`switchboard_session_command_service::CentralSessionCommandPort`]. The agent keeps one session's live state, which the test
 //! scripts, and records every call with the turn that was running when the call arrived, so a
 //! check can say what each request did at the agent. Neither reads any clock.
 
@@ -8,13 +8,12 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use switchboard_session_command_service::{
-    AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
-    CommandAgentPort, ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome, PortCall,
-    RestoreOutcome, StopOutcome,
+    AgentCapabilities, AgentLiveState, AgentPrompt, CommandAgentPort, ForkOutcome, HubPlacement,
+    PlacementOutcome, PortCall, RestoreOutcome, StopOutcome, TurnEnding,
 };
 use switchboard_session_log::SessionLogKey;
 use switchboard_session_payloads::{CommandRefusalCode, FirstSeenAtMs, ItemId, ItemOrder, TurnId};
-use workspace_ids::{CentralSessionId, RequestId};
+use workspace_ids::RequestId;
 
 /// How the agent answers a start or a steer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,6 +22,8 @@ pub enum Placement {
     Place,
     /// It refuses before any effect.
     Refuse(CommandRefusalCode),
+    /// The next input cannot leave the session. Subsequent inputs can.
+    NotNow(CommandRefusalCode),
     /// It takes the prompt, and its answer is lost on the way back.
     Lost,
 }
@@ -66,6 +67,7 @@ struct AgentScript {
     reachable: bool,
     loaded: bool,
     running: Option<TurnId>,
+    last_end: Option<(TurnId, TurnEnding)>,
     capabilities: AgentCapabilities,
     placement: Placement,
     /// A steer the agent answers by starting this new turn instead (R65).
@@ -113,6 +115,7 @@ impl MadeUpAgent {
                 reachable: true,
                 loaded: true,
                 running: None,
+                last_end: None,
                 capabilities: AgentCapabilities {
                     steer: true,
                     fork: true,
@@ -201,12 +204,18 @@ impl MadeUpAgent {
 
     /// A turn begins at the agent without the Router (another screen, the agent itself).
     pub fn begin_turn(&self, turn_id: TurnId) {
-        self.script().running = Some(turn_id);
+        let mut script = self.script();
+        script.last_end = None;
+        script.running = Some(turn_id);
     }
 
     /// The running turn ends at the agent; the test then tells the command owner.
     pub fn end_turn(&self) -> Option<TurnId> {
         self.script().running.take()
+    }
+
+    pub fn remember_end(&self, turn: TurnId, ending: TurnEnding) {
+        self.script().last_end = Some((turn, ending));
     }
 
     pub fn running(&self) -> Option<TurnId> {
@@ -299,6 +308,10 @@ impl MadeUpAgent {
     pub fn enable_compact(&self) {
         self.script().capabilities.compact = true
     }
+    pub fn begin_compaction(&self, turn: TurnId) {
+        self.daily.compact.fetch_add(1, Ordering::SeqCst);
+        self.begin_turn(turn);
+    }
 }
 impl CommandAgentPort for MadeUpAgent {
     fn compact_session<'a>(
@@ -310,8 +323,7 @@ impl CommandAgentPort for MadeUpAgent {
         if let Some(reason) = self.daily.compact_refusal.lock().expect("compact").take() {
             return ready(switchboard_session_command_service::CompactOutcome::Refused(reason));
         }
-        self.daily.compact.fetch_add(1, Ordering::SeqCst);
-        self.begin_turn(turn.clone());
+        self.begin_compaction(turn.clone());
         ready(
             switchboard_session_command_service::CompactOutcome::Started {
                 turn_id: turn.clone(),
@@ -329,6 +341,13 @@ impl CommandAgentPort for MadeUpAgent {
         self.end_turn();
         self.set_loaded(false);
         ready(switchboard_session_command_service::CloseOutcome::Closed)
+    }
+    fn turn_ending(&self, _session: &SessionLogKey, turn: &TurnId) -> Option<TurnEnding> {
+        self.script()
+            .last_end
+            .as_ref()
+            .filter(|(id, _)| id == turn)
+            .map(|(_, ending)| *ending)
     }
     fn live_state<'call>(
         &'call self,
@@ -357,6 +376,26 @@ impl CommandAgentPort for MadeUpAgent {
     ) -> PortCall<'call, PlacementOutcome> {
         let mut script = self.script();
         let running_at_call = script.running.clone();
+        if !script.loaded {
+            return ready(PlacementOutcome::NotNow(
+                CommandRefusalCode::HistoryNotRestored,
+            ));
+        }
+        let answer = match script.placement {
+            Placement::Place => {
+                script.running = Some(turn_id.clone());
+                Self::place(&mut script, turn_id.clone(), prompt)
+            }
+            Placement::Refuse(reason) => PlacementOutcome::Refused(reason),
+            Placement::NotNow(reason) => {
+                script.placement = Placement::Place;
+                return ready(PlacementOutcome::NotNow(reason));
+            }
+            Placement::Lost => {
+                script.running = Some(turn_id.clone());
+                PlacementOutcome::Lost
+            }
+        };
         script.prompts.push(prompt.clone());
         script.calls.push(AgentCall::Start {
             request_id: prompt.request_id.clone(),
@@ -364,17 +403,6 @@ impl CommandAgentPort for MadeUpAgent {
             text: prompt.text.clone(),
             running_at_call,
         });
-        let answer = match script.placement {
-            Placement::Place => {
-                script.running = Some(turn_id.clone());
-                Self::place(&mut script, turn_id.clone(), prompt)
-            }
-            Placement::Refuse(reason) => PlacementOutcome::Refused(reason),
-            Placement::Lost => {
-                script.running = Some(turn_id.clone());
-                PlacementOutcome::Lost
-            }
-        };
         ready(answer)
     }
 
@@ -386,13 +414,6 @@ impl CommandAgentPort for MadeUpAgent {
     ) -> PortCall<'call, PlacementOutcome> {
         let mut script = self.script();
         let running_at_call = script.running.clone();
-        script.prompts.push(prompt.clone());
-        script.calls.push(AgentCall::Steer {
-            request_id: prompt.request_id.clone(),
-            turn_id: turn_id.clone(),
-            text: prompt.text.clone(),
-            running_at_call: running_at_call.clone(),
-        });
         let answer = match (script.placement, script.steer_starts.clone()) {
             (Placement::Place, Some(new_turn)) => {
                 script.running = Some(new_turn.clone());
@@ -403,8 +424,19 @@ impl CommandAgentPort for MadeUpAgent {
             }
             (Placement::Place, None) => PlacementOutcome::Refused(CommandRefusalCode::TurnEnded),
             (Placement::Refuse(reason), _) => PlacementOutcome::Refused(reason),
+            (Placement::NotNow(reason), _) => {
+                script.placement = Placement::Place;
+                return ready(PlacementOutcome::NotNow(reason));
+            }
             (Placement::Lost, _) => PlacementOutcome::Lost,
         };
+        script.prompts.push(prompt.clone());
+        script.calls.push(AgentCall::Steer {
+            request_id: prompt.request_id.clone(),
+            turn_id: turn_id.clone(),
+            text: prompt.text.clone(),
+            running_at_call,
+        });
         ready(answer)
     }
 
@@ -473,118 +505,6 @@ impl CommandAgentPort for MadeUpAgent {
     }
 }
 
-/// A stand-in for Central's list and registry: it can refuse a number of title publishes, and
-/// it records every title it took and every fork it registered.
-#[derive(Default)]
-pub struct StandInCentral {
-    pub ends: std::sync::atomic::AtomicUsize,
-    pub fork_binding_hold: Mutex<Option<Arc<CallHold>>>,
-    state: Mutex<CentralState>,
-}
-
-#[derive(Default)]
-struct CentralState {
-    refuse_publishes: u32,
-    publish_attempts: u32,
-    titles: Vec<(SessionLogKey, String)>,
-    registrations: Vec<ForkedChild>,
-    refuse_registrations: bool,
-}
-
-impl StandInCentral {
-    fn state(&self) -> MutexGuard<'_, CentralState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The next `count` publishes are refused.
-    pub fn refuse_next_publishes(&self, count: u32) {
-        self.state().refuse_publishes = count;
-    }
-
-    pub fn refuse_registrations(&self, refuse: bool) {
-        self.state().refuse_registrations = refuse;
-    }
-
-    pub fn publish_attempts(&self) -> u32 {
-        self.state().publish_attempts
-    }
-
-    /// The title Central's list holds for `session`, if any.
-    pub fn title_of(&self, session: &SessionLogKey) -> Option<String> {
-        self.state()
-            .titles
-            .iter()
-            .rev()
-            .find(|(key, _)| key == session)
-            .map(|(_, title)| title.clone())
-    }
-
-    pub fn registrations(&self) -> Vec<ForkedChild> {
-        self.state().registrations.clone()
-    }
-}
-
-impl CentralSessionCommandPort for StandInCentral {
-    fn end_session<'a>(
-        &'a self,
-        _: &'a SessionLogKey,
-        _: workspace_ids::AttachmentGeneration,
-    ) -> PortCall<'a, Result<switchboard_session_command_service::ArchiveOutcome, CentralRefused>>
-    {
-        self.ends.fetch_add(1, Ordering::SeqCst);
-        ready(if self.state().refuse_registrations {
-            Err(CentralRefused("offline".into()))
-        } else {
-            Ok(switchboard_session_command_service::ArchiveOutcome::Archived)
-        })
-    }
-    fn publish_title<'call>(
-        &'call self,
-        session: &'call SessionLogKey,
-        title: &'call str,
-    ) -> PortCall<'call, Result<(), CentralRefused>> {
-        let mut state = self.state();
-        state.publish_attempts += 1;
-        let answer = if state.refuse_publishes > 0 {
-            state.refuse_publishes -= 1;
-            Err(CentralRefused("the list is unavailable".to_owned()))
-        } else {
-            state.titles.push((session.clone(), title.to_owned()));
-            Ok(())
-        };
-        ready(answer)
-    }
-
-    fn fork_binding<'call>(
-        &'call self,
-        child: &'call ForkedChild,
-    ) -> PortCall<'call, Result<Option<CentralSessionId>, CentralRefused>> {
-        let mut state = self.state();
-        let answer = if state.refuse_registrations {
-            Ok(None)
-        } else {
-            let number =
-                if let Some(index) = state.registrations.iter().position(|saved| saved == child) {
-                    index + 1
-                } else {
-                    state.registrations.push(child.clone());
-                    state.registrations.len()
-                };
-            format!("01a22cde-9655-7901-9dfd-3bd58f3b3{number:03x}")
-                .parse()
-                .map(Some)
-                .map_err(|_| CentralRefused("no id".to_owned()))
-        };
-        let hold = self
-            .fork_binding_hold
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        Box::pin(async move {
-            if let Some(hold) = hold {
-                hold.hold().await;
-            }
-            answer
-        })
-    }
-}
+#[path = "stand_in_central.rs"]
+mod stand_in_central;
+pub use stand_in_central::StandInCentral;

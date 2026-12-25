@@ -81,6 +81,11 @@ impl TurnEndRequests {
         shutdown: CancellationToken,
         tasks: TaskTracker,
     ) {
+        tasks.spawn(watch_recording(
+            service.clone(),
+            writer.clone(),
+            shutdown.clone(),
+        ));
         let watches = SessionWatches {
             service,
             writer,
@@ -145,6 +150,33 @@ impl SessionWatches {
                 Arc::clone(&self.outputs),
                 self.shutdown.clone(),
             ));
+        }
+    }
+}
+
+/// Take each wake under the command lock. A manual release that won the
+/// lock already either cleared the wait or registered a fresh one.
+async fn watch_recording(
+    service: SessionCommandService,
+    writer: Arc<SessionLogWriter>,
+    shutdown: CancellationToken,
+) {
+    loop {
+        let sessions = tokio::select! {
+            biased;
+            () = shutdown.cancelled() => return,
+            ready = writer.recording_wakes() => ready,
+        };
+        for session in sessions {
+            let owner = service.core.owner(&session);
+            let mut state = tokio::select! {
+                biased;
+                () = shutdown.cancelled() => return,
+                state = owner.lock() => state,
+            };
+            if writer.take_recording_wake(&session) {
+                service.dispatch_waiting_locked(&mut state, &session).await;
+            }
         }
     }
 }

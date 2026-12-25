@@ -29,6 +29,7 @@ pub struct WaitingEntry {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct WaitingList {
     by_request: BTreeMap<String, WaitingEntry>,
+    claimed: BTreeMap<String, WaitingEntry>,
 }
 
 impl WaitingList {
@@ -60,11 +61,23 @@ impl WaitingList {
                     },
                 );
             }
-            CommandEvent::Claimed { .. }
-            | CommandEvent::Refused { .. }
+            CommandEvent::Claimed { .. } => {
+                if let Some(entry) = self.by_request.remove(request_id) {
+                    self.claimed.insert(request_id.to_owned(), entry);
+                }
+            }
+            CommandEvent::HandedBack { entry_version, .. } => {
+                if let Some(mut entry) = self.claimed.remove(request_id) {
+                    entry.version = *entry_version;
+                    entry.state = WaitingState::Queued;
+                    self.by_request.insert(request_id.to_owned(), entry);
+                }
+            }
+            CommandEvent::Refused { .. }
             | CommandEvent::Ended {
                 outcome: CommandEndOutcome::FailedBeforeEffect { .. },
             } => {
+                self.claimed.remove(request_id);
                 self.by_request.remove(request_id);
             }
             CommandEvent::EntryChanged {
@@ -87,11 +100,13 @@ impl WaitingList {
                 self.move_all(WaitingState::Queued, WaitingState::Paused)
             }
             CommandEvent::QueueResumed => self.move_all(WaitingState::Paused, WaitingState::Queued),
-            CommandEvent::Received { .. }
-            | CommandEvent::Placed { .. }
+            CommandEvent::Placed { .. }
             | CommandEvent::SeenAtAgent
             | CommandEvent::Ended { .. }
-            | CommandEvent::Retired { .. } => {}
+            | CommandEvent::Retired { .. } => {
+                self.claimed.remove(request_id);
+            }
+            CommandEvent::Received { .. } => {}
         }
     }
 

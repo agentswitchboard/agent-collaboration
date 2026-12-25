@@ -33,8 +33,10 @@ pub(crate) fn saved_answer(
                         event_number: number,
                     });
                 }
-                CommandEvent::Queued { receipt, .. } => {
-                    action = Some(&receipt.action);
+                CommandEvent::Queued { .. } | CommandEvent::HandedBack { .. } => {
+                    if let CommandEvent::Queued { receipt, .. } = command {
+                        action = Some(&receipt.action);
+                    }
                     let entry = waiting
                         .iter()
                         .find(|entry| entry.request_id.as_str() == event.record.request_id);

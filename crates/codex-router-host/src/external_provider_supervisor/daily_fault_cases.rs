@@ -91,6 +91,7 @@ impl Case<'_> {
             | Scenario::CloseDrain
             | Scenario::RevokedArchive
             | Scenario::CompactRefusal
+            | Scenario::FreshCompactWhileBusy
             | Scenario::NativeFork => self.check_settlement(scenario).await,
             Scenario::CompactFailure | Scenario::PromptTrace => {
                 super::compaction::check(self, scenario).await

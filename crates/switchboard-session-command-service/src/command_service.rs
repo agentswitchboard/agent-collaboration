@@ -145,9 +145,11 @@ impl SessionCommandService {
             None => None,
         };
         Some(
-            saved_answer(&events, &waiting, pulled_back_parts).unwrap_or(CommandEnding::Received {
-                event_number: receipt.receipt_event_number,
-            }),
+            saved_answer(&events, &waiting.entries, pulled_back_parts).unwrap_or(
+                CommandEnding::Received {
+                    event_number: receipt.receipt_event_number,
+                },
+            ),
         )
     }
 

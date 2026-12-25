@@ -89,6 +89,30 @@ pub enum SessionSteerOutcome {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CancelTurn {
+    Named(String),
+    Current,
+}
+
+impl CancelTurn {
+    /// Returns the caller's stale turn ID when the running turn must be left alone.
+    #[must_use]
+    pub fn mismatched_name(self, running: &str) -> Option<String> {
+        match self {
+            Self::Named(expected) if expected != running => Some(expected),
+            Self::Named(_) | Self::Current => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CancelSessionCommand {
+    pub target: SessionRef,
+    pub actor: Identity,
+    pub turn: CancelTurn,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionTargetCommand {
     pub target: SessionRef,
     pub actor: Identity,
@@ -137,7 +161,7 @@ pub enum CommandFailure {
     #[error("session has no active turn")]
     NoActiveTurn,
     #[error("expected active turn id `{expected}` but found `{actual}`")]
-    SteerTurnMismatch { expected: String, actual: String },
+    TurnMismatch { expected: String, actual: String },
     #[error("session settings are unresolved")]
     SettingsUnresolved,
     #[error("setting context changed")]
@@ -245,7 +269,7 @@ pub trait SessionCommandPort: Send + Sync {
         command: SessionTargetCommand,
         input_id: String,
     ) -> CommandFuture<'_, ()>;
-    fn cancel(&self, command: SessionTargetCommand) -> CommandFuture<'_, ()>;
+    fn cancel(&self, command: CancelSessionCommand) -> CommandFuture<'_, ()>;
     fn close(&self, command: SessionTargetCommand) -> CommandFuture<'_, ()>;
     fn set_setting(&self, command: SetSessionSettingCommand) -> CommandFuture<'_, ()>;
 }
