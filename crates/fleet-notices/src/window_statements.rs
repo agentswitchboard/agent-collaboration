@@ -17,77 +17,109 @@ pub(crate) fn window_due_key(window: &NotificationWindowId) -> DueItemKey {
     }
 }
 
-/// The windows a cancellation empties: those of the cancelled recipient (or of
-/// anyone, when the thread was resolved) holding at least one of the thread's
-/// items and nothing else. Binds `?1` workspace, `?2` thread, `?3` recipient.
-macro_rules! windows_emptied_by_cancellation {
+// The candidate window must have no item outside this workspace and thread.
+// IS keeps an item with a NULL thread (for example, a role grant) in the window.
+macro_rules! no_other_items {
     () => {
-        "SELECT w.window_id FROM mail_notification_windows w WHERE (?3 IS NULL OR w.recipient_actor=?3) AND EXISTS(SELECT 1 FROM mail_notification_window_items i WHERE i.window_id=w.window_id AND i.workspace_id=?1 AND i.thread_id IS ?2) AND NOT EXISTS(SELECT 1 FROM mail_notification_window_items j WHERE j.window_id=w.window_id AND NOT (j.workspace_id=?1 AND j.thread_id IS ?2))"
+        "NOT EXISTS(SELECT 1 FROM mail_notification_window_items j WHERE j.window_id=w.window_id AND NOT (j.workspace_id=?1 AND j.thread_id IS ?2))"
     };
 }
 
-/// Cancel one thread's notice items, for one recipient or, when the thread was
-/// resolved, for all, and remove each window this empties with its due entry and
-/// attempt record, so no `notice_window` subject outlives its window. Windows the
-/// cancellation does not touch are left as they are, an empty damaged window and
-/// its failure record included (O2).
+macro_rules! emptied_member_window {
+    () => {
+        concat!(
+            "SELECT w.window_id FROM mail_notification_windows w WHERE w.recipient_actor=?3 ",
+            "AND EXISTS(SELECT 1 FROM mail_notification_window_items i WHERE i.workspace_id=?1 AND i.thread_id=?2 AND i.window_id=w.window_id) AND ",
+            no_other_items!()
+        )
+    };
+}
+
+macro_rules! emptied_thread_windows {
+    () => {
+        concat!(
+            "SELECT w.window_id FROM (SELECT DISTINCT window_id FROM mail_notification_window_items WHERE workspace_id=?1 AND thread_id=?2) w WHERE ",
+            no_other_items!()
+        )
+    };
+}
+
+/// A member cancellation seeks one recipient. Resolution starts with the thread's items.
 pub(crate) fn cancellation_statements(
     workspace: &WorkspaceId,
     thread: &ThreadId,
     recipient: Option<&workspace_model::ActorIdentityId>,
 ) -> Vec<GuardedStatement> {
-    let recipient = || recipient.map_or(SqlValue::Null, text);
-    let emptied = || {
-        vec![
-            text(workspace),
-            text(thread),
-            recipient(),
-            text(DueKind::NoticeWindow.tag()),
-        ]
-    };
+    let kind = DueKind::NoticeWindow.tag();
+    if let Some(actor) = recipient {
+        let keys = || vec![text(workspace), text(thread), text(actor), text(kind)];
+        return vec![
+            any(
+                concat!(
+                    "DELETE FROM engine_due_entries WHERE work_kind=?4 AND entry_role='item' AND subject_key IN (",
+                    emptied_member_window!(),
+                    ")"
+                ),
+                keys(),
+            ),
+            any(
+                concat!(
+                    "DELETE FROM engine_work_attempts WHERE machine_kind=?4 AND subject_key IN (",
+                    emptied_member_window!(),
+                    ")"
+                ),
+                keys(),
+            ),
+            any(
+                "DELETE FROM mail_notification_window_items WHERE workspace_id=?1 AND thread_id=?2 AND window_id=(SELECT window_id FROM mail_notification_windows WHERE recipient_actor=?3)",
+                vec![text(workspace), text(thread), text(actor)],
+            ),
+            // An administrator cannot discard a failure record once its window is gone.
+            any(
+                "DELETE FROM engine_work_attempts WHERE machine_kind=?2 AND subject_key=(SELECT window_id FROM mail_notification_windows WHERE recipient_actor=?1 AND NOT EXISTS(SELECT 1 FROM mail_notification_window_items i WHERE i.window_id=mail_notification_windows.window_id) AND NOT EXISTS(SELECT 1 FROM engine_due_entries d WHERE d.work_kind=?2 AND d.entry_role='item' AND d.subject_key=mail_notification_windows.window_id))",
+                vec![text(actor), text(kind)],
+            ),
+            // Keep damaged windows that can still fire (O2). An empty window
+            // without a due entry would prevent this member opening a new one.
+            any(
+                "DELETE FROM mail_notification_windows WHERE recipient_actor=?1 AND NOT EXISTS(SELECT 1 FROM mail_notification_window_items i WHERE i.window_id=mail_notification_windows.window_id) AND NOT EXISTS(SELECT 1 FROM engine_due_entries d WHERE d.work_kind=?2 AND d.entry_role='item' AND d.subject_key=mail_notification_windows.window_id)",
+                vec![text(actor), text(kind)],
+            ),
+        ];
+    }
+
+    // The items identify every window to remove, so delete them last and
+    // leave SQLite to enforce their foreign keys at transaction commit.
+    let keys = || vec![text(workspace), text(thread), text(kind)];
     vec![
-        // Every statement that names the windows this cancellation empties runs
-        // while their items still say which windows those are, so no other window
-        // (an empty damaged one included) is ever touched. The emptied windows go
-        // before their items, so `defer_foreign_keys = ON` defers the items'
-        // reference check to COMMIT: SQLite then checks every reference, refuses
-        // the commit if any item still names a missing window, and switches the
-        // deferral back off on commit or rollback. It is never switched off here,
-        // because doing so inside the transaction discards the counted violations
-        // unchecked. On a Durable Object the batch is a savepoint inside the
-        // object's implicit transaction, so the deferral stays on for the rest of
-        // that transaction and every deferred reference is enforced at its commit;
-        // it is never cleared part way through.
         any("PRAGMA defer_foreign_keys = ON", vec![]),
         any(
             concat!(
-                "DELETE FROM engine_due_entries WHERE work_kind=?4 AND entry_role='item' AND subject_key IN (",
-                windows_emptied_by_cancellation!(),
+                "DELETE FROM engine_due_entries WHERE work_kind=?3 AND entry_role='item' AND subject_key IN (",
+                emptied_thread_windows!(),
                 ")"
             ),
-            emptied(),
+            keys(),
         ),
         any(
             concat!(
-                "DELETE FROM engine_work_attempts WHERE machine_kind=?4 AND subject_key IN (",
-                windows_emptied_by_cancellation!(),
+                "DELETE FROM engine_work_attempts WHERE machine_kind=?3 AND subject_key IN (",
+                emptied_thread_windows!(),
                 ")"
             ),
-            emptied(),
+            keys(),
         ),
         any(
             concat!(
                 "DELETE FROM mail_notification_windows WHERE window_id IN (",
-                windows_emptied_by_cancellation!(),
+                emptied_thread_windows!(),
                 ")"
             ),
-            vec![text(workspace), text(thread), recipient()],
+            vec![text(workspace), text(thread)],
         ),
-        // The recipient filter reads only window ids, which items keep after their
-        // window row went in the statement before.
         any(
-            "DELETE FROM mail_notification_window_items WHERE workspace_id=? AND thread_id=? AND (? IS NULL OR window_id IN (SELECT window_id FROM mail_notification_windows WHERE recipient_actor=?) OR window_id NOT IN (SELECT window_id FROM mail_notification_windows))",
-            vec![text(workspace), text(thread), recipient(), recipient()],
+            "DELETE FROM mail_notification_window_items WHERE workspace_id=?1 AND thread_id=?2",
+            vec![text(workspace), text(thread)],
         ),
     ]
 }
@@ -160,3 +192,7 @@ pub(crate) fn window_statements(
     ));
     Ok(statements)
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "window_statements_test.rs"]
+mod tests;

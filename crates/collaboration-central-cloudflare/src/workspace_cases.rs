@@ -400,6 +400,30 @@ pub(super) async fn control(
                 .map_err(error)?;
             Response::from_json(&differences)
         }
+        "/test/indexed-alarm-reads" => {
+            let reads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let observed = reads.clone();
+            let connection = sqlx_durable_object::DoConnection::new(object.state.storage())
+                .with_fetch_observer(move |sql, count| {
+                    if sql
+                        == include_str!(
+                            "../../fleet-engine/src/queries/read_indexed_alarm_inputs.sql"
+                        )
+                    {
+                        observed
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push(count);
+                    }
+                });
+            let times = statement_store::engine_alarm_inputs(&connection)
+                .await
+                .map_err(|failure| error(failure.to_string()))?;
+            let counts = reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Response::from_json(&(times.earliest_on_grid_due_unix_millis, counts.as_slice()))
+        }
         "/test/engine-alarm-inputs" => {
             use fleet_runtime_ports::CentralStore as _;
 
