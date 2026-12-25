@@ -186,10 +186,10 @@ impl CommandCore {
             && let DeliveryOrigin::Waiting {
                 order,
                 version,
-                retrying_busy,
+                retrying,
             } = delivery.origin
         {
-            let pause = if !retrying_busy
+            let pause = if !retrying
                 && matches!(
                     reason,
                     CommandRefusalCode::TurnRunning | CommandRefusalCode::RecordingBehind
@@ -265,7 +265,10 @@ impl CommandCore {
             return Delivered::Answered(unrecorded(reason));
         }
         self.step(CommandStep::QueueChangeFlushed);
-        Delivered::HandedBack(reason)
+        Delivered::HandedBack {
+            reason,
+            paused: pause,
+        }
     }
 
     /// R71, R78: the placement and the user message, under the id, at the place and with the

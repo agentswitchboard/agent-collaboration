@@ -27,8 +27,8 @@ use switchboard_session_payloads::TurnId;
 use switchboard_session_ports::{
     SessionCommandPort, TicketAuthorityFloors, VerifiedReadPrincipal,
     test_support::{
-        drive_grant, drive_only_grant, fixture_feed_epoch, local_owner_reader, read_grant,
-        workspace_ticket_reader,
+        bound_workspace_ticket_reader, drive_grant, drive_only_grant, fixture_feed_epoch,
+        fixture_ticket_binding, local_owner_reader, read_grant, workspace_ticket_reader,
     },
 };
 use switchboard_session_read_service::{
@@ -81,6 +81,25 @@ pub fn driver(person_id: PersonId, workspace_id: &WorkspaceId) -> VerifiedReadPr
         vec![drive_grant(workspace_id.clone(), 1, 1)],
     )
     .expect("driver")
+}
+
+/// [`driver`] with a ticket from another feed session, as after a reconnect to Central.
+pub fn driver_in(
+    feed_epoch: workspace_ids::TicketAuthoritySyncId,
+    person_id: PersonId,
+    workspace_id: &WorkspaceId,
+) -> VerifiedReadPrincipal {
+    let binding = switchboard_session_ports::AdmittedTicketBinding {
+        feed_epoch,
+        ..fixture_ticket_binding()
+    };
+    bound_workspace_ticket_reader(
+        person_id,
+        FLOORS,
+        binding,
+        vec![drive_grant(workspace_id.clone(), 1, 1)],
+    )
+    .expect("driver after a reconnect")
 }
 
 /// A person who may read `workspace` and not drive it.

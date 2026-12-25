@@ -102,6 +102,9 @@ pub(crate) struct OwnerState {
     /// R68: the turn a stop was sent for; no next turn starts until it settles.
     pub(crate) stop_fence: Option<TurnId>,
     pub(crate) after_stop: AfterStop,
+    /// The last turn whose end was settled. A missed end is settled early, and its event
+    /// can still arrive: it must not pause what someone has resumed since.
+    pub(crate) settled_turn: Option<TurnId>,
     /// A settled stop or unavailable authority parks the queue even if the log is down.
     pub(crate) pause_owed: Option<switchboard_session_log::QueuePauseReason>,
     /// D46: stops sent once while the disk could not write, by request id.

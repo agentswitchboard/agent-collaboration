@@ -15,11 +15,13 @@ use collaboration_protocol::{
     ProviderIdentity, SessionId, SessionRef, UuidIdentity,
 };
 use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
+use provider_session_machines::session_owner::LastLiveTurn;
 use provider_session_machines::session_turn_machine::{SessionTurn, TurnId as OwnerTurnId};
+use session_event_model::{LocalCause, StopReason, TurnOutcome};
 use switchboard_session_command_service::{
-    AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
-    CommandAgentPort, CommandSender, ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome,
-    PortCall, RestoreOutcome, StopOutcome,
+    AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, CentralRefused,
+    CentralSessionCommandPort, CommandAgentPort, CommandSender, ForkOutcome, ForkedChild,
+    HubPlacement, PlacementOutcome, PortCall, RestoreOutcome, StopOutcome, TurnEnding,
 };
 use switchboard_session_events::RouterUserMessage;
 use switchboard_session_log::SessionLogKey;
@@ -172,6 +174,46 @@ fn unsent_failure(kind: collaboration_protocol::ConversationOperationFailureKind
     }
 }
 
+fn agent_turn(turn: SessionTurn) -> AgentTurn {
+    match turn {
+        SessionTurn::Idle => AgentTurn::Idle,
+        SessionTurn::Running { turn } => {
+            command_turn(turn).map_or(AgentTurn::Idle, AgentTurn::Running)
+        }
+        SessionTurn::Cancelling { turn } => {
+            command_turn(turn).map_or(AgentTurn::Idle, AgentTurn::Stopping)
+        }
+    }
+}
+
+/// How the owner's last turn ended, for the queue behind it. The Router's own output limit
+/// also cancels a turn, and is nobody's stop. Any other end of a turn that was being
+/// cancelled counts as stopped, however the agent answered (D37).
+fn ending_of(ended: &LastLiveTurn) -> TurnEnding {
+    match &ended.outcome {
+        TurnOutcome::Ended {
+            local_cause: Some(LocalCause::OutputOverflow),
+            ..
+        } => TurnEnding::Failed,
+        _ if ended.cancel_requested => TurnEnding::Cancelled,
+        TurnOutcome::Ended {
+            stop_reason: StopReason::Cancelled,
+            ..
+        } => TurnEnding::Cancelled,
+        TurnOutcome::Ended { .. } => TurnEnding::Finished,
+        TurnOutcome::Lost { .. } => TurnEnding::Failed,
+    }
+}
+
+/// What the owner's refusal to cancel `target` means, from the turn it has now.
+fn refused_stop(now: Option<SessionTurn>, target: OwnerTurnId) -> StopOutcome {
+    if now == Some(SessionTurn::Cancelling { turn: target }) {
+        StopOutcome::AlreadyStopping
+    } else {
+        StopOutcome::TurnAlreadyEnded
+    }
+}
+
 impl HostSessionCommandAdapter {
     /// B2: who the agent is told sent the prompt; never the owner for a ticket holder.
     fn requested_by(&self, sender: &CommandSender) -> Option<ProviderIdentity> {
@@ -201,8 +243,9 @@ impl HostSessionCommandAdapter {
         };
         let record = match self.store.session_record(&target).await {
             Ok(Some(record)) => record,
-            Ok(None) => return PlacementOutcome::Refused(CommandRefusalCode::HistoryNotRestored),
-            Err(_) => return PlacementOutcome::Lost,
+            // Nothing has gone to the agent yet, so a waiting prompt keeps its place.
+            Ok(None) => return PlacementOutcome::NotNow(CommandRefusalCode::HistoryNotRestored),
+            Err(_) => return PlacementOutcome::NotNow(CommandRefusalCode::SessionStateChanged),
         };
         let Ok(content) = session_event_model::PromptContent::text(prompt.text.clone()) else {
             return PlacementOutcome::Refused(CommandRefusalCode::ContentUnsupported);
@@ -285,32 +328,12 @@ impl HostSessionCommandAdapter {
 }
 
 impl CommandAgentPort for HostSessionCommandAdapter {
-    fn turn_ending(
-        &self,
-        session: &SessionLogKey,
-        turn: &TurnId,
-    ) -> Option<switchboard_session_command_service::TurnEnding> {
-        use session_event_model::{LocalCause, StopReason, TurnOutcome};
-        use switchboard_session_command_service::TurnEnding;
+    fn turn_ending(&self, session: &SessionLogKey, turn: &TurnId) -> Option<TurnEnding> {
         let ended = self
             .supervisor
             .owner_session_snapshot(&provider_session(session)?)?
             .last_live_turn?;
-        if ended.turn != owner_turn(turn)? {
-            return None;
-        }
-        Some(match ended.outcome {
-            TurnOutcome::Lost { .. }
-            | TurnOutcome::Ended {
-                local_cause: Some(LocalCause::OutputOverflow),
-                ..
-            } => TurnEnding::Failed,
-            TurnOutcome::Ended {
-                stop_reason: StopReason::Cancelled,
-                ..
-            } => TurnEnding::Cancelled,
-            TurnOutcome::Ended { .. } => TurnEnding::Finished,
-        })
+        (ended.turn == owner_turn(turn)?).then(|| ending_of(&ended))
     }
 
     fn live_state<'call>(
@@ -328,17 +351,13 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             if snapshot.is_none() && !self.supervisor.has_binding(&target.endpoint) {
                 return None;
             }
-            let running_turn = snapshot.as_ref().and_then(|snapshot| match snapshot.turn {
-                SessionTurn::Running { turn } | SessionTurn::Cancelling { turn } => {
-                    command_turn(turn)
-                }
-                SessionTurn::Idle => None,
-            });
             Some(AgentLiveState {
                 loaded: snapshot.as_ref().is_some_and(|snapshot| {
                     matches!(snapshot.lifecycle, SessionLifecycle::Live { .. })
                 }),
-                running_turn,
+                turn: snapshot
+                    .as_ref()
+                    .map_or(AgentTurn::Idle, |snapshot| agent_turn(snapshot.turn)),
                 capabilities: AgentCapabilities {
                     steer: capabilities.is_some_and(|report| report.steer),
                     // No agent this Router drives forks natively (R76).
@@ -390,13 +409,8 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             match owner.cancel_turn(generation, turn).await {
                 Ok(Ok(_drained)) => StopOutcome::Sent,
                 Ok(Err(_)) | Err(crate::session_owner_door::OwnerDoorError::Refused { .. }) => {
-                    if self.supervisor.owner_session_snapshot(&target).is_some_and(|snapshot|
-                        matches!(snapshot.turn, SessionTurn::Cancelling { turn: stopping } if stopping == turn))
-                    {
-                        StopOutcome::AlreadyStopping
-                    } else {
-                        StopOutcome::TurnAlreadyEnded
-                    }
+                    let now = self.supervisor.owner_session_snapshot(&target);
+                    refused_stop(now.map(|snapshot| snapshot.turn), turn)
                 }
                 Err(_) => StopOutcome::Lost,
             }

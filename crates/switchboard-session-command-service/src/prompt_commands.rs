@@ -29,7 +29,7 @@ impl CommandCore {
     ) -> CommandEnding {
         let refuse = |reason| self.refuse(admitted, &prompt.request_id, &prompt.digest, reason);
         let live = self.agent.live_state(&admitted.log_key).await;
-        let running = live.as_ref().and_then(|live| live.running_turn.clone());
+        let running = live.as_ref().and_then(|live| live.running_turn().cloned());
         let can_steer = live.as_ref().is_some_and(|live| live.capabilities.steer);
         let verb = match &prompt.ask {
             PromptAsk::Auto => match running {
@@ -100,7 +100,7 @@ impl CommandCore {
                     .agent
                     .live_state(&admitted.log_key)
                     .await
-                    .and_then(|live| live.running_turn);
+                    .and_then(|live| live.running_turn().cloned());
                 if let Some(reason) = self
                     .start_refusal(admitted, expected, running_now.as_ref())
                     .await
@@ -121,7 +121,7 @@ impl CommandCore {
             .await
         {
             Delivered::Answered(ending) => ending,
-            Delivered::HandedBack(reason) => crate::command_values::unrecorded(reason),
+            Delivered::HandedBack { reason, .. } => crate::command_values::unrecorded(reason),
             Delivered::PauseForAuthority => {
                 crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
             }
@@ -191,12 +191,18 @@ impl CommandCore {
                 return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
             }
         };
-        if waiting.entry_count() == 0 {
+        // A row that cannot be read never runs and nobody can take it away, so it must not
+        // hold up a new prompt. It still counts towards the bounds below.
+        if waiting.entries.is_empty() {
             state.pause_owed = None;
         }
-        let parked = state.pause_owed.is_some() || waiting.has_paused;
-        let idle_now = live.is_none_or(|live| live.running_turn.is_none())
-            && waiting.entry_count() == 0
+        let parked = state.pause_owed.is_some()
+            || waiting
+                .entries
+                .iter()
+                .any(|entry| entry.state == WaitingState::Paused);
+        let idle_now = live.is_none_or(|live| live.running_turn().is_none())
+            && waiting.entries.is_empty()
             && state.stop_fence.is_none();
         if idle_now {
             if let Some(reason) = self.restore_if_unloaded(admitted, live).await {
@@ -230,7 +236,7 @@ impl CommandCore {
                 .await
             {
                 Delivered::Answered(ending) => ending,
-                Delivered::HandedBack(reason) => crate::command_values::unrecorded(reason),
+                Delivered::HandedBack { reason, .. } => crate::command_values::unrecorded(reason),
                 Delivered::PauseForAuthority => {
                     crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
                 }

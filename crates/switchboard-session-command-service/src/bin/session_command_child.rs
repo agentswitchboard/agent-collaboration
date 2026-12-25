@@ -42,10 +42,10 @@ use switchboard_session_calls::{
     RequestStatusOutcome, RequestStatusRequest, RequestStatusResponse, StageResponse, StagedVerb,
 };
 use switchboard_session_command_service::{
-    AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
-    CommandAgentPort, CommandLimits, CommandServiceParts, CommandStep, CommandStepProbe,
-    ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome, PortCall, RestoreOutcome,
-    SessionCommandService, StopOutcome, sha256_hex,
+    AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, CentralRefused,
+    CentralSessionCommandPort, CommandAgentPort, CommandLimits, CommandServiceParts, CommandStep,
+    CommandStepProbe, ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome, PortCall,
+    RestoreOutcome, SessionCommandService, StopOutcome, sha256_hex,
 };
 use switchboard_session_events::{RecordingBudget, SessionLogWriter};
 use switchboard_session_log::{
@@ -150,7 +150,7 @@ impl CommandAgentPort for EffectAgent {
         Box::pin(async move {
             Some(AgentLiveState {
                 loaded: true,
-                running_turn: running,
+                turn: running.map_or(AgentTurn::Idle, AgentTurn::Running),
                 capabilities: AgentCapabilities {
                     steer: true,
                     fork: true,

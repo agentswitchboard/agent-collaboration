@@ -8,8 +8,8 @@ use switchboard_session_calls::{
     BeginStageRequest, CommandEnding, CommandNextMove, ExpectedIdleState, StageEndReason,
 };
 use switchboard_session_log::{
-    AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, QueueChangeKind, RetiredStageEnd,
-    SessionLogEventPayload, SessionLogKey,
+    AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, QueueChangeKind, QueuePauseReason,
+    RetiredStageEnd, SessionLogEventPayload, SessionLogKey,
 };
 use switchboard_session_payloads::{BoundedText, CommandRefusalCode, Sha256Hex, StageId};
 use switchboard_session_read_service::ReleaseFence;
@@ -59,7 +59,8 @@ pub(crate) enum DeliveryOrigin<'a> {
     Waiting {
         order: u32,
         version: u32,
-        retrying_busy: bool,
+        /// This entry was handed back in this pass and is tried once more.
+        retrying: bool,
     },
 }
 
@@ -86,7 +87,11 @@ pub(crate) fn command_sender(delivery: &Delivery<'_>) -> crate::command_ports::C
 /// What came of a delivery attempt, for the owner's queue and its answer.
 pub(crate) enum Delivered {
     Answered(CommandEnding),
-    HandedBack(CommandRefusalCode),
+    /// Nothing was sent and the entry waits again. `paused` is the queue pause saved with it.
+    HandedBack {
+        reason: CommandRefusalCode,
+        paused: Option<QueuePauseReason>,
+    },
     /// Central could not be asked. The owner must park the queue.
     PauseForAuthority,
 }

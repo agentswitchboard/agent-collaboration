@@ -7,9 +7,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use switchboard_session_command_service::{
-    AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
-    CommandAgentPort, CommandLimits, CommandServiceParts, ForkOutcome, ForkedChild, NoCommandSteps,
-    PlacementOutcome, PortCall, RestoreOutcome, SessionCommandService, StopOutcome,
+    AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, CentralRefused,
+    CentralSessionCommandPort, CommandAgentPort, CommandLimits, CommandServiceParts, ForkOutcome,
+    ForkedChild, NoCommandSteps, PlacementOutcome, PortCall, RestoreOutcome, SessionCommandService,
+    StopOutcome,
 };
 use switchboard_session_events::SessionLogKey;
 use switchboard_session_payloads::{ItemId, TurnId};
@@ -29,7 +30,7 @@ impl CommandAgentPort for AgentWithRunningTurn {
         Box::pin(async {
             Some(AgentLiveState {
                 loaded: true,
-                running_turn: "turn-running".parse::<TurnId>().ok(),
+                turn: AgentTurn::Running("turn-running".parse::<TurnId>().ok()?),
                 capabilities: AgentCapabilities::default(),
             })
         })

@@ -2,7 +2,10 @@
 use super::super::{stage, two_kib_body};
 use super::handback::TurnAtClaim;
 use super::{FAIL_CLAIM, FAIL_PAUSE, REPAIR_CLAIM, REPAIR_PAUSE, alter_log, issue, stop};
-use crate::support::command_rig::{Rig, TestSession, driver, person, turn, version, workspace};
+use crate::support::command_rig::{
+    Rig, TestSession, driver, interrupt, person, turn, version, workspace,
+};
+use crate::support::made_up_agent::Placement;
 use hegel::generators as gs;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, RandomState};
@@ -10,7 +13,7 @@ use std::sync::Arc;
 use switchboard_session_calls::{CommandAction, CommandEnding};
 use switchboard_session_command_service::{StopOutcome, TurnEnding};
 use switchboard_session_log::{AdmittedPart, BodyBlobRead, WaitingState};
-use switchboard_session_payloads::{BodyBlobId, CommandReceiptState};
+use switchboard_session_payloads::{BodyBlobId, CommandReceiptState, CommandRefusalCode};
 use workspace_ids::RequestId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -20,7 +23,10 @@ enum Step {
     TurnAtClaim,
     Stop,
     SecondStop,
+    RefusedStop,
     OutsideStop,
+    LateEnd,
+    HandBackBehind,
     Unload,
     Reload,
     RetryFault,
@@ -133,29 +139,37 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
     let mut resume = false;
     let mut releases = BTreeSet::new();
     let mut unloaded = false;
+    // A stop from another client is under way, and the command owner has not heard of it.
+    let mut outside = false;
+    let mut last_ended = None;
     for index in 0..case.draw(gs::integers::<u8>().min_value(9).max_value(18)) {
         let running = rig.agent.running().is_some();
         let waiting = rig.waiting(&session).await;
         let mut choices = vec![Step::Queue, Step::Queue, Step::Restart];
         if running {
             choices.push(Step::EndTurn);
-            if !stopped {
-                choices.extend([Step::Stop, Step::OutsideStop, Step::Unload]);
+            if stopped {
+                choices.extend([Step::SecondStop, Step::RefusedStop]);
             } else {
-                choices.push(Step::SecondStop);
+                choices.extend([Step::Stop, Step::Unload]);
+                if !outside {
+                    choices.push(Step::OutsideStop);
+                }
             }
             if pastes.iter().any(|p| p.status == Status::Waiting) {
-                if !stopped {
-                    choices.push(Step::TurnAtClaim);
-                    choices.push(Step::FailClaim);
+                if !stopped && !outside {
+                    choices.extend([Step::TurnAtClaim, Step::HandBackBehind, Step::FailClaim]);
                 } else if !resume && releases.is_empty() {
                     choices.push(Step::FailPause);
                 }
             }
         }
+        if last_ended.is_some() {
+            choices.push(Step::LateEnd);
+        }
         if !waiting.is_empty() {
             choices.push(Step::Delete);
-            if stopped {
+            if stopped || outside {
                 choices.extend([Step::ResumeDuringStop, Step::SendDuringStop]);
             } else {
                 choices.extend([Step::Resume, Step::SendNow]);
@@ -206,22 +220,53 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
             Step::Stop => {
                 stop(&rig, &session).await;
                 stopped = true;
+                outside = false;
             }
+            // The last word counts: it takes back every release since the first stop.
             Step::SecondStop => {
-                rig.agent.set_stop(StopOutcome::AlreadyStopping);
                 stop(&rig, &session).await;
+                resume = false;
+                releases.clear();
+            }
+            Step::RefusedStop => {
+                let target = rig.agent.running().expect("running");
+                rig.agent.set_stop(StopOutcome::TurnAlreadyEnded);
+                assert!(matches!(
+                    issue(&rig, &session, interrupt(&target)).await,
+                    CommandEnding::Refused {
+                        reason: CommandRefusalCode::TurnAlreadyEnded,
+                        ..
+                    }
+                ));
                 rig.agent.set_stop(StopOutcome::Sent);
             }
             Step::OutsideStop => {
+                rig.agent.begin_external_stop();
+                outside = true;
+            }
+            // A missed end was settled early, and now its event arrives after all.
+            Step::LateEnd => {
+                let turn = last_ended.take().expect("ended");
+                rig.service.turn_ended(&session.key, &turn).await;
+            }
+            Step::HandBackBehind => {
+                let twice = case.draw(gs::booleans());
+                let behind = Placement::NotNow(CommandRefusalCode::RecordingBehind);
                 rig.agent
-                    .remember_end(rig.agent.running().expect("running"), TurnEnding::Cancelled);
+                    .answer_next(std::iter::repeat_n(behind, if twice { 2 } else { 1 }));
                 rig.end_turn(&session).await;
-                park(&mut pastes);
+                assert!(rig.agent.answered_all());
+                if twice {
+                    park(&mut pastes);
+                } else {
+                    start_next(&mut pastes);
+                }
             }
             Step::Unload => {
                 rig.agent.set_loaded(false);
                 rig.end_turn(&session).await;
                 unloaded = true;
+                outside = false;
                 park(&mut pastes);
             }
             Step::Reload => {
@@ -235,15 +280,16 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
             }
             Step::FailPause | Step::FailClaim => {
                 retries = case.draw(gs::integers::<u8>().min_value(1).max_value(3));
-                let (fail, undo) = if stopped {
+                owed = step == Step::FailPause;
+                let (fail, undo) = if owed {
                     (FAIL_PAUSE, REPAIR_PAUSE)
                 } else {
                     (FAIL_CLAIM, REPAIR_CLAIM)
                 };
                 alter_log(&rig, fail).await;
                 rig.end_turn(&session).await;
-                owed = stopped;
                 stopped = false;
+                outside = false;
                 repair = Some(undo);
             }
             Step::Repair => {
@@ -284,8 +330,16 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
                 assert_eq!(rig.waiting(&session).await, expected);
             }
             Step::EndTurn => {
-                rig.end_turn(&session).await;
-                if stopped && !resume {
+                let answer = case.draw(gs::sampled_from(vec![
+                    TurnEnding::Cancelled,
+                    TurnEnding::Finished,
+                ]));
+                if stopped || outside {
+                    rig.agent
+                        .remember_end(rig.agent.running().expect("running"), answer);
+                }
+                last_ended = Some(rig.end_turn(&session).await);
+                if (stopped || outside) && !resume {
                     park(&mut pastes);
                     for paste in &mut pastes {
                         if paste.status == Status::Paused && releases.contains(&paste.id) {
@@ -297,8 +351,11 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
                 releases.clear();
                 resume = false;
                 stopped = false;
+                outside = false;
             }
             Step::Restart => {
+                last_ended = None;
+                outside = false;
                 resume = false;
                 releases.clear();
                 rig.agent.end_turn();
@@ -308,6 +365,8 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
                 rig.service.dispatch_waiting(&session.key).await;
             }
             Step::Resume | Step::ResumeDuringStop => {
+                stopped |= outside;
+                outside = false;
                 resume = stopped;
                 assert!(matches!(
                     issue(&rig, &session, CommandAction::ResumeQueue).await,
@@ -337,6 +396,8 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
                         expected_version,
                     }
                 } else {
+                    stopped |= outside;
+                    outside = false;
                     if stopped {
                         releases.insert(target_request_id.clone());
                     }
@@ -381,6 +442,9 @@ fn generated_queue_histories_keep_every_accepted_paste_until_a_saved_ending() {
         Step::RetryFault,
         Step::OutsideStop,
         Step::SecondStop,
+        Step::RefusedStop,
+        Step::LateEnd,
+        Step::HandBackBehind,
         Step::ResumeDuringStop,
         Step::SendDuringStop,
         Step::Queue,

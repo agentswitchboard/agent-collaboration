@@ -63,6 +63,30 @@ pub(super) async fn save_title(
         .map(|_| ())
 }
 
+/// One save fails while another connection holds the file. Nothing has saved since, so the
+/// log still reads as behind although it could save again.
+pub(super) async fn fall_behind(rig: &Rig, session: &TestSession) {
+    let mut db = sqlx::SqliteConnection::connect(&format!("sqlite://{}", rig.path.display()))
+        .await
+        .expect("log");
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut db)
+        .await
+        .expect("lock");
+    assert_eq!(
+        save_title(rig, session).await,
+        Err(SessionLogCommitFailure::NotSaved(
+            RecordingBehindReason::Busy
+        ))
+    );
+    sqlx::query("ROLLBACK")
+        .execute(&mut db)
+        .await
+        .expect("unlock");
+    db.close().await.expect("close");
+    assert!(rig.writer.recording_health(&session.key).is_behind());
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Recovery {
     Run,

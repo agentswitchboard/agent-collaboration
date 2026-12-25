@@ -169,6 +169,10 @@ pub struct LastLiveTurn {
     pub turn: TurnId,
     pub input: InputId,
     pub outcome: TurnOutcome,
+    /// A cancel of this turn was in progress when it ended, whatever `outcome` says: someone
+    /// stopped it, its run was closed, or the Router cut it off for too much output. Only a
+    /// confirmed end names the last one, as its `local_cause`.
+    pub cancel_requested: bool,
     pub observed_at_ms: i64,
 }
 
