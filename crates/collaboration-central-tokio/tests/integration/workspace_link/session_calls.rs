@@ -109,8 +109,29 @@ async fn tokio_confirms_session_proof_only_at_admission() -> Result<()> {
 
 #[tokio::test]
 async fn tokio_contains_missing_creator_on_one_machine_link() -> Result<()> {
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let output = Captured::default();
+    let writer = output.clone();
+    let _logs = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
     let fixture = start_session_link_fixture(signed_clock()?).await?;
-    let observed = async {
+    let observed: Result<()> = async {
         let mut socket = connect(&fixture).await?;
         let owner = fixture.host.central(&fixture.organization_id).await?;
         let runtime = owner.runtime();
@@ -121,8 +142,57 @@ async fn tokio_contains_missing_creator_on_one_machine_link() -> Result<()> {
             async |statement| runtime.statement_host().read(statement).await,
             async |workspace, statement| runtime.inspect_workspace(workspace, statement).await,
             async |workspace, batch| runtime.batch_workspace(workspace, batch).await,
+            async || {
+                let (writes, alarms) = runtime.statement_host().batch_counts();
+                let (loan_writes, loan_alarms) = runtime
+                    .statement_host()
+                    .approval_write_probe()
+                    .write_and_alarm_counts();
+                Ok([
+                    writes,
+                    runtime.test_faults().standing_reads(),
+                    alarms,
+                    loan_writes,
+                    loan_alarms,
+                ])
+            },
         )
-        .await
+        .await?;
+        use collaboration_central_conformance::workspace_enrichment_scenario::{
+            ReadStages, check_read_faults,
+        };
+        use fleet_runtime::WorkspaceReadStage::{Caller, Confirmation, Identity, Items, Standing};
+        check_read_faults(
+            &mut socket,
+            &fixture.organization_id,
+            INSTALLATION.parse()?,
+            ReadStages {
+                caller: Caller,
+                workspace: fleet_runtime::WorkspaceReadStage::Workspace,
+                items: Items,
+                confirmation: Confirmation,
+                identity: Identity,
+                standing: Standing,
+            },
+            async |stage, failure| {
+                runtime.test_faults().arm_workspace_failure(stage, failure);
+                Ok(())
+            },
+            async |statement| runtime.statement_host().read(statement).await,
+        )
+        .await?;
+        collaboration_central_conformance::workspace_enrichment_scenario::check_historical_names(
+            &mut socket,
+            &fixture.organization_id,
+            INSTALLATION.parse()?,
+            async |batch| runtime.statement_host().run_batch(batch).await,
+        )
+        .await?;
+        let logs = String::from_utf8(output.0.lock().unwrap().clone())?;
+        collaboration_central_conformance::workspace_enrichment_scenario::check_display_warnings(
+            &logs,
+        );
+        Ok(())
     }
     .await;
     fixture.close().await?;

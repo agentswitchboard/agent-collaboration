@@ -415,6 +415,28 @@ pub(super) async fn control(
                 ]
             }))
         }
+        "/test/workspace-read-failure" => {
+            let (stage, failure) = request.json().await?;
+            runtime
+                .runtime()
+                .test_faults()
+                .arm_workspace_failure(stage, failure);
+            Response::from_json(&true)
+        }
+        "/test/display-read-counts" => {
+            let (writes, alarms) = object.controls.faults.batch_counts();
+            let (loan_writes, loan_alarms) = object
+                .controls
+                .approval_write_probe
+                .write_and_alarm_counts();
+            Response::from_json(&[
+                writes,
+                runtime.runtime().test_faults().standing_reads(),
+                alarms,
+                loan_writes,
+                loan_alarms,
+            ])
+        }
         "/test/engine-completion-entries" => {
             Response::from_json(&runtime.runtime().engine_completion_entries())
         }

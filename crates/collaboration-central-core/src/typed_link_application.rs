@@ -191,7 +191,9 @@ pub type SessionStandingsFuture<'call> = Pin<
                 Output = Result<
                     std::collections::BTreeMap<
                         workspace_ids::CentralSessionId,
-                        fleet_identity_protocol::SessionStandingRecord,
+                        fleet_identity_protocol::DisplayStanding<
+                            fleet_identity_protocol::SessionStandingRecord,
+                        >,
                     >,
                     StoreFailure,
                 >,

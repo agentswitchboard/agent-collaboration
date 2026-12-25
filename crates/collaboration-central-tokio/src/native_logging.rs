@@ -2,6 +2,15 @@
 use fleet_contracts::CentralObservation;
 pub(crate) fn observe(observation: CentralObservation) {
     match observation {
+        CentralObservation::UnresolvedDisplayActors {
+            organization,
+            workspace,
+            surface,
+            reason,
+            count,
+        } => {
+            tracing::warn!(target: "collaboration_central::workspace", organization=%organization.as_str(), ?workspace, ?surface, %reason, count, "unresolved display actors");
+        }
         CentralObservation::MacCallLedgerSaturated { capacity } => {
             tracing::info!(target: "collaboration_central::link", capacity, "Mac call ledger saturated");
         }

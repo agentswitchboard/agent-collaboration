@@ -104,6 +104,7 @@ mod central_statement_values;
 mod central_timer_plans;
 mod central_timers;
 mod direct_send_requests;
+mod display_actors;
 mod mail_delivery_authority;
 mod mail_receipt_outcome;
 mod mail_receipt_settlement;

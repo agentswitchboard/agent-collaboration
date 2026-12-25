@@ -304,6 +304,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> FleetRuntime<Host, Stores> {
         workspace: &WorkspaceId,
         statement: Statement,
     ) -> Result<ReadOutcome, StoreFailure> {
+        #[cfg(feature = "test-support")]
+        self.test_faults
+            .check_workspace_stage(crate::WorkspaceReadStage::Items)?;
         match self
             .stores
             .call_workspace(workspace, StoreCall::Read(statement))

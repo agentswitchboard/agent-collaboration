@@ -8,11 +8,25 @@ use central_storage::{
 use serde::{Deserialize, Serialize};
 use std::sync::{
     Mutex, PoisonError,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum WorkspaceReadStage {
+    Caller,
+    Workspace,
+    Items,
+    Confirmation,
+    Identity,
+    Standing,
+}
 
 #[derive(Default)]
 pub struct TestFaults {
+    workspace_failure: Mutex<Option<(WorkspaceReadStage, StoreFailure)>>,
+    rows_written: AtomicUsize,
+    alarm_publications: AtomicUsize,
+    standing_reads: AtomicUsize,
     commit: Mutex<Option<EngineCommitFault>>,
     read: Mutex<Option<EngineReadFault>>,
     alarm_batch: Mutex<Option<StoreFailure>>,
@@ -21,6 +35,57 @@ pub struct TestFaults {
 }
 
 impl TestFaults {
+    pub fn arm_workspace_failure(&self, stage: WorkspaceReadStage, failure: StoreFailure) {
+        *self
+            .workspace_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((stage, failure));
+    }
+
+    pub fn check_workspace_stage(&self, stage: WorkspaceReadStage) -> Result<(), StoreFailure> {
+        let mut armed = self
+            .workspace_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, failure)) = armed.take_if(|(target, _)| *target == stage) {
+            return Err(failure);
+        }
+        Ok(())
+    }
+
+    pub fn record_batch_outcome(&self, outcome: &BatchOutcome) {
+        if let BatchOutcome::Applied {
+            rows_affected,
+            publication,
+        } = outcome
+        {
+            for rows in rows_affected {
+                self.rows_written.fetch_add(
+                    usize::try_from(*rows).unwrap_or(usize::MAX),
+                    Ordering::Relaxed,
+                );
+            }
+            if !matches!(publication, central_storage::AlarmPublication::Unchanged) {
+                self.alarm_publications.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn record_standing_read(&self) {
+        self.standing_reads.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn standing_reads(&self) -> usize {
+        self.standing_reads.load(Ordering::Relaxed)
+    }
+
+    pub fn batch_counts(&self) -> (usize, usize) {
+        (
+            self.rows_written.load(Ordering::Relaxed),
+            self.alarm_publications.load(Ordering::Relaxed),
+        )
+    }
+
     pub fn arm_lost_provisioning_reply(&self) {
         self.lost_provisioning_reply.store(true, Ordering::SeqCst);
     }

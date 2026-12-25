@@ -1,8 +1,58 @@
 //! Central observations carry closed classifications, never request data,
 //! assertions or identities.
 
+use central_storage::StoreFailure;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActorDisplaySurface {
+    AgentReply,
+    RequestStatus,
+    WebBoards,
+    WebInbox,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum UnknownActorReason {
+    NoIdentity,
+    BindingGone,
+    NoDisplayForm,
+    Contradictory,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ActorDisplayFailure {
+    Unknown(UnknownActorReason),
+    LookupFailed(StoreFailure),
+}
+
+impl std::fmt::Display for ActorDisplayFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A corrupt column label is free text and must never reach either log.
+        match self {
+            Self::Unknown(reason) => write!(f, "{reason:?}"),
+            Self::LookupFailed(StoreFailure::Unavailable) => {
+                f.write_str("LookupFailed(Unavailable)")
+            }
+            Self::LookupFailed(StoreFailure::AnswerLost) => f.write_str("LookupFailed(AnswerLost)"),
+            Self::LookupFailed(StoreFailure::Corrupt { .. }) => {
+                f.write_str("LookupFailed(Corrupt)")
+            }
+            Self::LookupFailed(StoreFailure::AlarmUnpublishable { .. }) => {
+                f.write_str("LookupFailed(AlarmUnpublishable)")
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CentralObservation {
+    UnresolvedDisplayActors {
+        organization: fleet_identity_protocol::OrganizationId,
+        workspace: Option<workspace_model::WorkspaceId>,
+        surface: ActorDisplaySurface,
+        reason: ActorDisplayFailure,
+        count: usize,
+    },
     MacCallLedgerSaturated {
         capacity: usize,
     },

@@ -2,18 +2,14 @@
 use super::super::{
     BoundSession, PortableSessionFixture, owner_with_fresh_2fa,
     person_board_calls::{
-        ThreadScope, board_call, inbox, list_posts, list_threads, list_threads_call, person_actor,
-        post, thread_page,
+        ThreadScope, inbox, list_posts, list_threads, person_actor, post, thread_page,
     },
     text,
 };
 use crate::ConformanceResult as Result;
-use central_link_protocol::{
-    LinkCallRefusal, TypedCallResult,
-    person_link_rpc::{
-        BoardThreadCursor, PersonBoardIdentity, PersonBoardRefusalReason, PersonPostToThreadReply,
-        PersonSeatedActor, PersonSessionLiveness,
-    },
+use central_link_protocol::person_link_rpc::{
+    BoardThreadCursor, PersonBoardIdentity, PersonBoardRefusalReason, PersonPostToThreadReply,
+    PersonSeatedActor, PersonSessionLiveness,
 };
 use central_storage::{AlarmUpdate, GuardedStatement, RowExpectation, Statement, StatementBatch};
 use reqwest_websocket::WebSocket;
@@ -106,6 +102,18 @@ pub(super) async fn check_history(
     let author = person_actor(fixture, &person.id)
         .await?
         .ok_or("fixture author has no identity")?;
+    let PersonPostToThreadReply::Posted { post_id: addressed } = post(
+        reader,
+        scope,
+        0xb_0230,
+        "Historical addressee",
+        vec![author.clone()],
+        0xb_0231,
+    )
+    .await?
+    else {
+        return Err("addressing the known author failed".into());
+    };
     // Remove only the synthetic Central binding. The workspace retains the seat and the post.
     let change = |sql| GuardedStatement {
         statement: Statement {
@@ -144,7 +152,8 @@ pub(super) async fn check_history(
     }
     let page = inbox(reader, org, Some(ws), None, 100, 0xb_0224).await?;
     if !page.items.iter().any(|p| {
-        p.post_id == post_id
+        !p.read
+            && p.post_id == post_id
             && p.author_actor_id == author
             && p.author_identity == (PersonBoardIdentity::Unknown {})
     }) {
@@ -177,16 +186,37 @@ pub(super) async fn check_history(
             alarm: AlarmUpdate::Unchanged,
         })
         .await?;
-    let call = list_threads_call(org, ws, None, 100, 0xb_0227)?;
-    let result = board_call(reader, call, 0xb_0228).await?;
-    if !matches!(
-        result,
-        TypedCallResult::Refused {
-            reason: LinkCallRefusal::CentralFault
-        }
-    ) {
-        return Err(format!("incomplete canonical actor must fail closed: {result:?}").into());
-    }
+    let threads = list_threads(reader, org, ws, 0xb_0227).await?;
+    assert!(threads.threads.iter().any(|thread| {
+        &thread.thread_id == scope.thread
+            && thread
+                .seated_actors
+                .iter()
+                .any(|seat| unknown(seat, &author))
+    }));
+    let posts = list_posts(reader, scope, None, None, 100, 0xb_0228).await?;
+    assert!(posts.posts.iter().any(|post| post.post_id == post_id
+        && post.author_actor_id == author
+        && post.author_identity == (PersonBoardIdentity::Unknown {})));
+    assert!(
+        posts
+            .posts
+            .iter()
+            .any(|post| post.post_id == addressed && post.addressees.contains(&author))
+    );
+    assert_eq!(
+        posts
+            .actors
+            .iter()
+            .filter(|seat| unknown(seat, &author))
+            .count(),
+        1
+    );
+    let page = inbox(reader, org, Some(ws), None, 100, 0xb_0229).await?;
+    assert!(page.items.iter().any(|post| !post.read
+        && post.post_id == post_id
+        && post.author_actor_id == author
+        && post.author_identity == (PersonBoardIdentity::Unknown {})));
     let restore_person = GuardedStatement {
         statement: Statement {
             sql: "INSERT INTO actor_persons(actor_id,person_id,created_at,updated_at) \

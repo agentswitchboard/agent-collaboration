@@ -67,6 +67,10 @@ impl CentralStore for CentralStatements {
             #[cfg(not(feature = "test-support"))]
             let result = statement_store::run_batch(&self.connection, batch.into(), policy).await;
             #[cfg(feature = "test-support")]
+            if let Ok(outcome) = &result {
+                self.faults.record_batch_outcome(outcome);
+            }
+            #[cfg(feature = "test-support")]
             if let (Some(capture), Ok(BatchOutcome::Applied { publication, .. })) =
                 (captured_alarm, &result)
             {

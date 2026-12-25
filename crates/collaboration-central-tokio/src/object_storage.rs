@@ -191,6 +191,10 @@ impl ObjectStorage {
         let _order = self.lock_batch_order().await;
         let publishes = !matches!(batch.alarm, central_storage::AlarmUpdate::Unchanged);
         let result = self.run_ordered_batch(batch).await;
+        #[cfg(feature = "test-support")]
+        if let Ok(outcome) = &result {
+            self.faults.record_batch_outcome(outcome);
+        }
         self.record_publication_status(publishes, &result);
         result
     }
@@ -511,6 +515,11 @@ impl ObjectStorage {
     pub fn fail_next_alarm_publication(&self, failure: AlarmPublicationFailure) {
         self.faults.arm_alarm_publication(failure);
     }
+    #[cfg(feature = "test-support")]
+    pub fn batch_counts(&self) -> (usize, usize) {
+        self.faults.batch_counts()
+    }
+
     #[cfg(feature = "test-support")]
     pub fn alarm_batch_fault_pending(&self) -> bool {
         self.faults.alarm_batch_pending()
