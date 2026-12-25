@@ -49,7 +49,61 @@ impl FallbackNudgePort for Closed {
     fn notify_approvals_observed(&self, _: &SessionRef, _: &[ApprovalRequestId]) {}
 }
 #[tokio::test]
-async fn rex_only_receives_not_open_direct_ids_and_cannot_mark_seen() {
+async fn rex_receives_only_not_open_or_unreachable_ids_and_cannot_mark_seen() {
+    let (_root, clock, target, record, store) = waiting_message().await;
+    let inbox = Arc::new(tokio::sync::Mutex::new(RecipientInbox::new(
+        store,
+        target.machine_id.clone(),
+        Arc::new(Local),
+        clock.clone(),
+    )));
+    let stop = CustodyStop::new();
+    for outcome in [
+        NoticeDeferred::NotOpen,
+        NoticeDeferred::NoWayIn,
+        NoticeDeferred::WaitingForApproval,
+        NoticeDeferred::WaitingForSession,
+        NoticeDeferred::UnprovedRecipient,
+        NoticeDeferred::RunChanged,
+    ] {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let mut runner = HandoverRunner::new(
+            Arc::new(Closed(outcome, tx)),
+            inbox.clone(),
+            clock.clone(),
+            Arc::new(NoticeAuthority::new()),
+            stop.0.subscribe(),
+            SharedOutcomeDigest::default(),
+        );
+        runner
+            .visit_mark(
+                SyncTime::from_unix_millis(clock.now().unix_millis() + 2000),
+                &mut |e| panic!("{e:?}"),
+            )
+            .await;
+        let expected =
+            matches!(outcome, NoticeDeferred::NotOpen | NoticeDeferred::NoWayIn).then(|| {
+                WaitingFallbackBatch {
+                    target: target.clone(),
+                    payload: WaitingFallbackPayload::Direct {
+                        message_ids: vec![record.message_id.clone()],
+                    },
+                }
+            });
+        assert_eq!(rx.try_recv().ok(), expected);
+        let rows = inbox.lock().await.direct_handoffs().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.first().unwrap().handoff, DirectHandoff::Waiting);
+    }
+}
+
+async fn waiting_message() -> (
+    tempfile::TempDir,
+    Arc<ManualClock>,
+    SessionRef,
+    MessageRecord,
+    InboxStore,
+) {
     let root = tempfile::tempdir().unwrap();
     let clock = Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()));
     let target = SessionRef {
@@ -82,43 +136,81 @@ async fn rex_only_receives_not_open_direct_ids_and_cannot_mark_seen() {
         )
         .await
         .unwrap();
-    let inbox = Arc::new(tokio::sync::Mutex::new(RecipientInbox::new(
+
+    (root, clock, target, record, store)
+}
+
+#[tokio::test]
+async fn the_handover_runner_reports_a_wait_once_until_the_reason_changes() {
+    use crate::message_waits::{DetailResult, MessageWaitPort};
+    use central_link_protocol::message_wait_rpc::ReportMessageWaits;
+    use router_clock::ClockInstant;
+    use workspace_model::message_wait::MessageWaitReason;
+
+    #[derive(Default)]
+    struct Reports(std::sync::Mutex<Vec<ReportMessageWaits>>);
+    impl MessageWaitPort for Reports {
+        fn detail<'a>(
+            &'a self,
+            _: &'a SessionRef,
+            _: MessageId,
+            _: ClockInstant,
+        ) -> NoticeFuture<'a, DetailResult> {
+            panic!("a recipient does not read the sender's status")
+        }
+        fn report(&self, batch: ReportMessageWaits, _: ClockInstant) -> NoticeFuture<'_, bool> {
+            self.0.lock().unwrap().push(batch);
+            Box::pin(std::future::ready(true))
+        }
+    }
+
+    let (_root, clock, target, record, mut store) = waiting_message().await;
+    store
+        .mark_receipt_confirmed(&record.message_id, clock.now().unix_millis())
+        .await
+        .unwrap();
+    let inbox = RecipientInbox::new(
         store,
         target.machine_id.clone(),
         Arc::new(Local),
         clock.clone(),
-    )));
+    );
     let stop = CustodyStop::new();
-    for outcome in [
-        NoticeDeferred::NotOpen,
-        NoticeDeferred::WaitingForSession,
-        NoticeDeferred::UnprovedRecipient,
-        NoticeDeferred::RunChanged,
+    let reports = Arc::new(Reports::default());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let mut runner = HandoverRunner::new(
+        Arc::new(Closed(NoticeDeferred::NoWayIn, tx.clone())),
+        Arc::new(tokio::sync::Mutex::new(inbox)),
+        clock.clone(),
+        Arc::new(NoticeAuthority::new()),
+        stop.0.subscribe(),
+        SharedOutcomeDigest::default(),
+    )
+    .with_message_waits(Some(reports.clone()));
+
+    for (reason, count) in [
+        (NoticeDeferred::NoWayIn, 1),
+        (NoticeDeferred::NoWayIn, 1),
+        (NoticeDeferred::WaitingForApproval, 2),
     ] {
-        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-        let mut runner = HandoverRunner::new(
-            Arc::new(Closed(outcome, tx)),
-            inbox.clone(),
-            clock.clone(),
-            Arc::new(NoticeAuthority::new()),
-            stop.0.subscribe(),
-            SharedOutcomeDigest::default(),
-        );
+        runner.port = Arc::new(Closed(reason, tx.clone()));
+        clock.advance(std::time::Duration::from_secs(60)).unwrap();
         runner
             .visit_mark(
-                SyncTime::from_unix_millis(clock.now().unix_millis() + 2000),
+                SyncTime::from_unix_millis(clock.now().unix_millis() + 60_000),
                 &mut |e| panic!("{e:?}"),
             )
             .await;
-        let expected = (outcome == NoticeDeferred::NotOpen).then(|| WaitingFallbackBatch {
-            target: target.clone(),
-            payload: WaitingFallbackPayload::Direct {
-                message_ids: vec![record.message_id.clone()],
-            },
-        });
-        assert_eq!(rx.try_recv().ok(), expected);
-        let rows = inbox.lock().await.direct_handoffs().await.unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows.first().unwrap().handoff, DirectHandoff::Waiting);
+        assert_eq!(rx.try_recv().is_ok(), reason == NoticeDeferred::NoWayIn);
+        assert_eq!(reports.0.lock().unwrap().len(), count);
+    }
+    let batches = reports.0.lock().unwrap();
+    for (batch, reason) in batches.iter().zip([
+        MessageWaitReason::NoWayIn,
+        MessageWaitReason::WaitingForApproval,
+    ]) {
+        assert_eq!(batch.reports().len(), 1);
+        assert_eq!(batch.reports()[0].message_id, record.message_id);
+        assert_eq!(batch.reports()[0].reason, reason);
     }
 }

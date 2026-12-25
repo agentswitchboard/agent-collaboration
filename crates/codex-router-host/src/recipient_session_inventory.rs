@@ -161,6 +161,26 @@ impl AdmittedInteractiveSessionInventory {
     }
 }
 
+use switchboard_message_custody::handover_notice::{
+    AdmittedEndpoint, HarnessKind, NoticeFuture, SessionRef as MailSessionRef,
+};
+
+impl AdmittedEndpoint for AdmittedInteractiveSessionInventory {
+    fn endpoint<'a>(
+        &'a self,
+        target: &'a MailSessionRef,
+    ) -> NoticeFuture<'a, Result<Option<HarnessKind>, ()>> {
+        Box::pin(async move {
+            let slot = self.credentials.upgrade().ok_or(())?;
+            let credentials = slot.get().ok_or(())?;
+            credentials
+                .active_interactive_endpoint(target)
+                .await
+                .map_err(|_| ())
+        })
+    }
+}
+
 impl SessionInventory for AdmittedInteractiveSessionInventory {
     fn lookup_session<'lookup>(
         &'lookup self,

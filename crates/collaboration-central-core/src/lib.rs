@@ -113,6 +113,9 @@ pub use mail_receipt_outcome::{
 };
 pub mod mcp_control_plane;
 pub mod welcome_scan_policy;
+pub use fleet_mail::{
+    direct_store_reads::message_status_detail, direct_store_writes::report_message_waits,
+};
 pub use mail_delivery_authority::{MailRefillOutcome, PreparedMailOffer};
 mod notice_mailbox;
 mod s4a_wake_composition;

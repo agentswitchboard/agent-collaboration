@@ -2,7 +2,7 @@
 pub(crate) use crate::direct_message_rows::StoredDirectState;
 use crate::direct_store_port::{
     DirectOffer, DirectOfferLookup, DirectReadFailure, DirectSendLookup, OfferPageLookup,
-    OwnedDirectStatus, RetainedDirectSend, RetainedDirectSendRead,
+    RetainedDirectSend, RetainedDirectSendRead,
 };
 use central_storage::{CorruptReason, StoreFailure};
 use fleet_contracts::AttachmentGeneration;
@@ -312,7 +312,8 @@ macro_rules! bind_direct_message_read {
 
 pub(super) async fn read_owned_direct_state<T: CentralTransaction>(
     tx: &mut T,
-    status: &OwnedDirectStatus,
+    message: &MessageId,
+    actor: &workspace_ids::ActorIdentityId,
 ) -> Result<Option<StoredDirectState>, DirectReadFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
@@ -322,12 +323,76 @@ where
     Option<String>: Type<T::Database> + for<'row> Decode<'row, T::Database>,
     for<'row> &'row str: ColumnIndex<<T::Database as Database>::Row>,
 {
-    let sender = serde_json::to_string(&MessageSender::Actor(status.sender.clone()))
+    let sender = serde_json::to_string(&MessageSender::Actor(actor.clone()))
         .map_err(|_| DirectReadFailure::from_store(corrupt("mail_messages.sender")))?;
-    status_query!(bind_direct_message_read, status.message_id, sender)
+    status_query!(bind_direct_message_read, message, sender)
         .fetch_optional(tx.executor())
         .await
         .map_err(classify_direct_read_failure)
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredMessageWait {
+    wait_reason: Option<String>,
+    wait_reason_at: Option<String>,
+}
+
+/// Read both projections in the same transaction after proving sender ownership.
+pub async fn message_status_detail<T: CentralTransaction>(
+    tx: &mut T,
+    message: &MessageId,
+    sender: &workspace_ids::CentralSessionId,
+    now: workspace_model::Timestamp,
+) -> Result<Option<workspace_model::message_wait::MessageStatusDetail>, StoreFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database>
+        + for<'value> Encode<'value, T::Database>
+        + for<'row> Decode<'row, T::Database>,
+    Option<String>: Type<T::Database> + for<'row> Decode<'row, T::Database>,
+    for<'row> &'row str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    use workspace_model::message_wait::{MessageStatusDetail, MessageWait};
+
+    let actor = sender
+        .as_str()
+        .parse()
+        .map_err(|_| corrupt("mail_messages.sender"))?;
+    let Some(stored) = read_owned_direct_state(tx, message, &actor).await? else {
+        return Ok(None);
+    };
+    let row = stored.decode_direct_message()?;
+    let evidence =
+        query_as::<T::Database, StoredMessageWait>(include_str!("queries/read_message_wait.sql"))
+            .bind(message.to_string())
+            .fetch_one(tx.executor())
+            .await
+            .map_err(classify_direct_read_failure)?;
+    let wait = match (evidence.wait_reason, evidence.wait_reason_at) {
+        (None, None) => None,
+        (Some(raw), Some(at)) => {
+            let reason = serde_json::from_value(serde_json::Value::String(raw))
+                .map_err(|_| corrupt("mail_messages.wait_reason"))?;
+            let observed_at = at
+                .parse()
+                .map_err(|_| corrupt("mail_messages.wait_reason_at"))?;
+            if observed_at >= row.cutoff
+                || fleet_runtime_ports::stored_values::format_utc_millis(observed_at) != at
+            {
+                return Err(corrupt("mail_messages.wait_reason_at"));
+            }
+            Some(MessageWait {
+                reason,
+                observed_at,
+            })
+        }
+        _ => return Err(corrupt("mail_messages.wait_reason")),
+    };
+    Ok(Some(MessageStatusDetail {
+        status: row.lifecycle.project_message_status(now >= row.cutoff),
+        cutoff: row.cutoff,
+        wait,
+    }))
 }
 
 pub async fn read_offer<T: CentralTransaction>(

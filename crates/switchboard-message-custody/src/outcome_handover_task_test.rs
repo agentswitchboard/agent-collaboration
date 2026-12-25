@@ -271,6 +271,156 @@ async fn a_proven_non_write_waits_and_a_possible_write_is_never_repeated() {
     assert!(fixture.outcomes.lock().is_empty());
 }
 
+#[tokio::test]
+async fn a_proven_non_write_reuses_the_sender_explanation_without_another_lookup() {
+    use crate::custody_link::outbox_driver::AppliedSenderNotice;
+    use central_link_protocol::message_wait_rpc::{MessageStatusDetailReply, ReportMessageWaits};
+    use router_clock::ClockInstant;
+    use switchboard_machine_core_store::StoredSenderOutcome;
+    use workspace_model::{
+        central_mail::{MessageOutcome, MessageStatus},
+        message_wait::{MessageStatusDetail, MessageWait, MessageWaitReason},
+    };
+
+    struct Details(Mutex<Vec<MessageId>>);
+    impl crate::message_waits::MessageWaitPort for Details {
+        fn detail<'a>(
+            &'a self,
+            caller: &'a SessionRef,
+            id: MessageId,
+            _: ClockInstant,
+        ) -> NoticeFuture<'a, crate::message_waits::DetailResult> {
+            assert_eq!(caller, &sender());
+            self.0.lock().unwrap().push(id);
+            let arrived_at = "2030-01-01T00:00:00Z".parse().unwrap();
+            Box::pin(ready(Ok(MessageStatusDetailReply {
+                detail: Some(MessageStatusDetail {
+                    status: MessageStatus::Delivered {
+                        arrived_at,
+                        deadline_passed: true,
+                    },
+                    cutoff: "2030-01-01T00:15:00Z".parse().unwrap(),
+                    wait: Some(MessageWait {
+                        observed_at: arrived_at,
+                        reason: MessageWaitReason::Busy,
+                    }),
+                }),
+            })))
+        }
+
+        fn report(&self, _: ReportMessageWaits, _: ClockInstant) -> NoticeFuture<'_, bool> {
+            panic!("the sender does not submit reports")
+        }
+    }
+
+    let mut fixture = Fixture::start(vec![
+        Script::Takes(NoticeWriteOutcome::SteerNotInjected),
+        Script::Takes(NoticeWriteOutcome::NotKnown(
+            NoticeUncertainty::WriterOutcomeLost,
+        )),
+    ])
+    .await;
+    let port = Arc::new(Details(Mutex::default()));
+    fixture.runner.wait_port = Some(port.clone());
+    let id: MessageId = "019f0000-0000-7000-8000-000000000002".parse().unwrap();
+    fixture.settle(&FlushReport {
+        sender_notices: vec![AppliedSenderNotice {
+            caller: Caller::Session(sender()),
+            notice: StoredSenderOutcome {
+                inbox_message_id: "019f0000-0000-7000-8000-000000000003".parse().unwrap(),
+                request_id: request(1),
+                message_id: id.clone(),
+                outcome: MessageOutcome::DeliveredSeenNotConfirmed {
+                    arrived_at: "2030-01-01T00:00:00Z".parse().unwrap(),
+                },
+                reported_at: "2030-01-01T00:15:00Z".parse().unwrap(),
+            },
+        }],
+        ..FlushReport::default()
+    });
+    let first = fixture.mark().await;
+    assert_eq!(first, fixture.mark().await);
+    assert_eq!(
+        first,
+        [format!(
+            "Outbox outcomes: 0 accepted; delivery {}: delivered, not shown within 15 minutes: the session can't take it right now.",
+            request(1)
+        )]
+    );
+    assert_eq!(*port.0.lock().unwrap(), [id]);
+}
+
+#[tokio::test]
+async fn stalled_questions_leave_half_the_visit_to_write_and_never_delay_a_retry() {
+    use crate::custody_link::outbox_driver::AppliedSenderNotice;
+    use crate::message_waits::{DetailResult, MessageWaitPort};
+    use central_link_protocol::message_wait_rpc::ReportMessageWaits;
+    use router_clock::ClockInstant;
+    use switchboard_machine_core_store::StoredSenderOutcome;
+    use workspace_model::central_mail::MessageOutcome;
+
+    struct Stalled(Mutex<Option<tokio::sync::oneshot::Sender<ClockInstant>>>);
+    impl MessageWaitPort for Stalled {
+        fn detail<'a>(
+            &'a self,
+            _: &'a SessionRef,
+            _: MessageId,
+            deadline: ClockInstant,
+        ) -> NoticeFuture<'a, DetailResult> {
+            self.0
+                .lock()
+                .unwrap()
+                .take()
+                .expect("no further questions")
+                .send(deadline)
+                .unwrap();
+            Box::pin(std::future::pending())
+        }
+        fn report(&self, _: ReportMessageWaits, _: ClockInstant) -> NoticeFuture<'_, bool> {
+            panic!("no direct messages waiting")
+        }
+    }
+    let mut fixture = Fixture::start(vec![
+        Script::Takes(NoticeWriteOutcome::SteerNotInjected),
+        Script::Takes(NoticeWriteOutcome::NotKnown(
+            NoticeUncertainty::WriterOutcomeLost,
+        )),
+    ])
+    .await;
+    let (tx, started) = tokio::sync::oneshot::channel();
+    fixture.runner.wait_port = Some(Arc::new(Stalled(Mutex::new(Some(tx)))));
+    let mut report = accepted(0, 1);
+    let now = fixture.clock.utc_now();
+    for n in 1..=3 {
+        report.sender_notices.push(AppliedSenderNotice {
+            caller: Caller::Session(sender()),
+            notice: StoredSenderOutcome {
+                inbox_message_id: format!("019f0000-0000-7000-8000-0000000004{n:02x}")
+                    .parse()
+                    .unwrap(),
+                message_id: format!("019f0000-0000-7000-8000-0000000005{n:02x}")
+                    .parse()
+                    .unwrap(),
+                request_id: request(n),
+                outcome: MessageOutcome::DeliveredSeenNotConfirmed { arrived_at: now },
+                reported_at: now,
+            },
+        });
+    }
+    fixture.settle(&report);
+    let clock = fixture.clock.clone();
+    let (first, ()) = tokio::join!(fixture.mark(), async {
+        let deadline = started.await.unwrap();
+        let half = Duration::from_secs(15);
+        assert_eq!(deadline, clock.monotonic_now().after(half));
+        clock.advance(half).unwrap();
+    });
+    assert_eq!(first.len(), 1);
+    assert!(first[0].contains("1 accepted"));
+    assert_eq!(first[0].matches("delivered, not confirmed seen").count(), 3);
+    assert_eq!(fixture.mark().await, first);
+}
+
 #[test]
 fn the_pass_that_goes_first_moves_on_every_mark() {
     // Arrange
