@@ -516,17 +516,11 @@ async fn retiring_the_boot_worker_invalidates_its_confirmed_epoch() {
         .shutdown()
         .await
         .unwrap();
-    let mut retired = false;
-    for _ in 0..256 {
-        if claude_endpoint_retired(&boot).await {
-            retired = true;
-            break;
-        }
-    }
-    assert!(
-        retired,
-        "the Host never published the Claude worker's retirement"
-    );
+    wait_for_account_state(
+        "the Host never published the Claude worker's retirement",
+        async || claude_endpoint_retired(&boot).await,
+    )
+    .await;
     assert!(matches!(
         accounts.claude_door_state(id).unwrap(),
         Some(claude_account_adapter::RuntimeState::Unhealthy { last_epoch, .. }) if last_epoch == epoch
@@ -605,36 +599,35 @@ pub(super) async fn prompt_and_wait(
     boot: &Boot,
     target: &collaboration_protocol::SessionRef,
     runs_under: &AccountProfile,
-) -> bool {
+) {
     let before = turns_under(boot, runs_under).len();
     prompt_claude(boot, target).await;
     let session = String::from(target.session_id.clone());
-    for _ in 0..10_000 {
-        let turns = turns_under(boot, runs_under);
-        if turns.len() > before && turns.last() == Some(&session) {
-            return true;
-        }
-        tokio::task::yield_now().await;
-    }
-    false
+    wait_for_account_state(
+        "the turn never ran under the profile it is pinned to",
+        async || {
+            let turns = turns_under(boot, runs_under);
+            turns.len() > before && turns.last() == Some(&session)
+        },
+    )
+    .await;
 }
 
 pub(super) async fn wait_until_blocked(
     accounts: &codex_router_host::HarnessAccountsRuntime,
     id: AccountProfileId,
-) -> bool {
-    for _ in 0..10_000 {
-        if accounts
-            .controller()
-            .quota_health(id)
-            .unwrap()
-            .is_some_and(|health| health.ordinary_usage_allowed == Some(false))
-        {
-            return true;
-        }
-        tokio::task::yield_now().await;
-    }
-    false
+) {
+    wait_for_account_state(
+        "the worker's rate-limit report never reached the controller",
+        async || {
+            accounts
+                .controller()
+                .quota_health(id)
+                .unwrap()
+                .is_some_and(|health| health.ordinary_usage_allowed == Some(false))
+        },
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -660,10 +653,10 @@ async fn a_rate_limit_report_held_past_ten_thousand_yields_still_blocks_the_prof
 
     // The prompt itself waits for the worker's reply. Drive it alongside the release.
     let ((), blocked_at_return) = tokio::join!(prompt_claude(&boot, &target), async {
-        eprintln!("waiting for the worker to hold the rate-limit report");
-        while !receipt.exists() {
-            tokio::task::yield_now().await;
-        }
+        wait_for_account_state("the worker to hold the rate-limit report", async || {
+            receipt.exists()
+        })
+        .await;
         assert_eq!(turns_under(&boot, &profile), [session.session_id.as_str()]);
         // Poll the waiter first on every turn. The old helper returns before
         // release on the poll that finishes the last yield. Snapshot it there.
@@ -721,14 +714,8 @@ async fn ordinary_creates_fail_over_to_another_profiles_worker_and_return_at_the
         accounts.pinned_profile_for_test(&one).await,
         Some(first.profile_id)
     );
-    assert!(
-        prompt_and_wait(&boot, &one_target, &first).await,
-        "the turn never ran under the profile it is pinned to"
-    );
-    assert!(
-        wait_until_blocked(accounts, first.profile_id).await,
-        "the worker's rate-limit report never reached the controller"
-    );
+    prompt_and_wait(&boot, &one_target, &first).await;
+    wait_until_blocked(accounts, first.profile_id).await;
 
     controller
         .set_admin_status(second.profile_id, ProfileAdminStatus::Enabled)
@@ -739,10 +726,7 @@ async fn ordinary_creates_fail_over_to_another_profiles_worker_and_return_at_the
         accounts.pinned_profile_for_test(&two).await,
         Some(second.profile_id)
     );
-    assert!(
-        prompt_and_wait(&boot, &two_target, &second).await,
-        "the turn never ran under the profile it is pinned to"
-    );
+    prompt_and_wait(&boot, &two_target, &second).await;
     assert!(!turns_under(&boot, &first).contains(&String::from(two_target.session_id.clone())));
 
     // The first session never moves: its next turn still runs under its own profile.
@@ -750,10 +734,7 @@ async fn ordinary_creates_fail_over_to_another_profiles_worker_and_return_at_the
         accounts.pinned_profile_for_test(&one).await,
         Some(first.profile_id)
     );
-    assert!(
-        prompt_and_wait(&boot, &one_target, &first).await,
-        "the turn never ran under the profile it is pinned to"
-    );
+    prompt_and_wait(&boot, &one_target, &first).await;
     assert!(!turns_under(&boot, &second).contains(&String::from(one_target.session_id.clone())));
 
     // From the reset instant the first profile serves new sessions again.
@@ -773,10 +754,7 @@ async fn ordinary_creates_fail_over_to_another_profiles_worker_and_return_at_the
         accounts.pinned_profile_for_test(&three).await,
         Some(first.profile_id)
     );
-    assert!(
-        prompt_and_wait(&boot, &three_target, &first).await,
-        "the turn never ran under the profile it is pinned to"
-    );
+    prompt_and_wait(&boot, &three_target, &first).await;
     boot.runtime.shutdown().await.unwrap();
 }
 
@@ -856,8 +834,8 @@ async fn live_rejections_prompt_the_delegates_parent_once_when_the_pool_runs_out
         Some(delegate_profile.profile_id)
     );
 
-    assert!(prompt_and_wait(&boot, &delegate_target, &delegate_profile).await);
-    assert!(wait_until_blocked(accounts, delegate_profile.profile_id).await);
+    prompt_and_wait(&boot, &delegate_target, &delegate_profile).await;
+    wait_until_blocked(accounts, delegate_profile.profile_id).await;
     assert!(
         prompts_to(&boot, &parent_profile, &parent_target).is_empty(),
         "the parent was told while its own profile still served"
@@ -865,13 +843,11 @@ async fn live_rejections_prompt_the_delegates_parent_once_when_the_pool_runs_out
 
     prompt_claude(&boot, &parent_target).await;
     let mut told = Vec::new();
-    for _ in 0..10_000 {
+    wait_for_account_state("the parent's prompt and exhaustion notice", async || {
         told = prompts_to(&boot, &parent_profile, &parent_target);
-        if told.len() >= 2 {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+        told.len() >= 2
+    })
+    .await;
     let [asked, notice]: &[String; 2] = told.as_slice().try_into().unwrap();
     assert_eq!(asked, "go");
     assert!(
@@ -888,22 +864,17 @@ async fn live_rejections_prompt_the_delegates_parent_once_when_the_pool_runs_out
     for _ in 0..2 {
         boot.clock.advance(Duration::from_millis(1)).unwrap();
         let now_ms = boot.clock.utc_now().timestamp_millis();
-        assert!(prompt_and_wait(&boot, &delegate_target, &delegate_profile).await);
-        let mut observed = false;
-        for _ in 0..10_000 {
-            observed = controller
-                .quota_health(delegate_profile.profile_id)
-                .unwrap()
-                .is_some_and(|health| health.observed_at_ms == now_ms);
-            if observed {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        assert!(
-            observed,
-            "a repeated rejection never reached the controller"
-        );
+        prompt_and_wait(&boot, &delegate_target, &delegate_profile).await;
+        wait_for_account_state(
+            "a repeated rejection never reached the controller",
+            async || {
+                controller
+                    .quota_health(delegate_profile.profile_id)
+                    .unwrap()
+                    .is_some_and(|health| health.observed_at_ms == now_ms)
+            },
+        )
+        .await;
     }
     assert_eq!(prompts_to(&boot, &parent_profile, &parent_target), told);
     boot.runtime.shutdown().await.unwrap();

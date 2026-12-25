@@ -331,21 +331,25 @@ async fn retiring_the_boot_worker_invalidates_its_confirmed_epoch() {
         .shutdown()
         .await
         .unwrap();
-    for _ in 0..256 {
-        if let EndpointAvailability::Unavailable { reason, .. } =
-            antigravity_availability(&client).await
-        {
+    wait_for_account_state(
+        "the Host never published Antigravity retirement",
+        async || {
+            let EndpointAvailability::Unavailable { reason, .. } =
+                antigravity_availability(&client).await
+            else {
+                return false;
+            };
             assert_eq!(String::from(reason), "provider process retired");
-            let retired = accounts.antigravity_door_state(profile.profile_id).unwrap();
-            boot.runtime.shutdown().await.unwrap();
-            assert!(
-                matches!(retired, Some(RuntimeState::Unhealthy { last_epoch, .. }) if last_epoch == epoch),
-                "retirement did not invalidate confirmed epoch {epoch:?}: {retired:?}"
-            );
-            return;
-        }
-    }
-    panic!("the Host never published Antigravity retirement");
+            true
+        },
+    )
+    .await;
+    let retired = accounts.antigravity_door_state(profile.profile_id).unwrap();
+    boot.runtime.shutdown().await.unwrap();
+    assert!(
+        matches!(retired, Some(RuntimeState::Unhealthy { last_epoch, .. }) if last_epoch == epoch),
+        "retirement did not invalidate confirmed epoch {epoch:?}: {retired:?}"
+    );
 }
 
 #[tokio::test]
