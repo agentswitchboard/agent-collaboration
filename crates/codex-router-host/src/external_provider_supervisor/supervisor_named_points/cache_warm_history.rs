@@ -42,7 +42,7 @@ use switchboard_coordination_ports::keep_warm_tools::{HarnessKind, KeepWarmScope
 use switchboard_message_system::keep_warm_tool_port::KeepWarmChangeNotice;
 use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::ProviderSessionRecord;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
 pub const EVERY: Duration = Duration::from_secs(25 * 60);
@@ -455,7 +455,21 @@ impl CacheWarmHistory {
     }
 
     pub fn status_count(&self) -> usize {
-        self.cli.0.load(Ordering::SeqCst)
+        self.cli.status_checks.load(Ordering::SeqCst)
+    }
+
+    /// Holds the next account check until the test sends the received release.
+    pub fn pause_next_account_check(&self) -> oneshot::Receiver<oneshot::Sender<()>> {
+        let (reached, arrived) = oneshot::channel();
+        assert!(
+            self.cli
+                .pause_status
+                .lock()
+                .expect("status pause")
+                .replace(reached)
+                .is_none()
+        );
+        arrived
     }
 
     pub fn disable_session(&self, target: &SessionRef, disabled: bool) {
@@ -567,7 +581,7 @@ pub fn sid(target: &SessionRef) -> String {
 fn cwd(path: &Path) -> ProviderWorkingDirectory {
     path.display().to_string().try_into().expect("cwd")
 }
-fn actor() -> ProviderIdentity {
+pub(super) fn actor() -> ProviderIdentity {
     serde_json::from_value(serde_json::json!({"humanId":"mock-owner"})).expect("owner")
 }
 fn requested_policy() -> ProviderRequestedPolicy {

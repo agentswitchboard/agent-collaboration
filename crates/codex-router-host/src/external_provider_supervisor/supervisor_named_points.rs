@@ -15,6 +15,7 @@ mod cache_warm_expectations;
 mod cache_warm_fixture;
 mod cache_warm_harness;
 mod cache_warm_history;
+mod queued_prompt_submission;
 pub(crate) use cache_warm_fixture::WarmFixturePorts;
 pub(crate) use cache_warm_harness::ConnectMockAcp;
 pub use cache_warm_history::CacheWarmHistory;

@@ -107,6 +107,7 @@ impl ExternalProviderSupervisor {
                 })?;
                 (door, None, None)
             };
+            let deadline = backend.admission_deadline();
             let reservation = reserved.as_ref().map(Arc::downgrade);
             let account = reserved.as_ref().map(|held| held.id());
             let prepared = backend

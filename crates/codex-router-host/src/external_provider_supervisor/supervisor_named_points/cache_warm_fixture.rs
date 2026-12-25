@@ -117,6 +117,7 @@ pub struct CacheWarmFixture {
     endpoint: EndpointRef,
     pool: Arc<AntigravityAccountPool>,
     controls: Arc<MockProviderControls>,
+    pub(super) store: Arc<Mutex<ProviderOperationStore>>,
     warm: Arc<dyn WarmFixturePorts>,
     submitter: Arc<ObservedSubmitter>,
     approved_doors: Arc<StdMutex<Vec<Weak<dyn crate::HarnessConnection>>>>,
@@ -174,7 +175,7 @@ impl CacheWarmFixture {
         let (started, warm_starts) = mpsc::unbounded_channel();
         let (completed, warm_completions) = mpsc::unbounded_channel();
         let submitter = Arc::new(ObservedSubmitter {
-            submitter: warm.submitter(supervisor.clone(), store),
+            submitter: warm.submitter(supervisor.clone(), store.clone()),
             started,
             completed,
         });
@@ -197,6 +198,7 @@ impl CacheWarmFixture {
             endpoint,
             pool,
             controls,
+            store,
             warm,
             submitter,
             approved_doors: Arc::default(),
@@ -302,6 +304,10 @@ impl CacheWarmFixture {
 
     pub fn spawn_count(&self) -> usize {
         self.controls.spawn_count.load(Ordering::SeqCst)
+    }
+
+    pub fn created_session_count(&self) -> usize {
+        self.controls.created_sessions.load(Ordering::SeqCst)
     }
 
     pub fn release_turn(&self, target: &SessionRef) {

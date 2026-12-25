@@ -336,3 +336,55 @@ async fn a_closed_delegates_parent_hears_nothing_of_a_later_exhaustion() {
     assert!(exhausted.contains("affected_sessions=4"), "{exhausted}");
     boot.runtime.shutdown().await.unwrap();
 }
+
+/// Known find of T-0152: a create that must start its profile's worker waits for that start
+/// inside the Router's own ten seconds, so a slower start is refused as busy. Those ten
+/// seconds are today the only end of the start's Keychain read, which has no limit of its own.
+#[tokio::test]
+async fn a_create_whose_new_worker_starts_too_slowly_is_refused_as_busy() {
+    let (first, second) = pair();
+    let boot = boot(
+        true,
+        &[first.clone(), second.clone()],
+        Some(owner()),
+        Agent::RejectsUsage,
+    )
+    .await;
+    set_status(&boot, &first, ProfileAdminStatus::Disabled).await;
+    let started = boot.root.join("slow-worker-started");
+    // It never answers the handshake, and ends when the Host closes its input.
+    std::fs::write(
+        boot.root.join("claude-agent-acp"),
+        format!(
+            "#!/bin/sh\n: > '{}'\nexec cat > /dev/null\n",
+            started.display()
+        ),
+    )
+    .unwrap();
+
+    let request = claude_create_request(&boot, human()).await;
+    let (refused, ()) = tokio::join!(
+        crate::provider_conversation_submission::create_provider_conversation(
+            &boot.client,
+            request,
+        ),
+        async {
+            wait_for_account_state("the second profile's worker to start", async || {
+                started.exists()
+            })
+            .await;
+            boot.clock.advance(Duration::from_secs(10)).unwrap();
+        }
+    );
+
+    let refusal = format!("{:?}", refused.unwrap_err());
+    assert!(
+        refusal.contains("the Router was busy and nothing was sent"),
+        "{refusal}"
+    );
+    assert_eq!(active(&boot, &second), 0);
+    assert!(turns_under(&boot, &second).is_empty());
+    // The handshake's own fifteen seconds end what is left of the worker.
+    boot.clock.advance(Duration::from_secs(5)).unwrap();
+    boot.runtime.shutdown().await.unwrap();
+}

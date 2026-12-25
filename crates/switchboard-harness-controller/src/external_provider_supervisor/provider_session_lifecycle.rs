@@ -23,6 +23,7 @@ pub(crate) fn resume(
             .require_registered_target(deadline, &request.operation_id, &target)
             .await?;
         let (lease, load_ticket) = backend.fence_load(&target, &request.operation_id).await?;
+        let deadline = backend.admission_deadline();
         let (binding, runtime) = backend.runtime_binding(
             &target.endpoint,
             &request.operation_id,
