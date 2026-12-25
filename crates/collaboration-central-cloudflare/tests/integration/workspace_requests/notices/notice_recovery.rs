@@ -34,6 +34,25 @@ impl NoticeHost for Fixture {
         };
         position.get()
     }
+    async fn post_observing_first_page(
+        &self,
+        thread: &m::ThreadId,
+        request: u32,
+        check: impl AsyncFnOnce(),
+    ) -> u64 {
+        let runtime = engine::runtime(self).await;
+        let pause = serde_json::json!({"workspace":self.workspace,"point":"afterDrainCommit"});
+        assert!(runtime.control::<bool>("hold", &pause).await.unwrap());
+        let posting = self.post(thread, request);
+        tokio::pin!(posting);
+        tokio::select! {
+            _ = &mut posting => panic!("post returned without committing the first page"),
+            result = runtime.control::<bool>("until-held", &pause) => assert!(result.unwrap()),
+        }
+        check().await;
+        assert!(runtime.control::<bool>("release", &pause).await.unwrap());
+        posting.await
+    }
     async fn rows(&self, sql: &'static str, args: Vec<SqlValue>) -> Vec<Vec<SqlValue>> {
         engine::rows(&engine::runtime(self).await, sql, args).await
     }
@@ -85,6 +104,11 @@ impl NoticeHost for Fixture {
     }
     async fn alarm(&self) -> Option<i64> {
         engine::alarm_ms(&engine::runtime(self).await).await
+    }
+    async fn advance_idle_to(&self, at: m::Timestamp) {
+        let runtime = engine::runtime(self).await;
+        engine::set_now(self, at);
+        assert!(runtime.dispatch_due_alarm().await.unwrap().is_none());
     }
     async fn dispatch(&self, at: m::Timestamp) {
         let runtime = engine::runtime(self).await;
@@ -161,6 +185,29 @@ async fn same_backlog_with_epoch_cutoff() {
     );
     scenario::idle_hour(&f, true).await.unwrap();
     f.host.close().await;
+}
+
+#[tokio::test]
+async fn an_ordinary_post_restarts_a_waiting_workspace_without_a_timer_entry() {
+    let f = Fixture::new_capturing_logs().await;
+    scenario::waiting_without_timer(&f).await.unwrap();
+    f.host.close().await;
+
+    let logs = f.host.captured_logs();
+    let warnings: Vec<_> = logs
+        .iter()
+        .filter_map(|line| {
+            line.split_once("workspace notice skips ")
+                .map(|(_, fields)| fields.trim())
+        })
+        .collect();
+    let expected = scenario::WAITING_PAGE_SKIPS.map(|(expired, unresolved)| {
+        format!(
+            "workspace={} unresolved={unresolved} unreadable=0 expired={expired}",
+            f.workspace
+        )
+    });
+    assert_eq!(warnings, expected);
 }
 
 #[tokio::test]
