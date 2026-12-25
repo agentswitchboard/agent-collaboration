@@ -100,17 +100,6 @@ async fn close(boot: &Boot, target: &Target) {
         .unwrap();
 }
 
-/// Poll the Host through its own API until `reached`.
-async fn until(boot: &Boot, reached: impl Fn() -> bool) -> bool {
-    for _ in 0..2_000 {
-        if reached() {
-            return true;
-        }
-        boot.client.list_endpoints().await.unwrap();
-    }
-    false
-}
-
 /// What the Host logs while the returned guard lives.
 fn captured_log() -> (
     tracing::subscriber::DefaultGuard,
@@ -166,8 +155,8 @@ async fn an_ordinary_session_is_active_load_from_its_create_to_its_close() {
     let accounts = boot.runtime.harness_accounts().unwrap();
     let (one, _) = create_on(&boot, &first, &second, human()).await;
     assert_eq!((active(&boot, &first), active(&boot, &second)), (1, 0));
-    assert!(prompt_and_wait(&boot, &one, &first).await);
-    assert!(wait_until_blocked(accounts, first.profile_id).await);
+    prompt_and_wait(&boot, &one, &first).await;
+    wait_until_blocked(accounts, first.profile_id).await;
     assert!(logged(&log, "account failover").is_empty());
 
     let (two, session) = create_claude_session(&boot).await;
@@ -186,7 +175,11 @@ async fn an_ordinary_session_is_active_load_from_its_create_to_its_close() {
     assert_eq!((active(&boot, &first), active(&boot, &second)), (1, 1));
 
     close(&boot, &two).await;
-    assert!(until(&boot, || active(&boot, &second) == 0).await);
+    wait_for_account_state(
+        "the closed session to leave the second profile's active load",
+        async || active(&boot, &second) == 0,
+    )
+    .await;
     assert_eq!(active(&boot, &first), 1);
     boot.runtime.shutdown().await.unwrap();
 }
@@ -212,13 +205,13 @@ async fn an_ordinary_load_restores_a_session_its_crashed_worker_lost() {
         .status()
         .unwrap();
     assert!(killed.success());
-    let crashed = || {
+    let crashed = async || {
         matches!(
             accounts.claude_door_state(profile.profile_id).unwrap(),
             Some(claude_account_adapter::RuntimeState::Unhealthy { .. })
         )
     };
-    assert!(until(&boot, crashed).await, "the crash was never noticed");
+    wait_for_account_state("the Claude worker's status to change to Unhealthy", crashed).await;
     assert_eq!(active(&boot, &profile), 0);
     // One dead worker does not take the endpoint with it.
     let endpoints = boot.client.list_endpoints().await.unwrap().endpoints;
@@ -243,7 +236,7 @@ async fn an_ordinary_load_restores_a_session_its_crashed_worker_lost() {
         Some(profile.profile_id)
     );
     assert!(turns_under(&boot, &profile).is_empty());
-    assert!(prompt_and_wait(&boot, &target, &profile).await);
+    prompt_and_wait(&boot, &target, &profile).await;
     boot.runtime.shutdown().await.unwrap();
 }
 
@@ -278,7 +271,7 @@ async fn a_closed_profile_serves_its_pinned_session_neither_live_nor_after_a_res
         assert!(!try_prompt(&cold, &target).await, "not loaded yet");
         load(&cold, &target).await.unwrap();
         assert_eq!(active(&cold, &first), 1);
-        assert!(prompt_and_wait(&cold, &target, &first).await);
+        prompt_and_wait(&cold, &target, &first).await;
         cold.runtime.shutdown().await.unwrap();
     }
 }
@@ -304,24 +297,36 @@ async fn a_closed_delegates_parent_hears_nothing_of_a_later_exhaustion() {
     let (working, _) = create_on(&boot, &second, &first, by(&parent_two)).await;
     assert_eq!((active(&boot, &first), active(&boot, &second)), (1, 3));
     close(&boot, &closed).await;
-    assert!(until(&boot, || active(&boot, &first) == 0).await);
+    wait_for_account_state(
+        "the closed delegate to leave the first profile's active load",
+        async || active(&boot, &first) == 0,
+    )
+    .await;
 
     let (other, _) = create_on(&boot, &first, &second, human()).await;
-    assert!(prompt_and_wait(&boot, &other, &first).await);
-    assert!(wait_until_blocked(accounts, first.profile_id).await);
-    assert!(prompt_and_wait(&boot, &working, &second).await);
+    prompt_and_wait(&boot, &other, &first).await;
+    wait_until_blocked(accounts, first.profile_id).await;
+    prompt_and_wait(&boot, &working, &second).await;
     let told = || prompts_to(&boot, &second, &parent_two);
-    assert!(until(&boot, || !told().is_empty()).await);
+    wait_for_account_state(
+        "the working delegate's parent to receive the exhaustion notice",
+        async || !told().is_empty(),
+    )
+    .await;
 
     // Rejected again in the same episode, the report still reaches the controller.
     boot.clock.advance(Duration::from_millis(1)).unwrap();
     let now_ms = boot.clock.utc_now().timestamp_millis();
-    assert!(prompt_and_wait(&boot, &working, &second).await);
-    let observed = || {
+    prompt_and_wait(&boot, &working, &second).await;
+    let observed = async || {
         let health = accounts.controller().quota_health(second.profile_id);
         health.unwrap().is_some_and(|h| h.observed_at_ms == now_ms)
     };
-    assert!(until(&boot, observed).await);
+    wait_for_account_state(
+        "the repeated rejection at the new observation time",
+        observed,
+    )
+    .await;
 
     let [notice] = told().try_into().unwrap();
     assert!(notice.contains("earliest_reset_at_ms=201000"), "{notice}");
@@ -362,6 +367,6 @@ async fn paid_usage_from_acp_payload_stops_the_next_prompt_before_the_worker() {
         )
         .await
         .expect("allow credits");
-    assert!(prompt_and_wait(&live, &target, &profile).await);
+    prompt_and_wait(&live, &target, &profile).await;
     live.runtime.shutdown().await.expect("shutdown");
 }

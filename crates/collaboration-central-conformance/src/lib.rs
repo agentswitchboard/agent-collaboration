@@ -38,6 +38,7 @@ pub mod harness_accounts_scenarios;
 mod machine_allowance_fixture;
 #[cfg(all(feature = "session-link-test-support", not(target_arch = "wasm32")))]
 pub mod notice_recovery;
+pub mod open_notice_fixtures;
 #[cfg(feature = "session-link-test-support")]
 pub mod parent_approval_scenarios;
 #[cfg(all(

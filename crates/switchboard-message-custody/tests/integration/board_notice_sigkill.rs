@@ -12,6 +12,7 @@
 //!   canonical `Writing { attempt }` JSON image on strictly read-only reopen BEFORE recovery, and
 //!   startup recovery settles it to `BoardNoticeHandoff::NotKnown`; two active canary passes then
 //!   prove subsequent marks run and suppress any second external write for the recovered notice.
+//!   The same cut runs with the receipt held pending and with confirmation committed first.
 #![expect(
     clippy::expect_used,
     clippy::panic,
@@ -19,6 +20,7 @@
     reason = "Crash-consistency re-exec integration tests fail loudly on unexpected child/store state."
 )]
 
+use central_link_protocol::ReceiptResult;
 use std::{
     io::Write as _, os::unix::process::ExitStatusExt as _, path::Path, process::Stdio, sync::Arc,
 };
@@ -26,14 +28,17 @@ use std::{
 use switchboard_machine_core_store::{BoardNoticeHandoff, NoticeAttemptId};
 use switchboard_message_custody::{
     custody_link::CustodyLink,
+    custody_task::CustodyTaskEvent,
     handover::NoticeWriteOutcome,
     handover_notice::{
         ClaimedNotice, ManagedNoticePort, ManagedNoticeRun, NoticeDeferred, NoticeFuture,
     },
+    receipt_delivery::ReceiptFrameOutcome,
 };
 use tokio::{
     io::{AsyncBufReadExt, BufReader, Lines},
     process::{Child, ChildStdout, Command},
+    sync::Notify,
 };
 use workspace_ids::SessionRef;
 
@@ -60,8 +65,10 @@ const EXPECTED_WAITING_JSON: &str = r#"{"decision":{"kind":"accepted"},"receipt"
 
 /// Port used inside the re-exec'd child process to pause at the exact pre-claim (`ready`) or
 /// post-claim (`offer`) cut point until the parent delivers OS `SIGKILL`.
-struct CrashCutPort {
-    pause_before_claim: bool,
+enum CrashCutPort {
+    BeforeClaim,
+    AfterClaim,
+    ConfirmReceiptBeforeWriting(Notify),
 }
 
 struct PauseInOfferRun;
@@ -70,7 +77,7 @@ impl ManagedNoticeRun for PauseInOfferRun {
     fn offer(self: Box<Self>, notice: ClaimedNotice) -> NoticeFuture<'static, NoticeWriteOutcome> {
         let attempt = String::from(notice.attempt());
         println!("{POST_CLAIM_WRITING_PREFIX}{attempt}");
-        let _ = std::io::stdout().flush();
+        std::io::stdout().flush().unwrap();
         Box::pin(std::future::pending())
     }
 }
@@ -80,16 +87,21 @@ impl ManagedNoticePort for CrashCutPort {
         &'a self,
         _target: &'a SessionRef,
     ) -> NoticeFuture<'a, Result<Box<dyn ManagedNoticeRun>, NoticeDeferred>> {
-        if self.pause_before_claim {
+        if matches!(self, Self::BeforeClaim) {
             println!("{PRE_CLAIM_READY_MARKER}");
-            let _ = std::io::stdout().flush();
+            std::io::stdout().flush().unwrap();
             return Box::pin(std::future::pending());
         }
-        Box::pin(async { Ok(Box::new(PauseInOfferRun) as Box<dyn ManagedNoticeRun>) })
+        Box::pin(async move {
+            if let Self::ConfirmReceiptBeforeWriting(confirmed) = self {
+                confirmed.notified().await;
+            }
+            Ok(Box::new(PauseInOfferRun) as Box<dyn ManagedNoticeRun>)
+        })
     }
 }
 
-async fn run_child_until_killed(database: &Path, pause_before_claim: bool) {
+async fn run_child_until_killed(database: &Path, cut: CrashCutPort) {
     let clock = before_first_mark();
     let machine = recipient_session().machine_id;
     let lane = Arc::new(ScriptedBatchLane::new(
@@ -97,12 +109,38 @@ async fn run_child_until_killed(database: &Path, pause_before_claim: bool) {
         clock.clone(),
         Default::default(),
     ));
+    // As in direct_message_sigkill, no registration means no independent receipt turn.
+    if !matches!(cut, CrashCutPort::ConfirmReceiptBeforeWriting(_)) {
+        lane.set_connected(None);
+    }
+    let port = Arc::new(cut);
     let custody: CustodyLink =
         custody_with_store(database, lane, clock.clone(), clock.clone(), machine)
             .await
-            .with_notice_port(Arc::new(CrashCutPort { pause_before_claim }));
-    let _running = start(custody);
+            .with_notice_port(port.clone());
+    let mut running = start(custody);
     clock.advance(TO_FIRST_MARK).unwrap();
+    if let CrashCutPort::ConfirmReceiptBeforeWriting(confirmed) = port.as_ref() {
+        // Only Alpha is seeded. Settlement emits this event after its SQLite commit.
+        // notify_one retains the permit even when the receipt wins before ready().
+        loop {
+            match running
+                .events
+                .recv()
+                .await
+                .expect("custody stopped before confirmation")
+            {
+                CustodyTaskEvent::Receipt(ReceiptFrameOutcome::Confirmed { results }) => {
+                    assert_eq!(results, [ReceiptResult::Recorded]);
+                    confirmed.notify_one();
+                    break;
+                }
+                CustodyTaskEvent::Receipt(other) => panic!("unexpected receipt: {other:?}"),
+                CustodyTaskEvent::Failed(error) => panic!("custody failed: {error}"),
+                CustodyTaskEvent::Flush(_) | CustodyTaskEvent::Operator(_) => {}
+            }
+        }
+    }
     // Hold the process alive at the cut point until the parent sends SIGKILL.
     std::future::pending::<()>().await;
 }
@@ -165,13 +203,9 @@ fn read_delivery_state_json_strictly_readonly(database: &Path, message_id: &str)
 
 #[tokio::test]
 async fn sigkill_before_claim_commit_preserves_waiting_pre_image_on_first_reopen() {
-    if let (Some(database), Some(mode)) = (
-        std::env::var_os(CHILD_DB_ENV),
-        std::env::var(CHILD_MODE_ENV).ok(),
-    ) && mode == MODE_PRE_CLAIM
-    {
-        run_child_until_killed(Path::new(&database), true).await;
-        return;
+    if let Some(database) = std::env::var_os(CHILD_DB_ENV) {
+        assert_eq!(std::env::var(CHILD_MODE_ENV).unwrap(), MODE_PRE_CLAIM);
+        return run_child_until_killed(Path::new(&database), CrashCutPort::BeforeClaim).await;
     }
 
     // Arrange: seed a Waiting board notice in machine_local.sqlite.
@@ -233,15 +267,35 @@ async fn sigkill_before_claim_commit_preserves_waiting_pre_image_on_first_reopen
 
 #[tokio::test]
 async fn sigkill_after_claim_commit_preserves_writing_image_and_suppresses_retry() {
-    if let (Some(database), Some(mode)) = (
-        std::env::var_os(CHILD_DB_ENV),
-        std::env::var(CHILD_MODE_ENV).ok(),
-    ) && mode == MODE_POST_CLAIM
-    {
-        run_child_until_killed(Path::new(&database), false).await;
-        return;
+    if let Some(database) = std::env::var_os(CHILD_DB_ENV) {
+        assert_eq!(std::env::var(CHILD_MODE_ENV).unwrap(), MODE_POST_CLAIM);
+        return run_child_until_killed(Path::new(&database), CrashCutPort::AfterClaim).await;
     }
+    check_post_claim_recovery(
+        "sigkill_after_claim_commit_preserves_writing_image_and_suppresses_retry",
+        "pending",
+    )
+    .await;
+}
 
+#[tokio::test]
+async fn sigkill_after_receipt_confirmation_and_claim_preserves_writing_and_suppresses_retry() {
+    if let Some(database) = std::env::var_os(CHILD_DB_ENV) {
+        assert_eq!(std::env::var(CHILD_MODE_ENV).unwrap(), MODE_POST_CLAIM);
+        return run_child_until_killed(
+            Path::new(&database),
+            CrashCutPort::ConfirmReceiptBeforeWriting(Notify::new()),
+        )
+        .await;
+    }
+    check_post_claim_recovery(
+        "sigkill_after_receipt_confirmation_and_claim_preserves_writing_and_suppresses_retry",
+        "confirmed",
+    )
+    .await;
+}
+
+async fn check_post_claim_recovery(test_fn: &str, expected_receipt: &str) {
     // Arrange: seed a Waiting board notice in machine_local.sqlite.
     let root = tempfile::tempdir().unwrap();
     let database = root.path().join("machine_local.sqlite");
@@ -255,11 +309,7 @@ async fn sigkill_after_claim_commit_preserves_writing_image_and_suppresses_retry
 
     // Act: launch real child custody process, wait until durable Writing { attempt } commits
     // and offer() starts, then kill it with real OS SIGKILL.
-    let (mut child, mut lines) = spawn_crash_child(
-        "sigkill_after_claim_commit_preserves_writing_image_and_suppresses_retry",
-        &database,
-        MODE_POST_CLAIM,
-    );
+    let (mut child, mut lines) = spawn_crash_child(test_fn, &database, MODE_POST_CLAIM);
     let attempt_text = wait_for_marker(&mut lines, POST_CLAIM_WRITING_PREFIX).await;
     let expected_attempt = NoticeAttemptId::try_from(attempt_text.clone()).unwrap();
     child.start_kill().unwrap();
@@ -274,7 +324,7 @@ async fn sigkill_after_claim_commit_preserves_writing_image_and_suppresses_retry
     // durable Writing { attempt } claim image persisted on disk (exact JSON equality).
     let raw_state = read_delivery_state_json_strictly_readonly(&database, ALPHA_BOARD);
     let expected_writing_json = format!(
-        r#"{{"decision":{{"kind":"accepted"}},"receipt":{{"kind":"pending"}},"handoff":{{"kind":"boardNotice","state":{{"kind":"writing","attempt":"{}"}}}},"family":"system"}}"#,
+        r#"{{"decision":{{"kind":"accepted"}},"receipt":{{"kind":"{expected_receipt}"}},"handoff":{{"kind":"boardNotice","state":{{"kind":"writing","attempt":"{}"}}}},"family":"system"}}"#,
         String::from(expected_attempt)
     );
     assert_eq!(
