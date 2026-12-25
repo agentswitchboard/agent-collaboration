@@ -113,7 +113,10 @@ async fn tokio_contains_missing_creator_on_one_machine_link() -> Result<()> {
     struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for Captured {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
+            self.0
+                .lock()
+                .map_err(|_| std::io::Error::other("log capture poisoned"))?
+                .extend_from_slice(bytes);
             Ok(bytes.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -188,7 +191,7 @@ async fn tokio_contains_missing_creator_on_one_machine_link() -> Result<()> {
             async |batch| runtime.statement_host().run_batch(batch).await,
         )
         .await?;
-        let logs = String::from_utf8(output.0.lock().unwrap().clone())?;
+        let logs = String::from_utf8(output.0.lock().map_err(|_| "log capture poisoned")?.clone())?;
         collaboration_central_conformance::workspace_enrichment_scenario::check_display_warnings(
             &logs,
         );
