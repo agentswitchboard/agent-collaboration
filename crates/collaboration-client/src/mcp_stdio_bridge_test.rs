@@ -687,33 +687,17 @@ async fn a_client_that_stops_reading_during_the_drain_ends_it_without_waiting() 
     );
 }
 
-/// Writes `count` requests to the `hang` route, then one `tools/list`.
-async fn saturate(client_input: &mut tokio::io::DuplexStream, count: usize) {
-    for id in 0..count {
+/// Keep every slot waiting for the endpoint, then submit one more call.
+async fn saturate(client_input: &mut tokio::io::DuplexStream) -> std::io::Result<()> {
+    for id in 0..MAX_IN_FLIGHT {
+        let request = json!({"jsonrpc":"2.0","id":id,"method":"slow/first"});
         client_input
-            .write_all(
-                format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"hang\"}}\n").as_bytes(),
-            )
-            .await
-            .expect("client writes");
+            .write_all(format!("{request}\n").as_bytes())
+            .await?;
     }
     client_input
         .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":\"last\",\"method\":\"tools/list\"}\n")
         .await
-        .expect("client writes");
-}
-
-/// Yields until `count` waits made after `checkpoint` have been polled.
-async fn until_waits_are_armed(clock: &router_clock::ManualClock, checkpoint: usize, count: usize) {
-    while clock
-        .wait_registrations_since(checkpoint)
-        .iter()
-        .filter(|wait| wait.first_polled_at.is_some())
-        .count()
-        < count
-    {
-        tokio::task::yield_now().await;
-    }
 }
 
 /// Oracle: Sol Medium — with every place in flight taken by hung requests and
@@ -725,17 +709,13 @@ async fn a_saturated_bridge_ends_when_its_client_stops_reading() {
     // Arrange: a reply stalls the writer on an 8-byte output, then 64 hung
     // requests take every place and one more waits.
     let (endpoint, received) = serve_stub().await;
-    let clock = Arc::new(router_clock::ManualClock::new(
-        "2026-11-29T00:00:00Z".parse().expect("fixed instant"),
-    ));
-    let checkpoint = clock.wait_checkpoint();
     let (mut client_input, bridge_input) = duplex(1 << 16);
     let (bridge_output, mut client_output) = duplex(8);
     let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let running = tokio::spawn(run_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
-        clock.clone(),
+        manual_clock(),
         bridge_input,
         DropFlagWriter {
             inner: bridge_output,
@@ -750,11 +730,11 @@ async fn a_saturated_bridge_ends_when_its_client_stops_reading() {
     tokio::io::AsyncReadExt::read_exact(&mut client_output, &mut first)
         .await
         .expect("the writer starts the first reply");
-    saturate(&mut client_input, 64).await;
-    until_waits_are_armed(&clock, checkpoint, 65).await;
+    saturate(&mut client_input).await.expect("client writes");
     while received.messages.lock().expect("received").len() < 65 {
         tokio::task::yield_now().await;
     }
+    assert_eq!(received.messages.lock().expect("received").len(), 65);
 
     // Act: the client stops reading; the clock never moves.
     drop(client_output);
@@ -772,19 +752,14 @@ async fn a_saturated_bridge_ends_when_its_client_stops_reading() {
     drop(client_input);
 }
 
-/// Oracle: Sol Medium — hung requests free their places within
-/// REQUEST_TIMEOUT, each answered with an error by its id; the request that
-/// waited is then carried, and the input's end is reached.
 #[tokio::test]
-async fn hung_requests_free_their_places_at_the_request_deadline() {
-    // Arrange
-    let (endpoint, _received) = serve_stub().await;
+async fn a_call_waiting_longer_than_twenty_five_minutes_gets_its_one_real_reply() {
+    let (endpoint, received) = serve_stub().await;
     let clock = Arc::new(router_clock::ManualClock::new(
         "2026-11-29T00:00:00Z".parse().expect("fixed instant"),
     ));
-    let checkpoint = clock.wait_checkpoint();
     let (mut client_input, bridge_input) = duplex(1 << 16);
-    let (bridge_output, client_output) = duplex(1 << 20);
+    let (bridge_output, client_output) = duplex(1 << 16);
     let running = tokio::spawn(run_bridge(
         endpoint,
         ToolSchemaPatterns::AsServed,
@@ -792,38 +767,91 @@ async fn hung_requests_free_their_places_at_the_request_deadline() {
         bridge_input,
         bridge_output,
     ));
-    saturate(&mut client_input, 64).await;
-    drop(client_input);
-    until_waits_are_armed(&clock, checkpoint, 64).await;
-
-    // Act: once, the request deadline passes.
-    clock.advance(REQUEST_TIMEOUT).expect("advance");
-    let result = running.await.expect("bridge task");
-
-    // Assert: every request answered once; the waiting one by the endpoint.
-    assert!(result.is_ok(), "{result:?}");
-    let mut lines = BufReader::new(client_output).lines();
-    let mut replies = Vec::new();
-    while let Some(line) = lines.next_line().await.expect("bridge output") {
-        replies.push(serde_json::from_str::<Value>(&line).expect("reply JSON"));
+    client_input
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"slow/first\"}\n")
+        .await
+        .expect("client writes");
+    while received.messages.lock().expect("received").is_empty() {
+        tokio::task::yield_now().await;
     }
-    assert_eq!(replies.len(), 65, "{replies:?}");
-    let timed_out = replies
-        .iter()
-        .filter(|reply| {
-            reply["error"]["message"] == "the Router MCP endpoint did not answer in time"
-        })
-        .count();
-    assert_eq!(timed_out, 64);
-    assert!(
-        replies
-            .iter()
-            .any(|reply| reply["id"] == "last" && reply["result"].is_object())
+
+    clock
+        .advance(Duration::from_secs(25 * 60 + 1))
+        .expect("advance");
+    received.second_arrived.notify_one();
+
+    let mut lines = BufReader::new(client_output).lines();
+    let line = lines
+        .next_line()
+        .await
+        .expect("bridge output")
+        .expect("reply");
+    assert_eq!(
+        serde_json::from_str::<Value>(&line).expect("reply JSON"),
+        json!({"jsonrpc":"2.0","id":9,"result":{"slow":true}})
     );
+    drop(client_input);
+    running.await.expect("bridge task").expect("clean EOF");
+    assert!(lines.next_line().await.expect("bridge output").is_none());
+}
+
+#[tokio::test]
+async fn one_endpoint_answer_admits_the_call_waiting_for_a_place() {
+    let (endpoint, received) = serve_stub().await;
+    let (mut client_input, bridge_input) = duplex(1 << 16);
+    let (bridge_output, client_output) = duplex(1 << 16);
+    let running = tokio::spawn(run_bridge(
+        endpoint,
+        ToolSchemaPatterns::AsServed,
+        manual_clock(),
+        bridge_input,
+        bridge_output,
+    ));
+    saturate(&mut client_input).await.expect("client writes");
+    while received.messages.lock().expect("received").len() < MAX_IN_FLIGHT {
+        tokio::task::yield_now().await;
+    }
+    {
+        let requests = received.messages.lock().expect("received");
+        assert_eq!(requests.len(), 64);
+        assert!(
+            requests
+                .iter()
+                .all(|(body, _)| body["method"] == "slow/first")
+        );
+    }
+
+    // Only one endpoint request can finish. The other 63 still wait.
+    received.second_arrived.notify_one();
+    let mut lines = BufReader::new(client_output).lines();
+    let mut ids = std::collections::HashSet::new();
+    for _ in 0..2 {
+        let line = lines
+            .next_line()
+            .await
+            .expect("bridge output")
+            .expect("reply");
+        let reply: Value = serde_json::from_str(&line).expect("reply JSON");
+        assert!(reply["result"].is_object());
+        assert!(ids.insert(reply["id"].clone()));
+    }
+    assert!(ids.contains(&json!("last")));
+    assert_eq!(received.messages.lock().expect("received").len(), 65);
+
+    received.second_arrived.notify_waiters();
+    drop(client_input);
+    running.await.expect("bridge task").expect("clean EOF");
+    while let Some(line) = lines.next_line().await.expect("bridge output") {
+        let reply: Value = serde_json::from_str(&line).expect("reply JSON");
+        assert_eq!(reply["result"]["slow"], true);
+        assert!(ids.insert(reply["id"].clone()));
+    }
+    assert_eq!(ids.len(), 65);
+    assert!((0..64).all(|id| ids.contains(&json!(id))));
 }
 
 /// Oracle: Sol Medium — with the client's output open but unread, replies
-/// that cannot be queued give up at the request deadline and free their
+/// that cannot be queued give up at the unread output deadline and free their
 /// places, so the input's end is reached and the drain bound ends the bridge.
 #[tokio::test]
 async fn replies_stuck_behind_an_unread_output_free_their_places_at_the_deadline() {
@@ -852,9 +880,9 @@ async fn replies_stuck_behind_an_unread_output_free_their_places_at_the_deadline
     }
     drop(client_input);
 
-    // Only the injected clock moves: request deadlines, then the drain bound.
+    // Only the injected clock moves: unread output deadlines, then the drain bound.
     while !running.is_finished() {
-        clock.advance(REQUEST_TIMEOUT).expect("advance");
+        clock.advance(UNREAD_OUTPUT_TIMEOUT).expect("advance");
         tokio::task::yield_now().await;
     }
     let result = running.await.expect("bridge task");
