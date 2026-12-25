@@ -162,10 +162,15 @@ async fn tick(f: &Fixture) -> m::Timestamp {
     at
 }
 
+/// The changes one drain covers at most.
+const ONE_PAGE: i64 = 250;
+
 /// The pages one event committed: the changes they covered and when they ran.
 struct Page {
     after: i64,
     through: i64,
+    /// How many changes this event may cover.
+    limit: i64,
     at: m::Timestamp,
 }
 
@@ -276,12 +281,12 @@ async fn an_upgraded_store_catches_up_and_announces_only_the_last_day() {
     let mut heard_after = None;
     while f.now() < released + chrono::Duration::hours(2) && f.alarm().await.is_some() {
         tick(&f).await;
-        note_page(&f, origin, &mut pages, released).await;
+        note_page(&f, origin, &mut pages, released, ONE_PAGE).await;
         if fresh.is_none() && !pages.is_empty() {
             let posted = i64::try_from(f.post(&first, 9941).await).unwrap();
             fresh = Some((posted, f.now()));
             // The write drains the next page itself, and the work after its reply one more.
-            note_page(&f, origin, &mut pages, released).await;
+            note_page(&f, origin, &mut pages, released, 2 * ONE_PAGE).await;
         }
         if let Some((posted, at)) = fresh
             && heard_after.is_none()
@@ -295,11 +300,10 @@ async fn an_upgraded_store_catches_up_and_announces_only_the_last_day() {
     );
     assert_eq!(position(&f).await, newest);
     assert!(attempt(&f).await.is_empty());
-    // An alarm drains one page of at most 250 changes; a write drains its own page and the work after its reply one more.
     assert!(
         pages
             .iter()
-            .all(|page| page.through - page.after <= 2 * 250)
+            .all(|page| page.through - page.after <= page.limit)
     );
     let heard_after = heard_after.expect("the post made during the catch-up was never announced");
     eprintln!(
@@ -333,7 +337,13 @@ async fn an_upgraded_store_catches_up_and_announces_only_the_last_day() {
     f.host.close().await;
 }
 
-async fn note_page(f: &Fixture, origin: i64, pages: &mut Vec<Page>, released: m::Timestamp) {
+async fn note_page(
+    f: &Fixture,
+    origin: i64,
+    pages: &mut Vec<Page>,
+    released: m::Timestamp,
+    limit: i64,
+) {
     let after = pages.last().map_or(origin, |page| page.through);
     let through = position(f).await;
     if through != after {
@@ -344,6 +354,7 @@ async fn note_page(f: &Fixture, origin: i64, pages: &mut Vec<Page>, released: m:
         pages.push(Page {
             after,
             through,
+            limit,
             at: f.now(),
         });
     }

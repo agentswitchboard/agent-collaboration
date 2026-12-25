@@ -82,8 +82,8 @@ async fn a_write_that_waits_for_a_due_drains_clear_keeps_its_own_drain_failure()
     });
     held.until_held().await;
 
-    // A write in the same workspace waits for that turn, so it runs beside the
-    // release. It commits after the drain's clear; its own immediate drain fails
+    // A write in the same workspace waits for that turn; the drain is released
+    // once the write is seen waiting. It commits after the drain's clear; its own immediate drain fails
     // and records the workspace's failure.
     runtime
         .runtime()
@@ -104,6 +104,17 @@ async fn a_write_that_waits_for_a_due_drains_clear_keeps_its_own_drain_failure()
             },
         ),
         async {
+            runtime
+                .runtime()
+                .workspace_turns()
+                .until_waiting(&f.workspace, 1)
+                .await;
+            assert!(
+                whole_record(&runtime, DRAINS, f.workspace.as_str())
+                    .await
+                    .is_empty(),
+                "the write waits for the turn, so its drain has not failed yet"
+            );
             held.release();
             batch.await.unwrap().unwrap();
         }
