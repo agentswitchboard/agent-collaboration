@@ -109,8 +109,6 @@ impl TypedItemView {
                 .filter(|(_, placed)| {
                     !(placed.item.turn.as_ref() == Some(turn)
                         && (!placed.completed
-                            // Late tool corrections need the call's original place.
-                            || matches!(&placed.placed_by, PlacedBy::Agent(call) if call.family == ItemFamily::ToolCall)
                             || matches!(placed.placed_by, PlacedBy::Router { .. })))
                 })
                 .map(|(&order, _)| order)
