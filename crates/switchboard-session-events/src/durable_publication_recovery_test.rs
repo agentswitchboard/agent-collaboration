@@ -399,6 +399,113 @@ async fn b2_failed_saving_batch_with_open_part_update_leaks_no_live_text() {
     assert_eq!(added, [(1, 3, "lo world".to_owned())]);
 }
 
+#[tokio::test]
+async fn a_finished_tool_keeps_its_place_across_a_replacing_rebase() {
+    use switchboard_session_payloads::{ItemBody, ToolAction, ToolCall, ToolKind, ToolState};
+
+    let fixture = fixture(8).await;
+    let publisher = publisher(&fixture);
+    let key = log_key();
+    let tool = named(ItemFamily::ToolCall, "tool");
+    let message = named(ItemFamily::AgentMessage, "following");
+    let result = |text: &str| AssistantBody::ToolCall {
+        call: Box::new(ToolCall {
+            source_name: None,
+            kind: ToolKind::Execute,
+            title: None,
+            action: ToolAction::NotReported,
+            state: ToolState::Completed {
+                output: Some(BoundedText::whole(text)),
+                exit_code: Some(0),
+            },
+            locations: Vec::new(),
+            omitted_locations: None,
+        }),
+    };
+    let report = |text: &str| drafted(&tool, DraftItemBody::Assistant(result(text)));
+    let commit = |sequence, facts| publisher.publish_commit(stamp(&fixture, sequence), facts, 0);
+    assert_eq!(
+        publisher
+            .publish_rebase(stamp(&fixture, 1), baseline())
+            .await,
+        DurablePublicationOutcome::Shown
+    );
+    assert_eq!(
+        commit(2, vec![started("turn-1")]).await,
+        DurablePublicationOutcome::Shown
+    );
+    assert_eq!(
+        commit(3, vec![report("first"), completed(&tool)]).await,
+        DurablePublicationOutcome::Shown
+    );
+    assert_eq!(
+        commit(4, vec![drafted(&message, reply("after"))]).await,
+        DurablePublicationOutcome::Shown
+    );
+    let before = fixture.writer.durable_cut(&key, 0).await.unwrap().unwrap();
+    let [_, finished, following] = before.events.as_slice() else {
+        panic!("expected a turn, a finished call and an open message")
+    };
+    let SessionLogEventPayload::ItemFinished { item } = &finished.record.payload else {
+        panic!("call did not finish")
+    };
+    let SessionLogEventPayload::ItemOpened { item: next } = &following.record.payload else {
+        panic!("message did not open")
+    };
+    assert!(item.order.get() < next.order.get());
+    let mut expected = item.clone();
+    let ItemBody::Assistant { body, .. } = &mut expected.body else {
+        panic!("expected an assistant tool")
+    };
+    assert_eq!(*body, result("first"));
+    *body = result("corrected");
+
+    assert_eq!(
+        publisher
+            .publish_rebase(
+                stamp(&fixture, 5),
+                HubPublicationBaseline {
+                    turn_running: true,
+                    history: HubHistoryAvailability::Unavailable,
+                    ..baseline()
+                }
+            )
+            .await,
+        DurablePublicationOutcome::Shown
+    );
+    assert_eq!(
+        commit(6, vec![report("first")]).await,
+        DurablePublicationOutcome::Shown
+    );
+    assert_eq!(
+        fixture.writer.durable_cut(&key, 0).await.unwrap().unwrap(),
+        before
+    );
+
+    assert_eq!(
+        commit(7, vec![report("corrected")]).await,
+        DurablePublicationOutcome::Shown
+    );
+    let after = fixture.writer.durable_cut(&key, 0).await.unwrap().unwrap();
+    let (correction, prefix) = after.events.split_last().unwrap();
+    assert_eq!(prefix, before.events.as_slice());
+    assert_eq!(
+        correction.record.payload,
+        SessionLogEventPayload::ItemCorrected { item: expected }
+    );
+    let live = fixture
+        .writer
+        .capture_head_and_subscribe(&key)
+        .await
+        .unwrap()
+        .unwrap();
+    let [part] = live.open_parts.as_slice() else {
+        panic!("expected only the following message")
+    };
+    assert_eq!(part.item_id, next.id);
+    assert_eq!(part.text, "after");
+}
+
 /// B3: replacing the projection during a turn (`HistoryUnavailable` rebase clears `typed.items`)
 /// preserves agent item ownership in `log_record`, so losing the turn still saves `ItemInterrupted`
 /// once before `TurnEnded` and closes the live part.
