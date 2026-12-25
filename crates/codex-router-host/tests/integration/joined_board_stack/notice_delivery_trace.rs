@@ -84,7 +84,10 @@ pub(super) async fn observe_mark(
         events.push(event);
     }
     if !matches!(awaited, AfterMark::NothingDue) {
-        writeln!(trace, "  custody events={:?}", &events[first_event..]).unwrap();
+        let Some(mark_events) = events.get(first_event..) else {
+            panic!("custody event history shrank during mark {mark}");
+        };
+        writeln!(trace, "  custody events={mark_events:?}").unwrap();
     }
 }
 

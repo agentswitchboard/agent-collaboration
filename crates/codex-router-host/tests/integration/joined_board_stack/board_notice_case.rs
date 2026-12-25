@@ -363,8 +363,14 @@ async fn run_cadence_case(machine: Option<workspace_ids::MachineId>, schedule: R
         .read_central(ACTORS)
         .await
         .iter()
-        .find(|row| text(&row[1]).contains(&format!("\"sessionId\":\"{AUTHOR}\"")))
-        .map(|row| text(&row[0]).to_owned())
+        .find_map(|row| {
+            let [actor_id, identity] = row.as_slice() else {
+                panic!("Central answered {row:?} for an actor");
+            };
+            text(identity)
+                .contains(&format!("\"sessionId\":\"{AUTHOR}\""))
+                .then(|| text(actor_id).to_owned())
+        })
         .unwrap();
 
     // Assert: Central applied the cadence and the board writes.

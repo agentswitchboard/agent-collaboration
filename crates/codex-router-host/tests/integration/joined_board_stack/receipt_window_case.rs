@@ -62,10 +62,13 @@ pub(super) async fn skip_then_reach_wake(
         let [row] = rows.as_slice() else {
             panic!("expected one queued notice at {mark}: {rows:?}\n{trace}");
         };
-        let id = text(&row[0]).parse::<MessageId>().unwrap();
+        let [id, written_at, state, ..] = row.as_slice() else {
+            panic!("incomplete queued notice at {mark}: {row:?}\n{trace}");
+        };
+        let id = text(id).parse::<MessageId>().unwrap();
         assert_eq!(first_id.get_or_insert_with(|| id.clone()), &id);
-        assert_eq!(text(&row[1]).parse::<Timestamp>().unwrap(), due);
-        assert_eq!(text(&row[2]), "queued", "{trace}");
+        assert_eq!(text(written_at).parse::<Timestamp>().unwrap(), due);
+        assert_eq!(text(state), "queued", "{trace}");
         let pending = inbox.pending_receipts().await.unwrap();
         assert!(pending.corrupt_rows.is_empty(), "{pending:?}");
         assert!(
@@ -122,8 +125,11 @@ pub(super) async fn skip_then_reach_wake(
     let [row] = rows.as_slice() else {
         panic!("expected only the original notice: {rows:?}\n{trace}");
     };
-    assert_eq!(text(&row[0]), first_id.unwrap().as_str());
-    assert_eq!(text(&row[2]), "delivered", "{trace}");
+    let [id, _, state, ..] = row.as_slice() else {
+        panic!("incomplete delivered notice: {row:?}\n{trace}");
+    };
+    assert_eq!(text(id), first_id.unwrap().as_str());
+    assert_eq!(text(state), "delivered", "{trace}");
     let pending = inbox.pending_receipts().await.unwrap();
     assert!(
         pending.healthy.is_empty() && pending.corrupt_rows.is_empty(),
