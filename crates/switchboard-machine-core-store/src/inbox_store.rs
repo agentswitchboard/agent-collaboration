@@ -717,6 +717,10 @@ use inbox_store_error::{unexpected, validate_write_timestamp};
 #[path = "inbox_row_scan.rs"]
 mod inbox_row_scan;
 
+#[path = "inbox_receipt_row.rs"]
+mod inbox_receipt_row;
+pub use inbox_receipt_row::InboxReceiptRow;
+
 #[path = "inbox_handoff.rs"]
 mod inbox_handoff;
 

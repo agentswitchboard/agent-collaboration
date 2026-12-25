@@ -6579,6 +6579,7 @@ dependencies = [
  "collaboration-central-conformance",
  "collaboration-central-tokio",
  "fleet-runtime",
+ "hegeltest",
  "reqwest 0.12.28",
  "router-clock",
  "runtime-primitives",
