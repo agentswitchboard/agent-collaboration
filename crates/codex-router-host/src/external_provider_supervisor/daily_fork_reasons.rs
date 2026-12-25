@@ -28,6 +28,7 @@ pub(super) enum Failure {
     LaunchSave,
     AgentError,
     AgentExit,
+    MalformedResult,
     ModeError,
     ModeExit,
     InvalidId,
@@ -82,6 +83,10 @@ async fn agent_error_records_fork_refused() {
 #[tokio::test]
 async fn agent_exit_after_request_keeps_the_claim_uncertain() {
     Box::pin(run(Scenario::ForkFailure(Failure::AgentExit))).await;
+}
+#[tokio::test]
+async fn unreadable_fork_success_keeps_the_claim_uncertain_on_repeat() {
+    Box::pin(run(Scenario::ForkFailure(Failure::MalformedResult))).await;
 }
 #[tokio::test]
 async fn refused_bounded_mode_closes_the_copy_and_records_refusal() {
@@ -148,6 +153,7 @@ pub(super) fn script(setup: AcpFixtureScript, failure: Failure, path: &Path) -> 
         ),
         Failure::AgentError => fork(setup).respond_error("fork", -32603),
         Failure::AgentExit => fork(setup).exit(),
+        Failure::MalformedResult => fork(setup).respond("fork", json!({"sessionId":42})),
         Failure::ModeError | Failure::ModeExit => {
             let mode = fork(setup).respond("fork",json!({"sessionId":"child-session","modes":{
                 "currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"},{"id":"auto","name":"Auto"}]
@@ -223,7 +229,7 @@ impl Case<'_> {
     }
 
     pub(super) async fn await_fork_refusal(&self, request: &CommandRequest) {
-        for _ in 0..1000 {
+        for _ in 0..100_000 {
             let receipt = self
                 .writer
                 .receipt(self.key, request.request_id.as_str())
@@ -239,6 +245,7 @@ impl Case<'_> {
                     .await;
                 return;
             }
+            tokio::task::yield_now().await;
         }
         panic!("registration ended without the saved fork refusal")
     }
@@ -342,7 +349,11 @@ impl Case<'_> {
                     assert_eq!(frames(self.path).last().unwrap()["method"], "session/close");
                 }
             }
-            Failure::AgentExit | Failure::ModeExit | Failure::ParentId | Failure::EmptyId => {
+            Failure::AgentExit
+            | Failure::MalformedResult
+            | Failure::ModeExit
+            | Failure::ParentId
+            | Failure::EmptyId => {
                 let receipt = self
                     .writer
                     .receipt(self.key, request.request_id.as_str())
@@ -359,8 +370,12 @@ impl Case<'_> {
                 );
             }
             _ => {
-                self.assert_fork_refusal(&request, answer, Reason::ForkUnavailable)
-                    .await;
+                let reason = if matches!(failure, Failure::Admission) {
+                    Reason::ForkRefused
+                } else {
+                    Reason::ForkUnavailable
+                };
+                self.assert_fork_refusal(&request, answer, reason).await;
                 self.assert_no_fork_sent();
                 return;
             }

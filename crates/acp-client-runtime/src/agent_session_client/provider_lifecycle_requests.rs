@@ -3,7 +3,8 @@
 use std::{collections::BTreeSet, path::PathBuf};
 
 use agent_client_protocol::schema::v1::ListSessionsRequest;
-use agent_client_protocol::{Agent, ConnectionTo};
+use agent_client_protocol::{Agent, ConnectionTo, JsonRpcMessage as _};
+use tokio_util::sync::CancellationToken;
 
 use super::{ExternalProviderRuntimeError, ProviderSessionSummary, acp_operation_error};
 
@@ -48,7 +49,9 @@ pub(super) async fn list_provider_sessions(
 
 use super::{AcpRequestPayloads, AgentSessionClient, ProviderCommand};
 use crate::owner_session_open::OwnerOpenConfiguration;
-use agent_client_protocol::schema::v1::{CloseSessionRequest, ForkSessionRequest, SessionId};
+use agent_client_protocol::schema::v1::{
+    CloseSessionRequest, ForkSessionRequest, ForkSessionResponse, SessionId,
+};
 use switchboard_harness_contracts::{ForkOpening, ForkReply, HarnessSessionId};
 
 impl<P: AcpRequestPayloads> AgentSessionClient<P> {
@@ -75,13 +78,14 @@ pub(super) async fn serve(
     command: ProviderCommand,
     connection: ConnectionTo<Agent>,
     config: OwnerOpenConfiguration,
+    transport_ending: &CancellationToken,
 ) {
     match command {
         ProviderCommand::List { cwd, reply } => {
             let _ = reply.send(list_provider_sessions(connection, cwd).await);
         }
         ProviderCommand::Fork(opening, reply) => {
-            let result = fork(&connection, &config, *opening).await;
+            let result = fork(&connection, &config, *opening, transport_ending).await;
             let _ = reply.send(result);
         }
         ProviderCommand::Discard(id, reply) => {
@@ -100,9 +104,14 @@ async fn discard(connection: &ConnectionTo<Agent>, id: String) {
         tracing::warn!("agent did not confirm closing the unregistered fork");
     }
 }
-fn fork_error(error: &agent_client_protocol::Error, method: &'static str) -> ForkReply {
+fn fork_error(
+    error: &agent_client_protocol::Error,
+    method: &'static str,
+    transport_ending: &CancellationToken,
+    incoming_closed: bool,
+) -> ForkReply {
     let cause = crate::provider_client_contract::sanitized_acp_error(error, method, "fork");
-    if agent_client_protocol::is_incoming_transport_closed(error) {
+    if crate::owner_wire::transport_ended(transport_ending, incoming_closed, error) {
         tracing::warn!(%cause, "fork transport closed before the reply");
         ForkReply::Lost
     } else {
@@ -115,6 +124,7 @@ async fn fork(
     connection: &ConnectionTo<Agent>,
     config: &OwnerOpenConfiguration,
     opening: ForkOpening,
+    transport_ending: &CancellationToken,
 ) -> ForkReply {
     let setup = opening.setup;
     let folders = crate::session_start_folders::session_start_folders(
@@ -127,13 +137,26 @@ async fn fork(
         .mcp_servers(config.mcp_servers_for_session(setup.mcp_session_auth.as_ref()))
         .additional_directories(folders.additional_directories);
     request.meta = folders.meta;
-    let response = match connection
-        .send_request_to(Agent, request)
-        .block_task()
-        .await
-    {
+    // Keep RPC errors separate from a success whose child we cannot identify.
+    let Ok(request) = request.to_untyped_message() else {
+        tracing::warn!("fork request could not be encoded");
+        return ForkReply::NotAsked;
+    };
+    let classify_error = |error: &agent_client_protocol::Error, method: &'static str| {
+        fork_error(
+            error,
+            method,
+            transport_ending,
+            connection.is_incoming_closed(),
+        )
+    };
+    let response = match connection.send_request(request).block_task().await {
         Ok(response) => response,
-        Err(error) => return fork_error(&error, "session/fork"),
+        Err(error) => return classify_error(&error, "session/fork"),
+    };
+    let Ok(response) = serde_json::from_value::<ForkSessionResponse>(response) else {
+        tracing::warn!("agent returned an unreadable fork result");
+        return ForkReply::Lost;
     };
     let id = response.session_id.0.to_string();
     if id == opening.parent.0 || id.is_empty() {
@@ -152,7 +175,7 @@ async fn fork(
             .block_task()
             .await
         {
-            let outcome = fork_error(&error, "session/set_mode");
+            let outcome = classify_error(&error, "session/set_mode");
             discard(connection, id).await;
             return outcome;
         }

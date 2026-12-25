@@ -232,6 +232,7 @@ impl HostSessionCommandAdapter {
 }
 
 use switchboard_harness_controller::external_provider_supervisor::harness_connection::ForkReply;
+use switchboard_harness_controller::session_authority::RegistrationDisposition;
 
 impl CommandAgentPort for HostSessionCommandAdapter {
     fn compact_session<'a>(
@@ -494,7 +495,15 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             };
             let registration = match registrar.prepare_owner_fork(&record).await {
                 Ok(opening) => opening,
-                Err(failure) => return unavailable(failure.message()),
+                Err(failure) => {
+                    let failure =
+                        crate::session_authority_adapters::project_failure(failure, false);
+                    if failure.disposition == RegistrationDisposition::CentralRefused {
+                        tracing::warn!(cause = failure.message, "Central refused fork eligibility");
+                        return ForkOutcome::Refused(CommandRefusalCode::ForkRefused);
+                    }
+                    return unavailable(failure.message);
+                }
             };
             match self
                 .supervisor

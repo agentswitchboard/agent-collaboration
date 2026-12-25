@@ -25,7 +25,7 @@ impl SessionApprovalHookPort for ApprovalHooks {
     }
 }
 
-fn project_failure(
+pub(crate) fn project_failure(
     failure: registration::RegistrationFailure,
     stopping: bool,
 ) -> RegistrationFailure {

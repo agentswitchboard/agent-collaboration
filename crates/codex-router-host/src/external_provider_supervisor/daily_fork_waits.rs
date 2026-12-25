@@ -205,7 +205,7 @@ impl Case<'_> {
     }
 
     pub(super) async fn assert_saved_fork(&self, request: CommandRequest) {
-        for _ in 0..1000 {
+        for _ in 0..100_000 {
             let events = self
                 .writer
                 .request_events(self.key, request.request_id.as_str())

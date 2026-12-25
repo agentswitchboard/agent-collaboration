@@ -252,6 +252,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
 
             let (start_writer, writer_ready) = tokio::sync::oneshot::channel();
             let writer_shutdown = connection_retirement.child_token();
+            let writer_transport_ending = transport_ending.clone();
             // A forced outer-task abort still asks the independently owned
             // writer to drain. Normal exits also join it below.
             let _stop_writer_on_drop = writer_shutdown.clone().drop_guard();
@@ -260,7 +261,12 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                 match writer_ready.await {
                     Ok((connection, configuration)) => {
                         owner_output
-                            .run(connection, configuration, writer_shutdown, transport_ending)
+                            .run(
+                                connection,
+                                configuration,
+                                writer_shutdown,
+                                writer_transport_ending,
+                            )
                             .await;
                     }
                     Err(_) => owner_output.drain_unsent(&writer_shutdown).await,
@@ -436,10 +442,11 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                                         let connection=connection.clone();
                                         let config=config.clone();
                                         let stop=task_shutdown.clone();
+                                        let transport_ending=transport_ending.clone();
                                         listings.spawn(async move {
                                             tokio::select!{
                                                 ()=stop.cancelled()=>{},
-                                                ()=provider_lifecycle_requests::serve(command,connection,config)=>{}
+                                                ()=provider_lifecycle_requests::serve(command,connection,config,&transport_ending)=>{}
                                             }
                                         });
                                     }

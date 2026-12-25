@@ -233,12 +233,13 @@ async fn a_stalled_fork_releases_the_parent_then_registers_and_replays_once() {
     let ticket = ticket_credential(&stack.owner_ticket().await);
     let fork = Action::ForkSession { cut_item_id: None };
     let mut saved = answer;
-    for _ in 0..1000 {
+    for _ in 0..100_000 {
         saved = submit(&stack, &ticket, &parent, 8, fork.clone()).await;
         if saved["kind"] == "forked" {
             break;
         }
         assert_eq!(saved["kind"], "mayHaveHappened");
+        tokio::task::yield_now().await;
     }
     assert_eq!(saved["kind"], "forked", "{saved}");
     assert_eq!(submit(&stack, &ticket, &parent, 8, fork).await, saved);

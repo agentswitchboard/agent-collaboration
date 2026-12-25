@@ -1,5 +1,43 @@
-use super::{ForkOpening, ForkReply, HarnessSessionId, request_fork};
+use super::{ForkOpening, ForkReply, HarnessSessionId, fork_error, request_fork};
+use agent_client_protocol::Error;
 use switchboard_harness_contracts::OpenSetup;
+use tokio_util::sync::CancellationToken;
+
+#[test]
+fn an_unmarked_error_is_a_refusal_only_on_a_live_transport() {
+    let ending = CancellationToken::new();
+    let error = Error::internal_error();
+    for method in ["session/fork", "session/set_mode"] {
+        assert!(matches!(
+            fork_error(&error, method, &ending, false),
+            ForkReply::Refused
+        ));
+        assert!(matches!(
+            fork_error(&error, method, &ending, true),
+            ForkReply::Lost
+        ));
+    }
+    ending.cancel();
+    for method in ["session/fork", "session/set_mode"] {
+        assert!(matches!(
+            fork_error(&error, method, &ending, false),
+            ForkReply::Lost
+        ));
+    }
+}
+
+#[test]
+fn a_transport_marker_alone_makes_the_fork_uncertain() {
+    let mut error = Error::internal_error();
+    error.data = Some(serde_json::json!({
+        "reason": "incoming_transport_closed",
+        "method": "session/fork"
+    }));
+    assert!(matches!(
+        fork_error(&error, "session/fork", &CancellationToken::new(), false),
+        ForkReply::Lost
+    ));
+}
 
 fn opening() -> ForkOpening {
     ForkOpening {
