@@ -114,3 +114,128 @@ pub(crate) fn event(
         context: SessionLogEventContext::default(),
     }
 }
+
+pub(crate) fn queued_command(order: u32) -> crate::CommandEvent {
+    use crate::{
+        AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb, QueuedAuthority,
+        ReceiptAction, WaitingState,
+    };
+    let authority = QueuedAuthority {
+        person_id: "019f0000-0000-7000-8000-0000000000aa"
+            .parse()
+            .expect("sender"),
+        ticket: None,
+        workspaces: Vec::new(),
+    };
+    let prompt = |order: u32| AdmittedPrompt {
+        verb: PromptVerb::Queue,
+        parts: vec![AdmittedPart::Text {
+            text: format!("prompt {order}"),
+        }],
+        model: None,
+        mode: None,
+        display_alias: None,
+        sender_sequence: None,
+        expires_at_ms: u64::MAX,
+    };
+    CommandEvent::Queued {
+        receipt: CommandReceipt {
+            sender: authority.person_id.clone(),
+            content_sha256: "0".repeat(64).parse().expect("digest"),
+            action: ReceiptAction::Prompt {
+                prompt: prompt(order),
+            },
+        },
+        queue_order: order,
+        state: WaitingState::Queued,
+        authority,
+    }
+}
+
+pub(crate) fn command_event(
+    store: &SessionLogStore,
+    request_id: &str,
+    command: crate::CommandEvent,
+) -> NewSessionLogEvent {
+    let mut entry = event(store, SessionLogEventPayload::Command { command });
+    entry.request_id = request_id.to_owned();
+    entry
+}
+
+pub(crate) async fn save_commands(
+    store: &mut SessionLogStore,
+    key: &SessionLogKey,
+    events: Vec<NewSessionLogEvent>,
+) {
+    use crate::{SessionLogGroupMember, SessionLogMemberOutcome};
+    let count = events.len();
+    let outcomes = store
+        .commit_group(
+            &[SessionLogGroupMember::Events {
+                session_key: key.clone(),
+                events,
+            }],
+            AT_MS,
+        )
+        .await
+        .expect("receipts");
+    assert!(
+        matches!(outcomes.as_slice(),[SessionLogMemberOutcome::EventsSaved{events,..}] if events.len()==count),
+        "{outcomes:?}"
+    );
+}
+
+/// Queue two prompts and place the first. The remaining entry is known independently
+/// of the waiting-list fold and of its current projection.
+pub(crate) async fn seed_waiting_prompt(
+    store: &mut SessionLogStore,
+    key: &SessionLogKey,
+    prior_head: u64,
+) -> crate::WaitingEntry {
+    use crate::{CommandEvent, ReceiptAction, WaitingEntry, WaitingState};
+    const FIRST: &str = "019f0000-0000-7000-8000-000000000101";
+    const SECOND: &str = "019f0000-0000-7000-8000-000000000102";
+    let turn_id = "turn-1"
+        .parse::<switchboard_session_payloads::TurnId>()
+        .expect("turn");
+    let events = [
+        (FIRST, queued_command(1)),
+        (SECOND, queued_command(2)),
+        (
+            FIRST,
+            CommandEvent::Claimed {
+                turn_id: Some(turn_id.clone()),
+                admission_id: "claimed".into(),
+            },
+        ),
+        (
+            FIRST,
+            CommandEvent::Placed {
+                turn_id,
+                item_id: "placed".parse().expect("item"),
+            },
+        ),
+    ]
+    .into_iter()
+    .map(|(request_id, command)| command_event(store, request_id, command))
+    .collect();
+    save_commands(store, key, events).await;
+    let CommandEvent::Queued {
+        receipt, authority, ..
+    } = queued_command(2)
+    else {
+        panic!("queued")
+    };
+    let ReceiptAction::Prompt { prompt } = receipt.action else {
+        panic!("prompt")
+    };
+    WaitingEntry {
+        request_id: SECOND.parse().expect("request"),
+        order: 2,
+        version: 1,
+        state: WaitingState::Queued,
+        prompt,
+        authority,
+        queued_event_number: prior_head + 2,
+    }
+}

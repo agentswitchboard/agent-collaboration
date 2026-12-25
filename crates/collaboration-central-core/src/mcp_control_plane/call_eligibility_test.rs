@@ -4,16 +4,19 @@
 //! tool or account conflicts while a key in another workspace never crosses.
 use super::MCP_APPROVAL_PENDING_TTL_MS;
 use super::call_fixtures::{KEY, approve, org_world, pending};
-use super::operation_rows::read_operation;
+use super::operation_rows::{read_audit_outcomes, read_operation};
 use super::test_fixtures::{ALICE, QUINN, W, W2, World, at};
 use super::tool_approval_rows::read_tool_approval;
 use super::{StartedToolCall, VerifiedMcpCaller};
 use central_link_protocol::mcp_control_plane_rpc::{
-    AccountOwnership, McpPortalRefusal, McpPortalReply, ToolRuleSetting,
+    AccountOwnership, McpPersonRefusal, McpPersonReply, McpPortalRefusal, McpPortalReply,
+    ToolRuleSetting,
 };
 use serde_json::json;
 use workspace_ids::RequestId;
-use workspace_model::mcp_control_plane::{AttachmentSubjectPolicy, McpNotDispatchedReason};
+use workspace_model::mcp_control_plane::{
+    AttachmentSubjectPolicy, McpAuditOutcome, McpNotDispatchedReason,
+};
 use workspace_rules::mcp_operation_machine::McpOperationStatus;
 use workspace_rules::mcp_tool_approval_machine::{
     MCP_APPROVAL_CONSUME_WINDOW_MS, McpToolApprovalStatus,
@@ -42,6 +45,268 @@ async fn mcp_approvals(world: &World) -> i64 {
         .store
         .count("SELECT count(*) FROM durable_action_approvals WHERE kind='mcp_tool_call'")
         .await
+}
+
+/// initiative/D163: the hour starts when the card is raised, even if the caller retries.
+#[tokio::test]
+async fn a_connected_tool_approval_waits_one_hour_for_a_person() {
+    let world = org_world().await;
+    let alice = world.person_caller(ALICE, W);
+    let session = world.session_caller();
+    let tool = "linear__create_issue";
+    let deadline = 10 + 60 * 60_000;
+    let first = start(&world, &alice, tool, None, 10).await;
+    let second = start(&world, &session, tool, key(), 10).await;
+    for call in [&first, &second] {
+        assert_eq!(call.raised.as_ref().unwrap().expires_at, at(deadline));
+    }
+    let timely = pending(&first.reply);
+    let unanswered = pending(&second.reply);
+    assert_ne!(timely.approval, unanswered.approval);
+
+    let retry = start(&world, &alice, tool, None, 10 + 15 * 60_000).await;
+    assert!(retry.raised.is_none());
+    assert!(matches!(
+        retry.reply,
+        McpPortalReply::Pending { approval_id, operation_id, expires_at, .. }
+            if approval_id == timely.approval
+                && operation_id == timely.operation
+                && expires_at == at(deadline + MCP_APPROVAL_CONSUME_WINDOW_MS)
+    ));
+    assert_eq!(mcp_approvals(&world).await, 2);
+    assert!(matches!(
+        approve(&world, &timely.approval, QUINN, 10 + 59 * 60_000).await,
+        McpPersonReply::Approval { .. }
+    ));
+    assert!(matches!(
+        read_tool_approval(&world.store, &timely.approval)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        McpToolApprovalStatus::ApprovedUnconsumed { .. }
+    ));
+
+    let expired = start(&world, &session, tool, key(), deadline).await;
+    assert!(expired.raised.is_none());
+    assert_eq!(
+        expired.reply,
+        McpPortalReply::NotDispatched {
+            operation_id: unanswered.operation,
+            reason: McpNotDispatchedReason::Expired
+        }
+    );
+    assert_eq!(
+        approve(&world, &unanswered.approval, QUINN, deadline + 1).await,
+        McpPersonReply::Refused {
+            reason: McpPersonRefusal::AlreadyTerminal
+        }
+    );
+    assert_eq!(
+        world
+            .store
+            .count("SELECT count(*) FROM mcp_operations WHERE state_kind='armed'")
+            .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn approval_in_the_last_second_arms_once_on_the_first_poll_after_the_hour() {
+    let world = org_world().await;
+    let plane = world.plane();
+    let session = world.session_caller();
+    let started = start(&world, &session, "linear__create_issue", key(), 10).await;
+    let call = pending(&started.reply);
+    let hour = 10 + 60 * 60_000;
+    let next_poll = at(hour + 1_000);
+    assert!(
+        matches!(started.reply, McpPortalReply::Pending { expires_at, .. } if expires_at > next_poll)
+    );
+    assert!(matches!(
+        approve(&world, &call.approval, QUINN, hour - 1_000).await,
+        McpPersonReply::Approval { .. }
+    ));
+
+    let first = plane
+        .poll_decision(&call.operation, &call.token, next_poll)
+        .await
+        .unwrap();
+    let replay = plane
+        .poll_decision(&call.operation, &call.token, next_poll)
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(first, McpPortalReply::Armed { dispatch } if dispatch.operation_id == call.operation)
+    );
+    assert_eq!(
+        replay,
+        McpPortalReply::Refused {
+            reason: McpPortalRefusal::AlreadyConsumed
+        }
+    );
+    assert_eq!(
+        read_audit_outcomes(&world.store, &call.operation)
+            .await
+            .unwrap(),
+        [
+            McpAuditOutcome::Pending,
+            McpAuditOutcome::Approved,
+            McpAuditOutcome::Armed
+        ]
+    );
+}
+
+#[tokio::test]
+async fn every_portal_reply_gives_the_same_deadline_before_and_after_the_yes() {
+    let world = org_world().await;
+    let plane = world.plane();
+    let alice = world.person_caller(ALICE, W);
+    let tool = "linear__create_issue";
+    let minute = |n: i64| 10 + n * 60_000;
+    let raised = start(&world, &alice, tool, None, minute(0)).await;
+    let call = pending(&raised.reply);
+    let row = read_tool_approval(&world.store, &call.approval)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.expires_at, at(minute(60)));
+    assert_eq!(
+        world
+            .store
+            .count(
+                "SELECT occurrence_ms FROM engine_due_entries WHERE work_kind='mcp_tool_approval'"
+            )
+            .await,
+        at(minute(60)).timestamp_millis()
+    );
+
+    let retry = start(&world, &alice, tool, None, minute(15)).await;
+    assert!(retry.raised.is_none());
+    let joined = pending(&retry.reply);
+    let polled = plane
+        .poll_decision(&joined.operation, &joined.token, at(minute(54)))
+        .await
+        .unwrap();
+    assert!(matches!(
+        approve(&world, &call.approval, QUINN, minute(55)).await,
+        McpPersonReply::Approval { approval } if approval.expires_at == at(minute(60))
+    ));
+    let reconnect = start(&world, &alice, tool, None, minute(62)).await;
+    assert!(reconnect.raised.is_none());
+
+    for (stage, reply) in [
+        ("raise", &raised.reply),
+        ("pending rejoin", &retry.reply),
+        ("pending poll", &polled),
+        ("approved rejoin", &reconnect.reply),
+    ] {
+        let McpPortalReply::Pending {
+            operation_id,
+            approval_id,
+            expires_at,
+            ..
+        } = reply
+        else {
+            panic!("{stage} did not return pending");
+        };
+        assert_eq!(operation_id, &call.operation, "{stage}");
+        assert_eq!(approval_id, &call.approval, "{stage}");
+        assert_eq!(*expires_at, at(minute(70)), "{stage}");
+    }
+    let resumed = pending(&reconnect.reply);
+    let next = plane
+        .poll_decision(&resumed.operation, &resumed.token, at(minute(62) + 1_000))
+        .await
+        .unwrap();
+    assert!(
+        matches!(next, McpPortalReply::Armed { dispatch } if dispatch.operation_id == call.operation)
+    );
+    assert_eq!(mcp_approvals(&world).await, 1);
+}
+
+// The tool runs inside the poll, so the caller must still listen after the last moment at which the call can start.
+#[tokio::test]
+async fn a_retry_late_in_an_early_answers_window_is_not_told_to_stop_before_the_hour() {
+    let world = org_world().await;
+    let plane = world.plane();
+    let alice = world.person_caller(ALICE, W);
+    let tool = "linear__create_issue";
+    let minute = |n: i64| 10 + n * 60_000;
+    let raised = start(&world, &alice, tool, None, minute(0)).await;
+    let call = pending(&raised.reply);
+    assert!(matches!(
+        approve(&world, &call.approval, QUINN, minute(5)).await,
+        McpPersonReply::Approval { .. }
+    ));
+
+    let retry = start(&world, &alice, tool, None, minute(14) + 40_000).await;
+    assert!(retry.raised.is_none());
+    assert!(matches!(
+        retry.reply,
+        McpPortalReply::Pending { expires_at, .. } if expires_at == at(minute(70))
+    ));
+    let joined = pending(&retry.reply);
+    let reply = plane
+        .poll_decision(&joined.operation, &joined.token, at(minute(15)))
+        .await
+        .unwrap();
+    assert_eq!(
+        reply,
+        McpPortalReply::NotDispatched {
+            operation_id: call.operation,
+            reason: McpNotDispatchedReason::Expired
+        }
+    );
+}
+
+#[tokio::test]
+async fn first_poll_after_the_unanswered_hour_closes_without_dispatch() {
+    let world = org_world().await;
+    let session = world.session_caller();
+    let started = start(&world, &session, "linear__create_issue", key(), 10).await;
+    let call = pending(&started.reply);
+    let hour = 10 + 60 * 60_000;
+
+    let reply = world
+        .plane()
+        .poll_decision(&call.operation, &call.token, at(hour + 1))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        reply,
+        McpPortalReply::NotDispatched {
+            operation_id: call.operation.clone(),
+            reason: McpNotDispatchedReason::Expired
+        }
+    );
+    let expired = read_tool_approval(&world.store, &call.approval)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(expired.status, McpToolApprovalStatus::Expired);
+    assert_eq!(expired.decided_at, Some(at(hour)));
+    assert_eq!(
+        approve(&world, &call.approval, QUINN, hour + 2).await,
+        McpPersonReply::Refused {
+            reason: McpPersonRefusal::AlreadyTerminal
+        }
+    );
+    assert_eq!(
+        read_audit_outcomes(&world.store, &call.operation)
+            .await
+            .unwrap(),
+        [McpAuditOutcome::Pending, McpAuditOutcome::NotDispatched]
+    );
+    assert_eq!(
+        world
+            .store
+            .count("SELECT count(*) FROM mcp_operations WHERE state_kind='armed'")
+            .await,
+        0
+    );
 }
 
 /// F2: Alice's stock call waits (pending until its expiry; or approved and

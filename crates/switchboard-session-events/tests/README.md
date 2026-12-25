@@ -22,6 +22,10 @@ unconfirmed save, which is replaced whole (its original size and kept text
 checked in SQLite), never appended to. They run with the crate's default
 features.
 
+The writer capture tests race two readers against queue and item saves.
+A fixed ordering puts a capture ahead of a claim on the store lock. A
+separate control shows how two independent reads can straddle that claim.
+
 ## `integration` (`tests/integration/main.rs`)
 
 A real hub, its real store and its owner inbox worker through the public API
@@ -49,3 +53,7 @@ against real SQLite files:
   force begins: a stall is measured from when the force began.
 
 `hub_stand` is the shared fixture for the hub checks.
+
+`v34_live_drafts` drives live message and tool output through two manual-clock
+ticks, inspects SQLite row layouts, and reopens the unfinished log to check
+startup repair. Task cancellation models the loss of unsaved text.

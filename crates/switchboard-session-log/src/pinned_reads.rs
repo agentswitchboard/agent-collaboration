@@ -38,46 +38,95 @@ pub struct HistoryStanding {
     pub replaced: bool,
 }
 
-/// The items of `history_id` as of event `as_of`, inside `window`. An item first saved after
-/// `as_of` is absent; an item corrected after `as_of` reads with its body at `as_of`.
-pub(crate) async fn items_as_of(
-    connection: &mut SqliteConnection,
-    codec: &SessionLogCodec,
-    history_id: &SessionLogHistoryId,
-    as_of: u64,
-    window: PlaceWindow,
-) -> Result<Vec<ItemAsOf>, SessionLogStoreError> {
-    let (place_filter, order, bound, limit) = match window {
+/// Limit the walk by place, but select item versions by event number.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ItemCut {
+    pub event_number: u64,
+    /// Highest saved place at capture, also an upper bound for older follow baselines.
+    pub last_item_place: u64,
+}
+
+/// A history's head and current waiting list, read together between saves.
+pub struct CapturedPosition {
+    pub history_id: SessionLogHistoryId,
+    pub cut: ItemCut,
+    pub waiting: Vec<crate::WaitingEntry>,
+}
+
+struct PageStatement {
+    sql: String,
+    after: i64,
+    through: i64,
+    limit: u32,
+}
+
+fn page_statement(window: PlaceWindow, max_place: u64) -> Option<PageStatement> {
+    let (order, after, through, limit) = match window {
         PlaceWindow::Older { before, limit } => (
-            "items.place < ?",
             "DESC",
-            before.map_or(i64::MAX, stored_number),
+            0,
+            before.map_or(max_place, |place| place.saturating_sub(1).min(max_place)),
             limit,
         ),
-        PlaceWindow::Newer { after, limit } => {
-            ("items.place > ?", "ASC", stored_number(after), limit)
-        }
+        PlaceWindow::Newer { after, limit } => ("ASC", after, max_place, limit),
     };
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    if after >= through {
+        return None;
+    }
+    let sql = format!(
         "SELECT items.place, events.event_number, events.format_version, events.encoding, \
                 events.event_kind, events.request_id, events.body \
          FROM session_items AS items \
          JOIN session_events AS events \
            ON events.history_id = items.history_id AND events.item_id = items.item_id \
-         WHERE items.history_id = ? AND {place_filter} \
+         WHERE items.history_id = ? AND items.place > ? AND items.place <= ? \
            AND events.event_number = ( \
              SELECT MAX(latest.event_number) FROM session_events AS latest \
              WHERE latest.history_id = items.history_id AND latest.item_id = items.item_id \
                AND latest.event_number <= ? AND latest.event_kind IN {ITEM_EVENT_KINDS}) \
          ORDER BY items.place {order} LIMIT ?"
-    )))
-    .bind(history_id.as_str())
-    .bind(bound)
-    .bind(stored_number(as_of))
-    .bind(i64::from(limit))
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(SessionLogStoreError::from_sqlx)?;
+    );
+    Some(PageStatement {
+        sql,
+        after: stored_number(after),
+        through: stored_number(through),
+        limit,
+    })
+}
+
+fn item_statement() -> String {
+    format!(
+        "SELECT items.place, events.event_number, events.format_version, events.encoding, \
+                events.event_kind, events.request_id, events.body \
+         FROM session_items AS items \
+         JOIN session_events AS events \
+           ON events.history_id = items.history_id AND events.item_id = items.item_id \
+         WHERE items.history_id = ? AND items.item_id = ? \
+           AND events.event_number <= ? AND events.event_kind IN {ITEM_EVENT_KINDS} \
+         ORDER BY events.event_number DESC LIMIT 1"
+    )
+}
+
+/// Only versions saved by the requested event are visible, even with a later place bound.
+pub(crate) async fn items_as_of(
+    connection: &mut SqliteConnection,
+    codec: &SessionLogCodec,
+    history_id: &SessionLogHistoryId,
+    cut: ItemCut,
+    window: PlaceWindow,
+) -> Result<Vec<ItemAsOf>, SessionLogStoreError> {
+    let Some(page) = page_statement(window, cut.last_item_place) else {
+        return Ok(Vec::new());
+    };
+    let rows = sqlx::query(sqlx::AssertSqlSafe(page.sql))
+        .bind(history_id.as_str())
+        .bind(page.after)
+        .bind(page.through)
+        .bind(stored_number(cut.event_number))
+        .bind(i64::from(page.limit))
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
     rows.into_iter().map(|row| item_row(codec, &row)).collect()
 }
 
@@ -89,22 +138,13 @@ pub(crate) async fn item_as_of(
     item_id: &str,
     as_of: u64,
 ) -> Result<Option<ItemAsOf>, SessionLogStoreError> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT items.place, events.event_number, events.format_version, events.encoding, \
-                events.event_kind, events.request_id, events.body \
-         FROM session_items AS items \
-         JOIN session_events AS events \
-           ON events.history_id = items.history_id AND events.item_id = items.item_id \
-         WHERE items.history_id = ? AND items.item_id = ? \
-           AND events.event_number <= ? AND events.event_kind IN {ITEM_EVENT_KINDS} \
-         ORDER BY events.event_number DESC LIMIT 1"
-    )))
-    .bind(history_id.as_str())
-    .bind(item_id)
-    .bind(stored_number(as_of))
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(SessionLogStoreError::from_sqlx)?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(item_statement()))
+        .bind(history_id.as_str())
+        .bind(item_id)
+        .bind(stored_number(as_of))
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
     row.map(|row| item_row(codec, &row)).transpose()
 }
 
