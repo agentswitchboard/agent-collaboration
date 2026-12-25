@@ -127,6 +127,7 @@ pub(crate) struct CommandCore {
     pub(crate) outputs: AgentOutputCorrelation,
     /// The room every open stage holds (R60, M19).
     pub(crate) stage_reservations: StageReservations,
+    pub(crate) last_skipped_titles: Mutex<switchboard_session_log::SkippedTitles>,
     owners: Mutex<BTreeMap<SessionLogKey, Arc<tokio::sync::Mutex<OwnerState>>>>,
 }
 
@@ -177,6 +178,7 @@ impl CommandCore {
             ids: SessionLogIdMint::new(),
             outputs: AgentOutputCorrelation::default(),
             stage_reservations: StageReservations::default(),
+            last_skipped_titles: Mutex::default(),
             owners: Mutex::default(),
         }
     }

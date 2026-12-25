@@ -166,7 +166,10 @@ where
         connection: &ValidatedMachineConnection,
         request: EndedSessionsSince,
         budget_bytes: usize,
-    ) -> Result<SessionCallOutcome<EndedSessionsPage>, SessionServiceError> {
+    ) -> Result<
+        SessionCallOutcome<(EndedSessionsPage, fleet_runtime_ports::SkippedStoredRows)>,
+        SessionServiceError,
+    > {
         if self.repository.tx.organization_id() != connection.organization_id() {
             return Ok(SessionCallOutcome::Revoked);
         }
@@ -178,13 +181,13 @@ where
             return Ok(SessionCallOutcome::Revoked);
         }
         let page_len = usize::from(request.limit.get());
-        let mut endings = self
+        let (mut endings, skipped) = self
             .repository
             .ended_since(
                 &caller.machine_id,
                 &request.since,
                 request.after.as_ref(),
-                i64::from(request.limit.get()) + 1,
+                u16::from(request.limit.get()) + 1,
             )
             .await?;
         let more = endings.len() > page_len;
@@ -200,8 +203,9 @@ where
                 })
             })
             .collect::<Result<Vec<_>, SessionServiceError>>()?;
-        Ok(SessionCallOutcome::Answered(
+        Ok(SessionCallOutcome::Answered((
             EndedSessionsPage::within_budget(sessions, more, budget_bytes),
-        ))
+            skipped,
+        )))
     }
 }

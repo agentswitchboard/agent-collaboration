@@ -13,7 +13,7 @@ mod time_and_ids;
 mod workspace_stores;
 
 pub use central_engine_model::{DueEntry, DueListKind, DueListQuery, DueRow, EngineTime};
-pub use central_observer::Observer;
+pub use central_observer::{Observer, SkippedStoredRows, log_safe_identifier};
 pub use central_store::CentralStore;
 pub use hmac_sha512::{
     EmptyHmacKey, HMAC_SHA512_TAG_BYTES, HmacFailure, HmacSha512, HmacSha512KeyMaterial,

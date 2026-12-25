@@ -118,10 +118,25 @@ impl CommandCore {
 
     /// Publishes every title Central's list does not yet match.
     pub(crate) async fn publish_pending_titles(&self) {
-        let Ok(titles) = self.writer.unpublished_titles().await else {
+        let Ok(batch) = self.writer.unpublished_titles().await else {
             return;
         };
-        for title in titles {
+        let skipped = batch.skipped;
+        let previous = std::mem::replace(
+            &mut *self
+                .last_skipped_titles
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            skipped,
+        );
+        if skipped != previous && skipped != Default::default() {
+            tracing::warn!(
+                invalid = skipped.invalid,
+                unreadable = skipped.unreadable,
+                "Skipped session titles during publication"
+            );
+        }
+        for title in batch.titles {
             self.publish_title(&title.session_key).await;
         }
     }

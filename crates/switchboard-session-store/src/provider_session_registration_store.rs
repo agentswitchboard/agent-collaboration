@@ -292,24 +292,42 @@ impl ProviderOperationStore {
         )
         .fetch_all(&mut self.connection)
         .await?;
-        rows.into_iter()
-            .map(|row| {
-                let target = decode_provider_target(
-                    row.target_service_id,
-                    row.target_endpoint_id,
-                    row.target_session_id,
-                )?;
-                let state = StoredProviderRegistration {
-                    registration_phase: row.registration_phase,
-                    registration_attachment_json: row.registration_attachment_json,
-                    registration_launch_json: row.registration_launch_json,
-                    central_session_id: row.central_session_id,
-                    central_settlement_json: row.central_settlement_json,
+        let mut registrations = Vec::with_capacity(rows.len());
+        let mut skipped = std::collections::BTreeSet::new();
+        let mut programs = std::collections::BTreeSet::new();
+        for row in rows {
+            let stored = StoredProviderRegistration {
+                registration_phase: row.registration_phase,
+                registration_attachment_json: row.registration_attachment_json,
+                registration_launch_json: row.registration_launch_json,
+                central_session_id: row.central_session_id,
+                central_settlement_json: row.central_settlement_json,
+            };
+            let result = decode_provider_target(
+                row.target_service_id,
+                row.target_endpoint_id.clone(),
+                row.target_session_id.clone(),
+            )
+            .and_then(|target| stored.decode(&target).map(|state| (target, state)));
+            match result {
+                Ok(registration) => registrations.push(registration),
+                Err(
+                    ProviderOperationStoreError::InvalidRecord
+                    | ProviderOperationStoreError::InvalidIdentity,
+                ) => {
+                    programs.insert(row.target_endpoint_id);
+                    skipped.insert(row.target_session_id);
                 }
-                .decode(&target)?;
-                Ok((target, state))
-            })
-            .collect()
+                Err(error) => return Err(error),
+            }
+        }
+        // Sweeps revisit the same rows. Compare the full set, including IDs beyond the sample.
+        if skipped != self.reported_unreadable_registrations {
+            let skipped_ids = skipped.iter().take(20).collect::<Vec<_>>();
+            tracing::error!(agent_program = ?programs, count = skipped.len(), ?skipped_ids, "unreadable provider registrations changed");
+            self.reported_unreadable_registrations = skipped;
+        }
+        Ok(registrations)
     }
     pub async fn record_provider_launch(
         &mut self,
