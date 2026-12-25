@@ -17,10 +17,12 @@ pub(super) enum Agent {
     /// Serves sessions; every prompt reports a rejected five-hour limit that
     /// resets at `RATE_LIMIT_RESET_SECONDS`.
     RejectsUsage,
+    HoldsUsageReport,
 }
 
 /// The reset the usage agent reports: 201 s, 200.9 s after the fixture clock's start.
 const RATE_LIMIT_RESET_SECONDS: i64 = 201;
+const HELD_REPORT: &str = "held-usage-report";
 
 /// A Host's directories and clock, which outlive any one run of it.
 pub(super) struct HostHome {
@@ -98,6 +100,13 @@ fn recording_agent(root: &Path, agent: Agent) -> PathBuf {
         Agent::RejectsUsage => (
             "claude-usage-agent.ts",
             serde_json::json!({ "resetsAt": RATE_LIMIT_RESET_SECONDS }),
+        ),
+        Agent::HoldsUsageReport => (
+            "claude-usage-agent.ts",
+            serde_json::json!({
+                "resetsAt": RATE_LIMIT_RESET_SECONDS,
+                "holdReport": root.join(HELD_REPORT),
+            }),
         ),
     };
     node_test_fixture::write_node_fixture(&fixture, program, &configuration).unwrap();
@@ -626,6 +635,59 @@ pub(super) async fn wait_until_blocked(
         tokio::task::yield_now().await;
     }
     false
+}
+
+#[tokio::test]
+async fn a_rate_limit_report_held_past_ten_thousand_yields_still_blocks_the_profile() {
+    let profile = claude_profile(3, owner());
+    let boot = boot(
+        true,
+        std::slice::from_ref(&profile),
+        Some(owner()),
+        Agent::HoldsUsageReport,
+    )
+    .await;
+    let accounts = boot.runtime.harness_accounts().unwrap();
+    let (target, session) = create_claude_session(&boot).await;
+    let receipt = boot.root.join(HELD_REPORT);
+    let blocked = || {
+        accounts
+            .controller()
+            .quota_health(profile.profile_id)
+            .unwrap()
+            .is_some_and(|health| health.ordinary_usage_allowed == Some(false))
+    };
+
+    // The prompt itself waits for the worker's reply. Drive it alongside the release.
+    let ((), blocked_at_return) = tokio::join!(prompt_claude(&boot, &target), async {
+        eprintln!("waiting for the worker to hold the rate-limit report");
+        while !receipt.exists() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(turns_under(&boot, &profile), [session.session_id.as_str()]);
+        // Poll the waiter first on every turn. The old helper returns before
+        // release on the poll that finishes the last yield. Snapshot it there.
+        let (observed, ()) = tokio::join!(
+            biased;
+            async {
+                wait_until_blocked(accounts, profile.profile_id).await;
+                blocked()
+            },
+            async {
+                for _ in 0..10_000 {
+                    tokio::task::yield_now().await;
+                }
+                assert!(!blocked(), "the held report reached the controller early");
+                node_test_fixture::release_fixture(&receipt, ".release").unwrap();
+            }
+        );
+        observed
+    });
+    boot.runtime.shutdown().await.unwrap();
+    assert!(
+        blocked_at_return,
+        "the wait ended before the worker's rate-limit report reached the controller"
+    );
 }
 
 /// Ordinary creates pick the worker by account: after a live rejection on the
