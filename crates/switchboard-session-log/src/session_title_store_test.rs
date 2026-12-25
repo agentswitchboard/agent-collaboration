@@ -157,13 +157,13 @@ async fn reading_the_titles_owed_to_central_costs_the_same_however_many_are_sett
 
         // Act: nothing owed, then one rename owed.
         let steps = count_vm_steps(&mut store).await;
-        let none_owed = store.unpublished_titles().await.expect("none owed");
+        let none_owed = store.unpublished_titles().await.expect("none owed").titles;
         let none_owed_steps = steps.load(Ordering::Relaxed);
         stop_counting_vm_steps(&mut store).await;
         rename(&mut store, &key).await;
         let renamed = store.latest_title(&key).await.expect("rename");
         let steps = count_vm_steps(&mut store).await;
-        let one_owed = store.unpublished_titles().await.expect("one owed");
+        let one_owed = store.unpublished_titles().await.expect("one owed").titles;
         let one_owed_steps = steps.load(Ordering::Relaxed);
         stop_counting_vm_steps(&mut store).await;
 
@@ -232,6 +232,7 @@ async fn a_damaged_title_row_is_refused() {
         .execute(store.connection.get().await.expect("writer connection"))
         .await
         .expect("damage");
+    insert_other_renamed_sessions(&mut store, 1).await;
 
     // Act
     let one = store.latest_title(&key).await;
@@ -242,10 +243,11 @@ async fn a_damaged_title_row_is_refused() {
         matches!(one, Err(SessionLogStoreError::Store { .. })),
         "{one:?}"
     );
-    assert!(
-        matches!(owed, Err(SessionLogStoreError::Store { .. })),
-        "{owed:?}"
-    );
+    let batch = owed.expect("the good title survives");
+    assert_eq!(batch.skipped.unreadable, 1);
+    assert_eq!(batch.skipped.invalid, 0);
+    assert_eq!(batch.titles.len(), 1);
+    assert_eq!(batch.titles[0].title, "Other title 1");
 }
 
 /// Writes `title` over the log's one stored title, as no rename could.
@@ -258,11 +260,9 @@ async fn overwrite_stored_title(store: &mut SessionLogStore, title: &str) {
     assert_eq!(changed.rows_affected(), 1);
 }
 
-/// Wrong behavior rejected: a stored title Central could never take is read as a person's title,
-/// which then outranks every provider title and is offered to Central for ever; or the longest
-/// title Central takes is refused.
+/// The local title and Central's publication limit are independent.
 #[tokio::test]
-async fn a_stored_title_is_read_only_when_central_could_take_it() {
+async fn legacy_titles_stay_local_and_the_longest_valid_title_is_publishable() {
     // Arrange
     let (_folder, mut store, key) = store_with_session("renamed").await;
     rename(&mut store, &key).await;
@@ -275,13 +275,14 @@ async fn a_stored_title_is_read_only_when_central_could_take_it() {
     let owed = store.unpublished_titles().await.expect("longest title");
     assert_eq!(one.map(|title| title.title), Some(longest.clone()));
     assert_eq!(
-        owed.into_iter()
+        owed.titles
+            .into_iter()
             .map(|title| title.title)
             .collect::<Vec<_>>(),
         [longest]
     );
 
-    // Act and assert: every title outside the rule is refused by both reads.
+    // Act and assert: every title outside the rule remains local.
     for refused in [
         String::new(),
         "a".repeat(1_025),
@@ -290,17 +291,16 @@ async fn a_stored_title_is_read_only_when_central_could_take_it() {
         "Before\0after".to_owned(),
     ] {
         overwrite_stored_title(&mut store, &refused).await;
-        let one = store.latest_title(&key).await;
-        let owed = store.unpublished_titles().await;
-        assert!(
-            matches!(one, Err(SessionLogStoreError::InvalidRow("title"))),
-            "{} bytes: {one:?}",
-            refused.len()
-        );
-        assert!(
-            matches!(owed, Err(SessionLogStoreError::InvalidRow("title"))),
-            "{} bytes: {owed:?}",
-            refused.len()
-        );
+        let one = store
+            .latest_title(&key)
+            .await
+            .expect("read")
+            .expect("local");
+        assert_eq!(one.title, refused);
+        assert!(!one.needs_publish());
+        let batch = store.unpublished_titles().await.expect("batch");
+        assert!(batch.titles.is_empty());
+        assert_eq!(batch.skipped.invalid, 1);
+        assert_eq!(batch.skipped.unreadable, 0);
     }
 }

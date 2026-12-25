@@ -30,13 +30,18 @@ pub(super) fn claim_maintenance_cleanup_utc_day(
     now_unix_seconds: u64,
 ) -> bool {
     const SECONDS_PER_DAY: u64 = 86_400;
-    const NO_CLEANUP_ATTEMPT_UTC_DAY: u64 = u64::MAX;
-    let current_utc_day = now_unix_seconds / SECONDS_PER_DAY;
-    last_attempted_utc_day
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |last_attempted_day| {
-            (last_attempted_day == NO_CLEANUP_ATTEMPT_UTC_DAY
-                || current_utc_day > last_attempted_day)
-                .then_some(current_utc_day)
+    claim_maintenance_period(last_attempted_utc_day, now_unix_seconds, SECONDS_PER_DAY)
+}
+
+pub(super) fn claim_maintenance_period(
+    last_attempted_period: &AtomicU64,
+    now_unix_seconds: u64,
+    period_seconds: u64,
+) -> bool {
+    let current_period = now_unix_seconds / period_seconds;
+    last_attempted_period
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |last| {
+            (last == u64::MAX || current_period > last).then_some(current_period)
         })
         .is_ok()
 }

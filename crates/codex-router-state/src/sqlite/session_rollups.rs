@@ -3,6 +3,62 @@ use super::{
     AccountId, ActiveSessionEventKind, ActiveSessionRollup, AsyncSqliteStateStore, BTreeMap, Row,
     SqliteRow, StateStoreError, i64_to_u32, i64_to_u64, sqlx_error, u32_to_i64, u64_to_i64,
 };
+
+// Seek recent events per existing account. The rollup INSERT also requires that account.
+const ENDED_SESSION_INTERVALS: &str = "
+SELECT account_id, event_kind, session_started_unix_seconds,
+       COALESCE(session_ended_unix_seconds, event_unix_seconds) AS ended_unix_seconds
+  FROM active_session_events INDEXED BY active_session_events_route_lookup
+ WHERE route_band = ?1
+   AND account_id IN (SELECT account_id FROM accounts)
+   AND event_unix_seconds > ?3
+   AND event_kind IN ('released', 'retired', 'stale_purged')
+   AND session_started_unix_seconds < ?2
+   AND COALESCE(session_ended_unix_seconds, event_unix_seconds) > ?3
+ ORDER BY session_started_unix_seconds, id";
+
+// CROSS JOIN keeps leases first for reservation probes. The start index limits the
+// unleased branch to history older than retention, where compaction removes finished pairs.
+const OPEN_SESSION_INTERVALS: &str = "
+SELECT acquired.account_id, acquired.session_started_unix_seconds, acquired.id
+  FROM active_client_leases lease
+ CROSS JOIN active_session_events acquired INDEXED BY active_session_events_reservation_terminal_lookup
+    ON acquired.route_band = lease.route_band
+   AND acquired.process_run_id = lease.process_run_id
+   AND acquired.reservation_id = lease.reservation_id
+ WHERE lease.route_band = ?1
+   AND acquired.event_kind = 'acquired'
+   AND acquired.session_started_unix_seconds < ?2
+   AND NOT EXISTS (
+       SELECT 1 FROM active_session_events terminal
+        WHERE terminal.route_band = acquired.route_band
+          AND terminal.process_run_id = acquired.process_run_id
+          AND terminal.reservation_id = acquired.reservation_id
+          AND terminal.event_kind IN ('released', 'retired', 'stale_purged')
+          AND terminal.event_unix_seconds >= acquired.event_unix_seconds
+   )
+ UNION ALL
+SELECT acquired.account_id, acquired.session_started_unix_seconds, acquired.id
+  FROM active_session_events acquired INDEXED BY active_session_events_terminal_interval_lookup
+ WHERE acquired.route_band = ?1
+   AND acquired.event_kind = 'acquired'
+   AND acquired.session_started_unix_seconds < MIN(?2, ?3)
+   AND NOT EXISTS (
+       SELECT 1 FROM active_client_leases lease
+        WHERE lease.route_band = acquired.route_band
+          AND lease.process_run_id = acquired.process_run_id
+          AND lease.reservation_id = acquired.reservation_id
+   )
+   AND NOT EXISTS (
+       SELECT 1 FROM active_session_events terminal
+        WHERE terminal.route_band = acquired.route_band
+          AND terminal.process_run_id = acquired.process_run_id
+          AND terminal.reservation_id = acquired.reservation_id
+          AND terminal.event_kind IN ('released', 'retired', 'stale_purged')
+          AND terminal.event_unix_seconds >= acquired.event_unix_seconds
+   )
+ ORDER BY session_started_unix_seconds, id";
+
 impl AsyncSqliteStateStore {
     async fn active_session_intervals_for_route_band(
         &self,
@@ -10,26 +66,17 @@ impl AsyncSqliteStateStore {
         interval_start_unix_seconds: u64,
         interval_end_unix_seconds: u64,
     ) -> Result<Vec<ActiveSessionInterval>, StateStoreError> {
-        let terminal_rows = sqlx::query(
-            "SELECT account_id, event_kind, session_started_unix_seconds,
-                    COALESCE(session_ended_unix_seconds, event_unix_seconds)
-               FROM active_session_events
-              WHERE route_band = ?1
-                AND event_kind IN ('released', 'retired', 'stale_purged')
-                AND session_started_unix_seconds < ?2
-                AND COALESCE(session_ended_unix_seconds, event_unix_seconds) > ?3
-              ORDER BY session_started_unix_seconds, id",
-        )
-        .bind(route_band)
-        .bind(u64_to_i64(interval_end_unix_seconds)?)
-        .bind(u64_to_i64(interval_start_unix_seconds)?)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(sqlx_error)?;
+        let terminal_rows = sqlx::query(ENDED_SESSION_INTERVALS)
+            .bind(route_band)
+            .bind(u64_to_i64(interval_end_unix_seconds)?)
+            .bind(u64_to_i64(interval_start_unix_seconds)?)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(sqlx_error)?;
 
         let mut intervals = Vec::with_capacity(terminal_rows.len());
         for row in terminal_rows {
-            let account_id_value = row.get::<String, _>(0);
+            let account_id_value = row.get::<String, _>("account_id");
             let account_id = AccountId::new(account_id_value.clone()).map_err(|_| {
                 StateStoreError::CorruptAccount {
                     account_id: account_id_value.clone(),
@@ -39,45 +86,34 @@ impl AsyncSqliteStateStore {
             intervals.push(ActiveSessionInterval {
                 account_id,
                 start_unix_seconds: i64_to_u64(
-                    row.get::<i64, _>(2),
+                    row.get::<i64, _>("session_started_unix_seconds"),
                     &account_id_value,
                     "session_started_unix_seconds",
                 )?,
                 end_unix_seconds: i64_to_u64(
-                    row.get::<i64, _>(3),
+                    row.get::<i64, _>("ended_unix_seconds"),
                     &account_id_value,
                     "session_ended_unix_seconds",
                 )?,
-                terminal_event_kind: Some(ActiveSessionEventKind::parse(&row.get::<String, _>(1))?),
+                terminal_event_kind: Some(ActiveSessionEventKind::parse(
+                    &row.get::<String, _>("event_kind"),
+                )?),
             });
         }
 
-        let open_rows = sqlx::query(
-            "SELECT acquired.account_id, acquired.session_started_unix_seconds
-               FROM active_session_events acquired
-              WHERE acquired.route_band = ?1
-                AND acquired.event_kind = 'acquired'
-                AND acquired.session_started_unix_seconds < ?2
-                AND NOT EXISTS (
-                    SELECT 1
-                      FROM active_session_events terminal
-                     WHERE terminal.route_band = acquired.route_band
-                       AND terminal.process_run_id = acquired.process_run_id
-                       AND terminal.reservation_id = acquired.reservation_id
-                       AND terminal.event_kind IN ('released', 'retired', 'stale_purged')
-                       AND terminal.event_unix_seconds >= acquired.event_unix_seconds
-                )
-              ORDER BY acquired.session_started_unix_seconds, acquired.id",
-        )
-        .bind(route_band)
-        .bind(u64_to_i64(interval_end_unix_seconds)?)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(sqlx_error)?;
+        let open_rows = sqlx::query(OPEN_SESSION_INTERVALS)
+            .bind(route_band)
+            .bind(u64_to_i64(interval_end_unix_seconds)?)
+            .bind(u64_to_i64(interval_start_unix_seconds.saturating_sub(
+                super::ACTIVE_SESSION_EVENT_RETENTION_SECONDS,
+            ))?)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(sqlx_error)?;
 
         intervals.reserve(open_rows.len());
         for row in open_rows {
-            let account_id_value = row.get::<String, _>(0);
+            let account_id_value = row.get::<String, _>("account_id");
             let account_id = AccountId::new(account_id_value.clone()).map_err(|_| {
                 StateStoreError::CorruptAccount {
                     account_id: account_id_value.clone(),
@@ -87,7 +123,7 @@ impl AsyncSqliteStateStore {
             intervals.push(ActiveSessionInterval {
                 account_id,
                 start_unix_seconds: i64_to_u64(
-                    row.get::<i64, _>(1),
+                    row.get::<i64, _>("session_started_unix_seconds"),
                     &account_id_value,
                     "session_started_unix_seconds",
                 )?,
@@ -126,6 +162,24 @@ impl AsyncSqliteStateStore {
             bucket_seconds,
         );
 
+        self.replace_active_session_rollups(
+            route_band,
+            interval_start_unix_seconds,
+            interval_end_unix_seconds,
+            bucket_seconds,
+            rollups,
+        )
+        .await
+    }
+
+    async fn replace_active_session_rollups(
+        &self,
+        route_band: &str,
+        interval_start_unix_seconds: u64,
+        interval_end_unix_seconds: u64,
+        bucket_seconds: u64,
+        rollups: Vec<ActiveSessionRollup>,
+    ) -> Result<(), StateStoreError> {
         let delete_start = interval_start_unix_seconds
             .saturating_sub(interval_start_unix_seconds % bucket_seconds);
         let delete_end = interval_end_unix_seconds.div_ceil(bucket_seconds) * bucket_seconds;
@@ -393,3 +447,7 @@ fn max_concurrent_sessions(segments: &[(u64, u64)]) -> u32 {
 
     u32::try_from(maximum).unwrap_or_default()
 }
+
+#[cfg(test)]
+#[path = "session_rollups_test.rs"]
+mod tests;

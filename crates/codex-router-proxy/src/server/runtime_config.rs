@@ -1,3 +1,4 @@
+use super::runtime_lifecycle::claim_maintenance_period;
 use crate::maintenance_actor::{
     active_session_rollup_retention_cutoff, previous_response_affinity_owner_retention_cutoff,
     session_account_affinity_retention_cutoff,
@@ -252,6 +253,7 @@ pub struct LoopbackRouterRuntime {
     pub(super) route_band_queue_health: RouteBandQueueHealth,
     pub(super) db_write_actor: DbWriteActor,
     pub(super) maintenance_actor: MaintenanceActor,
+    last_session_history_cleanup_period: AtomicU64,
     pub(super) last_session_affinity_cleanup_utc_day: AtomicU64,
     pub(super) last_response_affinity_owner_cleanup_utc_day: Arc<AtomicU64>,
     pub(super) fixed_now_unix_seconds: Option<u64>,
@@ -459,6 +461,7 @@ impl LoopbackRouterRuntime {
             route_band_queue_health,
             db_write_actor,
             maintenance_actor,
+            last_session_history_cleanup_period: AtomicU64::new(u64::MAX),
             last_session_affinity_cleanup_utc_day: AtomicU64::new(u64::MAX),
             last_response_affinity_owner_cleanup_utc_day,
             credential_factory,
@@ -742,8 +745,6 @@ impl LoopbackRouterRuntime {
     }
 
     pub(super) fn enqueue_runtime_maintenance_hints(&self, now_unix_seconds: u64) {
-        const ROLLUP_BUCKET_SECONDS: u64 = 300;
-        const ACTIVE_CLIENT_STALE_AFTER_SECONDS: u64 = 600;
         if claim_maintenance_cleanup_utc_day(
             &self.last_session_affinity_cleanup_utc_day,
             now_unix_seconds,
@@ -770,46 +771,61 @@ impl LoopbackRouterRuntime {
             );
         }
 
-        let interval_start_unix_seconds =
-            now_unix_seconds.saturating_sub(now_unix_seconds % ROLLUP_BUCKET_SECONDS);
-        let interval_end_unix_seconds = interval_start_unix_seconds + ROLLUP_BUCKET_SECONDS;
-        for route_band in [
-            RouteBand::Responses,
-            RouteBand::ResponsesCompact,
-            RouteBand::Models,
-            RouteBand::MemoriesTraceSummarize,
-        ] {
-            let _cleanup_result =
-                self.maintenance_actor
-                    .try_enqueue(MaintenanceHint::CleanupStaleActiveClients {
-                        route_band,
-                        stale_before_unix_seconds: now_unix_seconds
-                            .saturating_sub(ACTIVE_CLIENT_STALE_AFTER_SECONDS),
-                    });
-            let _rollup_result =
-                self.maintenance_actor
-                    .try_enqueue(MaintenanceHint::RefreshActiveSessionRollups {
-                        route_band,
-                        interval_start_unix_seconds,
-                        interval_end_unix_seconds,
-                        bucket_seconds: ROLLUP_BUCKET_SECONDS,
-                    });
-            let _retention_result =
-                self.maintenance_actor
-                    .try_enqueue(MaintenanceHint::ApplyActiveSessionRetention {
-                        route_band,
-                        retain_after_unix_seconds: active_session_rollup_retention_cutoff(
-                            now_unix_seconds,
-                        ),
-                    });
-            let _compaction_result =
-                self.maintenance_actor
-                    .try_enqueue(MaintenanceHint::CompactActiveSessionHistory {
-                        route_band,
-                        compact_before_unix_seconds: active_session_event_compaction_before(
-                            now_unix_seconds,
-                        ),
-                    });
+        offer_session_maintenance(
+            &self.last_session_history_cleanup_period,
+            now_unix_seconds,
+            |hint| {
+                let _result = self.maintenance_actor.try_enqueue(hint);
+            },
+        );
+    }
+}
+
+fn offer_session_maintenance(
+    last_cleanup_period: &AtomicU64,
+    now_unix_seconds: u64,
+    mut offer: impl FnMut(MaintenanceHint),
+) {
+    const ROLLUP_BUCKET_SECONDS: u64 = 300;
+    const ACTIVE_CLIENT_STALE_AFTER_SECONDS: u64 = 600;
+    // Claim before offering, so even a full queue waits for the next bucket.
+    let cleanup_due =
+        claim_maintenance_period(last_cleanup_period, now_unix_seconds, ROLLUP_BUCKET_SECONDS);
+    let interval_start_unix_seconds =
+        now_unix_seconds.saturating_sub(now_unix_seconds % ROLLUP_BUCKET_SECONDS);
+    let interval_end_unix_seconds = interval_start_unix_seconds + ROLLUP_BUCKET_SECONDS;
+    for route_band in [
+        RouteBand::Responses,
+        RouteBand::ResponsesCompact,
+        RouteBand::Models,
+        RouteBand::MemoriesTraceSummarize,
+    ] {
+        offer(MaintenanceHint::CleanupStaleActiveClients {
+            route_band,
+            stale_before_unix_seconds: now_unix_seconds
+                .saturating_sub(ACTIVE_CLIENT_STALE_AFTER_SECONDS),
+        });
+        offer(MaintenanceHint::RefreshActiveSessionRollups {
+            route_band,
+            interval_start_unix_seconds,
+            interval_end_unix_seconds,
+            bucket_seconds: ROLLUP_BUCKET_SECONDS,
+        });
+        if cleanup_due {
+            offer(MaintenanceHint::ApplyActiveSessionRetention {
+                route_band,
+                retain_after_unix_seconds: active_session_rollup_retention_cutoff(now_unix_seconds),
+            });
+            offer(MaintenanceHint::CompactActiveSessionHistory {
+                route_band,
+                compact_before_unix_seconds: active_session_event_compaction_before(
+                    now_unix_seconds,
+                ),
+            });
         }
     }
 }
+
+#[cfg(test)]
+#[path = "runtime_config_test.rs"]
+mod tests;

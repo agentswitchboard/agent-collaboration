@@ -450,11 +450,10 @@ async fn a_rename_central_could_never_take_is_refused_and_central_keeps_the_earl
     session.fixture.close().await;
 }
 
-/// Wrong behavior rejected: a stored title Central could never take counts as a person's title or
-/// as none, so the provider's title is dropped or sent; or the person's next rename cannot
-/// replace it.
+/// A pre-limit rename still belongs to the person. The producer can discard
+/// a provider suggestion immediately, even before a replacement rename.
 #[tokio::test]
-async fn a_stored_title_central_could_never_take_holds_provider_titles_until_the_next_rename() {
+async fn a_legacy_rename_displaces_provider_titles_after_restart() {
     // Arrange
     let session = FencedSession::start(
         "router-title-fence-untakeable",
@@ -493,12 +492,13 @@ async fn a_stored_title_central_could_never_take_holds_provider_titles_until_the
         .await;
         let producer = title_producer(&restarted.supervisor);
 
-        // Act 1: the harness names the session while its stored title cannot be read.
-        producer
-            .observe_provider_title(&session.target, Some(PROVIDER_TITLE))
-            .unwrap();
-        scheduler_turns(HELD_TITLE_TURNS).await;
-        let held = producer.has_title_lane(&session.target);
+        session.provider_names(&restarted, PROVIDER_TITLE).await;
+        let board =
+            collaboration_protocol::ProviderIdentity::session_to_board(&session.target).unwrap();
+        let key = switchboard_session_events::session_log_key(&board);
+        let local = restarted.writer.latest_title(&key).await.unwrap().unwrap();
+        assert_eq!(local.title, untakeable);
+        assert!(!local.needs_publish());
         let while_untakeable = session.title_at_central().await;
 
         // Act 2: the person renames it again.
@@ -508,7 +508,6 @@ async fn a_stored_title_central_could_never_take_holds_provider_titles_until_the
         restarted.stop().await;
 
         // Assert
-        assert!(held, "the title is kept until the stored one can be read");
         assert_eq!(while_untakeable, central_title);
         central_title = stored(renamed, number);
         assert_eq!(after_rename, central_title);

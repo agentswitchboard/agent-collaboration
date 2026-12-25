@@ -4,7 +4,7 @@ use crate::{
     save_book::{SaveBook, SaveKey, SaveMark},
     save_machine::{GiveUpReason, SaveRefusal},
 };
-use router_clock::{ClockInstant, RuntimeClock};
+use router_clock::RuntimeClock;
 use std::{
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -133,24 +133,8 @@ impl SessionSaves {
     }
 
     pub(crate) fn take(self: &Arc<Self>, definite: bool) -> BatchSave {
-        self.take_and_monitor(definite, None)
-    }
-
-    pub(crate) fn take_after_rollback(self: &Arc<Self>, started: ClockInstant) -> BatchSave {
-        self.take_and_monitor(true, Some(started))
-    }
-
-    fn take_and_monitor(
-        self: &Arc<Self>,
-        definite: bool,
-        original: Option<ClockInstant>,
-    ) -> BatchSave {
         let mut state = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
-        let started = original.unwrap_or_else(|| self.clock.monotonic_now());
-        // A rollback can restore a batch older than the monitor's current deadline.
-        let earlier = original.is_some()
-            && state.monitoring
-            && state.book.oldest().is_some_and(|oldest| started < oldest);
+        let started = self.clock.monotonic_now();
         let key = if definite {
             state.book.take(started)
         } else {
@@ -167,8 +151,6 @@ impl SessionSaves {
             tokio::spawn(async move {
                 saves.monitor().await;
             });
-        } else if earlier {
-            self.settled.notify_waiters();
         }
         batch
     }

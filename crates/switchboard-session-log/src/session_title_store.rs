@@ -29,14 +29,28 @@ pub struct StoredTitle {
 }
 
 impl StoredTitle {
-    /// Whether Central's list still needs this title.
+    /// Older Routers saved local renames that Central can never accept.
+    /// Keep those names locally without retrying them on every pass.
     #[must_use]
     pub fn needs_publish(&self) -> bool {
         self.central_published_event_number != Some(self.title_event_number)
+            && validate_session_title(&self.title).is_ok()
     }
 }
 
-/// Every title Central's list does not match ([`StoredTitle::needs_publish`]). The filter repeats the predicate of the partial
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SkippedTitles {
+    pub invalid: usize,
+    pub unreadable: usize,
+}
+
+#[derive(Debug, Default)]
+pub struct UnpublishedTitles {
+    pub titles: Vec<StoredTitle>,
+    pub skipped: SkippedTitles,
+}
+
+/// Candidate rows. The filter repeats the predicate of the partial
 /// index `idx_session_titles_unpublished`, so settled titles are never visited.
 const UNPUBLISHED_TITLES: &str = "\
     SELECT headers.session_key, titles.title, titles.title_event_number, \
@@ -47,8 +61,7 @@ const UNPUBLISHED_TITLES: &str = "\
        OR titles.central_published_event_number != titles.title_event_number \
     ORDER BY titles.title_row_id";
 
-/// Reads one title row by column name; a column that does not hold its type, or a title Central
-/// could never take, is refused.
+/// Read the local rename even when it predates Central's title limit.
 fn stored_title(row: &SqliteRow) -> Result<StoredTitle, SessionLogStoreError> {
     let session_key: String = row
         .try_get("session_key")
@@ -56,7 +69,6 @@ fn stored_title(row: &SqliteRow) -> Result<StoredTitle, SessionLogStoreError> {
     let title: String = row
         .try_get("title")
         .map_err(SessionLogStoreError::from_sqlx)?;
-    validate_session_title(&title)?;
     let title_event_number = row
         .try_get("title_event_number")
         .map_err(SessionLogStoreError::from_sqlx)?;
@@ -96,15 +108,21 @@ impl SessionLogStore {
         .transpose()
     }
 
-    /// Every title Central's list does not yet match, for the retried publish (R75).
-    pub async fn unpublished_titles(&mut self) -> Result<Vec<StoredTitle>, SessionLogStoreError> {
-        sqlx::query(UNPUBLISHED_TITLES)
+    /// Return publishable renames and count the rows skipped on this pass.
+    pub async fn unpublished_titles(&mut self) -> Result<UnpublishedTitles, SessionLogStoreError> {
+        let rows = sqlx::query(UNPUBLISHED_TITLES)
             .fetch_all(self.connection.get().await?)
             .await
-            .map_err(SessionLogStoreError::from_sqlx)?
-            .iter()
-            .map(stored_title)
-            .collect()
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        let mut batch = UnpublishedTitles::default();
+        for row in &rows {
+            match stored_title(row) {
+                Ok(title) if title.needs_publish() => batch.titles.push(title),
+                Ok(_) => batch.skipped.invalid += 1,
+                Err(_) => batch.skipped.unreadable += 1,
+            }
+        }
+        Ok(batch)
     }
 
     /// Records that Central's list matches the title event `title_event_number`.

@@ -2,7 +2,8 @@ import * as z from "zod/mini";
 import type { SessionCreationPreparationResult } from "./model-metadata.ts";
 
 const recordSchema = z.record(z.string(), z.unknown());
-const environmentSchema = z.record(z.string(), z.optional(z.string()));
+const environmentValueSchema = z.optional(z.string());
+const environmentSchema = z.record(z.string(), environmentValueSchema);
 const hostRouteSchema = z.object({
   baseUrl: z.url().check(
     z.refine((value) => {
@@ -135,9 +136,15 @@ export function prepareClaudeRoute({
     CLAUDE_CODE_OAUTH_TOKEN: "",
     ANTHROPIC_CUSTOM_HEADERS: "",
   };
+  // A TTL in the settings file would override the user's own Claude settings.
+  const promptCacheTtl =
+    environment.CLAUDE_CODE_PROMPT_CACHE_TTL ??
+    environmentValueSchema.parse(process.env.CLAUDE_CODE_PROMPT_CACHE_TTL) ??
+    "1h";
   let serializedSettings: string;
   try {
     serializedSettings = JSON.stringify({
+      idleCompaction: false,
       ...settings,
       apiKeyHelper: "",
       env: { ...settingsEnvironment, ...routeEnvironment },
@@ -158,7 +165,11 @@ export function prepareClaudeRoute({
           ...claude,
           options: {
             ...options,
-            env: { ...environment, ...routeEnvironment },
+            env: {
+              ...environment,
+              ...routeEnvironment,
+              CLAUDE_CODE_PROMPT_CACHE_TTL: promptCacheTtl,
+            },
             settings: settingsPath,
           },
         },

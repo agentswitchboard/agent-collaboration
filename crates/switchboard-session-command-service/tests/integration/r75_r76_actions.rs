@@ -109,6 +109,7 @@ async fn a_refused_publish_never_fails_the_rename_and_is_retried_until_central_m
             .unpublished_titles()
             .await
             .expect("titles")
+            .titles
             .is_empty()
     );
     rig.service.publish_pending_titles().await;

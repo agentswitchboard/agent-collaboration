@@ -143,49 +143,6 @@ fn fixed_id(index: u64) -> Uuid {
     ))
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn rollback_save_reports_its_original_age_once_without_another_book_change() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(SESSION_LOG_FILE_NAME);
-    let session: SessionRef = serde_json::from_value(serde_json::json!({
-        "endpoint": {"serviceId": fixed_id(1), "endpointId": "claude-local"},
-        "sessionId": fixed_id(2),
-    }))
-    .unwrap();
-    let id = session.session_id.as_str().to_owned();
-    for age_at_rollback in [0, 11] {
-        let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-        let saves = crate::SessionSaves::new(clock.clone(), id.clone());
-        let (_capture, mut lines) = observe_saves(&path, [session.clone()]).await;
-        assert_eq!(saves.status(), SaveStatus::default());
-        clock.advance(Duration::from_secs(age_at_rollback)).unwrap();
-        let _pending = saves.take_after_rollback(router_clock::ClockInstant::ZERO);
-        if age_at_rollback == 0 {
-            tokio::task::yield_now().await;
-            assert!(lines.try_recv().is_err());
-            clock.advance(Duration::from_secs(10)).unwrap();
-        }
-        let late = tokio::select! {
-            biased;
-            line = lines.recv() => line.unwrap(),
-            () = async {
-                for _ in 0..250_000 {
-                    tokio::task::yield_now().await;
-                }
-            } => panic!("the rollback save never reported its age"),
-        };
-        assert_eq!(late.message, BEHIND);
-        assert_eq!(late.session, id);
-        assert_eq!(late.fields["waiting_publications"], "1");
-        assert_eq!(
-            late.fields["oldest_unsaved_ms"],
-            (age_at_rollback.max(10) * 1000).to_string()
-        );
-        tokio::task::yield_now().await;
-        assert!(lines.try_recv().is_err(), "duplicate warning for one save");
-    }
-}
-
 fn baseline() -> HubPublicationBaseline {
     HubPublicationBaseline {
         state: SessionState::Idle,

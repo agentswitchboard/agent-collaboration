@@ -52,8 +52,9 @@ async function verifyPrivateSettings(
   assert.deepEqual(JSON.parse(await readFile(path, "utf8")), {
     env: expectedEnv,
     apiKeyHelper: "",
+    idleCompaction: false,
   });
-  assert.deepEqual(options.env, expectedEnv);
+  assert.deepEqual(options.env, { ...expectedEnv, CLAUDE_CODE_PROMPT_CACHE_TTL: "1h" });
   // Qualified SDK0.3.280 passes a string unchanged, but JSON-stringifies an object.
 
   assert.ok(launched);
@@ -86,6 +87,7 @@ for (const ending of ["eof", "SIGINT", "SIGTERM", "rejected-delegate"]) {
       {
         env: {
           ...process.env,
+          CLAUDE_CODE_PROMPT_CACHE_TTL: undefined,
           TMPDIR: root,
           ANTHROPIC_BASE_URL: "http://127.0.0.1:31415/anthropic",
           ANTHROPIC_AUTH_TOKEN: "literal-host-local-token",

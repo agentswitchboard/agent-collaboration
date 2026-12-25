@@ -358,7 +358,7 @@ pub(super) async fn drive_commit_run(
     let mut records = Vec::new();
     let mut live_steps = Vec::new();
     let mut remaining = live.into_iter();
-    for mut commit in remaining.by_ref() {
+    for commit in remaining.by_ref() {
         let facts = commit.input.facts.clone();
         let mut planned = match &mut history {
             Some(lock) => match lock.stage_and_plan(facts) {
@@ -371,17 +371,8 @@ pub(super) async fn drive_commit_run(
             None => PlannedCommit::unstaged(facts),
         };
         let count = planned.events.len();
-        if count == 0 && commit.attempt.is_none() {
-            if let Some(candidate) = commit.input.save.take() {
-                saves.update(|book| book.resolve_candidate(candidate.key, false));
-            }
-        } else if count != 0
-            && commit.input.save.is_none()
-            && let Some(reserved) = &commit.input.reserved
-        {
-            // A rollback can make a live-only edit the item's first durable opening.
-            commit.input.save = Some(saves.take_after_rollback(reserved.queued_at()));
-        }
+        // A live edit can become the opening on replay. Keep its original
+        // place in the stopping door's wait until the group is settled.
         let base = events.len();
         append_events_and_records(&writer, planned.events.drain(..), &mut events, &mut records);
         for (offset, step) in planned.live.drain(..) {
@@ -475,6 +466,13 @@ pub(super) async fn drive_commit_run(
             commit.individual = true;
             replay.push(commit);
         } else {
+            if entry.count == 0
+                && commit.attempt.is_none()
+                && let Some(candidate) = commit.input.save.take()
+            {
+                run.saves
+                    .update(|book| book.resolve_candidate(candidate.key, false));
+            }
             commit.end(failure);
         }
     }

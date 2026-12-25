@@ -75,6 +75,7 @@ use codex_router_state::account::AccountRecord;
 use codex_router_state::account::AccountStatus;
 use codex_router_state::affinity_owner::AffinitySourceTransport;
 use codex_router_state::affinity_owner::PreviousResponseAffinityOwnerRecord;
+use codex_router_state::sqlite::ACTIVE_SESSION_EVENT_RETENTION_SECONDS;
 use codex_router_state::sqlite::AsyncSqliteStateStore;
 use codex_router_state::sqlite::StateStoreError;
 
@@ -155,8 +156,6 @@ use crate::websocket::router_websocket_config;
 
 #[cfg(test)]
 const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
-/// Retains completed active-session events for one week.
-const ACTIVE_SESSION_EVENT_RETENTION_SECONDS: u64 = 7 * 86_400;
 
 #[path = "server/auth_reloader.rs"]
 mod auth_reloader;

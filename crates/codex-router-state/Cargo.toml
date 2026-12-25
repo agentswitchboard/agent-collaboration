@@ -26,5 +26,6 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 tempfile = "3.27.0"
 rusqlite.workspace = true
