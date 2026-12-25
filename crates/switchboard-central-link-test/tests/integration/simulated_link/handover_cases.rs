@@ -55,7 +55,7 @@ fn a_kept_message_yields_one_managed_notice_and_an_owned_seen_status_at_central(
         );
         let taken_at = case.link.clock.utc_now();
         assert_eq!(case.link.clock.monotonic_now(), winner);
-        wait_for_seen(&mut case.inbox, taken_at, HandoffReceiptState::Owed).await;
+        wait_for_seen(&mut case.inbox, None, taken_at, HandoffReceiptState::Owed).await;
 
         // Await the first current or later admitted receipt opportunity.
         let matching = |frame: &super::InFlightFrame| {
@@ -93,7 +93,13 @@ fn a_kept_message_yields_one_managed_notice_and_an_owned_seen_status_at_central(
             )
             .await;
         case.link.network.release_and_wait().await;
-        wait_for_seen(&mut case.inbox, taken_at, HandoffReceiptState::Recorded).await;
+        wait_for_seen(
+            &mut case.inbox,
+            None,
+            taken_at,
+            HandoffReceiptState::Recorded,
+        )
+        .await;
         assert_eq!(
             case.central_status(&message).await,
             MessageStatus::Seen {
@@ -246,6 +252,7 @@ pub(super) async fn advance_local_mark(case: &NetworkCustody) -> ClockInstant {
 
 pub(super) async fn wait_for_seen(
     inbox: &mut InboxStore,
+    message: Option<&workspace_ids::MessageId>,
     completed_at: Timestamp,
     receipt: HandoffReceiptState,
 ) {
@@ -254,18 +261,32 @@ pub(super) async fn wait_for_seen(
         receipt,
     };
     loop {
-        let rows = inbox.scan_direct_handoffs().await.unwrap();
-        assert!(rows.corrupt_rows.is_empty());
-        let [row] = rows.healthy.as_slice() else {
-            panic!("one kept message")
+        let handoff = if let Some(id) = message {
+            // The filled-store journey checks the whole history outside Turmoil.
+            let rows = inbox.receipt_answer_rows(&[id]).await.unwrap();
+            assert!(rows.corrupt_rows.is_empty());
+            let [switchboard_machine_core_store::InboxReceiptRow::Direct(row)] =
+                rows.healthy.as_slice()
+            else {
+                panic!("one direct message for {id}")
+            };
+            assert_eq!(&row.message_id, id);
+            row.handoff
+        } else {
+            let rows = inbox.scan_direct_handoffs().await.unwrap();
+            assert!(rows.corrupt_rows.is_empty());
+            let [row] = rows.healthy.as_slice() else {
+                panic!("one kept message")
+            };
+            row.handoff
         };
-        if row.handoff == expected {
+        if handoff == expected {
             return;
         }
         if let DirectHandoff::Seen {
             completed_at: observed,
             receipt: observed_receipt,
-        } = row.handoff
+        } = handoff
         {
             assert_eq!(
                 observed, completed_at,
