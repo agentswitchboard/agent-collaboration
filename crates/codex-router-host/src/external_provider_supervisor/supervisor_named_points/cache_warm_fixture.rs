@@ -117,7 +117,7 @@ pub struct CacheWarmFixture {
     endpoint: EndpointRef,
     pool: Arc<AntigravityAccountPool>,
     controls: Arc<MockProviderControls>,
-    pub(super) store: Arc<Mutex<ProviderOperationStore>>,
+    pub(crate) store: Arc<Mutex<ProviderOperationStore>>,
     warm: Arc<dyn WarmFixturePorts>,
     submitter: Arc<ObservedSubmitter>,
     approved_doors: Arc<StdMutex<Vec<Weak<dyn crate::HarnessConnection>>>>,

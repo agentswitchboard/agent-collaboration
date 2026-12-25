@@ -581,7 +581,7 @@ pub fn sid(target: &SessionRef) -> String {
 fn cwd(path: &Path) -> ProviderWorkingDirectory {
     path.display().to_string().try_into().expect("cwd")
 }
-pub(super) fn actor() -> ProviderIdentity {
+pub(crate) fn actor() -> ProviderIdentity {
     serde_json::from_value(serde_json::json!({"humanId":"mock-owner"})).expect("owner")
 }
 fn requested_policy() -> ProviderRequestedPolicy {

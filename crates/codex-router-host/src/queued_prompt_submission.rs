@@ -3,11 +3,12 @@
     clippy::expect_used,
     reason = "A fixture prompt must fail its test when it cannot be planned."
 )]
-use super::cache_warm_fixture::CacheWarmFixture;
-use super::cache_warm_history::actor;
 use crate::{
     LiveSessionOwnership, LiveSessionOwnershipCheck,
-    external_provider_supervisor::{PromptBusyPolicy, ProviderPromptContentsRequest},
+    external_provider_supervisor::{
+        PromptBusyPolicy, ProviderPromptContentsRequest,
+        supervisor_named_points::{CacheWarmFixture, actor},
+    },
     provider_acp_session_loading::session_queue_plan,
     session_owner_calls::InputAcceptance,
 };
