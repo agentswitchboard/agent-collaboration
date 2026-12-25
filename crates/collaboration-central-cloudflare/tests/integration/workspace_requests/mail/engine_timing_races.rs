@@ -363,3 +363,6 @@ async fn another_valid_stamp_refuses_every_event_and_touches_nothing() {
     );
     fixture.host.close().await;
 }
+
+#[path = "engine_claim_close.rs"]
+mod claim_close;

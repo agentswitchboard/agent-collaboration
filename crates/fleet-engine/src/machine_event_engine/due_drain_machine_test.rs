@@ -31,10 +31,11 @@ fn reduce(state: DueDrainState, event: DueDrainEvent) -> TransitionResult<DueDra
     )
 }
 
-fn events(wake_id: DueDrainWakeId) -> [DueDrainEvent; 13] {
+fn events(wake_id: DueDrainWakeId) -> [DueDrainEvent; 14] {
     [
         DueDrainEvent::ReplyAccepted(wake_id),
         DueDrainEvent::AlarmFired(wake_id),
+        DueDrainEvent::WorkBecameDue(wake_id),
         DueDrainEvent::HandoffStarted(wake_id),
         DueDrainEvent::FullPassMadeProgress(wake_id),
         DueDrainEvent::FullPassMadeNoProgress(wake_id),
@@ -84,12 +85,29 @@ fn every_reachable_state_and_event_pair_matches_the_transition_table_or_is_refus
 
     for (state, event) in cases {
         match reduce(state, event) {
-            Ok((next, effects)) => check_ownership_and_pass(state, next, &effects),
+            Ok((next, effects)) => {
+                check_ownership_and_pass(state, next, &effects);
+                if state.owner().is_some()
+                    && matches!(
+                        event,
+                        DueDrainEvent::AlarmFired(_) | DueDrainEvent::WorkBecameDue(_)
+                    )
+                {
+                    assert!(effects.is_empty());
+                    assert_eq!(next.pending_discovery(), Some(event.wake_id()));
+                    assert_eq!(state.state_tag(), next.state_tag());
+                }
+            }
             Err(TransitionError::Stale) => {
                 let owner = state.owner().expect("a stale event needs a current owner");
                 assert_eq!(
                     owner == event.wake_id(),
-                    matches!(event, DueDrainEvent::ReplyAccepted(_))
+                    matches!(
+                        event,
+                        DueDrainEvent::ReplyAccepted(_)
+                            | DueDrainEvent::AlarmFired(_)
+                            | DueDrainEvent::WorkBecameDue(_)
+                    )
                 );
             }
             Err(TransitionError::NotAllowed {
@@ -375,4 +393,73 @@ fn a_pass_permit_cannot_be_duplicated() {
     struct Duplicated;
     impl<T: Clone> Unique<Duplicated> for T {}
     <PassPermit as Unique<_>>::check();
+}
+
+#[test]
+fn generated_claim_histories_cover_firings_and_deadlines_without_replaying_old_work() {
+    use DueDrainEvent as Event;
+    use hegel::generators as gs;
+    let mut covered = [false; 4];
+    hegel::Hegel::new(|case: hegel::TestCase| {
+        let arrivals = case.draw(
+            gs::vecs(gs::integers::<u8>().max_value(3))
+                .min_size(1)
+                .max_size(24),
+        );
+        let mut state = DueDrainState::default();
+        let mut id = FIRST_REPLY;
+        let mut serial = 1;
+        let mut fresh = || {
+            serial += 1;
+            wake_id(serial)
+        };
+        let advance = |state, event| reduce(state, event).ok().expect("valid claim history");
+        (state, _) = advance(state, Event::AlarmFired(id));
+        for arrival in arrivals {
+            covered[usize::from(arrival)] = true;
+            let mut pending = None;
+            if arrival & 1 != 0 {
+                (state, _) = advance(state, Event::UnitSetAside(id));
+                let alarm = fresh();
+                let (waiting, effects) = advance(state, Event::AlarmFired(alarm));
+                assert!(effects.is_empty());
+                assert_eq!(waiting.pending_discovery(), Some(alarm));
+                (state, _) = advance(waiting, Event::TurnReleased(id));
+                (state, _) = advance(state, Event::HostYielded(id));
+            }
+            (state, _) = advance(state, Event::ShortPassFinished(id));
+            assert_eq!(state.pending_discovery(), None);
+            if arrival & 2 != 0 {
+                let next = fresh();
+                (state, _) = advance(state, Event::WorkBecameDue(next));
+                pending = Some(next);
+            }
+            let (settled, effects) = advance(state, Event::AlarmPublicationSettled(id));
+            if let Some(next) = pending {
+                assert_eq!(
+                    effects,
+                    [DueDrainEffect::TransferHandoff { released: id, next }]
+                );
+                id = next;
+                (state, _) = advance(settled, Event::HandoffStarted(id));
+            } else {
+                assert_eq!(effects, [DueDrainEffect::ReleaseClaim(id)]);
+                assert_eq!(settled, DueDrainState::default());
+                id = fresh();
+                (state, _) = advance(settled, Event::AlarmFired(id));
+            }
+        }
+        (state, _) = advance(state, Event::DrainFaulted(id));
+        assert!(matches!(
+            reduce(state, Event::WorkBecameDue(fresh())),
+            Err(TransitionError::NotAllowed { .. })
+        ));
+        assert_eq!(
+            advance(state, Event::AlarmPublicationSettled(id)).0,
+            DueDrainState::default()
+        );
+    })
+    .settings(hegel::Settings::new().test_cases(1000).seed(Some(167)))
+    .run();
+    assert_eq!(covered, [true; 4]);
 }

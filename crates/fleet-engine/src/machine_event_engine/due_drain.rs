@@ -6,7 +6,7 @@ use super::due_drain_machine::{
 };
 use super::{EngineHost, FleetEngine, RunningPass};
 use central_engine_model::{DueBatchPolicy, EngineTime, next_five_minute_mark};
-use central_storage::{AlarmPublication, EngineAlarmPlan, StoreFailure};
+use central_storage::{AlarmPublication, EngineAlarmPlan, SqlValue, Statement, StoreFailure};
 use fleet_contracts::{AlarmNotPublished, AlarmResult, EventCompletion};
 use fleet_runtime_ports::{CentralStore, workspace_decode_error::corrupt};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -106,7 +106,7 @@ impl DueDrain {
             .map_err(|_| failed(corrupt("engine.due_drain")))?;
         *state = next;
         drop(state);
-        if matches!(event, Event::ReplyAccepted(_)) {
+        if matches!(event, Event::ReplyAccepted(_) | Event::AlarmFired(_)) {
             self.resumed.wake();
         }
         Ok(effects.into_iter().next())
@@ -324,6 +324,7 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         let mut publication = Ok(AlarmPublication::Unchanged);
         let mut first_failure = None;
         let mut waiting = Vec::new();
+        let mut last_pass_start = None;
         while let Some(effect) = step {
             let event = match effect {
                 Effect::RunPass(permit) => {
@@ -332,8 +333,10 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                     let id = permit.wake_id;
                     #[cfg(feature = "test-support")]
                     let pass_number = permit.pass.number();
+                    last_pass_start = None;
                     let event = match self.discovery().await {
                         Ok(Some((now, horizon))) => {
+                            last_pass_start = Some(now);
                             let pass = RunningPass::new();
                             let (done, event) = FleetEngine(self.0, Some(&pass))
                                 .run_due_batch(now, horizon, &pass, permit)
@@ -371,11 +374,18 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                 }
                 Effect::AwaitRelease(id) => {
                     use futures_util::StreamExt;
+                    #[cfg(feature = "test-support")]
+                    self.engine_test_pause_points()
+                        .reached_engine(
+                            fleet_runtime::PausePoint::BeforeDueContinuation,
+                            "waiting_for_turn",
+                        )
+                        .await;
                     let mut signals = waiting
                         .drain(..)
                         .map(|turn: fleet_runtime::BusyTurn| turn.released())
                         .collect::<futures_util::stream::FuturesUnordered<_>>();
-                    // A competing accepted reply can bring unrelated new work.
+                    // A competing reply or alarm can bring unrelated new work.
                     // Rediscover under this same budget. The turn slot still
                     // fences the original unit until its own writer releases it.
                     let _ = futures_util::future::select(
@@ -406,6 +416,16 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                     publication = self.publish_engine_alarm(EngineAlarmPlan::Recompute).await;
                     if let Err(error) = &publication {
                         first_failure.get_or_insert(error.clone());
+                    } else if let Some(start) = last_pass_start.take() {
+                        match self.work_became_due(start).await {
+                            Ok(true) => {
+                                owner.drain.step(Event::WorkBecameDue(self.wake_id()))?;
+                            }
+                            Ok(false) => {}
+                            Err(error) => {
+                                first_failure.get_or_insert(failed(error));
+                            }
+                        }
                     }
                     Event::AlarmPublicationSettled(id)
                 }
@@ -416,6 +436,10 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                 Effect::ReleaseClaim(_) => break,
                 Effect::ScheduleHandoff(_) => return Err(failed(corrupt("engine.due_handoff"))),
             };
+            if matches!(event, Event::DrainFaulted(_) | Event::HostYieldFailed(_)) {
+                // A fault leaves recovery to the alarm or another external event.
+                last_pass_start = None;
+            }
             step = owner.drain.step(event)?;
         }
         if let Some(error) = first_failure {
@@ -425,6 +449,34 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
             work,
             publication: publication?,
         })
+    }
+
+    // Each transfer caused by this read starts the next discovery at a
+    // later time. The open lower bound excludes everything the last pass
+    // already saw, so even an overdue failed item cannot spin the drain.
+    async fn work_became_due(&self, start: EngineTime) -> Result<bool, StoreFailure> {
+        let end = self.current_engine_time()?.timestamp_millis();
+        let start = start.timestamp_millis();
+        if end <= start {
+            return Ok(false);
+        }
+        let millis = |value| {
+            central_storage::SafeInteger::new(value)
+                .map(SqlValue::Integer)
+                .map_err(|_| corrupt("engine.due_interval"))
+        };
+        let found = self
+            .central_store()
+            .read(Statement {
+                sql: include_str!("../queries/read_newly_due.sql"),
+                args: vec![
+                    SqlValue::Text(crate::central_queries::grid_tags()?),
+                    millis(start)?,
+                    millis(end)?,
+                ],
+            })
+            .await?;
+        Ok(!found.rows.is_empty())
     }
 
     async fn discovery(&self) -> Result<Option<(EngineTime, EngineTime)>, StoreFailure> {

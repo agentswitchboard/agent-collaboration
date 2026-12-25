@@ -53,7 +53,21 @@ impl CentralObject {
             });
             return Ok(builder.body(body));
         }
-        let writer = web_sys::TransformStream::new().map_err(worker::Error::from)?;
+        // Workerd derives Content-Length from a fixed-length readable.
+        // Keep the writable end so completion still depends on the real sink.
+        let writer: web_sys::TransformStream = match &body {
+            ResponseBody::Body(bytes) => {
+                let length = u32::try_from(bytes.len()).map_err(|_| {
+                    worker::Error::RustError("body exceeds wasm32 address space".into())
+                })?;
+                worker::worker_sys::FixedLengthStream::new(length)
+                    .map_err(worker::Error::from)?
+                    .into()
+            }
+            ResponseBody::Stream(_) | ResponseBody::Empty => {
+                web_sys::TransformStream::new().map_err(worker::Error::from)?
+            }
+        };
         let readable = writer.readable();
         #[cfg(feature = "test-support")]
         let readable = hold_private_response_sink(readable, runtime.clone())?;

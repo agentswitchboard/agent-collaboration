@@ -572,6 +572,58 @@ impl EngineModel {
     }
 
     #[rule]
+    fn arrival_during_alarm_publication(&mut self, tc: TestCase) {
+        use super::engine_stateful_attempts::LOOK_AHEAD_MS;
+        use fleet_runtime::PausePoint;
+
+        let start = self.now_ms();
+        let Some(index) = self.pick(&tc, |subject| {
+            subject.kind == Kind::Wake
+                && subject.fate == Fate::Live
+                && !subject.fired
+                && subject.expected == ExpectedRecord::None
+                && subject.due.timestamp_millis() > start + LOOK_AHEAD_MS
+        }) else {
+            return;
+        };
+        let due = self.subjects[index].due;
+        let competing_alarm = tc.draw(gs::booleans());
+        tc.note(&format!(
+            "held publication at {start}, competing alarm {competing_alarm}, wake due {due}"
+        ));
+        self.block(async {
+            let engine = self.engine();
+            let runtime = engine.runtime().await;
+            let points = runtime.runtime().pause_points();
+            let _driver = points.hold_engine(PausePoint::BeforeDriveGuard, "driver");
+            let mut held = points.hold_central(PausePoint::BeforeDueAlarmPublication);
+            let offset = runtime.runtime().due_batch_starts().len();
+            let drive = runtime.after_event();
+            tokio::pin!(drive);
+            tokio::select! {
+                _ = &mut drive => panic!("future wake lost before publication"),
+                () = held.until_held() => {}
+            }
+            // Isolate each cause. The competing callback sees unchanged time.
+            // Only the other history crosses a deadline, with no callback.
+            let next = if competing_alarm {
+                runtime.after_event().await.unwrap();
+                start
+            } else {
+                engine.f.clock.set_utc_while_a_batch_is_held(due);
+                due.timestamp_millis()
+            };
+            held.release();
+            drive.await.unwrap();
+            assert_eq!(
+                &runtime.runtime().due_batch_starts()[offset..],
+                &[start, next]
+            );
+        });
+        self.settle();
+    }
+
+    #[rule]
     fn advance_seconds(&mut self, tc: TestCase) {
         let seconds = tc.draw(gs::integers::<u64>().min_value(1).max_value(120));
         let clock = self.engine().f.clock.clone();

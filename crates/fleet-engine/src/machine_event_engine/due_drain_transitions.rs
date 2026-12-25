@@ -41,6 +41,7 @@ pub(super) const DUE_DRAIN_TRANSITIONS: &[Transition] = &[
     due_transition("waiting_for_yield", "handoff_dropped", "idle"),
     due_transition("waiting_for_yield", "handoff_dropped", "handed_off"),
     due_transition("publishing_alarm", "reply_accepted", "publishing_alarm"),
+    due_transition("publishing_alarm", "work_became_due", "publishing_alarm"),
     due_transition("publishing_alarm", "alarm_fired", "publishing_alarm"),
     due_transition("publishing_alarm", "alarm_publication_settled", "idle"),
     due_transition(

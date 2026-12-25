@@ -4,7 +4,7 @@ use central_engine_model::{
 };
 use uuid::Uuid;
 
-/// One accepted reply or physical alarm, identified by its caller's UUIDv7.
+/// One discovery request, identified by its caller's UUIDv7.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct DueDrainWakeId(pub Uuid);
 
@@ -84,6 +84,7 @@ impl StateTag for DueDrainState {
 pub enum DueDrainEvent {
     ReplyAccepted(DueDrainWakeId),
     AlarmFired(DueDrainWakeId),
+    WorkBecameDue(DueDrainWakeId),
     HandoffStarted(DueDrainWakeId),
     FullPassMadeProgress(DueDrainWakeId),
     FullPassMadeNoProgress(DueDrainWakeId),
@@ -102,6 +103,7 @@ impl DueDrainEvent {
         match self {
             Self::ReplyAccepted(wake_id)
             | Self::AlarmFired(wake_id)
+            | Self::WorkBecameDue(wake_id)
             | Self::HandoffStarted(wake_id)
             | Self::FullPassMadeProgress(wake_id)
             | Self::FullPassMadeNoProgress(wake_id)
@@ -122,6 +124,7 @@ impl EventTag for DueDrainEvent {
         match self {
             Self::ReplyAccepted(_) => "reply_accepted",
             Self::AlarmFired(_) => "alarm_fired",
+            Self::WorkBecameDue(_) => "work_became_due",
             Self::HandoffStarted(_) => "handoff_started",
             Self::FullPassMadeProgress(_) => "full_pass_made_progress",
             Self::FullPassMadeNoProgress(_) => "full_pass_made_no_progress",
@@ -207,7 +210,8 @@ impl DueDrainMachine {
                 DueDrainEvent::AlarmFired(_) => {
                     Ok(DueDrainOwner::new(wake_id).begin_pass(DueDrainPass::FIRST))
                 }
-                DueDrainEvent::HandoffStarted(_)
+                DueDrainEvent::WorkBecameDue(_)
+                | DueDrainEvent::HandoffStarted(_)
                 | DueDrainEvent::FullPassMadeProgress(_)
                 | DueDrainEvent::FullPassMadeNoProgress(_)
                 | DueDrainEvent::ShortPassFinished(_)
@@ -222,15 +226,19 @@ impl DueDrainMachine {
         };
 
         match event {
-            DueDrainEvent::ReplyAccepted(_) if owner.wake_id != wake_id => {
+            DueDrainEvent::WorkBecameDue(_) if owner.phase != DueDrainPhase::PublishingAlarm => {
+                return Err(refuse_event());
+            }
+            DueDrainEvent::ReplyAccepted(_)
+            | DueDrainEvent::AlarmFired(_)
+            | DueDrainEvent::WorkBecameDue(_) => {
+                if owner.wake_id == wake_id {
+                    return Err(TransitionError::Stale);
+                }
+                // The caller already restored the fired alarm. One discovery
+                // under the current owner can cover all competing arrivals.
                 owner.pending_discovery = Some(wake_id);
                 return Ok((owner.state(), Vec::new()));
-            }
-            DueDrainEvent::ReplyAccepted(_) => return Err(TransitionError::Stale),
-            DueDrainEvent::AlarmFired(_) => {
-                // An alarm can have fired while the owner was suspended. Preserve
-                // the durable fallback without admitting a second drain.
-                return Ok((*state, vec![DueDrainEffect::PublishDurableAlarm(wake_id)]));
             }
             DueDrainEvent::HandoffStarted(_)
             | DueDrainEvent::FullPassMadeProgress(_)
@@ -324,6 +332,7 @@ impl DueDrainMachine {
                 _,
                 DueDrainEvent::ReplyAccepted(_)
                 | DueDrainEvent::AlarmFired(_)
+                | DueDrainEvent::WorkBecameDue(_)
                 | DueDrainEvent::HandoffStarted(_)
                 | DueDrainEvent::FullPassMadeProgress(_)
                 | DueDrainEvent::FullPassMadeNoProgress(_)
