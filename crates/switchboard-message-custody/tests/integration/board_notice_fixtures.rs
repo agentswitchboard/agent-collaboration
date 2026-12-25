@@ -364,21 +364,19 @@ pub(super) type Steps = Vec<(String, BoardNoticeHandoff)>;
 /// this view.
 pub(super) async fn until_board_steps(database: &Path, settled: impl Fn(&Steps) -> bool) -> Steps {
     let mut store = InboxStore::new(MachineLocalStore::open(database).await.unwrap());
-    let mut steps = Vec::new();
-    for _ in 0..1_000 {
-        let scan = store.scan_board_notice_handoffs().await.unwrap();
-        assert!(scan.corrupt_rows.is_empty(), "{:?}", scan.corrupt_rows);
-        steps = scan
-            .healthy
-            .into_iter()
-            .map(|row| (row.message_id.as_str().to_owned(), row.handoff))
-            .collect();
-        if settled(&steps) {
-            return steps;
-        }
-        tokio::task::yield_now().await;
-    }
-    panic!("the stored board-notice handover never settled: {steps:?}");
+    super::wait_for_stored_handoff(
+        "the stored board-notice handover to settle",
+        async || {
+            let scan = store.scan_board_notice_handoffs().await.unwrap();
+            assert!(scan.corrupt_rows.is_empty(), "{:?}", scan.corrupt_rows);
+            scan.healthy
+                .into_iter()
+                .map(|row| (row.message_id.as_str().to_owned(), row.handoff))
+                .collect::<Steps>()
+        },
+        settled,
+    )
+    .await
 }
 
 pub(super) fn step(steps: &Steps, message: &str) -> Option<BoardNoticeHandoff> {

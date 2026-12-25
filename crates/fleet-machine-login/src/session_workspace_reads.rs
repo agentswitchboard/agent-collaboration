@@ -122,7 +122,13 @@ where
 pub async fn read_session_workspace_standings_batch<Transaction: CentralTransaction>(
     tx: &mut Transaction,
     pairs: &[(MachineId, WorkspaceId)],
-) -> Result<BTreeMap<(MachineId, WorkspaceId), SessionWorkspaceStanding>, StoreFailure>
+) -> Result<
+    BTreeMap<
+        (MachineId, WorkspaceId),
+        fleet_identity_protocol::DisplayStanding<SessionWorkspaceStanding>,
+    >,
+    StoreFailure,
+>
 where
     <Transaction::Database as Database>::Arguments: IntoArguments<Transaction::Database>,
     String: Type<Transaction::Database> + for<'q> Encode<'q, Transaction::Database>,
@@ -139,7 +145,8 @@ where
         "src/queries/read_session_workspace_standings_batch.sql",
         requested
     );
-    let rows = query_as::<_, StoredWorkspaceStandingPair>(include_str!(
+    use sqlx_core::{from_row::FromRow, query::query, row::Row};
+    let rows = query::<Transaction::Database>(include_str!(
         "queries/read_session_workspace_standings_batch.sql"
     ))
     .bind(requested)
@@ -148,21 +155,31 @@ where
     .map_err(lent_read_failure)?;
     let mut results = BTreeMap::new();
     for row in rows {
-        let machine = row
-            .machine_id
-            .as_deref()
-            .and_then(|id| id.parse().ok())
+        let machine: MachineId = row
+            .try_get::<Option<String>, _>("machine_id?: String")
+            .map_err(lent_read_failure)?
+            .and_then(|value| value.parse().ok())
             .ok_or_else(|| corrupt("login_machines.machine_id"))?;
-        let workspace = row
-            .workspace_id
-            .as_deref()
-            .and_then(|id| id.parse().ok())
+        let workspace: WorkspaceId = row
+            .try_get::<Option<String>, _>("workspace_id?: String")
+            .map_err(lent_read_failure)?
+            .and_then(|value| value.parse().ok())
             .ok_or_else(|| corrupt("directory_workspaces.workspace_id"))?;
-        let standing = StoredSessionWorkspaceRow {
-            workspace_state: row.workspace_state,
-            allowance_state: row.allowance_state,
-        }
-        .decode()?;
+        let standing = StoredWorkspaceStandingPair::from_row(&row)
+            .map_err(lent_read_failure)
+            .and_then(|pair| {
+                if pair.machine_id.as_deref() != Some(machine.as_str())
+                    || pair.workspace_id.as_deref() != Some(workspace.as_str())
+                {
+                    return Err(corrupt("workspace pair"));
+                }
+                StoredSessionWorkspaceRow {
+                    workspace_state: pair.workspace_state,
+                    allowance_state: pair.allowance_state,
+                }
+                .decode()
+            })
+            .map_err(|_| fleet_identity_protocol::UnreadableStanding);
         if results.insert((machine, workspace), standing).is_some() {
             return Err(corrupt("login_machine_allowances.machine_workspace"));
         }

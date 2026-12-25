@@ -5,6 +5,7 @@ use chrono::Duration;
 use workspace_model::{ActorIdentityId, ThreadId, Timestamp, WorkspaceId};
 
 mod backlog;
+pub mod open_windows;
 pub use backlog::{WAITING_PAGE_SKIPS, idle_hour, retired_workspace, waiting_without_timer};
 
 #[expect(

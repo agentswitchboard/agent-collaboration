@@ -24,6 +24,12 @@ use switchboard_session_store_contracts::{
 use tempfile::TempDir;
 use tokio::{process::Command, sync::Mutex, task::JoinSet};
 
+#[path = "session_refresh_test.rs"]
+mod refresh;
+
+#[path = "session_follow_test.rs"]
+mod follow;
+
 const SERVICE: &str = "019abcde-f001-7a23-8b45-6789abcdef20";
 const ENROLLMENT: &str = "019abcde-f001-7a23-8b45-6789abcdef23";
 const WORKSPACE: &str = "019abcde-f001-7a23-8b45-6789abcdef24";
@@ -56,16 +62,24 @@ fn hegel_binding_hub_reconciles_sqlite_and_scope_history() {
         .build()
         .unwrap();
     let mut reach = [0; Reached::Exhausted as usize + 1];
-    hegel::Hegel::new(|case| runtime.block_on(Box::pin(binding_history(case, &mut reach))))
-        .settings(hegel::Settings::new().test_cases(64).seed(Some(SEED)))
-        .run();
+    let mut writes = refresh::WriteReach::default();
+    hegel::Hegel::new(|case| {
+        runtime.block_on(Box::pin(binding_history(case, &mut reach, &mut writes)))
+    })
+    .settings(hegel::Settings::new().test_cases(64).seed(Some(SEED)))
+    .run();
     eprintln!(
         "binding hub scope flip/install, registration, credential add/bump/withdraw, retry/cap/reset, reconnect, exhausted: {reach:?}"
     );
     assert!(reach.iter().all(|count| *count > 0));
+    writes.assert_coverage();
 }
 
-async fn binding_history(case: hegel::TestCase, reach: &mut [usize]) {
+async fn binding_history(
+    case: hegel::TestCase,
+    reach: &mut [usize],
+    writes: &mut refresh::WriteReach,
+) {
     let allowed = case.draw(gs::booleans());
     let mut fixture = BindingRuntime::start(allowed).await;
     let mut history = ExpectedHistory {
@@ -136,6 +150,7 @@ async fn binding_history(case: hegel::TestCase, reach: &mut [usize]) {
                 if reset_on_scope {
                     reach[Reached::RetryResetOnScope as usize] += 1;
                 }
+                fixture.assert_fresh().await;
                 reach[Reached::Retry as usize] += 1;
                 continue;
             }
@@ -145,6 +160,7 @@ async fn binding_history(case: hegel::TestCase, reach: &mut [usize]) {
             }
         };
         history.assert_converged(&fixture, previous);
+        fixture.assert_fresh().await;
         reach[reached as usize] += 1;
     }
 
@@ -153,6 +169,7 @@ async fn binding_history(case: hegel::TestCase, reach: &mut [usize]) {
         reach[Reached::Exhausted as usize] += 1;
     }
     fixture.stop().await;
+    Box::pin(writes.exercise_history(case)).await;
 }
 
 struct ExpectedHistory {
@@ -224,6 +241,18 @@ struct BindingRuntime {
 
 impl BindingRuntime {
     async fn start(allow_reads: bool) -> Self {
+        let mut fixture = Self::prepare(allow_reads).await;
+        let hub = fixture.hub.clone();
+        let directory = fixture.directory.clone();
+        let shutdown = fixture.shutdown.clone();
+        fixture
+            .tasks
+            .spawn(async move { hub.run(directory, shutdown).await });
+        fixture.await_publication().await;
+        fixture
+    }
+
+    async fn prepare(allow_reads: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
         let registry = crate::daemon_peer_registry::DaemonPeerRegistry::new(
@@ -281,13 +310,8 @@ impl BindingRuntime {
             Arc::new(NoRunningSessions),
         ));
         let shutdown = CancellationToken::new();
-        let mut tasks = JoinSet::new();
-        tasks.spawn({
-            let (hub, directory, shutdown) = (hub.clone(), directory.clone(), shutdown.clone());
-            async move { hub.run(directory, shutdown).await }
-        });
-        let fixture = Self {
-            tasks,
+        Self {
+            tasks: JoinSet::new(),
             shutdown,
             hub,
             directory,
@@ -301,9 +325,7 @@ impl BindingRuntime {
             binding,
             credential,
             root,
-        };
-        fixture.await_publication().await;
-        fixture
+        }
     }
 
     async fn install_scope(&mut self, allow_reads: bool) {

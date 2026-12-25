@@ -140,14 +140,11 @@ impl HandoverRunner {
 
     /// Every direct write outstanding when custody stopped may have reached its session.
     async fn recover_writing(&self, report: ReportFailure<'_>) {
-        let rows = match self.inbox.lock().await.direct_handoffs().await {
+        let rows = match self.inbox.lock().await.writing_direct_handoffs().await {
             Ok(rows) => rows,
             Err(error) => return report(error.into()),
         };
-        let writing = rows
-            .into_iter()
-            .filter(|row| matches!(row.handoff, DirectHandoff::Writing { .. }));
-        for (target, rows) in group_by_recipient(writing, |row| &row.target) {
+        for (target, rows) in group_by_recipient(rows, |row| &row.target) {
             if let Err(error) = self.recover_recipient(&target, &rows).await {
                 report(error);
             }

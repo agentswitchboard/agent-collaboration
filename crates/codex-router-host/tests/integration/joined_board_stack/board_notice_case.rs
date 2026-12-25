@@ -16,15 +16,24 @@ use runtime_primitives::SyncTime;
 use serde_json::json;
 use switchboard_message_custody::{
     custody_task::CustodyTaskEvent,
+    flush_clock::{FlushJitter, MachineFlushJitter},
     handover::NoticeWriteOutcome,
     handover_notice::{
         ClaimedNotice, ManagedNoticePort, ManagedNoticeRun, NoticeDeferred, NoticeFuture,
     },
 };
+use switchboard_message_system::test_support::EPOCH;
 use workspace_ids::SessionRef;
 use workspace_model::Timestamp;
 
-use super::stack_fixture::{AUTHOR, JoinedBoardStack, NEIGHBOUR, move_clock, request, session};
+use super::stack_fixture::{AUTHOR, JoinedBoardStack, NEIGHBOUR, request, session};
+
+#[path = "notice_delivery_trace.rs"]
+mod notice_delivery_trace;
+#[path = "notice_reconnect_case.rs"]
+mod notice_reconnect_case;
+#[path = "receipt_window_case.rs"]
+mod receipt_window_case;
 
 const CASE: u8 = 0x4e;
 const BOARD_NOTICES: &str =
@@ -153,6 +162,43 @@ pub(super) const NOTHING_DUE_ROUNDS: usize = 40;
 /// on to the next mark and the final assertions say what never happened.
 pub(super) const MAX_ROUNDS: usize = 2_000;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ReceiptSchedule {
+    WholeMinutesOnly,
+    IncludeWake,
+}
+
+pub(super) fn receipt_offset(stack: &JoinedBoardStack, mark: i64) -> i64 {
+    MachineFlushJitter::new(&stack.author.address().machine_id)
+        .jitter_millis(SyncTime::from_unix_millis(mark * 1_000))
+}
+
+/// Central fires and handover runs on whole minutes. Keep that instant even
+/// when the receipt wake precedes it. Both instants share the mark's round budget.
+pub(super) async fn begin_notice_minute(
+    stack: &JoinedBoardStack,
+    mark: i64,
+    schedule: ReceiptSchedule,
+) -> (usize, Option<SyncTime>) {
+    stack.renew_mac_credential().await;
+    let minute = SyncTime::from_unix_millis(mark * 1_000);
+    let offset = match schedule {
+        ReceiptSchedule::WholeMinutesOnly => 0,
+        ReceiptSchedule::IncludeWake => receipt_offset(stack, mark),
+    };
+    let wake = SyncTime::from_unix_millis(minute.unix_millis() + offset);
+    let mut first_round = 1;
+    if offset < 0 {
+        stack.clock.advance_to(wake).unwrap();
+        for _ in 0..YIELDS_PER_ROUND {
+            tokio::task::yield_now().await;
+        }
+        first_round += 1;
+    }
+    stack.clock.advance_to(minute).unwrap();
+    (first_round, (offset > 0).then_some(wake))
+}
+
 pub(super) async fn delivered(stack: &JoinedBoardStack) -> bool {
     central_notices(stack)
         .await
@@ -177,22 +223,16 @@ async fn handed_and_settled(stack: &JoinedBoardStack, handed: &Mutex<Vec<HandedN
 }
 
 /// Renews this Mac's bearer, moves the shared clock to the minute `mark`, then lets Central and
-/// this Mac run until they show what the mark made due, so the clock never moves on while that
-/// work is still in flight.
+/// this Mac run until they show what the mark made due or exhaust the round budget.
 async fn step_to(
     stack: &JoinedBoardStack,
     handed: &Mutex<Vec<HandedNotice>>,
     mark: i64,
     awaited: AfterMark,
-) {
-    stack.renew_mac_credential().await;
-    move_clock(
-        &stack.clock,
-        stack
-            .clock
-            .wall_deadline(SyncTime::from_unix_millis(mark * 1_000)),
-    );
-    for round in 1..=MAX_ROUNDS {
+    schedule: ReceiptSchedule,
+) -> usize {
+    let (first_round, mut later_wake) = begin_notice_minute(stack, mark, schedule).await;
+    for round in first_round..=MAX_ROUNDS {
         for _ in 0..YIELDS_PER_ROUND {
             tokio::task::yield_now().await;
         }
@@ -202,16 +242,28 @@ async fn step_to(
             AfterMark::Handed => handed_and_settled(stack, handed).await && delivered(stack).await,
         };
         if shown {
-            return;
+            return round;
+        }
+        // Keep time fixed at the chosen cadence until the write is observable.
+        if let Some(wake) = later_wake
+            && (matches!(awaited, AfterMark::Handed) || !central_notices(stack).await.is_empty())
+        {
+            stack.clock.advance_to(wake).unwrap();
+            later_wake = None;
         }
     }
+    MAX_ROUNDS
 }
 
 #[tokio::test]
 async fn a_session_s_board_notice_comes_at_its_cadence_and_is_handed_to_it() {
+    run_cadence_case(None, ReceiptSchedule::IncludeWake).await;
+}
+
+async fn run_cadence_case(machine: Option<workspace_ids::MachineId>, schedule: ReceiptSchedule) {
     // Arrange: the author's session is ready for notices.
     let mut handed_store = None;
-    let mut stack = JoinedBoardStack::start_with_notice_port(CASE, |clock| {
+    let mut stack = JoinedBoardStack::start_at(CASE, EPOCH.parse().unwrap(), machine, |clock| {
         let handed = Arc::new(Mutex::new(Vec::new()));
         handed_store = Some(handed.clone());
         Some(Arc::new(ReadySession { clock, handed }) as Arc<dyn ManagedNoticePort>)
@@ -268,11 +320,29 @@ async fn a_session_s_board_notice_comes_at_its_cadence_and_is_handed_to_it() {
     let mut mark = (landed_at.timestamp() / 60 + 1) * 60;
     let mut at_default = None;
     let mut events = Vec::new();
+    let mut trace = String::new();
     while mark <= chosen.timestamp() + MARKS_PAST_DUE * 60 {
-        step_to(&stack, &handed, mark, AfterMark::at(mark, chosen)).await;
-        while let Ok(event) = stack.mac.events.try_recv() {
-            events.push(event);
+        if mark == chosen.timestamp() && schedule == ReceiptSchedule::WholeMinutesOnly {
+            receipt_window_case::skip_then_reach_wake(
+                &mut stack,
+                &handed,
+                chosen,
+                &mut events,
+                &mut trace,
+            )
+            .await;
+            break;
         }
+        notice_delivery_trace::observe_mark(
+            &mut stack,
+            &handed,
+            mark,
+            AfterMark::at(mark, chosen),
+            schedule,
+            &mut events,
+            &mut trace,
+        )
+        .await;
         if mark == default.timestamp() + 60 {
             at_default = Some(central_notices(&stack).await);
         }
@@ -293,8 +363,14 @@ async fn a_session_s_board_notice_comes_at_its_cadence_and_is_handed_to_it() {
         .read_central(ACTORS)
         .await
         .iter()
-        .find(|row| text(&row[1]).contains(&format!("\"sessionId\":\"{AUTHOR}\"")))
-        .map(|row| text(&row[0]).to_owned())
+        .find_map(|row| {
+            let [actor_id, identity] = row.as_slice() else {
+                panic!("Central answered {row:?} for an actor");
+            };
+            text(identity)
+                .contains(&format!("\"sessionId\":\"{AUTHOR}\""))
+                .then(|| text(actor_id).to_owned())
+        })
         .unwrap();
 
     // Assert: Central applied the cadence and the board writes.
@@ -333,11 +409,13 @@ async fn a_session_s_board_notice_comes_at_its_cadence_and_is_handed_to_it() {
             written_at: chosen,
             state: "delivered".to_owned(),
         }],
-        "the default cadence would be due {default}"
+        "the default cadence would be due {default}\n{trace}"
     );
     // This Mac handed it once to the ready author session, after it was written.
     let [notice] = handed.as_slice() else {
-        panic!("the ready session was not handed exactly one notice: {handed:?}; {events:?}");
+        panic!(
+            "the ready session was not handed exactly one notice: {handed:?}; {events:?}\n{trace}"
+        );
     };
     assert_eq!(notice.session, AUTHOR);
     assert!(notice.taken_at >= chosen, "handed at {}", notice.taken_at);
@@ -350,7 +428,7 @@ async fn a_session_s_board_notice_comes_at_its_cadence_and_is_handed_to_it() {
     );
     assert!(
         unfinished_on_this_mac.corrupt_rows.is_empty() && unfinished_on_this_mac.healthy.is_empty(),
-        "the handed notice is finished on this Mac: {unfinished_on_this_mac:?}"
+        "the handed notice is finished on this Mac: {unfinished_on_this_mac:?}\n{trace}"
     );
     assert!(
         !events

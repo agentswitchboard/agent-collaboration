@@ -40,12 +40,12 @@ use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
 };
-use workspace_ids::{MachineId, RequestId, SessionId, SessionRef};
+use workspace_ids::{RequestId, SessionId, SessionRef};
 use workspace_model::{
-    Caller, PostText,
+    Caller, ChangeEvent, ChangePosition, ItemRef, PostText,
     central_mail::{
         CentralMailAnswer, CentralMailOperation, CentralMailRefusal, CentralMailRequest,
-        CentralMailResult, MessageBody, MessageDelivery, MessageStatus, NoticeCadence,
+        CentralMailResult, MessageBody, MessageDelivery, MessageStatus, NoticeCadence, NoticeItem,
         SendMessageRequest,
     },
 };
@@ -153,6 +153,28 @@ impl CustodyJourney {
     }
 }
 
+pub(super) fn recipient_session() -> SessionRef {
+    SessionRef {
+        machine_id: MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap(),
+        session_id: "real-custody-session".parse().unwrap(),
+    }
+}
+
+pub(super) fn board_notice_body() -> MessageBody {
+    const WORKSPACE: &str = "019f0000-0000-7000-8000-0000000000e1";
+    MessageBody::Notice {
+        items: vec![NoticeItem {
+            workspace_id: WORKSPACE.parse().unwrap(),
+            thread_id: None,
+            change_id: "019f0000-0000-7000-8001-0000000000c9".parse().unwrap(),
+            position: ChangePosition::try_from(1).unwrap(),
+            item: ItemRef::Post("019f0000-0000-7000-8002-0000000000c9".parse().unwrap()),
+            actor: "019f0000-0000-7000-8000-0000000000e2".parse().unwrap(),
+            event: ChangeEvent::Posted,
+        }],
+    }
+}
+
 pub(super) struct KnownDeliverySession {
     pub(super) session_id: SessionId,
 }
@@ -194,11 +216,8 @@ async fn real_central_accepts_and_receipts_same_mac_delivery_and_refuses_an_unkn
         .unwrap()
         .clone()
         .unwrap();
-    let machine: MachineId = MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap();
-    let session = SessionRef {
-        machine_id: machine.clone(),
-        session_id: "real-custody-session".parse().unwrap(),
-    };
+    let session = recipient_session();
+    let machine = session.machine_id.clone();
     let caller = Caller::Session(session.clone());
     let directory = Arc::new(KnownDeliverySession {
         session_id: session.session_id.clone(),

@@ -33,7 +33,9 @@ mod registration_pressure;
 #[path = "window_cases.rs"]
 mod window_cases;
 
-use central_link_client::ReadyLinkLane;
+#[path = "custody_setup.rs"]
+mod custody_setup;
+
 use central_link_protocol::{
     DataFrame, LinkFrame, ReceiptKind, ReceiptResult, ReplyPayload, RequestScope,
     RequestStatusQuery,
@@ -41,18 +43,15 @@ use central_link_protocol::{
 use central_storage::{SqlValue, Statement};
 use collaboration_central_tokio::test_support::MACHINE_LINK_FIXTURE_MACHINE;
 use router_clock::{ClockInstant, RuntimeClock};
-use switchboard_machine_core_store::{InboxStore, MachineLocalOutbox, MachineLocalStore};
+use switchboard_machine_core_store::{InboxStore, MachineLocalStore};
 use switchboard_message_custody::{
-    custody_link::CustodyLink,
     custody_status::CustodyRequestStatus,
     custody_submission::{OutboxReceipt, Submission, SubmissionPayload},
-    custody_task::{CustodyRunGroup, CustodyTaskEvent, CustodyTaskHandle, custody_task},
+    custody_task::{CustodyRunGroup, CustodyTaskEvent, CustodyTaskHandle},
     flush_clock::{FlushJitter, MachineFlushJitter, shared_time_at, wake_for_mark},
     flush_marks::{mark_in_window, next_mark_after},
     outbox_dispatch::FlushReport,
-    outbox_work::OutboxWork,
     receipt_delivery::ReceiptFrameOutcome,
-    recipient_inbox::RecipientInbox,
 };
 use tokio::sync::mpsc;
 use workspace_ids::{MessageId, RequestId, SessionRef};
@@ -70,8 +69,6 @@ use super::{
     run_link_case,
     simulation_clock::ObservedClock,
 };
-use crate::custody_journey::KnownDeliverySession;
-use switchboard_message_system::test_support::RecordCustody;
 
 struct NetworkCustody {
     link: SimulatedLink,
@@ -87,100 +84,6 @@ struct NetworkCustody {
 }
 
 impl NetworkCustody {
-    async fn start(link: SimulatedLink) -> Self {
-        Self::setup(link, |_| ()).await.0
-    }
-
-    async fn setup<Control>(
-        link: SimulatedLink,
-        configure_inbox: impl FnOnce(&mut InboxStore) -> Control,
-    ) -> (Self, Control) {
-        Self::setup_with_custody(link, configure_inbox, |custody| custody).await
-    }
-
-    async fn setup_with_custody<Control>(
-        link: SimulatedLink,
-        configure_inbox: impl FnOnce(&mut InboxStore) -> Control,
-        configure_custody: impl FnOnce(CustodyLink) -> CustodyLink,
-    ) -> (Self, Control) {
-        drop(
-            link.lane
-                .watch_registered()
-                .wait_for(Option::is_some)
-                .await
-                .unwrap(),
-        );
-        let (case, inbox_control) =
-            Self::start_custody(link, configure_inbox, configure_custody).await;
-        let answer = case.calls.submit(case.caller(), cadence_request(0)).await;
-        assert!(
-            matches!(
-                answer,
-                Submission::Answered(ReplyPayload::Mail(CentralMailResult::Done(
-                    CentralMailAnswer::NoticeCadenceSet { .. }
-                )))
-            ),
-            "{answer:?}"
-        );
-        (case, inbox_control)
-    }
-
-    async fn start_custody<Control>(
-        link: SimulatedLink,
-        configure_inbox: impl FnOnce(&mut InboxStore) -> Control,
-        configure_custody: impl FnOnce(CustodyLink) -> CustodyLink,
-    ) -> (Self, Control) {
-        let machine_id = MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap();
-        let session = SessionRef {
-            machine_id,
-            session_id: "simulated-custody-session".parse().unwrap(),
-        };
-        let db_path = link.central.root_path().join("simulated-custody.sqlite");
-        let opened = MachineLocalStore::open(&db_path).await.unwrap();
-        let inbox = InboxStore::new(MachineLocalStore::open(&db_path).await.unwrap());
-        let jitter = Arc::new(MachineFlushJitter::new(&session.machine_id));
-        let custody_clock = Arc::new(ObservedClock::new(link.clock.clone()));
-        let mut recipient_store = InboxStore::new(MachineLocalStore::open(&db_path).await.unwrap());
-        let inbox_control = configure_inbox(&mut recipient_store);
-        let custody = CustodyLink::new(
-            Arc::new(link.lane.clone()),
-            custody_clock.clone(),
-            jitter.clone(),
-            OutboxWork::new(
-                Box::new(MachineLocalOutbox::new(opened)),
-                link.clock.clone(),
-            )
-            .with_session_proof(
-                crate::registered_session_fixture::fixture_custody_proof(&link.central, &session)
-                    .await,
-            ),
-            RecipientInbox::new(
-                recipient_store,
-                session.machine_id.clone(),
-                Arc::new(KnownDeliverySession {
-                    session_id: session.session_id.clone(),
-                }),
-                link.clock.clone(),
-            ),
-        );
-        let (sender, events) = mpsc::unbounded_channel();
-        let (calls, custody_group) =
-            custody_task(configure_custody(custody), Arc::new(RecordCustody(sender)));
-        let case = Self {
-            link,
-            custody_clock,
-            session,
-            calls,
-            events,
-            write_reports: VecDeque::new(),
-            receipt_outcomes: VecDeque::new(),
-            custody_group,
-            jitter,
-            inbox,
-        };
-        (case, inbox_control)
-    }
-
     fn caller(&self) -> Caller {
         Caller::Session(self.session.clone())
     }
