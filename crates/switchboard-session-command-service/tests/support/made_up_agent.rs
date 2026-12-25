@@ -12,6 +12,7 @@ use switchboard_session_command_service::{
     CommandAgentPort, ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome, PortCall,
     RestoreOutcome, StopOutcome,
 };
+use switchboard_session_events::{ProviderSessionEventHub, hub_session_for_log_key};
 use switchboard_session_log::SessionLogKey;
 use switchboard_session_payloads::{CommandRefusalCode, FirstSeenAtMs, ItemId, ItemOrder, TurnId};
 use workspace_ids::{CentralSessionId, RequestId};
@@ -78,6 +79,7 @@ struct AgentScript {
     next_place: u64,
     /// The item id and first sight the next placement answers instead of the prompt's own.
     answered_echo: Option<(ItemId, FirstSeenAtMs)>,
+    steer_hub: Option<Arc<ProviderSessionEventHub>>,
     calls: Vec<AgentCall>,
     /// Every prompt handed to a start or a steer, whole.
     prompts: Vec<AgentPrompt>,
@@ -148,6 +150,7 @@ impl MadeUpAgent {
                 forks: VecDeque::new(),
                 next_place: first_place,
                 answered_echo: None,
+                steer_hub: None,
                 calls: Vec::new(),
                 prompts: Vec::new(),
             }),
@@ -186,6 +189,10 @@ impl MadeUpAgent {
     /// known by the echo's `item_id` and keeps the echo's `first_seen_at_ms`.
     pub fn answer_echo_once(&self, item_id: ItemId, first_seen_at_ms: FirstSeenAtMs) {
         self.script().answered_echo = Some((item_id, first_seen_at_ms));
+    }
+
+    pub fn place_next_steer_in_hub(&self, hub: Arc<ProviderSessionEventHub>) {
+        self.script().steer_hub = Some(hub);
     }
 
     pub fn set_steer_starts(&self, turn: Option<TurnId>) {
@@ -280,6 +287,7 @@ impl MadeUpAgent {
         PlacementOutcome::Placed(HubPlacement {
             turn_id,
             place,
+            live_place: place,
             item_id,
             first_seen_at_ms,
         })
@@ -353,7 +361,7 @@ impl CommandAgentPort for MadeUpAgent {
 
     fn steer_turn<'call>(
         &'call self,
-        _session: &'call SessionLogKey,
+        session: &'call SessionLogKey,
         turn_id: &'call TurnId,
         prompt: &'call AgentPrompt,
     ) -> PortCall<'call, PlacementOutcome> {
@@ -372,6 +380,19 @@ impl CommandAgentPort for MadeUpAgent {
                 Self::place(&mut script, new_turn, prompt)
             }
             (Placement::Place, None) if running_at_call.as_ref() == Some(turn_id) => {
+                if let Some(hub) = script.steer_hub.take() {
+                    return Box::pin(async move {
+                        let board = hub_session_for_log_key(session).expect("hub session");
+                        let placed = hub
+                            .place_router_user_message_live(
+                                &board,
+                                prompt.router_message(turn_id.clone()),
+                            )
+                            .await
+                            .expect("hub placement");
+                        PlacementOutcome::Placed(HubPlacement::from_hub(turn_id.clone(), placed))
+                    });
+                }
                 Self::place(&mut script, turn_id.clone(), prompt)
             }
             (Placement::Place, None) => PlacementOutcome::Refused(CommandRefusalCode::TurnEnded),
