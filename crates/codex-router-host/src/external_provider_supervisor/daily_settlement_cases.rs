@@ -179,9 +179,10 @@ impl Case<'_> {
                 self.queued_save(scenario).await
             }
             Scenario::LostRegister => self.lost_register().await,
-            Scenario::CloseDrain | Scenario::CompactRefusal | Scenario::FreshCompactWhileBusy | Scenario::ForkAfterDisconnect => {
-                self.running_case(scenario).await
-            }
+            Scenario::CloseDrain
+            | Scenario::CompactRefusal
+            | Scenario::FreshCompactWhileBusy
+            | Scenario::ForkAfterDisconnect => self.running_case(scenario).await,
             Scenario::RevokedArchive => self.revoked().await,
             Scenario::NativeFork => self.native().await,
             _ => panic!("wrong scenario"),

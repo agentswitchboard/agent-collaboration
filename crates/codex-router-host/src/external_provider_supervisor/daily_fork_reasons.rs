@@ -328,6 +328,15 @@ impl Case<'_> {
                 std::fs::rename(&directory, self.path.with_extension("held")).unwrap();
                 std::fs::write(&directory, []).unwrap();
             }
+            Failure::ModeError | Failure::ModeExit => {
+                // Only a full-access parent makes the copy change its mode.
+                self.store
+                    .lock()
+                    .await
+                    .record_session_mode(self.parent, "bypassPermissions", 42)
+                    .await
+                    .unwrap();
+            }
             _ => {}
         }
         let request = (self.command)(Action::ForkSession { cut_item_id: None });
