@@ -31,6 +31,28 @@ use collaboration_central_conformance::parent_approval_scenarios::{
 };
 
 impl LedgerFixture for Fixture {
+    async fn seed_waiting_page(&self, batch: central_storage::StatementBatch) -> Result<()> {
+        let result = self.runtime().run_batch(batch).await?;
+        assert!(matches!(
+            result,
+            central_storage::BatchOutcome::Applied { .. }
+        ));
+        Ok(())
+    }
+    async fn decide_distinct(
+        &self,
+        request: &workspace_ids::ApprovalRequestId,
+        ordinal: u16,
+    ) -> Result<()> {
+        let operation = format!("019f0000-0000-7000-8000-000000a1{ordinal:04x}");
+        let result = self.runtime().control::<bool>("approval-fixture-decide", &serde_json::json!({
+            "requestId": request.as_str(), "operationId": operation,
+            "personId": collaboration_central_conformance::approval_link_scenarios::FIXTURE_DECIDER,
+            "answer": "providerApproval",
+        })).await?;
+        assert!(result);
+        Ok(())
+    }
     async fn hold_mac_event(&self, event: MacDeliveryEvent) -> Result<()> {
         assert!(
             self.runtime()
@@ -91,6 +113,47 @@ use collaboration_central_conformance::parent_approval_scenarios::missed_ending_
 };
 
 #[tokio::test]
+async fn workerd_renewal_reaches_the_only_notice_on_page_ten() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::last_page_notice(&fixture).await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn workerd_reply_save_rollback() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::reply_save_rollback(&fixture).await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn workerd_renewal_after_hibernation_reoffers_a_missed_ending() -> Result<()> {
+    use collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::hibernate_between_ending_offers;
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = hibernate_between_ending_offers(&fixture).await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn workerd_missed_through_five_events() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::missed_through_five_events(&fixture).await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn workerd_renewal_during_only_offer() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::renewal_during_only_offer(&fixture).await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
 async fn workerd_one_silent_ending_allows_nine_first_attempts_before_its_retry() -> Result<()> {
     use collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::a_silent_ending_leaves_room_for_nine_others;
     let fixture = Fixture::with_production_dispatcher().await?;
@@ -127,6 +190,29 @@ async fn workerd_a_receipted_ending_is_not_repeated_after_renewal_and_mail() -> 
 async fn workerd_a_holder_that_was_not_ready_gets_its_ending_on_the_same_socket() -> Result<()> {
     let fixture = Fixture::with_production_dispatcher().await?;
     let observed = offered_ending(&fixture, FirstReply::HolderNotReady).await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn workerd_an_ending_survives_unavailable_storage_during_socket_selection() -> Result<()> {
+    use collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::interrupted_offer;
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let point = MacDeliveryEvent::BeforeEndingOffer;
+    let observed = interrupted_offer(
+        &fixture,
+        "storage unavailable during selection",
+        point,
+        async || {
+            fixture
+                .runtime()
+                .fail_machine_restore_after(0, central_storage::StoreFailure::Unavailable)
+                .await?;
+            fixture.release_mac_event(point).await
+        },
+        async || Ok(()),
+    )
+    .await;
     fixture.close().await?;
     observed
 }

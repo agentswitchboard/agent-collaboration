@@ -265,9 +265,9 @@ where
     fn recover_approval_notices(
         &self,
         machine: ValidatedMachineConnection,
+        run: Option<workspace_ids::RouterRunId>,
     ) -> collaboration_central_core::LinkCallCompletion {
-        self.approval_delivery()
-            .recover_notices_after_announcement(machine)
+        self.approval_delivery().recover_round(machine, run, true)
     }
 
     fn apply_approval_deadline(

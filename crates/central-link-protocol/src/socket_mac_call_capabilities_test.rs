@@ -153,12 +153,38 @@ fn ninety_six_misses_leave_room_for_the_next_ending() {
 
 #[test]
 fn version_0_1_254_finished_entries_are_recoverable_and_never_rewritten_as_finished() {
-    let saved = r#"{"a":["deliverEnding"],"i":[
-        [{"k":"h","v":["019f0000-0000-7000-8000-000000000001","019f0000-0000-7000-8000-ffffffffffff"]},"i"],
-        [{"k":"h","v":["019f0000-0000-7000-8000-000000000002","019f0000-0000-7000-8000-ffffffffffff"]},"f"],
-        [{"k":"h","v":["019f0000-0000-7000-8000-000000000003","019f0000-0000-7000-8000-ffffffffffff"]},"s"]
-    ],"s":"n"}"#;
-    let mut socket: SocketMacCallState = serde_json::from_str(saved).unwrap();
+    // Frozen serde writer from v0.1.254, socket_mac_call_capabilities.rs:12-20,
+    // 43-51. The key, announcement and saturation types are unchanged.
+    #[derive(Serialize)]
+    struct SavedSocket {
+        #[serde(rename = "a")]
+        announcement: Option<HandledMacCalls>,
+        #[serde(rename = "i")]
+        items: Vec<(MacCallDeliveryKey, SavedPhase)>,
+        #[serde(rename = "s")]
+        saturation: MacCallSaturation,
+    }
+    #[derive(Serialize)]
+    enum SavedPhase {
+        #[serde(rename = "i")]
+        InFlight,
+        #[serde(rename = "f")]
+        Finished,
+        #[serde(rename = "s")]
+        SettledInFlight,
+    }
+    let saved = serde_json::to_string(&SavedSocket {
+        announcement: Some(vec![MacCallKind::DeliverEnding].try_into().unwrap()),
+        items: vec![
+            (ending_item(1), SavedPhase::InFlight),
+            (ending_item(2), SavedPhase::Finished),
+            (ending_item(3), SavedPhase::SettledInFlight),
+        ],
+        saturation: MacCallSaturation::Unobserved,
+    })
+    .unwrap();
+    assert!(saved.contains(r#""f""#));
+    let mut socket: SocketMacCallState = serde_json::from_str(&saved).unwrap();
     assert_eq!(
         socket.items,
         [
@@ -175,6 +201,15 @@ fn version_0_1_254_finished_entries_are_recoverable_and_never_rewritten_as_finis
         socket.begin_recovery(ending_item(1)),
         Err(MacCallSkip::AlreadyOffered)
     );
-    assert!(!socket.finish(&ending_item(3)));
+    assert_eq!(
+        socket.pending_approvals(),
+        [ending_item(1), ending_item(2), ending_item(3)]
+    );
+    socket.reconcile_abandoned(&ending_item(1), true);
+    socket.reconcile_abandoned(&ending_item(3), false);
     assert_eq!(socket.items.len(), 2);
+    assert_eq!(socket.pending_approvals(), [ending_item(2)]);
+    assert_eq!(socket.begin_recovery(ending_item(1)), Ok(()));
+    socket.reconcile_abandoned(&ending_item(1), false);
+    assert_eq!(socket.items.len(), 1);
 }

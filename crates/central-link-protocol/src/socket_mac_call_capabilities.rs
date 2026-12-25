@@ -140,6 +140,27 @@ impl SocketMacCallState {
         }
     }
 
+    /// The Worker compares persisted claims with its live owners after waking.
+    pub fn pending_approvals(&self) -> Vec<MacCallDeliveryKey> {
+        self.items
+            .iter()
+            .filter_map(|(key, phase)| match (key, phase) {
+                (
+                    MacCallDeliveryKey::Ending(..) | MacCallDeliveryKey::Notice(..),
+                    MacCallAttemptPhase::InFlight | MacCallAttemptPhase::SettledInFlight,
+                ) => Some(key.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn reconcile_abandoned(&mut self, key: &MacCallDeliveryKey, owed: bool) {
+        if !owed {
+            self.reclaim_settled(key);
+        }
+        self.finish(key);
+    }
+
     pub fn excluded_from_renewal(&self) -> impl Iterator<Item = &MacCallDeliveryKey> {
         self.items
             .iter()
@@ -150,6 +171,22 @@ impl SocketMacCallState {
     pub fn reopen_missed(&mut self) {
         self.items
             .retain(|(_, phase)| *phase != MacCallAttemptPhase::Missed);
+    }
+
+    pub fn remembers(&self, key: &MacCallDeliveryKey) -> bool {
+        self.items.iter().any(|(existing, _)| existing == key)
+    }
+
+    pub fn has_missed_ending(&self) -> bool {
+        self.items.iter().any(|(key, phase)| {
+            matches!(key, MacCallDeliveryKey::Ending(..)) && *phase == MacCallAttemptPhase::Missed
+        })
+    }
+
+    pub fn reopen_missed_endings(&mut self) {
+        self.items.retain(|(key, phase)| {
+            !matches!(key, MacCallDeliveryKey::Ending(..)) || *phase != MacCallAttemptPhase::Missed
+        });
     }
 
     fn replacement(&self) -> Option<usize> {

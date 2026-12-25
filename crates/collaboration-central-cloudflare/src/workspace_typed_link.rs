@@ -167,13 +167,8 @@ impl CentralObject {
         });
         current.save(socket)?;
         drop(turn);
-        if let Some(run) = holder_run
-            && let Some(recovery) = runtime.recover_approval_endings(machine.clone(), run)
+        if let Some(recovery) = runtime.recover_approval_round(machine, holder_run, recover_notices)
         {
-            self.pending_mac_calls
-                .run_socket_completion(&self.state, socket, recovery);
-        }
-        if recover_notices && let Some(recovery) = runtime.recover_approval_notices(machine) {
             self.pending_mac_calls
                 .run_socket_completion(&self.state, socket, recovery);
         }
@@ -206,7 +201,8 @@ impl CentralObject {
             let Some(current) = SocketAttachment::read(socket)? else {
                 return self.close_machine_link(socket, 1008, Some("connection identity missing"));
             };
-            let recover_after_registration = current.registered_run.is_none()
+            let recover_after_registration = (current.registered_run.is_none()
+                || current.mac_calls.has_missed_ending())
                 && current
                     .mac_calls
                     .handles(central_link_protocol::MacCallKind::DeliverEnding);
@@ -526,6 +522,7 @@ fn bind_registered_run(
         .as_ref()
         .is_none_or(|previous| previous == &run);
     if same_run {
+        current.mac_calls.reopen_missed_endings();
         current.registered_run = Some(run);
         current.save(socket)?;
     }

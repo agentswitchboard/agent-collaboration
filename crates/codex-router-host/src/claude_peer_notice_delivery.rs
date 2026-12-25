@@ -86,8 +86,8 @@ impl ClaudePeerTerminals {
             Some(Ok(PeerSessionLookup::Writable(peer))) => {
                 match self.writer.write_user_message(&peer, prompt).await {
                     PeerSocketWriteOutcome::Written => Answer::Received,
-                    PeerSocketWriteOutcome::NotSubmitted { .. }
-                    | PeerSocketWriteOutcome::Unknown { .. } => Answer::Failed,
+                    PeerSocketWriteOutcome::NotSubmitted { .. } => Answer::Failed,
+                    PeerSocketWriteOutcome::Unknown { .. } => Answer::NotKnown,
                 }
             }
         }

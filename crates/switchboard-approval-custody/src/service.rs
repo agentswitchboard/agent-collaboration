@@ -260,16 +260,6 @@ where
         call: CallKey<L::Connection>,
         disposition: LinkAttemptDisposition,
     ) {
-        self.settle_call(waiting_request, call, disposition, false);
-    }
-
-    fn settle_call(
-        &self,
-        waiting_request: &WaitingRequestId,
-        call: CallKey<L::Connection>,
-        disposition: LinkAttemptDisposition,
-        invalid: bool,
-    ) {
         let commands = {
             let mut state = self.lock();
             let ctx = self.step_context();
@@ -279,7 +269,6 @@ where
                 call,
                 disposition,
                 self.link.retry_now(),
-                invalid,
                 &ctx,
             );
             // If an in-flight call settled and freed a link slot, retry any other due calls.
@@ -380,7 +369,6 @@ where
                                             call,
                                             disposition,
                                             self.link.retry_now(),
-                                            false,
                                             &ctx,
                                         ),
                                     )
@@ -553,15 +541,6 @@ where
             }
         }
         self.pump_due_calls();
-    }
-
-    fn on_invalid_call(&self, waiting_request: &WaitingRequestId, call: CallKey<L::Connection>) {
-        self.settle_call(
-            waiting_request,
-            call,
-            LinkAttemptDisposition::AnswerLost,
-            true,
-        );
     }
 
     fn pump_due_calls_callback(&self) {

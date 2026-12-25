@@ -1,0 +1,119 @@
+//! Own the busy run's batch until submission settles.
+use super::*;
+
+impl ApprovalNoticeAdapter {
+    /// One watcher per queued run: at each idle boundary of that exact run, one batched prompt.
+    /// After a batch is handed back it waits for the run to change; when an earlier send on the
+    /// session's binding held it, also for that hold's release, which the run's snapshot does
+    /// not show. It never spins and never sleeps through the boundary it waits for. When the
+    /// run is gone its queue is dropped; it stops once nothing waits.
+    pub(super) async fn drain_when_idle(
+        &self,
+        session: CentralSessionId,
+        target: SessionRef,
+        run: ParentRun,
+        mut snapshots: watch::Receiver<SessionSnapshot>,
+    ) {
+        let mut eligibility = self.0.supervisor.dispatch_eligibility(&target.endpoint);
+        loop {
+            let state = run_state(&snapshots.borrow_and_update(), run);
+            match state {
+                RunState::Gone => return self.forget_gone_run(&session, run),
+                RunState::Busy => {
+                    if snapshots.changed().await.is_err() {
+                        return self.forget_gone_run(&session, run);
+                    }
+                    continue;
+                }
+                RunState::Idle => {}
+            }
+            let taken = self.queues().take(&session, run);
+            let Some(mut batch) = taken else {
+                return;
+            };
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(pauses) = &self.0.pauses {
+                pauses.before_drain_submits(batch.ids()).await;
+            }
+            let mut claims = std::collections::BTreeMap::new();
+            let mut ids = batch.ids().to_vec();
+            ids.sort();
+            let clock = self.0.supervisor.clock();
+            for id in ids {
+                let claim = self.0.book.claim(&session, &id, clock.as_ref()).await;
+                let claim = match claim {
+                    Err(ApprovalNoticeDelivery::Kept) => {
+                        self.0.book.claim(&session, &id, clock.as_ref()).await
+                    }
+                    other => other,
+                };
+                if let Ok(guard) = claim {
+                    claims.insert(id, guard);
+                }
+            }
+            batch.retain_ids(|id| claims.contains_key(id));
+            if batch.ids().is_empty() && !batch.overflowed() {
+                if self
+                    .queues()
+                    .settle(&session, run, batch, DrainSettlement::Accepted)
+                    == AfterDrain::Done
+                {
+                    return;
+                }
+                continue;
+            }
+            // Seen before the submission: a hold released after a refusal wakes the wait below.
+            eligibility.borrow_and_update();
+            for claim in claims.values_mut() {
+                claim.submitting();
+            }
+            let ending = self
+                .submit(&target, run, batched_notice_prompt(&batch))
+                .await;
+            let settlement = match ending.settlement {
+                // A refusal with no effect on a run that is no longer the session's: the run
+                // ended under the prompt, and its queue goes with it.
+                DrainSettlement::Definite if self.current_run(&target) != Some(run) => {
+                    DrainSettlement::Terminal
+                }
+                settlement @ (DrainSettlement::Accepted
+                | DrainSettlement::BusyRace
+                | DrainSettlement::Definite
+                | DrainSettlement::Uncertain
+                | DrainSettlement::Terminal) => settlement,
+            };
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(pauses) = &self.0.pauses {
+                pauses.before_drain_settles(batch.ids(), settlement).await;
+            }
+            let after = self.queues().settle(&session, run, batch, settlement);
+            let answer = match settlement {
+                DrainSettlement::Accepted => ApprovalNoticeDelivery::Received,
+                DrainSettlement::BusyRace => ApprovalNoticeDelivery::Kept,
+                DrainSettlement::Uncertain => ApprovalNoticeDelivery::NotKnown,
+                DrainSettlement::Terminal | DrainSettlement::Definite => {
+                    ApprovalNoticeDelivery::Failed
+                }
+            };
+            for claim in claims.into_values() {
+                claim.finish(answer);
+            }
+            match after {
+                AfterDrain::Done => return,
+                AfterDrain::WaitForIdle => {
+                    let changed = if ending.wait_for_hold_release {
+                        tokio::select! {
+                            changed = snapshots.changed() => changed,
+                            Ok(()) = eligibility.changed() => Ok(()),
+                        }
+                    } else {
+                        snapshots.changed().await
+                    };
+                    if changed.is_err() {
+                        return self.forget_gone_run(&session, run);
+                    }
+                }
+            }
+        }
+    }
+}

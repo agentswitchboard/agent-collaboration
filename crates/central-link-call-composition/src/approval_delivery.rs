@@ -80,14 +80,18 @@ pub struct SelectedApprovalSocket {
 
 /// Select a physical socket once. Its send capability cannot route through a replacement.
 pub trait ApprovalDeliveryTransport: Send + Sync {
-    fn rounds_for(&self, address: &MacCallAddress) -> Option<Arc<crate::SocketApprovalRounds>>;
+    fn rounds_for(
+        &self,
+        address: &MacCallAddress,
+        first_key: Option<&MacCallDeliveryKey>,
+    ) -> Option<Arc<crate::SocketApprovalRounds>>;
     fn wait_for_retry(&self) -> LinkCallCompletion;
 
     fn offer_notice(
         &self,
         notice: CommittedApprovalNotice,
         attempt: crate::ApprovalTry,
-    ) -> EndingFuture<Result<ApprovalMacCall<()>, CallFailure>>;
+    ) -> EndingFuture<Result<ApprovalMacCall<crate::NoticeAnswer>, CallFailure>>;
 
     #[cfg(feature = "test-support")]
     fn fixture_mac_delivery_event(&self, _event: FixtureMacDeliveryEvent) -> LinkCallCompletion {
@@ -244,6 +248,23 @@ where
         Some(Box::pin(async move {
             delivery.offer_all(offers).await;
             if let Some((machine, run)) = registration {
+                delivery.recover_round(machine, Some(run), false).await;
+            }
+        }))
+    }
+
+    pub(crate) fn recover_round(
+        self,
+        machine: ValidatedMachineConnection,
+        run: Option<RouterRunId>,
+        notices: bool,
+    ) -> LinkCallCompletion {
+        Box::pin(async move {
+            let delivery = self;
+            let mut recovered = CommittedApprovalEffects::default();
+            #[cfg(feature = "test-support")]
+            let has_run = run.is_some();
+            if let Some(run) = run {
                 #[cfg(feature = "test-support")]
                 delivery
                     .transport
@@ -251,14 +272,14 @@ where
                     .await;
                 match delivery
                     .application
-                    .apply_holder(machine, run, HolderCommand::Recover)
+                    .apply_holder(machine.clone(), run, HolderCommand::Recover)
                     .await
                 {
                     Ok(HolderApplied::Answer {
                         reply: HolderReply::Recover(Ok(())),
                         offers,
                         ..
-                    }) => delivery.offer_all(offers).await,
+                    }) => recovered = offers,
                     Ok(HolderApplied::Answer {
                         reply: HolderReply::Recover(Err(refusal)),
                         ..
@@ -279,13 +300,23 @@ where
                     }
                     Err(failure) => tracing::warn!(?failure, "approval ending recovery failed"),
                 }
-                #[cfg(feature = "test-support")]
+            }
+            if notices {
+                delivery
+                    .collect_notice_pages(&machine, &mut recovered)
+                    .await;
+            }
+            delivery
+                .offer_rounds(recovered, crate::ApprovalTry::Recovery)
+                .await;
+            #[cfg(feature = "test-support")]
+            if has_run {
                 delivery
                     .transport
                     .fixture_mac_delivery_event(FixtureMacDeliveryEvent::MacEndingRecoveryFinished)
                     .await;
             }
-        }))
+        })
     }
 
     pub(crate) async fn offer_one(
@@ -308,9 +339,8 @@ where
         {
             Ok(ApprovalMacCall::Attempted(selected)) => selected,
             Ok(ApprovalMacCall::Skipped) => return false,
-            Err(CallFailure::NeverReached) => return true,
-            Err(failure @ CallFailure::AnswerLost) => {
-                tracing::debug!(?failure, "approval ending socket selection failed");
+            Err(failure) => {
+                attempt.missed(offer.request_id(), "ending", "claim", failure, true);
                 return true;
             }
         };
@@ -333,17 +363,28 @@ where
                     | LinkCallRefusal::CentralFault
                     | LinkCallRefusal::AuthorityLapsed { .. }),
             }) => {
-                tracing::debug!(?reason, "approval ending was refused by the link");
+                attempt.missed(request.request_id(), "ending", "reply", reason, false);
                 (selected.finish)(ApprovalAttemptEnd::Missed).await;
                 return false;
             }
             Err(failure @ (CallFailure::NeverReached | CallFailure::AnswerLost)) => {
-                tracing::debug!(?failure, "approval ending was not acknowledged");
+                attempt.missed(
+                    request.request_id(),
+                    "ending",
+                    if failure == CallFailure::NeverReached {
+                        "write"
+                    } else {
+                        "reply"
+                    },
+                    failure,
+                    true,
+                );
                 (selected.finish)(ApprovalAttemptEnd::Missed).await;
                 return true;
             }
         };
         let delivery = self.clone();
+        let request_id = request.request_id().clone();
         let saved = Arc::new(Mutex::new(None));
         let result = saved.clone();
         let apply_answer = (selected.apply_answer)(Box::new(move |current| {
@@ -357,6 +398,7 @@ where
         let _ = select(selected.ended, apply_answer).await;
         let committed = saved.lock().unwrap_or_else(PoisonError::into_inner).take();
         let retry = committed.is_some() && matches!(answer, DeliverEndingReply::HolderNotReady {});
+        let committed_saved = committed.is_some();
         let outcome = if let Some(retired) = committed {
             self.reclaim_settled(retired).await;
             match answer {
@@ -370,6 +412,13 @@ where
         } else {
             ApprovalAttemptEnd::Missed
         };
+        if outcome == ApprovalAttemptEnd::Missed {
+            if committed_saved {
+                attempt.missed(&request_id, "ending", "reply", answer, retry);
+            } else {
+                attempt.missed(&request_id, "ending", "save", "Unconfirmed", false);
+            }
+        }
         (selected.finish)(outcome).await;
         retry
     }

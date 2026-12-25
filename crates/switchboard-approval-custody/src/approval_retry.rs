@@ -37,7 +37,7 @@ impl<C: Eq> CallRetry<C> {
         call: &CallKey<C>,
         now: ClockInstant,
         failed: bool,
-        invalid: bool,
+        wait_for_link: bool,
     ) -> Option<Try> {
         let Self::InFlight(active, attempt) = self else {
             return None;
@@ -46,7 +46,7 @@ impl<C: Eq> CallRetry<C> {
             return None;
         }
         let tried = *attempt;
-        *self = if invalid {
+        *self = if wait_for_link {
             Self::NextEvent
         } else if failed {
             match tried {

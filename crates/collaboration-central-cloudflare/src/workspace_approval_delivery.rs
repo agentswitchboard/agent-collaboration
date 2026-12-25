@@ -57,12 +57,24 @@ impl WorkerApprovalDelivery {
 }
 
 impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
-    fn rounds_for(&self, address: &MacCallAddress) -> Option<Arc<SocketApprovalRounds>> {
+    fn rounds_for(
+        &self,
+        address: &MacCallAddress,
+        first_key: Option<&MacCallDeliveryKey>,
+    ) -> Option<Arc<SocketApprovalRounds>> {
         let socket = self
             .state
             .get_websockets_with_tag(address.machine_id().as_str())
             .into_iter()
             .find(socket_open)?;
+        if let Some(key) = first_key
+            && SocketAttachment::read(&socket)
+                .ok()??
+                .mac_calls
+                .remembers(key)
+        {
+            return None;
+        }
         let tag = socket_tag(&self.state, &socket)?;
         Some(self.pending.rounds_for(tag))
     }
@@ -77,7 +89,16 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
         &self,
         notice: central_link_call_composition::CommittedApprovalNotice,
         attempt: ApprovalTry,
-    ) -> Pin<Box<dyn Future<Output = Result<ApprovalMacCall<()>, CallFailure>> + Send>> {
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        ApprovalMacCall<central_link_call_composition::NoticeAnswer>,
+                        CallFailure,
+                    >,
+                > + Send,
+        >,
+    > {
         let runtime = self.runtime.get().and_then(Weak::upgrade);
         let state = self.state.clone();
         let clock = self.clock.clone();
@@ -175,8 +196,10 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                 resume_worker_recovery(&runtime, &state, &socket, &pending_calls).await;
             }
             match reply? {
-                TypedCallResult::Answered { .. } => Ok(ApprovalMacCall::Attempted(())),
-                TypedCallResult::Refused { .. } => Err(CallFailure::AnswerLost),
+                TypedCallResult::Answered { reply } => {
+                    Ok(ApprovalMacCall::Attempted(Ok(reply.body)))
+                }
+                TypedCallResult::Refused { reason } => Ok(ApprovalMacCall::Attempted(Err(reason))),
             }
         }))
     }

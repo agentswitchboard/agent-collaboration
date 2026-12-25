@@ -46,3 +46,32 @@ async fn a_close_ends_the_reader_even_with_ordinary_frames_waiting() {
     );
     assert_eq!(rx.len(), 1);
 }
+
+#[tokio::test]
+async fn close_does_not_cancel_a_request_waiting_for_its_turn() {
+    let clock = ManualClock::new("2030-01-01T12:00:00Z".parse().unwrap());
+    let (_outgoing, calls) = crate::machine_call_queue::channel(CancellationToken::new());
+    let (tx, mut rx) = mpsc::channel::<Incoming>(MAX_DEFERRED_FRAMES);
+    let closed = CancellationToken::new();
+    let (release, held) = tokio::sync::oneshot::channel::<()>();
+    let finished = Cell::new(false);
+    let dispatch = async {
+        let frame = rx.recv().await.unwrap().unwrap();
+        assert!(matches!(frame, Message::Text(_)));
+        held.await.unwrap();
+        finished.set(true);
+        assert!(rx.recv().await.is_none());
+    };
+    let frames = stream::iter([
+        Ok(Message::Text("request".into())),
+        Ok(Message::Close(None)),
+    ]);
+    let read = read_machine_frames(frames, tx, calls.reply_inbox(), &clock);
+    let mut serving = Box::pin(drain_on_close(read, dispatch, closed.clone()));
+    assert!(serving.as_mut().now_or_never().is_none());
+    assert!(closed.is_cancelled());
+    assert!(!finished.get());
+    release.send(()).unwrap();
+    serving.await;
+    assert!(finished.get());
+}

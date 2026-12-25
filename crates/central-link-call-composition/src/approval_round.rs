@@ -16,6 +16,8 @@ use sqlx_core::{
 };
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+#[path = "approval_notice_slots.rs"]
+mod approval_notice_slots;
 const OPEN_OFFERS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +28,21 @@ pub enum ApprovalTry {
 }
 
 impl ApprovalTry {
+    pub(crate) fn missed(
+        self,
+        request_id: &workspace_ids::ApprovalRequestId,
+        kind: &str,
+        stage: &str,
+        cause: impl std::fmt::Debug,
+        retry: bool,
+    ) {
+        let try_number = if self == Self::Second { 2 } else { 1 };
+        tracing::warn!(%request_id, kind, stage, ?cause, try_number, "approval offer missed");
+        if !retry || self == Self::Second {
+            tracing::warn!(%request_id, kind, "approval remains owed until renewal, registration or reconnect");
+        }
+    }
+
     pub fn claim(
         self,
         ledger: &mut SocketMacCallState,
@@ -117,12 +134,53 @@ impl Round {
 
 /// None is idle. While owned, concurrent submissions share the one following round.
 #[derive(Default)]
-pub struct SocketApprovalRounds(Mutex<Option<ActiveRound>>);
+pub struct SocketApprovalRounds {
+    state: Mutex<SocketActivity>,
+    notices: approval_notice_slots::NoticeSlots,
+}
+
+#[derive(Default)]
+struct SocketActivity {
+    live: Vec<MacCallDeliveryKey>,
+    recovery: Option<ActiveRound>,
+    renewal: Option<PendingRenewal>,
+}
+
+struct PendingRenewal {
+    prior: Vec<MacCallDeliveryKey>,
+    wake: Box<dyn FnOnce() + Send>,
+}
+
+impl SocketActivity {
+    fn wake_if_idle(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        if self.recovery.is_none() && self.renewal.as_ref()?.prior.is_empty() {
+            self.renewal.take().map(|renewal| renewal.wake)
+        } else {
+            None
+        }
+    }
+}
+
+struct LiveOffer(Arc<SocketApprovalRounds>, MacCallDeliveryKey);
+
+impl Drop for LiveOffer {
+    fn drop(&mut self) {
+        let mut pending = self.0.pending();
+        pending.live.retain(|key| key != &self.1);
+        if let Some(renewal) = &mut pending.renewal {
+            renewal.prior.retain(|key| key != &self.1);
+        }
+        let wake = pending.wake_if_idle();
+        drop(pending);
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+}
 
 struct ActiveRound {
     keys: Vec<MacCallDeliveryKey>,
     following: Round,
-    renewal: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl ActiveRound {
@@ -130,40 +188,46 @@ impl ActiveRound {
         Self {
             keys: round.0.iter().map(|(item, _)| item.key()).collect(),
             following: Round::default(),
-            renewal: None,
         }
     }
 }
 
 impl SocketApprovalRounds {
-    fn pending(&self) -> MutexGuard<'_, Option<ActiveRound>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn pending(&self) -> MutexGuard<'_, SocketActivity> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Replacing the previous wake coalesces renewals. The surviving check
     /// takes a fresh ledger snapshot only after the offers have finished.
     pub fn defer_renewal(&self, wake: impl FnOnce() + Send + 'static) -> bool {
         let mut pending = self.pending();
-        let Some(active) = pending.as_mut() else {
+        if pending.recovery.is_none() && pending.live.is_empty() {
             return false;
-        };
-        active.renewal = Some(Box::new(wake));
+        }
+        // New traffic after this event must not keep postponing the read.
+        pending.renewal = Some(PendingRenewal {
+            prior: pending.live.clone(),
+            wake: Box::new(wake),
+        });
         true
     }
 
-    fn is_active(&self, key: &MacCallDeliveryKey) -> bool {
-        self.pending()
-            .as_ref()
-            .is_some_and(|active| active.keys.contains(key))
+    pub fn is_active(&self, key: &MacCallDeliveryKey) -> bool {
+        let state = self.pending();
+        state.live.contains(key)
+            || state
+                .recovery
+                .as_ref()
+                .is_some_and(|active| active.keys.contains(key))
     }
 
     fn submit(self: &Arc<Self>, round: Round) -> Option<(RoundOwner, Round)> {
         let mut pending = self.pending();
-        if let Some(next) = pending.as_mut() {
+        if let Some(next) = pending.recovery.as_mut() {
             next.following.merge(round);
             return None;
         }
-        *pending = Some(ActiveRound::started(&round));
+        pending.recovery = Some(ActiveRound::started(&round));
         Some((RoundOwner(Some(self.clone())), round))
     }
 }
@@ -174,19 +238,17 @@ impl RoundOwner {
     fn next(&mut self) -> Option<Round> {
         let owner = self.0.take()?;
         let mut pending = owner.pending();
-        let active = pending.take()?;
+        let active = pending.recovery.take()?;
         let next = active.following;
         if next.0.is_empty() {
+            let wake = pending.wake_if_idle();
             drop(pending);
-            if let Some(wake) = active.renewal {
+            if let Some(wake) = wake {
                 wake();
             }
             return None;
         }
-        *pending = Some(ActiveRound {
-            renewal: active.renewal,
-            ..ActiveRound::started(&next)
-        });
+        pending.recovery = Some(ActiveRound::started(&next));
         drop(pending);
         self.0 = Some(owner);
         Some(next)
@@ -196,7 +258,13 @@ impl RoundOwner {
 impl Drop for RoundOwner {
     fn drop(&mut self) {
         if let Some(owner) = self.0.take() {
-            *owner.pending() = None;
+            let mut state = owner.pending();
+            state.recovery = None;
+            let wake = state.wake_if_idle();
+            drop(state);
+            if let Some(wake) = wake {
+                wake();
+            }
         }
     }
 }
@@ -238,7 +306,9 @@ where
             self.transport
                 .fixture_mac_delivery_event(item.before())
                 .await;
-            let socket = self.transport.rounds_for(&item.address());
+            let socket = self
+                .transport
+                .rounds_for(&item.address(), Some(&item.key()));
             let Some(socket) =
                 socket.filter(|owner| attempt != ApprovalTry::New || !owner.is_active(&item.key()))
             else {
@@ -248,7 +318,9 @@ where
                     .await;
                 continue;
             };
-            if let Some((_, batch)) = batches
+            if attempt == ApprovalTry::New {
+                batches.push((socket, Round(vec![(item, attempt)])));
+            } else if let Some((_, batch)) = batches
                 .iter_mut()
                 .find(|(other, _)| Arc::ptr_eq(other, &socket))
             {
@@ -260,6 +332,20 @@ where
 
         stream::iter(batches)
             .for_each_concurrent(None, |(socket, batch)| async move {
+                if attempt == ApprovalTry::New {
+                    let Some((offer, _)) = batch.0.first() else {
+                        return;
+                    };
+                    let key = offer.key();
+                    socket.pending().live.push(key.clone());
+                    let _claim = LiveOffer(socket.clone(), key);
+                    let (retry, delay) = self.offer_batch(&socket, batch).await;
+                    if let Some(delay) = delay {
+                        delay.await;
+                        self.offer_batch(&socket, retry).await;
+                    }
+                    return;
+                }
                 let Some((mut owner, mut batch)) = socket.submit(batch) else {
                     return;
                 };
@@ -295,17 +381,35 @@ where
                         .fixture_mac_delivery_event(offer.before())
                         .await;
                 }
-                let current = self.transport.rounds_for(&offer.address());
+                let _permit = if matches!(&offer, Offer::Notice(_)) {
+                    Some(socket.notices.acquire().await)
+                } else { None };
+                let current = self.transport.rounds_for(&offer.address(), None);
                 let retry = if current
                     .as_ref()
                     .is_some_and(|active| Arc::ptr_eq(active, socket))
                 {
                     match &offer {
                         Offer::Ending(ending) => self.offer_one(ending.clone(), attempt).await,
-                        Offer::Notice(notice) => matches!(
-                            self.transport.offer_notice(notice.clone(), attempt).await,
-                            Err(CallFailure::NeverReached)
-                        ),
+                        Offer::Notice(notice) => {
+                            let (_, _, id) = notice.clone().into_destination();
+                            match self.transport.offer_notice(notice.clone(), attempt).await {
+                                Err(failure) => {
+                                    let retry = failure == CallFailure::NeverReached;
+                                    attempt.missed(&id, "notice", if retry { "write" } else { "reply" }, failure, retry);
+                                    retry
+                                }
+                                Ok(crate::ApprovalMacCall::Attempted(Ok(central_link_protocol::approval_rpc::ApprovalNoticeReply::NotHere {}))) => {
+                                    attempt.missed(&id, "notice", "reply", "NotHere", false);
+                                    false
+                                }
+                                Ok(crate::ApprovalMacCall::Attempted(Err(reason))) => {
+                                    attempt.missed(&id, "notice", "reply", reason, false);
+                                    false
+                                }
+                                Ok(_) => false,
+                            }
+                        },
                     }
                 } else {
                     false

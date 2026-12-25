@@ -51,6 +51,7 @@ type SocketCompletions = BTreeMap<String, Vec<oneshot::Sender<()>>>;
 #[derive(Clone, Default)]
 pub(super) struct PendingMacCalls {
     waiters: Arc<Mutex<SocketWaiters>>,
+    awake: Arc<Mutex<std::collections::BTreeSet<String>>>,
     rounds: Arc<
         Mutex<
             BTreeMap<String, std::sync::Weak<central_link_call_composition::SocketApprovalRounds>>,
@@ -62,6 +63,13 @@ pub(super) struct PendingMacCalls {
 }
 
 impl PendingMacCalls {
+    pub(super) fn first_frame(&self, tag: String) -> bool {
+        self.awake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(tag)
+    }
+
     pub(super) fn rounds_for(
         &self,
         tag: String,
@@ -228,6 +236,10 @@ impl PendingMacCalls {
         reason: Option<&str>,
     ) -> worker::Result<()> {
         if let Some(socket_tag) = socket_tag(state, socket) {
+            self.awake
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&socket_tag);
             self.lock().remove(&socket_tag);
             self.completions
                 .lock()

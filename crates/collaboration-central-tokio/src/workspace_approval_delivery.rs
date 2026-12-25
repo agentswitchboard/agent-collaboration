@@ -109,12 +109,16 @@ impl NativeApprovalDelivery {
 }
 
 impl ApprovalDeliveryTransport for NativeApprovalDelivery {
-    fn rounds_for(&self, address: &MacCallAddress) -> Option<Arc<SocketApprovalRounds>> {
+    fn rounds_for(
+        &self,
+        address: &MacCallAddress,
+        first_key: Option<&MacCallDeliveryKey>,
+    ) -> Option<Arc<SocketApprovalRounds>> {
         let (_, socket, _) = self
             .registry
             .select_delivery_socket(address.organization_id()?, address)
             .ok()?;
-        Some(socket.approval_rounds())
+        socket.approval_rounds(first_key)
     }
 
     fn wait_for_retry(&self) -> LinkCallCompletion {
@@ -129,7 +133,16 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
         &self,
         notice: central_link_call_composition::CommittedApprovalNotice,
         attempt: ApprovalTry,
-    ) -> Pin<Box<dyn Future<Output = Result<ApprovalMacCall<()>, CallFailure>> + Send>> {
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        ApprovalMacCall<central_link_call_composition::NoticeAnswer>,
+                        CallFailure,
+                    >,
+                > + Send,
+        >,
+    > {
         let (organization_id, destination, request_id) = notice.into_destination();
         let target = ApprovalNoticeTarget {
             organization_id,
@@ -184,8 +197,10 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
                     .await;
             }
             match reply? {
-                TypedCallResult::Answered { .. } => Ok(ApprovalMacCall::Attempted(())),
-                TypedCallResult::Refused { .. } => Err(CallFailure::AnswerLost),
+                TypedCallResult::Answered { reply } => {
+                    Ok(ApprovalMacCall::Attempted(Ok(reply.body)))
+                }
+                TypedCallResult::Refused { reason } => Ok(ApprovalMacCall::Attempted(Err(reason))),
             }
         })
     }

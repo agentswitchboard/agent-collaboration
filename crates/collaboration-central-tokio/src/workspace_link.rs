@@ -151,17 +151,7 @@ async fn serve_link(
         registration,
         read_closed.clone(),
     );
-    tokio::pin!(dispatch);
-    // Poll the same dispatch future throughout each turn wait. A stream of replies
-    // cannot restart that wait or submit a second request beside the first.
-    tokio::select! {
-        biased;
-        () = &mut dispatch => {}
-        () = read => {
-            read_closed.cancel();
-            dispatch.await;
-        }
-    }
+    link_reader::drain_on_close(read, dispatch, read_closed).await;
 }
 
 async fn dispatch_machine_frames(
@@ -380,16 +370,11 @@ async fn dispatch_machine_frames(
                     .announce_capabilities(announcement)
                 {
                     Ok(holder_run) => {
-                        if let Some(run) = holder_run
-                            && let Some(recovery) =
-                                runtime.recover_approval_endings(connection.clone(), run)
-                        {
-                            writes.schedule_completion(recovery);
-                        }
-                        if recover_notices
-                            && let Some(recovery) =
-                                runtime.recover_approval_notices(connection.clone())
-                        {
+                        if let Some(recovery) = runtime.recover_approval_round(
+                            connection.clone(),
+                            holder_run,
+                            recover_notices,
+                        ) {
                             writes.schedule_completion(recovery);
                         }
                     }
@@ -551,13 +536,7 @@ async fn dispatch_machine_frames(
                             return;
                         }
                         let (run, notices) = inbox.reopen_missed();
-                        if let Some(run) = run
-                            && let Some(recover) =
-                                runtime.recover_approval_endings(renewed.clone(), run)
-                        {
-                            recover.await;
-                        }
-                        if notices && let Some(recover) = runtime.recover_approval_notices(renewed)
+                        if let Some(recover) = runtime.recover_approval_round(renewed, run, notices)
                         {
                             recover.await;
                         }

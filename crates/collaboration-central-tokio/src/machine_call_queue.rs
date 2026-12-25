@@ -230,8 +230,13 @@ impl MacCallSender {
 
     pub(crate) fn approval_rounds(
         &self,
-    ) -> Arc<central_link_call_composition::SocketApprovalRounds> {
-        self.calls.state().rounds.clone()
+        first_key: Option<&MacCallDeliveryKey>,
+    ) -> Option<Arc<central_link_call_composition::SocketApprovalRounds>> {
+        let state = self.calls.state();
+        if first_key.is_some_and(|key| state.delivery.remembers(key)) {
+            return None;
+        }
+        Some(state.rounds.clone())
     }
 
     pub(crate) fn claim_approval_item(
@@ -384,13 +389,17 @@ impl MacCallReceiver {
 
     pub(crate) fn should_recover_after_registration(&self) -> bool {
         let state = self.calls.state();
-        state.bound_run.is_none() && state.delivery.handles(MacCallKind::DeliverEnding)
+        (state.bound_run.is_none() || state.delivery.has_missed_ending())
+            && state.delivery.handles(MacCallKind::DeliverEnding)
     }
 
     /// Bind a successful registration on this physical socket.
     pub(crate) fn bind_run(&self, run: RouterRunId) {
         let mut state = self.calls.state();
-        if !self.calls.ended.is_cancelled() && state.bound_run.is_none() {
+        if !self.calls.ended.is_cancelled()
+            && state.bound_run.as_ref().is_none_or(|bound| bound == &run)
+        {
+            state.delivery.reopen_missed_endings();
             state.bound_run = Some(run);
         }
     }

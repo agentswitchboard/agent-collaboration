@@ -55,4 +55,8 @@ pub use apply_failure::inject_registered_reply_fault;
 #[cfg(feature = "test-support")]
 pub use session_list_fixture::list_organization_sessions_for_test;
 
+pub type NoticeAnswer = Result<
+    central_link_protocol::approval_rpc::ApprovalNoticeReply,
+    central_link_protocol::LinkCallRefusal,
+>;
 pub use fleet_approvals::CommittedApprovalNotice;

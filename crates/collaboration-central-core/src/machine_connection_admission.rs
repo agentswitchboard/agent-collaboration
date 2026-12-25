@@ -203,10 +203,6 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         &self,
         attachment: &MachineConnectionAttachment,
     ) -> LiveAdmission {
-        #[cfg(feature = "test-support")]
-        if let Some(failure) = self.take_machine_restore_failure() {
-            return Err(failure);
-        }
         self.restore_live_authority_held(attachment).await
     }
 
@@ -254,6 +250,10 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         &self,
         attachment: &MachineConnectionAttachment,
     ) -> LiveAdmission {
+        #[cfg(feature = "test-support")]
+        if let Some(failure) = self.take_machine_restore_failure() {
+            return Err(failure);
+        }
         if attachment.organization_id() != self.execution.organization() {
             return refuse_authority(
                 MachineConnectionRefusal::MachineInAnotherOrganization {},

@@ -1,5 +1,6 @@
 //! Follow one committed decision on one socket through offer completion,
 //! credential renewal, direct mail and the resulting recovery work.
+pub use super::mac_call_ledger_scenarios::last_page_notice;
 use super::{
     LedgerFixture, MacDeliveryEvent,
     mac_call_ledger_scenarios::{register, wait_without_frame},
@@ -356,9 +357,7 @@ pub async fn a_silent_ending_leaves_room_for_nine_others(
     for index in 0..10_u16 {
         let request = provider_raise(&target, &session, 500 + index, ProviderAsk::Approval)?;
         require_receipt(raise(&mut socket, &target.organization_id, request.clone()).await?)?;
-        fixture
-            .decide_provider_approval(request.request_id())
-            .await?;
+        fixture.decide_distinct(request.request_id(), index).await?;
         requests.push(request);
     }
     wait_without_frame(
@@ -433,55 +432,65 @@ pub async fn a_silent_ending_leaves_room_for_nine_others(
     Ok(())
 }
 
+#[path = "approval_recovery_events.rs"]
+mod recovery_events;
+pub use recovery_events::{
+    hibernate_between_ending_offers, missed_through_five_events, renewal_during_only_offer,
+    reply_save_fault, reply_save_rollback,
+};
+
 /// Register an idle run, then measure only the later renewal, excluding
 /// setup and token issuance. There must be no ending to offer.
 pub async fn idle_renewal<Baseline>(
     fixture: &impl LedgerFixture,
-    arm: impl AsyncFnOnce() -> Result<Baseline>,
-    check: impl AsyncFnOnce(Baseline) -> Result<()>,
+    arm: impl AsyncFn() -> Result<Baseline>,
+    check: impl AsyncFn(Baseline) -> Result<()>,
 ) -> Result<()> {
     let target = fixture.target()?;
     let mut socket = registered_socket(fixture, &target).await?;
     let initial = fixture.now_seconds();
-    fixture.advance(60).await?;
-    assert!(fixture.now_seconds() > initial);
-    let token = fixture.refresh().await?;
-    let floor = Statement {
-        sql: "SELECT observed_ms FROM approval_applying_time ORDER BY organization_id",
-        args: vec![],
-    };
-    let before = fixture.read(floor.clone()).await?.rows;
-    assert_eq!(
-        before.len(),
-        1,
-        "registration must establish the approval time floor"
-    );
-    let offers = fixture
-        .mac_event_count(MacDeliveryEvent::BeforeEndingOffer)
-        .await?;
-    let baseline = arm().await?;
-    renew(&mut socket, token).await?;
-    heartbeat(&mut socket).await?;
-    let started = fixture
-        .mac_event_count(MacDeliveryEvent::EndingRecoveryStarted)
-        .await?;
-    wait_without_frame(
-        &mut socket,
-        fixture.wait_mac_event_count(MacDeliveryEvent::EndingRecoveryFinished, started),
-    )
-    .await?;
-    assert_eq!(
-        fixture
+    for interval in [540, 540, 540, 540, 540, 540, 360] {
+        fixture.advance(interval).await?;
+        assert!(fixture.now_seconds() > initial);
+        let token = fixture.refresh().await?;
+        let floor = Statement {
+            sql: "SELECT observed_ms FROM approval_applying_time ORDER BY organization_id",
+            args: vec![],
+        };
+        let before = fixture.read(floor.clone()).await?.rows;
+        assert_eq!(
+            before.len(),
+            1,
+            "registration must establish the approval time floor"
+        );
+        let offers = fixture
             .mac_event_count(MacDeliveryEvent::BeforeEndingOffer)
-            .await?,
-        offers
-    );
-    assert_eq!(
-        fixture.read(floor).await?.rows,
-        before,
-        "idle renewal wrote the approval time floor"
-    );
-    check(baseline).await?;
+            .await?;
+        let baseline = arm().await?;
+        renew(&mut socket, token).await?;
+        heartbeat(&mut socket).await?;
+        let started = fixture
+            .mac_event_count(MacDeliveryEvent::EndingRecoveryStarted)
+            .await?;
+        wait_without_frame(
+            &mut socket,
+            fixture.wait_mac_event_count(MacDeliveryEvent::EndingRecoveryFinished, started),
+        )
+        .await?;
+        assert_eq!(
+            fixture
+                .mac_event_count(MacDeliveryEvent::BeforeEndingOffer)
+                .await?,
+            offers
+        );
+        assert_eq!(
+            fixture.read(floor).await?.rows,
+            before,
+            "idle renewal wrote the approval time floor"
+        );
+        check(baseline).await?;
+    }
+    assert_eq!(fixture.now_seconds() - initial, 3600);
     socket.close(CloseCode::Normal, None).await?;
     Ok(())
 }

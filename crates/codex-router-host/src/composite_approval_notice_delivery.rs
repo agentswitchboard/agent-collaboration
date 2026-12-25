@@ -16,6 +16,10 @@ use switchboard_message_system::approval_notice_driver::{
 };
 use workspace_ids::{MachineId, SessionRef};
 
+#[path = "approval_notice_book.rs"]
+mod approval_notice_book;
+pub(crate) use approval_notice_book::{NoticeBook, Submission};
+
 const APPROVAL_TIER_WRITE_BUDGET: Duration = Duration::from_secs(5);
 type Lookup = Arc<
     dyn Fn(CentralSessionId) -> BoxFuture<'static, Result<Option<SessionRef>, ()>> + Send + Sync,
@@ -24,6 +28,7 @@ type Tier = Arc<dyn Fn(&MachineId, SessionRef, String) -> BoxFuture<'static, Ans
 
 #[derive(Clone)]
 pub(crate) struct CompositeApprovalNoticeDeliveryPort {
+    book: NoticeBook,
     machine: Option<MachineId>,
     lookup: Lookup,
     managed: Option<Arc<dyn ApprovalNoticeDeliveryPort>>,
@@ -38,13 +43,15 @@ impl CompositeApprovalNoticeDeliveryPort {
         credentials: NoticeCredentials,
         push: Arc<HostPushDelivery>,
     ) -> Self {
+        let book = NoticeBook::default();
         let managed = push
             .provider_supervisor
             .as_ref()
-            .map(|s| s.approval_notice_delivery_port(credentials.clone()));
+            .map(|s| s.approval_notice_delivery_port(credentials.clone(), book.clone()));
         let native = push.clone();
         let peer = push.clone();
         Self {
+            book,
             machine,
             lookup: Arc::new(move |session| {
                 let slot = credentials.clone();
@@ -102,18 +109,29 @@ impl ApprovalNoticeDeliveryPort for CompositeApprovalNoticeDeliveryPort {
                 return Answer::NotHere;
             }
             if let Some(managed) = routes.managed {
-                let result = managed.deliver_notice(session, request_id.clone()).await;
+                let result = managed
+                    .deliver_notice(session.clone(), request_id.clone())
+                    .await;
                 if result != Answer::NotHere {
                     return result;
                 }
             }
+            let mut submission = match routes
+                .book
+                .claim(&session, &request_id, routes.clock.as_ref())
+                .await
+            {
+                Ok(submission) => submission,
+                Err(answer) => return answer,
+            };
             for tier in [routes.codex, routes.claude] {
+                submission.submitting();
                 let write = tier(machine, target.clone(), single_notice_prompt(&request_id));
                 let answer = timeout(routes.clock.as_ref(), APPROVAL_TIER_WRITE_BUDGET, write)
                     .await
-                    .unwrap_or(Answer::Failed);
+                    .unwrap_or(Answer::NotKnown);
                 if answer != Answer::NotHere {
-                    return answer;
+                    return submission.finish(answer);
                 }
             }
             if let Some(port) = routes.fallback {
@@ -124,7 +142,7 @@ impl ApprovalNoticeDeliveryPort for CompositeApprovalNoticeDeliveryPort {
                     },
                 });
             }
-            Answer::NotHere
+            submission.finish(Answer::NotHere)
         })
     }
 }

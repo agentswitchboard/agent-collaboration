@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "-- The waiting index is ordered by the deadline and its unique tie breaker.\n-- Bound the driving page before looking up destinations, including on a miss.\nWITH waiting AS MATERIALIZED (\n    SELECT approval_row_id, deadline_ms, request_id\n    FROM approval_lifecycle_requests INDEXED BY approval_requests_waiting_deadline\n    WHERE record_state = 'waiting' AND organization_id = ?1\n      AND ?5 AND (deadline_ms, approval_row_id) > (?6, ?7)\n    ORDER BY deadline_ms, approval_row_id\n    LIMIT 100\n), excluded AS MATERIALIZED (\n    SELECT value AS delivery_key FROM json_each(?8)\n), owed AS (\n    SELECT 1\n    FROM approval_lifecycle_requests INDEXED BY approval_requests_owed\n    WHERE organization_id = ?1 AND machine_id = ?2 AND enrollment_id = ?3\n      AND router_run_id = ?4 AND record_state = 'ended' AND delivery_state = 'owed'\n      AND (ended_at IS NULL OR ended_at > ?9)\n      AND ('h' || request_id || router_run_id) NOT IN (SELECT delivery_key FROM excluded)\n    UNION ALL\n    SELECT 1\n    FROM waiting AS w\n    CROSS JOIN approval_request_destinations AS d INDEXED BY approval_destinations_session\n    LEFT JOIN actor_machine_sessions AS s ON s.central_session_id = d.session_id\n    LEFT JOIN login_machine_approvals AS e ON e.approval_id = s.current_enrollment_id\n    WHERE d.approval_row_id = w.approval_row_id AND d.organization_id = ?1\n      AND d.destination_kind = 'parent_session' AND d.first_read_at IS NULL\n      AND ((s.session_state = 'active' AND e.state = 'enrolled' AND e.ended_at IS NULL\n            AND s.current_machine_id = ?2 AND s.current_enrollment_id = ?3)\n        OR (s.central_session_id IS NULL\n            AND d.session_machine_id = ?2 AND d.session_enrollment_id = ?3))\n      AND ('n' || w.request_id || d.session_id) NOT IN (SELECT delivery_key FROM excluded)\n    LIMIT 1\n), continuation AS (\n    SELECT deadline_ms, approval_row_id FROM waiting\n    ORDER BY deadline_ms, approval_row_id LIMIT 1 OFFSET 99\n)\nSELECT EXISTS(SELECT 1 FROM owed) AS has_debt,\n       (SELECT deadline_ms FROM continuation) AS next_deadline,\n       (SELECT approval_row_id FROM continuation) AS next_row\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "has_debt",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "next_deadline",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approval_lifecycle_requests",
+            "name": "deadline_ms"
+          }
+        }
+      },
+      {
+        "name": "next_row",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approval_lifecycle_requests",
+            "name": "approval_row_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "ef3235438eae05b02df7e3a54587d7867e830afc7f959d7f680c12cb0648661e"
+}

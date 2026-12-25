@@ -61,6 +61,36 @@ fn native_mac_event(event: MacDeliveryEvent) -> LedgerPause {
 }
 
 impl LedgerFixture for NativeApprovalFixture {
+    async fn seed_waiting_page(&self, batch: central_storage::StatementBatch) -> Result<()> {
+        let result = self
+            .link
+            .host
+            .central(&self.link.organization_id)
+            .await?
+            .runtime()
+            .statement_host()
+            .run_batch(batch)
+            .await?;
+        assert!(matches!(
+            result,
+            central_storage::BatchOutcome::Applied { .. }
+        ));
+        Ok(())
+    }
+    async fn decide_distinct(
+        &self,
+        request: &workspace_ids::ApprovalRequestId,
+        ordinal: u16,
+    ) -> Result<()> {
+        let operation = format!("019f0000-0000-7000-8000-000000a1{ordinal:04x}");
+        let mut decision = super::fixture_decision(request)?;
+        decision.operation_id = operation.parse()?;
+        self.link
+            .host
+            .fixture_decide_approval(&self.link.organization_id, decision)
+            .await?;
+        Ok(())
+    }
     async fn hold_mac_event(&self, event: MacDeliveryEvent) -> Result<()> {
         let runtime = self.link.host.central(&self.link.organization_id).await?;
         self.before_write.replace(Some(
@@ -130,6 +160,68 @@ use collaboration_central_conformance::approval_link_scenarios::ApprovalLinkFixt
 use collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::{
     FirstReply, idle_renewal, interrupted_offer, missed_write, offered_ending,
 };
+
+#[tokio::test]
+async fn tokio_renewal_reaches_the_only_notice_on_page_ten() -> Result<()> {
+    let fixture = ledger_fixture().await?;
+    let observed = collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::last_page_notice(&fixture).await;
+    fixture.link.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn tokio_reply_save_rollback() -> Result<()> {
+    let fixture = ledger_fixture().await?;
+    let observed = collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::reply_save_rollback(&fixture).await;
+    fixture.link.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn tokio_lost_commit_reply_is_followed_by_a_read_and_no_second_answer() -> Result<()> {
+    use collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::reply_save_fault;
+    let fixture = ledger_fixture().await?;
+    let owner = fixture
+        .link
+        .host
+        .central(&fixture.link.organization_id)
+        .await?;
+    let store = owner.runtime().statement_host();
+    let probe = store.approval_write_probe();
+    let observed = reply_save_fault(
+        &fixture,
+        async || {
+            probe.lose_next_commit_reply();
+            Ok(())
+        },
+        || {
+            let trace = probe
+                .trace()
+                .ok_or("no loan reconciled the committed answer")?;
+            assert!(trace.is_empty(), "reconciliation wrote again: {trace:?}");
+            Ok(())
+        },
+    )
+    .await;
+    fixture.link.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn tokio_missed_through_five_events() -> Result<()> {
+    let fixture = ledger_fixture().await?;
+    let observed = collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::missed_through_five_events(&fixture).await;
+    fixture.link.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn tokio_renewal_during_only_offer() -> Result<()> {
+    let fixture = ledger_fixture().await?;
+    let observed = collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::renewal_during_only_offer(&fixture).await;
+    fixture.link.close().await?;
+    observed
+}
 
 #[tokio::test]
 async fn tokio_one_silent_ending_allows_nine_first_attempts_before_its_retry() -> Result<()> {

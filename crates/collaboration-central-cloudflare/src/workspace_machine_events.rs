@@ -263,7 +263,7 @@ impl CentralObject {
             }
         }
     }
-    async fn recover_after_renewal(
+    pub(super) async fn recover_after_renewal(
         &self,
         runtime: &OrgRuntime,
         socket: &WebSocket,
@@ -282,6 +282,33 @@ impl CentralObject {
         }) && ready.await.is_err()
         {
             return Ok(());
+        }
+        let Some(initial) = SocketAttachment::read(socket)? else {
+            return Ok(());
+        };
+        for item in initial.mac_calls.pending_approvals() {
+            if rounds.is_active(&item) {
+                continue;
+            }
+            let _turn = runtime.runtime().take_central_turn_for_admission().await;
+            if !is_current_socket(&self.state, socket, machine.machine_id()) {
+                return Ok(());
+            }
+            let owed = match self.claim_still_owed(runtime, &machine, &item).await {
+                Ok(owed) => owed,
+                Err(error) => {
+                    worker::console_warn!("approval recovery could not reconcile claim: {error:?}");
+                    continue;
+                }
+            };
+            let Some(mut current) = SocketAttachment::read(socket)? else {
+                return Ok(());
+            };
+            if current.authority != initial.authority || rounds.is_active(&item) {
+                continue;
+            }
+            current.mac_calls.reconcile_abandoned(&item, owed);
+            current.save(socket)?;
         }
         let Some(initial) = SocketAttachment::read(socket)? else {
             return Ok(());
@@ -318,16 +345,53 @@ impl CentralObject {
             .mac_calls
             .handles(central_link_protocol::MacCallKind::ApprovalNotice);
         current.save(socket)?;
-        if let Some(run) = run
-            && let Some(recover) = runtime.recover_approval_endings(machine.clone(), run)
-        {
-            self.pending_mac_calls
-                .run_socket_completion(&self.state, socket, recover);
-        }
-        if notices && let Some(recover) = runtime.recover_approval_notices(machine) {
+        if let Some(recover) = runtime.recover_approval_round(machine, run, notices) {
             self.pending_mac_calls
                 .run_socket_completion(&self.state, socket, recover);
         }
         Ok(())
+    }
+    async fn claim_still_owed(
+        &self,
+        runtime: &OrgRuntime,
+        machine: &collaboration_central_core::ValidatedMachineConnection,
+        item: &central_link_protocol::MacCallDeliveryKey,
+    ) -> std::result::Result<bool, central_storage::StoreFailure> {
+        use central_link_protocol::{
+            MacCallDeliveryKey,
+            approval_rpc::{ApprovalHolderTarget, ApprovalNotice, ApprovalNoticeTarget},
+        };
+        match item {
+            MacCallDeliveryKey::Ending(id, run) => {
+                runtime
+                    .approval_ending_is_owed_in_held_turn(
+                        &ApprovalHolderTarget {
+                            organization_id: machine.organization_id().clone(),
+                            machine_id: machine.machine_id().clone(),
+                            enrollment_id: machine.enrollment_id().clone(),
+                            router_run: run.clone(),
+                        },
+                        id,
+                    )
+                    .await
+            }
+            MacCallDeliveryKey::Notice(id, session) => runtime
+                .approval_notice_deadline_in_held_turn(&fleet_rpc::Envelope {
+                    target: ApprovalNoticeTarget {
+                        organization_id: machine.organization_id().clone(),
+                        machine_id: machine.machine_id().clone(),
+                        enrollment_id: machine.enrollment_id().clone(),
+                        session_id: session.clone(),
+                    },
+                    body: ApprovalNotice {
+                        request_id: id.clone(),
+                    },
+                })
+                .await
+                .map(|deadline| deadline.is_some()),
+            MacCallDeliveryKey::ScheduleRunStart(..) => {
+                Err(central_storage::StoreFailure::Unavailable)
+            }
+        }
     }
 }

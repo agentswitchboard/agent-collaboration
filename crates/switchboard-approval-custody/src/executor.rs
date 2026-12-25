@@ -564,7 +564,6 @@ pub(crate) fn attempt_settled_locked<Enrollment, Connection, Association, H>(
     call: CallKey<Connection>,
     disposition: LinkAttemptDisposition,
     now: router_clock::ClockInstant,
-    invalid: bool,
     ctx: &StepContext<'_, H>,
 ) -> Vec<PendingWireCommand<Enrollment, Connection>>
 where
@@ -573,29 +572,27 @@ where
     H: ApprovalHarnessPort,
 {
     if let Some(entry) = state.waits.get_mut(waiting_request) {
+        let invalid = matches!(disposition, LinkAttemptDisposition::InvalidCall);
         let failed = !matches!(disposition, LinkAttemptDisposition::Answered(_));
+        let wait_for_link =
+            invalid || matches!(disposition, LinkAttemptDisposition::AuthorityLapsed);
         let attempt = entry
             .raise_retry
-            .settled(&call, now, failed, invalid)
+            .settled(&call, now, failed, wait_for_link)
             .map(|number| ("raise", number))
             .or_else(|| {
                 entry
                     .stop_retry
-                    .settled(&call, now, failed, invalid)
+                    .settled(&call, now, failed, wait_for_link)
                     .map(|number| ("stop", number))
             });
         if failed && let Some((kind, number)) = attempt {
             let request_id = entry.request_id.as_ref().map(|id| id.as_str());
             if invalid {
-                tracing::error!(
-                    request_id,
-                    kind,
-                    ?number,
-                    "invalid approval call waits for the next renewal or connection"
-                );
+                tracing::error!(request_id, kind, ?number, "invalid approval call");
             } else {
                 tracing::warn!(request_id, kind, ?number, cause = ?disposition, "approval call missed");
-                if number == crate::approval_retry::Try::Third {
+                if wait_for_link || number == crate::approval_retry::Try::Third {
                     tracing::warn!(
                         request_id,
                         kind,

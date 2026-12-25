@@ -243,6 +243,14 @@ async fn the_hosts_answer_reaches_the_wire_whole() {
             ApprovalNoticeDelivery::Failed,
             Err(LinkCallRefusal::CentralFault),
         ),
+        (
+            ApprovalNoticeDelivery::Kept,
+            Err(LinkCallRefusal::CentralFault),
+        ),
+        (
+            ApprovalNoticeDelivery::NotKnown,
+            Err(LinkCallRefusal::CentralFault),
+        ),
     ] {
         // Arrange
         let host = HostFixture::answering(answer);

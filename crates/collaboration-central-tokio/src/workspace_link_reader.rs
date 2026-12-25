@@ -42,6 +42,24 @@ pub(super) async fn read_machine_frames(
     }
 }
 
+/// A close interrupts an offer waiting for admission, never a request
+/// that might already have committed effects to publish.
+pub(super) async fn drain_on_close(
+    read: impl Future<Output = ()>,
+    dispatch: impl Future<Output = ()>,
+    read_closed: tokio_util::sync::CancellationToken,
+) {
+    tokio::pin!(dispatch);
+    tokio::select! {
+        biased;
+        () = &mut dispatch => {}
+        () = read => {
+            read_closed.cancel();
+            dispatch.await;
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "workspace_link_reader_test.rs"]
 mod tests;

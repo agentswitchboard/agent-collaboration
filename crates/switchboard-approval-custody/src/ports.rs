@@ -178,8 +178,4 @@ pub trait ApprovalCustodyLinkCallbacks<Enrollment, Connection>: Send + Sync {
     }
 
     fn accepted_renewal(&self, _connection: &Connection) {}
-
-    fn on_invalid_call(&self, waiting_request: &WaitingRequestId, call: CallKey<Connection>) {
-        self.on_attempt_settled_callback(waiting_request, call, LinkAttemptDisposition::AnswerLost);
-    }
 }
