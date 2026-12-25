@@ -97,24 +97,27 @@ impl EngineOrg {
             .await;
     }
 
-    pub async fn observe_retry(
-        &self,
-        retry: impl Future<Output = Value>,
-        inspect: impl AsyncFnOnce(),
-    ) -> Value {
-        let runtime = self.runtime().await;
-        let mut held = runtime
-            .runtime()
-            .pause_points()
-            .hold_central(fleet_runtime::PausePoint::BeforeDeferredDueWork);
-        tokio::pin!(retry);
-        tokio::select! {
-            early = &mut retry => panic!("retry omitted its post-answer pass: {early:?}"),
-            ()=held.until_held()=>{}
-        }
-        inspect().await;
-        held.release();
-        retry.await
+    /// Boxed, because the watched retry is a large future.
+    pub fn observe_retry<'a>(
+        &'a self,
+        retry: impl Future<Output = Value> + 'a,
+        inspect: impl AsyncFnOnce() + 'a,
+    ) -> futures_util::future::LocalBoxFuture<'a, Value> {
+        Box::pin(async move {
+            let runtime = self.runtime().await;
+            let mut held = runtime
+                .runtime()
+                .pause_points()
+                .hold_central(fleet_runtime::PausePoint::BeforeDeferredDueWork);
+            tokio::pin!(retry);
+            tokio::select! {
+                early = &mut retry => panic!("retry omitted its post-answer pass: {early:?}"),
+                ()=held.until_held()=>{}
+            }
+            inspect().await;
+            held.release();
+            retry.await
+        })
     }
 
     pub async fn after_event(&self) {
