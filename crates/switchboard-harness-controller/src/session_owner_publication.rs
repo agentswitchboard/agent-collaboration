@@ -16,7 +16,7 @@ use router_clock::RuntimeClock;
 use session_event_model::{SessionEvent, SessionState, TurnLostReason, TurnOutcome};
 use std::sync::Arc;
 use switchboard_session_events::{
-    DurablePublicationOutcome, DurablePublisher, NewTurnAdmission,
+    DurablePublicationOutcome, DurablePublisher, NewTurnAdmission, SessionSaves,
     owner_inbox::{
         HubHistoryAvailability, HubPublicationBaseline, HubPublicationFact, HubPublicationStamp,
     },
@@ -24,9 +24,13 @@ use switchboard_session_events::{
 use tokio_util::task::TaskTracker;
 
 pub struct SessionOwnerPublisher {
+    pub(crate) saves: Arc<SessionSaves>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) deliveries: TaskTracker,
     publisher: DurablePublisher,
     clock: Arc<dyn RuntimeClock>,
     tasks: TaskTracker,
+    publications: TaskTracker,
 }
 
 impl SessionOwnerPublisher {
@@ -34,11 +38,16 @@ impl SessionOwnerPublisher {
         publisher: DurablePublisher,
         clock: Arc<dyn RuntimeClock>,
         tasks: TaskTracker,
+        publications: TaskTracker,
     ) -> Self {
         Self {
+            saves: publisher.saves(),
+            #[cfg(any(test, feature = "test-support"))]
+            deliveries: TaskTracker::new(),
             publisher,
             clock,
             tasks,
+            publications,
         }
     }
 
@@ -53,15 +62,7 @@ impl SessionOwnerPublisher {
         batch: PublicationBatch,
         completions: &OwnerCompletionPort,
     ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
-        let completion = match completions.reserve(owner) {
-            Ok(completion) => completion,
-            Err(OwnerTaskError::CompletionCapacity) => {
-                return Ok(Some(OwnerEvent::Publication(PublicationResult::Refused(
-                    batch_id(&batch),
-                ))));
-            }
-            Err(error) => return Err(error),
-        };
+        let completion = completions.reserve_observation(owner)?;
         let (id, published) = match adapt_batch(batch, self.clock.utc_now().timestamp()) {
             AdaptedBatch::Commit {
                 id,
@@ -82,24 +83,18 @@ impl SessionOwnerPublisher {
                 ),
             ),
         };
-        self.tasks.spawn(async move {
+        #[cfg(any(test, feature = "test-support"))]
+        let delivery = self.deliveries.token();
+        self.tasks.spawn(self.publications.track_future(async move {
+            #[cfg(any(test, feature = "test-support"))]
+            let _delivery = delivery;
             let result = match published.await {
-                DurablePublicationOutcome::Applied => PublicationResult::Applied(id),
-                // Either way the batch reached no reader; the owner's rebase restores its
-                // projection from what the log holds.
-                DurablePublicationOutcome::Refused | DurablePublicationOutcome::LogRefused(_) => {
-                    PublicationResult::Refused(id)
-                }
+                DurablePublicationOutcome::Shown => PublicationResult::Applied(id),
+                DurablePublicationOutcome::NotShown => PublicationResult::Refused(id),
             };
             completion.send(OwnerEvent::Publication(result));
-        });
+        }));
         Ok(None)
-    }
-}
-
-fn batch_id(batch: &PublicationBatch) -> BatchId {
-    match batch {
-        PublicationBatch::Commit { id, .. } | PublicationBatch::Rebase { id, .. } => *id,
     }
 }
 
@@ -285,3 +280,7 @@ fn adapt_fact(fact: PublicationFact, hub: &mut Vec<HubPublicationFact>) {
     };
     hub.push(HubPublicationFact::Event(event));
 }
+
+#[cfg(test)]
+#[path = "session_owner_publication_test.rs"]
+mod tests;

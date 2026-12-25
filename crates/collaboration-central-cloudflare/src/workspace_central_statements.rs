@@ -67,6 +67,10 @@ impl CentralStore for CentralStatements {
             #[cfg(not(feature = "test-support"))]
             let result = statement_store::run_batch(&self.connection, batch.into(), policy).await;
             #[cfg(feature = "test-support")]
+            if let Ok(outcome) = &result {
+                self.faults.record_batch(outcome);
+            }
+            #[cfg(feature = "test-support")]
             if let (Some(capture), Ok(BatchOutcome::Applied { publication, .. })) =
                 (captured_alarm, &result)
             {
@@ -99,6 +103,10 @@ impl CentralStore for CentralStatements {
             let sql = statement.sql;
             let result = statement_store::read(&self.connection, statement.into()).await;
             #[cfg(feature = "test-support")]
+            if let Ok(rows) = &result {
+                self.faults.record_read(rows.rows.len());
+            }
+            #[cfg(feature = "test-support")]
             self.witnesses
                 .read_completed(&self.witness_env, &self.state, sql, &result);
             result
@@ -115,7 +123,10 @@ impl CentralStore for CentralStatements {
             if let Some(failure) = self.faults.take_due_read_failure(query.kind()) {
                 return Err(failure);
             }
-            statement_store::read_timed_due_entries(&self.connection, query).await
+            let rows = statement_store::read_timed_due_entries(&self.connection, query).await?;
+            #[cfg(feature = "test-support")]
+            self.faults.record_read(rows.len());
+            Ok(rows)
         })
     }
 

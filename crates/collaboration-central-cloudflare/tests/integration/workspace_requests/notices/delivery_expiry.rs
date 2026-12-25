@@ -88,14 +88,10 @@ async fn an_expired_notice_stays_cancelled_through_a_replayed_drain() {
             .await
             .unwrap()
             .window_items_added,
-        1
+        0
     );
     let replay_window = runtime.read(pending_window()).await.unwrap();
-    let replay_due: m::Timestamp = row_text(&replay_window.rows[0][0]).parse().unwrap();
-    fixture
-        .clock
-        .0
-        .store(replay_due.timestamp_millis(), Ordering::SeqCst);
+    assert!(replay_window.rows.is_empty());
     runtime.after_event().await.unwrap();
     assert_eq!(runtime.read(notices()).await.unwrap().rows, expired);
     assert!(

@@ -16,7 +16,7 @@ use provider_session_machines::{
     session_turn_machine::TurnId,
 };
 use session_event_model::{InputId, SessionState, TurnLostReason, TurnOutcome};
-use std::{num::NonZeroUsize, sync::Arc};
+use std::sync::Arc;
 use switchboard_harness_contracts::prompt_reply_fixture::PromptErrorCase;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -90,9 +90,8 @@ async fn settle_prompt_error(case: PromptErrorCase) -> SessionSnapshot {
         incarnation: OwnerIncarnation(Uuid::now_v7()),
         connection_epoch: ConnectionEpoch(Uuid::now_v7()),
     };
-    let capacity = NonZeroUsize::new(8).expect("mailbox capacity");
     let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let (task, handle) = SessionOwnerTask::new(address, clock, capacity, capacity);
+    let (task, handle) = SessionOwnerTask::new(address, clock);
     let (taken, mut takes) = mpsc::unbounded_channel();
     let owner_shutdown = CancellationToken::new();
     let worker = tokio::spawn(task.run(PromptPorts { taken }, owner_shutdown.clone()));

@@ -113,7 +113,7 @@ async fn expiry_and_replayed_drain(after_deadline: i64) {
         ]]
     );
 
-    // Rewind only the last drain's cursor and run the real drain/window writers again.
+    // Replaying an expired change must not reopen its window.
     let rewind = runtime.runtime().statement_host().run_batch(StatementBatch {
         statements: vec![GuardedStatement {
             statement: Statement {
@@ -131,7 +131,7 @@ async fn expiry_and_replayed_drain(after_deadline: i64) {
             .await
             .unwrap()
             .window_items_added,
-        1
+        0
     );
     let replay_window = runtime
         .runtime()
@@ -139,8 +139,7 @@ async fn expiry_and_replayed_drain(after_deadline: i64) {
         .read(pending_window())
         .await
         .unwrap();
-    let replay_due = row_text(&replay_window.rows[0][0]).parse().unwrap();
-    fixture.set_utc(replay_due).await;
+    assert!(replay_window.rows.is_empty());
     runtime.after_event().await.unwrap();
     assert_eq!(
         runtime

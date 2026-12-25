@@ -73,7 +73,7 @@ impl SessionLogStore {
     ) -> Result<Option<String>, SessionLogStoreError> {
         sqlx::query_scalar(ARCHIVED_SQL)
             .bind(log_id)
-            .fetch_optional(&mut self.connection)
+            .fetch_optional(self.connection.get().await?)
             .await
             .map_err(SessionLogStoreError::from_sqlx)
     }
@@ -85,9 +85,10 @@ impl SessionLogStore {
         input: &BodyBlobInput,
         at_ms: i64,
     ) -> Result<bool, SessionLogStoreError> {
-        let mut transaction = sqlx::Connection::begin_with(&mut self.connection, "BEGIN IMMEDIATE")
-            .await
-            .map_err(SessionLogStoreError::from_sqlx)?;
+        let mut transaction =
+            sqlx::Connection::begin_with(self.connection.get().await?, "BEGIN IMMEDIATE")
+                .await
+                .map_err(SessionLogStoreError::from_sqlx)?;
         let written = body_blobs::insert_body(&mut transaction, input, at_ms).await?;
         transaction
             .commit()
@@ -102,9 +103,10 @@ impl SessionLogStore {
         blob_id: &BodyBlobId,
         at_ms: i64,
     ) -> Result<(), SessionLogStoreError> {
-        let mut transaction = sqlx::Connection::begin_with(&mut self.connection, "BEGIN IMMEDIATE")
-            .await
-            .map_err(SessionLogStoreError::from_sqlx)?;
+        let mut transaction =
+            sqlx::Connection::begin_with(self.connection.get().await?, "BEGIN IMMEDIATE")
+                .await
+                .map_err(SessionLogStoreError::from_sqlx)?;
         body_blobs::release_body(&mut transaction, blob_id, at_ms).await?;
         transaction
             .commit()
@@ -121,7 +123,7 @@ impl SessionLogStore {
         max_bytes: Option<u64>,
     ) -> Result<BodyBlobRead, SessionLogStoreError> {
         body_blobs::read_body(
-            &mut self.connection,
+            self.connection.get().await?,
             session_key,
             blob_id,
             offset,
@@ -139,7 +141,7 @@ impl SessionLogStore {
         let row = sqlx::query(RECEIPT_SQL)
             .bind(session_key.as_str())
             .bind(request_id)
-            .fetch_optional(&mut self.connection)
+            .fetch_optional(self.connection.get().await?)
             .await
             .map_err(SessionLogStoreError::from_sqlx)?;
         row.map(|row| {
@@ -176,7 +178,7 @@ impl SessionLogStore {
         let rows = sqlx::query(EVENTS_SQL)
             .bind(head.history_id.as_str())
             .bind(request_id)
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection.get().await?)
             .await
             .map_err(SessionLogStoreError::from_sqlx)?;
         rows.into_iter()
@@ -204,7 +206,7 @@ impl SessionLogStore {
         let rows = sqlx::query(PLACEMENTS_SQL)
             .bind(session_key.as_str())
             .bind(stored_state(CommandReceiptState::Placed))
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection.get().await?)
             .await
             .map_err(SessionLogStoreError::from_sqlx)?;
         rows.into_iter()
@@ -270,7 +272,7 @@ impl SessionLogStore {
     ) -> Result<Vec<SessionLogKey>, SessionLogStoreError> {
         let keys: Vec<String> = sqlx::query_scalar(RECOVERY_SQL)
             .bind(stored_state(CommandReceiptState::Placed))
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection.get().await?)
             .await
             .map_err(SessionLogStoreError::from_sqlx)?;
         Ok(keys.into_iter().map(SessionLogKey::new).collect())
@@ -287,7 +289,7 @@ impl SessionLogStore {
              WHERE headers.session_key = ?",
         )
         .bind(session_key.as_str())
-        .fetch_optional(&mut self.connection)
+        .fetch_optional(self.connection.get().await?)
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
         place
@@ -310,7 +312,7 @@ impl SessionLogStore {
              WHERE headers.session_key = ? ORDER BY waiting.queue_order",
         )
         .bind(session_key.as_str())
-        .fetch_all(&mut self.connection)
+        .fetch_all(self.connection.get().await?)
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
         rows.into_iter()
@@ -377,7 +379,7 @@ impl SessionLogStore {
             .bind(i64::try_from(after).unwrap_or(i64::MAX))
             .bind(i64::try_from(as_of).unwrap_or(i64::MAX))
             .bind(i64::from(PAGE))
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection.get().await?)
             .await
             .map_err(SessionLogStoreError::from_sqlx)?;
             let Some(last) = rows.last() else { break };
@@ -425,7 +427,7 @@ impl SessionLogStore {
              FROM session_waiting_prompts AS waiting \
              JOIN session_events AS events ON events.event_id = waiting.queued_event_id",
         )
-        .fetch_all(&mut self.connection)
+        .fetch_all(self.connection.get().await?)
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
         let mut total: usize = 0;
@@ -466,7 +468,7 @@ impl SessionLogStore {
              WHERE headers.session_key = ?",
         )
         .bind(session_key.as_str())
-        .fetch_one(&mut self.connection)
+        .fetch_one(self.connection.get().await?)
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
         let newest = u32::try_from(newest.unwrap_or(0))
@@ -483,11 +485,11 @@ impl SessionLogStore {
         let session_log_id: Option<String> =
             sqlx::query_scalar("SELECT session_log_id FROM session_headers WHERE session_key = ?")
                 .bind(session_key.as_str())
-                .fetch_optional(&mut self.connection)
+                .fetch_optional(self.connection.get().await?)
                 .await
                 .map_err(SessionLogStoreError::from_sqlx)?;
         match session_log_id {
-            Some(id) => sender_last_sequence(&mut self.connection, &id, sender).await,
+            Some(id) => sender_last_sequence(self.connection.get().await?, &id, sender).await,
             None => Ok(0),
         }
     }

@@ -67,6 +67,7 @@ async fn assert_exposure_failure_cleanup(provider_launches: Vec<crate::ExternalP
             None,
             None,
             true,
+            &CancellationToken::new(),
         ),
     )
     .await;
