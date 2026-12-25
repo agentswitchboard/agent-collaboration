@@ -6960,6 +6960,7 @@ dependencies = [
  "hegeltest",
  "router-clock",
  "serde_json",
+ "session-event-model",
  "sha2 0.10.9",
  "sqlx",
  "switchboard-session-calls",

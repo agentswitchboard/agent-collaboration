@@ -225,6 +225,34 @@ async fn a_pulled_back_staged_prompt_returns_its_body_whole_and_a_repeat_after_r
 }
 
 #[tokio::test]
+async fn a_delivered_staged_preview_reports_the_whole_messages_size() {
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("preview-size", Some(&shared)).await;
+    let sender = driver(person(2), &shared);
+    rig.agent.begin_turn("turn-running".parse().expect("turn"));
+    let body = two_kib_body(3);
+    let (id, queued) = stage(&rig, &sender, &session, &body).await;
+    assert!(matches!(queued, CommandEnding::Queued { .. }));
+
+    rig.end_turn(&session).await;
+
+    let sent = rig.agent.prompt_for(&id).expect("staged prompt delivered");
+    assert_eq!(sent.text, body);
+    let preview = sent.user_message.text;
+    assert_eq!(preview.text(), body.get(..256).expect("ASCII prefix"));
+    assert_eq!(preview.full_bytes(), Some(2048_u64.into()));
+    assert_eq!(
+        sent.user_message
+            .body_ref
+            .expect("reference")
+            .full_bytes
+            .get(),
+        2048
+    );
+}
+
+#[tokio::test]
 async fn deleting_a_waiting_staged_prompt_still_releases_its_body() {
     // Arrange: a staged prompt waits behind a running turn.
     let rig = Rig::open().await;

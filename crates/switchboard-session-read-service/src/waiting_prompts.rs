@@ -5,12 +5,10 @@ use std::num::NonZeroU32;
 
 use switchboard_session_calls::{WaitingPromptState, WaitingPromptSummary};
 use switchboard_session_log::{AdmittedPart, SessionLogStoreError, WaitingEntry, WaitingState};
-use switchboard_session_payloads::BoundedText;
+use switchboard_session_payloads::{BoundedText, bounded_display_alias};
 
 /// The most bytes of a waiting prompt's text a reply carries as its preview.
 const PREVIEW_MAX_BYTES: usize = 256;
-/// Bound the alias on read so a queued prompt cannot exhaust a page's entire budget.
-const DISPLAY_ALIAS_MAX_BYTES: usize = 256;
 
 pub(crate) fn summary(entry: &WaitingEntry) -> Result<WaitingPromptSummary, SessionLogStoreError> {
     Ok(WaitingPromptSummary {
@@ -24,14 +22,12 @@ pub(crate) fn summary(entry: &WaitingEntry) -> Result<WaitingPromptSummary, Sess
             WaitingState::Paused => WaitingPromptState::Paused,
         },
         preview: preview(&entry.prompt.parts),
-        display_alias: display_alias(entry.prompt.display_alias.as_deref()),
+        display_alias: entry
+            .prompt
+            .display_alias
+            .as_deref()
+            .map(bounded_display_alias),
     })
-}
-
-fn display_alias(alias: Option<&str>) -> Option<String> {
-    let alias = alias?;
-    let end = alias.floor_char_boundary(DISPLAY_ALIAS_MAX_BYTES);
-    alias.get(..end).map(str::to_owned)
 }
 
 fn preview(parts: &[AdmittedPart]) -> BoundedText {

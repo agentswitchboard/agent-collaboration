@@ -25,6 +25,7 @@ use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::session_log_writer::{DraftSaveFailure, SessionLogWriter};
+use crate::session_saves::RetryDelay;
 
 /// The target interval between draft saves (A14: a target, measured by A12, not a promise).
 pub const DRAFT_SAVE_TICK: Duration = Duration::from_millis(100);
@@ -306,25 +307,35 @@ impl DraftJournalWriter {
 
     /// Wait for the first change, then save once per window until caught up.
     pub async fn run(self: Arc<Self>, shutdown: CancellationToken) {
+        let mut retry = RetryDelay::default();
+        let mut window = DRAFT_SAVE_TICK;
         loop {
             tokio::select! {
                 biased;
                 () = shutdown.cancelled() => return,
-                () = self.wait_for_save_window() => {}
+                () = self.wait_for_save_window(window) => {}
             }
-            let _report = self.save_due().await;
+            let report = self.save_due().await;
+            // Any confirmed write shows the disk is accepting rows again. A
+            // refusal concerns the part's state and says nothing about the disk.
+            if !report.saved.is_empty() {
+                retry = RetryDelay::default();
+                window = DRAFT_SAVE_TICK;
+            } else if !report.not_saved.is_empty() {
+                window = retry.next_pause().max(DRAFT_SAVE_TICK);
+            }
         }
     }
 
     // A notification can outlive the change that sent it. Recheck the parts before
     // arming the clock and when a finish or history replacement can cancel the wait.
-    async fn wait_for_save_window(&self) {
+    async fn wait_for_save_window(&self, delay: Duration) {
         loop {
             while !self.has_unsaved_text() {
                 self.parts_changed.notified().await;
             }
             // Further changes share this deadline, even across sessions.
-            let mut window = self.writer.clock().sleep_for(DRAFT_SAVE_TICK);
+            let mut window = self.writer.clock().sleep_for(delay);
             loop {
                 tokio::select! {
                     biased;

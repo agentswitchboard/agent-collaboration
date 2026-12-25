@@ -24,6 +24,7 @@ struct Rig {
     stop: CancellationToken,
     folder: tempfile::TempDir,
     groups: tokio::sync::watch::Receiver<usize>,
+    lose_answer: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Tells the scheduler `text` for the reply `id` in the rig's opening history.
@@ -36,6 +37,7 @@ impl Rig {
         let folder = tempfile::tempdir().expect("temp folder");
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
         let (begun, groups) = tokio::sync::watch::channel(0);
+        let lose_answer = Arc::default();
         let store = SessionLogStore::open(
             &folder
                 .path()
@@ -43,6 +45,7 @@ impl Rig {
         )
         .await
         .expect("open writer")
+        .with_lost_answer_for_test(Arc::clone(&lose_answer))
         .with_probe(Box::new(move |point| {
             if point == SessionLogFaultPoint::GroupBegun {
                 begun.send_modify(|count| *count += 1);
@@ -76,6 +79,7 @@ impl Rig {
             stop,
             folder,
             groups,
+            lose_answer,
         }
     }
 

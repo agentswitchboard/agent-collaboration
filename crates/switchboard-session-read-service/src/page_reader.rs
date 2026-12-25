@@ -1,16 +1,15 @@
 //! Pages read as of one pinned event N (R52, R53).
 //!
-//! Every item is its newest saved body at or before N; text still being written is never
-//! merged in. A page never skips or cuts an item: when the first item it must hold does not
-//! fit the caller's byte budget the answer is `ItemTooLarge` with the bytes needed, and an
-//! empty page means nothing lies in either direction.
+//! Show the saved body at the pin, never live text. Bound legacy oversized bodies before
+//! fitting whole items to the page. A smaller caller budget gets the exact bytes needed
+//! for the first item and its envelope. The cursor always uses the saved place.
 
 use std::num::NonZeroU32;
 
 use switchboard_session_calls::{
     HitMatch, PageBody, PageEdge, PageResponse, SearchHitRef, SessionCallResponse,
 };
-use switchboard_session_events::{SessionLogReadError, SessionLogWriter};
+use switchboard_session_events::{SessionLogReadError, SessionLogWriter, item_within_limit};
 use switchboard_session_log::{ItemAsOf, PlaceWindow};
 use switchboard_session_payloads::ItemOrder;
 use workspace_ids::{HistoryId, PinId, SessionReadAddress};
@@ -39,6 +38,13 @@ pub(crate) enum PageSlice {
     Newest,
     OlderThan(ItemOrder),
     NewerThan(ItemOrder),
+}
+
+fn page_item(row: ItemAsOf) -> ItemAsOf {
+    ItemAsOf {
+        item: item_within_limit(row.item),
+        ..row
+    }
 }
 
 impl PageCut<'_> {
@@ -114,7 +120,10 @@ impl PageCut<'_> {
         // Candidates in reading direction: newest first going older, oldest first going newer.
         let candidates = writer
             .items_as_of(&self.position.history_id, self.position.cut, window)
-            .await?;
+            .await?
+            .into_iter()
+            .map(page_item)
+            .collect::<Vec<_>>();
         if candidates.is_empty() {
             let empty = self.body(&[], PageEdge::Exhausted, PageEdge::Exhausted);
             return Ok(if self.fits(&empty) {
@@ -196,6 +205,7 @@ impl PageCut<'_> {
         else {
             return Ok(None);
         };
+        let hit = page_item(hit);
         let hit_match = if hit.event_number == target.revision.get() {
             HitMatch::Unchanged
         } else {
@@ -211,7 +221,10 @@ impl PageCut<'_> {
                     limit,
                 },
             )
-            .await?;
+            .await?
+            .into_iter()
+            .map(page_item)
+            .collect::<Vec<_>>();
         let newer = writer
             .items_as_of(
                 &self.position.history_id,
@@ -221,7 +234,10 @@ impl PageCut<'_> {
                     limit,
                 },
             )
-            .await?;
+            .await?
+            .into_iter()
+            .map(page_item)
+            .collect::<Vec<_>>();
         // The order items join the page in: the hit, then alternately older and newer.
         let hit_place = hit.place;
         let mut joining = vec![hit];

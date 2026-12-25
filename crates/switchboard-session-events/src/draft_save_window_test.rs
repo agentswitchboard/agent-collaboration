@@ -93,7 +93,7 @@ impl RunningJournal {
         assert_eq!(self.groups(), groups);
     }
 
-    async fn fail_one_window(&mut self) {
+    async fn fail_one_window(&mut self, remaining: Duration) {
         let mut db = SqliteConnection::connect_with(
             &SqliteConnectOptions::new()
                 .filename(self.rig.folder.path().join(SESSION_LOG_FILE_NAME)),
@@ -108,7 +108,7 @@ impl RunningJournal {
         .await
         .expect("block draft inserts");
         let groups = self.groups();
-        self.advance(DRAFT_SAVE_TICK).await;
+        self.advance(remaining).await;
         assert_eq!(self.groups(), groups + 1);
         assert!(
             self.drafts
@@ -311,7 +311,7 @@ async fn failed_insert_retries_without_new_text_and_saves_once() {
     note(&journal.drafts, &journal.rig, "reply", 1, "retry");
     journal.drive().await;
 
-    journal.fail_one_window().await;
+    journal.fail_one_window(DRAFT_SAVE_TICK).await;
     assert_eq!(journal.rig.saved_text("reply").await, None);
     let failed = journal.groups();
     journal.advance(DRAFT_SAVE_TICK).await;
@@ -403,8 +403,15 @@ fn any_edit_finish_failure_and_clock_order_converges_to_live_text() {
     }
 }
 
-// The model tracks what readers saw, what the last successful window saved,
-// and the time left in that window, independently of the journal's state.
+// The writer doubles from 50 ms, bounded below by the journal's 100 ms
+// window and above by the writer's 5 s ceiling. Index zero is the first save.
+fn expected_window(failures: usize) -> Duration {
+    let millis = [100, 100, 100, 200, 400, 800, 1600, 3200];
+    Duration::from_millis(millis.get(failures).copied().unwrap_or(5000))
+}
+
+// The model tracks what readers saw, the last successful save and the time
+// left in this window, independently of the journal's state.
 async fn check_history(actions: &[u8]) -> BTreeSet<&'static str> {
     let mut journal = RunningJournal::open().await;
     let mut reached = BTreeSet::new();
@@ -412,7 +419,8 @@ async fn check_history(actions: &[u8]) -> BTreeSet<&'static str> {
     let mut opened_at = 1;
     let mut live = String::new();
     let mut saved = String::new();
-    let mut remaining = DRAFT_SAVE_TICK;
+    let mut failures = 0;
+    let mut remaining = expected_window(failures);
     for &action in actions {
         let path = match action {
             0 => {
@@ -453,12 +461,13 @@ async fn check_history(actions: &[u8]) -> BTreeSet<&'static str> {
                 journal.rig.open_reply(&id).await;
                 live.clear();
                 saved.clear();
-                remaining = DRAFT_SAVE_TICK;
+                remaining = expected_window(failures);
                 "finish"
             }
             3 if live != saved => {
-                journal.fail_one_window().await;
-                remaining = DRAFT_SAVE_TICK;
+                journal.fail_one_window(remaining).await;
+                failures += 1;
+                remaining = expected_window(failures);
                 "failure"
             }
             _ => {
@@ -473,7 +482,8 @@ async fn check_history(actions: &[u8]) -> BTreeSet<&'static str> {
                     remaining = remaining.saturating_sub(step);
                     if remaining.is_zero() {
                         saved.clone_from(&live);
-                        remaining = DRAFT_SAVE_TICK;
+                        failures = 0;
+                        remaining = expected_window(failures);
                     }
                 }
                 if partial { "partial" } else { "advance" }
@@ -493,11 +503,13 @@ async fn check_history(actions: &[u8]) -> BTreeSet<&'static str> {
         reached.insert(path);
     }
 
-    for _ in 0..2 {
-        journal.advance(DRAFT_SAVE_TICK).await;
-    }
+    journal.advance(remaining).await;
+    journal.advance(DRAFT_SAVE_TICK).await;
     let text = journal.rig.saved_text(&id).await.map(|(_, _, text)| text);
     assert_eq!(text.as_deref().unwrap_or_default(), live);
     assert!(journal.rig.clock.active_waits().is_empty());
     reached
 }
+
+#[path = "draft_recovery_test.rs"]
+mod recovery;

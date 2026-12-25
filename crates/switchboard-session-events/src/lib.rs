@@ -29,7 +29,7 @@ pub use provider_session_event_hub::{
     HubReceiveError, ITEM_LIMIT_BYTES, LiveSessionOverlay, PlacedRouterUserMessage,
     ProviderSessionEventHub, RouterUserMessage, SessionRegistrationScopeLookup,
     SessionTitleObserver, SessionUsageObserver, TypedItemChange, TypedItemsAttachment,
-    TypedItemsFollowPort, TypedItemsSnapshot, receive_hub_event,
+    TypedItemsFollowPort, TypedItemsSnapshot, item_within_limit, receive_hub_event,
 };
 pub use recording_health::{
     BUSY_RECOVERY_PROBE_INTERVAL, NewTurnAdmission, RecordingBehindReason, RecordingBudget,
