@@ -11,7 +11,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
-use workspace_model::{ThreadId, WorkspaceId};
+use workspace_model::{ActorIdentityId, ThreadId, WorkspaceId};
 
 const STAMP: &str = "2026-12-24T12:00:00.000Z";
 
@@ -99,9 +99,16 @@ async fn apply(db: &mut SqliteConnection, statements: &[GuardedStatement]) {
     tx.commit().await.unwrap();
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Attempt {
+    Absent,
+    Waiting,
+    Retired,
+}
+
 struct WindowSeed {
     due: bool,
-    failed: bool,
+    attempt: Attempt,
     // Workspace and optional thread; each item gets its own change.
     items: Vec<(u32, Option<u32>)>,
 }
@@ -119,18 +126,26 @@ async fn seed(db: &mut SqliteConnection, windows: &[WindowSeed]) {
             .unwrap();
         if window.due {
             sqlx::query(
-                "INSERT INTO engine_due_entries VALUES (?1,'notice_window','item',?2,1,1,1,?3,?3)",
+                "INSERT INTO engine_due_entries VALUES (?1,'notice_window','item',?2,1,1,?3,?4,?4)",
             )
             .bind(key(300 + n))
             .bind(&id)
+            .bind((window.attempt != Attempt::Retired).then_some(1_i64))
             .bind(STAMP)
             .execute(&mut *db)
             .await
             .unwrap();
         }
-        if window.failed {
-            sqlx::query("INSERT INTO engine_work_attempts VALUES (?1,'notice_window',?2,'failing',2,?3,'corrupt_row','due_at',?3,?3,NULL,?3,?3)")
-                .bind(key(400+n)).bind(&id).bind(STAMP).execute(&mut *db).await.unwrap();
+        if window.attempt != Attempt::Absent {
+            let retired = window.attempt == Attempt::Retired;
+            sqlx::query("INSERT INTO engine_work_attempts VALUES (?1,'notice_window',?2,?3,2,?4,'corrupt_row','due_at',?5,?5,?6,?5,?5)")
+                .bind(key(400+n))
+                .bind(&id)
+                .bind(if retired { "retired" } else { "failing" })
+                .bind((!retired).then_some(STAMP))
+                .bind(STAMP)
+                .bind(retired.then_some(STAMP))
+                .execute(&mut *db).await.unwrap();
         }
         for (offset, (workspace, thread)) in window.items.iter().enumerate() {
             let item = n * 10 + u32::try_from(offset).unwrap();
@@ -161,6 +176,29 @@ async fn snapshot(db: &mut SqliteConnection) -> Vec<Vec<String>> {
     tables
 }
 
+// The old plan leaves an already stranded member window untouched. Adjust the
+// reference by its seeded key only, without using the production predicate.
+async fn remove_stranded_reference(db: &mut SqliteConnection, index: u32, attempt: Attempt) {
+    let id = key(100 + index);
+    let record = sqlx::query(
+        "DELETE FROM engine_work_attempts WHERE machine_kind='notice_window' AND subject_key=?",
+    )
+    .bind(&id)
+    .execute(&mut *db)
+    .await
+    .unwrap();
+    assert_eq!(
+        record.rows_affected(),
+        u64::from(attempt != Attempt::Absent)
+    );
+    let window = sqlx::query("DELETE FROM mail_notification_windows WHERE window_id=?")
+        .bind(id)
+        .execute(db)
+        .await
+        .unwrap();
+    assert_eq!(window.rows_affected(), 1);
+}
+
 #[hegel::test(test_cases = 48)]
 fn cancellation_matches_the_old_rows_except_for_an_empty_unscheduled_member_window(
     case: hegel::TestCase,
@@ -169,7 +207,11 @@ fn cancellation_matches_the_old_rows_except_for_an_empty_unscheduled_member_wind
     let mut windows: Vec<_> = (0..=draw(7))
         .map(|_| WindowSeed {
             due: case.draw(gs::booleans()),
-            failed: case.draw(gs::booleans()),
+            attempt: case.draw(gs::sampled_from(vec![
+                Attempt::Absent,
+                Attempt::Waiting,
+                Attempt::Retired,
+            ])),
             items: (0..draw(6))
                 .map(|_| {
                     let thread = match draw(3) {
@@ -182,19 +224,25 @@ fn cancellation_matches_the_old_rows_except_for_an_empty_unscheduled_member_wind
                 .collect(),
         })
         .collect();
-    // Every draw includes a matching window and one the cancellation must leave alone.
-    // The first, randomly damaged window remains a separate member target.
-    let matching_member = key(200 + u32::try_from(windows.len()).unwrap())
-        .parse()
-        .unwrap();
+    // The first cancellation always targets a stranded window with a record.
+    // A second cancellation in the same transaction can empty a retired window.
+    let stranded = u32::try_from(windows.len()).unwrap();
+    let stranded_member: ActorIdentityId = key(200 + stranded).parse().unwrap();
+    let stranded_attempt = case.draw(gs::sampled_from(vec![Attempt::Waiting, Attempt::Retired]));
+    windows.push(WindowSeed {
+        due: false,
+        attempt: stranded_attempt,
+        items: vec![],
+    });
+    let matching_member: ActorIdentityId = key(201 + stranded).parse().unwrap();
     windows.push(WindowSeed {
         due: true,
-        failed: true,
+        attempt: Attempt::Retired,
         items: vec![(2, Some(10))],
     });
     windows.push(WindowSeed {
         due: true,
-        failed: true,
+        attempt: Attempt::Waiting,
         items: vec![(3, Some(10)), (2, None)],
     });
     let workspace = key(2).parse().unwrap();
@@ -210,30 +258,40 @@ fn cancellation_matches_the_old_rows_except_for_an_empty_unscheduled_member_wind
                 let mut new = open_store().await;
                 seed(&mut old, &windows).await;
                 seed(&mut new, &windows).await;
-                apply(
-                    &mut old,
-                    &original_statements(&workspace, &thread, recipient),
-                )
-                .await;
-                let remove_stranded =
-                    recipient == Some(&member) && !windows[0].due && windows[0].items.is_empty();
-                if remove_stranded {
-                    let removed =
-                        sqlx::query("DELETE FROM mail_notification_windows WHERE window_id=?")
-                            .bind(key(100))
-                            .execute(&mut old)
-                            .await
-                            .unwrap();
-                    assert_eq!(removed.rows_affected(), 1);
+                let reached: (i64,i64) = sqlx::query_as(
+                    "SELECT
+                     (SELECT COUNT(*) FROM mail_notification_windows w
+                      JOIN engine_work_attempts a ON a.subject_key=w.window_id AND a.machine_kind='notice_window'
+                      WHERE w.recipient_actor=?1
+                        AND NOT EXISTS (SELECT 1 FROM mail_notification_window_items WHERE window_id=w.window_id)
+                        AND NOT EXISTS (SELECT 1 FROM engine_due_entries WHERE subject_key=w.window_id)),
+                     (SELECT COUNT(*) FROM mail_notification_windows w
+                      JOIN engine_work_attempts a ON a.subject_key=w.window_id AND a.machine_kind='notice_window'
+                      JOIN engine_due_entries d ON d.subject_key=w.window_id AND d.work_kind='notice_window'
+                      WHERE w.recipient_actor=?2 AND a.state='retired' AND d.effective_due_ms IS NULL)"
+                ).bind(stranded_member.to_string()).bind(matching_member.to_string()).fetch_one(&mut new).await.unwrap();
+                assert_eq!(reached,(1,1),"missing stranded or retired window");
+                let mut reference = Vec::new();
+                let mut actual = Vec::new();
+                for target in [Some(&stranded_member), recipient] {
+                    reference.extend(original_statements(&workspace, &thread, target));
+                    actual.extend(cancellation_statements(&workspace, &thread, target));
                 }
-                apply(
-                    &mut new,
-                    &cancellation_statements(&workspace, &thread, recipient),
-                )
-                .await;
+                assert_eq!(actual.len(),10,"two five-statement cancellations in one batch");
+                apply(&mut old, &reference).await;
+                remove_stranded_reference(&mut old, stranded, stranded_attempt).await;
+                if recipient == Some(&member) && !windows[0].due && windows[0].items.is_empty() {
+                    remove_stranded_reference(&mut old, 0, windows[0].attempt).await;
+                }
+                apply(&mut new, &actual).await;
+                let orphans: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM engine_work_attempts a WHERE a.machine_kind='notice_window'
+                     AND NOT EXISTS (SELECT 1 FROM mail_notification_windows w WHERE w.window_id=a.subject_key)"
+                ).fetch_one(&mut new).await.unwrap();
+                assert_eq!(orphans,0,"a failure outlived its window");
                 assert_eq!(snapshot(&mut new).await, snapshot(&mut old).await);
                 eprintln!(
-                    "checked member={} windows={} stranded={remove_stranded}",
+                    "checked member={} windows={} cancellations=2 stranded={stranded_attempt:?} retired=1",
                     recipient.is_some(),
                     windows.len()
                 );
@@ -241,12 +299,26 @@ fn cancellation_matches_the_old_rows_except_for_an_empty_unscheduled_member_wind
         });
 }
 
-async fn measure_cancellation(others: i64, resolved: bool) -> u64 {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Measurement {
+    Member,
+    Resolution,
+    StrandedAttempt,
+}
+
+async fn measure_cancellation(others: i64, failures: i64, measurement: Measurement) -> u64 {
     let mut db = open_store().await;
-    let target = WindowSeed {
-        due: true,
-        failed: true,
-        items: vec![(2, Some(10)), (2, Some(10))],
+    let target = match measurement {
+        Measurement::StrandedAttempt => WindowSeed {
+            due: false,
+            attempt: Attempt::Retired,
+            items: vec![],
+        },
+        Measurement::Member | Measurement::Resolution => WindowSeed {
+            due: true,
+            attempt: Attempt::Waiting,
+            items: vec![(2, Some(10)), (2, Some(10))],
+        },
     };
     seed(&mut db, &[target]).await;
     let windows = sqlx::query(
@@ -258,14 +330,28 @@ async fn measure_cancellation(others: i64, resolved: bool) -> u64 {
     ).bind(key(2)).bind(key(11)).execute(&mut db).await.unwrap();
     assert_eq!(windows.rows_affected(), u64::try_from(others).unwrap());
     assert_eq!(items.rows_affected(), windows.rows_affected());
+    let attempts = sqlx::query(
+        "INSERT INTO engine_work_attempts
+         SELECT window_id,'notice_window',window_id,'failing',1,due_at,'corrupt_row','due_at',created_at,updated_at,NULL,created_at,updated_at
+         FROM mail_notification_windows WHERE window_id LIKE '019f0000-%' ORDER BY window_id LIMIT ?"
+    ).bind(failures).execute(&mut db).await.unwrap();
+    assert_eq!(attempts.rows_affected(), u64::try_from(failures).unwrap());
+    let resolved = measurement == Measurement::Resolution;
     let actor = key(200).parse().unwrap();
     let statements = cancellation_statements(
         &key(2).parse().unwrap(),
         &key(10).parse().unwrap(),
         (!resolved).then_some(&actor),
     );
-    assert_eq!(statements.len(), if resolved { 5 } else { 4 });
-    for guarded in &statements {
+    assert_eq!(statements.len(), 5);
+    // The ordinary member batch already clears its attempt before deleting items.
+    // Measure the fourth statement on its own with a stranded record it must delete.
+    let measured = if measurement == Measurement::StrandedAttempt {
+        &statements[3..4]
+    } else {
+        &statements[..]
+    };
+    for guarded in measured {
         let statement = &guarded.statement;
         if statement.sql.starts_with("PRAGMA") {
             assert!(resolved);
@@ -288,7 +374,15 @@ async fn measure_cancellation(others: i64, resolved: bool) -> u64 {
             .iter()
             .map(|r| r.get("detail"))
             .collect();
-        eprintln!("{others} windows: {} {details:?}", statement.sql);
+        eprintln!(
+            "{others} windows, {failures} failures: {} {details:?}",
+            statement.sql
+        );
+        if measurement == Measurement::StrandedAttempt {
+            assert!(details.iter().any(|line| {
+                line.contains("central_work_attempts_subject (machine_kind=? AND subject_key=?)")
+            }));
+        }
         // Resolution scans only the distinct windows found by the thread index.
         assert!(
             details
@@ -322,7 +416,7 @@ async fn measure_cancellation(others: i64, resolved: bool) -> u64 {
             counted.fetch_add(1, Ordering::Relaxed);
             true
         });
-    apply(&mut db, &statements).await;
+    apply(&mut db, measured).await;
     db.lock_handle().await.unwrap().remove_progress_handler();
     let remaining: (i64, i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT COUNT(*) FROM mail_notification_windows),
@@ -333,16 +427,30 @@ async fn measure_cancellation(others: i64, resolved: bool) -> u64 {
     .fetch_one(&mut db)
     .await
     .unwrap();
-    assert_eq!(remaining, (others, others, 0, 0));
+    let owner_left = i64::from(measurement == Measurement::StrandedAttempt);
+    assert_eq!(remaining, (others + owner_left, others, 0, failures));
+    let target_records: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM engine_work_attempts WHERE machine_kind='notice_window' AND subject_key=?"
+    ).bind(key(100)).fetch_one(&mut db).await.unwrap();
+    assert_eq!(target_records, 0);
     steps.load(Ordering::Relaxed)
 }
 
 #[tokio::test]
 async fn cancellation_work_is_bounded_by_the_target_not_other_open_windows() {
-    for resolved in [false, true] {
-        let small = measure_cancellation(100, resolved).await;
-        let large = measure_cancellation(5000, resolved).await;
-        eprintln!("resolved={resolved} cancellation VM steps 100={small} 5000={large}");
+    for measurement in [Measurement::Member, Measurement::Resolution] {
+        let small = measure_cancellation(100, 0, measurement).await;
+        let large = measure_cancellation(5000, 0, measurement).await;
+        eprintln!("{measurement:?} cancellation VM steps 100={small} 5000={large}");
         assert!(small > 0 && large > 0 && large < 2 * small);
     }
+    let small = measure_cancellation(100, 100, Measurement::StrandedAttempt).await;
+    let more_windows = measure_cancellation(5000, 100, Measurement::StrandedAttempt).await;
+    let more_failures = measure_cancellation(5000, 5000, Measurement::StrandedAttempt).await;
+    eprintln!(
+        "stranded attempt VM steps (windows/failures) 100/100={small} 5000/100={more_windows} 5000/5000={more_failures}"
+    );
+    assert!(small > 0);
+    assert_eq!(more_windows, small);
+    assert_eq!(more_failures, more_windows);
 }

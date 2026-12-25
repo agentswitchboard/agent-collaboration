@@ -74,6 +74,11 @@ pub(crate) fn cancellation_statements(
                 "DELETE FROM mail_notification_window_items WHERE workspace_id=?1 AND thread_id=?2 AND window_id=(SELECT window_id FROM mail_notification_windows WHERE recipient_actor=?3)",
                 vec![text(workspace), text(thread), text(actor)],
             ),
+            // An administrator cannot discard a failure record once its window is gone.
+            any(
+                "DELETE FROM engine_work_attempts WHERE machine_kind=?2 AND subject_key=(SELECT window_id FROM mail_notification_windows WHERE recipient_actor=?1 AND NOT EXISTS(SELECT 1 FROM mail_notification_window_items i WHERE i.window_id=mail_notification_windows.window_id) AND NOT EXISTS(SELECT 1 FROM engine_due_entries d WHERE d.work_kind=?2 AND d.entry_role='item' AND d.subject_key=mail_notification_windows.window_id))",
+                vec![text(actor), text(kind)],
+            ),
             // Keep damaged windows that can still fire (O2). An empty window
             // without a due entry would prevent this member opening a new one.
             any(

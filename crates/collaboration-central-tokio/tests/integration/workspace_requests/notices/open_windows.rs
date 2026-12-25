@@ -1,5 +1,7 @@
 use super::Fixture;
-use collaboration_central_conformance::notice_recovery::open_windows::{self, Cancellation};
+use collaboration_central_conformance::notice_recovery::open_windows::{
+    self, Cancellation, EmptyWindow,
+};
 
 #[tokio::test]
 async fn leave_mute_and_resolution_remove_only_emptied_windows_and_their_controls() {
@@ -20,11 +22,14 @@ async fn leave_mute_and_resolution_remove_only_emptied_windows_and_their_control
 
 #[tokio::test]
 async fn leaving_preserves_a_scheduled_empty_window_but_releases_a_stranded_member() {
-    for scheduled in [true, false] {
+    for state in [
+        EmptyWindow::Scheduled,
+        EmptyWindow::Stranded,
+        EmptyWindow::StrandedWaiting,
+        EmptyWindow::StrandedRetired,
+    ] {
         let fixture = Fixture::new().await;
-        open_windows::damaged_window(&fixture, scheduled)
-            .await
-            .unwrap();
+        open_windows::damaged_window(&fixture, state).await.unwrap();
         fixture.host.close().await;
     }
 }

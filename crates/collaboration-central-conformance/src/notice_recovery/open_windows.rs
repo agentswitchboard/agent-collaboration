@@ -150,7 +150,15 @@ pub async fn cancellation_scope(
     Ok(())
 }
 
-pub async fn damaged_window(host: &impl NoticeHost, scheduled: bool) -> Result<()> {
+#[derive(Clone, Copy, Debug)]
+pub enum EmptyWindow {
+    Scheduled,
+    Stranded,
+    StrandedWaiting,
+    StrandedRetired,
+}
+
+pub async fn damaged_window(host: &impl NoticeHost, state: EmptyWindow) -> Result<()> {
     let (target, other) = host.thread_pair().await;
     let member = host.bind("damaged-member").await;
     join(host, &target, &member, 1).await;
@@ -162,12 +170,36 @@ pub async fn damaged_window(host: &impl NoticeHost, scheduled: bool) -> Result<(
         vec![text(&id)],
     )
     .await;
-    if scheduled {
+    let scheduled = matches!(state, EmptyWindow::Scheduled);
+    if !matches!(state, EmptyWindow::Stranded) {
         mark_failed(host, &id).await;
         assert_ownership(host, &id, true).await?;
-    } else {
+    }
+    if matches!(state, EmptyWindow::StrandedRetired) {
+        host.central(
+            "UPDATE engine_work_attempts SET state='retired',next_try_at=NULL,retired_at=updated_at WHERE machine_kind='notice_window' AND subject_key=?",
+            vec![text(&id)],
+        ).await;
+    }
+    if !scheduled {
         host.central("DELETE FROM engine_due_entries WHERE work_kind='notice_window' AND entry_role='item' AND subject_key=?",vec![text(&id)]).await;
     }
+    let record = match state {
+        EmptyWindow::Scheduled | EmptyWindow::StrandedWaiting => text("failing"),
+        EmptyWindow::StrandedRetired => text("retired"),
+        EmptyWindow::Stranded => SqlValue::Null,
+    };
+    let owner = host.rows(
+        "SELECT EXISTS(SELECT 1 FROM engine_due_entries WHERE work_kind='notice_window' AND entry_role='item' AND subject_key=?1),
+                (SELECT state FROM engine_work_attempts WHERE machine_kind='notice_window' AND subject_key=?1)
+         FROM mail_notification_windows WHERE window_id=?1",
+        vec![text(&id)],
+    ).await;
+    assert_eq!(
+        owner,
+        [[integer(i64::from(scheduled))?, record]],
+        "{state:?}"
+    );
     assert!(items(host, &id).await.is_empty());
     let before = cursor(host).await?;
     cancel(host, &target, &member, Cancellation::Leave).await;
