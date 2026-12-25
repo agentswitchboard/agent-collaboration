@@ -382,6 +382,13 @@ async fn compare_history(
         .map(|command| command.receipts.receipts())
         .unwrap_or_default();
     assert_eq!(actual, next, "frame after the newer attachment");
+    for id in [key(1), key(2)] {
+        assert!(
+            actual.iter().any(|receipt| receipt.message_id == id
+                && receipt.target_generation.map(|generation| generation.get()) == Some(10)),
+            "missing generation 10 for {id}"
+        );
+    }
     !actual.is_empty()
 }
 

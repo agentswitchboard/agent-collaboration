@@ -414,10 +414,51 @@ fn reopening_custody_and_the_link_resends_the_same_saved_receipt() {
 
 #[test]
 fn one_new_message_reaches_seen_once_among_ten_thousand_retained_rows() {
-    use switchboard_machine_core_store::inbox_fixture::{InboxSeed, snapshot};
+    use super::super::{link_clock, run_link_case_with_clock};
+    use switchboard_machine_core_store::{
+        InboxStore, MachineLocalStore,
+        inbox_fixture::{InboxSeed, snapshot},
+    };
     use workspace_model::{WorkspaceAnswer, WorkspaceReply, WorkspaceResult};
 
-    run_link_case(|link| async move {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("simulated-custody.sqlite");
+    let clock = link_clock();
+    let session = NetworkCustody::recipient_session();
+    // The 810 pending notices address another session and every historical
+    // timestamp uses the harness clock so no row is due for retention.
+    assert_ne!(session, crate::custody_journey::recipient_session());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // Bulk disk work must not spend Turmoil steps while the network is idle.
+    let original = runtime.block_on(async {
+        let mut store = InboxStore::new(MachineLocalStore::open(&file).await.unwrap());
+        let mut seed = InboxSeed::begin(&mut store).await.unwrap();
+        crate::inbox_receipts::seed_history(
+            &mut seed,
+            10_000,
+            &session,
+            clock.utc_now().timestamp_millis(),
+        )
+        .await;
+        seed.commit().await.unwrap();
+        assert!(
+            store
+                .scan_direct_handoffs()
+                .await
+                .unwrap()
+                .corrupt_rows
+                .is_empty()
+        );
+        snapshot(&mut store).await.unwrap()
+    });
+    assert_eq!(original.len(), 10_000);
+
+    let prepared_file = file.clone();
+    let (sent_id, mut received_id) = tokio::sync::oneshot::channel();
+    run_link_case_with_clock(clock, move |link| async move {
         let (offers, mut written) = tokio::sync::mpsc::unbounded_channel();
         let takes = Arc::new(AtomicUsize::new(0));
         let enabled = Arc::new(AtomicBool::new(false));
@@ -429,27 +470,14 @@ fn one_new_message_reaches_seen_once_among_ten_thousand_retained_rows() {
             result: NoticeResultScript::ReturnWriterTake,
             outcome_entries: Arc::default(),
         });
-        let (mut case, ()) = NetworkCustody::setup_with_custody(
+        let (mut case, ()) = NetworkCustody::setup_at(
             link,
+            &prepared_file,
             |_| (),
             |custody| custody.with_notice_port(port),
         )
         .await;
-        // The 810 pending notices address another session and every historical
-        // timestamp uses the harness clock so no row is due for retention.
-        assert_ne!(case.session, crate::custody_journey::recipient_session());
-        let mut seed = InboxSeed::begin(&mut case.inbox).await.unwrap();
-        crate::inbox_receipts::seed_history(
-            &mut seed,
-            10_000,
-            &case.session,
-            case.link.clock.utc_now().timestamp_millis(),
-        )
-        .await;
-        seed.commit().await.unwrap();
-        let original = snapshot(&mut case.inbox).await.unwrap();
-        assert_eq!(original.len(), 10_000);
-
+        assert_eq!(case.session, session);
         let message = send_and_keep(&mut case).await;
         enabled.store(true, Ordering::SeqCst);
         let mark = advance_local_mark(&case).await;
@@ -529,13 +557,27 @@ fn one_new_message_reaches_seen_once_among_ten_thousand_retained_rows() {
         assert!(pending.healthy.is_empty());
         assert!(!case.inbox.has_handoff_receipt_owed().await.unwrap());
 
-        let mut after = snapshot(&mut case.inbox).await.unwrap();
-        assert_eq!(after.len(), 10_001);
-        after.retain(|row| row.id != message.as_str());
-        assert_eq!(after.len(), original.len());
-        for (old, current) in original.iter().zip(&after) {
-            assert_eq!(old, current, "history changed at {}", old.id);
-        }
         case.close().await;
+        sent_id.send(message).unwrap();
     });
+
+    let message = received_id.try_recv().unwrap();
+    let mut after = runtime.block_on(async {
+        let mut store = InboxStore::new(MachineLocalStore::open(&file).await.unwrap());
+        assert!(
+            store
+                .scan_direct_handoffs()
+                .await
+                .unwrap()
+                .corrupt_rows
+                .is_empty()
+        );
+        snapshot(&mut store).await.unwrap()
+    });
+    assert_eq!(after.len(), 10_001);
+    after.retain(|row| row.id != message.as_str());
+    assert_eq!(after.len(), original.len());
+    for (old, current) in original.iter().zip(&after) {
+        assert_eq!(old, current, "history changed at {}", old.id);
+    }
 }

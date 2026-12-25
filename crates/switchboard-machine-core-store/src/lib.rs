@@ -7,8 +7,6 @@ pub use daemon_peer_generation_store::{DaemonPeerGenerationStore, GenerationErro
 mod inbox_commit_pause;
 #[cfg(feature = "test-support")]
 pub mod inbox_fixture;
-mod inbox_receipt_row;
-pub use inbox_receipt_row::InboxReceiptRow;
 mod inbox_store;
 mod machine_local_store;
 mod outbox_deadline;
@@ -37,9 +35,10 @@ pub use inbox_commit_pause::HeldInboxCommit;
 pub use inbox_store::{
     BoardNoticeHandoff, BoardNoticeHandoffChange, BoardNoticeHandoffRow, BoardNoticeSettlement,
     DirectHandoff, DirectHandoffChange, DirectHandoffRow, HandoffCommit, HandoffReceiptRejection,
-    HandoffReceiptState, InboxDecision, InboxOfferExpiry, InboxReceipt, InboxRefusalReason,
-    InboxStore, InboxStoreError, InvalidNoticeAttemptId, MAX_INBOX_DELIVERY_WINDOW_MS,
-    NoticeAttemptId, NoticeRefusalReason, RecordDelivery, WakeHandoff, WakeHandoffRow,
+    HandoffReceiptState, InboxDecision, InboxOfferExpiry, InboxReceipt, InboxReceiptRow,
+    InboxRefusalReason, InboxStore, InboxStoreError, InvalidNoticeAttemptId,
+    MAX_INBOX_DELIVERY_WINDOW_MS, NoticeAttemptId, NoticeRefusalReason, RecordDelivery,
+    WakeHandoff, WakeHandoffRow,
 };
 pub use machine_local_store::{MACHINE_LOCAL_DATABASE, MachineLocalStore, MachineLocalStoreError};
 pub use outbox_queued_write::OutboxQueuedWrite;

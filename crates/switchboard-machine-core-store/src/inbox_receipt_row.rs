@@ -1,6 +1,6 @@
 //! One validated delivery as seen by the receipt pump.
 
-use crate::{DirectHandoffRow, WakeHandoffRow};
+use super::{DirectHandoffRow, WakeHandoffRow};
 use workspace_ids::MessageId;
 
 pub enum InboxReceiptRow {

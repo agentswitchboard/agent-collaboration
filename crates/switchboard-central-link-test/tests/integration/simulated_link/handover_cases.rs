@@ -261,26 +261,32 @@ pub(super) async fn wait_for_seen(
         receipt,
     };
     loop {
-        let rows = inbox.scan_direct_handoffs().await.unwrap();
-        assert!(rows.corrupt_rows.is_empty());
-        let row = if let Some(id) = message {
-            rows.healthy
-                .iter()
-                .find(|row| &row.message_id == id)
-                .unwrap()
+        let handoff = if let Some(id) = message {
+            // The filled-store journey checks the whole history outside Turmoil.
+            let rows = inbox.receipt_answer_rows(&[id]).await.unwrap();
+            assert!(rows.corrupt_rows.is_empty());
+            let [switchboard_machine_core_store::InboxReceiptRow::Direct(row)] =
+                rows.healthy.as_slice()
+            else {
+                panic!("one direct message for {id}")
+            };
+            assert_eq!(&row.message_id, id);
+            row.handoff
         } else {
+            let rows = inbox.scan_direct_handoffs().await.unwrap();
+            assert!(rows.corrupt_rows.is_empty());
             let [row] = rows.healthy.as_slice() else {
                 panic!("one kept message")
             };
-            row
+            row.handoff
         };
-        if row.handoff == expected {
+        if handoff == expected {
             return;
         }
         if let DirectHandoff::Seen {
             completed_at: observed,
             receipt: observed_receipt,
-        } = row.handoff
+        } = handoff
         {
             assert_eq!(
                 observed, completed_at,

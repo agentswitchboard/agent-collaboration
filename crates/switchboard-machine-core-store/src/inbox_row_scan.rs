@@ -8,10 +8,10 @@ use std::collections::BTreeMap;
 use workspace_model::central_mail::MessageRecord;
 
 use super::{
-    DeliveryHeader, DirectHandoff, HandoffState, InboxReceipt, InboxRow, InboxStore,
-    InboxStoreError, ReceiptConfirmation, StoredDelivery, validate_write_timestamp,
+    DeliveryHeader, DirectHandoff, HandoffState, InboxReceipt, InboxReceiptRow, InboxRow,
+    InboxStore, InboxStoreError, ReceiptConfirmation, StoredDelivery, validate_write_timestamp,
 };
-use crate::{InboxReceiptRow, StoreScan};
+use crate::StoreScan;
 use workspace_ids::MessageId;
 
 const INBOX_RETENTION_MILLIS: i64 = 60 * 24 * 60 * 60 * 1_000;
