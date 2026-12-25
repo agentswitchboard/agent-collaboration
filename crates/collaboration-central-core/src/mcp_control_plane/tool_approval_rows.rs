@@ -19,7 +19,9 @@ use workspace_model::mcp_control_plane::{
 use workspace_model::workspace_membership::{
     DurableActionKind, JoinRequestResolution, JoinRequestState,
 };
-use workspace_rules::mcp_tool_approval_machine::McpToolApprovalStatus;
+use workspace_rules::mcp_tool_approval_machine::{
+    MCP_APPROVAL_CONSUME_WINDOW_MS, McpToolApprovalStatus,
+};
 
 /// The typed `detail_json` of an `mcp_tool_call` approval: the details row
 /// holds the pins, so the envelope names only its operation.
@@ -156,6 +158,28 @@ impl ToolApprovalRow {
             consumed_at: self.consumed_at,
             expires_at: self.expires_at,
             created_at: self.created_at,
+        }
+    }
+
+    /// Until this deadline a poll might still arm the call. While waiting for
+    /// a decision, allow for approval just before the person's window closes.
+    pub(super) fn poll_deadline(&self) -> Result<Timestamp, StoreFailure> {
+        match &self.status {
+            McpToolApprovalStatus::Pending { expires_at_ms, .. } => {
+                let latest = expires_at_ms.saturating_add(MCP_APPROVAL_CONSUME_WINDOW_MS);
+                chrono::DateTime::from_timestamp_millis(latest)
+                    .ok_or_else(|| corrupt("durable_action_approvals.expires_at"))
+            }
+            McpToolApprovalStatus::ApprovedUnconsumed {
+                consume_deadline_ms,
+                ..
+            } => chrono::DateTime::from_timestamp_millis(*consume_deadline_ms)
+                .ok_or_else(|| corrupt("mcp_tool_approval_details.consume_deadline_ms")),
+            McpToolApprovalStatus::Consumed { .. }
+            | McpToolApprovalStatus::Declined { .. }
+            | McpToolApprovalStatus::Withdrawn
+            | McpToolApprovalStatus::Expired
+            | McpToolApprovalStatus::Superseded => Err(corrupt("durable_action_approvals.state")),
         }
     }
 
