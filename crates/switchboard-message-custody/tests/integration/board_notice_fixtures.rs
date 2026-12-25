@@ -330,6 +330,12 @@ pub(super) struct RunningCustody {
     pub(super) events: mpsc::UnboundedReceiver<CustodyTaskEvent>,
 }
 
+impl RunningCustody {
+    pub(super) fn calls(&self) -> &CustodyTaskHandle {
+        &self._calls
+    }
+}
+
 pub(super) fn start(custody: CustodyLink) -> RunningCustody {
     let (observed, events) = mpsc::unbounded_channel();
     let (calls, group) = custody_task(custody, Arc::new(ObserveTask(observed)));

@@ -175,7 +175,7 @@ macro_rules! indexed_inbox_rows {
                AND json_extract(delivery_state_json, '$.handoff.state.receipt.kind') = 'owed')"
         )
     };
-    (visible_direct_inbox, $target:expr, $limit:expr, $offset:expr) => {
+    (readable_direct_inbox, $target:expr, $limit:expr, $offset:expr) => {
         select_inbox_rows!(
             "message_json",
             r#"WHERE json_valid(delivery_state_json) = 1
@@ -184,7 +184,7 @@ macro_rules! indexed_inbox_rows {
                  AND json_extract(message_json, '$.body.kind') IN ('direct', 'wake')
                  AND COALESCE(
                      json_extract(delivery_state_json, '$.handoff.kind') = 'direct'
-                     AND json_extract(delivery_state_json, '$.handoff.state.kind') IN ('notSeen', 'noticeRefused'),
+                     AND json_extract(delivery_state_json, '$.handoff.state.kind') = 'noticeRefused',
                      0
                  ) = 0
                  AND COALESCE(

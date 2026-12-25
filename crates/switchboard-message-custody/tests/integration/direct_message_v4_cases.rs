@@ -10,10 +10,12 @@ use std::{path::Path, sync::Arc, time::Duration};
 use central_link_client::{LinkLaneDisposition, ValidatedDeliveryOffer};
 use central_link_protocol::{DeliveryMessage, DirectOfferBody};
 use router_clock::{ManualClock, RuntimeClock};
+use runtime_primitives::Clock;
 use switchboard_machine_core_store::{DirectHandoff, InboxDecision, InboxStore, MachineLocalStore};
+use switchboard_message_custody::inbox_read::{AdmittedLocalSession, InboxRead};
 use switchboard_message_custody::{
-    handover_notice::NoticeDeferred, receipt_delivery::ReceiptFrameOutcome,
-    recipient_inbox::InboxOfferResult,
+    flush_marks::next_mark_after, handover_notice::NoticeDeferred,
+    receipt_delivery::ReceiptFrameOutcome, recipient_inbox::InboxOfferResult,
 };
 use workspace_model::central_mail::MessageBody;
 
@@ -78,13 +80,9 @@ pub(super) async fn until_seen(store: &mut InboxStore, id: &str) {
     .await;
 }
 
-pub(super) async fn assert_alpha_inbox(
-    store: &mut InboxStore,
-    clock: &ManualClock,
-    expected: &[(&str, &str)],
-) {
+pub(super) async fn assert_alpha_inbox(store: &mut InboxStore, expected: &[(&str, &str)]) {
     let scan = store
-        .direct_inbox_messages(&session("alpha"), 20, clock.utc_now())
+        .direct_inbox_messages(&session("alpha"), 20)
         .await
         .unwrap();
     assert!(scan.corrupt_rows.is_empty(), "{:?}", scan.corrupt_rows);
@@ -132,7 +130,7 @@ async fn five_direct_messages_in_one_minute_produce_one_batched_handover_and_ful
     for (id, _) in BATCH {
         until_seen(&mut store, id).await;
     }
-    assert_alpha_inbox(&mut store, &clock, &BATCH).await;
+    assert_alpha_inbox(&mut store, &BATCH).await;
 
     keep(&database, &clock, vec![direct_offer(CANARY, "bravo")]).await;
     clock.advance(MINUTE).unwrap();
@@ -281,5 +279,65 @@ async fn same_direct_message_reoffered_three_times_across_reconnects_and_restart
         port.offered(),
         [single_notice("alpha"), single_notice("bravo")]
     );
-    assert_alpha_inbox(&mut store, &clock, &[(DUPLICATE, "ship it")]).await;
+    assert_alpha_inbox(&mut store, &[(DUPLICATE, "ship it")]).await;
+}
+
+#[tokio::test]
+async fn a_message_nobody_could_tell_the_session_about_is_read_twenty_minutes_later() {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("machine_local.sqlite");
+    let clock = before_first_mark();
+    keep(&database, &clock, vec![direct_offer(WAITING, "alpha")]).await;
+    // The session never takes input inside the message's ten-minute window.
+    let port = ScriptedNoticePort::new([(
+        "alpha",
+        vec![ScriptedSession::NotReady(NoticeDeferred::WaitingForSession); 20],
+    )]);
+    let mut store = open_inbox(&database).await;
+    let running = start(custody_over(&database, &clock, port.clone()).await);
+    clock.advance(TO_FIRST_MARK).unwrap();
+    port.wait_for_ready_calls(1).await;
+    // The worker skips marks it is late for, so the last minute ends on one it waits for.
+    for step in [MINUTE * 19, MINUTE] {
+        let next_mark = clock.wall_deadline(next_mark_after(clock.now()));
+        clock.not_due_check_now(next_mark).await;
+        clock.advance(step).unwrap();
+    }
+    super::wait_for_stored_handoff(
+        "the message to pass its window unseen",
+        async || handoff(&mut store, WAITING).await,
+        |state| *state == DirectHandoff::NotSeen,
+    )
+    .await;
+
+    let recipient = AdmittedLocalSession::admitted_by_local_session_directory(session("alpha"));
+    let page = running
+        .calls()
+        .read_inbox(recipient.clone(), 20)
+        .await
+        .unwrap();
+    let exact = running
+        .calls()
+        .read_inbox_selection(
+            recipient,
+            InboxRead::Exact {
+                message_id: WAITING.parse().unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    for read in [page, exact] {
+        let [message] = read.messages() else {
+            panic!("expected the unseen message: {:?}", read.messages());
+        };
+        assert_eq!(message.message_id.as_str(), WAITING);
+    }
+    let failures = stop(running).await;
+    assert!(failures.is_empty(), "{failures:?}");
+    assert!(port.offered().is_empty());
+
+    // Reading is not Seen: the row stays as the cutoff left it, and no receipt that would tell
+    // the sender otherwise is owed.
+    assert_eq!(handoff(&mut store, WAITING).await, DirectHandoff::NotSeen);
+    assert!(!store.has_handoff_receipt_owed().await.unwrap());
 }
