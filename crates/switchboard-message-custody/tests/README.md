@@ -8,3 +8,7 @@ Sibling `*_test.rs` modules exercise the pure flush and custody policies, includ
 session and reoffers across reconnects and restarts. `direct_message_sigkill`
 kills the writer before and after the durable claim, reads SQLite before recovery
 and checks whether the restarted worker offers the message again.
+
+`inbox_readability_histories` generates arrivals, notice marks, cutoffs, restarts and
+retention over SQLite: an accepted message is in its session's inbox for 60 days unless
+its notice was refused.
