@@ -1045,8 +1045,10 @@ dependencies = [
  "fleet-runtime",
  "futures-util",
  "hegeltest",
+ "httpdate",
  "outbound-tls-peer-test-support",
  "rcgen",
+ "reach-test-support",
  "reqwest 0.12.28",
  "reqwest-websocket",
  "ring",
@@ -1300,10 +1302,13 @@ dependencies = [
  "session-event-model",
  "sha2 0.10.9",
  "sqlx",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

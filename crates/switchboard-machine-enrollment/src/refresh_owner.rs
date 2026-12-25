@@ -32,9 +32,12 @@ use crate::{
     },
 };
 
-const WRITE_RETRY_INTERVAL: Duration = Duration::from_secs(1);
-const WRITE_RETRY_LIMIT: Duration = Duration::from_secs(5);
-const RECONCILIATION_RESERVE: Duration = Duration::from_secs(1);
+const ROTATION_WRITE_TIMEOUT: Duration = Duration::from_secs(4);
+const ROTATION_READ_TIMEOUT: Duration = Duration::from_secs(1);
+const INITIAL_RETRY_DELAY: Duration = Duration::from_secs(1);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
+const SAVE_WARNING_INTERVAL: Duration = Duration::from_secs(300);
+const ENDING_READ_RESERVE: Duration = Duration::from_secs(1);
 const ENDING_CLEANUP_LIMIT: Duration = Duration::from_secs(2);
 
 /// The sign-in adapter supplies one refresh result for the current credential.
@@ -61,8 +64,47 @@ enum RefreshCompletion {
         deadline: ClockInstant,
     },
     OversizedReply,
-    OutcomeNotKnown,
     Recheck,
+}
+
+struct RotationProgress {
+    started: ClockInstant,
+    attempts: u64,
+    next_warning: Option<ClockInstant>,
+}
+
+impl RotationProgress {
+    fn warn(&mut self, now: ClockInstant) {
+        tracing::warn!(
+            attempts = self.attempts,
+            elapsed_seconds = now.saturating_duration_since(self.started).as_secs(),
+            "rotated machine login save is still unconfirmed"
+        );
+        self.next_warning = Some(now.after(SAVE_WARNING_INTERVAL));
+    }
+
+    // A reminder must not cancel or restart an in-progress store operation.
+    async fn watch<T>(&mut self, clock: &dyn RuntimeClock, work: impl Future<Output = T>) -> T {
+        let mut work = std::pin::pin!(work);
+        while let Some(deadline) = self.next_warning {
+            tokio::select! {
+                biased;
+                result = &mut work => return result,
+                () = clock.sleep_until(deadline) => self.warn(clock.monotonic_now()),
+            }
+        }
+        work.await
+    }
+
+    fn saved(&self, now: ClockInstant) {
+        if self.next_warning.is_some() {
+            tracing::info!(
+                attempts = self.attempts,
+                elapsed_seconds = now.saturating_duration_since(self.started).as_secs(),
+                "rotated machine login saved"
+            );
+        }
+    }
 }
 
 #[derive(Default)]
@@ -252,11 +294,7 @@ where
                 };
                 (snapshot, state)
             } else {
-                let snapshot = if matches!(result, RefreshCompletion::OutcomeNotKnown) {
-                    Err(CredentialStoreError::OutcomeNotKnown.into())
-                } else {
-                    self.inputs.read_binding(key).await
-                };
+                let snapshot = self.inputs.read_binding(key).await;
                 (snapshot, self.state.lock().await)
             };
             let mut state = state;
@@ -280,9 +318,9 @@ where
                 RefreshCompletion::Invalid(fault) => CompletionFacts::Invalid(*fault),
                 RefreshCompletion::Unavailable(until) => CompletionFacts::Unavailable(*until),
                 RefreshCompletion::OversizedReply => CompletionFacts::Oversized,
-                RefreshCompletion::Ended { .. }
-                | RefreshCompletion::OutcomeNotKnown
-                | RefreshCompletion::Recheck => CompletionFacts::Recheck,
+                RefreshCompletion::Ended { .. } | RefreshCompletion::Recheck => {
+                    CompletionFacts::Recheck
+                }
             };
             let (next, effects) = RenewalMachine::transition(
                 &RenewalState::Owner(state.facts),
@@ -458,7 +496,6 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
             ),
             FlightOutcome::Invalid(fault) => RefreshCompletion::Invalid(fault),
             FlightOutcome::OversizedReply => RefreshCompletion::OversizedReply,
-            FlightOutcome::OutcomeNotKnown => RefreshCompletion::OutcomeNotKnown,
             // The committed lease is built where the driver still owns its token.
             FlightOutcome::Committed | FlightOutcome::Recheck => RefreshCompletion::Recheck,
         }
@@ -482,65 +519,35 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
         if let Some(owner) = grant.owner_person_id {
             replacement.owner_person_id = Some(owner);
         }
-        let started = self.clock.monotonic_now();
-        let deadline = started.after(WRITE_RETRY_LIMIT);
-        let write_deadline = started.after(WRITE_RETRY_LIMIT - RECONCILIATION_RESERVE);
+        let clock = self.clock.as_ref();
+        let mut progress = RotationProgress {
+            started: clock.monotonic_now(),
+            attempts: 0,
+            next_warning: None,
+        };
+        let mut delay = INITIAL_RETRY_DELAY;
         let mut phase = FlightPhase::Writing;
         loop {
             phase = match phase {
                 FlightPhase::Writing => {
-                    if self.clock.monotonic_now() >= write_deadline {
-                        phase = advance_flight(
-                            phase,
-                            RenewalEvent::WriteAdmitted(WriteAdmission::BudgetElapsed),
-                        );
-                        continue;
-                    }
-                    // Admit a write under the same lock that records an ending.
-                    // SQLite still fences an operation already admitted here.
-                    let admission = if let Some(owner) = state.upgrade() {
-                        let Ok(mut owner) =
-                            timeout_at(self.clock.as_ref(), write_deadline, owner.lock()).await
-                        else {
-                            continue;
-                        };
-                        if self.retirements.is_fenced(&key) || !owner.observe(previous.generation) {
-                            WriteAdmission::FencedOrStale
-                        } else {
-                            WriteAdmission::Admitted
-                        }
-                    } else {
-                        WriteAdmission::Admitted
-                    };
-                    phase = advance_flight(phase, RenewalEvent::WriteAdmitted(admission));
-                    if phase != FlightPhase::Writing || self.clock.monotonic_now() >= write_deadline
+                    progress.attempts = progress.attempts.saturating_add(1);
+                    let attempt =
+                        self.try_rotation_write(&state, &key, previous.generation, &replacement);
+                    let next = progress.watch(clock, attempt).await;
+                    if progress.next_warning.is_none()
+                        && matches!(next, FlightPhase::BackingOff(_) | FlightPhase::Reconciling)
                     {
-                        continue;
+                        progress.warn(clock.monotonic_now());
                     }
-                    // Retain the same pair across write failures. The old token is spent.
-                    let result = timeout_at(
-                        self.clock.as_ref(),
-                        write_deadline,
-                        self.store.replace(previous.generation, &replacement),
-                    )
-                    .await
-                    .ok();
-                    advance_flight(phase, RenewalEvent::WriteReturned(result))
+                    next
                 }
                 FlightPhase::Reconciling => {
-                    let read_deadline = self
-                        .clock
-                        .monotonic_now()
-                        .after(RECONCILIATION_RESERVE)
-                        .min(deadline);
-                    let observed = timeout_at(
-                        self.clock.as_ref(),
-                        read_deadline,
+                    let read = timeout_at(
+                        clock,
+                        clock.monotonic_now().after(ROTATION_READ_TIMEOUT),
                         self.store.read_for_key(&key),
-                    )
-                    .await
-                    .ok()
-                    .and_then(Result::ok);
+                    );
+                    let observed = progress.watch(clock, read).await.ok().and_then(Result::ok);
                     advance_flight(
                         phase,
                         RenewalEvent::ReconciliationRead {
@@ -550,20 +557,18 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
                         },
                     )
                 }
-                FlightPhase::BackingOff => {
-                    let retry = self
-                        .clock
-                        .monotonic_now()
-                        .after(WRITE_RETRY_INTERVAL)
-                        .min(write_deadline);
-                    self.clock.sleep_until(retry).await;
-                    advance_flight(phase, RenewalEvent::RetryElapsed)
-                }
-                FlightPhase::Retiring(why) => {
-                    self.clock.sleep_until(deadline).await;
-                    return self.finish_binding(previous, why, state).await;
+                FlightPhase::BackingOff(_) => {
+                    progress.watch(clock, clock.sleep_for(delay)).await;
+                    delay = (delay * 2).min(MAX_RETRY_DELAY);
+                    advance_flight(
+                        phase,
+                        RenewalEvent::RetryElapsed {
+                            fenced: self.retirements.is_fenced(&key),
+                        },
+                    )
                 }
                 FlightPhase::Finished(FlightOutcome::Committed) => {
+                    progress.saved(clock.monotonic_now());
                     if let Some(owner) = state.upgrade() {
                         owner.lock().await.observe(generation);
                     }
@@ -575,11 +580,48 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
                     });
                 }
                 FlightPhase::Finished(outcome) => return self.completed(outcome),
-                FlightPhase::Dispatch | FlightPhase::Requesting => {
+                FlightPhase::Dispatch | FlightPhase::Requesting | FlightPhase::Retiring(_) => {
                     return RefreshCompletion::Recheck;
                 }
             };
         }
+    }
+
+    async fn try_rotation_write(
+        &self,
+        state: &Weak<Mutex<RefreshState>>,
+        key: &EnrollmentKey,
+        previous: BindingGeneration,
+        replacement: &EnrollmentBinding,
+    ) -> FlightPhase {
+        let clock = self.clock.as_ref();
+        let deadline = clock.monotonic_now().after(ROTATION_WRITE_TIMEOUT);
+        let Some(owner) = state.upgrade() else {
+            return FlightPhase::Finished(FlightOutcome::Recheck);
+        };
+        // Admission and replace share one deadline. A lock timeout submitted nothing.
+        let admission = match timeout_at(clock, deadline, owner.lock()).await {
+            Ok(mut guard) => {
+                if self.retirements.is_fenced(key) || !guard.observe(previous) {
+                    WriteAdmission::FencedOrStale
+                } else if clock.monotonic_now() >= deadline {
+                    WriteAdmission::LockTimedOut
+                } else {
+                    WriteAdmission::Admitted
+                }
+            }
+            Err(_) => WriteAdmission::LockTimedOut,
+        };
+        drop(owner);
+        let phase = advance_flight(FlightPhase::Writing, RenewalEvent::WriteAdmitted(admission));
+        if phase != FlightPhase::Writing {
+            return phase;
+        }
+        // Once submitted, a timeout requires a successful ordered read before another write.
+        let result = timeout_at(clock, deadline, self.store.replace(previous, replacement))
+            .await
+            .ok();
+        advance_flight(phase, RenewalEvent::WriteReturned(result))
     }
 
     async fn finish_binding(
@@ -697,7 +739,7 @@ impl<Store: CredentialStore, Source: RefreshSource> RefreshInputs<Store, Source>
         started: ClockInstant,
     ) -> Result<ConditionalWrite, CredentialStoreError> {
         let deadline = started.after(ENDING_CLEANUP_LIMIT);
-        let write_deadline = started.after(ENDING_CLEANUP_LIMIT - RECONCILIATION_RESERVE);
+        let write_deadline = started.after(ENDING_CLEANUP_LIMIT - ENDING_READ_RESERVE);
         if self.clock.monotonic_now() >= write_deadline {
             return Err(CredentialStoreError::CleanupTimedOut);
         }
