@@ -379,9 +379,10 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
                     .find(|entry| entry.state == WaitingState::Queued)
                     .expect("waiting");
                 first.version += 1;
-                probe.arm(&rig);
+                let competitor = turn(&format!("interloper-{index}"));
+                probe.arm(&rig, competitor.clone());
                 rig.end_turn(&session).await;
-                assert_eq!(rig.agent.running(), Some(turn("interloper")));
+                assert_eq!(rig.agent.running(), Some(competitor));
                 assert_eq!(rig.waiting(&session).await, expected);
             }
             Step::EndTurn => {
