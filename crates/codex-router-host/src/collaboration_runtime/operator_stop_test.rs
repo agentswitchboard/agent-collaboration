@@ -123,27 +123,31 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Rejections {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn status_then_retry_stops_the_host_and_further_requests_leave_the_held_save_intact()
--> TestResult {
-    let root = tempfile::tempdir_in("/tmp")?;
+async fn status_then_retry_stops_the_host_and_further_requests_leave_the_held_save_intact() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let paths = HostCoordinationPaths::for_router_root(root.path());
-    let instance = HostInstance::acquire(paths.clone())?;
+    let instance = HostInstance::acquire(paths.clone()).unwrap();
     // On macOS this caller is gone before accept. Linux retains credentials,
     // so use an empty connection there rather than sending a valid stop.
     #[cfg(target_os = "macos")]
     drop(send(&paths, OperatorRequest::StopHost).await);
     #[cfg(not(target_os = "macos"))]
-    drop(UnixStream::connect(paths.operator_socket()).await?);
-    let router = PersistentRouterHealthFixture::start().await?;
+    drop(UnixStream::connect(paths.operator_socket()).await.unwrap());
+    let router = PersistentRouterHealthFixture::start().await.unwrap();
     let native = root.path().join("native.sock");
     let collaboration = root.path().join("collab");
     let home = root.path().join("codex");
     let peers = root.path().join("peers");
     for directory in [&home, &peers, &collaboration] {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new().mode(0o700).create(directory)?;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(directory)
+            .unwrap();
     }
-    let executable = std::env::current_exe()?;
+    let executable = std::env::current_exe().unwrap();
     let module = module_path!().split_once("::").unwrap().1;
     let selector = format!("{module}::native_child_entrypoint");
     let command = ChildCommandSpec::new(executable.clone())
@@ -151,12 +155,14 @@ async fn status_then_retry_stops_the_host_and_further_requests_leave_the_held_sa
         .with_environment(CHILD_SOCKET, &native)
         .with_environment("CODEX_HOME", &home)
         .with_output(ChildOutput::Null);
-    let identity = codex_native_integration::executable_identity(&executable).await?;
+    let identity = codex_native_integration::executable_identity(&executable)
+        .await
+        .unwrap();
     let plan = AppServerLaunchPlan::new(command, identity, "1.2.3".to_owned());
     let config = HostConfig::new(HostConfigInputs {
         coordination_paths: paths.clone(),
         router_endpoint: router.address(),
-        mcp_bind: "127.0.0.1:0".parse()?,
+        mcp_bind: "127.0.0.1:0".parse().unwrap(),
         app_server_socket: native,
         managed_executable: executable,
         deadlines: HostDeadlines::production(),
@@ -173,13 +179,20 @@ async fn status_then_retry_stops_the_host_and_further_requests_leave_the_held_sa
         ManagedUpdateInputs::production(),
         instance,
     );
-    let mut running = tokio::spawn(SAVE.scope(gate.clone(), host));
     let mut status = send(&paths, OperatorRequest::Status).await;
+    let mut running = tokio::spawn(SAVE.scope(gate.clone(), host));
     let mut frames = Vec::new();
-    tokio::select! {
-        read = status.read_to_end(&mut frames) => { read?; }
+    let read = tokio::select! {
+        biased;
         exit = &mut running => panic!("Host ended before status: {exit:?}"),
+        read = status.read_to_end(&mut frames) => read,
+    };
+    // HostInstance unlinks the socket before the signal listener finishes
+    // closing. An EOF or reset can therefore precede the task's exit.
+    if running.is_finished() || !paths.operator_socket().exists() {
+        panic!("Host ended before status: {:?}", running.await);
     }
+    read.expect("read Host status");
     assert!(
         frames
             .split(|b| *b == b'\n')
@@ -199,13 +212,19 @@ async fn status_then_retry_stops_the_host_and_further_requests_leave_the_held_sa
     );
     assert!(!running.is_finished());
     gate.release.cancel();
-    assert_eq!(running.await??, HostExit::Signal);
-    router.finish().await?;
+    assert_eq!(running.await.unwrap().unwrap(), HostExit::Signal);
+    router.finish().await.unwrap();
     assert_unanswered(unanswered).await;
     assert_unanswered(repeated).await;
-    let mut log = SessionLogStore::open(&collaboration.join(SESSION_LOG_FILE_NAME)).await?;
-    let head = log.head(&SessionLogKey::new(SESSION)).await?.unwrap();
-    let records = log.events_after(&head.history_id, 0, 2).await?;
+    let mut log = SessionLogStore::open(&collaboration.join(SESSION_LOG_FILE_NAME))
+        .await
+        .unwrap();
+    let head = log
+        .head(&SessionLogKey::new(SESSION))
+        .await
+        .unwrap()
+        .unwrap();
+    let records = log.events_after(&head.history_id, 0, 2).await.unwrap();
     let [record] = records.as_slice() else {
         panic!("expected one held save")
     };
@@ -225,5 +244,4 @@ async fn status_then_retry_stops_the_host_and_further_requests_leave_the_held_sa
         warnings.try_recv().is_err(),
         "unexpected operator rejection"
     );
-    Ok(())
 }

@@ -11,7 +11,10 @@ struct WarningLog(Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for WarningLog {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("log").extend_from_slice(bytes);
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
