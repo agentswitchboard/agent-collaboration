@@ -1,8 +1,9 @@
 //! Retry and receipt recovery through the running journal and the real log.
-use std::sync::atomic::Ordering;
+use std::{sync::atomic::Ordering, time::Duration};
 
 use router_clock::RuntimeClock;
-use switchboard_session_log::SessionLogEventPayload;
+use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
+use switchboard_session_log::{SESSION_LOG_FILE_NAME, SessionLogEventPayload};
 use tokio::sync::broadcast::error::TryRecvError;
 
 use super::{DRAFT_SAVE_TICK, RunningJournal, expected_window, note, reply};
@@ -43,6 +44,78 @@ async fn repeated_draft_failures_back_off_to_five_seconds_and_success_resets_the
     assert_eq!(
         journal.rig.saved_text("reply").await,
         Some((1, 2, "latest!".into()))
+    );
+    journal.assert_idle().await;
+}
+
+#[tokio::test]
+async fn failed_draft_readbacks_extend_the_insert_backoff_until_a_save_succeeds() {
+    let mut journal = RunningJournal::open().await;
+    note(&journal.drafts, &journal.rig, "reply", 1, "first");
+    journal.drive().await;
+    journal.advance(DRAFT_SAVE_TICK).await;
+    note(
+        &journal.drafts,
+        &journal.rig,
+        "reply",
+        1,
+        "first and second",
+    );
+    journal.drive().await;
+    journal.fail_one_window(DRAFT_SAVE_TICK).await;
+    let attempts = journal.groups();
+
+    // Make the previous row unreadable in this fixture. No insert can be
+    // attempted until the journal knows which revision actually landed.
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(journal.rig.folder.path().join(SESSION_LOG_FILE_NAME)),
+    )
+    .await
+    .expect("fixture connection");
+    let damaged = sqlx::query("UPDATE session_drafts SET layout = 'unreadable' WHERE item_id = 'reply' AND layout = 'replace'")
+        .execute(&mut db).await.expect("break read-back");
+    assert_eq!(damaged.rows_affected(), 1);
+    let report = journal.drafts.save_due().await;
+    assert_eq!(report.not_saved, [journal.rig.key("reply")]);
+    assert!(report.saved.is_empty() && report.refused.is_empty());
+
+    for failures in 1..=8 {
+        let delay = expected_window(failures);
+        let deadline = journal.rig.clock.monotonic_now().after(delay);
+        assert!(
+            journal.rig.clock.has_not_due_check_now(deadline),
+            "failure {failures}"
+        );
+        journal.advance(delay).await;
+        assert_eq!(journal.groups(), attempts);
+    }
+
+    let restored = sqlx::query("UPDATE session_drafts SET layout = 'replace' WHERE item_id = 'reply' AND layout = 'unreadable'")
+        .execute(&mut db).await.expect("restore read-back");
+    assert_eq!(restored.rows_affected(), 1);
+    db.close().await.expect("close fixture connection");
+    journal.advance(Duration::from_millis(4999)).await;
+    assert_eq!(journal.groups(), attempts);
+    journal.advance(Duration::from_millis(1)).await;
+    assert_eq!(journal.groups(), attempts + 1);
+    assert_eq!(
+        journal.rig.saved_text("reply").await,
+        Some((1, 2, "first and second".into()))
+    );
+
+    note(
+        &journal.drafts,
+        &journal.rig,
+        "reply",
+        1,
+        "first and second!",
+    );
+    journal.drive().await;
+    journal.advance(DRAFT_SAVE_TICK).await;
+    assert_eq!(
+        journal.rig.saved_text("reply").await,
+        Some((1, 3, "first and second!".into()))
     );
     journal.assert_idle().await;
 }

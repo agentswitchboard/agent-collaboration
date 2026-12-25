@@ -56,7 +56,7 @@ pub struct DraftTickReport {
     /// Parts whose row the journal refused; a refused part's journal is read back next tick,
     /// or the part is dropped when its item is no longer open or its attempt is old.
     pub refused: Vec<(DraftPartKey, DraftRefusal)>,
-    /// Parts whose row was not confirmed; their text waits for the next tick.
+    /// Parts whose save or journal read-back failed. Their text waits for the next retry.
     pub not_saved: Vec<DraftPartKey>,
 }
 
@@ -245,9 +245,9 @@ impl DraftJournalWriter {
     /// Saves every changed part as one row, all in the same forced group, and waits for the
     /// answers.
     pub async fn save_due(&self) -> DraftTickReport {
-        self.read_back_unknown_journals().await;
-        let rows = self.submit_changed_parts();
         let mut report = DraftTickReport::default();
+        self.read_back_unknown_journals(&mut report).await;
+        let rows = self.submit_changed_parts();
         for row in rows {
             let answer = row
                 .answer
@@ -351,22 +351,33 @@ impl DraftJournalWriter {
     }
 
     /// Reads back each journal whose last save was not confirmed.
-    async fn read_back_unknown_journals(&self) {
-        let unknown: Vec<(DraftPartKey, u32)> = self
+    async fn read_back_unknown_journals(&self, report: &mut DraftTickReport) {
+        let unknown: Vec<_> = self
             .lock()
             .iter()
             .filter(|(_, part)| part.journal == JournalState::Unknown && !part.in_flight)
-            .map(|(key, part)| (key.clone(), part.attempt))
+            .map(|(key, part)| (key.clone(), part.history.clone(), part.attempt))
             .collect();
-        for (key, attempt) in unknown {
-            let Ok(texts) = self
+        for (key, history, attempt) in unknown {
+            let result = self
                 .writer
                 .draft_texts(&key.session_key, &key.item_id)
-                .await
-            else {
+                .await;
+            let mut parts = self.lock();
+            let Some(part) = parts.get_mut(&key) else {
                 continue;
             };
-            let journal = texts
+            if part.history != history
+                || part.attempt != attempt
+                || part.journal != JournalState::Unknown
+            {
+                continue;
+            }
+            let Ok(texts) = result else {
+                report.not_saved.push(key);
+                continue;
+            };
+            part.journal = texts
                 .into_iter()
                 .find(|draft| draft.part == key.part && draft.attempt == attempt)
                 .map_or(
@@ -384,12 +395,6 @@ impl DraftJournalWriter {
                         },
                     },
                 );
-            if let Some(part) = self.lock().get_mut(&key)
-                && part.attempt == attempt
-                && part.journal == JournalState::Unknown
-            {
-                part.journal = journal;
-            }
         }
     }
 

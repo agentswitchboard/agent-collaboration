@@ -98,7 +98,7 @@ pub(crate) fn message_text(
     }) else {
         return (bound(delivered_text), None);
     };
-    // A staged body supplies only a preview here. The agent receives the complete text.
+    // A staged preview can be the file name. Only a strict prefix represents cut text.
     let preview: String = parts
         .iter()
         .map(|part| match part {
@@ -106,10 +106,12 @@ pub(crate) fn message_text(
             AdmittedPart::ByReference { preview, .. } => preview.as_str(),
         })
         .collect();
-    let mut bounded = bound(&preview);
-    if preview != delivered_text {
-        bounded = BoundedText::cut(bounded.text(), full_size(delivered_text)).unwrap_or(bounded);
-    }
+    let bounded = if delivered_text.len() > preview.len() && delivered_text.starts_with(&preview) {
+        let kept = bound(&preview);
+        BoundedText::cut(kept.text(), full_size(delivered_text)).unwrap_or(kept)
+    } else {
+        BoundedText::whole(preview)
+    };
     (bounded, Some(reference.clone()))
 }
 
