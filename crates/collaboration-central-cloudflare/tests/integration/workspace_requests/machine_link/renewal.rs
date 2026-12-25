@@ -532,3 +532,106 @@ async fn lapsed_batch_journey(fixture: &Fixture) -> Result<()> {
 
 #[path = "renewal_issuer_cases.rs"]
 mod issuer_cases;
+
+#[tokio::test]
+async fn a_due_window_resumes_on_the_renewal_reply_at_the_same_injected_time() -> Result<()> {
+    use crate::workspace_requests::{
+        engine_v2_support as engine, mail::engine_event_support::open_notice_window, support,
+    };
+    use central_storage::SqlValue;
+    use reqwest_websocket::RequestBuilderExt;
+
+    let f = support::Fixture::new().await;
+    open_notice_window(&f, 9780).await;
+    let runtime = engine::runtime(&f).await;
+    let pending = engine::rows(
+        &runtime,
+        "SELECT due_at,recipient_actor FROM mail_notification_windows ORDER BY recipient_actor",
+        vec![],
+    )
+    .await;
+    let Some(SqlValue::Text(time)) = pending.first().and_then(|row| row.first()) else {
+        return Err("expected a pending window".into());
+    };
+    let due = chrono::DateTime::parse_from_rfc3339(time)?.with_timezone(&chrono::Utc);
+    let before = due - chrono::Duration::seconds(60);
+    engine::set_now(&f, before);
+    f.host
+        .set_external_time_ms(before.timestamp_millis())
+        .await?;
+    let _: bool = runtime.control("clock", &before.timestamp_millis()).await?;
+    let token = support::fresh_auth(&f.host, &f.caller).token;
+    let mut socket = support::http_client_builder()
+        .no_proxy()
+        .build()?
+        .get(format!(
+            "{}/v1/organizations/{}/link",
+            f.host.public_origin(),
+            f.caller.organization_id.as_str()
+        ))
+        .bearer_auth(token)
+        .upgrade()
+        .send()
+        .await?
+        .into_websocket()
+        .await?;
+    if !matches!(
+        fixture::receive(&mut socket).await?,
+        DataFrame::Welcome { .. }
+    ) {
+        return Err("missing welcome".into());
+    }
+    let point = "beforeRenewalApplyingSample";
+    let _: bool = runtime.control("hold-central", &point).await?;
+    engine::set_now(&f, due);
+    f.host.set_external_time_ms(due.timestamp_millis()).await?;
+    let _: bool = runtime.control("clock", &due.timestamp_millis()).await?;
+    let token = support::fresh_auth(&f.host, &f.caller).token;
+    fixture::send(
+        &mut socket,
+        &renew("019f0000-0000-7000-8000-00000000c361", &token)?,
+    )
+    .await?;
+    let _: bool = runtime.control("until-held-central", &point).await?;
+    let first = runtime.hold_engine("beforeDueContinuation", "1").await;
+    let callbacks: u64 = runtime.control("raw-alarm-count", &()).await?;
+    let drive = runtime.dispatch_due_alarm();
+    tokio::pin!(drive);
+    tokio::select! {
+        early=&mut drive=>return Err(format!("alarm bypassed held pass: {early:?}").into()),
+        ()=runtime.until_held_engine(first)=>{}
+    }
+    let notices = "SELECT recipient_actor FROM mail_messages WHERE message_kind='notice' ORDER BY recipient_actor";
+    assert!(engine::rows(&runtime, notices, vec![]).await.is_empty());
+    assert_eq!(
+        engine::count(
+            &runtime,
+            "SELECT count(*) FROM engine_work_attempts WHERE machine_kind='notice_window'",
+            vec![]
+        )
+        .await,
+        0
+    );
+    runtime.release_engine(first).await;
+    let _: bool = runtime.control("release-central", &point).await?;
+    assert!(
+        matches!(fixture::receive(&mut socket).await?,DataFrame::MachineTokenRenewal{result:TokenRenewalResult::Renewed{central_time,..},..} if central_time==due)
+    );
+    let done = drive.await?.ok_or("alarm did not run")?;
+    assert_eq!(done.windows_fired, pending.len());
+    assert_eq!(
+        engine::rows(&runtime, notices, vec![]).await,
+        pending
+            .iter()
+            .map(|row| vec![row[1].clone()])
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(engine::now(&f), due);
+    assert_eq!(
+        runtime.control::<u64>("raw-alarm-count", &()).await?,
+        callbacks + 1
+    );
+    drop(socket);
+    f.host.close().await;
+    Ok(())
+}

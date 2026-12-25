@@ -154,6 +154,8 @@ pub fn fixture_due_item(
     .unwrap();
     let [statement] = fleet_engine::plan_due_table_change(&DueTableChange::PublishItem(timing), at)
         .unwrap()
+        .into_batch()
+        .statements
         .try_into()
         .expect("one fixture projection statement");
     statement

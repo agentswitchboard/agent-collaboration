@@ -1,6 +1,5 @@
 //! The outcome and capability for completing an event and publishing its alarm.
 use central_storage::{AlarmPublication, StoreFailure};
-use std::future::Future;
 
 /// What one due batch did, counted per unit kind.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -31,10 +30,4 @@ pub struct EventCompletion {
 #[error("the event's alarm was not published: {failure}")]
 pub struct AlarmNotPublished {
     pub failure: StoreFailure,
-}
-
-pub trait EventCompletionHook: Send + Sync {
-    fn complete_event(
-        &self,
-    ) -> impl Future<Output = Result<EventCompletion, AlarmNotPublished>> + Send;
 }

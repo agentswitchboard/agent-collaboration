@@ -439,8 +439,8 @@ pub async fn a_silent_ending_leaves_room_for_nine_others(
 #[path = "approval_recovery_events.rs"]
 mod recovery_events;
 pub use recovery_events::{
-    hibernate_between_ending_offers, missed_through_five_events, renewal_during_only_offer,
-    reply_save_fault, reply_save_rollback,
+    approvals_during_blocked_drain, hibernate_between_ending_offers, missed_through_five_events,
+    renewal_during_only_offer, reply_save_fault, reply_save_rollback,
 };
 
 /// Register an idle run, then measure only the later renewal, excluding

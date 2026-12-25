@@ -330,6 +330,7 @@ impl LinkWrites<'_> {
         socket: &mut impl LinkSink,
         refusal: Option<&LinkFrame>,
         cause: MachineLinkCloseCode,
+        reply_turns: Option<fleet_runtime::ReplyTurns>,
     ) {
         let deadline = self.clock.monotonic_now().after(AUTHORITY_CLOSE_BUDGET);
         if let Some(refusal) = refusal
@@ -341,6 +342,7 @@ impl LinkWrites<'_> {
                 _ = router_clock::timeout_at(self.clock, deadline, write_central_text(socket, encoded)) => {}
             }
         }
+        drop(reply_turns);
         self.close_authority_until(socket, cause, deadline).await;
     }
 

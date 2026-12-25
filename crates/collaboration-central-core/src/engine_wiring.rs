@@ -20,6 +20,26 @@ impl<H: CentralStore, S: WorkspaceStores> EngineHost for WorkspaceRuntime<H, S> 
     type TimedDueDispatch = CoreTimedRows;
     type WholeUnitKind = WholeKind;
     type AdminMachineKind = EngineKindName;
+    fn drain(&self) -> &fleet_engine::DueDrain {
+        &self.drain
+    }
+    async fn yield_pass(&self) -> Result<(), StoreFailure> {
+        #[cfg(feature = "test-support")]
+        if self.execution.test_faults().take_due_host_yield_skip() {
+            return Ok(());
+        }
+        (self.yield_pass)().await
+    }
+    fn publication_retry_owned(&self) -> bool {
+        self.publication_retry_owned
+    }
+    async fn has_due_candidate(
+        &self,
+        now: EngineTime,
+        earliest: i64,
+    ) -> Result<bool, StoreFailure> {
+        self.due_candidate_at(now, earliest).await
+    }
     fn central_store(&self) -> &H {
         self.execution.statement_host()
     }
@@ -84,13 +104,51 @@ impl<H: CentralStore, S: WorkspaceStores> EngineHost for WorkspaceRuntime<H, S> 
 }
 
 impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
-    /// Await the engine's completion after the event's own work. The event's own batch has
-    /// committed, so open ticket authority sessions are woken to read any feed row it appended.
-    pub async fn after_event(&self) -> Result<EventCompletion, AlarmNotPublished> {
+    fn event_committed(&self) {
         #[cfg(feature = "test-support")]
         self.after_event_calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.wake_revocation_feed();
-        self.execution.after_event(&FleetEngine::new(self)).await
+        self.execution.record_completion_attempt();
+    }
+
+    pub(crate) async fn prepare_after_reply(&self) -> Option<fleet_engine::AfterReply> {
+        self.event_committed();
+        let work = FleetEngine::new(self).prepare_reply().await;
+        #[cfg(feature = "test-support")]
+        let work = work.map(|work| work.observed(self.execution.record_pending_reply_drain()));
+        work
+    }
+
+    pub async fn reply_accepted(&self, after: fleet_engine::AfterReply) {
+        let engine = FleetEngine::new(self);
+        #[cfg(feature = "test-support")]
+        {
+            let faults = self.execution.test_faults();
+            if faults.take_deferred_due_work_drop() {
+                return;
+            }
+            let _ = futures_util::future::select(
+                std::pin::pin!(faults.reply_drain_cut()),
+                std::pin::pin!(engine.reply_accepted(after)),
+            )
+            .await;
+        }
+        #[cfg(not(feature = "test-support"))]
+        engine.reply_accepted(after).await;
+    }
+
+    pub async fn drive_fired_alarm(
+        &self,
+        alarm: fleet_engine::FiredAlarm,
+    ) -> Result<EventCompletion, AlarmNotPublished> {
+        self.event_committed();
+        FleetEngine::new(self).alarm_fired(alarm).await
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn after_event(&self) -> Result<EventCompletion, AlarmNotPublished> {
+        self.drive_fired_alarm(FleetEngine::new(self).fixture_alarm())
+            .await
     }
 }

@@ -121,6 +121,34 @@ impl EngineOrg {
             BatchOutcome::Applied { .. }
         ));
     }
+    pub async fn observe_retry(
+        &self,
+        retry: impl Future<Output = Value>,
+        inspect: impl AsyncFnOnce(),
+    ) -> Value {
+        let runtime = self.runtime().await;
+        let point = "beforeDeferredDueWork";
+        assert!(
+            runtime
+                .control::<bool>("hold-central", &point)
+                .await
+                .unwrap()
+        );
+        tokio::pin!(retry);
+        tokio::select! {
+            early = &mut retry => panic!("retry omitted its post-answer pass: {early:?}"),
+            result=runtime.control::<bool>("until-held-central",&point)=>assert!(result.unwrap()),
+        }
+        inspect().await;
+        assert!(
+            runtime
+                .control::<bool>("release-central", &point)
+                .await
+                .unwrap()
+        );
+        retry.await
+    }
+
     pub async fn after_event(&self) {
         self.runtime().await.after_event().await.unwrap();
     }

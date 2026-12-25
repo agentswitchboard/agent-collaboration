@@ -124,6 +124,7 @@ pub(super) async fn reply_to_typed_call(
         Ok(TypedCentralCallDispatch::Reply(dispatched)) => dispatched,
         Ok(TypedCentralCallDispatch::RetiredCarrier) => return false,
         Err(_) => {
+            drop(turn);
             writes
                 .close(socket, close_code::ERROR, "central unavailable")
                 .await;
@@ -202,7 +203,7 @@ async fn send_central_call_result(
     });
     if let Some(cause) = lapsed {
         writes
-            .send_terminal_refusal_then_close(socket, Some(&reply), cause)
+            .send_terminal_refusal_then_close(socket, Some(&reply), cause, None)
             .await;
         return false;
     }

@@ -3,6 +3,9 @@
 #[path = "provider_registration_read_scope_history_test.rs"]
 mod history;
 
+#[path = "unreadable_registration_test.rs"]
+mod unreadable_registration;
+
 use std::{
     future::{Future, poll_fn, ready},
     pin::pin,

@@ -7,13 +7,32 @@ use super::{
     transition_batch_writes::{BatchApplyFailure, classify_batch_application},
 };
 use central_engine_model::{AttemptState, RetirementThreshold};
-use central_storage::{AlarmPublicationFailure, AlarmUpdate, StatementBatch, StoreFailure};
+use central_storage::{AlarmPublicationFailure, StoreFailure};
 use fleet_contracts::{
     AlarmResult, ControlGate, EngineSubject, FailureOutcome, LegacyUnitOutcome, ObservedControl,
 };
 use fleet_runtime_ports::CentralStore as _;
 
 impl<Host: EngineHost> FleetEngine<'_, Host> {
+    /// A look-ahead read must never turn a future retry into a runnable unit.
+    /// A damaged record is left for its normal charging path in the pass.
+    pub async fn eligible_for_look_ahead(
+        &self,
+        subject: &EngineSubject,
+        now: central_engine_model::EngineTime,
+    ) -> Result<bool, StoreFailure> {
+        let Some(stored) = read_guarded_attempt(self.central_store(), subject).await? else {
+            return Ok(true);
+        };
+        Ok(match stored.decoded_failure_record {
+            Ok(record) => match record.state {
+                AttemptState::Retired { .. } => false,
+                AttemptState::Failing { next_try_at } => next_try_at <= now,
+            },
+            Err(_) => true,
+        })
+    }
+
     /// Runs one unit under its own attempt record: the record gates the run, a
     /// success clears only the record the gate observed, and a failure charges
     /// this subject alone, so one failing subject never holds another.
@@ -198,22 +217,20 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
             ObservedControl::Absent => return Ok(()),
             ObservedControl::Present(guard) => guard,
         };
-        let mut statements = vec![plan_observed_attempt_delete(subject, guard)];
+        let mut statements =
+            crate::DueWritePlan::from(vec![plan_observed_attempt_delete(subject, guard)]);
         if let Some(change) = crate::due_change_for_attempt(subject) {
             let now = self
                 .current_engine_time()
                 .map_err(BatchApplyFailure::StorageFailed)?;
-            statements.extend(
+            statements.append(
                 crate::plan_due_table_change(&change, now)
                     .map_err(BatchApplyFailure::StorageFailed)?,
             );
         }
         classify_batch_application(
             self.central_store()
-                .run_batch(StatementBatch {
-                    statements,
-                    alarm: AlarmUpdate::Unchanged,
-                })
+                .run_batch(statements.finish(self.running_pass()))
                 .await,
         )
     }

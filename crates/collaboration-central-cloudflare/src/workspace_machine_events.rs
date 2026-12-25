@@ -74,7 +74,8 @@ impl CentralObject {
                 receipts,
             } => {
                 let requests = receipts.receipts();
-                let settled = match runtime.apply_delivery_receipts(&attachment, requests).await {
+                let response = runtime.apply_delivery_receipts(&attachment, requests).await;
+                let settled = match response.answer {
                     Ok(MailReceiptBatchSettlement::Settled(items)) => items,
                     Ok(MailReceiptBatchSettlement::AuthorityLapsed(cause)) => {
                         return self.close_machine_authority(&socket, cause);
@@ -106,7 +107,9 @@ impl CentralObject {
                         correlation_id,
                         results,
                     },
-                )
+                )?;
+                self.after_write(runtime, response.after_reply);
+                Ok(())
             }
             IncomingRequests::Status {
                 correlation_id,
@@ -143,8 +146,15 @@ impl CentralObject {
                 correlation_id,
                 token,
             } => {
-                let (result, termination, renewed) =
-                    renew(&socket, runtime.as_ref(), &attachment, token.expose()).await?;
+                let reply_turns = fleet_runtime::ReplyTurns::default();
+                let (result, termination, renewed) = renew(
+                    &socket,
+                    runtime.as_ref(),
+                    &attachment,
+                    token.expose(),
+                    &reply_turns,
+                )
+                .await?;
                 #[cfg(feature = "test-support")]
                 let fail_send = matches!(termination, Some(RenewalTermination::EndEnrollment(_)))
                     && runtime.take_idle_renewal_send_failure();
@@ -163,6 +173,8 @@ impl CentralObject {
                         },
                     )
                 };
+                // Release deferred units before recovery can wait for a live offer.
+                drop(reply_turns);
                 #[cfg(feature = "test-support")]
                 if !fail_send
                     && reply.is_err()
@@ -212,13 +224,23 @@ impl CentralObject {
                     .dispatch_machine_request(runtime.as_ref(), &attachment, &request)
                     .await?
                 {
-                    MachineRequestResult::Reply(reply) => {
-                        self.send_reply_and_close_if_lapsed(&socket, &request, *reply, None)
+                    MachineRequestResult::Reply(reply, after) => {
+                        #[cfg(feature = "test-support")]
+                        runtime
+                            .runtime()
+                            .pause_points()
+                            .reached_central(fleet_runtime::PausePoint::BeforeLinkReplyWrite)
+                            .await;
+                        self.send_reply_and_close_if_lapsed(&socket, &request, *reply, None)?;
+                        self.after_write(runtime, after);
+                        Ok(())
                     }
                     // The request is answered before the close, as on the native host.
-                    MachineRequestResult::AuthorityRefused(cause) => {
+                    MachineRequestResult::AuthorityRefused(cause, after) => {
                         let reply = ReplyPayload::authority_refused(request.payload(), cause);
-                        self.send_reply_and_close_if_lapsed(&socket, &request, reply, Some(cause))
+                        self.send_reply_and_close_if_lapsed(&socket, &request, reply, Some(cause))?;
+                        self.after_write(runtime, after);
+                        Ok(())
                     }
                     MachineRequestResult::Unavailable => self.close_machine_link(
                         &socket,
@@ -233,12 +255,17 @@ impl CentralObject {
                 while let Some(request) = members.next() {
                     // Every member restores live provenance and enters its own applying turn.
                     // Semantic refusals are replies, so they cannot skip later members.
+                    let mut after = None;
                     let reply = match self
                         .dispatch_machine_request(runtime.as_ref(), &attachment, request)
                         .await?
                     {
-                        MachineRequestResult::Reply(reply) => *reply,
-                        MachineRequestResult::AuthorityRefused(cause) => {
+                        MachineRequestResult::Reply(reply, work) => {
+                            after = work;
+                            *reply
+                        }
+                        MachineRequestResult::AuthorityRefused(cause, work) => {
+                            after = work;
                             lapsed = lapsed.or(Some(cause));
                             ReplyPayload::authority_refused(request.payload(), cause)
                         }
@@ -252,12 +279,19 @@ impl CentralObject {
                     } else {
                         None
                     };
+                    #[cfg(feature = "test-support")]
+                    runtime
+                        .runtime()
+                        .pause_points()
+                        .reached_central(fleet_runtime::PausePoint::BeforeLinkReplyWrite)
+                        .await;
                     self.send_reply_and_close_if_lapsed(
                         &socket,
                         request,
                         reply,
                         close_after_reply,
                     )?;
+                    self.after_write(runtime, after);
                 }
                 Ok(())
             }

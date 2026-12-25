@@ -93,6 +93,7 @@ impl CentralObject {
                 clock.clone(),
                 self.link_ids.clone(),
                 fill_session_secret,
+                Arc::new(crate::signin_observation::observe_signin),
             )
             .with_remote_create_transport(remote_create_transport.clone()),
         );
@@ -135,6 +136,8 @@ impl CentralObject {
         let admission_observer = admission_push.clone();
         let central = Arc::new(
             central
+                .with_alarm_owner(&self.alarm_owner)
+                .with_pass_yield(super::worker_due_yield::yield_worker_due_batches)
                 .with_approval_delivery_completion(Arc::new(move |work| {
                     deadline_state.wait_until(work)
                 }))
@@ -182,7 +185,7 @@ impl CentralObject {
         self.ticket_feeds.install_runtime(&central);
         self.ticket_feeds.rehydrate_after_cold_start(&central).await;
         match startup {
-            ColdAlarmStart::DriveFollows => central.recompute_alarm().await?,
+            ColdAlarmStart::DriveFollows => {}
             ColdAlarmStart::RecoverOverdueWakes => Box::pin(central.recover_cold_alarm()).await?,
         }
         *initialized = Some(central.clone());

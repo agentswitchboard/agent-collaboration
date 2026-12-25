@@ -21,6 +21,7 @@ use fleet_signin::person_proof::{OrganizationFloor, PersonFloor};
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(super) async fn handle_workspace_governance(
         &self,
+        completed: &mut super::PersonEvent,
         connection: &PersonSocketAttachment,
         turn: Option<TurnGuard<'_>>,
         frame: PersonFrame,
@@ -54,7 +55,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     .await
                     .map(Box::new);
                 drop(turn);
-                let _ = self.after_event().await;
+                completed.committed = true;
                 if is_read {
                     organization_read_reply::<WorkspaceMembershipRpc>(
                         correlation,
@@ -83,7 +84,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     .await
                     .map(Box::new);
                 drop(turn);
-                let _ = self.after_event().await;
+                completed.committed = true;
                 if is_read {
                     organization_read_reply::<WorkspaceJoinRequestRpc>(
                         correlation,
@@ -108,7 +109,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     .await
                     .map(Box::new);
                 drop(turn);
-                let _ = self.after_event().await;
+                completed.committed = true;
                 if is_read {
                     organization_read_reply::<PersonSessionApprovalRpc>(
                         correlation,
@@ -131,7 +132,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     .execute_org_workspace_settings_held(&caller, request.body, now)
                     .await;
                 drop(turn);
-                let _ = self.after_event().await;
+                completed.committed = true;
                 committed_write_reply::<UpdateOrgWorkspaceSettingsRpc>(
                     correlation,
                     request.target,

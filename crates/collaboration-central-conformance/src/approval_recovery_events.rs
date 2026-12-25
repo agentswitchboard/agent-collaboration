@@ -173,3 +173,75 @@ pub async fn renewal_during_only_offer(fixture: &impl LedgerFixture) -> Result<(
     holder.socket.close(CloseCode::Normal, None).await?;
     Ok(())
 }
+
+/// Hold a real workspace drain in another workspace until both decisions have
+/// receipts. The second live offer pauses before claiming the socket, so only
+/// renewal can deliver it. Releasing its competitor must not produce a duplicate.
+pub async fn approvals_during_blocked_drain(
+    fixture: &impl LedgerFixture,
+    socket: &mut WebSocket,
+    workspace: &workspace_ids::WorkspaceId,
+    finish_drain: impl AsyncFnOnce() -> Result<()>,
+) -> Result<()> {
+    let target = fixture.target()?;
+    let recovery = MacDeliveryEvent::EndingRecoveryFinished;
+    let prior = fixture.mac_event_count(recovery).await?;
+    announce_mac_calls(socket, vec![MacCallKind::DeliverEnding]).await?;
+    register(socket, &target).await?;
+    wait_without_frame(socket, fixture.wait_mac_event_count(recovery, prior + 1)).await?;
+    let (session, _) = create_bound(socket, &target.organization_id, 103, None).await?;
+    let after = MacDeliveryEvent::AfterEndingOffer;
+    let baseline = fixture.mac_event_count(after).await?;
+    let first = provider_raise(&target, &session, 781, ProviderAsk::Approval)?;
+    let second = provider_raise(&target, &session, 782, ProviderAsk::Approval)?;
+    for request in [&first, &second] {
+        require_receipt(raise(socket, &target.organization_id, request.clone()).await?)?;
+    }
+
+    fixture.decide_distinct(first.request_id(), 1).await?;
+    let mut reader = EndingReader {
+        target: target.clone(),
+        request: first,
+        unanswered: None,
+        received: None,
+    };
+    let frame = receive_frame(socket).await?;
+    reader.accept(socket, frame).await?;
+    wait_without_frame(socket, fixture.wait_mac_event_count(after, baseline + 1)).await?;
+    observe_received(fixture, &reader.request).await?;
+
+    let paused = MacDeliveryEvent::BeforeEndingOffer;
+    fixture.hold_mac_event(paused).await?;
+    fixture.decide_distinct(second.request_id(), 2).await?;
+    wait_without_frame(socket, fixture.wait_mac_event_hold(paused)).await?;
+    crate::approval_link_scenarios::require_owed(fixture, &second).await?;
+    renew_holder(fixture, socket).await?;
+    let mut recovered = EndingReader {
+        target,
+        request: second,
+        unanswered: reader.received.clone(),
+        received: None,
+    };
+    let frame = receive_frame(socket).await?;
+    fixture.release_mac_event(paused).await?;
+    // The original live path must step aside while recovery owns this request.
+    wait_without_frame(socket, fixture.wait_mac_event_count(after, baseline + 2)).await?;
+    recovered.accept(socket, frame).await?;
+    wait_without_frame(socket, fixture.wait_mac_event_count(recovery, prior + 2)).await?;
+    observe_received(fixture, &recovered.request).await?;
+    // Three completions: live, recovered and the superseded live attempt.
+    wait_without_frame(socket, fixture.wait_mac_event_count(after, baseline + 3)).await?;
+
+    let drain = Statement {
+        sql: "SELECT drain_due_at FROM mail_workspace_drains WHERE workspace_id=?",
+        args: vec![SqlValue::Text(workspace.to_string())],
+    };
+    let held = fixture.read(drain.clone()).await?;
+    assert!(matches!(held.rows.as_slice(), [row] if matches!(row.as_slice(), [SqlValue::Text(_)])));
+    wait_without_frame(socket, finish_drain()).await?;
+    assert_eq!(fixture.read(drain).await?.rows, [vec![SqlValue::Null]]);
+    heartbeat(socket).await?;
+    assert_eq!(fixture.mac_event_count(after).await?, baseline + 3);
+    observe_received(fixture, &reader.request).await?;
+    observe_received(fixture, &recovered.request).await
+}

@@ -53,7 +53,8 @@ pub(super) async fn invoke(f: &Fixture, age: i64, body: Value) -> Result<Value> 
         .runtime(A)
         .await?
         .handle_person_link_text(&owner, &text.to_string())
-        .await?
+        .await
+        .answer?
     {
         PersonLinkReply::Reconnect => Ok(json!("reconnect")),
         PersonLinkReply::Frames(frames) => {

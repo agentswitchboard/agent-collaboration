@@ -57,7 +57,7 @@ where
         let (_, owed) = commit_approval(
             self.application.transactions.clone(),
             scope.organization_id.clone(),
-            ApprovalAlarmPublication::AtDueBatchEnd,
+            ApprovalAlarmPublication::WithCommit,
             move |loan, commit| {
                 Box::pin(async move {
                     let time =
@@ -104,7 +104,7 @@ where
         let (_, deadline) = commit_approval(
             self.application.transactions.clone(),
             notice.target.organization_id.clone(),
-            ApprovalAlarmPublication::AtDueBatchEnd,
+            ApprovalAlarmPublication::WithCommit,
             move |loan, scope| {
                 Box::pin(async move {
                     let time =

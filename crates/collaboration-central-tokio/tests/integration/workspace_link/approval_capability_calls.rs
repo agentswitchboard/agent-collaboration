@@ -434,3 +434,15 @@ async fn tokio_full_mac_call_ledger_recovers_after_a_committed_read() -> Result<
     fixture.link.close().await?;
     observed
 }
+
+#[tokio::test]
+async fn tokio_live_and_renewed_approval_endings_finish_during_a_blocked_drain() -> Result<()> {
+    let fixture = ledger_fixture().await?;
+    let observed = super::super::reply_due_work::blocked_drain::exercise_approval_renewal(
+        &fixture.link,
+        &fixture,
+    )
+    .await;
+    fixture.link.close().await?;
+    observed
+}

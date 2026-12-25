@@ -55,6 +55,12 @@ pub(super) async fn control(
                     | Point::BeforeWorkspaceRequestApplying
                     | Point::BeforeCentralMailApplying
                     | Point::AfterWorkspaceExecute
+                    | Point::BeforeDueContinuation
+                    | Point::BeforeDeferredDueWork
+                    | Point::BeforeLinkReplyWrite
+                    | Point::BeforePrivateReplySinkReads
+                    | Point::BeforeHeaderOnlyReplyTurn
+                    | Point::BeforeDueAlarmPublication
                     | Point::EngineCompletionEntered
             ) {
                 return Err(error("not a timer point"));

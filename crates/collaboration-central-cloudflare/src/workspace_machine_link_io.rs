@@ -123,99 +123,18 @@ impl CentralObject {
         }
     }
 
-    async fn arm_mail_pump(&self, socket: &WebSocket) -> Result<()> {
-        if socket_open(socket)
-            && SocketAttachment::read(socket)?
-                .is_some_and(|a| a.pending_mail_drains.has_active_drains())
-        {
-            let runtime = self
-                .runtime
-                .lock()
-                .await
-                .clone()
-                .ok_or_else(|| worker::Error::RustError("missing mail runtime".into()))?;
-            self.welcome_pump()
-                .ensure_pump_running(&runtime, socket, false)?;
+    pub(super) fn ready_mail(&self) -> ReadyMail {
+        ReadyMail {
+            pump: self.welcome_pump(),
+            runtime: self.runtime.clone(),
+            mail_pushes: self.mail_pushes.clone(),
+            mail_backlogs: self.mail_backlogs.clone(),
+            mail_retirements: self.mail_retirements.clone(),
         }
-        Ok(())
     }
 
     pub(super) async fn flush_ready_mail(&self, runtime: &OrgRuntime) {
-        let ready = std::mem::take(
-            &mut *self
-                .mail_pushes
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        let retired = std::mem::take(
-            &mut *self
-                .mail_retirements
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        let backlogs = std::mem::take(
-            &mut *self
-                .mail_backlogs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        for machine in retired {
-            for socket in self.state.get_websockets_with_tag(machine.as_str()) {
-                if let Err(error) = self.resume_deferred_mail(runtime, &socket, true).await {
-                    worker::console_warn!("central delivery refill failed: {error}");
-                    let _ = self.close_machine_link(&socket, 1011, Some("central unavailable"));
-                }
-            }
-        }
-        for backlog in backlogs {
-            for socket in self
-                .state
-                .get_websockets_with_tag(backlog.machine_id.as_str())
-            {
-                if !socket_open(&socket) {
-                    continue;
-                }
-                if let Err(error) = self
-                    .welcome_pump()
-                    .start_moved(runtime, &socket, &backlog.central_session_id)
-                    .await
-                {
-                    worker::console_warn!("central backlog refill failed: {error}");
-                    let _ = self.close_machine_link(&socket, 1011, Some("central unavailable"));
-                } else if self.arm_mail_pump(&socket).await.is_err() {
-                    let _ = self.close_machine_link(&socket, 1011, Some("central unavailable"));
-                }
-            }
-        }
-        for message in ready {
-            for socket in self
-                .state
-                .get_websockets_with_tag(message.machine_id.as_str())
-            {
-                if !socket_open(&socket) {
-                    continue;
-                }
-                let offered = self
-                    .welcome_pump()
-                    .offer_windowed_mail(
-                        runtime,
-                        &socket,
-                        &message.message_id,
-                        Some(REMOTE_WORKSPACE_RETRY_ATTEMPTS),
-                        None,
-                    )
-                    .await;
-                let result = match offered {
-                    Ok(OfferStep::LinkClosed) => continue,
-                    Ok(_) => self.resume_deferred_mail(runtime, &socket, false).await,
-                    Err(error) => Err(error),
-                };
-                if let Err(error) = result {
-                    worker::console_warn!("central delivery offer failed: {error}");
-                    let _ = self.close_machine_link(&socket, 1011, Some("central unavailable"));
-                }
-            }
-        }
+        self.ready_mail().flush_ready_mail(runtime).await;
     }
 
     pub(super) async fn release_mail_receipts_batch(
@@ -261,13 +180,146 @@ impl CentralObject {
         socket: &WebSocket,
         retirement_observed: bool,
     ) -> Result<()> {
+        self.ready_mail()
+            .resume_deferred_mail(runtime, socket, retirement_observed)
+            .await
+    }
+}
+
+pub(super) struct ReadyMail {
+    pump: WelcomeMailPump,
+    runtime: Arc<futures_util::lock::Mutex<Option<Arc<OrgRuntime>>>>,
+    mail_retirements: Arc<std::sync::Mutex<std::collections::BTreeSet<workspace_ids::MachineId>>>,
+    mail_backlogs: Arc<
+        std::sync::Mutex<
+            std::collections::BTreeSet<collaboration_central_core::MovedSessionBacklog>,
+        >,
+    >,
+    mail_pushes: Arc<std::sync::Mutex<Vec<fleet_contracts::MailDeliveryReady>>>,
+}
+
+impl ReadyMail {
+    async fn arm_mail_pump(&self, socket: &WebSocket) -> Result<()> {
+        if socket_open(socket)
+            && SocketAttachment::read(socket)?
+                .is_some_and(|a| a.pending_mail_drains.has_active_drains())
+        {
+            let runtime = self
+                .runtime
+                .lock()
+                .await
+                .clone()
+                .ok_or_else(|| worker::Error::RustError("missing mail runtime".into()))?;
+            self.pump.ensure_pump_running(&runtime, socket, false)?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn flush_ready_mail(&self, runtime: &OrgRuntime) {
+        let ready = std::mem::take(
+            &mut *self
+                .mail_pushes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let retired = std::mem::take(
+            &mut *self
+                .mail_retirements
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let backlogs = std::mem::take(
+            &mut *self
+                .mail_backlogs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for machine in retired {
+            for socket in self.pump.state.get_websockets_with_tag(machine.as_str()) {
+                if let Err(error) = self.resume_deferred_mail(runtime, &socket, true).await {
+                    worker::console_warn!("central delivery refill failed: {error}");
+                    let _ =
+                        self.pump
+                            .close_machine_link(&socket, 1011, Some("central unavailable"));
+                }
+            }
+        }
+        for backlog in backlogs {
+            for socket in self
+                .pump
+                .state
+                .get_websockets_with_tag(backlog.machine_id.as_str())
+            {
+                if !socket_open(&socket) {
+                    continue;
+                }
+                if let Err(error) = self
+                    .pump
+                    .start_moved(runtime, &socket, &backlog.central_session_id)
+                    .await
+                {
+                    worker::console_warn!("central backlog refill failed: {error}");
+                    let _ =
+                        self.pump
+                            .close_machine_link(&socket, 1011, Some("central unavailable"));
+                } else if self.arm_mail_pump(&socket).await.is_err() {
+                    let _ =
+                        self.pump
+                            .close_machine_link(&socket, 1011, Some("central unavailable"));
+                }
+            }
+        }
+        for message in ready {
+            for socket in self
+                .pump
+                .state
+                .get_websockets_with_tag(message.machine_id.as_str())
+            {
+                if !socket_open(&socket) {
+                    continue;
+                }
+                let offered = self
+                    .pump
+                    .offer_windowed_mail(
+                        runtime,
+                        &socket,
+                        &message.message_id,
+                        Some(REMOTE_WORKSPACE_RETRY_ATTEMPTS),
+                        None,
+                    )
+                    .await;
+                let result = match offered {
+                    Ok(OfferStep::LinkClosed) => continue,
+                    Ok(_) => self.resume_deferred_mail(runtime, &socket, false).await,
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = result {
+                    worker::console_warn!("central delivery offer failed: {error}");
+                    let _ =
+                        self.pump
+                            .close_machine_link(&socket, 1011, Some("central unavailable"));
+                }
+            }
+        }
+    }
+
+    pub(super) async fn resume_deferred_mail(
+        &self,
+        runtime: &OrgRuntime,
+        socket: &WebSocket,
+        retirement_observed: bool,
+    ) -> Result<()> {
         if !socket_open(socket) {
             return Ok(());
         }
         let needs_scan = {
             let _turn = runtime.runtime().take_central_turn_for_admission().await;
             let Some(mut attachment) = SocketAttachment::read(socket)? else {
-                return self.close_machine_link(socket, 1008, Some("connection identity missing"));
+                return self.pump.close_machine_link(
+                    socket,
+                    1008,
+                    Some("connection identity missing"),
+                );
             };
             if !retirement_observed && !attachment.mail_offers.has_deferred() {
                 return Ok(());
@@ -283,7 +335,9 @@ impl CentralObject {
                 Ok(outcome) => outcome,
                 Err(failure) => {
                     worker::console_warn!("central could not inspect deferred mail: {failure}");
-                    return self.close_machine_link(socket, 1011, Some("central unavailable"));
+                    return self
+                        .pump
+                        .close_machine_link(socket, 1011, Some("central unavailable"));
                 }
             };
             if outcome.released_any || outcome.scan_deferred {
@@ -303,7 +357,7 @@ impl CentralObject {
             outcome.scan_deferred
         };
         if needs_scan {
-            self.welcome_pump().start_deferred(runtime, socket).await?;
+            self.pump.start_deferred(runtime, socket).await?;
             self.arm_mail_pump(socket).await?;
         }
         Ok(())
@@ -478,6 +532,7 @@ pub(super) async fn renew(
     runtime: &OrgRuntime,
     attachment: &MachineConnectionAttachment,
     token: &str,
+    reply_turns: &fleet_runtime::ReplyTurns,
 ) -> Result<(
     central_link_protocol::TokenRenewalResult,
     Option<RenewalTermination>,
@@ -486,7 +541,10 @@ pub(super) async fn renew(
     use central_link_protocol::{TokenRenewalRefusal, TokenRenewalResult};
     let refused = |reason| (TokenRenewalResult::Refused { reason }, None, None);
     Ok(
-        match runtime.renew_machine_connection(attachment, token).await {
+        match runtime
+            .renew_for_writer(attachment, token, reply_turns)
+            .await
+        {
             Ok(Ok(renewed)) => {
                 let Some(effective_expires_at) = chrono::DateTime::from_timestamp(
                     renewed.connection.effective_expires_at().0,

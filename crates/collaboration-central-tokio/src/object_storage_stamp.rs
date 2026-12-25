@@ -63,10 +63,8 @@ impl ObjectStorage {
                 self.central_publication_pauses
                     .reached_central(fleet_runtime::PausePoint::AfterStoreApplied)
                     .await;
-                let publication = self.publish_engine_alarm(
-                    alarm_inputs.earliest_on_grid_due_unix_millis,
-                    alarm_inputs.earliest_legacy_due_unix_millis,
-                );
+                let publication =
+                    self.publish_engine_alarm(alarm_inputs.earliest_on_grid_due_unix_millis);
                 #[cfg(feature = "test-support")]
                 if let central_storage::AlarmPublication::Failed { reason } = &publication {
                     self.publication_failures

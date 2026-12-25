@@ -131,6 +131,16 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         current: &MachineConnectionAttachment,
         token: &str,
     ) -> Renewal {
+        self.renew_for_writer(current, token, &fleet_runtime::ReplyTurns::default())
+            .await
+    }
+
+    pub async fn renew_for_writer(
+        &self,
+        current: &MachineConnectionAttachment,
+        token: &str,
+        reply: &fleet_runtime::ReplyTurns,
+    ) -> Renewal {
         use MachineTokenRenewalRefusal as Refusal;
         if let Err(refused) = self.restore_live_authority(current).await? {
             return Ok(Err(Refusal::CurrentAuthorityEnded(refused.close)));
@@ -152,7 +162,11 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 return Err(StoreFailure::Unavailable);
             }
         };
-        let _turn = self.execution.take_central_turn_for_admission().await;
+        let _turn = self
+            .execution
+            .take_central_turn_for_admission()
+            .await
+            .before_reply(reply);
         #[cfg(feature = "test-support")]
         self.execution
             .pause_points()

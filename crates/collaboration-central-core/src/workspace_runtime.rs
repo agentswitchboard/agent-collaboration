@@ -3,6 +3,7 @@ pub(crate) mod engine_admin_dispatch;
 pub(crate) mod engine_dispatch;
 mod mcp_dispatch;
 pub(crate) mod mcp_portal_entry;
+mod reply_due_candidate;
 mod s4a_dispatch;
 mod s4b_dispatch;
 
@@ -49,6 +50,10 @@ impl CommittedSessionAdmissionApproval {
 /// Composes one Fleet runtime with the retained organization features.
 pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
     pub(crate) direct_messages: Arc<dyn fleet_mail::DirectMessageStore>,
+    pub(crate) drain: fleet_engine::DueDrain,
+    pub(crate) yield_pass:
+        fn() -> futures_util::future::BoxFuture<'static, Result<(), StoreFailure>>,
+    pub(crate) publication_retry_owned: bool,
     pub(crate) execution: FleetRuntime<Host, Stores>,
     pub(crate) organization_roster: Option<Arc<dyn fleet_signin::OrganizationRosterRecorder>>,
     pub(crate) stamp_store: Arc<dyn fleet_signin::stamp_store::StampStore>,
@@ -111,6 +116,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     ) -> Self {
         Self {
             direct_messages,
+            drain: Default::default(),
+            yield_pass: || Box::pin(std::future::ready(Ok(()))),
+            publication_retry_owned: false,
             execution,
             stamp_store,
             organization_roster: None,
@@ -151,6 +159,24 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             #[cfg(feature = "test-support")]
             governance_expiry_hold: Default::default(),
         }
+    }
+
+    pub fn with_alarm_owner(mut self, owner: &fleet_engine::AlarmOwner) -> Self {
+        self.drain = owner.drain();
+        self
+    }
+
+    pub fn with_pass_yield(
+        mut self,
+        yield_pass: fn() -> futures_util::future::BoxFuture<'static, Result<(), StoreFailure>>,
+    ) -> Self {
+        self.yield_pass = yield_pass;
+        self
+    }
+
+    pub fn with_alarm_owner_retry(mut self) -> Self {
+        self.publication_retry_owned = true;
+        self
     }
 
     pub fn runtime(&self) -> &FleetRuntime<Host, Stores> {
@@ -358,24 +384,29 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &self,
         connection: ValidatedMachineConnection,
         request: &LinkRequest,
-    ) -> Result<ReplyPayload, ApplyingRequestFailure> {
+    ) -> fleet_engine::Answer<Result<ReplyPayload, ApplyingRequestFailure>> {
         let caller = match WorkspaceCaller::from_machine_link(
             connection,
             request.caller().clone(),
             request.session_proof().cloned(),
         ) {
             Ok(caller) => caller,
-            Err(reason) => return Ok(ReplyPayload::workspace_refused(request.payload(), reason)),
+            Err(reason) => {
+                return fleet_engine::Answer::plain(Ok(ReplyPayload::workspace_refused(
+                    request.payload(),
+                    reason,
+                )));
+            }
         };
         match request.payload() {
             RequestPayload::Workspace(body) => self
                 .request_with_authority(&caller, body.clone())
                 .await
-                .map(ReplyPayload::Workspace),
+                .map(|answer| answer.map(ReplyPayload::Workspace)),
             RequestPayload::Mail(body) => self
                 .request_central_with_authority(&caller, body.clone())
                 .await
-                .map(ReplyPayload::Mail),
+                .map(|answer| answer.map(ReplyPayload::Mail)),
         }
     }
 

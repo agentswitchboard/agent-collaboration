@@ -224,3 +224,62 @@ async fn a_healthy_backlog_is_ranged_over_only_by_the_one_row_readable_seek() {
     );
     engine.close().await;
 }
+
+#[tokio::test]
+async fn closing_discovery_seeks_only_new_deadlines_even_beside_an_overdue_backlog() {
+    let engine = EngineOrg::new().await;
+    let start = engine.now().timestamp_millis();
+    let bindings = |end| {
+        vec![
+            text(r#"["notice_window","wake_timer"]"#),
+            integer(start),
+            integer(end),
+        ]
+    };
+    let plan = engine
+        .rows(
+            concat!(
+                "EXPLAIN QUERY PLAN ",
+                include_str!("../../../../fleet-engine/src/queries/read_newly_due.sql")
+            ),
+            bindings(start + 200),
+        )
+        .await;
+    let details: Vec<_> = plan
+        .iter()
+        .map(|row| match &row[3] {
+            SqlValue::Text(detail) => detail.as_str(),
+            other => panic!("plan detail {other:?}"),
+        })
+        .collect();
+    assert!(
+        details
+            .iter()
+            .any(|detail| due_seek(detail, PUBLISHABLE_RANGE)),
+        "{details:?}"
+    );
+    assert!(
+        details.iter().all(|detail| !detail.starts_with("SCAN d ")
+            && !detail.contains("TEMP B-TREE")
+            && !detail.starts_with("SCAN engine_work_attempts")),
+        "{details:?}"
+    );
+
+    engine.raw("WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<2000)
+        INSERT INTO engine_due_entries(due_entry_id,work_kind,entry_role,subject_key,effective_due_ms,created_at,updated_at)
+        SELECT printf('019f0000-0000-7000-8000-%012x',i),'notice_window','item',printf('window-%d',i),
+        CASE WHEN i=2000 THEN ?+200 ELSE ?-i END,?,? FROM n",
+        vec![integer(start),integer(start),stamp(engine.now()),stamp(engine.now())]).await;
+    const NEWLY_DUE: &str = include_str!("../../../../fleet-engine/src/queries/read_newly_due.sql");
+    assert!(
+        engine
+            .rows(NEWLY_DUE, bindings(start + 199))
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        engine.rows(NEWLY_DUE, bindings(start + 200)).await,
+        [vec![integer(1)]]
+    );
+    engine.close().await;
+}
