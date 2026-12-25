@@ -54,6 +54,11 @@ pub enum EndingSendOutcome {
 
 type EndingFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
+type SendEnding = Box<
+    dyn FnOnce(Box<DeliverEndingRequest>) -> EndingFuture<Result<EndingSendOutcome, CallFailure>>
+        + Send,
+>;
+
 pub type ApplyEndingAnswer =
     Box<dyn FnOnce(ValidatedMachineConnection) -> LinkCallCompletion + Send>;
 
@@ -69,12 +74,7 @@ pub struct SelectedApprovalSocket {
     pub machine: ValidatedMachineConnection,
     pub ended: LinkCallCompletion,
     pub apply_answer: Box<dyn FnOnce(ApplyEndingAnswer) -> LinkCallCompletion + Send>,
-    pub send: Box<
-        dyn FnOnce(
-                Box<DeliverEndingRequest>,
-            ) -> EndingFuture<Result<EndingSendOutcome, CallFailure>>
-            + Send,
-    >,
+    pub send: SendEnding,
 }
 
 /// Select a physical socket once. Its send capability cannot route through a replacement.
