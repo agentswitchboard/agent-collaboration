@@ -112,6 +112,10 @@ pub enum FleetLoginError {
     )]
     Refused(&'static str),
     #[error(
+        "Sign-in did not accept this Mac's proof (invalid_dpop_proof). The usual reason is a wrong clock. Turn on \"Set time and date automatically\" in System Settings, then run codex-router central login again."
+    )]
+    ProofRefused,
+    #[error(
         "The code expired after {minutes} {unit} without approval. Run codex-router central login again for a new code.", unit = if *minutes == 1 { "minute" } else { "minutes" }
     )]
     Expired { minutes: u64 },

@@ -7,6 +7,10 @@ fn login_endings_give_the_reason_and_next_command() {
         Login::StartUnavailable(StatusCode::SERVICE_UNAVAILABLE).to_string(),
         "Sign-in is busy or not available at the moment (HTTP 503 Service Unavailable). Wait a minute and run codex-router central login again."
     );
+    assert_eq!(
+        Login::ProofRefused.to_string(),
+        "Sign-in did not accept this Mac's proof (invalid_dpop_proof). The usual reason is a wrong clock. Turn on \"Set time and date automatically\" in System Settings, then run codex-router central login again."
+    );
     for (minutes, unit) in [(1, "minute"), (10, "minutes")] {
         assert_eq!(
             Login::UnreachableUntilExpiry { minutes }.to_string(),

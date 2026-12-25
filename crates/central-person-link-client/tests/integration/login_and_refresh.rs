@@ -229,6 +229,10 @@ async fn terminal_poll_replies_never_install_a_credential() {
             FleetLoginError::Refused("invalid_grant"),
         ),
         (
+            Reply::Error("invalid_dpop_proof"),
+            FleetLoginError::ProofRefused,
+        ),
+        (
             Reply::OtherOrganization,
             exchange(TokenExchangeError::Binding),
         ),
@@ -253,25 +257,24 @@ async fn terminal_poll_replies_never_install_a_credential() {
 
 #[tokio::test]
 async fn lost_poll_answer_then_invalid_grant_reports_uncertainty() {
-    let mut issuer = TestIssuer::new().await;
-    let login = DeviceIssuer::start(
-        &mut issuer,
-        vec![Reply::Lost, Reply::Error("invalid_grant")],
-    );
-    let store = FixtureCredential::empty();
-    let mut client = issuer.client(store.clone());
+    for reason in ["invalid_grant", "invalid_dpop_proof"] {
+        let mut issuer = TestIssuer::new().await;
+        let login = DeviceIssuer::start(&mut issuer, vec![Reply::Lost, Reply::Error(reason)]);
+        let store = FixtureCredential::empty();
+        let mut client = issuer.client(store.clone());
 
-    let (result, ()) = tokio::join!(
-        drive(&issuer.clock, client.login(|_| Ok(())), &[5, 5], |_| {}),
-        async {
-            login.withheld.notified().await;
-            issuer.clock.advance(Duration::from_secs(30)).unwrap();
-        }
-    );
-    login.release.notify_one();
-    assert_eq!(result, Err(FleetLoginError::AnswerLost("invalid_grant")));
-    assert_eq!(*login.polls.lock().unwrap(), [5, 40]);
-    assert!(store.load().unwrap().is_none());
+        let (result, ()) = tokio::join!(
+            drive(&issuer.clock, client.login(|_| Ok(())), &[5, 5], |_| {}),
+            async {
+                login.withheld.notified().await;
+                issuer.clock.advance(Duration::from_secs(30)).unwrap();
+            }
+        );
+        login.release.notify_one();
+        assert_eq!(result, Err(FleetLoginError::AnswerLost(reason)));
+        assert_eq!(*login.polls.lock().unwrap(), [5, 40]);
+        assert!(store.load().unwrap().is_none());
+    }
 }
 
 #[tokio::test]

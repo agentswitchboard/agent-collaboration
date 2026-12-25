@@ -1,6 +1,9 @@
 use std::{io, sync::Arc, time::Duration};
 
-use reqwest::{Client, StatusCode, header::RETRY_AFTER};
+use reqwest::{
+    Client, StatusCode,
+    header::{RETRY_AFTER, USER_AGENT},
+};
 use router_clock::{RuntimeClock, timeout_at};
 use state_machine_core::StateMachine;
 use zeroize::Zeroizing;
@@ -27,6 +30,8 @@ use crate::{
 const START_REQUEST_BUDGET: Duration = Duration::from_secs(30);
 const POLL_REQUEST_BUDGET: Duration = Duration::from_secs(30);
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+/// Sent only when a login starts, so the approval page can show who asks.
+const LOGIN_USER_AGENT: &str = concat!("codex-router/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeviceLoginProgress {
@@ -147,9 +152,10 @@ fn login_error(
     let minutes = lifetime.as_secs() / 60;
     match end {
         End::Denied => FleetLoginError::Denied,
-        End::Refused("invalid_grant") if missing_reply => {
-            FleetLoginError::AnswerLost("invalid_grant")
+        End::Refused(reason @ ("invalid_grant" | "invalid_dpop_proof")) if missing_reply => {
+            FleetLoginError::AnswerLost(reason)
         }
+        End::Refused("invalid_dpop_proof") => FleetLoginError::ProofRefused,
         End::Refused(reason) => FleetLoginError::Refused(reason),
         End::Expired if missing_reply => FleetLoginError::AnswerLost("code expired"),
         End::Expired if unavailable => FleetLoginError::UnreachableUntilExpiry { minutes },
@@ -165,6 +171,7 @@ async fn start_authorization(
 ) -> Result<DeviceAuthorization, FleetLoginError> {
     let mut response = http
         .post(target.device_authorization_url())
+        .header(USER_AGENT, LOGIN_USER_AGENT)
         .form(&[
             ("client_id", target.client_id()),
             ("organization_id", target.organization().as_str()),

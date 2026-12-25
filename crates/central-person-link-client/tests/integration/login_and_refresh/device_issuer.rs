@@ -111,6 +111,10 @@ impl DeviceIssuer {
                           Form(form): Form<StartForm>| async move {
             assert_request(version, &headers);
             assert!(!headers.contains_key("dpop"));
+            assert_eq!(
+                headers.get(header::USER_AGENT).unwrap(),
+                concat!("codex-router/", env!("CARGO_PKG_VERSION"))
+            );
             assert_eq!(form.client_id, CLIENT_ID);
             assert_eq!(form.organization_id, PERSON.organization);
             assert_eq!(form.resource, ADMIN_AUDIENCE);
@@ -203,6 +207,7 @@ async fn exchange(
     Form(form): Form<TokenForm>,
 ) -> Response {
     assert_request(version, &headers);
+    assert!(!headers.contains_key(header::USER_AGENT));
     let (client_id, resource) = match form {
         TokenForm::Device {
             client_id,
@@ -248,10 +253,14 @@ async fn exchange(
         Reply::Approved | Reply::OtherOrganization | Reply::OtherKey => {
             let mut claims = fleet_claims(PERSON, &issuer.origin, now, &jkt);
             match reply {
-                Reply::OtherOrganization => {
-                    claims["organization_id"] = json!("019f0000-0000-7000-8000-00000000b207")
-                }
-                Reply::OtherKey => claims["cnf"]["jkt"] = json!("other-key"),
+                Reply::OtherOrganization => claims.as_object_mut().unwrap().extend([(
+                    "organization_id".to_owned(),
+                    json!("019f0000-0000-7000-8000-00000000b207"),
+                )]),
+                Reply::OtherKey => claims
+                    .as_object_mut()
+                    .unwrap()
+                    .extend([("cnf".to_owned(), json!({"jkt":"other-key"}))]),
                 _ => {}
             }
             let token = issuer.signing.sign("at+jwt", &claims);
