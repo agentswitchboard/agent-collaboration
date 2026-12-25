@@ -116,9 +116,20 @@ impl AccountAdapterRegistry for HostAccountAdapterRegistry {
         &self,
         _id: AccountProfileId,
         waiting: Arc<tokio::sync::Notify>,
+        end: switchboard_account_contracts::WaitEnd,
         probe: F,
     ) -> impl Future<Output = F::Output> + Send {
-        switchboard_credential_custody::ProfileLocks::observe_contention(waiting, probe)
+        switchboard_credential_custody::ProfileLocks::observe_contention(waiting, end, probe)
+    }
+
+    async fn check_cached_dispatch(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<(), AdapterPortError> {
+        if profile.harness == AccountHarnessKind::Claude {
+            self.0.claude.adapter().wait_for_dispatch(profile).await?;
+        }
+        Ok(())
     }
 
     async fn runtime_status(&self, p: &AccountProfile) -> Result<RuntimeStatus, AdapterPortError> {
@@ -446,7 +457,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
                     && &p.owner_person_id == requester
             })
             .ok_or(ControllerError::OutsideScope)?;
-        let home = self.adapter.prepare(&profile).await?;
+        let home = self.adapter.prepare_for_launch(&profile).await?;
         let epoch = self.lifecycle.lock().await.bind_probed_door(&home)?;
         let spec = self
             .adapter

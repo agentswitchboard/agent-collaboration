@@ -44,10 +44,29 @@ impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
         }
     }
 
+    pub async fn prepare_for_launch(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<ProfileHomeSpec, Error> {
+        Ok(self
+            .homes
+            .sync_profile_with_retry(
+                profile,
+                switchboard_account_contracts::WaitEnd::OneMinute,
+                self.clock.as_ref(),
+            )
+            .await?
+            .home)
+    }
+
     pub async fn prepare(&self, profile: &AccountProfile) -> Result<ProfileHomeSpec, Error> {
         Ok(self
             .homes
-            .sync_profile_with_retry(profile, self.clock.as_ref())
+            .sync_profile_with_retry(
+                profile,
+                switchboard_credential_custody::ProfileLocks::probe_wait_end(),
+                self.clock.as_ref(),
+            )
             .await?
             .home)
     }
@@ -231,7 +250,7 @@ impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C
         if &profile.owner_person_id != requester {
             return Err(Error::OwnerMismatch.into());
         }
-        let home = self.prepare(profile).await?;
+        let home = self.prepare_for_launch(profile).await?;
         let mut spec = build_launch_spec(&self.executable, &home, epoch, mode, self.remote_control);
         spec.bind_skill_roots(&home, self.homes.default_codex_home())?;
         Ok(spec)

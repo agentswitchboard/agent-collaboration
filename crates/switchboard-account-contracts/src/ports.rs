@@ -5,8 +5,10 @@ use crate::{
 };
 use workspace_ids::SessionRef;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AdapterPortError {
+    #[error(transparent)]
+    Busy(#[from] crate::BusyAccounts),
     #[error("account operation unsupported")]
     NotSupported,
     #[error("account operation unavailable")]

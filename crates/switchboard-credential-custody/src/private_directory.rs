@@ -14,7 +14,9 @@ use std::{
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
-use switchboard_account_contracts::{AccountProfile, AccountProfileId, retry_profile_lock};
+use switchboard_account_contracts::{
+    AccountProfile, AccountProfileId, BusyAccounts, WaitEnd, retry_profile_lock,
+};
 use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard};
 use zeroize::Zeroizing;
 
@@ -42,14 +44,24 @@ pub struct ProfileLocks {
 }
 
 tokio::task_local! {
-    static CONTENTION: Arc<Notify>;
+    static CONTENTION: (Arc<Notify>, WaitEnd);
     static WAIT_REPORT: Box<dyn Fn(&str) + Send + Sync>;
 }
 
 impl ProfileLocks {
+    pub fn probe_wait_end() -> WaitEnd {
+        CONTENTION
+            .try_with(|(_, end)| *end)
+            .unwrap_or(WaitEnd::UntilFree)
+    }
+
     /// Scope contention to this probe, even when several probes share one task.
-    pub async fn observe_contention<F: Future>(waiting: Arc<Notify>, work: F) -> F::Output {
-        CONTENTION.scope(waiting, work).await
+    pub async fn observe_contention<F: Future>(
+        waiting: Arc<Notify>,
+        end: WaitEnd,
+        work: F,
+    ) -> F::Output {
+        CONTENTION.scope((waiting, end), work).await
     }
 
     pub async fn with_wait_reporter<F: Future>(
@@ -62,11 +74,13 @@ impl ProfileLocks {
     pub async fn acquire<T, E, F, S>(
         &self,
         profile: &AccountProfile,
+        end: WaitEnd,
         attempt: impl FnMut() -> F,
         busy: impl Fn(&E) -> bool,
         sleep: impl Fn(Duration) -> S,
     ) -> Result<(T, OwnedMutexGuard<()>), E>
     where
+        E: From<BusyAccounts>,
         F: Future<Output = Result<T, E>>,
         S: Future<Output = ()>,
     {
@@ -86,7 +100,7 @@ impl ProfileLocks {
         let first_wait = Notify::new();
         let waiting = || {
             first_wait.notify_one();
-            let _ = CONTENTION.try_with(|signal| signal.notify_one());
+            let _ = CONTENTION.try_with(|(signal, _)| signal.notify_one());
         };
         let work = async {
             let guard = match queue.clone().try_lock_owned() {
@@ -102,16 +116,33 @@ impl ProfileLocks {
         tokio::pin!(work);
         tokio::select! {
             biased;
-            result = &mut work => result,
-            () = async {
-                first_wait.notified().await;
-                sleep(Duration::from_secs(10)).await;
-            } => {
-                let message = format!("Waiting: this account is being updated. {:?} {}", profile.harness, profile.label.as_str());
-                if WAIT_REPORT.try_with(|report| report(&message)).is_err() {
-                    tracing::info!("{message}");
+            result = &mut work => return result,
+            () = first_wait.notified() => {}
+        }
+        // A healthy holder finishes a 15-second check and a file sync in
+        // under 30 seconds. Twice that indicates a stuck updater.
+        const STUCK_UPDATE: Duration = Duration::from_secs(60);
+        let deadline = async {
+            match end {
+                WaitEnd::OneMinute => sleep(STUCK_UPDATE).await,
+                WaitEnd::UntilFree => std::future::pending().await,
+            }
+        };
+        let notice = sleep(Duration::from_secs(10));
+        tokio::pin!(deadline, notice);
+        let mut reported = false;
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut notice, if !reported => {
+                    reported = true;
+                    let message = format!("Waiting: this account is being updated. {:?} {}", profile.harness, profile.label.as_str());
+                    if WAIT_REPORT.try_with(|report| report(&message)).is_err() {
+                        tracing::info!("{message}");
+                    }
                 }
-                work.await
+                () = &mut deadline => return Err(BusyAccounts::one(profile.label.clone()).into()),
+                result = &mut work => return result,
             }
         }
     }

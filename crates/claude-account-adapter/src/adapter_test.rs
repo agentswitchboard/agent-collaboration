@@ -232,7 +232,7 @@ async fn damaged_workspace_does_not_prevent_account_checks_or_sibling_sync() {
 }
 
 #[tokio::test]
-async fn check_create_load_and_sync_wait_an_hour_then_resume() {
+async fn check_create_load_and_sync_resume_before_one_minute() {
     use router_clock::RuntimeClock as _;
     use std::time::Duration;
     use switchboard_account_contracts::AccountDirectoryLockPort;
@@ -251,8 +251,52 @@ async fn check_create_load_and_sync_wait_an_hour_then_resume() {
         )
     };
     let held = homes.lock_directory(&account).await.unwrap();
+    let session = workspace_ids::SessionRef {
+        machine_id: String::from(account.profile_id).parse().unwrap(),
+        session_id: "blocked".parse().unwrap(),
+    };
+    let mut timed = std::pin::pin!(async {
+        tokio::join!(
+            create(),
+            adapter.launch_spec(
+                &account,
+                &account.owner_person_id,
+                epoch,
+                LaunchMode::RestorePinned { session }
+            ),
+            adapter.wait_for_dispatch(&account),
+            homes.sync_profile_with_retry(
+                &account,
+                switchboard_account_contracts::WaitEnd::OneMinute,
+                clock.as_ref()
+            )
+        )
+    });
+    let deadline = clock.monotonic_now() + Duration::from_secs(60);
+    tokio::select! {
+        _ = &mut timed => panic!("ended before one minute"),
+        () = async {
+            while clock.active_waits().iter().filter(|w| w.deadline == deadline).count() < 4 {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+    }
+    clock.advance(Duration::from_secs(61)).unwrap();
+    let (started, restored, prompt, synced) = timed.await;
+    let expected = format!(
+        "Account {:?} has been in use by another update on this Mac for over a minute. Nothing was started or sent. Try again, choose another account, or close the program that is updating it.",
+        account.label.as_str()
+    );
+    assert_eq!(started.err().unwrap().to_string(), expected);
+    assert_eq!(restored.err().unwrap().to_string(), expected);
+    assert_eq!(prompt.err().unwrap().to_string(), expected);
+    assert_eq!(synced.err().unwrap().to_string(), expected);
     let retry = clock.monotonic_now() + Duration::from_millis(100);
-    let mut sync = std::pin::pin!(homes.sync_profile_with_retry(&account, clock.as_ref()));
+    let mut sync = std::pin::pin!(homes.sync_profile_with_retry(
+        &account,
+        switchboard_account_contracts::WaitEnd::OneMinute,
+        clock.as_ref()
+    ));
     tokio::select! {
         _ = &mut sync => panic!("sync bypassed the file lock"),
         () = clock.not_due_check_now(retry) => {}
@@ -285,7 +329,7 @@ async fn check_create_load_and_sync_wait_an_hour_then_resume() {
             .count(),
         4
     );
-    clock.advance(Duration::from_secs(3600)).unwrap();
+    clock.advance(Duration::from_secs(59)).unwrap();
     let next_retry = clock.monotonic_now() + Duration::from_millis(200);
     tokio::select! {
         biased;
@@ -303,4 +347,5 @@ async fn check_create_load_and_sync_wait_an_hour_then_resume() {
     launched.unwrap();
 
     loaded.unwrap();
+    adapter.wait_for_dispatch(&account).await.unwrap();
 }

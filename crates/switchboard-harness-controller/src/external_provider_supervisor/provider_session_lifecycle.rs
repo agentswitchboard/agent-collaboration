@@ -28,6 +28,12 @@ pub(crate) fn resume(
             &request.operation_id,
             Some(target.clone()),
         )?;
+        let deadline =
+            if binding.runtime.provider == collaboration_protocol::ProviderKind::ClaudeCode {
+                backend.admission_deadline()
+            } else {
+                deadline
+            };
         let observed = backend.observed_capabilities(&target);
         if !backend
             .within_admission(

@@ -82,7 +82,7 @@ async fn create_and_load(adapter: &impl HarnessAccountAdapter) {
 }
 
 #[tokio::test]
-async fn external_profile_locks_allow_create_load_check_and_sync_after_an_hour() {
+async fn external_profile_locks_allow_create_load_check_and_sync_at_59_seconds() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -146,6 +146,55 @@ async fn external_profile_locks_allow_create_load_check_and_sync_after_an_hour()
     agy_profile.harness = Harness::Antigravity;
     let socket = codex_account_adapter::socket_path_for(&root, codex_profile.profile_id).unwrap();
     let listener = tokio::net::UnixListener::bind(socket).unwrap();
+    let mut refusal = std::pin::pin!(async {
+        let epoch = DoorEpoch::initial().next().unwrap();
+        let session = workspace_ids::SessionRef {
+            machine_id: String::from(claude_profile.profile_id).parse().unwrap(),
+            session_id: "existing".parse().unwrap(),
+        };
+        tokio::join!(
+            claude.launch_spec(
+                &claude_profile,
+                &claude_profile.owner_person_id,
+                epoch,
+                LaunchMode::Create
+            ),
+            claude.launch_spec(
+                &claude_profile,
+                &claude_profile.owner_person_id,
+                epoch,
+                LaunchMode::RestorePinned { session }
+            ),
+            claude.wait_for_dispatch(&claude_profile),
+            claude.homes().sync_profile_with_retry(
+                &claude_profile,
+                switchboard_account_contracts::WaitEnd::OneMinute,
+                clock.as_ref()
+            )
+        )
+    });
+    let deadline = clock.monotonic_now() + Duration::from_secs(60);
+    tokio::select! {
+        _ = &mut refusal => panic!("cross-process wait ended early"),
+        () = async {
+            while clock.active_waits().iter().filter(|w|w.deadline == deadline).count() < 4 {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+    }
+    clock.advance(Duration::from_secs(61)).unwrap();
+    let (create, load, prompt, sync) = refusal.await;
+    for message in [
+        create.err().unwrap().to_string(),
+        load.err().unwrap().to_string(),
+        prompt.err().unwrap().to_string(),
+        sync.err().unwrap().to_string(),
+    ] {
+        assert_eq!(
+            message,
+            r#"Account "fixture" has been in use by another update on this Mac for over a minute. Nothing was started or sent. Try again, choose another account, or close the program that is updating it."#
+        );
+    }
     let server = async {
         use super::super::native_door::{initialized, read, send};
         use serde_json::json;
@@ -157,18 +206,33 @@ async fn external_profile_locks_allow_create_load_check_and_sync_after_an_hour()
     let mut pending = std::pin::pin!(async {
         let ((), (), (), (), auth, claude_check, agy_check, codex_sync, claude_sync, agy_sync) = tokio::join!(
             create_and_load(&codex),
-            create_and_load(&claude),
+            async {
+                let ((), prompt) = tokio::join!(
+                    create_and_load(&claude),
+                    claude.wait_for_dispatch(&claude_profile)
+                );
+                prompt.unwrap();
+            },
             create_and_load(&agy),
             server,
             codex.probe_auth(&codex_profile),
             claude.probe_quota(&claude_profile),
             agy.probe_quota(&agy_profile),
-            homes.sync_profile_with_retry(&codex_profile, clock.as_ref()),
-            claude
-                .homes()
-                .sync_profile_with_retry(&claude_profile, clock.as_ref()),
-            agy.homes()
-                .sync_profile_with_retry(&agy_profile, agy_clock.as_ref())
+            homes.sync_profile_with_retry(
+                &codex_profile,
+                switchboard_account_contracts::WaitEnd::OneMinute,
+                clock.as_ref()
+            ),
+            claude.homes().sync_profile_with_retry(
+                &claude_profile,
+                switchboard_account_contracts::WaitEnd::OneMinute,
+                clock.as_ref()
+            ),
+            agy.homes().sync_profile_with_retry(
+                &agy_profile,
+                switchboard_account_contracts::WaitEnd::OneMinute,
+                agy_clock.as_ref()
+            )
         );
         auth.unwrap();
         claude_check.unwrap();
@@ -188,7 +252,7 @@ async fn external_profile_locks_allow_create_load_check_and_sync_after_an_hour()
             } => {}
         }
         if delay == 100 {
-            clock.advance(Duration::from_secs(3600)).unwrap();
+            clock.advance(Duration::from_secs(59)).unwrap();
         }
     }
     child.stdin.take().unwrap().write_all(&[1]).unwrap();

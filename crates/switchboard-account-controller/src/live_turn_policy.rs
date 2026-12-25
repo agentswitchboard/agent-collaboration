@@ -49,9 +49,18 @@ impl<
                     == switchboard_account_machines::PrincipalHealth::Authenticated
                     && candidate.runtime_alive =>
             {
+                self.adapters.check_cached_dispatch(&profile).await?;
                 candidate
             }
-            _ => self.candidate(profile, at).await?,
+            _ => {
+                self.probe_candidate(
+                    profile,
+                    at,
+                    std::sync::Arc::new(tokio::sync::Notify::new()),
+                    switchboard_account_contracts::WaitEnd::OneMinute,
+                )
+                .await?
+            }
         };
         let now = self.now();
         // An observation may have arrived while reading run-rate history.
@@ -87,7 +96,12 @@ impl<
                 Some(value) => value,
                 None => {
                     let waiting = std::sync::Arc::new(tokio::sync::Notify::new());
-                    let probe = self.probe_candidate(sibling, now, waiting.clone());
+                    let probe = self.probe_candidate(
+                        sibling,
+                        now,
+                        waiting.clone(),
+                        switchboard_account_contracts::WaitEnd::UntilFree,
+                    );
                     tokio::select! {
                         result = probe => result?,
                         () = waiting.notified() => { complete = false; continue; }

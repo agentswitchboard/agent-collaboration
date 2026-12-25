@@ -8,7 +8,14 @@ use std::{
     time::Duration,
 };
 use switchboard_account_contracts::AccountHarnessKind;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
+
+#[derive(Default)]
+pub(crate) struct SnapshotRetry {
+    pub failures: u32,
+    pub at: Option<ClockInstant>,
+    pub parked: Option<watch::Receiver<()>>,
+}
 pub(crate) const CHECK_INTERVAL: Duration = Duration::from_secs(300);
 const COALESCE: Duration = Duration::from_secs(2);
 
@@ -30,9 +37,7 @@ pub(crate) struct Publisher {
     pub(crate) checking: bool,
     change: Option<ClockInstant>,
     resets: BTreeMap<AccountHarnessKind, ClockInstant>,
-    pub(crate) retry: Option<ClockInstant>,
-    pub(crate) failures: u32,
-    pub(crate) pending: BTreeSet<AccountHarnessKind>,
+    pub(crate) pending: BTreeMap<AccountHarnessKind, SnapshotRetry>,
     pub(crate) warned: BTreeSet<AccountHarnessKind>,
 }
 
@@ -49,8 +54,9 @@ impl Publisher {
             self.resets.clear();
             self.pending.clear();
         }
-        self.retry = None;
-        self.failures = 0;
+        for retry in self.pending.values_mut() {
+            *retry = SnapshotRetry::default();
+        }
         self.change = None;
     }
 
@@ -103,16 +109,48 @@ impl Publisher {
                 self.change = None;
                 return Trigger::Change;
             }
-            if due(self.retry) {
-                self.retry = None;
+            let retry = self.pending.values().filter_map(|r| r.at).min();
+            if due(retry) {
                 return Trigger::Retry;
             }
-            let deadline = [check, reset, self.change, self.retry]
+            let mut activity = self
+                .pending
+                .values()
+                .filter_map(|r| r.parked.as_ref())
+                .next()
+                .cloned();
+            if self.pending.values().any(|r| {
+                r.parked
+                    .as_ref()
+                    .is_some_and(|rx| rx.has_changed().unwrap_or(false))
+            }) {
+                for retry in self.pending.values_mut() {
+                    if retry
+                        .parked
+                        .as_ref()
+                        .is_some_and(|rx| rx.has_changed().unwrap_or(false))
+                    {
+                        *retry = SnapshotRetry {
+                            at: Some(now),
+                            ..Default::default()
+                        };
+                    }
+                }
+                continue;
+            }
+            let deadline = [check, reset, self.change, retry]
                 .into_iter()
                 .flatten()
                 .min();
             tokio::select! {
+                () = async {
+                    if let Some(rx) = &mut activity && rx.changed().await.is_ok() {return;}
+                    std::future::pending().await
+                } => {}
                 () = wake.notified() => {
+                    for retry in self.pending.values_mut().filter(|retry|retry.parked.is_some()) {
+                        *retry = SnapshotRetry::default();
+                    }
                     let now = clock.monotonic_now();
                     self.change.get_or_insert(now + COALESCE);
                     self.arm(now + CHECK_INTERVAL);
@@ -137,14 +175,13 @@ impl Publisher {
         let Some(old) = self.accepted.get(&kind) else {
             return true;
         };
-        if wire_mapping::state_changed(old, candidate) {
+        // Central may have applied an unanswered write. Reassert the current
+        // value even if it has returned to the last acknowledged value.
+        if self.pending.contains_key(&kind) || wire_mapping::state_changed(old, candidate) {
             return true;
         }
         if !wire_mapping::usage_changed(old, candidate) {
             return false;
-        }
-        if self.pending.contains(&kind) {
-            return true;
         }
         // A reconnect must not pull a pending usage check forward.
         if matches!(trigger, Trigger::Change | Trigger::Retry)

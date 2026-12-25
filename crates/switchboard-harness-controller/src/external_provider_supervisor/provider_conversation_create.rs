@@ -29,7 +29,7 @@ impl ExternalProviderSupervisor {
         registration: Option<Box<dyn super::controller_ports::PreparedStart>>,
     ) -> ProviderConversationFuture<'static, ConversationOperationSubmission> {
         let operation_id = request.operation_id.clone();
-        let deadline = self.admission_deadline();
+        let mut deadline = self.admission_deadline();
         let backend = self.clone();
         self.retain_operation(operation_id, None, async move {
             let entry = backend.endpoint_identity(&request.endpoint, &request.operation_id)?;
@@ -85,16 +85,20 @@ impl ExternalProviderSupervisor {
             }
             let model = request.settings.as_ref().and_then(|settings| settings.model.clone());
             let (runtime, reserved, seat) = if let Some(pool) = entry.pool() {
-                let selection = backend.within_admission(
-                    deadline,
+                let choose = pool.select(
+                    backend.inner.door_builder(entry),
+                    model.as_deref(),
                     &request.operation_id,
-                    None,
-                    pool.select(
-                        backend.inner.door_builder(entry),
-                        model.as_deref(),
-                        &request.operation_id,
-                    ),
-                ).await??;
+                );
+                let selection = if binding.runtime.provider == collaboration_protocol::ProviderKind::ClaudeCode {
+                    // Managed account selection owns the profile wait. Do not
+                    // charge it against the subsequent store admission budget.
+                    let selected = choose.await?;
+                    deadline = backend.admission_deadline();
+                    selected
+                } else {
+                    backend.within_admission(deadline, &request.operation_id, None, choose).await??
+                };
                 match selection {
                     super::account_doors::CreateSeat::Reserved { reservation, start } => {
                         (start.await?, Some(reservation), None)

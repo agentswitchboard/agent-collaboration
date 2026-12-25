@@ -2,6 +2,8 @@
 mod live_turn_policy;
 #[path = "pool_status.rs"]
 mod pool_status;
+#[path = "profile_wait.rs"]
+mod profile_wait;
 #[path = "quota_refresh.rs"]
 mod quota_refresh;
 use crate::{
@@ -19,7 +21,8 @@ use switchboard_account_contracts::{
     AccountProfileId, AccountProfileStorePort, AccountRouterHookEvent as Event,
     AccountRouterHookEventId, AccountRouterHookPort, AdapterPortError, ExhaustionEpisodeId,
     InvalidWeeklyQuotaFloor, ProfileAdminStatus, ProfileIneligibilityReason as Reason,
-    ProfileQuotaHealth, QuotaUpdateKind, ReservationId, SessionPinStorePort, WeeklyQuotaFloorBps,
+    ProfileQuotaHealth, QuotaUpdateKind, ReservationId, SessionPinStorePort, WaitEnd,
+    WeeklyQuotaFloorBps,
 };
 use switchboard_account_machines::{
     AccountHealth, AccountHealthAndSelectionMachine, HealthEvent, PinnedProfileError,
@@ -190,63 +193,18 @@ impl<
         Ok(self.store.set_admin_status(id, status, self.now()).await?)
     }
 
-    async fn pool(
-        &self,
-        request: &PoolRequest<'_>,
-        purpose: ProbePurpose,
-    ) -> Result<(Vec<SelectionCandidate>, bool), ControllerError> {
-        use futures_util::{StreamExt, future::join_all, stream::FuturesUnordered};
-        if !request.authorized() {
-            return Err(ControllerError::OutsideScope);
-        }
-        loop {
-            let profiles = self.store.list_profiles(request.scope.harness).await?;
-            let probes = profiles.into_iter().filter(|p| request.allows(p)).filter(|p| {
-            purpose != ProbePurpose::Create || p.admin_status != ProfileAdminStatus::Draining
-        }).map(|profile| async move {
-            let id = profile.profile_id;
-            let waiting = Arc::new(tokio::sync::Notify::new());
-            let mut probe = Box::pin(self.probe_candidate(profile, self.now(), waiting.clone()));
-            tokio::select! {
-                biased;
-                result = &mut probe => Ok(result),
-                () = waiting.notified(), if purpose != ProbePurpose::Pinned(id) => Err(probe),
-            }
-        });
-
-            let mut candidates = Vec::new();
-            let mut waiting = FuturesUnordered::new();
-            for probe in join_all(probes).await {
-                match probe {
-                    Ok(result) => candidates.push(result?),
-                    Err(probe) => waiting.push(probe),
-                }
-            }
-            // A pin only needs its own probe. An incomplete pool cannot open
-            // an exhaustion episode, even when every readable account is empty.
-            if purpose == ProbePurpose::Create
-                && !candidates
-                    .iter()
-                    .any(|c| request.health(c, self.now()).is_ok())
-                && let Some(result) = waiting.next().await
-            {
-                // The owner could have changed policy or retired a profile
-                // during the wait. Select again from the current store.
-                result?;
-                continue;
-            }
-            candidates.sort_by_key(|c| c.profile_id);
-            return Ok((candidates, waiting.is_empty()));
-        }
-    }
-
     async fn candidate(
         &self,
         profile: switchboard_account_contracts::AccountProfile,
         now: i64,
     ) -> Result<SelectionCandidate, ControllerError> {
-        self.probe_candidate(profile, now, Arc::new(tokio::sync::Notify::new()))
-            .await
+        self.probe_candidate(
+            profile,
+            now,
+            Arc::new(tokio::sync::Notify::new()),
+            WaitEnd::UntilFree,
+        )
+        .await
     }
 
     async fn probe_candidate(
@@ -254,6 +212,7 @@ impl<
         profile: switchboard_account_contracts::AccountProfile,
         now: i64,
         waiting: Arc<tokio::sync::Notify>,
+        end: WaitEnd,
     ) -> Result<SelectionCandidate, ControllerError> {
         let id = profile.profile_id;
         // An administratively closed profile may already have no runtime.
@@ -264,10 +223,21 @@ impl<
         ) {
             None
         } else {
-            self.adapters
-                .observe_profile_wait(id, waiting.clone(), self.adapters.runtime_status(&profile))
+            match self
+                .adapters
+                .observe_profile_wait(
+                    id,
+                    waiting.clone(),
+                    end,
+                    self.adapters.runtime_status(&profile),
+                )
                 .await
-                .ok()
+            {
+                Err(AdapterPortError::Busy(labels)) => {
+                    return Err(SelectionError::Busy(labels).into());
+                }
+                result => result.ok(),
+            }
         };
         let runtime = runtime.unwrap_or(RuntimeStatus {
             principal: PrincipalHealth::Unavailable,
@@ -290,9 +260,12 @@ impl<
             }
             None => match self
                 .adapters
-                .observe_profile_wait(id, waiting, self.adapters.initial_quota(&profile))
+                .observe_profile_wait(id, waiting, end, self.adapters.initial_quota(&profile))
                 .await
             {
+                Err(AdapterPortError::Busy(labels)) => {
+                    return Err(SelectionError::Busy(labels).into());
+                }
                 Err(AdapterPortError::NotSupported) => (None, false),
                 Err(AdapterPortError::Unavailable) => (None, true),
                 Ok(quota) => {

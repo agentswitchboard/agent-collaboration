@@ -123,18 +123,26 @@ struct Session {
     profile: AccountProfile,
     login: Login,
 }
-fn codex(_: CodexAdapterError) -> Failure {
-    Failure::Start
+fn codex(error: CodexAdapterError) -> Failure {
+    if matches!(error, CodexAdapterError::Busy(_)) {
+        Failure::Busy
+    } else {
+        Failure::Start
+    }
 }
 fn claude(error: ClaudeAdapterError) -> Failure {
-    if matches!(error, ClaudeAdapterError::Custody(_)) {
+    if matches!(error, ClaudeAdapterError::Busy(_)) {
+        Failure::Busy
+    } else if matches!(error, ClaudeAdapterError::Custody(_)) {
         Failure::Custody
     } else {
         Failure::Start
     }
 }
 fn agy(error: AntigravityAdapterError) -> Failure {
-    if matches!(error, AntigravityAdapterError::Custody(_)) {
+    if matches!(error, AntigravityAdapterError::Busy(_)) {
+        Failure::Busy
+    } else if matches!(error, AntigravityAdapterError::Custody(_)) {
         Failure::Custody
     } else {
         Failure::Start
@@ -284,7 +292,11 @@ impl ProfileSignIn for Ports {
                     .claude
                     .adapter()
                     .homes()
-                    .sync_profile_with_retry(&profile, ports.clock.as_ref())
+                    .sync_profile_with_retry(
+                        &profile,
+                        switchboard_account_contracts::WaitEnd::OneMinute,
+                        ports.clock.as_ref(),
+                    )
                     .await
                     .map(|r| r.workspaces)
                     .map_err(claude),
@@ -292,13 +304,21 @@ impl ProfileSignIn for Ports {
                     .antigravity
                     .adapter()
                     .homes()
-                    .sync_profile_with_retry(&profile, &RuntimeClockPort(ports.clock.clone()))
+                    .sync_profile_with_retry(
+                        &profile,
+                        switchboard_account_contracts::WaitEnd::OneMinute,
+                        &RuntimeClockPort(ports.clock.clone()),
+                    )
                     .await
                     .map(|r| r.workspaces)
                     .map_err(agy),
                 Kind::Codex => runtime
                     .homes
-                    .sync_profile_with_retry(&profile, ports.clock.as_ref())
+                    .sync_profile_with_retry(
+                        &profile,
+                        switchboard_account_contracts::WaitEnd::OneMinute,
+                        ports.clock.as_ref(),
+                    )
                     .await
                     .map(|r| r.workspaces)
                     .map_err(codex),
@@ -349,11 +369,11 @@ impl SignInSession for Session {
             let work = async {
                 match login {
                     Login::Device(child) => {
-                        let (probe, guard) = child
+                        return child
                             .finish_until(stop.cancelled())
                             .await
-                            .map_err(|_| Failure::Rejected)?;
-                        return Ok((probe, guard));
+                            .map(|probe| (probe, None))
+                            .map_err(|_| Failure::Rejected);
                     }
                     Login::Claude(child) => child
                         .finish_until(code()?, remaining, stop.cancelled())
@@ -377,7 +397,7 @@ impl SignInSession for Session {
                                 .await
                                 .map_err(codex)?;
                             return CodexHomeManager::confirm_api_key_sign_in(profile)
-                                .map(|probe| (probe, guard))
+                                .map(|probe| (probe, Some(guard)))
                                 .map_err(|_| Failure::Unconfirmed);
                         }
                         let token = HarnessToken::copy_from(code()?).ok_or(Failure::Rejected)?;
@@ -410,26 +430,59 @@ impl SignInSession for Session {
                         Kind::Claude => runtime
                             .claude
                             .adapter()
-                            .confirm_sign_in(profile)
+                            .probe_auth_status(profile)
                             .await
                             .map_err(claude),
                         Kind::Antigravity => runtime
                             .antigravity
                             .adapter()
-                            .confirm_sign_in(profile)
+                            .probe_auth_status(profile)
                             .await
                             .map_err(agy),
                         _ => Err(Failure::UnsupportedHarness),
                     }
                 };
-                tokio::select! {biased; ()=stop.cancelled()=>Err(Failure::Rejected),result=confirm=>result}
+                tokio::select! {biased; ()=stop.cancelled()=>Err(Failure::Rejected),result=confirm=>result.map(|probe|(probe,None))}
             };
             let (probe, guard) = work.await?;
             match probe {
                 AuthProbeResult::Authenticated { local_digest, .. } => Ok(SignInResult {
                     principal: local_digest,
                     restore,
-                    save_guard: Some(guard),
+                    save_guard: {
+                        let account = profile.clone();
+                        Box::pin(async move {
+                            if guard.is_some() {
+                                return Ok(guard);
+                            }
+                            let guard = match account.harness {
+                                Kind::Codex => ports
+                                    .runtime
+                                    .homes
+                                    .lock_for_save(&account, ports.clock.as_ref())
+                                    .await
+                                    .map_err(codex)?,
+                                Kind::Claude => ports
+                                    .runtime
+                                    .claude
+                                    .adapter()
+                                    .lock_verified_profile(&account)
+                                    .await
+                                    .map_err(claude)?,
+                                Kind::Antigravity => ports
+                                    .runtime
+                                    .antigravity
+                                    .adapter()
+                                    .lock_verified_profile(&account)
+                                    .await
+                                    .map_err(agy)?,
+                                Kind::Cursor | Kind::GrokBuild => {
+                                    return Err(Failure::UnsupportedHarness);
+                                }
+                            };
+                            Ok(Some(guard))
+                        })
+                    },
                 }),
                 AuthProbeResult::PrincipalMismatch { .. } => Err(Failure::Mismatch),
                 _ => Err(Failure::Unconfirmed),

@@ -351,6 +351,15 @@ impl CentralWorkPort {
         }
     }
 
+    pub fn subscribe_work_activity(
+        &self,
+        link: &RegisteredWorkLink,
+    ) -> Option<watch::Receiver<()>> {
+        let context = self.context.borrow();
+        let lane = context.lane.as_ref()?;
+        (lane.registered_work_link().ok()?.eq(link)).then(|| lane.subscribe_work_activity())
+    }
+
     pub async fn call_on<Rpc: MacWorkRpc>(
         &self,
         link: &RegisteredWorkLink,

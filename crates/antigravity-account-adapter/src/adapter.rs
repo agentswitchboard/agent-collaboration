@@ -60,6 +60,7 @@ impl AntigravityAccountAdapter<crate::NativeAntigravityCli> {
             .locks
             .acquire(
                 profile,
+                switchboard_account_contracts::WaitEnd::UntilFree,
                 || async { self.homes.acquire_lock(profile) },
                 |error| matches!(error, Error::DirectoryLockBusy),
                 |delay| self.clock.sleep_for(delay),
@@ -76,19 +77,12 @@ impl AntigravityAccountAdapter<crate::NativeAntigravityCli> {
         let home = self.prepare_door(profile).await?;
         self.cli.browser_login(&home).await
     }
-    pub async fn confirm_sign_in(
+    pub async fn lock_verified_profile(
         &self,
         profile: &AccountProfile,
-    ) -> Result<
-        (
-            AuthProbeResult,
-            switchboard_credential_custody::ProfileSaveGuard,
-        ),
-        Error,
-    > {
-        let probe = self.probe_auth_status(profile).await?;
+    ) -> Result<switchboard_credential_custody::ProfileSaveGuard, Error> {
         let (file, queue) = self.lock_profile(profile).await?;
-        Ok((probe, file.into_save_guard(queue)))
+        Ok(file.into_save_guard(queue))
     }
 
     pub async fn discard_new_profile(
@@ -182,6 +176,22 @@ where
     }
 
     /// Prepare the isolated home and outbound rule without disturbing a running worker.
+    pub async fn prepare_for_launch(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<AntigravityProfileHome, Error> {
+        check_profile(profile)?;
+        Ok(self
+            .homes
+            .sync_profile_with_retry(
+                profile,
+                switchboard_account_contracts::WaitEnd::OneMinute,
+                self.clock.as_ref(),
+            )
+            .await?
+            .home)
+    }
+
     pub async fn prepare_door(
         &self,
         profile: &AccountProfile,
@@ -189,7 +199,11 @@ where
         check_profile(profile)?;
         Ok(self
             .homes
-            .sync_profile_with_retry(profile, self.clock.as_ref())
+            .sync_profile_with_retry(
+                profile,
+                switchboard_credential_custody::ProfileLocks::probe_wait_end(),
+                self.clock.as_ref(),
+            )
             .await?
             .home)
     }
@@ -335,7 +349,7 @@ impl<C: AntigravityCliPort> HarnessAccountAdapter for AntigravityAccountAdapter<
         if &profile.owner_person_id != requester {
             return Err(Error::OwnerMismatch.into());
         }
-        let home = self.prepare_door(profile).await?;
+        let home = self.prepare_for_launch(profile).await?;
         self.launch_prepared(profile, &home, epoch, mode)
             .await
             .map_err(Into::into)

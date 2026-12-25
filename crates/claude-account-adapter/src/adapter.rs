@@ -80,11 +80,46 @@ impl<C: ClaudeCliPort> ClaudeAccountAdapter<C> {
     }
 
     /// Create or verify the profile's isolated directory. Only this crate creates it.
+    pub async fn wait_for_dispatch(&self, profile: &AccountProfile) -> Result<(), Error> {
+        check_profile(profile)?;
+        self.homes
+            .locks
+            .acquire(
+                profile,
+                switchboard_account_contracts::WaitEnd::OneMinute,
+                || async { self.homes.acquire_lock(profile) },
+                |error| matches!(error, Error::DirectoryLockBusy),
+                |delay| self.clock.sleep_for(delay),
+            )
+            .await
+            .map(drop)
+    }
+
+    pub async fn prepare_for_launch(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<ClaudeProfileHome, Error> {
+        check_profile(profile)?;
+        Ok(self
+            .homes
+            .sync_profile_with_retry(
+                profile,
+                switchboard_account_contracts::WaitEnd::OneMinute,
+                self.clock.as_ref(),
+            )
+            .await?
+            .home)
+    }
+
     pub async fn prepare_door(&self, profile: &AccountProfile) -> Result<ClaudeProfileHome, Error> {
         check_profile(profile)?;
         Ok(self
             .homes
-            .sync_profile_with_retry(profile, self.clock.as_ref())
+            .sync_profile_with_retry(
+                profile,
+                switchboard_credential_custody::ProfileLocks::probe_wait_end(),
+                self.clock.as_ref(),
+            )
             .await?
             .home)
     }
@@ -173,7 +208,7 @@ impl<C: ClaudeCliPort> ClaudeAccountAdapter<C> {
         if &profile.owner_person_id != requester {
             return Err(Error::OwnerMismatch);
         }
-        self.prepare_door(profile).await
+        self.prepare_for_launch(profile).await
     }
 
     pub(crate) async fn launch_for_prepared_home(
@@ -284,6 +319,7 @@ impl ClaudeAccountAdapter<crate::NativeClaudeCli> {
             .locks
             .acquire(
                 profile,
+                switchboard_account_contracts::WaitEnd::UntilFree,
                 || async { self.homes.acquire_lock(profile) },
                 |error| matches!(error, Error::DirectoryLockBusy),
                 |delay| self.clock.sleep_for(delay),
@@ -301,22 +337,15 @@ impl ClaudeAccountAdapter<crate::NativeClaudeCli> {
         if profile.auth_method != HarnessAuthMethod::OAuth {
             return Err(Error::AuthMethodMismatch);
         }
-        let home = self.prepare_door(profile).await?;
+        let home = self.prepare_for_launch(profile).await?;
         self.cli.browser_login(&home).await
     }
-    pub async fn confirm_sign_in(
+    pub async fn lock_verified_profile(
         &self,
         profile: &AccountProfile,
-    ) -> Result<
-        (
-            AuthProbeResult,
-            switchboard_credential_custody::ProfileSaveGuard,
-        ),
-        Error,
-    > {
-        let probe = self.probe_auth_status(profile).await?;
+    ) -> Result<switchboard_credential_custody::ProfileSaveGuard, Error> {
         let (file, queue) = self.lock_profile(profile).await?;
-        Ok((probe, file.into_save_guard(queue)))
+        Ok(file.into_save_guard(queue))
     }
 
     pub async fn discard_new_profile(

@@ -6,6 +6,8 @@ use switchboard_credential_custody::skill_projection::{project_workspaces, sync_
 #[derive(Default)]
 pub(super) struct Traffic {
     pub(super) keys: usize,
+    pub(super) silent: bool,
+    pub(super) settlement_attempts: usize,
     pub(super) snapshots: Vec<MachineHarnessSnapshotWire>,
     pub(super) reports: Vec<WorkspaceExtensionProjectionRecordWire>,
     pub(super) drop_reply: bool,
@@ -221,6 +223,8 @@ impl Fixture {
     }
 }
 
+#[path = "owed_reports_test.rs"]
+mod owed_reports;
 #[path = "publisher_journey_test.rs"]
 mod publisher;
 #[path = "sync_restart_test.rs"]

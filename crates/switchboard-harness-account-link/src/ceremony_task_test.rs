@@ -49,6 +49,9 @@ struct Controls {
     failed: AtomicBool,
     release: Notify,
     sealed: Notify,
+    hold_save: AtomicBool,
+    saving: Notify,
+    release_save: Notify,
     backend: Arc<MemorySecretCustodyBackend>,
 }
 struct Ports {
@@ -83,9 +86,16 @@ impl SignInSession for Child {
             if self.0.failed.load(Ordering::SeqCst) {
                 return Err(Failure::Unconfirmed);
             }
+            let controls = self.0.clone();
             tokio::select! {
                 ()=stop.cancelled()=>Err(Failure::Rejected),
-                ()=self.0.release.notified()=>Ok(SignInResult{principal:LocalPrincipalDigest::try_from("local".to_owned()).expect("digest"),restore:Some(restore),save_guard:None}),
+                ()=self.0.release.notified()=>Ok(SignInResult{principal:LocalPrincipalDigest::try_from("local".to_owned()).expect("digest"),restore:Some(restore),save_guard:Box::pin(async move {
+                    if controls.hold_save.load(Ordering::SeqCst) {
+                        controls.saving.notify_one();
+                        controls.release_save.notified().await;
+                    }
+                    Ok(None)
+                })}),
             }
         })
     }
@@ -141,6 +151,7 @@ impl ProfileSignIn for Ports {
                 .map_err(|_| Failure::Sync)?;
             if held == Some(profile.profile_id) {
                 controls.snapshots.release_sync.notified().await;
+                return Err(Failure::Busy);
             }
             controls.snapshots.project(profile)
         })
@@ -300,13 +311,21 @@ impl Fixture {
                     }
                     CentralCall::ReportWorkspaceExtensionProjection(r) => {
                         self.traffic.reports.push(r.body.projection.clone());
-                        accept!(r, ReportWorkspaceExtensionProjectionRpc)
+                        if self.traffic.silent {
+                            accept!(r, RegisterMachineHandoffKeyRpc)
+                        } else {
+                            accept!(r, ReportWorkspaceExtensionProjectionRpc)
+                        }
                     }
                     CentralCall::ReportMachineOnboardingChallenge(r) => {
                         challenge = Some(r.body.clone());
                         accept!(r, ReportMachineOnboardingChallengeRpc)
                     }
                     CentralCall::SettleMachineOnboardingCeremony(r) => {
+                        self.traffic.settlement_attempts += 1;
+                        if self.traffic.silent {
+                            return accept!(r, RegisterMachineHandoffKeyRpc);
+                        }
                         assert!(
                             self.settlements.insert(r.body.ceremony_id.clone()),
                             "duplicate settlement"
@@ -492,3 +511,43 @@ fn generated_ceremonies_leave_no_child_or_discarded_saved_profile() {
 use restore::write_token;
 #[path = "ceremony_restore_test.rs"]
 mod restore;
+
+#[tokio::test]
+async fn verified_result_waits_an_hour_for_save_and_still_settles() {
+    let mut f = Fixture::new().await;
+    let challenge = f.start(913).await;
+    let envelope = test_support::answer(&f.public, &challenge.challenge, "one-use")
+        .expect("answer")
+        .expect("sealed");
+    f.controls.hold_save.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        f.account
+            .submit(f.target(), SubmitMachineOnboardingEnvelope { envelope })
+            .await,
+        Ok(SubmitMachineOnboardingEnvelopeReply::Accepted {})
+    ));
+    f.controls.release.notify_one();
+    f.controls.saving.notified().await;
+    f.advance(3600);
+    tokio::task::yield_now().await;
+    assert!(f.settlements.is_empty());
+    f.controls.release_save.notify_one();
+    f.drive_until(|f| f.settlements.len() == 1).await;
+    let saved = f
+        .account
+        .0
+        .accounts
+        .store()
+        .list_profiles(AccountHarnessKind::Claude)
+        .await
+        .expect("saved");
+    assert_eq!(saved.len(), 1);
+    assert!(
+        saved
+            .first()
+            .expect("profile")
+            .local_principal_digest
+            .is_some()
+    );
+    f.stop().await;
+}

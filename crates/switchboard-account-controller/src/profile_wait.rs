@@ -1,0 +1,86 @@
+//! Separate a contended profile from normal asynchronous provider latency.
+use super::{
+    AccountAdapterRegistry, AccountController, AccountProfileStorePort, AccountRouterHookPort,
+    ControllerError, PoolRequest, ProbePurpose, ProfileAdminStatus, SelectionCandidate,
+    SelectionError, SessionPinStorePort, WaitEnd,
+};
+use futures_util::{StreamExt, future::join_all, stream::FuturesUnordered};
+use std::sync::Arc;
+
+impl<
+    Store: AccountProfileStorePort,
+    Pins: SessionPinStorePort,
+    Hooks: AccountRouterHookPort,
+    Adapters: AccountAdapterRegistry,
+> AccountController<Store, Pins, Hooks, Adapters>
+{
+    pub(super) async fn pool(
+        &self,
+        request: &PoolRequest<'_>,
+        purpose: ProbePurpose,
+    ) -> Result<(Vec<SelectionCandidate>, bool), ControllerError> {
+        if !request.authorized() {
+            return Err(ControllerError::OutsideScope);
+        }
+        loop {
+            let profiles = self.store.list_profiles(request.scope.harness).await?;
+            let profiles = profiles.into_iter().filter(|profile| {
+                request.allows(profile)
+                    && (purpose != ProbePurpose::Create
+                        || profile.admin_status != ProfileAdminStatus::Draining)
+            });
+            let end = match purpose {
+                ProbePurpose::Observation => WaitEnd::UntilFree,
+                ProbePurpose::Create | ProbePurpose::Pinned(_) => WaitEnd::OneMinute,
+            };
+            let probes = profiles.map(|profile| async move {
+                let waiting = Arc::new(tokio::sync::Notify::new());
+                let label = profile.label.clone();
+                let required = purpose == ProbePurpose::Pinned(profile.profile_id);
+                let mut probe =
+                    Box::pin(self.probe_candidate(profile, self.now(), waiting.clone(), end));
+                tokio::select! {
+                    biased;
+                    result = &mut probe => Ok(result),
+                    () = waiting.notified(), if !required => Err((probe, label)),
+                }
+            });
+
+            let mut candidates = Vec::new();
+            let mut waiting = FuturesUnordered::new();
+            let mut labels = Vec::new();
+            for probe in join_all(probes).await {
+                match probe {
+                    Ok(result) => candidates.push(result?),
+                    Err((probe, label)) => {
+                        waiting.push(probe);
+                        labels.push(label);
+                    }
+                }
+            }
+            // A pin only needs its own probe. An incomplete pool cannot open
+            // an exhaustion episode, even when every readable account is empty.
+            if purpose == ProbePurpose::Create
+                && !candidates
+                    .iter()
+                    .any(|c| request.health(c, self.now()).is_ok())
+                && let Some(result) = waiting.next().await
+            {
+                // The owner could have changed policy or retired a profile
+                // during the wait. Select again from the current store.
+                match result {
+                    Err(ControllerError::Selection(SelectionError::Busy(mut busy))) => {
+                        busy.others = labels.into_iter().filter(|l| l != &busy.first).collect();
+                        return Err(SelectionError::Busy(busy).into());
+                    }
+                    other => {
+                        other?;
+                    }
+                }
+                continue;
+            }
+            candidates.sort_by_key(|c| c.profile_id);
+            return Ok((candidates, waiting.is_empty()));
+        }
+    }
+}

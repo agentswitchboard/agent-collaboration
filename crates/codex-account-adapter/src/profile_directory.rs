@@ -237,7 +237,7 @@ impl CodexHomeManager {
         Ok((sync.home, guard))
     }
 
-    pub(crate) async fn lock_for_save(
+    pub async fn lock_for_save(
         &self,
         profile: &AccountProfile,
         clock: &dyn router_clock::RuntimeClock,
@@ -247,6 +247,7 @@ impl CodexHomeManager {
             .locks
             .acquire(
                 profile,
+                switchboard_account_contracts::WaitEnd::UntilFree,
                 || async {
                     self.verify_managed_paths(&spec, false)?;
                     Self::acquire_lock(&spec)
@@ -275,6 +276,7 @@ impl CodexHomeManager {
         self.locks
             .acquire(
                 profile,
+                switchboard_account_contracts::WaitEnd::UntilFree,
                 || async {
                     let homes = self.clone();
                     let profile = profile.clone();
@@ -378,12 +380,14 @@ impl CodexHomeManager {
     pub async fn sync_profile_with_retry(
         &self,
         profile: &AccountProfile,
+        end: switchboard_account_contracts::WaitEnd,
         clock: &dyn router_clock::RuntimeClock,
     ) -> Result<switchboard_credential_custody::skill_projection::ProfileSync<ProfileHomeSpec>, Error>
     {
         self.locks
             .acquire(
                 profile,
+                end,
                 || async {
                     let homes = self.clone();
                     let request = profile.clone();

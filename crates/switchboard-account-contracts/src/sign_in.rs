@@ -49,3 +49,38 @@ impl BrowserLoginOutput {
         None
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitEnd {
+    OneMinute,
+    UntilFree,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub struct BusyAccounts {
+    pub first: crate::ProfileLabel,
+    pub others: Vec<crate::ProfileLabel>,
+}
+impl BusyAccounts {
+    pub fn one(first: crate::ProfileLabel) -> Self {
+        Self {
+            first,
+            others: Vec::new(),
+        }
+    }
+}
+impl std::fmt::Display for BusyAccounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, label) in std::iter::once(&self.first).chain(&self.others).enumerate() {
+            if index != 0 {
+                writeln!(f)?;
+            }
+            write!(
+                f,
+                "Account {:?} has been in use by another update on this Mac for over a minute. Nothing was started or sent. Try again, choose another account, or close the program that is updating it.",
+                label.as_str()
+            )?;
+        }
+        Ok(())
+    }
+}

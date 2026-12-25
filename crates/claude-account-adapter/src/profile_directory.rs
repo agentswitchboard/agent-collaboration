@@ -312,6 +312,7 @@ impl ClaudeHomeManager {
     pub async fn sync_profile_with_retry(
         &self,
         profile: &AccountProfile,
+        end: switchboard_account_contracts::WaitEnd,
         clock: &dyn router_clock::RuntimeClock,
     ) -> Result<
         switchboard_credential_custody::skill_projection::ProfileSync<ClaudeProfileHome>,
@@ -320,6 +321,7 @@ impl ClaudeHomeManager {
         self.locks
             .acquire(
                 profile,
+                end,
                 || async {
                     let homes = self.clone();
                     let request = profile.clone();

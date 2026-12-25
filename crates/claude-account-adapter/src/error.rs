@@ -7,6 +7,8 @@ use workspace_ids::SessionRef;
 /// Every refusal is typed. None of them carries secret material.
 #[derive(Debug, thiserror::Error)]
 pub enum ClaudeAdapterError {
+    #[error(transparent)]
+    Busy(#[from] switchboard_account_contracts::BusyAccounts),
     #[error("profile does not belong to the Claude harness")]
     WrongHarness,
     #[error("the default Claude home is never managed by the Router")]
@@ -65,6 +67,7 @@ impl From<ClaudeAdapterError> for AdapterPortError {
     fn from(error: ClaudeAdapterError) -> Self {
         use ClaudeAdapterError as E;
         match error {
+            E::Busy(reason) => Self::Busy(reason),
             E::DirectoryLockBusy => Self::Unavailable,
             E::WrongHarness
             | E::DefaultHomeProtected

@@ -189,7 +189,7 @@ where
         if &profile.owner_person_id != requester {
             return Err(Error::OwnerMismatch);
         }
-        let home = self.adapter.prepare_door(profile).await?;
+        let home = self.adapter.prepare_for_launch(profile).await?;
         let epoch = self
             .prepare_epoch(profile, &home, Some((session, &mode)))
             .await?;

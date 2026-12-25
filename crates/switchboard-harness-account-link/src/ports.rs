@@ -58,7 +58,12 @@ pub enum SignInPrompt {
 pub struct SignInResult {
     pub principal: LocalPrincipalDigest,
     pub restore: Option<SealedTokenRestore>,
-    pub save_guard: Option<switchboard_credential_custody::ProfileSaveGuard>,
+    /// Acquire after verification admits the save. Expiry can no longer
+    /// cancel it while another updater owns the profile.
+    pub save_guard: BoxFuture<
+        'static,
+        Result<Option<switchboard_credential_custody::ProfileSaveGuard>, Failure>,
+    >,
 }
 pub trait SignInSession: Send {
     fn finish(

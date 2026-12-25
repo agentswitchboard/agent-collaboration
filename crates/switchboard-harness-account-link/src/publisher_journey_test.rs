@@ -310,3 +310,64 @@ async fn a_policy_event_is_published_while_a_quota_read_is_stalled() {
     codex_only(&f, 1);
     f.stop().await;
 }
+
+#[tokio::test]
+async fn silent_central_gets_five_snapshot_attempts_then_one_current_snapshot_on_evidence() {
+    for event in ["incoming", "reconnect", "change", "reverted"] {
+        let mut f = Fixture::idle_start().await;
+        f.readings().floor = Some(400);
+        let due = f.clock.monotonic_now() + Duration::from_secs(2);
+        f.account.changed();
+        f.drive_until(|f| f.clock.has_not_due_check_now(due)).await;
+        f.advance(2);
+        for attempt in 1..=5 {
+            f.traffic.drop_reply = true;
+            f.drive_until(|f| f.traffic.snapshots.len() == attempt)
+                .await;
+            let passes = f.passes();
+            f.advance(20);
+            f.drive_until(|f| f.passes() > passes).await;
+            if attempt < 5 {
+                let pause = 1u64 << (attempt - 1);
+                let retry = f.clock.monotonic_now() + Duration::from_secs(pause);
+                f.drive_until(|f| f.clock.has_not_due_check_now(retry))
+                    .await;
+                f.advance(pause);
+            }
+        }
+        let passes = f.passes();
+        f.advance(3600);
+        f.drive_until(|f| f.passes() > passes).await;
+        codex_only(&f, 5);
+        assert!(f.clock.active_waits().is_empty());
+        let newest = (event != "reverted").then_some(600);
+        f.readings().floor = newest;
+        let before = f.passes();
+        match event {
+            "incoming" => f.lane.incoming_work_for_test(),
+            "reconnect" => {
+                f.disconnect().await;
+                f.reconnect(false).await;
+            }
+            _ => f.event().await,
+        }
+        f.drive_until(|f| f.traffic.snapshots.len() == 6 && f.passes() > before)
+            .await;
+        codex_only(&f, 6);
+        assert_eq!(
+            f.traffic
+                .snapshots
+                .last()
+                .expect("newest")
+                .profiles
+                .first()
+                .expect("profile")
+                .weekly_quota_floor_bps,
+            newest
+        );
+        f.disconnect().await;
+        f.reconnect(false).await;
+        codex_only(&f, 6);
+        f.stop().await;
+    }
+}

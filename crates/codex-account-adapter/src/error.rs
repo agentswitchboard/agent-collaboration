@@ -3,6 +3,8 @@ use workspace_ids::SessionRef;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CodexAdapterError {
+    #[error(transparent)]
+    Busy(#[from] switchboard_account_contracts::BusyAccounts),
     #[error("profile owner does not match requester")]
     OwnerMismatch,
     #[error("authentication method does not match the Codex profile")]
@@ -49,6 +51,7 @@ impl From<CodexAdapterError> for AdapterPortError {
     fn from(error: CodexAdapterError) -> Self {
         use CodexAdapterError as E;
         match error {
+            E::Busy(reason) => Self::Busy(reason),
             E::DirectoryLockBusy => Self::Unavailable,
             E::OwnerMismatch | E::UnsupportedAuthMethod | E::ForbiddenAuthTokenInjection => {
                 Self::NotSupported

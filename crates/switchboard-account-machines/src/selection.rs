@@ -39,6 +39,8 @@ pub struct SelectionCandidate {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SelectionError {
+    #[error(transparent)]
+    Busy(#[from] switchboard_account_contracts::BusyAccounts),
     #[error("All accounts exhausted")]
     Exhausted(ExhaustedPool),
     #[error("No account can be used now")]
@@ -495,10 +497,11 @@ impl SelectionError {
         }
     }
 
-    pub fn details(&self) -> &SelectionDetails {
+    pub fn details(&self) -> Option<&SelectionDetails> {
         match self {
-            Self::Exhausted(pool) => pool.details(),
-            Self::NoneAvailable(details) => details,
+            Self::Busy(_) => None,
+            Self::Exhausted(pool) => Some(pool.details()),
+            Self::NoneAvailable(details) => Some(details),
         }
     }
 }

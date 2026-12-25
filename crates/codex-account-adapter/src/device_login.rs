@@ -40,7 +40,11 @@ impl CodexDeviceLogin {
             return Err(Error::UnsupportedAuthMethod);
         }
         let home = homes
-            .sync_profile_with_retry(&profile, clock.as_ref())
+            .sync_profile_with_retry(
+                &profile,
+                switchboard_account_contracts::WaitEnd::UntilFree,
+                clock.as_ref(),
+            )
             .await?
             .home;
         let connector = UnixSocketCodexConnector::for_login(clock.clone());
@@ -116,21 +120,18 @@ impl CodexDeviceLogin {
     }
 
     pub async fn finish(self) -> Result<AuthProbeResult, Error> {
-        self.finish_until(std::future::pending())
-            .await
-            .map(|(probe, _guard)| probe)
+        let homes = self.homes.clone();
+        let clock = self.clock.clone();
+        let profile = self.profile.clone();
+        let probe = self.finish_until(std::future::pending()).await?;
+        let _guard = homes.lock_for_save(&profile, clock.as_ref()).await?;
+        Ok(probe)
     }
 
     pub async fn finish_until(
         mut self,
         stop: impl Future<Output = ()>,
-    ) -> Result<
-        (
-            AuthProbeResult,
-            switchboard_credential_custody::ProfileSaveGuard,
-        ),
-        Error,
-    > {
+    ) -> Result<AuthProbeResult, Error> {
         tokio::pin!(stop);
         let work = async {
             while let Some(event) = self.connection.next_notification().await? {
@@ -156,23 +157,15 @@ impl CodexDeviceLogin {
             result=work=>result,
             _=self.child.wait()=>Err(Error::TransportUnavailable),
         };
-        let homes = self.homes.clone();
-        let clock = self.clock.clone();
         let profile = self.profile.clone();
         self.cancel().await?;
-        let response = outcome?;
-        let guard = tokio::select! {
-            () = &mut stop => return Err(Error::TransportUnavailable),
-            guard = homes.lock_for_save(&profile,clock.as_ref()) => guard?,
-        };
-        let probe = wire::map_account_read(
-            response,
+        wire::map_account_read(
+            outcome?,
             profile.local_principal_digest.as_ref(),
             profile
                 .principal_slot_id
                 .ok_or(Error::TransportUnavailable)?,
-        )?;
-        Ok((probe, guard))
+        )
     }
 }
 

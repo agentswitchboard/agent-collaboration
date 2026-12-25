@@ -52,6 +52,7 @@ impl Service {
             self.clock.as_ref(),
             || self.send::<RegisterMachineHandoffKeyRpc>(link, body.clone()),
             &mut lost,
+            self.work_activity(link).ok_or(Failure::Custody)?,
             None,
         )
         .await
@@ -90,6 +91,28 @@ impl Service {
         wire_mapping::snapshot(&link.target, status, key, self.discoveries(kind).await)
     }
 
+    fn retry_snapshot(
+        &self,
+        link: &AccountRegistration,
+        publisher: &mut Publisher,
+        kind: AccountHarnessKind,
+    ) -> Option<()> {
+        let retry = publisher.pending.entry(kind).or_default();
+        retry.failures += 1;
+        if let Some(delay) = backoff(retry.failures) {
+            retry.at = Some(self.clock.monotonic_now() + delay);
+        } else {
+            tracing::warn!(
+                ?kind,
+                attempts = retry.failures,
+                "Snapshot still owed. Waiting for Central activity or a change"
+            );
+            retry.at = None;
+            retry.parked = Some(self.work_activity(link)?);
+        }
+        Some(())
+    }
+
     // None ends this link. A successful publish is the only reason a
     // completed check should schedule a follow-up.
     async fn publish_sample(
@@ -101,8 +124,14 @@ impl Service {
         sample: Result<MachineHarnessSnapshotWire, Failure>,
     ) -> Option<bool> {
         use PublishMachineHarnessSnapshotReply as Reply;
+        if let Some(retry) = publisher.pending.get(&kind) {
+            if retry.parked.is_some() || retry.at.is_some_and(|at| at > self.clock.monotonic_now())
+            {
+                return Some(false);
+            }
+        }
         let Ok(mut snapshot) = sample else {
-            publisher.pending.insert(kind);
+            self.retry_snapshot(link, publisher, kind)?;
             return Some(false);
         };
         if !serde_json::to_vec(&snapshot).is_ok_and(|bytes| harness_snapshot_fits(bytes.len())) {
@@ -119,7 +148,7 @@ impl Service {
             return Some(false);
         }
         // Leave the previous baseline intact if disconnect cancels the await.
-        publisher.pending.insert(kind);
+        publisher.pending.entry(kind).or_default();
         let request = PublishMachineHarnessSnapshot {
             snapshot: snapshot.clone(),
         };
@@ -132,7 +161,7 @@ impl Service {
                 publisher.accept(kind, snapshot, self.clock.monotonic_now());
                 return Some(true);
             }
-            Delivery::Retry => {}
+            Delivery::Retry => self.retry_snapshot(link, publisher, kind)?,
             Delivery::Reconnect
             | Delivery::Reply(Reply::Refused {
                 reason: PublishMachineHarnessSnapshotRefusal::AuthorityLapsed {},
@@ -151,13 +180,6 @@ impl Service {
         if sent && matches!(trigger, Trigger::Check | Trigger::Retry) {
             publisher.arm(now + CHECK_INTERVAL);
         }
-        if publisher.pending.is_empty() {
-            publisher.retry = None;
-            publisher.failures = 0;
-        } else if publisher.retry.is_none() {
-            publisher.retry = Some(now + backoff(publisher.failures));
-            publisher.failures = publisher.failures.saturating_add(1);
-        }
         if trigger == Trigger::Check {
             publisher.checking = false;
         }
@@ -175,7 +197,7 @@ impl Service {
     ) -> Option<()> {
         let mut sent = false;
         for kind in ALL {
-            if trigger == Trigger::Retry && !publisher.pending.contains(&kind) {
+            if trigger == Trigger::Retry && !publisher.pending.contains_key(&kind) {
                 continue;
             }
             let sample = self.snapshot(link, kind, false, key.cloned()).await;

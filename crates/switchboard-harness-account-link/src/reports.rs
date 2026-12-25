@@ -8,8 +8,13 @@ use switchboard_message_system::{
     harness_accounts::AccountRegistration,
 };
 
-pub(crate) fn backoff(attempt: u32) -> Duration {
-    Duration::from_secs((1u64 << attempt.min(4)).min(15))
+// Five attempts cover a transient disruption without waking a silent Central forever.
+pub(crate) const MAX_ATTEMPTS: u32 = 5;
+
+pub(crate) fn backoff(failures: u32) -> Option<Duration> {
+    (1..MAX_ATTEMPTS)
+        .contains(&failures)
+        .then(|| Duration::from_secs(1 << (failures - 1)))
 }
 
 fn classify<T>(outcome: Outcome<T>) -> Delivery<T> {
@@ -45,6 +50,7 @@ pub(crate) async fn retry_on_link<T, F: Future<Output = (Delivery<T>, bool)>>(
     clock: &dyn router_clock::RuntimeClock,
     mut attempt: impl FnMut() -> F,
     lost: &mut bool,
+    mut activity: tokio::sync::watch::Receiver<()>,
     mut changes: Option<tokio::sync::watch::Receiver<Option<AccountRegistration>>>,
 ) -> Delivery<T> {
     let mut failures = 0;
@@ -54,20 +60,43 @@ pub(crate) async fn retry_on_link<T, F: Future<Output = (Delivery<T>, bool)>>(
         if !matches!(result, Delivery::Retry) {
             return result;
         }
-        let wait = clock.sleep_for(backoff(failures));
-        if let Some(receiver) = changes.as_mut() {
+        failures += 1;
+        let wait = async {
+            if let Some(pause) = backoff(failures) {
+                clock.sleep_for(pause).await;
+                true
+            } else {
+                tracing::warn!(
+                    attempts = failures,
+                    "Central did not answer. Waiting for link activity to retry"
+                );
+                activity.borrow_and_update();
+                failures = 0;
+                activity.changed().await.is_ok()
+            }
+        };
+        let awake = if let Some(receiver) = changes.as_mut() {
             tokio::select! {
-                _=receiver.changed()=>return Delivery::Reconnect,
-                ()=wait=>{}
+                _ = receiver.changed() => return Delivery::Reconnect,
+                awake = wait => awake,
             }
         } else {
-            wait.await;
+            wait.await
+        };
+        if !awake {
+            return Delivery::Reconnect;
         }
-        failures = failures.saturating_add(1);
     }
 }
 
 impl Service {
+    pub(crate) fn work_activity(
+        &self,
+        link: &AccountRegistration,
+    ) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.central.get()?.subscribe_work_activity(&link.link)
+    }
+
     pub(crate) async fn send<R: MacWorkRpc<Target = HarnessMachineTarget>>(
         &self,
         link: &AccountRegistration,
@@ -101,10 +130,15 @@ impl Service {
                 ready.changed().await.ok()?;
                 continue;
             };
+            let Some(activity) = self.work_activity(&link) else {
+                ready.changed().await.ok()?;
+                continue;
+            };
             let ending = retry_on_link(
                 self.clock.as_ref(),
                 || self.send::<R>(&link, body.clone()),
                 &mut lost,
+                activity,
                 Some(ready.clone()),
             )
             .await;

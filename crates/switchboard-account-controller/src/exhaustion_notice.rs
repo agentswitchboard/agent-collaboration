@@ -120,6 +120,7 @@ fn details(
 
 pub fn format_human_exhaustion_refusal(scope: &ExhaustionScope, error: &SelectionError) -> String {
     let exhaustion = match error {
+        SelectionError::Busy(_) => return error.to_string(),
         SelectionError::NoneAvailable(details) => {
             let mut text = error.to_string();
             for row in &details.per_profile_breakdowns {

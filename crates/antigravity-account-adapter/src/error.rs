@@ -5,6 +5,8 @@ use workspace_ids::SessionRef;
 /// Every refusal is typed. None of them carries secret material.
 #[derive(Debug, thiserror::Error)]
 pub enum AntigravityAdapterError {
+    #[error(transparent)]
+    Busy(#[from] switchboard_account_contracts::BusyAccounts),
     #[error("profile does not belong to the Antigravity harness")]
     WrongHarness,
     #[error("the default Antigravity home is never managed by the Router")]
@@ -61,6 +63,7 @@ impl From<AntigravityAdapterError> for AdapterPortError {
     fn from(error: AntigravityAdapterError) -> Self {
         use AntigravityAdapterError as E;
         match error {
+            E::Busy(reason) => Self::Busy(reason),
             E::DirectoryLockBusy => Self::Unavailable,
             E::WrongHarness
             | E::GeminiDirectoryOverlap

@@ -426,6 +426,7 @@ where
                     &self.machine_id,
                 ) {
                     MacCallArrival::Duplicate | MacCallArrival::HandedOver => {
+                        admitted_lane.calls.incoming_work();
                         SocketReceive::Continue
                     }
                     MacCallArrival::Refuse(reason) => SocketReceive::RefuseCall {

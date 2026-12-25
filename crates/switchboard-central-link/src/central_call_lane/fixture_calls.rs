@@ -21,6 +21,11 @@ impl CentralCallHandle {
         Some(attempt)
     }
 
+    /// Drive the same activity edge as an admitted Central-to-Mac call.
+    pub fn incoming_work_for_test(&self) {
+        self.incoming_work();
+    }
+
     pub fn retire_for_test(&self, attempt: &ConnectionAttempt) {
         self.retire(attempt, super::CallEnding::SettingsChanged);
     }

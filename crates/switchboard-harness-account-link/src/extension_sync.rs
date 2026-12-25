@@ -234,15 +234,11 @@ impl Service {
         let Ok(mut pending) = self.sync_queue.pending.lock() else {
             return;
         };
-        if let Some(batch) = pending.get_mut(&kind) {
-            for (id, rev) in revisions {
-                if !batch.get(&id).is_some_and(|old| old.number > rev.number) {
-                    batch.insert(id, rev);
-                }
-            }
+        if let Some(queue) = pending.get_mut(&kind) {
+            queue.push_back(revisions);
             return;
         }
-        pending.insert(kind, Batch::new());
+        pending.insert(kind, Default::default());
         let service = self.clone();
         self.tasks.spawn(async move {
             let mut batch = revisions;
@@ -261,11 +257,11 @@ impl Service {
                 let Some(next) = pending.get_mut(&kind) else {
                     break;
                 };
-                if next.is_empty() {
+                let Some(queued) = next.pop_front() else {
                     pending.remove(&kind);
                     break;
-                }
-                batch = std::mem::take(next);
+                };
+                batch = queued;
             }
         });
     }
@@ -299,9 +295,17 @@ impl Service {
                                 && r.revision == u64::from(rev.number)
                                 && r.observed_digest.as_ref() == Some(&rev.digest)
                         });
-                    let failure = success.is_none().then_some(Failure::Sync);
+                    let failure = if matches!(&result, Err(Failure::Busy)) {
+                        Some(Failure::Busy)
+                    } else {
+                        success.is_none().then_some(Failure::Sync)
+                    };
                     if let Some(error) = failure {
-                        faults.insert(id.clone(), error);
+                        if error == Failure::Busy {
+                            faults.insert(id.clone(), error);
+                        } else {
+                            faults.entry(id.clone()).or_insert(error);
+                        }
                     }
                     let Ok(random) = self.random() else {
                         faults.insert(id.clone(), Failure::Sync);
@@ -340,6 +344,12 @@ impl Service {
         }
         self.wake.notify_one();
     }
+    #[cfg(test)]
+    pub(crate) fn queue_failed_syncs_for_test(self: &Arc<Self>, id: &WorkspaceId) {
+        self.report_sync(Kind::Codex, id, 1, Err(Failure::Busy));
+        self.report_sync(Kind::Codex, id, 2, Err(Failure::Sync));
+    }
+
     fn report_sync(
         self: &Arc<Self>,
         kind: Kind,
@@ -371,25 +381,27 @@ impl Service {
             last_error_code: result.err().map(|e| e.code().to_owned()),
             updated_at,
         };
-        let stop = self.shutdown.child_token();
-        let Ok(mut reports) = self.sync_queue.reports.lock() else {
-            return;
-        };
-        let key = (kind, id.clone());
-        if reports.get(&key).is_some_and(|(n, _)| *n > target_revision) {
-            return;
-        }
-        if let Some((_, old)) = reports.insert(key, (target_revision, stop.clone())) {
-            old.cancel();
-        }
+        // Each result owns its place until Central answers. A later sync may
+        // finish locally but cannot cancel or overtake an earlier report.
+        let (sent, done) = tokio::sync::oneshot::channel();
+        let previous = self
+            .sync_queue
+            .reports
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert((kind, id.clone()), done);
         let service = self.clone();
         self.tasks.spawn(async move{
+            if let Some(previous) = previous {
+                tokio::select! { () = service.shutdown.cancelled() => return, _ = previous => {} }
+            }
             tokio::select!{
-                ()=stop.cancelled()=>{},
+                ()=service.shutdown.cancelled()=>{},
                 reply=service.report::<ReportWorkspaceExtensionProjectionRpc>(ReportWorkspaceExtensionProjection{projection},|r|matches!(r,Refused{reason:Denied::AuthorityLapsed{}}))=>{
                     if let Some((Refused{reason},_))=reply && !matches!(reason,Denied::RevisionConflict{}){tracing::error!("workspace projection refused");}
                 }
             }
+            let _ = sent.send(());
         });
     }
 }

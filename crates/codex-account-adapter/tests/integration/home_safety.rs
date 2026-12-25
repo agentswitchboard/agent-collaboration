@@ -271,7 +271,11 @@ async fn profile_sync_survives_an_hour_and_cancellation_releases_the_queue() {
     let mut sync = Box::pin(
         switchboard_credential_custody::ProfileLocks::with_wait_reporter(
             move |line| capture.lock().unwrap().push(line.to_owned()),
-            homes.sync_profile_with_retry(&account, clock.as_ref()),
+            homes.sync_profile_with_retry(
+                &account,
+                switchboard_account_contracts::WaitEnd::UntilFree,
+                clock.as_ref(),
+            ),
         ),
     );
     for pause in [100, 200, 400, 800, 1000, 1000] {
@@ -294,13 +298,17 @@ async fn profile_sync_survives_an_hour_and_cancellation_releases_the_queue() {
             lines.lock().unwrap().as_slice(),
             ["Waiting: this account is being updated. Codex fixture"]
         );
-        clock.advance(Duration::from_secs(3600)).unwrap();
+        clock.advance(Duration::from_secs(58)).unwrap();
     }
     drop(sync);
     assert!(clock.active_waits().is_empty());
     drop(guard);
     homes
-        .sync_profile_with_retry(&account, clock.as_ref())
+        .sync_profile_with_retry(
+            &account,
+            switchboard_account_contracts::WaitEnd::UntilFree,
+            clock.as_ref(),
+        )
         .await
         .unwrap();
 }

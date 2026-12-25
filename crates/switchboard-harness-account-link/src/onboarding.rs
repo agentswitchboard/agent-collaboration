@@ -195,7 +195,7 @@ impl Service {
             }
         };
         let saved = result.is_ok();
-        if !job.stop.is_cancelled() && self.now() < job.begin.expires_at_ms.0 {
+        if saved || (!job.stop.is_cancelled() && self.now() < job.begin.expires_at_ms.0) {
             let outcome = match result {
                 Ok(profile_id) => OnboardingSettlementWire::Completed { profile_id },
                 Err(error) => OnboardingSettlementWire::Failed {
@@ -207,13 +207,15 @@ impl Service {
                 outcome,
             };
             use SettleMachineOnboardingCeremonyReply::Refused;
-            tokio::select! {
-                ()=job.stop.cancelled()=>{},
-                ()=self.clock.sleep_until(deadline)=>{},
-                answer=self.report::<SettleMachineOnboardingCeremonyRpc>(body,|v|matches!(v,Refused{reason:SettleMachineOnboardingCeremonyRefusal::AuthorityLapsed{}}))=>{
-                    if matches!(answer,Some((Refused{..},_))){tracing::warn!("ceremony settlement refused");}
+            let service = self.clone();
+            self.tasks.spawn(async move {
+                tokio::select! {
+                    () = service.shutdown.cancelled() => {},
+                    answer = service.report::<SettleMachineOnboardingCeremonyRpc>(body, |v| matches!(v,Refused{reason:SettleMachineOnboardingCeremonyRefusal::AuthorityLapsed{}})) => {
+                        if matches!(answer,Some((Refused{..},_))) { tracing::warn!("ceremony settlement refused"); }
+                    }
                 }
-            }
+            });
         }
         if saved {
             self.after_save(job.kind).await;
@@ -265,6 +267,7 @@ impl Service {
         self.ceremonies
             .with_active(job.id, |c| c.advance(Action::Verified, self.now()))?;
         let store = self.accounts.store();
+        let guard = confirmed.save_guard.await?;
         profile.updated_at_ms = self.now();
         if job.target.is_some() {
             store
@@ -286,7 +289,7 @@ impl Service {
         if let Some(restore) = confirmed.restore {
             restore.commit();
         }
-        drop(confirmed.save_guard);
+        drop(guard);
         let _ = self
             .ceremonies
             .with_active(job.id, |c| c.advance(Action::Saved, self.now()));

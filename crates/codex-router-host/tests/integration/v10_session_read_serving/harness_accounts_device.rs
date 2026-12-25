@@ -198,7 +198,7 @@ async fn device_login_waiting_for_the_person_allows_a_turn_on_the_same_profile()
     clock.advance(Duration::from_secs(3600)).expect("one hour");
     let connector = || UnixSocketCodexConnector::new(clock.clone(), Duration::from_secs(5));
     let adapter = CodexAccountAdapter::new(
-        homes,
+        homes.clone(),
         connector(),
         clock.clone(),
         executable,
@@ -241,9 +241,29 @@ async fn device_login_waiting_for_the_person_allows_a_turn_on_the_same_profile()
         _ = &mut finish => panic!("login ended while the person was still deciding"),
         () = turn => {}
     }
+    use switchboard_account_contracts::AccountDirectoryLockPort;
+    let held = homes
+        .lock_directory(&profile)
+        .await
+        .expect("hold result save");
     tokio::net::UnixStream::connect(root.join("device-release"))
         .await
         .expect("person approves");
+    let retry = clock.monotonic_now() + Duration::from_millis(100);
+    tokio::select! {
+        _ = &mut finish => panic!("save skipped lock"),
+        () = clock.not_due_check_now(retry) => {}
+    }
+    clock
+        .advance(Duration::from_secs(3600))
+        .expect("hour after approval");
+    let retry = clock.monotonic_now() + Duration::from_millis(200);
+    tokio::select! {
+        _ = &mut finish => panic!("completed login was lost"),
+        () = clock.not_due_check_now(retry) => {}
+    }
+    drop(held);
+    clock.advance(Duration::from_millis(200)).expect("save now");
     assert!(matches!(
         finish.await.expect("finish"),
         AuthProbeResult::Authenticated { .. }

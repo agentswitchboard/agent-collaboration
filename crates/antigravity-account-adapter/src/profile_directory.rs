@@ -295,6 +295,7 @@ impl AntigravityHomeManager {
     pub async fn sync_profile_with_retry(
         &self,
         profile: &AccountProfile,
+        end: switchboard_account_contracts::WaitEnd,
         clock: &dyn crate::AntigravityClock,
     ) -> Result<
         switchboard_credential_custody::skill_projection::ProfileSync<AntigravityProfileHome>,
@@ -303,6 +304,7 @@ impl AntigravityHomeManager {
         self.locks
             .acquire(
                 profile,
+                end,
                 || async {
                     let homes = self.clone();
                     let request = profile.clone();

@@ -120,6 +120,12 @@ impl ExternalProviderSupervisor {
                 &request.operation_id,
                 Some(target.clone()),
             )?;
+            let deadline =
+                if binding.runtime.provider == collaboration_protocol::ProviderKind::ClaudeCode {
+                    backend.admission_deadline()
+                } else {
+                    deadline
+                };
             let snapshot = backend.owner_session_snapshot(&target);
             let class = match request.busy {
                 PromptBusyPolicy::RefuseBusy => snapshot

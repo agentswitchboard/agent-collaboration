@@ -45,9 +45,18 @@ pub trait AccountAdapterRegistry: Send + Sync {
         &self,
         _id: AccountProfileId,
         _waiting: std::sync::Arc<tokio::sync::Notify>,
+        _end: switchboard_account_contracts::WaitEnd,
         probe: F,
     ) -> impl Future<Output = F::Output> + Send {
         probe
+    }
+
+    /// A cached principal does not establish availability of the local files.
+    fn check_cached_dispatch(
+        &self,
+        _profile: &AccountProfile,
+    ) -> impl Future<Output = Result<(), AdapterPortError>> + Send {
+        std::future::ready(Ok(()))
     }
 
     fn runtime_status(

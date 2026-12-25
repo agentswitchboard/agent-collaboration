@@ -188,6 +188,7 @@ impl AccountAdapterRegistry for SixthHarness {
         &self,
         id: Id,
         waiting: Arc<tokio::sync::Notify>,
+        _end: switchboard_account_contracts::WaitEnd,
         probe: F,
     ) -> F::Output {
         let held = self.fixture.held.lock().unwrap().get(&id).cloned();
@@ -225,7 +226,7 @@ impl AccountAdapterRegistry for SixthHarness {
             .unwrap()
             .get(&profile.profile_id)
         {
-            return Err(*error);
+            return Err(error.clone());
         }
         Ok(quota(self.initial_used))
     }

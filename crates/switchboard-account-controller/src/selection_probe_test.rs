@@ -123,7 +123,7 @@ async fn a_free_sibling_serves_and_a_sole_locked_account_waits_without_exhaustio
     let target = session(&own, "waiting");
     let mut create = std::pin::pin!(ctrl.select_and_pin_new_session(&req, &target, None, true));
     tokio::select! { biased; _ = &mut create => panic!("locked create settled"), () = std::future::ready(()) => {} }
-    clock.advance(std::time::Duration::from_secs(3600)).unwrap();
+    clock.advance(std::time::Duration::from_secs(59)).unwrap();
     tokio::select! { biased; _ = &mut create => panic!("locked create timed out"), () = std::future::ready(()) => {} }
     assert_eq!(ports.pinned_profile(&target).await.unwrap(), None);
     let sibling = add(&ports, &own, 2).await;
@@ -169,4 +169,45 @@ async fn a_refresh_checks_free_profiles_before_a_waiting_sibling_returns() {
     release.notify_one();
     refresh.await.unwrap();
     assert!(ctrl.quota_health(held).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_stuck_update_returns_the_label_without_a_pin_or_an_episode_and_can_retry() {
+    let ports = Ports::default();
+    let (person, own) = scope(1);
+    let req = personal_pool(&person, &own);
+    let id = add(&ports, &own, 1).await;
+    let label = ports.load_profile(id).await.unwrap().unwrap().label;
+    let busy = switchboard_account_contracts::BusyAccounts::one(label.clone());
+    ports
+        .0
+        .probe_errors
+        .lock()
+        .unwrap()
+        .insert(id, Error::Busy(busy));
+    let ctrl = controller(&ports, 0);
+    let target = session(&own, "stuck");
+    let Err(ControllerError::Selection(reason @ SelectionError::Busy(_))) = ctrl
+        .select_and_pin_new_session(&req, &target, None, true)
+        .await
+    else {
+        panic!("expected busy")
+    };
+    assert_eq!(
+        crate::format_human_exhaustion_refusal(&own, &reason),
+        format!(
+            "Account {:?} has been in use by another update on this Mac for over a minute. Nothing was started or sent. Try again, choose another account, or close the program that is updating it.",
+            label.as_str()
+        )
+    );
+    assert!(ports.pinned_profile(&target).await.unwrap().is_none());
+    assert!(ports.0.events.lock().unwrap().is_empty());
+    ports.0.probe_errors.lock().unwrap().clear();
+    assert_eq!(
+        ctrl.select_and_pin_new_session(&req, &target, None, true)
+            .await
+            .unwrap()
+            .0,
+        id
+    );
 }

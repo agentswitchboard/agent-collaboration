@@ -208,7 +208,7 @@ async fn boot_replays_current_results_and_reprojects_old_failed_or_missing_rows(
 }
 
 #[tokio::test]
-async fn free_profiles_and_harnesses_progress_while_sync_waits_for_the_last_profile() {
+async fn free_profiles_finish_and_the_busy_profile_is_reported_after_a_minute() {
     let root = Arc::new(tempfile::tempdir().expect("root"));
     let store = AccountStore::open(&root.path().join("store.sqlite"))
         .await
@@ -244,7 +244,7 @@ async fn free_profiles_and_harnesses_progress_while_sync_waits_for_the_last_prof
         f.traffic.reports.len() == 4 && f.controls.snapshots.syncs.load(Ordering::SeqCst) == 1
     })
     .await;
-    f.advance(3600);
+    f.advance(61);
     let rows = f
         .account
         .0
@@ -274,7 +274,8 @@ async fn free_profiles_and_harnesses_progress_while_sync_waits_for_the_last_prof
     let [report] = reports.as_slice() else {
         panic!("one aggregate report")
     };
-    assert_eq!(report.state, ExtensionProjectionStateWire::Projected);
+    assert_eq!(report.state, ExtensionProjectionStateWire::Failed);
+    assert_eq!(report.last_error_code.as_deref(), Some("profile_busy"));
     let rows = f
         .account
         .0
@@ -284,5 +285,22 @@ async fn free_profiles_and_harnesses_progress_while_sync_waits_for_the_last_prof
         .await
         .expect("both");
     assert_eq!(rows.len(), 2);
+    let busy = rows
+        .iter()
+        .find(|row| row.profile_id == held)
+        .expect("busy account");
+    assert_eq!(busy.report.state, ProjectionState::Failed);
+    assert_eq!(busy.error_code.as_deref(), Some("profile_busy"));
+    assert!(
+        rows.iter()
+            .any(|row| row.profile_id == free && row.report.state == ProjectionState::Projected)
+    );
+    *f.controls.snapshots.hold_sync.lock().expect("release") = None;
+    f.account.0.after_save(AccountHarnessKind::Codex).await;
+    f.drive_until(|f| f.traffic.reports.len() == 6).await;
+    assert_eq!(
+        f.traffic.reports.last().expect("retry").state,
+        ExtensionProjectionStateWire::Projected
+    );
     f.stop().await;
 }

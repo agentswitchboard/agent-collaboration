@@ -112,6 +112,7 @@ struct Calls {
     clock: Option<Arc<dyn RuntimeClock>>,
     entries: VecDeque<CallEntry>,
     close_requested: Option<ConnectionAttempt>,
+    activity: watch::Sender<()>,
     link_changed_tx: watch::Sender<u64>,
     capacity_freed_tx: watch::Sender<u64>,
 }
@@ -124,6 +125,7 @@ impl Default for Calls {
             entries: VecDeque::new(),
             close_requested: None,
             capacity_freed_tx: watch::channel(0).0,
+            activity: watch::channel(()).0,
             link_changed_tx: watch::channel(0).0,
         }
     }
@@ -269,6 +271,15 @@ impl CentralCallHandle {
     #[must_use]
     pub fn subscribe_link_changes(&self) -> watch::Receiver<u64> {
         self.0.lock().link_changed_tx.subscribe()
+    }
+
+    /// Only admitted incoming calls and correlated answers prove the carrier is responsive.
+    pub fn subscribe_work_activity(&self) -> watch::Receiver<()> {
+        self.0.lock().activity.subscribe()
+    }
+
+    pub(super) fn incoming_work(&self) {
+        self.0.lock().activity.send_replace(());
     }
 
     pub fn registered_work_link(&self) -> Result<RegisteredWorkLink, CallAdmissionRefusal> {
@@ -531,6 +542,7 @@ impl CentralCallHandle {
             },
             TypedCallResult::Refused { reason } => CallEvent::RefusedByCentral(reason),
         };
+        calls.activity.send_replace(());
         calls.apply_call(index, event);
         self.0.deadlines_changed.notify_one();
     }

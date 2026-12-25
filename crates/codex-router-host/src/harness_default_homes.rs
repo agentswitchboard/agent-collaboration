@@ -62,13 +62,21 @@ impl HarnessDefaultHomes {
         Ok(match profile.harness {
             AccountHarnessKind::Codex => {
                 CodexHomeManager::for_router_root(&root, self.codex)?
-                    .sync_profile_with_retry(profile, clock.as_ref())
+                    .sync_profile_with_retry(
+                        profile,
+                        switchboard_account_contracts::WaitEnd::UntilFree,
+                        clock.as_ref(),
+                    )
                     .await?
                     .workspaces
             }
             AccountHarnessKind::Claude => {
                 claude_account_adapter::ClaudeHomeManager::for_router_root(&root, self.claude)?
-                    .sync_profile_with_retry(profile, clock.as_ref())
+                    .sync_profile_with_retry(
+                        profile,
+                        switchboard_account_contracts::WaitEnd::UntilFree,
+                        clock.as_ref(),
+                    )
                     .await?
                     .workspaces
             }
@@ -79,6 +87,7 @@ impl HarnessDefaultHomes {
                 )?
                 .sync_profile_with_retry(
                     profile,
+                    switchboard_account_contracts::WaitEnd::UntilFree,
                     &crate::harness_accounts_antigravity_compose::RuntimeClockPort(clock),
                 )
                 .await?
