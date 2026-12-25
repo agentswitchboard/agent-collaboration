@@ -211,6 +211,7 @@ impl CommandCore {
         let outcome = self.agent.interrupt_turn(&admitted.log_key, target).await;
         match outcome {
             StopOutcome::Sent | StopOutcome::AlreadyStopping | StopOutcome::Lost => {
+                state.authority_wait = None;
                 state.after_stop = AfterStop::Pause;
             }
             StopOutcome::TurnAlreadyEnded | StopOutcome::Unsupported => {

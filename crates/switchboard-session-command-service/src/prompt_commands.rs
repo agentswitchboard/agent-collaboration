@@ -115,14 +115,13 @@ impl CommandCore {
                 request_id: prompt.request_id.clone(),
                 sender: admitted.person.clone(),
                 prompt: admitted_prompt,
-                origin: DeliveryOrigin::Immediate(&receipt),
-                fence: Some(admitted.fence.clone()),
+                origin: DeliveryOrigin::Immediate(&receipt, &admitted.fence),
             })
             .await
         {
             Delivered::Answered(ending) => ending,
             Delivered::HandedBack { reason, .. } => crate::command_values::unrecorded(reason),
-            Delivered::PauseForAuthority => {
+            Delivered::PauseForAuthority { .. } => {
                 crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
             }
         }
@@ -224,20 +223,27 @@ impl CommandCore {
                 return crate::command_values::unrecorded(CommandRefusalCode::ContentUnsupported);
             };
             let admitted_prompt = admitted_prompt.clone();
-            return match self
+            let result = self
                 .deliver(Delivery {
                     log_key: admitted.log_key.clone(),
                     request_id: prompt.request_id.clone(),
                     sender: admitted.person.clone(),
                     prompt: admitted_prompt,
-                    origin: DeliveryOrigin::Immediate(&started),
-                    fence: Some(admitted.fence.clone()),
+                    origin: DeliveryOrigin::Immediate(&started, &admitted.fence),
                 })
-                .await
-            {
+                .await;
+            if matches!(
+                result,
+                Delivered::Answered(
+                    CommandEnding::Started { .. } | CommandEnding::MayHaveHappened { .. }
+                )
+            ) {
+                state.accept_release(live);
+            }
+            return match result {
                 Delivered::Answered(ending) => ending,
                 Delivered::HandedBack { reason, .. } => crate::command_values::unrecorded(reason),
-                Delivered::PauseForAuthority => {
+                Delivered::PauseForAuthority { .. } => {
                     crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
                 }
             };
@@ -293,9 +299,7 @@ impl CommandCore {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
         self.step(CommandStep::ReceiptFlushed);
-        state
-            .queued_fences
-            .insert(prompt.request_id.clone(), admitted.fence.clone());
+        state.authority_wait = None;
         CommandEnding::Queued {
             event_number: numbers.last().copied().unwrap_or_default(),
             order: NonZeroU32::new(order).unwrap_or(NonZeroU32::MIN),

@@ -149,6 +149,7 @@ impl CommandAgentPort for EffectAgent {
         let running = self.running.lock().expect("agent").clone();
         Box::pin(async move {
             Some(AgentLiveState {
+                last_ended: None,
                 loaded: true,
                 turn: running.map_or(AgentTurn::Idle, AgentTurn::Running),
                 capabilities: AgentCapabilities {
@@ -364,6 +365,16 @@ async fn run(folder: PathBuf, scenario: &str, kill_at: String, unforced_control:
     let gate = Arc::new(RevocationGate::new(
         Arc::clone(&clock) as Arc<dyn RuntimeClock>
     ));
+    let driver = PERSON.parse().expect("person");
+    gate.record_organization(1, Some(true));
+    gate.record_person(&driver, 1, Some(true));
+    gate.record_membership(&driver, &shared, 1, Some(true));
+    gate.record_allowance(&shared, 1, Some(true));
+    gate.ticket_key_published(
+        switchboard_session_ports::test_support::FIXTURE_TICKET_KID
+            .parse()
+            .expect("kid"),
+    );
     gate.authority_ready(fixture_feed_epoch());
     let queues_behind_a_turn = matches!(
         scenario,

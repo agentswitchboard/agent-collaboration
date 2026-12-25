@@ -6958,6 +6958,8 @@ dependencies = [
 name = "switchboard-session-command-service"
 version = "0.1.255"
 dependencies = [
+ "base64 0.22.1",
+ "central-link-protocol",
  "chrono",
  "hegeltest",
  "router-clock",
@@ -6965,6 +6967,7 @@ dependencies = [
  "session-event-model",
  "sha2 0.10.9",
  "sqlx",
+ "switchboard-central-link",
  "switchboard-session-calls",
  "switchboard-session-command-service",
  "switchboard-session-events",
@@ -6972,6 +6975,7 @@ dependencies = [
  "switchboard-session-payloads",
  "switchboard-session-ports",
  "switchboard-session-read-service",
+ "switchboard-ticket-authority",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",

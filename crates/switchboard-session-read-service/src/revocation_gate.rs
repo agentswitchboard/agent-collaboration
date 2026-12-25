@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use router_clock::RuntimeClock;
+use switchboard_session_log::QueuedAuthority;
 use switchboard_session_ports::{TicketFence, WorkspaceFence};
 use tokio::sync::watch;
 use workspace_ids::{PersonId, TicketAuthoritySyncId, TicketSigningKeyId, WorkspaceId};
@@ -105,18 +106,111 @@ enum AuthorityFeed {
     Ready { epoch: TicketAuthoritySyncId },
 }
 
+/// R70 for an already accepted prompt. Only an incomplete view can heal on reconnect.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WaitingPermission {
+    Deliver,
+    Unknown { ready_count: u64 },
+    Changed,
+    Withdrawn,
+}
+
+impl WaitingPermission {
+    // A known denial takes precedence over any gaps elsewhere in the snapshot.
+    fn check_floor<T: Ord>(self, floor: Option<&Floor<T>>, accepted: T, ready_count: u64) -> Self {
+        if self == Self::Withdrawn || floor.is_some_and(|f| f.permits == Some(false)) {
+            Self::Withdrawn
+        } else if self == Self::Changed || floor.is_some_and(|f| f.counter > accepted) {
+            Self::Changed
+        } else if floor.is_some_and(|f| f.counter == accepted && f.permits == Some(true)) {
+            self
+        } else {
+            Self::Unknown { ready_count }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Floor<T> {
+    counter: T,
+    permits: Option<bool>,
+}
+
+impl<T: Ord> Floor<T> {
+    fn record(&mut self, counter: T, permits: Option<bool>) {
+        if counter > self.counter || (counter == self.counter && self.permits.is_none()) {
+            *self = Self { counter, permits };
+        }
+    }
+}
+
 #[derive(Default)]
 struct CurrentAuthority {
     feed: AuthorityFeed,
-    organization_revision: Option<i64>,
-    person_revisions: BTreeMap<PersonId, i64>,
-    workspace_auth_epochs: BTreeMap<(PersonId, WorkspaceId), u64>,
-    allowance_generations: BTreeMap<WorkspaceId, u64>,
+    organization_revision: Option<Floor<i64>>,
+    person_revisions: BTreeMap<PersonId, Floor<i64>>,
+    workspace_auth_epochs: BTreeMap<(PersonId, WorkspaceId), Floor<u64>>,
+    allowance_generations: BTreeMap<WorkspaceId, Floor<u64>>,
+    published_keys: BTreeSet<TicketSigningKeyId>,
+    retired_keys: BTreeSet<TicketSigningKeyId>,
+    ready_count: u64,
     /// Signing keys retired or revoked. A key never comes back, so this only grows.
     removed_keys: BTreeSet<TicketSigningKeyId>,
 }
 
 impl CurrentAuthority {
+    fn waiting_permission(&self, authority: &QueuedAuthority) -> WaitingPermission {
+        let unknown = WaitingPermission::Unknown {
+            ready_count: self.ready_count,
+        };
+        let Some(ticket) = &authority.ticket else {
+            return if authority.workspaces.is_empty() {
+                WaitingPermission::Deliver
+            } else {
+                WaitingPermission::Withdrawn
+            };
+        };
+        if self.feed == AuthorityFeed::Unavailable {
+            return unknown;
+        }
+        let kid = &ticket.signing_key_id;
+        let retired = self.retired_keys.contains(kid);
+        if self.removed_keys.contains(kid) && !retired {
+            return WaitingPermission::Withdrawn;
+        }
+        let mut result = if retired || self.published_keys.contains(kid) {
+            WaitingPermission::Deliver
+        } else {
+            unknown
+        };
+        result = result
+            .check_floor(
+                self.organization_revision.as_ref(),
+                ticket.organization_revision,
+                self.ready_count,
+            )
+            .check_floor(
+                self.person_revisions.get(&authority.person_id),
+                ticket.person_revision,
+                self.ready_count,
+            );
+        for workspace in &authority.workspaces {
+            let key = (authority.person_id.clone(), workspace.workspace_id.clone());
+            result = result
+                .check_floor(
+                    self.workspace_auth_epochs.get(&key),
+                    workspace.workspace_auth_epoch,
+                    self.ready_count,
+                )
+                .check_floor(
+                    self.allowance_generations.get(&workspace.workspace_id),
+                    workspace.allowance_generation,
+                    self.ready_count,
+                );
+        }
+        result
+    }
+
     fn holds(&self, fence: &ReleaseFence, now_ms: u64) -> bool {
         // Fail closed: a read admitted under a ticket or a workspace needs a ready feed. A
         // value the ready feed never sent is one the reader's admission already required, so
@@ -136,21 +230,22 @@ impl CurrentAuthority {
                 && !self.removed_keys.contains(&binding.kid)
                 && self
                     .organization_revision
-                    .is_none_or(|current| current <= floors.organization_revision)
+                    .as_ref()
+                    .is_none_or(|current| current.counter <= floors.organization_revision)
                 && self
                     .person_revisions
                     .get(&fence.person_id)
-                    .is_none_or(|current| *current <= floors.person_revision)
+                    .is_none_or(|current| current.counter <= floors.person_revision)
         });
         ticket_holds
             && fence.workspaces.iter().all(|workspace| {
                 self.workspace_auth_epochs
                     .get(&(fence.person_id.clone(), workspace.workspace_id.clone()))
-                    .is_none_or(|current| *current <= workspace.workspace_auth_epoch)
+                    .is_none_or(|current| current.counter <= workspace.workspace_auth_epoch)
                     && self
                         .allowance_generations
                         .get(&workspace.workspace_id)
-                        .is_none_or(|current| *current <= workspace.allowance_generation)
+                        .is_none_or(|current| current.counter <= workspace.allowance_generation)
             })
     }
 }
@@ -162,6 +257,7 @@ pub struct RevocationGate {
     clock: Arc<dyn RuntimeClock>,
     /// Counts every advance, so a waiting follow re-checks its own fence.
     advanced: watch::Sender<u64>,
+    ready: watch::Sender<()>,
     #[cfg(feature = "test-support")]
     release_hold: crate::release_hold::ReleaseHold,
     #[cfg(feature = "test-support")]
@@ -178,6 +274,7 @@ impl RevocationGate {
             current: RwLock::default(),
             clock,
             advanced: watch::channel(0).0,
+            ready: watch::channel(()).0,
             #[cfg(feature = "test-support")]
             release_hold: crate::release_hold::ReleaseHold::default(),
             #[cfg(feature = "test-support")]
@@ -206,8 +303,7 @@ impl RevocationGate {
         )
     }
 
-    /// The feed session ready now, if one is. A prompt queued in an earlier Router run is
-    /// checked at effect under this session, against the values it has synced (D35, R70).
+    /// The current feed session, if ready.
     #[must_use]
     pub fn ready_epoch(&self) -> Option<TicketAuthoritySyncId> {
         match &self
@@ -368,70 +464,157 @@ impl RevocationGate {
     /// session, and reads under workspaces, may be released again at the values it carried. A
     /// read admitted under an earlier session stays cut; its reader is admitted again.
     pub fn authority_ready(&self, epoch: TicketAuthoritySyncId) {
-        self.advance(|current| current.feed = AuthorityFeed::Ready { epoch });
+        self.advance(|current| {
+            current.feed = AuthorityFeed::Ready { epoch };
+            current.ready_count = current.ready_count.wrapping_add(1);
+        });
+        self.ready.send_replace(());
     }
 
-    /// A ticket signing key was retired or emergency-revoked: every read under a ticket it
+    /// A ready snapshot wakes queues waiting for a complete view of their sender.
+    #[must_use]
+    pub fn ready_changes(&self) -> watch::Receiver<()> {
+        self.ready.subscribe()
+    }
+
+    /// A wake for an earlier snapshot must not release a newly parked queue.
+    #[must_use]
+    pub fn ready_since(&self, ready_count: u64) -> bool {
+        let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
+        current.ready_count != ready_count && matches!(current.feed, AuthorityFeed::Ready { .. })
+    }
+
+    /// Recheck the original grant independently of ticket lifetime and feed session.
+    #[must_use]
+    pub fn waiting_permission(&self, authority: &QueuedAuthority) -> WaitingPermission {
+        self.current
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .waiting_permission(authority)
+    }
+
+    pub fn ticket_key_published(&self, kid: TicketSigningKeyId) {
+        self.advance(|current| {
+            current.published_keys.insert(kid);
+        });
+    }
+
+    /// Ordinary retirement cuts live tickets but preserves accepted work. A
+    /// revocation always wins, including one seen before a replayed retirement.
+    pub fn ticket_key_retired(&self, kid: &TicketSigningKeyId) {
+        self.advance(|current| {
+            if current.removed_keys.insert(kid.clone()) {
+                current.retired_keys.insert(kid.clone());
+            }
+        });
+    }
+
+    /// A ticket signing key was emergency-revoked: every read under a ticket it
     /// signed is cut, at once and for good.
     pub fn ticket_key_removed(&self, kid: &TicketSigningKeyId) {
         self.advance(|current| {
             current.removed_keys.insert(kid.clone());
+            current.retired_keys.remove(kid);
         });
     }
 
     /// The feed's link was lost or it must resync: every read under a ticket or a workspace is
     /// cut until it is ready again. Values already applied stay, and only move forward.
     pub fn authority_lost(&self) {
-        self.advance(|current| current.feed = AuthorityFeed::Unavailable);
-    }
-
-    /// The organization's revision moved on: every ticket issued under an older one is revoked.
-    pub fn advance_organization_revision(&self, revision: i64) {
         self.advance(|current| {
-            current.organization_revision = Some(
-                current
-                    .organization_revision
-                    .map_or(revision, |old| old.max(revision)),
-            );
+            current.feed = AuthorityFeed::Unavailable;
+            current.published_keys.clear();
+            // Retain the high water marks for live fences, but require fresh
+            // evidence for each permission in the next snapshot.
+            if let Some(floor) = &mut current.organization_revision {
+                floor.permits = None;
+            }
+            for floor in current.person_revisions.values_mut() {
+                floor.permits = None;
+            }
+            for floor in current.workspace_auth_epochs.values_mut() {
+                floor.permits = None;
+            }
+            for floor in current.allowance_generations.values_mut() {
+                floor.permits = None;
+            }
         });
     }
 
-    /// The person's revision moved on: every ticket of theirs issued under an older one is
-    /// revoked, for every workspace it grants.
-    pub fn advance_person_revision(&self, person_id: &PersonId, revision: i64) {
+    pub fn advance_organization_revision(&self, revision: i64) {
+        self.record_organization(revision, None);
+    }
+
+    pub fn record_organization(&self, revision: i64, admits: Option<bool>) {
         self.advance(|current| {
-            let entry = current
+            current
+                .organization_revision
+                .get_or_insert(Floor {
+                    counter: revision,
+                    permits: admits,
+                })
+                .record(revision, admits)
+        });
+    }
+
+    pub fn advance_person_revision(&self, person_id: &PersonId, revision: i64) {
+        self.record_person(person_id, revision, None);
+    }
+
+    pub fn record_person(&self, person_id: &PersonId, revision: i64, admits: Option<bool>) {
+        self.advance(|current| {
+            current
                 .person_revisions
                 .entry(person_id.clone())
-                .or_insert(revision);
-            *entry = (*entry).max(revision);
+                .or_insert(Floor {
+                    counter: revision,
+                    permits: admits,
+                })
+                .record(revision, admits)
         });
     }
 
-    /// The person's standing in one workspace moved on: only that workspace is revoked.
     pub fn advance_workspace_auth_epoch(
         &self,
         person_id: &PersonId,
         workspace_id: &WorkspaceId,
         epoch: u64,
     ) {
+        self.record_membership(person_id, workspace_id, epoch, None);
+    }
+
+    pub fn record_membership(
+        &self,
+        person_id: &PersonId,
+        workspace_id: &WorkspaceId,
+        epoch: u64,
+        reads_sessions: Option<bool>,
+    ) {
         self.advance(|current| {
-            let entry = current
+            current
                 .workspace_auth_epochs
                 .entry((person_id.clone(), workspace_id.clone()))
-                .or_insert(epoch);
-            *entry = (*entry).max(epoch);
+                .or_default()
+                .record(epoch, reads_sessions)
         });
     }
 
-    /// This machine's allowance in one workspace moved on: only that workspace is revoked.
     pub fn advance_allowance_generation(&self, workspace_id: &WorkspaceId, generation: u64) {
+        self.record_allowance(workspace_id, generation, None);
+    }
+
+    pub fn record_allowance(
+        &self,
+        workspace_id: &WorkspaceId,
+        generation: u64,
+        active: Option<bool>,
+    ) {
         self.advance(|current| {
-            let entry = current
+            current
                 .allowance_generations
                 .entry(workspace_id.clone())
-                .or_insert(generation);
-            *entry = (*entry).max(generation);
+                .or_default()
+                .record(generation, active)
         });
     }
 

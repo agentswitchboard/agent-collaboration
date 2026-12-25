@@ -161,11 +161,19 @@ async fn watch_recording(
     writer: Arc<SessionLogWriter>,
     shutdown: CancellationToken,
 ) {
+    let mut ready = service.core.gate.ready_changes();
+    // A reconnect can precede the listener's first poll. Each waiting
+    // owner remembers which ready snapshot it already checked.
+    ready.mark_changed();
     loop {
-        let sessions = tokio::select! {
+        let (sessions, reconnect) = tokio::select! {
             biased;
             () = shutdown.cancelled() => return,
-            ready = writer.recording_wakes() => ready,
+            changed = ready.changed() => {
+                if changed.is_err() { return; }
+                (service.core.every_owner().into_iter().map(|(key, _)| key).collect(), true)
+            }
+            sessions = writer.recording_wakes() => (sessions, false),
         };
         for session in sessions {
             let owner = service.core.owner(&session);
@@ -174,7 +182,9 @@ async fn watch_recording(
                 () = shutdown.cancelled() => return,
                 state = owner.lock() => state,
             };
-            if writer.take_recording_wake(&session) {
+            if (reconnect && state.authority_wait.is_some())
+                || (!reconnect && writer.take_recording_wake(&session))
+            {
                 service.dispatch_waiting_locked(&mut state, &session).await;
             }
         }

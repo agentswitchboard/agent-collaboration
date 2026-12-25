@@ -69,12 +69,13 @@ impl WaitingPrompts {
 const WAITING_ROWS: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, \
     events.event_number, events.format_version, events.encoding, events.event_kind, \
     events.request_id AS event_request_id, events.body, \
-    length(CAST(events.body AS BLOB)) AS stored_bytes \
+    COALESCE(length(CAST(events.body AS BLOB)), 0) AS stored_bytes \
     FROM session_waiting_prompts AS waiting \
-    JOIN session_events AS events ON events.event_id = waiting.queued_event_id";
+    LEFT JOIN session_events AS events ON events.event_id = waiting.queued_event_id";
 
 /// A damaged event may have referred to a much larger paste. Its stored
-/// byte length is the fallback charge, not an upper bound on that paste.
+/// byte length is the fallback charge. A missing event still costs a slot
+/// but has no stored bytes to charge.
 fn stored_event_bytes(row: &SqliteRow) -> Result<usize, SessionLogStoreError> {
     usize::try_from(
         row.try_get::<i64, _>("stored_bytes")

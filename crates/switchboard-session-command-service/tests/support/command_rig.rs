@@ -186,6 +186,7 @@ pub struct Rig {
     pub writer: Arc<SessionLogWriter>,
     pub clock: Arc<ManualClock>,
     pub gate: Arc<RevocationGate>,
+    pub feed: Arc<switchboard_ticket_authority::TicketAuthorityGate>,
     pub directory: Arc<MapDirectory>,
     pub agent: Arc<MadeUpAgent>,
     pub central: Arc<StandInCentral>,
@@ -274,7 +275,11 @@ impl Rig {
         let gate = Arc::new(RevocationGate::new(
             Arc::clone(&parts.clock) as Arc<dyn RuntimeClock>
         ));
-        gate.authority_ready(fixture_feed_epoch());
+        let feed = Arc::new(switchboard_ticket_authority::TicketAuthorityGate::new(
+            gate.clone(),
+            parts.clock.clone(),
+        ));
+        super::authority_feed::sync(&feed, super::authority_feed::snapshot(fixture_feed_epoch()));
         let run_id: RouterRunId = run.parse().expect("run");
         let service = SessionCommandService::new(CommandServiceParts {
             writer: Arc::clone(&writer),
@@ -292,6 +297,7 @@ impl Rig {
             writer,
             clock: parts.clock,
             gate,
+            feed,
             directory: parts.directory,
             agent: parts.agent,
             central: parts.central,

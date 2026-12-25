@@ -304,14 +304,6 @@ impl HostSessionCommandAdapter {
 }
 
 impl CommandAgentPort for HostSessionCommandAdapter {
-    fn turn_ending(&self, session: &SessionLogKey, turn: &TurnId) -> Option<TurnEnding> {
-        let ended = self
-            .supervisor
-            .owner_session_snapshot(&provider_session(session)?)?
-            .last_live_turn?;
-        (ended.turn == owner_turn(turn)?).then(|| ending_of(&ended))
-    }
-
     fn live_state<'call>(
         &'call self,
         session: &'call SessionLogKey,
@@ -328,6 +320,10 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                 return None;
             }
             Some(AgentLiveState {
+                last_ended: snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.last_live_turn.as_ref())
+                    .and_then(|ended| Some((command_turn(ended.turn)?, ending_of(ended)))),
                 loaded: snapshot.as_ref().is_some_and(|snapshot| {
                     matches!(snapshot.lifecycle, SessionLifecycle::Live { .. })
                 }),

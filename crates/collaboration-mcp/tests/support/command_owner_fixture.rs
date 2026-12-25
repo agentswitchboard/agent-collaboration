@@ -29,6 +29,7 @@ impl CommandAgentPort for AgentWithRunningTurn {
     ) -> PortCall<'call, Option<AgentLiveState>> {
         Box::pin(async {
             Some(AgentLiveState {
+                last_ended: None,
                 loaded: true,
                 turn: AgentTurn::Running("turn-running".parse::<TurnId>().ok()?),
                 capabilities: AgentCapabilities::default(),

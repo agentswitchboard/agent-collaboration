@@ -143,7 +143,7 @@ async fn the_log_requires_a_claim_and_the_original_queued_receipt_and_place() {
 }
 
 #[tokio::test]
-async fn a_hand_back_keeps_the_original_authority_fence() {
+async fn a_hand_back_rechecks_the_sender_across_a_new_feed() {
     let probe = Arc::new(TurnAtClaim::default());
     let rig = Rig::open_with_steps(probe.clone()).await;
     let session = rig.add_session("fence", Some(&workspace(1))).await;
@@ -159,7 +159,11 @@ async fn a_hand_back_keeps_the_original_authority_fence() {
             .expect("new epoch"),
     );
     rig.service.dispatch_waiting(&session.key).await;
-    assert_eq!(rig.agent.call_count(), 0);
+    assert_eq!(
+        rig.agent.prompt_for(&id).expect("placed once").text,
+        "original"
+    );
+    assert_eq!(rig.agent.prompt_calls_for(&id), 1);
     assert_eq!(
         rig.writer
             .receipt(&session.key, id.as_str())
@@ -167,7 +171,7 @@ async fn a_hand_back_keeps_the_original_authority_fence() {
             .expect("read")
             .expect("receipt")
             .refusal,
-        Some(Code::PermissionWithdrawn)
+        None
     );
 }
 

@@ -399,3 +399,134 @@ async fn a_failed_receipt_read_resumes_after_the_sessions_next_save() {
     assert_eq!(rig.agent.prompt_for(&first).expect("sent").text, "first");
     assert!(rig.waiting(&session).await.is_empty());
 }
+
+struct FailedRecording {
+    reached: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    resume: Mutex<mpsc::Receiver<()>>,
+}
+
+impl switchboard_session_command_service::CommandStepProbe for FailedRecording {
+    fn reached(&self, step: switchboard_session_command_service::CommandStep) {
+        if step == switchboard_session_command_service::CommandStep::QueueRecordingFailed
+            && let Some(signal) = self.reached.lock().expect("signal").take()
+        {
+            let _ = signal.send(());
+            let _ = self.resume.lock().expect("resume").recv();
+        }
+    }
+}
+
+async fn recovery_before_return(fail: &'static str, repair: &'static str, stopping: bool) {
+    let (signal, failed) = tokio::sync::oneshot::channel();
+    let (release, resume) = mpsc::channel();
+    let rig = Rig::open_with_steps(Arc::new(FailedRecording {
+        reached: Mutex::new(Some(signal)),
+        resume: Mutex::new(resume),
+    }))
+    .await;
+    let session = rig.add_session("early-repair", Some(&workspace(1))).await;
+    rig.agent.begin_turn(turn("busy"));
+    let id = enqueue(&rig, &session, "preserve").await;
+    if stopping {
+        stop(&rig, &session).await;
+    }
+    super::alter_log(&rig, fail).await;
+    let service = rig.service.clone();
+    let key = session.key.clone();
+    let ended = rig.agent.end_turn().expect("turn");
+    let mut pass = tokio::spawn(async move { service.turn_ended(&key, &ended).await });
+    tokio::select! {
+        result = &mut pass => panic!("pass missed fault {result:?}"),
+        signal = failed => signal.expect("failure observed"),
+    }
+    super::alter_log(&rig, repair).await;
+    save_title(&rig, &session)
+        .await
+        .expect("recording already restored");
+    release.send(()).expect("release");
+    pass.await.expect("owner returned");
+    assert_eq!(
+        pending_wakes(&rig).await,
+        std::slice::from_ref(&session.key)
+    );
+    let watches = Watches::start(&rig);
+    for _ in 0..1000 {
+        if rig
+            .waiting(&session)
+            .await
+            .iter()
+            .all(|entry| entry.state == WaitingState::Paused)
+        {
+            break;
+        }
+    }
+    watches.close().await;
+    let remaining = rig.waiting(&session).await;
+    assert_eq!(rig.agent.prompt_calls_for(&id), usize::from(!stopping));
+    if stopping {
+        assert!(
+            matches!(remaining.as_slice(), [entry] if entry.state == WaitingState::Paused && entry.version == 2)
+        );
+    } else {
+        assert!(remaining.is_empty());
+        assert_eq!(
+            rig.agent.prompt_for(&id).expect("delivery").text,
+            "preserve"
+        );
+    }
+    assert!(pending_wakes(&rig).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn early_recovery_wakes_a_failed_claim() {
+    recovery_before_return(super::FAIL_CLAIM, super::REPAIR_CLAIM, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn early_recovery_wakes_an_owed_pause() {
+    recovery_before_return(super::FAIL_PAUSE, super::REPAIR_PAUSE, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn early_recovery_wakes_a_failed_list_read() {
+    recovery_before_return(
+        "ALTER TABLE session_waiting_prompts RENAME COLUMN queue_order TO hidden_order",
+        "ALTER TABLE session_waiting_prompts RENAME COLUMN hidden_order TO queue_order",
+        false,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn recording_wake_before_outside_stop_event_parks_the_queue() {
+    let rig = Rig::open().await;
+    let session = rig.add_session("wake-first", Some(&workspace(1))).await;
+    rig.agent.begin_turn(turn("outside"));
+    let id = enqueue(&rig, &session, "wait").await;
+    fall_behind(&rig, &session).await;
+    rig.service.dispatch_waiting(&session.key).await;
+    rig.agent.begin_external_stop();
+    let ended = rig.agent.end_turn().expect("outside");
+    save_title(&rig, &session).await.expect("repaired");
+    assert_eq!(
+        pending_wakes(&rig).await,
+        std::slice::from_ref(&session.key)
+    );
+    let watches = Watches::start(&rig);
+    for _ in 0..1000 {
+        if rig
+            .waiting(&session)
+            .await
+            .iter()
+            .all(|entry| entry.state == WaitingState::Paused)
+        {
+            break;
+        }
+    }
+    watches.close().await;
+    let held = rig.waiting(&session).await;
+    assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+    assert!(matches!(held.as_slice(), [e] if e.state == WaitingState::Paused && e.version == 2));
+    rig.service.turn_ended(&session.key, &ended).await;
+    assert_eq!(rig.waiting(&session).await, held);
+}

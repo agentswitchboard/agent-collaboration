@@ -40,7 +40,7 @@ enum Race {
     /// A turn end ran the model's FIFO head while two or more entries could run.
     QueuedDispatchedFifo,
     ParkedAfterInterrupt,
-    /// A withdrawn sender's waiting prompt refused at effect, never handed to the agent.
+    /// A withdrawn sender's waiting prompt held at effect, never handed to the agent.
     WithdrawnNotDelivered,
     OutOfOrderRefused,
     /// A delete naming an entry that had left the queue for the agent.
@@ -554,7 +554,7 @@ impl Schedule {
     }
 
     /// The agent was handed exactly the model's pick since `calls_before`, and each withdrawn
-    /// entry the model refused was refused at effect and never handed on.
+    /// entry the model held was paused at effect and never handed on.
     async fn assert_dispatch(
         &self,
         dispatch: &Dispatch,
@@ -577,20 +577,20 @@ impl Schedule {
             dispatch.started.iter().cloned().collect::<Vec<_>>(),
             "the waiting prompt that runs is the model's FIFO head (R66)"
         );
-        for refused in &dispatch.refused {
+        for held in &dispatch.held {
             let receipt = self
                 .rig
                 .writer
-                .receipt(&self.session.key, refused.as_str())
+                .receipt(&self.session.key, held.as_str())
                 .await
                 .expect("receipt")
-                .expect("the refused entry is on record");
+                .expect("the held entry is on record");
             assert_eq!(
-                receipt.refusal,
-                Some(CommandRefusalCode::PermissionWithdrawn),
-                "R70: refused at effect"
+                receipt.state,
+                switchboard_session_payloads::CommandReceiptState::Paused,
+                "R70: paused at effect"
             );
-            assert_eq!(self.rig.agent.prompt_calls_for(refused), 0);
+            assert_eq!(self.rig.agent.prompt_calls_for(held), 0);
             reach.hit(Race::WithdrawnNotDelivered);
         }
     }
