@@ -1,216 +1,41 @@
 //! Proves Central cryptographically binds remote-create `Created` replies to the
 //! exact session committed under the single-use `CentralGrant` (H3).
 
-use std::{
-    future::Future,
-    pin::Pin,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+use crate::{
+    OrganizationLinkDispatcher,
+    composition_test_store::{
+        ATTACHMENT_EXPIRES_MS, CompositionStore, CountingIds, FixedClock, OWNER, organization,
     },
 };
-
 use central_link_protocol::{
-    CentralCall, CentralCallReply, CentralLinkRpc, MacCallAddress, MacCallDeliveryKey,
-    TypedCallResult,
-    approval_rpc::ApprovalHolderTarget,
+    CentralCall, CentralCallReply, CentralLinkRpc, TypedCallResult,
     session_create_rpc::{
-        CreateRemoteSessionRefusal, CreateRemoteSessionRequest, CreateSessionTarget,
-        ExecuteCreateSession, ExecuteCreateSessionReply, RemoteCreateCreator,
-        RemoteProviderEndpoint, RemoteSessionAccess,
+        CreateRemoteSessionRefusal, CreateRemoteSessionRequest, ExecuteCreateSession,
+        ExecuteCreateSessionReply, RemoteCreateCreator, RemoteSessionAccess,
     },
     session_lifecycle_rpc::RegisterFleetSessionRpc,
 };
 use central_storage::StoreFailure;
 use collaboration_central_core::{
-    CentralLinkDispatcher, LinkCallCompletion, OwnerCreateAuthority, PersonCreateSessionOutcome,
-    RemoteCreateExecuteFuture, RemoteCreateLookupFuture, RemoteCreateMacTransport,
-    TypedCallCarrier, ValidatedMachineConnection,
+    CentralLinkDispatcher, OwnerCreateAuthority, PersonCreateSessionOutcome,
+    RemoteCreateMacTransport, TypedCallCarrier, ValidatedMachineConnection,
 };
-use fleet_approvals::CommittedApprovalNotice;
 use fleet_identity_protocol::{
-    EnrollmentId, HarnessKind, OrganizationId, RegisterFleetSession, RegisterFleetSessionReply,
-    RegisterMode, SessionCreator, SessionKind,
+    EnrollmentId, HarnessKind, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode,
+    SessionCreator, SessionKind,
 };
-use fleet_rpc::{CallFailure, Envelope};
-use workspace_ids::{
-    ApprovalRequestId, CentralSessionId, MachineId, SessionId, SessionRef, WorkspaceId,
-};
-
-use crate::{
-    ApprovalAlarmPublication, ApprovalDeliveryTransport, ApprovalTransactionFailure,
-    ApprovalTransactionFuture, CommittedApprovalApply, OrganizationApprovalTransactions,
-    OrganizationLinkDispatcher, OrganizationSessionTransactions, SessionApplyFailure,
-    SessionApplyFuture, SessionApplyResult, SessionApplySuccess, SessionEntropyUnavailable,
-    approval_delivery::{ApprovalMacCall, SelectedApprovalSocket},
-    composition_test_store::{
-        ATTACHMENT_EXPIRES_MS, CompositionStore, CountingIds, FixedClock, OWNER, TestLoan,
-        organization,
-    },
-};
+use fleet_rpc::Envelope;
+use std::sync::{Arc, Mutex, atomic::Ordering};
+use workspace_ids::{CentralSessionId, MachineId, SessionId, SessionRef, WorkspaceId};
 
 const WORKSPACE_ID: &str = "019ac19f-aa00-7000-8000-00000000a1f0";
 
-#[derive(Clone)]
-struct StoreTx {
-    store: Arc<CompositionStore>,
-    answer_lost: Arc<AtomicBool>,
-}
-
-impl StoreTx {
-    fn new(store: Arc<CompositionStore>) -> Self {
-        Self {
-            store,
-            answer_lost: Arc::default(),
-        }
-    }
-}
-
-impl OrganizationSessionTransactions for StoreTx {
-    type Transaction<'connection> = TestLoan;
-
-    fn apply(
-        &self,
-        _admitted_organization: OrganizationId,
-        dispatch: impl for<'loan, 'connection> FnOnce(
-            &'loan mut Self::Transaction<'connection>,
-        ) -> SessionApplyFuture<'loan>
-        + Send
-        + 'static,
-    ) -> impl Future<Output = SessionApplyResult> + Send {
-        let store = Arc::clone(&self.store);
-        let answer_lost = Arc::clone(&self.answer_lost);
-        async move {
-            let mut loan = store.loan().await;
-            let result = dispatch(&mut loan).await;
-            if answer_lost.swap(false, Ordering::SeqCst) {
-                // Drop the uncommitted loan only after a successful registration
-                // has staged its grant. The dispatcher cannot know the outcome.
-                assert!(matches!(&result, Ok(SessionApplySuccess::Answered(reply))
-                    if matches!(reply.as_ref(), CentralCallReply::RegisterFleetSession(envelope)
-                        if matches!(envelope.body, RegisterFleetSessionReply::Registered { .. }))));
-                return Err(SessionApplyFailure::Store(StoreFailure::AnswerLost));
-            }
-            if result.is_ok() {
-                loan.commit().await;
-            }
-            result
-        }
-    }
-}
-
-impl OrganizationApprovalTransactions for StoreTx {
-    type Transaction<'connection> = TestLoan;
-
-    fn apply_approval<Output: Send + 'static>(
-        &self,
-        _organization: OrganizationId,
-        _alarm: ApprovalAlarmPublication,
-        apply: impl for<'loan, 'connection> FnOnce(
-            &'loan mut Self::Transaction<'connection>,
-        ) -> ApprovalTransactionFuture<'loan, Output>
-        + Send
-        + 'static,
-    ) -> impl Future<Output = Result<CommittedApprovalApply<Output>, ApprovalTransactionFailure>> + Send
-    {
-        let store = Arc::clone(&self.store);
-        async move {
-            let mut loan = store.loan().await;
-            let output = apply(&mut loan)
-                .await
-                .map_err(ApprovalTransactionFailure::RolledBack)?;
-            loan.commit().await;
-            Ok(CommittedApprovalApply {
-                output,
-                publication_failure: None,
-            })
-        }
-    }
-}
-
-struct DummyApprovalTransport;
-
-impl ApprovalDeliveryTransport for DummyApprovalTransport {
-    fn offer_notice(
-        &self,
-        _notice: CommittedApprovalNotice,
-    ) -> Pin<Box<dyn Future<Output = Result<ApprovalMacCall<()>, CallFailure>> + Send + 'static>>
-    {
-        Box::pin(async { Err(CallFailure::NeverReached) })
-    }
-
-    fn select(
-        &self,
-        _target: ApprovalHolderTarget,
-        _request_id: ApprovalRequestId,
-    ) -> Pin<
-        Box<
-            dyn Future<Output = Result<ApprovalMacCall<SelectedApprovalSocket>, CallFailure>>
-                + Send
-                + 'static,
-        >,
-    > {
-        Box::pin(async { Err(CallFailure::NeverReached) })
-    }
-
-    fn reclaim_mac_call(
-        &self,
-        _address: MacCallAddress,
-        _item: MacCallDeliveryKey,
-    ) -> LinkCallCompletion {
-        Box::pin(async {})
-    }
-}
-
-fn fill_secret(bytes: &mut [u8; 32]) -> Result<(), SessionEntropyUnavailable> {
-    static NEXT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
-    let seed = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    bytes.fill(seed);
-    Ok(())
-}
-
-type ScriptedCreateFn = Box<
-    dyn Fn(CreateSessionTarget, ExecuteCreateSession) -> RemoteCreateExecuteFuture<'static>
-        + Send
-        + Sync,
->;
-
-struct ScriptedRemoteCreateTransport {
-    enrollment: EnrollmentId,
-    on_execute: Mutex<Option<ScriptedCreateFn>>,
-}
-
-impl RemoteCreateMacTransport for ScriptedRemoteCreateTransport {
-    fn target_enrollment_for_create<'call>(
-        &'call self,
-        _organization_id: &'call OrganizationId,
-        _target_machine_id: &'call MachineId,
-    ) -> RemoteCreateLookupFuture<'call> {
-        let enrollment = self.enrollment.clone();
-        Box::pin(async move { Ok(enrollment) })
-    }
-
-    fn execute_create_session<'call>(
-        &'call self,
-        target: CreateSessionTarget,
-        request: ExecuteCreateSession,
-    ) -> RemoteCreateExecuteFuture<'call> {
-        let callback = self
-            .on_execute
-            .lock()
-            .unwrap()
-            .take()
-            .expect("scripted execute callback");
-        callback(target, request)
-    }
-}
-
-fn fixture_provider_endpoint() -> RemoteProviderEndpoint {
-    RemoteProviderEndpoint {
-        service_id: "019a0000-0000-7000-8000-00000000b101".to_owned(),
-        endpoint_id: "claude-local".to_owned(),
-    }
-}
+#[path = "session_create_transport_fixture.rs"]
+mod transport_fixture;
+use transport_fixture::{
+    DummyApprovalTransport, ScriptedRemoteCreateTransport, StoreTx, fill_secret,
+    fixture_provider_endpoint,
+};
 
 fn owner_create_request(op_id: &str, target_machine_id: MachineId) -> CreateRemoteSessionRequest {
     CreateRemoteSessionRequest {
@@ -314,6 +139,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
             Arc::new(FixedClock(2_000)),
             Arc::new(CountingIds::default()),
             fill_secret,
+            Arc::new(|_| {}),
         )
         .with_remote_create_transport(Arc::clone(&transport) as Arc<dyn RemoteCreateMacTransport>),
     );
@@ -572,6 +398,7 @@ async fn d136_reenrollment_between_owner_check_and_lookup_never_dispatches() {
         Arc::new(FixedClock(2_000)),
         Arc::new(CountingIds::default()),
         fill_secret,
+        Arc::new(|_| {}),
     )
     .with_remote_create_transport(Arc::new(ScriptedRemoteCreateTransport {
         enrollment: other,
@@ -620,6 +447,7 @@ async fn answer_lost_on_grant_registration_keeps_grant_fenced_against_second_cla
             Arc::new(FixedClock(2_000)),
             Arc::new(CountingIds::default()),
             fill_secret,
+            Arc::new(|_| {}),
         )
         .with_remote_create_transport(transport.clone()),
     );

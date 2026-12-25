@@ -16,6 +16,10 @@ use fleet_rpc::Envelope;
 use hegel::generators as gs;
 use workspace_ids::{MachineId, SessionId, SessionRef};
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "person_session_refill_test.rs"]
+mod refill;
+
 const ORGANIZATION: &str = "019ac19f-aa00-7000-8000-0000000000aa";
 const CORRELATION: &str = "019ac19f-aa00-7000-8000-0000000000cc";
 

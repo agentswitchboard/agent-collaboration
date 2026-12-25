@@ -416,6 +416,50 @@ async fn tokio_portable_session_post_issuance_standing_changes() -> Result<()> {
     outcome
 }
 
+#[tokio::test]
+async fn tokio_unreadable_session_lists() -> Result<()> {
+    use collaboration_central_conformance::portable_session_scenarios::person_session_list::unreadable_session_lists::{check_skip_reports, run_unreadable_session_lists};
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("session-list.log");
+    let _capture = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(std::fs::File::create(&path)?)
+            .finish(),
+    );
+    let fixture = TokioPortableFixture::start().await?;
+    let outcome = run_unreadable_session_lists(&fixture).await;
+    fixture.close().await?;
+    let lines: Vec<_> = std::fs::read_to_string(path)?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    check_skip_reports(&lines, &outcome?)
+}
+
+#[tokio::test]
+async fn tokio_damaged_custom_session_is_skipped() -> Result<()> {
+    use collaboration_central_conformance::portable_session_scenarios::person_session_list::unreadable_session_lists::{check_damaged_custom_session_report, run_damaged_custom_session};
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("session-list.log");
+    let _capture = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(std::fs::File::create(&path)?)
+            .finish(),
+    );
+    let fixture = TokioPortableFixture::start().await?;
+    let outcome = run_damaged_custom_session(&fixture).await;
+    fixture.close().await?;
+    let lines: Vec<_> = std::fs::read_to_string(path)?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    check_damaged_custom_session_report(&lines, &outcome?)
+}
+
 /// `sessions/DEL-22` V21 on Tokio.
 #[tokio::test]
 async fn tokio_person_session_list_parity_and_revocation() -> Result<()> {

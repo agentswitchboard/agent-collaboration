@@ -287,6 +287,24 @@ impl RegistrationFixture {
         endpoint: &str,
         corrupt: bool,
     ) {
+        self.save_fixture_credential(
+            registrar,
+            ("lead", PARENT_ID),
+            enrollment,
+            endpoint,
+            corrupt,
+        )
+        .await;
+    }
+
+    pub(super) async fn save_fixture_credential(
+        &self,
+        registrar: &ProviderSessionRegistration,
+        (agent, central): (&str, &str),
+        enrollment: Option<&str>,
+        endpoint: &str,
+        corrupt: bool,
+    ) {
         let enrollment = enrollment.unwrap_or(self.attachment.enrollment_id.as_str());
         let mut sealed = SessionSecretSealer::load(&self.custody)
             .await
@@ -295,8 +313,8 @@ impl RegistrationFixture {
                 &SessionSecretContext::new(
                     self.attachment.machine_id.as_str(),
                     enrollment,
-                    "lead",
-                    PARENT_ID,
+                    agent,
+                    central,
                 )
                 .unwrap(),
                 &SecretText::copy_from(parent_secret().expose_secret()).unwrap(),
@@ -306,7 +324,7 @@ impl RegistrationFixture {
             *sealed.last_mut().unwrap() ^= 1;
         }
         let write = SessionCredentialWrite::new(
-            PARENT_ID.parse().unwrap(),
+            central.parse().unwrap(),
             self.attachment.machine_id.clone(),
             self.attachment.organization_id.as_str().to_owned(),
             enrollment.to_owned(),
@@ -314,7 +332,7 @@ impl RegistrationFixture {
             StoredCredentialHarness::Claude,
             SERVICE_ID.to_owned(),
             endpoint.to_owned(),
-            "lead".parse().unwrap(),
+            agent.parse().unwrap(),
             sealed,
         )
         .unwrap();

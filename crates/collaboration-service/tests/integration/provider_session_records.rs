@@ -427,10 +427,199 @@ async fn invalid_stored_resume_inputs_are_rejected() -> TestResult {
             by_target,
             Err(ProviderOperationStoreError::InvalidRecord)
         ));
+        ensure!(listed?.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn mixed_inventory_reports_only_the_unreadable_sessions_once() -> TestResult {
+    use tracing::instrument::WithSubscriber as _;
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("provider-operations.sqlite");
+    let mut store = ProviderOperationStore::open(&path).await?;
+    let endpoint = session_ref("claude-local", "older")?.endpoint;
+    for (id, updated) in [
+        ("older", 1),
+        ("damaged", 3),
+        ("incomplete", 4),
+        ("newer", 2),
+    ] {
+        let target = session_ref("claude-local", id)?;
+        store
+            .record_session(&record_with_resume(
+                root.path(),
+                &target,
+                Default::default(),
+                updated,
+            )?)
+            .await?;
+    }
+    let mut db = SqliteConnection::connect(&format!("sqlite:{}", path.display())).await?;
+    sqlx::query("UPDATE provider_session_records SET work_roots_json='malformed' WHERE target_session_id='damaged'")
+        .execute(&mut db).await?;
+    let attachment = switchboard_session_store_contracts::ProviderRegistrationAttachment {
+        machine_id: "019abcde-f001-7a23-8b45-6789abcdef21".parse()?,
+        organization_id: "019abcde-f001-7a23-8b45-6789abcdef22"
+            .to_owned()
+            .try_into()?,
+        enrollment_id: "019abcde-f001-7a23-8b45-6789abcdef23"
+            .to_owned()
+            .try_into()?,
+        workspace_id: "019abcde-f001-7a23-8b45-6789abcdef24".parse()?,
+    };
+    sqlx::query("UPDATE provider_session_records SET registration_phase='registered',registration_attachment_json=? WHERE target_session_id='incomplete'")
+        .bind(serde_json::to_string(&attachment)?).execute(&mut db).await?;
+    db.close().await?;
+
+    let log = root.path().join("inventory.log");
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::ERROR)
+        .with_writer(std::fs::File::create(&log)?)
+        .finish();
+    let listed = store
+        .list_sessions(&endpoint)
+        .with_subscriber(subscriber)
+        .await?;
+    let ids: Vec<_> = listed
+        .into_iter()
+        .map(|row| String::from(row.target.session_id))
+        .collect();
+    ensure_eq!(ids, ["newer", "older"]);
+    let output = std::fs::read_to_string(log)?;
+    ensure_eq!(output.lines().count(), 1);
+    for field in ["claude-local", "count=2", "incomplete", "damaged"] {
+        ensure!(output.contains(field));
+    }
+    ensure!(!output.contains("malformed"));
+    for id in ["incomplete", "damaged"] {
+        let target = session_ref("claude-local", id)?;
         ensure!(matches!(
-            listed,
+            store.session_record(&target).await,
             Err(ProviderOperationStoreError::InvalidRecord)
         ));
     }
+    store.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn custom_inventory_and_startup_skip_only_the_launch_with_a_missing_name() -> TestResult {
+    use switchboard_session_store_contracts::{
+        ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+        ProviderSessionBinding, StoredHarness, StoredSessionKind,
+    };
+    use tracing::instrument::WithSubscriber as _;
+
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("provider-operations.sqlite");
+    let mut store = ProviderOperationStore::open(&path).await?;
+    let attachment = ProviderRegistrationAttachment {
+        machine_id: "019abcde-f001-7a23-8b45-6789abcdef21".parse()?,
+        organization_id: "019abcde-f001-7a23-8b45-6789abcdef22"
+            .to_owned()
+            .try_into()?,
+        enrollment_id: "019abcde-f001-7a23-8b45-6789abcdef23"
+            .to_owned()
+            .try_into()?,
+        workspace_id: "019abcde-f001-7a23-8b45-6789abcdef24".parse()?,
+    };
+    let launch = ProviderRegistrationLaunch {
+        agent_program: StoredHarness::Custom {
+            id: "atlas".parse()?,
+            name: "Claude".parse()?,
+        },
+        session_kind: StoredSessionKind::Ordinary {},
+        creator: ProviderRegistrationCreator::RouterOperator,
+    };
+    let damaged = session_ref("acp-atlas-local", "damaged-custom")?;
+    let resume = ProviderSessionResumeInputs {
+        requested_model: Some("chosen".into()),
+        requested_effort: Some("high".into()),
+        ..Default::default()
+    };
+    for (id, updated, central) in [
+        ("older", 1, Some("019abcde-f001-7a23-8b45-6789abcdef25")),
+        ("damaged-custom", 2, None),
+        ("newer", 3, Some("019abcde-f001-7a23-8b45-6789abcdef26")),
+    ] {
+        let target = session_ref("acp-atlas-local", id)?;
+        let record = record_with_resume(root.path(), &target, resume.clone(), updated)?;
+        store
+            .record_provider_launch(&record, &attachment, &launch)
+            .await?;
+        if let Some(central) = central {
+            store
+                .save_provider_registration(
+                    &target,
+                    &attachment,
+                    &ProviderSessionBinding::new(central.parse()?),
+                    updated,
+                )
+                .await?;
+        }
+    }
+    let mut db = SqliteConnection::connect(&format!("sqlite:{}", path.display())).await?;
+    let changed = sqlx::query(
+        "UPDATE provider_session_records
+         SET registration_launch_json=json_remove(registration_launch_json,'$.agent_program.custom.name')
+         WHERE target_session_id='damaged-custom' AND registration_phase='launched'
+           AND json_extract(registration_launch_json,'$.agent_program.custom.name')='Claude'",
+    )
+    .execute(&mut db)
+    .await?;
+    ensure_eq!(changed.rows_affected(), 1);
+    db.close().await?;
+    store.close().await?;
+
+    let mut store = ProviderOperationStore::open(&path).await?;
+    let log = root.path().join("custom-inventory.log");
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::ERROR)
+        .with_writer(std::fs::File::create(&log)?)
+        .finish();
+    let (listed, registrations) = async {
+        let listed = store.list_sessions(&damaged.endpoint).await?;
+        let registrations = store.unsettled_provider_registrations().await?;
+        Ok::<_, ProviderOperationStoreError>((listed, registrations))
+    }
+    .with_subscriber(subscriber)
+    .await?;
+    let ids: Vec<_> = listed
+        .iter()
+        .map(|row| String::from(row.target.session_id.clone()))
+        .collect();
+    ensure_eq!(ids, ["newer", "older"]);
+    ensure!(listed.iter().all(|row| row.resume == resume));
+    let startup_ids: Vec<_> = registrations
+        .into_iter()
+        .map(|(target, _)| String::from(target.session_id))
+        .collect();
+    ensure_eq!(startup_ids, ["older", "newer"]);
+    let output = std::fs::read_to_string(log)?;
+    for report in [
+        "skipping unreadable provider sessions",
+        "unreadable provider registrations changed",
+    ] {
+        let lines: Vec<_> = output
+            .lines()
+            .filter(|line| line.contains(report))
+            .collect();
+        ensure!(matches!(
+            lines.as_slice(),
+            [line] if line.contains("count=1 ")
+                && line.contains("damaged-custom")
+                && line.contains("acp-atlas-local")
+        ));
+    }
+    ensure!(matches!(
+        store.session_record(&damaged).await,
+        Err(ProviderOperationStoreError::InvalidRecord)
+    ));
+    store.close().await?;
     Ok(())
 }

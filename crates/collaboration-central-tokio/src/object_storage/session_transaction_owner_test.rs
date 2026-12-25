@@ -129,6 +129,7 @@ async fn reject_foreign_executor(fixture: &MachineLinkFixture) -> Result<()> {
         Arc::new(clock.clone()),
         Arc::new(ClockIds::new(clock)),
         fill_session_secret,
+        Arc::new(crate::native_logging::observe),
     );
     let call = RegisterFleetSessionRpc::request(fleet_rpc::Envelope {
         target: admitted_organization,

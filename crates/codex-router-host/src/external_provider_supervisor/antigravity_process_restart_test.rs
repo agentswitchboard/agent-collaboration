@@ -25,6 +25,10 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[path = "antigravity_damaged_pin_test.rs"]
+mod damaged_pin;
+use damaged_pin::{DAMAGED_SESSION, seed_damaged_pin};
+
 #[path = "antigravity_reservation_test.rs"]
 mod reservation_tests;
 
@@ -380,7 +384,16 @@ async fn stop_managed_host(stage: &str) {
             .map(|r| r.antigravity_account_id),
         registered.then_some(Some(pin))
     );
+    if stage == "settled" {
+        seed_damaged_pin(path, &mut store, &target).await;
+    }
     let rig = SupervisorRig::open(path, binding).await;
+    if stage == "settled" {
+        assert!(matches!(
+            rig.pool.pin(DAMAGED_SESSION),
+            Err(codex_router_antigravity_pool::PoolError::Unavailable)
+        ));
+    }
     assert_eq!(rig.pool.active_reservations(), 0);
     let replay = rig
         .supervisor

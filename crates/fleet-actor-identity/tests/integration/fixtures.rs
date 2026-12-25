@@ -362,7 +362,14 @@ impl SessionStoreFixture {
                     Operation::EndedSince(request) => service
                         .ended_sessions_since(&admitted, request, self.page_budget)
                         .await
-                        .map(Receipt::EndedSince),
+                        .map(|outcome| {
+                            Receipt::EndedSince(match outcome {
+                                SessionCallOutcome::Answered((page, _)) => {
+                                    SessionCallOutcome::Answered(page)
+                                }
+                                SessionCallOutcome::Revoked => SessionCallOutcome::Revoked,
+                            })
+                        }),
                     Operation::UpdateTitle(request) => service
                         .update_title(&admitted, request, time(at))
                         .await

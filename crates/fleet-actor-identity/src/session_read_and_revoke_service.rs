@@ -209,7 +209,7 @@ where
         if !supported_time(now) {
             return Err(SessionListError::TimeOutOfRange);
         }
-        let (window_anchored_at, cursor_registered_at, cursor_session_id) = match &request.cursor {
+        let (window_anchored_at, mut position) = match &request.cursor {
             Some(cursor) => {
                 if cursor.scope != request.scope || cursor.mode != request.mode {
                     return Err(SessionListError::CursorMismatch);
@@ -221,11 +221,13 @@ where
                 }
                 (
                     cursor.window_anchored_at,
-                    Some(format_utc_millis(cursor.last_registered_at)),
-                    Some(cursor.last_session_id.clone()),
+                    Some((
+                        format_utc_millis(cursor.last_registered_at),
+                        cursor.last_session_id.as_str().to_owned(),
+                    )),
                 )
             }
-            None => (now, None, None),
+            None => (now, None),
         };
         let registered_since = match request.mode {
             SessionListMode::All => String::new(),
@@ -241,81 +243,56 @@ where
         };
         let page_len = usize::from(request.page_size.get());
         let fetch_limit = i64::from(request.page_size.get()) + 1;
-        let mut stored_rows = match (&request.scope, cursor_registered_at, cursor_session_id) {
-            (SessionListScope::Organization {}, None, None) => {
-                self.repository
-                    .list_org_first(&registered_since, fetch_limit)
-                    .await?
-            }
-            (
-                SessionListScope::Organization {},
-                Some(ref last_registered_at),
-                Some(ref last_session_id),
-            ) => {
-                self.repository
-                    .list_org_after(
-                        &registered_since,
-                        last_registered_at,
-                        last_session_id,
-                        fetch_limit,
-                    )
-                    .await?
-            }
-            (SessionListScope::Machine { machine_id }, None, None) => {
-                self.repository
-                    .list_machine_first(machine_id, &registered_since, fetch_limit)
-                    .await?
-            }
-            (
-                SessionListScope::Machine { machine_id },
-                Some(ref last_registered_at),
-                Some(ref last_session_id),
-            ) => {
-                self.repository
-                    .list_machine_after(
-                        machine_id,
-                        &registered_since,
-                        last_registered_at,
-                        last_session_id,
-                        fetch_limit,
-                    )
-                    .await?
-            }
-            _ => return Err(SessionListError::InvalidCursor),
-        };
-
-        let has_more = stored_rows.len() > page_len;
-        stored_rows.truncate(page_len);
-
-        let mut enrollment_cache: BTreeMap<(String, String), Option<EngineTime>> = BTreeMap::new();
-        let mut sessions = Vec::with_capacity(stored_rows.len());
-        for state in stored_rows {
-            let enrollment_ended_at = match &state {
-                SessionState::Active(session) | SessionState::Detached { session, .. } => {
-                    let machine_id = &session.attachment.machine_id;
-                    let enrollment_id = &session.attachment.enrollment_id;
-                    let key = (
-                        machine_id.as_str().to_owned(),
-                        enrollment_id.as_str().to_owned(),
-                    );
-                    if let Some(cached) = enrollment_cache.get(&key) {
-                        *cached
-                    } else {
-                        let ended_at = self.enrollment_ended_at(machine_id, enrollment_id).await?;
-                        enrollment_cache.insert(key, ended_at);
-                        ended_at
-                    }
+        let mut enrollment_cache = BTreeMap::new();
+        let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
+        let mut sessions = Vec::with_capacity(page_len);
+        let has_more = 'pages: loop {
+            let rows = match (&request.scope, &position) {
+                (SessionListScope::Organization {}, None) => {
+                    self.repository
+                        .list_org_first(&registered_since, fetch_limit)
+                        .await?
                 }
-                SessionState::Ended { .. } => None,
-                SessionState::Missing => {
-                    return Err(corrupt("actor_machine_sessions.registered_at").into());
+                (SessionListScope::Organization {}, Some((time, id))) => {
+                    self.repository
+                        .list_org_after(&registered_since, time, id, fetch_limit)
+                        .await?
+                }
+                (SessionListScope::Machine { machine_id }, None) => {
+                    self.repository
+                        .list_machine_first(machine_id, &registered_since, fetch_limit)
+                        .await?
+                }
+                (SessionListScope::Machine { machine_id }, Some((time, id))) => {
+                    self.repository
+                        .list_machine_after(machine_id, &registered_since, time, id, fetch_limit)
+                        .await?
                 }
             };
-            let record =
-                RegisteredSessionRecord::from_effective_state(state.read_at(enrollment_ended_at))
-                    .ok_or_else(|| corrupt("actor_machine_sessions.registered_at"))?;
-            sessions.push(record);
-        }
+            position = rows
+                .last()
+                .filter(|_| rows.len() == page_len + 1)
+                .map(|row| (row.time.clone(), row.id.clone()));
+            for row in rows {
+                let id = row.id;
+                let Some(state) = skipped.readable(&id, row.decoded)? else {
+                    continue;
+                };
+                // The lookahead establishes a continuation without reading another enrollment.
+                if sessions.len() == page_len {
+                    break 'pages true;
+                }
+                let projected = self
+                    .project_listed_session(state, &mut enrollment_cache)
+                    .await;
+                if let Some(record) = skipped.readable(&id, projected)? {
+                    sessions.push(record);
+                }
+            }
+            if position.is_none() {
+                break false;
+            }
+        };
 
         let next_cursor = has_more
             .then(|| {
@@ -332,7 +309,38 @@ where
         Ok(ListSessionsPage {
             sessions,
             next_cursor,
+            skipped,
         })
+    }
+
+    async fn project_listed_session(
+        &mut self,
+        state: SessionState,
+        enrollment_cache: &mut BTreeMap<(String, String), Option<EngineTime>>,
+    ) -> Result<RegisteredSessionRecord, StoreFailure> {
+        let enrollment_ended_at = match &state {
+            SessionState::Active(session) | SessionState::Detached { session, .. } => {
+                let machine_id = &session.attachment.machine_id;
+                let enrollment_id = &session.attachment.enrollment_id;
+                let key = (
+                    machine_id.as_str().to_owned(),
+                    enrollment_id.as_str().to_owned(),
+                );
+                if let Some(cached) = enrollment_cache.get(&key) {
+                    *cached
+                } else {
+                    let ended_at = self.enrollment_ended_at(machine_id, enrollment_id).await?;
+                    enrollment_cache.insert(key, ended_at);
+                    ended_at
+                }
+            }
+            SessionState::Ended { .. } => None,
+            SessionState::Missing => {
+                return Err(corrupt("actor_machine_sessions.registered_at"));
+            }
+        };
+        RegisteredSessionRecord::from_effective_state(state.read_at(enrollment_ended_at))
+            .ok_or_else(|| corrupt("actor_machine_sessions.registered_at"))
     }
 
     async fn project_registered_session(

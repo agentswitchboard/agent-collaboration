@@ -451,6 +451,7 @@ impl HostRuntime {
             mpsc::channel::<request_admission::OperatorWork>(OPERATOR_QUEUE_CAPACITY);
         let mut connection_tasks = tokio::task::JoinSet::new();
         let connection_permits = Arc::new(Semaphore::new(OPERATOR_CONNECTION_LIMIT));
+        let mut accept_failure_reported = false;
         let mut app_server = Some(app_server);
         let mut recovery = None::<lifecycle_convergence::RecoveryFuture>;
         let mut recovery_started_at = None::<tokio::time::Instant>;
@@ -548,18 +549,29 @@ impl HostRuntime {
                     }
                 }
                 accepted = instance.listener().accept() => {
-                    if let Ok((stream, _peer)) = accepted
-                        && crate::host_singleton_authority::operator_peer_is_owner(&stream)
-                        && let Ok(permit) = Arc::clone(&connection_permits).try_acquire_owned()
-                    {
-                        request_admission::spawn_operator_connection(
-                            &mut connection_tasks,
-                            stream,
-                            operator_sender.clone(),
-                            config.deadlines().operator_request(),
-                            permit,
-                        );
+                    let Ok((stream, _peer)) = accepted else {
+                        if !accept_failure_reported {
+                            tracing::warn!(reason = "acceptFailed", "Host declined operator connection");
+                            accept_failure_reported = true;
+                        }
+                        continue;
+                    };
+                    accept_failure_reported = false;
+                    if !crate::host_singleton_authority::operator_peer_is_owner(&stream) {
+                        tracing::warn!(reason = "callerNotVerified", "Host declined operator connection");
+                        continue;
                     }
+                    let Ok(permit) = Arc::clone(&connection_permits).try_acquire_owned() else {
+                        tracing::warn!(reason = "tooManyConnections", "Host declined operator connection");
+                        continue;
+                    };
+                    request_admission::spawn_operator_connection(
+                        &mut connection_tasks,
+                        stream,
+                        operator_sender.clone(),
+                        config.deadlines().operator_request(),
+                        permit,
+                    );
                 }
                 Some(work) = operator_receiver.recv() => {
                     let update_drain_active = pending_identity.is_some()
