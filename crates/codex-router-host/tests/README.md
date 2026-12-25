@@ -243,7 +243,35 @@ reload's replay. `live_session_items` follows the same live agent's session from
 turn that tells a reply and a tool call: every item the turn saved reaches the follower once
 opened and once finished at most, under the id and place the page holds, and search finds the
 reply under that id. Types-crate builds and schema round trips (V10 cases 5 and 6) are owned
-elsewhere; the live Claude exchange is the Verifier's journey.
+elsewhere.
+
+The read-only command case uses a grant signed by the active Central fixture key.
+It reads the page and body range, refuses rename and staging, and compares identical
+rename requests under read and drive permissions. A status query retires an
+unrecorded id, so the permission comparison uses its own fresh id.
+
+`v34_host_draft_kill` keeps Central and the enrolled root in the parent. A child
+runs the Host collaboration runtime with the streaming ACP fixture and no live
+credentials. The parent kills it with SIGKILL after two and three interval saves,
+checks the database before startup repair, then reopens the same enrollment.
+A fresh follow observes the unsaved tail without moving the draft clock.
+SQLite records the interrupted item and turn. The recovered page shows the
+same item and the exact saved prefix. This exercises process death on a
+manual clock. It supplies no power-loss or real-provider timing measurement.
+
+`live_claude_haiku` is an ignored live gate. The 🔬 Verifier supplies
+`V10_LIVE_CLAUDE_PROXY_BINARY` (signed debug proxy),
+`V10_LIVE_AGENT_COLLABORATION_BINARY` (signed debug `agent-collaboration`),
+`V10_LIVE_CLAUDE_PROXY_PORT`
+(free loopback port), `V10_LIVE_CLAUDE_ACP_ADAPTER` (JavaScript entry point)
+and `V10_LIVE_CLAUDE_EXECUTABLE` (Claude CLI). Paths must be absolute.
+`V10_LIVE_CLAUDE_MODEL` defaults to `haiku` and `V10_LIVE_CLAUDE_DEBUG_ROOT`
+defaults to the existing debug root. With that root locked, the test sends
+the first prompt through the Host supervisor. After reading the MCP follow
+baseline, it sends the second through the compiled CLI while the follow stays
+open. It compares the streamed reply with the MCP page, checks both
+assistant replies against the published contracts and prints a receipt without
+credentials. The normal V10 suite does not run this live exchange.
 
 `v32_session_commands` runs `session-stream/V32` (DEL-15) through the composed Host: the
 production command owner from `provider_test_support::compose_session_commands`, over the real

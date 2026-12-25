@@ -1,7 +1,13 @@
-//! Central observations carry closed classifications, never request data,
-//! assertions or identities.
-
+//! Central observations carry closed classifications and bounded, log-safe row IDs.
 use central_storage::StoreFailure;
+use fleet_runtime_ports::SkippedStoredRows;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoredList {
+    PersonSessions,
+    EndedSessionsSince,
+    RegisteredSessions,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ActorDisplaySurface {
@@ -46,6 +52,10 @@ impl std::fmt::Display for ActorDisplayFailure {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CentralObservation {
+    UnreadableStoredRows {
+        list: StoredList,
+        skipped: SkippedStoredRows,
+    },
     UnresolvedDisplayActors {
         organization: fleet_identity_protocol::OrganizationId,
         workspace: Option<workspace_model::WorkspaceId>,

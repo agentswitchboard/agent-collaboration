@@ -1,10 +1,9 @@
-//! The session log's end of one Host run: the one writer task and approval custody's log
-//! effects. A second explicit stop request can end the wait for approval effects.
-//! The writer still completes any write it has started.
+//! A second stop can end the wait for approval effects. Always join the draft journal
+//! before stopping the writer so a draft save already in flight can finish.
 
-use std::io;
+use std::{io, sync::Arc};
 
-use switchboard_session_events::SessionLogWriterTask;
+use switchboard_session_events::{DraftJournalWriter, SessionLogWriterTask};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -16,15 +15,25 @@ pub(super) struct SessionLogLifecycle {
     /// Stops only the writer.
     writer_stop: CancellationToken,
     writer: JoinSet<()>,
+    draft_stop: CancellationToken,
+    drafts: JoinSet<()>,
 }
 
 impl SessionLogLifecycle {
-    /// Starts the writer under its own stop token.
-    pub(super) fn start(writer_task: SessionLogWriterTask) -> Self {
+    /// The journal needs the writer until its last in-flight tick finishes.
+    pub(super) fn start(
+        writer_task: SessionLogWriterTask,
+        draft_journal: Arc<DraftJournalWriter>,
+    ) -> Self {
         let writer_stop = CancellationToken::new();
         let mut writer = JoinSet::new();
         writer.spawn(writer_task.run(writer_stop.clone()));
+        let draft_stop = CancellationToken::new();
+        let mut drafts = JoinSet::new();
+        drafts.spawn(draft_journal.run(draft_stop.clone()));
         Self {
+            drafts,
+            draft_stop,
             approval_log_effects: ApprovalLogEffects::default(),
             writer_stop,
             writer,
@@ -44,12 +53,18 @@ impl SessionLogLifecycle {
         self.approval_log_effects.keep_custody()
     }
 
-    /// Resolves only if the writer ends while the Host still runs.
+    /// Resolves only if the writer or draft journal ends while the Host still runs.
     pub(super) async fn writer_stopped(&mut self) -> io::Error {
-        match self.writer.join_next().await {
-            Some(Err(_)) => io::Error::other("the session log writer task failed"),
-            Some(Ok(())) => io::Error::other("the session log writer stopped unexpectedly"),
-            None => std::future::pending().await,
+        tokio::select! {
+            Some(result) = self.writer.join_next() => match result {
+                Err(_) => io::Error::other("the session log writer task failed"),
+                Ok(()) => io::Error::other("the session log writer stopped unexpectedly"),
+            },
+            Some(result) = self.drafts.join_next() => match result {
+                Err(_) => io::Error::other("the draft journal task failed"),
+                Ok(()) => io::Error::other("the draft journal stopped unexpectedly"),
+            },
+            else => std::future::pending().await,
         }
     }
 
@@ -61,6 +76,12 @@ impl SessionLogLifecycle {
             closes = self.approval_log_effects.finish() => closes.err().map(io::Error::other),
             () = stop_now.cancelled() => None,
         };
+        self.draft_stop.cancel();
+        while let Some(result) = self.drafts.join_next().await {
+            if result.is_err() {
+                failure.get_or_insert(io::Error::other("the draft journal task failed"));
+            }
+        }
         self.writer_stop.cancel();
         while let Some(result) = self.writer.join_next().await {
             if result.is_err() {
@@ -72,6 +93,7 @@ impl SessionLogLifecycle {
 
     /// Stops the writer without draining, for a runtime dropped without `shutdown`.
     pub(super) fn stop_writer(&self) {
+        self.draft_stop.cancel();
         self.writer_stop.cancel();
     }
 }

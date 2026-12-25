@@ -1,6 +1,5 @@
 //! The waiting list as the receipt events make it (R66, R72, R80): one pure fold, used to
-//! rebuild the list from the log alone, to read it as of any saved event, and as the oracle
-//! the stored index is checked against.
+//! rebuild the list from the log alone and to check the current index.
 
 use std::collections::BTreeMap;
 
@@ -10,6 +9,9 @@ use crate::command_events::{
     AdmittedPrompt, CommandEndOutcome, CommandEvent, QueuedAuthority, ReceiptAction,
     WaitingEntryChange, WaitingState,
 };
+
+/// A20 bounds both queue admission and the list kept by a page pin.
+pub const MAX_WAITING_ENTRIES: usize = 32;
 
 /// One prompt waiting to run.
 #[derive(Clone, Debug, Eq, PartialEq)]

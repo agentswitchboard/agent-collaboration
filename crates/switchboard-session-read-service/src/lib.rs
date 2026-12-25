@@ -8,6 +8,7 @@
 
 mod approval_history;
 mod attempt_client;
+mod captured_position;
 mod follow_queue;
 mod follow_stream;
 mod gate_barrier;

@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::net::SocketAddr;
 
+use crate::named_group::SECP256R1;
 use crate::peer_application::{PeerApplication, PeerRequest};
 use crate::peer_identity::PeerIdentity;
 use crate::peer_key_exchange::PeerKeyExchange;
@@ -69,10 +70,13 @@ impl KeyExchangeMatrix {
     /// or session carries over from another mode) and finish one application
     /// exchange before it returns.
     ///
-    /// A mode is proven when `dial` succeeded, the peer accepted at least one
-    /// connection, every accepted connection passes
-    /// [`ConnectionObservation::expect_production_handshake`], and the peer answered
-    /// at least one request.
+    /// A successful dial must produce at least one connection and one answered
+    /// request. Every connection must pass
+    /// [`ConnectionObservation::expect_production_handshake`] with one exception.
+    /// At the P-256-only peer, the first handshake to finish must include a
+    /// retry to `secp256r1`. Handshakes that finish later may retry or select
+    /// `secp256r1` from the first `ClientHello` because rustls remembers the
+    /// group the server selected.
     ///
     /// # Errors
     ///
@@ -102,13 +106,7 @@ impl KeyExchangeMatrix {
                 return Err(MatrixCaseError::NoConnection { mode });
             }
             for (index, observation) in observations.iter().enumerate() {
-                observation
-                    .expect_production_handshake(mode)
-                    .map_err(|source| MatrixCaseError::Handshake {
-                        mode,
-                        index,
-                        source,
-                    })?;
+                check_matrix_handshake(mode, index, observation)?;
             }
             let requests = peer.drain_requests();
             if requests.is_empty() {
@@ -122,6 +120,30 @@ impl KeyExchangeMatrix {
         }
         Ok(proven)
     }
+}
+
+fn check_matrix_handshake(
+    mode: PeerKeyExchange,
+    index: usize,
+    observation: &ConnectionObservation,
+) -> Result<(), MatrixCaseError> {
+    let Err(source) = observation.expect_production_handshake(mode) else {
+        return Ok(());
+    };
+    if mode != PeerKeyExchange::Secp256r1Only || index == 0 {
+        return Err(MatrixCaseError::Handshake {
+            mode,
+            index,
+            source,
+        });
+    }
+    observation
+        .expect_selected_without_retry(SECP256R1)
+        .map_err(|direct| MatrixCaseError::LaterP256Handshake {
+            index,
+            retry: source,
+            direct,
+        })
 }
 
 /// Where one matrix peer listens, handed to a dial.
@@ -183,10 +205,20 @@ pub enum MatrixCaseError {
     Handshake {
         /// Peer mode.
         mode: PeerKeyExchange,
-        /// Zero-based accepted-connection position.
+        /// Zero-based position in handshake completion order.
         index: usize,
         /// How it differed.
         source: HandshakeExpectationError,
+    },
+    /// A later P-256 connection matched neither permitted handshake.
+    #[error("Secp256r1Only: connection {index}: with retry: {retry}; without retry: {direct}")]
+    LaterP256Handshake {
+        /// Zero-based position in handshake completion order.
+        index: usize,
+        /// Why the retry check failed.
+        retry: HandshakeExpectationError,
+        /// Why selection from the first `ClientHello` failed.
+        direct: HandshakeExpectationError,
     },
     /// The peer answered no request, so no application exchange completed.
     #[error("{mode:?}: the peer answered no request")]
@@ -195,3 +227,7 @@ pub enum MatrixCaseError {
         mode: PeerKeyExchange,
     },
 }
+
+#[cfg(test)]
+#[path = "key_exchange_matrix_test.rs"]
+mod tests;

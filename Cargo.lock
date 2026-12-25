@@ -1571,6 +1571,7 @@ dependencies = [
  "httparse",
  "interactive-session-token-file",
  "jsonc-parser",
+ "jsonschema",
  "message-board",
  "nix",
  "node-test-fixture",
@@ -2078,6 +2079,7 @@ name = "collaboration-client"
 version = "0.1.255"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "central-tool-port",
  "codex-acp-adapter",
  "codex-native-integration",
@@ -6963,6 +6965,7 @@ dependencies = [
  "hegeltest",
  "router-clock",
  "serde_json",
+ "session-event-model",
  "sha2 0.10.9",
  "sqlx",
  "switchboard-session-calls",
@@ -7056,6 +7059,7 @@ dependencies = [
  "hegeltest",
  "router-clock",
  "serde_json",
+ "sqlx",
  "switchboard-session-calls",
  "switchboard-session-events",
  "switchboard-session-log",
@@ -7066,6 +7070,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tokio-util",
+ "tracing",
  "workspace-ids",
 ]
 
@@ -7106,6 +7111,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "workspace-ids",
 ]
