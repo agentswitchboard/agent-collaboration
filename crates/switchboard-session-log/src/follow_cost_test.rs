@@ -114,7 +114,7 @@ async fn measure_follow(growth: HistoryGrowth, size: u64) -> (usize, usize) {
     .bind(page.through)
     .bind(i64::try_from(event_number).expect("event"))
     .bind(i64::from(page.limit))
-    .fetch_all(&mut store.connection)
+    .fetch_all(store.connection.get().await.expect("writer connection"))
     .await
     .expect("baseline items plan");
     check_plan(

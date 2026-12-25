@@ -90,6 +90,7 @@ async fn start_host_with_providers(
             RouterExecutableRelation::Match,
         )),
         clock,
+        &tokio_util::sync::CancellationToken::new(),
         None,
     )
     .await

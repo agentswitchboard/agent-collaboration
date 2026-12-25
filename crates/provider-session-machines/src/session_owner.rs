@@ -529,7 +529,6 @@ pub(in crate::session_owner) enum SessionOwnerEffect {
     Store(SessionStoreRequest),
     Publish(SessionPublication),
     Reply(SessionOwnerReply),
-    RetireRoute(SessionGeneration),
     PrepareHost {
         run: RunAttempt<LoadAttempt>,
         catalogue: Arc<ProviderSettingsCatalog>,

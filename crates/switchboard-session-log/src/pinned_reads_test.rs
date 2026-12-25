@@ -259,7 +259,7 @@ async fn pinned_queries_seek_the_latest_event_by_history_and_item() {
     let explain = |sql: &str| sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")));
     let head_plan = explain(crate::session_log_store::HEAD_SQL)
         .bind(key.as_str())
-        .fetch_all(&mut store.connection)
+        .fetch_all(store.connection.get().await.expect("writer connection"))
         .await
         .expect("head plan");
     check_plan(
@@ -273,7 +273,7 @@ async fn pinned_queries_seek_the_latest_event_by_history_and_item() {
         .bind(&head.session_log_id)
         .bind(history.as_str())
         .bind(i64::try_from(crate::MAX_WAITING_ENTRIES + 1).expect("limit"))
-        .fetch_all(&mut store.connection)
+        .fetch_all(store.connection.get().await.expect("writer connection"))
         .await
         .expect("waiting plan");
     check_plan(
@@ -296,7 +296,7 @@ async fn pinned_queries_seek_the_latest_event_by_history_and_item() {
             .bind(through)
             .bind(206_i64)
             .bind(i64::from(limit))
-            .fetch_all(&mut store.connection)
+            .fetch_all(store.connection.get().await.expect("writer connection"))
             .await
             .expect("page plan");
         eprintln!("{window:?}");
@@ -312,7 +312,7 @@ async fn pinned_queries_seek_the_latest_event_by_history_and_item() {
         .bind(history.as_str())
         .bind("reply-1")
         .bind(206_i64)
-        .fetch_all(&mut store.connection)
+        .fetch_all(store.connection.get().await.expect("writer connection"))
         .await
         .expect("point plan");
     check_plan(
@@ -557,6 +557,9 @@ async fn count_steps(store: &mut SessionLogStore) -> Arc<AtomicUsize> {
     let counter = Arc::clone(&steps);
     store
         .connection
+        .get()
+        .await
+        .expect("writer connection")
         .lock_handle()
         .await
         .expect("handle")
@@ -570,6 +573,9 @@ async fn count_steps(store: &mut SessionLogStore) -> Arc<AtomicUsize> {
 async fn stop_counting(store: &mut SessionLogStore) {
     store
         .connection
+        .get()
+        .await
+        .expect("writer connection")
         .lock_handle()
         .await
         .expect("handle")

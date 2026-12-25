@@ -405,7 +405,7 @@ async fn corrupt_live_queue_or_place_fails_closed_without_changing_receipts() {
         let expected = check_capture(&mut store, &key, 3, 0).await;
         assert_eq!(
             sqlx::query(damage)
-                .execute(&mut store.connection)
+                .execute(store.connection.get().await.expect("writer connection"))
                 .await
                 .expect("damage")
                 .rows_affected(),

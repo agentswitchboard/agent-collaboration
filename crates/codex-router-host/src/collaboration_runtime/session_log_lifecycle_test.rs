@@ -6,6 +6,7 @@ use switchboard_session_events::{
     ApprovalWaitRecord, DraftLayoutRollout, RecordingBudget, SessionLogWriter, session_log_input,
 };
 use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 
 use super::SessionLogLifecycle;
 
@@ -163,6 +164,64 @@ impl ApprovalWaitForceCallbacks for CustodyKeepingCloses {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_second_interrupt_ends_only_the_approval_wait_while_hangups_keep_it_running() {
+    use futures_util::{poll, stream};
+    use tokio::{signal::unix::SignalKind, sync::mpsc};
+
+    let mut log = LogWithOneOpenWait::open().await;
+    let (release_effect, wait_effect) = oneshot::channel::<()>();
+    let effects = log.lifecycle.approval_log_effects();
+    effects.spawn(async move { wait_effect.await.unwrap() });
+    let draft_stop = log.lifecycle.draft_stop.clone();
+    let (release_draft, wait_draft) = oneshot::channel::<()>();
+    log.lifecycle
+        .drafts
+        .spawn(async move { wait_draft.await.unwrap() });
+    // Keep the writer join open so that cancelling the entire shutdown is detectable.
+    let writer_stop = log.lifecycle.writer_stop.clone();
+    let (release_writer, wait_writer) = oneshot::channel::<()>();
+    log.lifecycle
+        .writer
+        .spawn(async move { wait_writer.await.unwrap() });
+
+    let (send, mut recv) = mpsc::unbounded_channel();
+    let requested = CancellationToken::new();
+    let now = CancellationToken::new();
+    let listener = crate::lifecycle_owner::watch_stop_signals(
+        stream::poll_fn(|cx| recv.poll_recv(cx)),
+        requested.clone(),
+        now.clone(),
+    );
+    tokio::pin!(listener);
+    send.send(SignalKind::hangup()).unwrap();
+    assert!(poll!(&mut listener).is_pending());
+    assert!(requested.is_cancelled());
+    let stop = log.lifecycle.drain_then_stop(&now);
+    tokio::pin!(stop);
+    assert!(poll!(&mut stop).is_pending());
+    send.send(SignalKind::hangup()).unwrap();
+    assert!(poll!(&mut listener).is_pending());
+    assert!(poll!(&mut stop).is_pending());
+    assert!(!writer_stop.is_cancelled());
+
+    send.send(SignalKind::interrupt()).unwrap();
+    assert!(poll!(&mut listener).is_ready());
+    assert!(poll!(&mut stop).is_pending());
+    assert!(draft_stop.is_cancelled());
+    assert!(!writer_stop.is_cancelled());
+    release_draft.send(()).unwrap();
+    tokio::select! {
+        () = writer_stop.cancelled() => {}
+        result = &mut stop => panic!("stop skipped the held writer: {result:?}"),
+    }
+    assert!(writer_stop.is_cancelled());
+    release_writer.send(()).unwrap();
+    stop.await.unwrap();
+    release_effect.send(()).unwrap();
+    effects.finish().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_close_kept_after_a_failed_save_is_saved_by_a_clean_stop_with_no_later_custody_step() {
     let mut log = LogWithOneOpenWait::open().await;
     // Its close failed to save earlier, so custody keeps it; nothing else happens before the
@@ -170,7 +229,10 @@ async fn a_close_kept_after_a_failed_save_is_saved_by_a_clean_stop_with_no_later
     let _custody = CustodyKeepingCloses::attach(&log, vec![log.close()]);
     let before_stop = log.state().await;
 
-    let stopped = log.lifecycle.drain_then_stop().await;
+    let stopped = log
+        .lifecycle
+        .drain_then_stop(&CancellationToken::new())
+        .await;
     let after_stop = log.state().await;
 
     assert_eq!(before_stop.as_deref(), Some("open"));
@@ -219,7 +281,7 @@ async fn a_close_whose_save_fails_during_the_stop_drain_is_retried_before_the_wr
         private_ref,
     } = log;
     let stopping = tokio::spawn(async move {
-        let stopped = lifecycle.drain_then_stop().await;
+        let stopped = lifecycle.drain_then_stop(&CancellationToken::new()).await;
         drop(stop_hold);
         stopped
     });
@@ -256,7 +318,10 @@ async fn a_stop_whose_final_close_retry_fails_reports_the_wait_left_open() {
     let custody = CustodyKeepingCloses::attach(&log, vec![log.close()]);
     let mut holder = log.lock_holder().await;
 
-    let stopped = log.lifecycle.drain_then_stop().await;
+    let stopped = log
+        .lifecycle
+        .drain_then_stop(&CancellationToken::new())
+        .await;
     sqlx::query("ROLLBACK")
         .execute(&mut holder)
         .await
@@ -326,7 +391,8 @@ async fn an_approval_log_effect_in_flight_at_shutdown_is_saved_before_the_writer
         let _sent = answer.send(saved.is_ok());
     });
 
-    let stopping = tokio::spawn(async move { lifecycle.drain_then_stop().await });
+    let stopping =
+        tokio::spawn(async move { lifecycle.drain_then_stop(&CancellationToken::new()).await });
     for _ in 0..16 {
         tokio::task::yield_now().await;
     }
@@ -440,7 +506,8 @@ async fn the_journal_ticks_and_drains_before_the_writer_is_released() {
     lifecycle.drafts.spawn(async move {
         held.await.expect("release journal");
     });
-    let stopping = tokio::spawn(async move { lifecycle.drain_then_stop().await });
+    let stopping =
+        tokio::spawn(async move { lifecycle.drain_then_stop(&CancellationToken::new()).await });
     draft_stop.cancelled().await;
     assert!(!writer_stop.is_cancelled());
     release.send(()).expect("join still held");
@@ -466,7 +533,7 @@ async fn the_host_observes_either_log_task_stopping_while_the_other_is_live() {
         let failure = log.lifecycle.writer_stopped().await;
         assert_eq!(failure.to_string(), expected);
         log.lifecycle
-            .drain_then_stop()
+            .drain_then_stop(&CancellationToken::new())
             .await
             .expect("drain the survivor");
         assert_eq!(Arc::strong_count(&log.writer), 1);

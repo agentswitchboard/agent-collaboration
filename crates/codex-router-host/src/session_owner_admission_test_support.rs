@@ -69,23 +69,46 @@ pub(super) struct AdmissionFixture {
     messages: MessageSystem,
 }
 
+impl ExternalProviderBinding {
+    pub(crate) fn for_fixture_door(
+        fixture: &StoreFixture<router_clock::ManualClock>,
+        owner_door_slot: crate::external_provider_supervisor::FixtureOwnerDoorSlot,
+        shutdown_started: CancellationToken,
+        shutdown_release: CancellationToken,
+        shutdown_finished: CancellationToken,
+    ) -> Self {
+        Self::new(
+            fixture.binding.clone(),
+            Arc::new(AdmissionConnection {
+                shutdown_started,
+                shutdown_release,
+                shutdown_finished,
+            }),
+            CancellationToken::new(),
+            Arc::default(),
+            HarnessConnectionTestSupport {
+                owner_door_slot,
+                ..Default::default()
+            },
+            #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
+            acp_client_runtime::work_call_observation::host_work_observation_sink(),
+        )
+    }
+}
+
 impl AdmissionFixture {
     pub(super) async fn start(fixture: &StoreFixture<router_clock::ManualClock>) -> Self {
         let root = fixture.path.parent().expect("fixture directory");
         let clock = fixture.clock.clone();
         let door_slot = Arc::new(std::sync::OnceLock::new());
-        let binding = ExternalProviderBinding::new(
-            fixture.binding.clone(),
-            Arc::new(AdmissionConnection),
+        let release = CancellationToken::new();
+        release.cancel();
+        let binding = ExternalProviderBinding::for_fixture_door(
+            fixture,
+            door_slot.clone(),
             CancellationToken::new(),
-            Arc::default(),
-            HarnessConnectionTestSupport {
-                hold_writer_capacity: None,
-                preparation_fixture: Arc::default(),
-                owner_door_slot: door_slot.clone(),
-            },
-            #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
-            acp_client_runtime::work_call_observation::host_work_observation_sink(),
+            release,
+            CancellationToken::new(),
         );
         let supervisor =
             ExternalProviderSupervisor::new(vec![binding], fixture.store.clone(), clock.clone())
@@ -279,7 +302,11 @@ fn prompt_request(target: &SessionRef, operation_id: OperationId) -> Conversatio
 }
 
 // A missing endpoint would also return NotFound, but before session admission.
-struct AdmissionConnection;
+struct AdmissionConnection {
+    shutdown_started: CancellationToken,
+    shutdown_release: CancellationToken,
+    shutdown_finished: CancellationToken,
+}
 
 impl HarnessConnection for AdmissionConnection {
     fn session_provider(&self, tasks: TaskTracker) -> Arc<SessionHarnessProvider> {
@@ -318,7 +345,12 @@ impl HarnessConnection for AdmissionConnection {
         false
     }
     fn shutdown(&self) -> RequestFuture<'_, ConnectionShutdown> {
-        Box::pin(async { ConnectionShutdown::Stopped })
+        Box::pin(async {
+            self.shutdown_started.cancel();
+            self.shutdown_release.cancelled().await;
+            self.shutdown_finished.cancel();
+            ConnectionShutdown::Stopped
+        })
     }
 }
 

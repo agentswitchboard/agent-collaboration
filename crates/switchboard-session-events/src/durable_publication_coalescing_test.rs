@@ -1,8 +1,8 @@
 //! Single-flight coalesced staging queue proofs (DEL-12, B1/B2/R48):
 //! 1. Back-to-back saving batches queued behind an active save coalesce into one SQLite group
 //!    commit, persist in exact owner order, and leave `writer.is_idle() == true`.
-//! 2. When a coalesced run `[A, B]` hits `LogRefused`, SQLite rolls back atomically, `log_record`
-//!    reverts in reverse order, A leaks zero live bytes (`B2`) and fails with `LogRefused`, and
+//! 2. When a coalesced run `[A, B]` is refused by the log, SQLite rolls back atomically, `log_record`
+//!    reverts in reverse order, A leaks zero live bytes (`B2`), and
 //!    B replays individually against the reverted `log_record` to close the open reply before
 //!    `TurnEnded` (`B1`).
 
@@ -134,7 +134,7 @@ async fn coalesced_burst_commits_in_one_group_and_leaves_writer_idle() {
     let fx = ProbedFixture::new(50).await;
     assert_eq!(
         fx.publisher.publish_rebase(fx.stamp(1), baseline()).await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
 
     let (entered_rx, release_tx) = fx.arm_group_begun();
@@ -174,26 +174,11 @@ async fn coalesced_burst_commits_in_one_group_and_leaves_writer_idle() {
     }
 
     release_tx.send(()).expect("release Batch 0");
-    assert_eq!(
-        batch0.await.expect("b0"),
-        DurablePublicationOutcome::Applied
-    );
-    assert_eq!(
-        batch1.await.expect("b1"),
-        DurablePublicationOutcome::Applied
-    );
-    assert_eq!(
-        batch2.await.expect("b2"),
-        DurablePublicationOutcome::Applied
-    );
-    assert_eq!(
-        batch3.await.expect("b3"),
-        DurablePublicationOutcome::Applied
-    );
-    assert_eq!(
-        batch4.await.expect("b4"),
-        DurablePublicationOutcome::Applied
-    );
+    assert_eq!(batch0.await.expect("b0"), DurablePublicationOutcome::Shown);
+    assert_eq!(batch1.await.expect("b1"), DurablePublicationOutcome::Shown);
+    assert_eq!(batch2.await.expect("b2"), DurablePublicationOutcome::Shown);
+    assert_eq!(batch3.await.expect("b3"), DurablePublicationOutcome::Shown);
+    assert_eq!(batch4.await.expect("b4"), DurablePublicationOutcome::Shown);
 
     assert_eq!(
         fx.group_begun_count.load(Ordering::SeqCst),
@@ -222,13 +207,13 @@ async fn coalesced_b1_refusal_rolls_back_atomically_and_replays_individually() {
     let fx = ProbedFixture::new(60).await;
     assert_eq!(
         fx.publisher.publish_rebase(fx.stamp(1), baseline()).await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert_eq!(
         fx.publisher
             .publish_commit(fx.stamp(2), vec![started("turn-1")], 0)
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     let mut live = fx
         .writer
@@ -272,14 +257,15 @@ async fn coalesced_b1_refusal_rolls_back_atomically_and_replays_individually() {
     let outcome_a = batch_a.await.expect("join A");
     let outcome_b = batch_b.await.expect("join B");
 
-    assert_eq!(outcome0, DurablePublicationOutcome::Applied);
+    assert_eq!(outcome0, DurablePublicationOutcome::Shown);
     assert!(
-        matches!(outcome_a, DurablePublicationOutcome::LogRefused(_)),
+        matches!(outcome_a, DurablePublicationOutcome::NotShown),
         "Batch A must be refused individually after coalesced rollback: {outcome_a:?}"
     );
     // Batch B's inbox stamp (5) is out of sequence after stamp 4 was refused, while its SQLite
     // replay succeeded and closed the still-open reply before TurnEnded.
-    assert_eq!(outcome_b, DurablePublicationOutcome::Refused);
+    assert_eq!(outcome_b, DurablePublicationOutcome::NotShown);
+    assert_eq!(fx.publisher.saves().status().lost, 1);
     assert_eq!(
         saved_payload_kinds(&fx.writer, &fx.key).await,
         ["turnStarted", "itemOpened", "itemFinished", "turnEnded"],
@@ -354,13 +340,13 @@ async fn coalesced_open_and_finish_delivers_live_text_in_causal_order() {
     let fx = ProbedFixture::new(70).await;
     assert_eq!(
         fx.publisher.publish_rebase(fx.stamp(1), baseline()).await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert_eq!(
         fx.publisher
             .publish_commit(fx.stamp(2), vec![started("turn-1")], 0)
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     let mut live = fx
         .writer
@@ -400,15 +386,15 @@ async fn coalesced_open_and_finish_delivers_live_text_in_causal_order() {
     release_tx.send(()).expect("release barrier");
     assert_eq!(
         batch0.await.expect("join barrier"),
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert_eq!(
         open_batch.await.expect("join open"),
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert_eq!(
         finish_batch.await.expect("join finish"),
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert_eq!(
         fx.group_begun_count.load(Ordering::SeqCst),

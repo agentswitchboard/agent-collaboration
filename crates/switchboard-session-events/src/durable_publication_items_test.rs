@@ -175,8 +175,8 @@ async fn a_streamed_reply_reaches_the_log_and_live_readers_under_the_views_own_i
         .await
         .expect("search");
 
-    assert_eq!(first, DurablePublicationOutcome::Applied);
-    assert_eq!(outcomes, [DurablePublicationOutcome::Applied; 3]);
+    assert_eq!(first, DurablePublicationOutcome::Shown);
+    assert_eq!(outcomes, [DurablePublicationOutcome::Shown; 3]);
     let [shown_item] = shown.items.as_slice() else {
         panic!("one item is shown: {:?}", shown.items);
     };
@@ -257,7 +257,7 @@ async fn a_replayed_item_is_shown_and_never_saved_again() {
         .await
         .expect("typed items");
 
-    assert_eq!(replayed, DurablePublicationOutcome::Applied);
+    assert_eq!(replayed, DurablePublicationOutcome::Shown);
     assert_eq!(shown.items.len(), 1, "the replayed item is shown");
     assert_eq!(saved_numbers(&fixture).await, 0, "nothing was saved");
 }
@@ -344,10 +344,10 @@ async fn the_routers_user_messages_and_their_echoes_are_never_saved_by_the_publi
         .publish_commit(stamp(&fixture, 5), vec![finished("turn-1")], 0)
         .await;
 
-    assert_eq!(echoed_after, DurablePublicationOutcome::Applied);
-    assert_eq!(echoed_before, DurablePublicationOutcome::Applied);
+    assert_eq!(echoed_after, DurablePublicationOutcome::Shown);
+    assert_eq!(echoed_before, DurablePublicationOutcome::Shown);
     assert!(command_owner_save.is_ok(), "{command_owner_save:?}");
-    assert_eq!(ended_turn, DurablePublicationOutcome::Applied);
+    assert_eq!(ended_turn, DurablePublicationOutcome::Shown);
     assert_eq!(
         saved_item_events(&fixture).await,
         [
@@ -389,6 +389,7 @@ async fn an_item_of_a_batch_the_log_did_not_save_is_never_shown() {
             0,
         )
         .await;
+    assert_eq!(publisher.saves().status().lost, 1);
     let shown_after_refusal = fixture
         .hub
         .typed_items_snapshot_live(&fixture.session)
@@ -416,8 +417,14 @@ async fn an_item_of_a_batch_the_log_did_not_save_is_never_shown() {
         seen.push(change);
     }
 
-    assert!(matches!(refused, DurablePublicationOutcome::LogRefused(_)));
-    assert_eq!(unsaved, DurablePublicationOutcome::Refused);
+    assert_eq!(refused, DurablePublicationOutcome::NotShown);
+    assert_eq!(publisher.saves().status().lost, 2);
+    assert_eq!(unsaved, DurablePublicationOutcome::NotShown);
+    assert_eq!(
+        saved_numbers(&fixture).await,
+        0,
+        "SQLite retained neither batch"
+    );
     assert!(
         shown_after_refusal.items.is_empty(),
         "{shown_after_refusal:?}"
@@ -464,6 +471,31 @@ async fn facts_the_log_refuses_by_its_own_rules_reach_no_reader_and_are_never_ap
         .publish_commit(stamp(&fixture, 2), vec![ended("never-started")], 0)
         .await;
     let emitted_after_refusal = emitted(&mut subscriber);
+    assert_eq!(outcome, DurablePublicationOutcome::NotShown);
+    assert_eq!(publisher.saves().status().lost, 1);
+
+    // The writer still names the rule that refused these facts.
+    let refused = fixture
+        .writer
+        .commit_events(
+            log_key(),
+            Some(switchboard_session_log::SessionLogSessionInput {
+                session_key: log_key(),
+                agent_kind: Some("claude".to_owned()),
+                agent_session_id: None,
+            }),
+            vec![fixture.writer.new_event(SessionLogEventPayload::TurnEnded {
+                turn_id: super::turn("never-started"),
+                outcome: switchboard_session_log::TurnEndOutcome::Lost,
+            })],
+        )
+        .await;
+    assert!(matches!(
+        refused,
+        Err(crate::SessionLogCommitFailure::Refused(
+            switchboard_session_log::SessionLogEventRefusal::TurnNotOpen
+        ))
+    ));
     let stamp_after_refusal = last_applied(&fixture);
     // Control: once the owner rebases (which asks subscribers to attach again), a batch the log
     // accepts reaches a subscriber attached the same way.
@@ -482,10 +514,9 @@ async fn facts_the_log_refuses_by_its_own_rules_reach_no_reader_and_are_never_ap
     let emitted_after_accepted = emitted(&mut subscriber);
 
     assert_eq!(
-        outcome,
-        DurablePublicationOutcome::LogRefused(
-            switchboard_session_log::SessionLogEventRefusal::TurnNotOpen
-        )
+        publisher.saves().status().lost,
+        1,
+        "rebase and later success retain the loss"
     );
     assert!(
         emitted_after_refusal.is_empty(),
@@ -496,8 +527,8 @@ async fn facts_the_log_refuses_by_its_own_rules_reach_no_reader_and_are_never_ap
         Some(1),
         "the refused batch's stamp never applied"
     );
-    assert_eq!(rebased, DurablePublicationOutcome::Applied);
-    assert_eq!(accepted, DurablePublicationOutcome::Applied);
+    assert_eq!(rebased, DurablePublicationOutcome::Shown);
+    assert_eq!(accepted, DurablePublicationOutcome::Shown);
     assert!(
         emitted_after_accepted
             .iter()
@@ -608,7 +639,7 @@ async fn update_named_item(
                 .publisher
                 .publish_rebase(fixture.stamp(4), running_baseline("turn-1"))
                 .await,
-            DurablePublicationOutcome::Applied
+            DurablePublicationOutcome::Shown
         );
     } else {
         let mut replay = vec![
@@ -647,7 +678,7 @@ async fn update_named_item(
         .await;
     assert_eq!(
         outcome,
-        DurablePublicationOutcome::Applied,
+        DurablePublicationOutcome::Shown,
         "{family:?} {update:?}"
     );
 

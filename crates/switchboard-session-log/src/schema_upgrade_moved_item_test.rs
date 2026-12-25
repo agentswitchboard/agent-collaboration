@@ -34,6 +34,9 @@ pub(super) async fn seed_release_history(store: &mut SessionLogStore) -> Session
             .expect("release encoding");
     let mut tx = store
         .connection
+        .get()
+        .await
+        .expect("writer connection")
         .begin_with("BEGIN IMMEDIATE")
         .await
         .expect("transaction");

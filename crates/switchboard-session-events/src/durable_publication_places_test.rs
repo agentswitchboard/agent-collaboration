@@ -62,7 +62,7 @@ async fn a_sessions_first_item_takes_the_logs_first_place_and_a_baseline_shows_i
         .await
         .expect("baseline read");
 
-    assert_eq!(outcome, DurablePublicationOutcome::Applied);
+    assert_eq!(outcome, DurablePublicationOutcome::Shown);
     let [first] = baseline_items.as_slice() else {
         panic!("the baseline holds the session's first item: {baseline_items:?}");
     };
@@ -218,7 +218,7 @@ async fn items_after_a_restart_take_places_after_every_place_the_log_already_hol
         .map(|(kind, item)| (kind, item.id.as_str().to_owned(), item.order.get()))
         .collect();
 
-    assert_eq!(outcome, DurablePublicationOutcome::Applied);
+    assert_eq!(outcome, DurablePublicationOutcome::Shown);
     let [new_item] = shown.items.as_slice() else {
         panic!("one item is shown: {:?}", shown.items);
     };
@@ -381,7 +381,7 @@ async fn wait_for_settings_observes_a_setting_batch_queued_behind_an_item_save()
             0,
         )
         .await;
-    assert_eq!(first_outcome, DurablePublicationOutcome::Applied);
+    assert_eq!(first_outcome, DurablePublicationOutcome::Shown);
     tokio::task::yield_now().await;
     assert!(
         !waiter.is_finished(),
@@ -429,11 +429,11 @@ async fn wait_for_settings_observes_a_setting_batch_queued_behind_an_item_save()
     );
     assert_eq!(
         save_task.await.expect("save task"),
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert_eq!(
         settings_task.await.expect("settings task"),
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
 
     // 3. Already-applied settings return true immediately (even with a zero wait).

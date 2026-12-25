@@ -22,9 +22,9 @@ async fn recovered_prompt_failure(taken: bool, recovery_first: bool) {
         .expect("runtime");
     let acknowledgement = runtime.preparation_fixture.pause_delivery_ack(taken);
     let (recovery_reached, release_recovery) = runtime.preparation_fixture.pause_recovery();
-    // Saturation fails the owner when it tries to reserve the mark receipt,
+    // Fail the owner when it tries to reserve the mark receipt,
     // before it can create a transport authorization.
-    let capacity = (!taken).then(|| old_owner.hold_completion_capacity());
+    let failure_guard = (!taken).then(|| old_owner.fail_next_effect_reservation());
     let operation = OperationId::generate();
     let input = session_event_model::InputId::generate();
     let mut request = rig.prompt_request(operation.clone(), "in-flight admission");
@@ -35,7 +35,7 @@ async fn recovered_prompt_failure(taken: bool, recovery_first: bool) {
         result = acknowledgement.reached => { let _observed = result.expect("delivery acknowledgement edge"); },
         result = &mut prompt => panic!("prompt answered before its acknowledgement edge: {result:?}"),
     }
-    drop(capacity);
+    drop(failure_guard);
 
     if taken {
         // Discard the acknowledgement while keeping a real writer take. A
@@ -205,7 +205,7 @@ async fn fail_live_owner(owner: &SessionOwnerAddress) {
     let SessionLifecycle::Live { generation } = snapshot.lifecycle else {
         panic!("failed prompt must have a live owner");
     };
-    let capacity = owner.hold_completion_capacity();
+    let failure_guard = owner.fail_next_effect_reservation();
     let failure = owner
         .admit(SessionOwnerCommand::Close {
             generation,
@@ -214,7 +214,7 @@ async fn fail_live_owner(owner: &SessionOwnerAddress) {
         .await
         .expect_err("owner stops before acknowledging close");
     assert!(matches!(failure, OwnerDoorError::OwnerStopped));
-    drop(capacity);
+    drop(failure_guard);
 }
 
 #[cfg(debug_assertions)]
@@ -226,7 +226,7 @@ async fn fail_live_owner_on_delivery(owner: &SessionOwnerAddress) {
     let SessionLifecycle::Live { generation } = owner.snapshots().borrow().lifecycle else {
         panic!("the offered input still belongs to a live owner");
     };
-    let capacity = owner.hold_completion_capacity();
+    let failure_guard = owner.fail_next_effect_reservation();
     let failure = owner
         .admit(SessionOwnerCommand::PlaceDelivery {
             input: OwnerInput {
@@ -243,7 +243,7 @@ async fn fail_live_owner_on_delivery(owner: &SessionOwnerAddress) {
         .await
         .expect_err("the owner stops when it cannot reserve the second input's placement reply");
     assert!(matches!(failure, OwnerDoorError::OwnerStopped));
-    drop(capacity);
+    drop(failure_guard);
 }
 
 async fn assert_uncertain_dispatch_mark(rig: &RestoreRig, operation: &OperationId) {
@@ -500,8 +500,7 @@ async fn queued_receipt_after_owner_failure(replace_owner: bool) {
         runtime.preparation_fixture.refuse_next_replacement();
         None
     };
-    let capacity = owner.hold_completion_capacity();
-    assert!(!capacity.is_empty());
+    let failure_guard = owner.fail_next_effect_reservation();
     let input = OwnerInput {
         input: session_event_model::InputId::generate(),
         operation: uuid::Uuid::now_v7(),
@@ -531,7 +530,7 @@ async fn queued_receipt_after_owner_failure(replace_owner: bool) {
         before,
         "failed reduction published its queue"
     );
-    drop(capacity);
+    drop(failure_guard);
     acknowledgement
         .release
         .send(())

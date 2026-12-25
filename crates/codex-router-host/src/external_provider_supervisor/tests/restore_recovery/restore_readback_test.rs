@@ -80,6 +80,7 @@ async fn a_ready_host_restore_publishes_the_setters_catalogue_and_keeps_saved_se
 enum RestoreModeReplyTiming {
     BeforeDeadline,
     AtDeadline,
+    AfterDeadline,
     AfterReplacement(Arc<tokio::sync::Notify>),
 }
 
@@ -111,12 +112,14 @@ impl ProviderBehavior for RestoreModeReplyClock {
         let mode_was_written = std::fs::read(&self.wire_receipt)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .and_then(|wire| {
+            .is_some_and(|wire| {
+                if matches!(self.timing, RestoreModeReplyTiming::AfterDeadline) {
+                    return wire["method"] == "session/set_config_option";
+                }
                 wire.get("modeRequests")
                     .and_then(|rows| rows.as_array())
-                    .map(|rows| !rows.is_empty())
-            })
-            .unwrap_or(false);
+                    .is_some_and(|rows| !rows.is_empty())
+            });
         if mode_was_written
             && !self.decoded_mode_reply.swap(true, Ordering::Relaxed)
             && matches!(self.timing, RestoreModeReplyTiming::AtDeadline)
@@ -157,25 +160,16 @@ impl ProviderBehavior for RestoreModeReplyClock {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_restore_mode_deadline_publishes_load_catalogue_before_the_late_reply() {
-    assert_restore_mode_reply(
-        RestoreModeReplyTiming::AtDeadline,
-        "ask",
-        Some(ObservationCause::NoAnswer),
-    )
-    .await;
+async fn a_restore_mode_reply_already_queued_at_the_deadline_adopts_auto_mode() {
+    assert_restore_mode_reply(RestoreModeReplyTiming::AtDeadline).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_restore_mode_reply_accepted_before_the_deadline_adopts_auto_mode() {
-    assert_restore_mode_reply(RestoreModeReplyTiming::BeforeDeadline, "agent", None).await;
+    assert_restore_mode_reply(RestoreModeReplyTiming::BeforeDeadline).await;
 }
 
-async fn assert_restore_mode_reply(
-    timing: RestoreModeReplyTiming,
-    initial_mode: &str,
-    expected_cause: Option<ObservationCause>,
-) {
+async fn assert_restore_mode_reply(timing: RestoreModeReplyTiming) {
     let rig = RestoreRig::new();
     rig.seed_session().await;
     let scratch = rig.root.path().join("scratch");
@@ -225,7 +219,7 @@ async fn assert_restore_mode_reply(
         .get(&ProviderSettingKind::Mode)
         .expect("mode evidence")
         .clone();
-    assert_eq!(outcome.cause, expected_cause);
+    assert_eq!(outcome.cause, None);
     let hub_target: message_board::SessionRef =
         serde_json::from_value(serde_json::to_value(&rig.target).expect("target JSON"))
             .expect("hub target");
@@ -246,7 +240,7 @@ async fn assert_restore_mode_reply(
         tokio::task::yield_now().await;
     };
     assert_eq!(
-        first_mode, initial_mode,
+        first_mode, "agent",
         "Host preparation uses only the catalogue accepted by the owner"
     );
 
@@ -299,6 +293,145 @@ async fn assert_restore_mode_reply(
         Some(&serde_json::json!({"outcome":"cancelled"})),
         "adopting auto mode must not auto-allow a scratch edit",
     );
+    host.shutdown().await.expect("fixture shutdown");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_restore_mode_deadline_publishes_load_catalogue_before_the_late_reply() {
+    use crate::provider_test_support::{AcpFixtureScript, bind_scripted_provider};
+    use serde_json::json;
+    use session_event_model::SessionEvent;
+
+    let rig = RestoreRig::new();
+    rig.seed_session().await;
+    let mut store = rig.store().await;
+    let mut record = store.session_record(&rig.target).await.unwrap().unwrap();
+    record.resume.requested_mode = Some("auto".to_owned());
+    store.record_session(&record).await.unwrap();
+
+    let socket = rig.root.path().join("mode.sock");
+    let gate = tokio::net::UnixListener::bind(&socket).expect("bind mode reply gate");
+    let receipt = rig.root.path().join("mode.jsonl");
+    let catalogue = |current: &str| {
+        json!({"configOptions": [{
+            "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+            "currentValue": current,
+            "options": [{"value":"ask","name":"ask"}, {"value":"agent","name":"agent"}],
+        }]})
+    };
+    let script = AcpFixtureScript::new()
+        .expect_request("init", "initialize", json!({"protocolVersion": 1}))
+        .respond(
+            "init",
+            json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
+        )
+        .expect_request(
+            "load",
+            "session/load",
+            json!({"sessionId":rig.target.session_id}),
+        )
+        .respond("load", catalogue("ask"))
+        .expect_recorded_request(
+            "mode",
+            "session/set_config_option",
+            json!({"sessionId":rig.target.session_id, "configId":"mode", "value":"agent"}),
+            &receipt,
+        )
+        .wait_for_socket_signal(&socket)
+        .respond("mode", catalogue("agent"));
+    let adapter = Arc::new(RestoreModeReplyClock {
+        manual: rig.clock.clone(),
+        wire_receipt: receipt,
+        timing: RestoreModeReplyTiming::AfterDeadline,
+        decoded_mode_reply: AtomicBool::new(false),
+    });
+    let (host, hub) = bind_scripted_provider(
+        binding(),
+        script.launch(),
+        Arc::new(tokio::sync::Mutex::new(store)),
+        adapter.clone(),
+        rig.clock.clone(),
+    )
+    .await
+    .expect("scripted restore with a held reply");
+    let restore = OperationId::generate();
+    let deadline = rig.clock.monotonic_now().after(Duration::from_secs(30));
+    host.load(rig.load_request(restore.clone()))
+        .await
+        .expect("restore admitted");
+    let settlement = host.wait(collaboration_protocol::ConversationOperationWaitRequest {
+        operation_id: restore,
+        timeout_seconds: 60.try_into().expect("wait beyond the Mode deadline"),
+    });
+    tokio::pin!(settlement);
+    let (release, _) = tokio::select! {
+        connected = gate.accept() => connected.expect("agent received the mode request"),
+        result = &mut settlement => panic!("restore settled before the mode request: {result:?}"),
+    };
+    rig.clock.not_due_check_now(deadline).await;
+    rig.clock.advance(Duration::from_secs(30)).unwrap();
+    assert!(matches!(
+        settlement.await.unwrap().output,
+        ConversationOperationWaitOutput::Available {
+            settlement: ConversationOperationSettlement::Loaded { .. }
+        }
+    ));
+    let owner = host.session_owner_for(&rig.target).expect("restored owner");
+    let mut snapshots = owner.snapshots();
+    let restored = snapshots
+        .borrow()
+        .last_restore
+        .clone()
+        .expect("restore outcome");
+    assert_eq!(
+        restored.observed[&ProviderSettingKind::Mode].cause,
+        Some(ObservationCause::NoAnswer)
+    );
+    let target = collaboration_protocol::ProviderIdentity::session_to_board(&rig.target).unwrap();
+    let mut reader = hub.attach_loaded_live(&target).await.unwrap();
+    let initial = reader.snapshot.iter().find_map(|fact| match &fact.event {
+        SessionEvent::SettingsChanged { settings } => settings.mode.clone(),
+        _ => None,
+    });
+    let first_mode = match initial {
+        Some(mode) => mode,
+        None => loop {
+            if let SessionEvent::SettingsChanged { settings } =
+                reader.receiver.recv().await.unwrap().event
+                && let Some(mode) = settings.mode
+            {
+                break mode;
+            }
+        },
+    };
+    assert_eq!(first_mode, "ask");
+    assert!(!adapter.decoded_mode_reply.load(Ordering::Relaxed));
+
+    // EOF releases the agent only after both the deadline decision and its publication.
+    drop(release);
+    snapshots
+        .wait_for(|snapshot| {
+            snapshot
+                .projection
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.mode.as_deref() == Some("agent"))
+        })
+        .await
+        .expect("the late setting reaches the same live owner");
+    assert!(adapter.decoded_mode_reply.load(Ordering::Relaxed));
+    assert_eq!(
+        owner
+            .catalog()
+            .await
+            .unwrap()
+            .effective_settings()
+            .mode
+            .as_deref(),
+        Some("agent")
+    );
+    assert_eq!(snapshots.borrow().last_restore.as_ref(), Some(&restored));
     host.shutdown().await.expect("fixture shutdown");
 }
 

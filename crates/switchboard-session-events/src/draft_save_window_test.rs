@@ -272,13 +272,15 @@ async fn text_during_a_save_gets_the_next_window_without_another_edit() {
 }
 
 #[tokio::test]
-async fn full_queue_preserves_the_change_until_the_next_window() {
+async fn rejected_submission_preserves_the_change_until_the_next_window() {
     let mut journal = RunningJournal::open().await;
     let groups = journal.groups();
-    let queue = journal.rig.writer.requests.clone();
-    let held = queue
-        .try_reserve_many(queue.max_capacity())
-        .expect("reserve all slots");
+    // The queue is unbounded. Fail one submission before it reaches the writer.
+    journal
+        .rig
+        .writer
+        .reject_next_draft
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     note(&journal.drafts, &journal.rig, "reply", 1, "waiting");
     journal.drive().await;
 
@@ -286,7 +288,13 @@ async fn full_queue_preserves_the_change_until_the_next_window() {
     assert_eq!(journal.groups(), groups);
     assert_eq!(journal.rig.saved_text("reply").await, None);
     assert_eq!(journal.rig.clock.active_waits().len(), 1);
-    drop(held);
+    assert!(
+        !journal
+            .rig
+            .writer
+            .reject_next_draft
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
     journal.advance(DRAFT_SAVE_TICK).await;
 
     assert_eq!(journal.groups(), groups + 1);

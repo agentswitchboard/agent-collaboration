@@ -24,7 +24,7 @@ mod moved_item;
 async fn check_schema(store: &mut SessionLogStore, expected: &Migrator, indexes: &[&str]) {
     let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success ORDER BY version")
-            .fetch_all(&mut store.connection)
+            .fetch_all(store.connection.get().await.expect("writer connection"))
             .await
             .expect("applied migrations");
     assert_eq!(
@@ -35,7 +35,7 @@ async fn check_schema(store: &mut SessionLogStore, expected: &Migrator, indexes:
         "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN \
          ('idx_session_titles_unpublished', 'session_events_by_item') ORDER BY name",
     )
-    .fetch_all(&mut store.connection)
+    .fetch_all(store.connection.get().await.expect("writer connection"))
     .await
     .expect("indexes");
     assert_eq!(present, indexes);

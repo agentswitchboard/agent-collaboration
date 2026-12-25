@@ -8,6 +8,8 @@ use super::*;
 
 #[path = "session_log_capture_test.rs"]
 mod position_capture;
+#[path = "session_log_reconciliation_test.rs"]
+mod reconciliation;
 
 fn session_input(name: &str) -> SessionLogSessionInput {
     SessionLogSessionInput {
@@ -302,7 +304,8 @@ async fn an_uncertain_commit_is_settled_by_the_exact_event_ids_and_nothing_is_co
         source: sqlx::Error::Io(std::io::Error::other("the forced commit's answer was lost")),
     };
 
-    let settled = match reconcile_uncertain(&mut store, &group, lost_answer).await {
+    let live = session_log_live::SessionLogLive::default();
+    let settled = match reconcile_uncertain(&mut store, &group, lost_answer, &live).await {
         GroupFailure::Reconciled { trouble, landed } => Some((trouble, landed)),
         GroupFailure::NotSaved(_) => None,
     };
@@ -410,4 +413,160 @@ async fn requests_waiting_together_are_forced_as_one_group_in_arrival_order() {
     assert_eq!(numbers, [1, 2, 3]);
     stop.cancel();
     running.await.expect("writer stopped");
+}
+
+#[path = "session_log_isolation_test.rs"]
+mod isolation;
+
+fn placed_item(writer: &SessionLogWriter, order: u64) -> NewSessionLogEvent {
+    use switchboard_session_payloads::{
+        AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder,
+    };
+
+    writer.new_event(SessionLogEventPayload::ItemFinished {
+        item: Item {
+            id: "cannot-fit".parse().unwrap(),
+            turn: None,
+            order: ItemOrder::from(order),
+            first_seen_at_ms: FirstSeenAtMs::try_from(1_000).unwrap(),
+            body: ItemBody::Assistant {
+                group: GroupPlace {
+                    id: "group".parse().unwrap(),
+                    order: ItemOrder::from(1_u64),
+                },
+                body: AssistantBody::Message {
+                    text: BoundedText::whole("unwritable"),
+                },
+            },
+        },
+    })
+}
+
+#[tokio::test]
+async fn writer_backlog_one_unwritable_row_does_not_lose_other_sessions() {
+    let root = tempfile::tempdir().unwrap();
+    let clock = manual_clock();
+    let (writer, task) = open(root.path(), clock.clone()).await;
+    writer.run_startup_recovery().await.unwrap();
+    let good = session_input("good");
+    let bad = session_input("bad");
+    writer.ensure_session(&bad).await.unwrap();
+    // The item can be represented in memory, but SQLite's signed place cannot hold it.
+    let impossible = placed_item(&writer, u64::MAX);
+    let first = turn_started(&writer, "first");
+    let second = turn_started(&writer, "second");
+    // The driver's unanswered-work reservation remains while the bad row awaits retry.
+    let waiting = writer.reserve_pending_work(bad.session_key.clone());
+    let before = writer
+        .submit_events(
+            good.session_key.clone(),
+            Some(good.clone()),
+            vec![first.clone()],
+        )
+        .unwrap();
+    let broken = writer
+        .submit_events(bad.session_key.clone(), None, vec![impossible.clone()])
+        .unwrap();
+    let after = writer
+        .submit_events(good.session_key.clone(), None, vec![second.clone()])
+        .unwrap();
+    clock.advance(Duration::from_secs(2)).unwrap();
+    let stop = CancellationToken::new();
+    let running = tokio::spawn(task.run(stop.clone()));
+
+    let unsaved = Err(SessionLogCommitFailure::NotSaved(
+        RecordingBehindReason::Damaged,
+    ));
+    assert_eq!(broken.await.unwrap(), unsaved);
+    assert_eq!(before.await.unwrap().unwrap().durable_end(), Some(1));
+    assert_eq!(after.await.unwrap().unwrap().durable_end(), Some(2));
+    assert_eq!(
+        writer.recording_health(&bad.session_key),
+        RecordingHealth::Behind(RecordingBehindReason::Damaged)
+    );
+    assert_eq!(
+        writer.recording_health(&good.session_key),
+        RecordingHealth::Current
+    );
+    let cut = writer
+        .durable_cut(&good.session_key, 0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        cut.events
+            .into_iter()
+            .map(|event| (event.event_id, event.record.payload))
+            .collect::<Vec<_>>(),
+        [
+            (first.event_id, first.payload),
+            (second.event_id, second.payload)
+        ]
+    );
+    assert_eq!(
+        writer
+            .commit_events(bad.session_key.clone(), None, vec![impossible])
+            .await,
+        unsaved
+    );
+    assert!(
+        writer
+            .durable_cut(&bad.session_key, 0)
+            .await
+            .unwrap()
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    drop(waiting);
+    assert_eq!(
+        writer.admit_new_turn(&bad.session_key),
+        NewTurnAdmission::Admitted
+    );
+    stop.cancel();
+    running.await.unwrap();
+}
+
+#[tokio::test]
+async fn writer_backlog_ten_thousand_requests_are_accepted_and_saved_in_order() {
+    let root = tempfile::tempdir().unwrap();
+    let (writer, task) = open(root.path(), manual_clock()).await;
+    writer.run_startup_recovery().await.unwrap();
+    let session = session_input("backlog");
+    writer.ensure_session(&session).await.unwrap();
+    let mut queued = Vec::new();
+    for number in 1_u64..=10_000 {
+        let event = turn_started(&writer, &format!("turn-{number}"));
+        let receipt = writer
+            .submit_events(session.session_key.clone(), None, vec![event.clone()])
+            .unwrap_or_else(|reason| panic!("writer refused waiting request {number}: {reason}"));
+        queued.push((number, event, receipt));
+    }
+    assert_eq!(writer.queued_requests_for_test(), 10_000);
+
+    let stop = CancellationToken::new();
+    let running = tokio::spawn(task.run(stop.clone()));
+    let mut expected = Vec::new();
+    for (number, event, receipt) in queued {
+        let committed = receipt.await.unwrap().unwrap();
+        assert_eq!(committed.durable_end(), Some(number));
+        expected.push((number, event.event_id, event.payload));
+    }
+    assert_eq!(writer.queued_requests_for_test(), 0);
+    let cut = writer
+        .durable_cut(&session.session_key, 0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cut.durable_end, 10_000);
+    assert_eq!(
+        cut.events
+            .into_iter()
+            .map(|event| (event.event_number, event.event_id, event.record.payload))
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(writer.is_idle());
+    stop.cancel();
+    running.await.unwrap();
 }

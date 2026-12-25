@@ -1,7 +1,5 @@
-//! The session log's end of one Host run: the writer, draft journal and approval log
-//! effects. Everything that saves through the log (provider sessions, the message system and
-//! custody's forces and closes) drains before the writer stops, so an ordinary close made
-//! during a clean shutdown is saved rather than cut off.
+//! A second stop can end the wait for approval effects. Always join the draft journal
+//! before stopping the writer so a draft save already in flight can finish.
 
 use std::{io, sync::Arc};
 
@@ -14,7 +12,7 @@ use super::approval_startup::ApprovalLogEffects;
 pub(super) struct SessionLogLifecycle {
     /// Approval custody's open-forces and closes, each one task the Host waits for.
     approval_log_effects: ApprovalLogEffects,
-    /// Stops only the writer, never before the log's users have drained.
+    /// Stops only the writer.
     writer_stop: CancellationToken,
     writer: JoinSet<()>,
     draft_stop: CancellationToken,
@@ -70,12 +68,14 @@ impl SessionLogLifecycle {
         }
     }
 
-    /// Waits for every approval log effect, retries every close custody kept and waits for
-    /// that retry, then stops the writer and waits for it. The writer stops either way; the
-    /// stop fails when a wait's close was left unsaved.
-    pub(super) async fn drain_then_stop(&mut self) -> io::Result<()> {
-        let closes = self.approval_log_effects.finish().await;
-        let mut failure = closes.err().map(io::Error::other);
+    /// Wait for approval effects and kept closes unless a second stop ends that wait.
+    /// Report any completed failure and always join the writer.
+    pub(super) async fn drain_then_stop(&mut self, stop_now: &CancellationToken) -> io::Result<()> {
+        let mut failure = tokio::select! {
+            biased;
+            closes = self.approval_log_effects.finish() => closes.err().map(io::Error::other),
+            () = stop_now.cancelled() => None,
+        };
         self.draft_stop.cancel();
         while let Some(result) = self.drafts.join_next().await {
             if result.is_err() {

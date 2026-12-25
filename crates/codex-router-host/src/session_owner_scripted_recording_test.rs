@@ -34,7 +34,7 @@ async fn probe_save(log: &SessionLogWriter, turn: &str) -> Result<(), SessionLog
     .map(|_| ())
 }
 
-async fn load_with_session_log(
+pub(super) async fn load_with_session_log(
     controls: ScriptControls,
 ) -> (ScriptedSession, Arc<SessionLogWriter>, std::path::PathBuf) {
     let fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
@@ -48,13 +48,86 @@ async fn load_with_session_log(
     let log = SessionLogWriter::open_running_for_test(&log_path, fixture.clock.clone())
         .await
         .expect("session log");
+    let setup = start_recorded_session(fixture, target, &log, controls).await;
+    (setup, log, log_path)
+}
+
+async fn start_recorded_session(
+    fixture: StoreFixture<router_clock::ManualClock>,
+    target: SessionRef,
+    log: &Arc<SessionLogWriter>,
+    controls: ScriptControls,
+) -> ScriptedSession {
+    let mut setup = prepare_recorded_session(fixture, target, log, controls);
+    let owner = setup
+        .door
+        .open(setup.target.clone(), Default::default())
+        .expect("bind the saved session through the production door");
+    setup.restore(&owner).await;
+    setup
+        .observe(|event| matches!(event, ScriptObservation::LiveReported))
+        .await;
+    setup
+}
+
+fn prepare_recorded_session(
+    fixture: StoreFixture<router_clock::ManualClock>,
+    target: SessionRef,
+    log: &Arc<SessionLogWriter>,
+    controls: ScriptControls,
+) -> ScriptedSession {
+    let RecordingDoor {
+        door,
+        script,
+        observations,
+        hub,
+        preparation,
+    } = recording_door(&fixture.store, &fixture.clock, log, controls);
+    ScriptedSession {
+        fixture,
+        door,
+        script,
+        observations,
+        target,
+        hub,
+        preparation,
+    }
+}
+
+struct RecordingDoor {
+    door: Arc<SessionOwnerDoor>,
+    script: Arc<ScriptedHarness>,
+    observations: mpsc::UnboundedReceiver<ScriptObservation>,
+    hub: Arc<ProviderSessionEventHub>,
+    preparation: Arc<crate::session_owner_preparation_fixture::PreparationFixture>,
+}
+
+fn recording_door(
+    store: &Arc<tokio::sync::Mutex<ProviderOperationStore>>,
+    clock: &Arc<router_clock::ManualClock>,
+    log: &Arc<SessionLogWriter>,
+    controls: ScriptControls,
+) -> RecordingDoor {
+    // Nested waits and the outer scenario share this writer, including after restart.
+    let _outside_step_limit = STEP_WRITER.try_with(|state| {
+        state.borrow_mut().log = Arc::downgrade(log);
+    });
     let hub = Arc::new(
         ProviderSessionEventHub::new(
-            fixture.clock.clone(),
-            crate::provider_test_support::registration_scope(fixture.store.clone()),
+            clock.clone(),
+            crate::provider_test_support::registration_scope(store.clone()),
         )
-        .with_session_log(Arc::clone(&log)),
+        .with_session_log(Arc::clone(log)),
     );
+    recording_door_on_hub(store, clock, hub, controls)
+}
+
+fn recording_door_on_hub(
+    store: &Arc<tokio::sync::Mutex<ProviderOperationStore>>,
+    clock: &Arc<router_clock::ManualClock>,
+    hub: Arc<ProviderSessionEventHub>,
+    controls: ScriptControls,
+) -> RecordingDoor {
     let mut harness = None;
     let preparation =
         Arc::new(crate::session_owner_preparation_fixture::PreparationFixture::default());
@@ -66,33 +139,22 @@ async fn load_with_session_log(
             harness = Some((script.clone(), observations));
             script
         },
-        fixture.clock.clone(),
+        clock.clone(),
         std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
-            fixture.store.clone(),
+            store.clone(),
         )),
         hub.clone(),
         CancellationToken::new(),
         preparation.clone(),
     ));
     let (script, observations) = harness.expect("the production door constructed its harness");
-    let mut setup = ScriptedSession {
-        fixture,
+    RecordingDoor {
         door,
         script,
         observations,
-        target,
         hub,
         preparation,
-    };
-    let owner = setup
-        .door
-        .open(setup.target.clone(), Default::default())
-        .expect("bind the saved session through the production door");
-    setup.restore(&owner).await;
-    setup
-        .observe(|event| matches!(event, ScriptObservation::LiveReported))
-        .await;
-    (setup, log, log_path)
+    }
 }
 
 async fn wait_turn_not_running(owner: &SessionOwnerAddress) {
@@ -202,7 +264,29 @@ async fn v25_store_faults_a_behind_log_refuses_new_turns_before_the_harness_and_
     let refused_caller = start_delivery(&owner, refused.clone(), prompt(&refused)).await;
     let refused_acceptance = refused_caller.accepted.await.expect("refused acceptance");
     assert!(log.recording_health(&session_key).is_behind());
-    assert_ne!(refused_acceptance, InputAcceptance::Started);
+    let InputAcceptance::Unsent {
+        reason: Some(reason),
+    } = refused_acceptance
+    else {
+        panic!("missing prompt refusal while the log is busy: {refused_acceptance:?}");
+    };
+    let terminal = refused_caller
+        .terminal
+        .await
+        .expect("refused prompt result");
+    assert!(matches!(
+        terminal.reply,
+        provider_session_machines::session_owner::SessionOwnerReply::InputUnsent {
+            reason: reported, ..
+        } if reported == reason
+    ));
+    let detail = reason.display_detail();
+    assert!(
+        detail.contains("cannot save session records")
+            && detail.contains("file is busy")
+            && detail.contains("accept prompts again"),
+        "the prompt refusal must explain the save problem and recovery: {detail}"
+    );
     while let Ok(event) = setup.observations.try_recv() {
         assert!(
             !matches!(
@@ -279,3 +363,462 @@ async fn v25_store_faults_a_behind_log_refuses_new_turns_before_the_harness_and_
     setup.script.finish_prompt(incarnation);
     setup.door.shutdown().await;
 }
+
+#[derive(Default)]
+struct StepWriter {
+    log: std::sync::Weak<SessionLogWriter>,
+    deliberate_hold: std::sync::Weak<()>,
+}
+
+tokio::task_local! {
+    static STEP_WRITER: std::cell::RefCell<StepWriter>;
+}
+
+// A fixture holding the writer or history must still detect a stuck owner.
+// A reservation exists even when the gate prevents the writer doing any I/O.
+fn held_by_test<T>(resource: T) -> (T, Arc<()>) {
+    let hold = STEP_WRITER.with(|state| {
+        let mut state = state.borrow_mut();
+        let hold = state.deliberate_hold.upgrade().unwrap_or_default();
+        state.deliberate_hold = Arc::downgrade(&hold);
+        hold
+    });
+    (resource, hold)
+}
+
+fn count_scheduler_step() -> bool {
+    STEP_WRITER.with(|state| {
+        let state = state.borrow();
+        state.deliberate_hold.strong_count() != 0
+            || state.log.upgrade().is_none_or(|log| log.is_idle())
+    })
+}
+
+// Each scenario has one writer shared by all its sessions. Its nested limits
+// must also stop counting scheduler turns while the real writer is busy.
+pub(super) fn within_steps<T>(
+    steps: usize,
+    stage: &str,
+    work: impl Future<Output = T>,
+) -> impl Future<Output = T> {
+    let work = Box::pin(work);
+    let bounded = async move {
+        tokio::select! {
+          biased;
+          result = work => result,
+          () = async {
+              let mut remaining = steps;
+              while remaining != 0 {
+                  tokio::task::yield_now().await;
+                  if count_scheduler_step() {
+                      remaining -= 1;
+                  }
+              }
+          } => {
+              eprintln!("scheduler step limit {steps} reached: {stage}");
+              panic!("no result within {steps} scheduler steps: {stage}");
+          },
+        }
+    };
+    async move {
+        if STEP_WRITER.try_with(|_| ()).is_ok() {
+            bounded.await
+        } else {
+            STEP_WRITER.scope(Default::default(), bounded).await
+        }
+    }
+}
+
+#[tokio::test]
+async fn held_saves_keep_the_owner_and_all_turn_facts_in_order() {
+    within_steps(
+        2_000_000,
+        "held turn TurnSchedule::Burst",
+        finish_during_held_saves(TurnSchedule::Burst),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn held_saves_do_not_delay_cancel_confirmation_past_its_deadline() {
+    within_steps(
+        2_000_000,
+        "held turn TurnSchedule::CancelBurst",
+        finish_during_held_saves(TurnSchedule::CancelBurst),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn held_saves_keep_the_paced_reader_ahead_of_cancel_expiry() {
+    within_steps(
+        2_000_000,
+        "held turn TurnSchedule::CancelPaced",
+        finish_during_held_saves(TurnSchedule::CancelPaced),
+    )
+    .await;
+}
+
+enum TurnSchedule {
+    Burst,
+    CancelBurst,
+    CancelPaced,
+}
+
+async fn mailbox_barrier(owner: &SessionOwnerAddress, input: &OwnerInput) {
+    owner.drain_events_for_test().await;
+    drain_owner_mailbox(owner, input.generation).await;
+}
+
+async fn drain_owner_mailbox(
+    owner: &SessionOwnerAddress,
+    generation: provider_session_machines::SessionGeneration,
+) {
+    assert!(matches!(
+        owner
+            .admit(SessionOwnerCommand::CancelTurn {
+                generation,
+                turn: fixed_turn(2),
+            })
+            .await,
+        Err(OwnerDoorError::Refused { .. })
+    ));
+}
+
+pub(super) struct RecordedReader {
+    pub(super) attachment: collaboration_contracts::SessionEventAttachment,
+    owner: Arc<SessionOwnerAddress>,
+    seen: Vec<collaboration_contracts::HubEvent>,
+}
+
+impl RecordedReader {
+    async fn next_event(&mut self) -> SessionEvent {
+        match self.attachment.receiver.recv().await {
+            Ok(event) => {
+                self.seen.push(event.clone());
+                event.event
+            }
+            Err(error) => {
+                let status = self.owner.save_status_for_test();
+                eprintln!(
+                    "reader epoch={} ended: {error:?}, saves={status:?}, events={:?}",
+                    self.attachment.epoch, self.seen
+                );
+                panic!(
+                    "lost live reader: {error:?}, saves={status:?}, events={:?}",
+                    self.seen
+                );
+            }
+        }
+    }
+}
+
+// LiveReported only confirms enqueueing. Drain those observations before
+// waiting for their publications, then let the owner process the receipts.
+pub(super) async fn attach_after_load(setup: &ScriptedSession) -> RecordedReader {
+    within_steps(500_000, "complete load replay before attaching", async {
+        let owner = setup.owner();
+        let SessionLifecycle::Live { generation } = owner.snapshots().borrow().lifecycle else {
+            panic!("load did not reach Live");
+        };
+        owner.drain_events_for_test().await;
+        wait_for_settled_publications(&owner).await;
+        owner.drain_events_for_test().await;
+        let loaded = owner.snapshots().borrow().clone();
+        assert_eq!(loaded.lifecycle, SessionLifecycle::Live { generation });
+        assert_eq!(owner.save_status_for_test().unsaved, 0);
+        assert_eq!(owner.save_status_for_test().lost, 0);
+        let board = ProviderIdentity::session_to_board(&setup.target).expect("board session");
+        let attachment = setup
+            .hub
+            .attach_loaded_live(&board)
+            .await
+            .expect("published load");
+        assert!(
+            attachment
+                .snapshot
+                .iter()
+                .any(|entry| matches!(&entry.event,
+            SessionEvent::ItemStarted { item } if item.text.as_deref() == Some(LIVE_TEXT))),
+            "load did not publish its final live item"
+        );
+        RecordedReader {
+            attachment,
+            owner,
+            seen: Vec::new(),
+        }
+    })
+    .await
+}
+
+async fn finish_during_held_saves(schedule: TurnSchedule) {
+    use futures_util::FutureExt;
+    const ITEMS: usize = 96;
+    let cancel = !matches!(schedule, TurnSchedule::Burst);
+    let paced = matches!(schedule, TurnSchedule::CancelPaced);
+    let (mut setup, log, gate) = load_with_writer_gate(ScriptControls {
+        work: ScriptedWork::HoldPromptReply,
+        ..Default::default()
+    })
+    .await;
+    let owner = setup.owner();
+    let incarnation = owner.snapshots().borrow().owner.incarnation;
+    let events = setup
+        .script
+        .run_events(incarnation)
+        .expect("live event port");
+    let board = ProviderIdentity::session_to_board(&setup.target).expect("board session");
+    let key = switchboard_session_events::session_log_key(&board);
+    let mut live = attach_after_load(&setup).await;
+    let input = setup.input(&owner, fixed_turn(1)).await;
+    let caller = start_delivery(&owner, input.clone(), prompt(&input)).await;
+    assert_eq!(caller.accepted.await.unwrap(), InputAcceptance::Started);
+    setup
+        .observe(|event| matches!(event, ScriptObservation::PromptTaken(_)))
+        .await;
+    while !matches!(live.next_event().await, SessionEvent::TurnStarted { .. }) {}
+    let held = gate.hold();
+    if cancel {
+        owner
+            .cancel_turn(input.generation, input.turn)
+            .await
+            .unwrap()
+            .expect("cancel sent");
+        setup
+            .observe(|event| matches!(event, ScriptObservation::CancelSent(_)))
+            .await;
+        assert_eq!(
+            owner.snapshots().borrow().turn,
+            SessionTurn::Cancelling { turn: input.turn }
+        );
+    }
+
+    let mut sent = 0;
+    for index in 0..ITEMS {
+        let mut send = events.send(answer_item(&input, index));
+        // The admission itself must not wait for an earlier save.
+        if let Some(result) = send.as_mut().now_or_never() {
+            result.expect("live stream");
+        } else {
+            mailbox_barrier(&owner, &input).await;
+            if let Some(result) = send.as_mut().now_or_never() {
+                result.expect("stream after processing preceding events");
+            } else if paced {
+                // The reader cannot deliver the terminal ahead of this pending event.
+                setup
+                    .fixture
+                    .clock
+                    .advance(std::time::Duration::from_secs(31))
+                    .unwrap();
+                let decision = owner
+                    .admit(SessionOwnerCommand::CancelTurn {
+                        generation: input.generation,
+                        turn: fixed_turn(2),
+                    })
+                    .await;
+                let unconfirmed = owner.snapshots().borrow().cancel_unconfirmed.clone();
+                assert_eq!(
+                    unconfirmed, None,
+                    "cancel became unconfirmed while the reader waited after {sent} events"
+                );
+                panic!(
+                    "paced event blocked after {sent} events without an unconfirmed snapshot: {decision:?}"
+                );
+            } else {
+                break;
+            }
+        }
+        sent += 1;
+        if paced {
+            mailbox_barrier(&owner, &input).await;
+        }
+    }
+    wait_for_writer_backlog(&log).await;
+    if cancel {
+        setup
+            .fixture
+            .clock
+            .advance(std::time::Duration::from_secs(29))
+            .unwrap();
+    }
+    let answered = setup
+        .script
+        .finish_prompt(incarnation)
+        .expect("pending prompt");
+    assert_eq!(answered.input_id, input.input);
+    let result = within_steps(
+        250_000,
+        "terminal settlement while saves held",
+        caller.terminal,
+    )
+    .await
+    .expect("prompt settled during the hold");
+    assert!(
+        result.saved,
+        "owner lost the prompt after {sent} events: {:?}",
+        result.reply
+    );
+    script::assert_prompt_end(&input, result);
+    assert_eq!(sent, ITEMS, "a slow save stopped the stream");
+    assert_eq!(
+        setup.owner().snapshots().borrow().owner.incarnation,
+        incarnation
+    );
+    assert_eq!(owner.snapshots().borrow().turn, SessionTurn::Idle);
+    assert_eq!(owner.snapshots().borrow().cancel_unconfirmed, None);
+    assert_eq!(
+        log.head(&key).await.unwrap().unwrap().newest_event_number,
+        1
+    );
+
+    drop(held);
+    within_steps(
+        250_000,
+        "waiting for TurnEnded on original live attachment after release",
+        async {
+            loop {
+                match live.next_event().await {
+                    SessionEvent::TurnEnded { .. } => break,
+                    SessionEvent::ResyncRequired { .. } => {
+                        panic!("attachment reset before TurnEnded")
+                    }
+                    _ => {}
+                }
+            }
+        },
+    )
+    .await;
+    let cut = log.durable_cut(&key, 0).await.unwrap().unwrap();
+    assert_saved_turn(&cut, &input, ITEMS);
+    setup.door.shutdown().await;
+    gate.finish().await;
+}
+
+fn answer_item(input: &OwnerInput, index: usize) -> SessionLifecycleFact {
+    use provider_session_machines::harness_lifecycle::{SessionObservation, StreamTurn};
+    use session_event_model::{
+        DraftItemBody, ItemCorrelation, ItemFamily, SourceItemKey, TypedItemFact,
+    };
+    use switchboard_session_payloads::{AssistantBody, BoundedText};
+
+    let text = format!("answer-{index}");
+    let correlation = ItemCorrelation {
+        family: ItemFamily::AgentMessage,
+        source_key: SourceItemKey::AgentNamed(text.clone()),
+    };
+    SessionLifecycleFact::StreamFlush {
+        run: input.generation,
+        turn: StreamTurn::Observed(Some(input.turn)),
+        observations: vec![
+            SessionObservation::Item(TypedItemFact::Drafted {
+                correlation: correlation.clone(),
+                body: DraftItemBody::Assistant(AssistantBody::Message {
+                    text: BoundedText::whole(&text),
+                }),
+            }),
+            SessionObservation::Item(TypedItemFact::Completed { correlation }),
+        ],
+    }
+}
+
+fn assert_saved_items(
+    cut: &switchboard_session_events::SessionLogDurableCut,
+    input: &OwnerInput,
+    items: usize,
+) {
+    use switchboard_session_payloads::AssistantBody;
+    let mut facts = cut.events.iter().map(|saved| &saved.record.payload);
+    let turn = input.turn.0.to_string();
+    assert!(
+        matches!(facts.next(), Some(SessionLogEventPayload::TurnStarted { turn_id }) if turn_id.as_str() == turn)
+    );
+    for index in 0..items {
+        let Some(SessionLogEventPayload::ItemFinished { item }) = facts.next() else {
+            panic!("missing finish {index}");
+        };
+        assert_eq!(
+            item.turn.as_ref().map(|id| id.as_str()),
+            Some(turn.as_str())
+        );
+        assert!(
+            matches!(&item.body, switchboard_session_payloads::ItemBody::Assistant {
+            body: AssistantBody::Message { text }, ..
+        } if text.text() == format!("answer-{index}"))
+        );
+    }
+}
+
+fn assert_saved_turn(
+    cut: &switchboard_session_events::SessionLogDurableCut,
+    input: &OwnerInput,
+    items: usize,
+) {
+    assert_saved_items(cut, input, items);
+    let turn = input.turn.0.to_string();
+    let mut facts = cut
+        .events
+        .iter()
+        .skip(1 + items)
+        .map(|saved| &saved.record.payload);
+    assert!(
+        matches!(facts.next(), Some(SessionLogEventPayload::TurnEnded {
+        turn_id, outcome: switchboard_session_log::TurnEndOutcome::Ended
+    }) if turn_id.as_str() == turn)
+    );
+    assert_eq!(facts.next(), None);
+}
+
+#[path = "session_owner_command_order_test.rs"]
+mod command_order;
+#[path = "session_owner_intake_stop_test.rs"]
+mod intake_stop;
+#[path = "session_owner_record_gap_test.rs"]
+mod record_gap;
+#[path = "session_owner_replacement_log_test.rs"]
+mod replacement_log;
+#[path = "session_owner_writer_gate_test.rs"]
+mod writer_gate;
+
+pub(super) async fn wait_for_settled_publications(owner: &SessionOwnerAddress) {
+    within_steps(250_000, "waiting for all publisher receipts", async {
+        while !owner.publications_settled_for_test() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+use writer_gate::{load_with_writer_gate, wait_for_writer_backlog};
+
+#[path = "session_owner_save_lifecycle_test.rs"]
+mod save_lifecycle;
+#[path = "session_owner_save_load_test.rs"]
+mod save_load;
+#[path = "session_owner_save_order_test.rs"]
+mod save_order;
+#[path = "session_owner_save_restart_test.rs"]
+mod save_restart;
+#[path = "session_owner_supervisor_stop_test.rs"]
+mod supervisor_stop;
+#[path = "session_owner_text_burst_test.rs"]
+mod text_burst;
+
+struct RecordEvents(mpsc::UnboundedSender<(tracing::Level, String)>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RecordEvents {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if event.metadata().target() == "session_access" {
+            let mut fields = String::new();
+            event.record(
+                &mut |key: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    use std::fmt::Write;
+                    write!(fields, "{}={value:?} ", key.name()).unwrap();
+                },
+            );
+            self.0.send((*event.metadata().level(), fields)).unwrap();
+        }
+    }
+}
+
+#[path = "session_owner_streaming_save_test.rs"]
+mod streaming_save;

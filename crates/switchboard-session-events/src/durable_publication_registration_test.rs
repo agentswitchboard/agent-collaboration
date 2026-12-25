@@ -288,7 +288,7 @@ async fn a_registration_known_before_the_first_save_is_bound_in_that_saves_own_c
         Some(REGISTERED_WORKSPACE),
         "Central's registration is in the provider store before any save"
     );
-    assert_eq!(settings_only, DurablePublicationOutcome::Applied);
+    assert_eq!(settings_only, DurablePublicationOutcome::Shown);
     assert_eq!(
         before_first_save,
         (None, 0),
@@ -299,7 +299,7 @@ async fn a_registration_known_before_the_first_save_is_bound_in_that_saves_own_c
         (Some(REGISTERED_WORKSPACE.to_owned()), 1),
         "the first save's own commit holds both its event and the header's workspace"
     );
-    assert_eq!(first_saved, DurablePublicationOutcome::Applied);
+    assert_eq!(first_saved, DurablePublicationOutcome::Shown);
     assert_eq!(
         hits,
         (1, 0),
@@ -423,10 +423,10 @@ async fn saves_that_look_the_registration_up_first_keep_the_owners_order() {
         .map(|event| event.event_number)
         .collect();
 
-    assert_eq!(started_outcome, DurablePublicationOutcome::Applied);
+    assert_eq!(started_outcome, DurablePublicationOutcome::Shown);
     assert_eq!(
         ended_outcome,
-        DurablePublicationOutcome::Applied,
+        DurablePublicationOutcome::Shown,
         "the end was saved after its start, not refused as the end of a turn never opened"
     );
     assert_eq!(saved, [1, 2]);
@@ -482,7 +482,7 @@ async fn a_save_waiting_on_its_registration_lookup_holds_new_turns_past_the_budg
         (None, 0),
         "the save had not reached the log: only its lookup held it"
     );
-    assert_eq!(saved, DurablePublicationOutcome::Applied);
+    assert_eq!(saved, DurablePublicationOutcome::Shown);
     assert_eq!(
         once_saved,
         (NewTurnAdmission::Admitted, true),
@@ -492,10 +492,9 @@ async fn a_save_waiting_on_its_registration_lookup_holds_new_turns_past_the_budg
     fixture.stop.cancel();
 }
 
-/// A publication cancelled while its save waits on the registration lookup takes the save's
-/// counted work with it: nothing stays unanswered and the session is not held.
+/// D41 continues to count a queued save while the original caller is gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_save_cancelled_before_it_reaches_the_writer_leaves_no_work_behind() {
+async fn a_cancelled_caller_still_leaves_its_save_waiting_on_registration() {
     let fixture = Fixture::new(true).await;
     fixture
         .publisher
@@ -516,8 +515,15 @@ async fn a_save_cancelled_before_it_reaches_the_writer_leaves_no_work_behind() {
         .advance(Duration::from_millis(2_000))
         .expect("advance the injected clock");
     let after_cancel = fixture.recording();
-    drop(held_lookup);
     let log_after_cancel = header_and_events(&fixture.path, &fixture.key()).await;
+    drop(held_lookup);
+    super::within_steps("orphaned registration save", async {
+        while !fixture.writer.is_idle() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let log_after_release = header_and_events(&fixture.path, &fixture.key()).await;
 
     assert_eq!(
         while_reserved,
@@ -530,9 +536,28 @@ async fn a_save_cancelled_before_it_reaches_the_writer_leaves_no_work_behind() {
     );
     assert_eq!(
         after_cancel,
-        (NewTurnAdmission::Admitted, true),
-        "a cancelled save is no longer the session's work, however long ago it was published"
+        (
+            NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Overdue),
+            false
+        ),
+        "a caller leaving cannot release the session's overdue save"
     );
-    assert_eq!(log_after_cancel, (None, 0), "nothing was saved");
+    assert_eq!(log_after_cancel, (None, 0), "lookup still blocked");
+    assert_eq!(
+        log_after_release,
+        (Some(REGISTERED_WORKSPACE.to_owned()), 1)
+    );
+    assert_eq!(fixture.recording(), (NewTurnAdmission::Admitted, true));
+    assert_eq!(
+        fixture
+            .publisher
+            .publish_commit(fixture.stamp(3), vec![ended("turn-1")], 0)
+            .await,
+        DurablePublicationOutcome::Shown
+    );
+    assert_eq!(
+        header_and_events(&fixture.path, &fixture.key()).await,
+        (Some(REGISTERED_WORKSPACE.to_owned()), 2)
+    );
     fixture.stop.cancel();
 }
