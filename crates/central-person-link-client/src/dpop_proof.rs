@@ -2,7 +2,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::header::HeaderValue;
 use ring::{
     digest::{SHA256, digest},
-    rand::{SecureRandom, SystemRandom},
+    rand::SystemRandom,
     signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
 };
 use router_clock::RuntimeClock;
@@ -128,14 +128,6 @@ impl DpopKey {
         proof.set_sensitive(true);
         Ok(proof)
     }
-}
-
-pub(crate) fn oauth_nonce() -> Result<Zeroizing<String>, FleetCredentialError> {
-    let mut bytes = Zeroizing::new([0; 32]);
-    SystemRandom::new()
-        .fill(bytes.as_mut())
-        .map_err(|_| FleetCredentialError::Proof)?;
-    Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_slice())))
 }
 
 pub(crate) fn sha256_base64url(bytes: &[u8]) -> String {

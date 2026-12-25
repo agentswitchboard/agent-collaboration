@@ -92,7 +92,7 @@ async fn reopening_a_refused_notice_keeps_its_owed_receipt_and_never_offers_or_s
     assert!(reopened.has_handoff_receipt_owed().await.unwrap());
     assert!(
         reopened
-            .direct_inbox_messages(&message.target, 20, at(ARRIVAL + 1))
+            .direct_inbox_messages(&message.target, 20)
             .await
             .unwrap()
             .expect_clean()
@@ -142,13 +142,13 @@ async fn inbox_page_is_recent_ordered_limited_and_notice_selection_only_returns_
         .unwrap();
     let target = &waiting.target;
     let page = store
-        .direct_inbox_messages(target, 2, at(ARRIVAL + 3))
+        .direct_inbox_messages(target, 2)
         .await
         .unwrap()
         .expect_clean();
     assert_eq!(page, [queued.clone(), completed.clone()]);
     let page = store
-        .direct_inbox_messages(target, 20, at(ARRIVAL + 3))
+        .direct_inbox_messages(target, 20)
         .await
         .unwrap()
         .expect_clean();
@@ -248,7 +248,7 @@ async fn inbox_page_includes_only_accepted_wakes_for_the_recipient_in_arrival_or
         );
     }
     let page = store
-        .direct_inbox_messages(&ordinary.target, 10, completed_at)
+        .direct_inbox_messages(&ordinary.target, 10)
         .await
         .unwrap()
         .expect_clean();
@@ -256,7 +256,7 @@ async fn inbox_page_includes_only_accepted_wakes_for_the_recipient_in_arrival_or
 }
 
 #[tokio::test]
-async fn inbox_page_hides_messages_that_expired_before_reaching_the_session() {
+async fn inbox_page_keeps_messages_that_no_notice_reached_in_time() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("machine_local.sqlite");
     let mut store = InboxStore::new(MachineLocalStore::open(&path).await.unwrap());
@@ -310,31 +310,31 @@ async fn inbox_page_hides_messages_that_expired_before_reaching_the_session() {
         .unwrap();
     let target = &older_waiting.target;
 
-    let before_cutoff = store
-        .direct_inbox_messages(target, 20, at(cutoff - 1))
-        .await
-        .unwrap()
-        .expect_clean();
-    assert_eq!(
-        before_cutoff,
-        [
-            not_known_past_expiry.clone(),
-            writing_past_expiry.clone(),
-            expired_waiting,
-            older_waiting.clone(),
-        ]
-    );
-
-    // The scheduled Cutoff has not run yet: the row is still stored Waiting.
-    let at_cutoff = store
-        .direct_inbox_messages(target, 3, at(cutoff))
-        .await
-        .unwrap()
-        .expect_clean();
-    assert_eq!(
-        at_cutoff,
-        [not_known_past_expiry, writing_past_expiry, older_waiting]
-    );
+    // Every one is read, the newest first, whether or not its delivery window has passed.
+    let readable = [
+        not_known_past_expiry,
+        writing_past_expiry,
+        not_seen,
+        expired_waiting,
+        older_waiting.clone(),
+    ];
+    for limit in [3, 20] {
+        let page = store
+            .direct_inbox_messages(target, limit)
+            .await
+            .unwrap()
+            .expect_clean();
+        let expected: Vec<_> = readable.iter().take(limit).cloned().collect();
+        assert_eq!(page, expected);
+    }
+    for message in &readable {
+        let found = store
+            .direct_inbox_message(target, &message.message_id)
+            .await
+            .unwrap()
+            .expect_clean();
+        assert_eq!(found.as_ref(), Some(message));
+    }
 }
 
 #[tokio::test]
