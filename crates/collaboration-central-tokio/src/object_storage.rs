@@ -523,6 +523,11 @@ impl ObjectStorage {
         self.faults.arm_alarm_publication(failure);
     }
     #[cfg(feature = "test-support")]
+    pub fn batch_counts(&self) -> (usize, usize) {
+        self.faults.batch_counts()
+    }
+
+    #[cfg(feature = "test-support")]
     pub fn alarm_batch_fault_pending(&self) -> bool {
         self.faults.alarm_batch_pending()
     }

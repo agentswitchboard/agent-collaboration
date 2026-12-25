@@ -70,13 +70,12 @@ pub(super) async fn handoff(store: &mut InboxStore, id: &str) -> DirectHandoff {
 
 // The writer observes the offer before custody commits its outcome.
 pub(super) async fn until_seen(store: &mut InboxStore, id: &str) {
-    for _ in 0..1_000 {
-        if matches!(handoff(store, id).await, DirectHandoff::Seen { .. }) {
-            return;
-        }
-        tokio::task::yield_now().await;
-    }
-    panic!("{id} never reached Seen: {:?}", handoff(store, id).await);
+    super::wait_for_stored_handoff(
+        &format!("direct message {id} to reach Seen"),
+        async || handoff(store, id).await,
+        |state| matches!(state, DirectHandoff::Seen { .. }),
+    )
+    .await;
 }
 
 pub(super) async fn assert_alpha_inbox(

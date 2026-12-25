@@ -3,6 +3,7 @@ use central_storage::{
     BatchOutcome, ReadOutcome, SqlValue, Statement, StatementBatch, StoreCall, StoreFailure,
     StoreReply,
 };
+use fleet_contracts::UnknownActorReason::{BindingGone, Contradictory, NoDisplayForm, NoIdentity};
 use fleet_runtime_ports::{CentralStore, Clock, SyncTime, WorkspaceStores};
 use std::sync::Arc;
 use workspace_model::{ActorIdentityId, ActorRef, RefusalReason};
@@ -30,7 +31,7 @@ fn rows(rows: Vec<Vec<SqlValue>>) -> ReadOutcome {
 }
 
 #[test]
-fn only_absent_records_have_unknown_identity() {
+fn display_faults_are_local_unless_the_actor_id_cannot_be_matched() {
     let session = vec![
         text(actor(1)),
         text("session"),
@@ -56,7 +57,7 @@ fn only_absent_records_have_unknown_identity() {
         rows(vec![session.clone(), untitled, person.clone()]),
     )
     .unwrap();
-    assert_eq!(records[&actor(6)], DisplayActorRecord::Unknown);
+    assert_eq!(records[&actor(6)], DisplayActorRecord::Unknown(NoIdentity));
     assert_eq!(
         records[&actor(4)],
         DisplayActorRecord::Person {
@@ -83,11 +84,51 @@ fn only_absent_records_have_unknown_identity() {
         (session.clone(), 4, text("")),
         (session.clone(), 4, text("bad\0title")),
         (session.clone(), 4, text("界".repeat(342))),
-        (person, 5, SqlValue::Null),
+        (person.clone(), 2, text(actor(7))),
+        (session.clone(), 5, text(actor(7))),
+        (person.clone(), 5, text("broken")),
     ] {
         row[index] = bad;
+        let id = if row[0] == text(actor(1)) {
+            actor(1)
+        } else {
+            actor(4)
+        };
+        let records = display_records(std::slice::from_ref(&id), rows(vec![row])).unwrap();
+        assert_eq!(records[&id], DisplayActorRecord::Unknown(Contradictory));
+    }
+    for (kind, reason) in [
+        ("session", BindingGone),
+        ("person", BindingGone),
+        ("workspace_bot", NoDisplayForm),
+        ("other", Contradictory),
+    ] {
+        let row = vec![
+            text(actor(6)),
+            text(kind),
+            SqlValue::Null,
+            SqlValue::Null,
+            SqlValue::Null,
+            SqlValue::Null,
+        ];
+        let records = display_records(
+            &[actor(1), actor(4), actor(6)],
+            rows(vec![session.clone(), row, person.clone()]),
+        )
+        .unwrap();
+        assert_eq!(records[&actor(6)], DisplayActorRecord::Unknown(reason));
         assert!(matches!(
-            display_records(&[actor(1), actor(4)], rows(vec![row])),
+            records[&actor(1)],
+            DisplayActorRecord::AgentSession { .. }
+        ));
+        assert!(matches!(
+            records[&actor(4)],
+            DisplayActorRecord::Person { .. }
+        ));
+    }
+    for row in [person, vec![SqlValue::Null], vec![text("invalid")]] {
+        assert!(matches!(
+            display_records(&[actor(1)], rows(vec![row])),
             Err(StoreFailure::Corrupt { .. })
         ));
     }
@@ -155,7 +196,7 @@ async fn missing_historical_identity_never_resolves_as_a_recipient() {
             .await
             .unwrap()
             .get(&actor(1)),
-        Some(&DisplayActorRecord::Unknown)
+        Some(&DisplayActorRecord::Unknown(NoIdentity))
     );
     assert!(matches!(
         access.actor_views(&ids).await,

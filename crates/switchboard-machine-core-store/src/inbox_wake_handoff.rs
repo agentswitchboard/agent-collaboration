@@ -83,7 +83,7 @@ impl StoredDelivery {
         }
     }
 
-    fn into_wake_handoff(self) -> Option<WakeHandoffRow> {
+    pub(super) fn into_wake_handoff(self) -> Option<WakeHandoffRow> {
         let handoff = self.wake_handoff()?;
         let message = self.message?;
         let MessageBody::Wake {
@@ -110,7 +110,18 @@ impl StoredDelivery {
 }
 
 impl InboxStore {
+    /// Tests inspect the entire wake handover history here, and production must not call this reader.
     pub async fn scan_wake_handoffs(
+        &mut self,
+    ) -> Result<StoreScan<Vec<WakeHandoffRow>>, InboxStoreError> {
+        Ok(self.all_wake_rows().await?.map_healthy(|rows| {
+            rows.into_iter()
+                .filter_map(StoredDelivery::into_wake_handoff)
+                .collect()
+        }))
+    }
+
+    pub async fn scan_unfinished_wake_handoffs(
         &mut self,
     ) -> Result<StoreScan<Vec<WakeHandoffRow>>, InboxStoreError> {
         Ok(self.unfinished_handoff_rows().await?.map_healthy(|rows| {

@@ -12,7 +12,7 @@ use std::sync::{
 
 async fn explain(store: &mut SessionLogStore, sql: &str) {
     let plan = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
-        .fetch_all(&mut store.connection)
+        .fetch_all(store.connection.get().await.expect("writer connection"))
         .await
         .expect("plan");
     for row in plan {
@@ -121,6 +121,9 @@ async fn command_cost_is_bounded_by_visible_results() {
         let counter = steps.clone();
         store
             .connection
+            .get()
+            .await
+            .expect("writer connection")
             .lock_handle()
             .await
             .expect("handle")
@@ -180,6 +183,9 @@ async fn command_cost_is_bounded_by_visible_results() {
         let snapshot = count();
         store
             .connection
+            .get()
+            .await
+            .expect("writer connection")
             .lock_handle()
             .await
             .expect("handle")

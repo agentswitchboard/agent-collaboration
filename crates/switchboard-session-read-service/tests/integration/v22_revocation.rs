@@ -347,20 +347,30 @@ async fn an_organization_revision_advance_cuts_every_workspace_on_the_old_ticket
 mod addressed_endings;
 
 #[tokio::test]
+async fn each_session_change_wakes_the_map_directory_subscriber() {
+    use switchboard_session_read_service::ReadSessionDirectory;
+
+    let directory = crate::support::MapDirectory::default();
+    let signals = directory.signals.get_or_init(Default::default);
+    let mut changes = directory.binding_changes().await.expect("subscribed");
+    for _ in 0..2 {
+        signals.notify_session_change();
+        tokio::select! {
+            biased;
+            result = changes.changed() => result.expect("live signals"),
+            () = std::future::ready(()) => panic!("session change was filtered out"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn read_scope_alone_cuts_an_idle_follow() {
     let rig = Rig::open().await;
     let workspace = workspace(1);
     let reader = ticket_reader(person(2), &[&workspace]);
     let session = rig.add_session("quiet", Some(&workspace), true).await;
     rig.save(&session, finished("q1", 1, "last event")).await;
-    let signals = rig
-        .directory
-        .signals
-        .get_or_init(|| crate::support::DirectorySignals {
-            sessions: tokio::sync::watch::channel(0).0,
-            credentials: tokio::sync::watch::channel(0).0,
-            read_scope: tokio::sync::watch::channel(0).0,
-        });
+    let signals = rig.directory.signals.get_or_init(Default::default);
     let connection = rig.connect();
     let mut idle = live_follow(&connection, &reader, &session).await;
     let advances = rig.gate.advances();
@@ -376,7 +386,7 @@ async fn read_scope_alone_cuts_an_idle_follow() {
         "idle follow must refuse on scope loss: {end:?}"
     );
     assert_eq!(idle.next_frame().await, None);
-    assert_eq!(*signals.sessions.borrow(), 0);
+    assert_eq!(signals.session_revision(), 0);
     assert_eq!(*signals.credentials.borrow(), 0);
     assert!(!advances.has_changed().expect("live gate"));
 }
