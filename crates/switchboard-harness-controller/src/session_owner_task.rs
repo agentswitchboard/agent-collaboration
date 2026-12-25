@@ -495,6 +495,7 @@ impl SessionOwnerTask {
         self
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn run(
         self,
         ports: impl SessionOwnerPorts,

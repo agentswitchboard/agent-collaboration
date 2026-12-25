@@ -194,16 +194,6 @@ pub struct HubInboxTask {
 }
 
 impl ProviderSessionEventHub {
-    #[must_use]
-    pub fn save_status(&self, session: &SessionRef) -> crate::SaveStatus {
-        self.owner_inboxes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(session)
-            .map(|inbox| inbox.saves().status())
-            .unwrap_or_default()
-    }
-
     /// The first lookup returns the one worker for this inbox. Its lifetime is
     /// the hub's, even when the session owner that publishes to it is replaced.
     pub fn owner_inbox(
@@ -355,6 +345,7 @@ impl HubSessionInbox {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn try_offer(
         &self,
         publication: HubPublication,
@@ -363,7 +354,7 @@ impl HubSessionInbox {
             .map_err(|(refusal, _publication)| refusal)
     }
 
-    /// Like [`Self::try_offer`], but a refused publication comes back unchanged, so a
+    /// A refused publication comes back unchanged, so a
     /// publisher waiting on a full inbox can offer exactly the same batch again.
     pub fn try_offer_returning(
         &self,
