@@ -198,6 +198,10 @@ async fn run_history(
         entries
     );
     for (removal, index) in changes {
+        // Only a hand-back takes nothing away, so it can come after the last entry left.
+        if ids.is_empty() {
+            continue;
+        }
         let position = index % ids.len();
         let id = ids.get(position).expect("waiting").clone();
         let change = |change| CommandEvent::EntryChanged {
