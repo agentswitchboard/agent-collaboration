@@ -102,6 +102,7 @@ async fn a_rename_saves_the_title_and_leaves_its_publish_pending_without_central
     assert_eq!(latest.map(|title| title.title), Some(TITLE.to_owned()));
     assert!(
         unpublished
+            .titles
             .iter()
             .any(|title| title.session_key == session.key && title.title == TITLE),
         "the publish to Central is still pending: {unpublished:?}"

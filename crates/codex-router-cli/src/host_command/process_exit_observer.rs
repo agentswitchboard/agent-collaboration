@@ -12,6 +12,12 @@ pub(super) struct ProcessExitObserver {
 
 impl ProcessExitObserver {
     pub(super) async fn wait(self, deadline: Instant) -> io::Result<()> {
+        #[cfg(test)]
+        if let Ok(barrier) = super::stop_tests::EXIT_WAIT.try_with(Clone::clone) {
+            barrier.wait().await;
+            barrier.wait().await;
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         // These safe syscall wrappers block on the exact process event. Keep the
         // bounded wait off Tokio's executor, and join it before returning.
         tokio::task::spawn_blocking(move || self.wait_for_exit(deadline))

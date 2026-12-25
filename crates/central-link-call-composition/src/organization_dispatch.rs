@@ -31,10 +31,11 @@ use collaboration_central_core::{
 use fleet_actor_identity::{
     PendingRemoteCreateGrants, SessionCallOutcome, SessionService, SessionServiceError,
 };
+use fleet_contracts::{CentralObservation, StoredList};
 use fleet_identity_protocol::OrganizationId;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_rpc::Envelope;
-use fleet_runtime_ports::{Clock, IdSource};
+use fleet_runtime_ports::{Clock, IdSource, Observer};
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
@@ -61,6 +62,7 @@ struct ApplyingInputs {
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdSource>,
     fill_secret: FillSessionSecret,
+    observer: Arc<dyn Observer<CentralObservation>>,
 }
 
 /// The shared dispatch table installed by Central's organization hosts.
@@ -83,6 +85,7 @@ impl<Transactions: OrganizationSessionTransactions, Approvals>
         clock: Arc<dyn Clock>,
         ids: Arc<dyn IdSource>,
         fill_secret: FillSessionSecret,
+        observer: Arc<dyn Observer<CentralObservation>>,
     ) -> Self {
         Self {
             transactions,
@@ -98,6 +101,7 @@ impl<Transactions: OrganizationSessionTransactions, Approvals>
                 clock,
                 ids,
                 fill_secret,
+                observer,
             },
         }
     }
@@ -380,19 +384,21 @@ where
                     .apply::<EndedSessionsSinceRpc>(
                         machine,
                         request,
-                        |request, loan, machine, _inputs, _time| {
+                        |request, loan, machine, inputs, _time| {
                             Box::pin(async move {
                                 dispatch_fallible_central_call(request, |body| async {
                                     let mut service = SessionService::in_transaction(loan);
-                                    session_reply(
-                                        service
-                                            .ended_sessions_since(
-                                                &machine,
-                                                body,
-                                                ENDED_SESSIONS_PAGE_BYTES,
-                                            )
-                                            .await,
-                                    )
+                                    let result = service
+                                        .ended_sessions_since(&machine, body, ENDED_SESSIONS_PAGE_BYTES)
+                                        .await;
+                                    let (page, skipped) = session_reply(result)?;
+                                    if skipped.count() > 0 {
+                                        inputs.observer.observe(CentralObservation::UnreadableStoredRows {
+                                            list: StoredList::EndedSessionsSince,
+                                            skipped,
+                                        });
+                                    }
+                                    Ok(page)
                                 })
                                 .await
                                 .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
