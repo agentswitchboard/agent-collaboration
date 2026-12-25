@@ -494,15 +494,13 @@ fn emit_record(event: ConversationEvent, machine: bool) -> Result<(), ClientErro
             end,
             result,
         } => {
-            let stop_reason = result.get("stopReason").and_then(serde_json::Value::as_str);
-            if end != ConversationEnd::Completed || matches!(stop_reason, Some("cancelled")) {
-                let terminal_reason = match end {
-                    ConversationEnd::TimedOut => ConversationTerminalReason::TimedOut,
-                    ConversationEnd::Cancelled | ConversationEnd::Completed => {
-                        ConversationTerminalReason::Cancelled
-                    }
-                    ConversationEnd::Detached => return Ok(()),
-                };
+            let terminal_reason = match end {
+                ConversationEnd::Completed => None,
+                ConversationEnd::TimedOut => Some(ConversationTerminalReason::TimedOut),
+                ConversationEnd::Cancelled => Some(ConversationTerminalReason::Cancelled),
+                ConversationEnd::Detached => return Ok(()),
+            };
+            if let Some(terminal_reason) = terminal_reason {
                 let record = settlement_record(target, terminal_reason, result);
                 if machine {
                     writeln!(
