@@ -299,11 +299,14 @@ impl SessionOwnerDoor {
             board.clone(),
             NonZeroUsize::new(16).unwrap_or(NonZeroUsize::MIN),
         );
+        // A fresh worker has an empty inbox even when the door is replacing a failed owner.
+        let expected = if publisher_task.is_some() {
+            None
+        } else {
+            replaced.map(|old| old.0)
+        };
         inbox
-            .install_incarnation(
-                replaced.map(|old| old.0),
-                registered.owner.address.incarnation.0,
-            )
+            .install_incarnation(expected, registered.owner.address.incarnation.0)
             .map_err(|_| OwnerDoorError::Unavailable)?;
         if let Some(publisher) = publisher_task {
             self.tasks.spawn(publisher.run(self.shutdown.clone()));

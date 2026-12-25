@@ -55,9 +55,15 @@ pub(crate) fn stopped_with_unsaved_records(
         oldest_unsaved_ms, reason = save_wait_reason(trouble), "session stopped with unsaved records");
 }
 
-pub(crate) fn task_replaced(
+pub(crate) enum TaskRecovery {
+    Replaced,
+    Lost,
+}
+
+pub(crate) fn task_recovery(
     session: &SessionId,
     failure: TaskFailure,
+    outcome: TaskRecovery,
     turn_running: bool,
     SaveStatus {
         unsaved: waiting_publications,
@@ -71,7 +77,11 @@ pub(crate) fn task_replaced(
         TaskFailure::Panicked => "panicked",
         TaskFailure::Cancelled => "cancelled",
     };
-    tracing::warn!(target: "session_access", session_id, reason, turn_running, waiting_publications, oldest_unsaved_ms, "session task replaced");
+    let message = match outcome {
+        TaskRecovery::Replaced => "session task replaced",
+        TaskRecovery::Lost => "session task lost without a replacement",
+    };
+    tracing::warn!(target: "session_access", session_id, reason, turn_running, waiting_publications, oldest_unsaved_ms, "{message}");
 }
 
 #[derive(Clone, Copy)]

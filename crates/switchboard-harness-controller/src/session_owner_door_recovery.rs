@@ -1,7 +1,7 @@
 //! Settle failed-owner callers and start the registry's successor.
 
 use super::{SessionOwnerAddress, SessionOwnerDoor};
-use crate::session_access_log::{self, TaskFailure};
+use crate::session_access_log::{self, TaskFailure, TaskRecovery};
 #[cfg(any(test, feature = "test-support"))]
 use crate::session_owner_preparation_fixture::ControllerPanic;
 use crate::session_owner_task::{OwnerCommandRefusal, OwnerTaskError, SessionOwnerTask};
@@ -55,19 +55,6 @@ pub(super) async fn run_supervised_attempt(
         Err(error) if error.is_panic() => Err(TaskFailure::Panicked),
         Err(_) => Err(TaskFailure::Cancelled),
     }
-}
-
-pub(super) fn record_replacement(
-    target: &SessionRef,
-    previous: &SessionOwnerAddress,
-    failure: TaskFailure,
-    backlog: switchboard_session_events::SaveStatus,
-) {
-    let snapshots = previous.snapshots();
-    let last = snapshots.borrow();
-    let turn_running = last.unattributed_running
-        || last.turn != provider_session_machines::session_turn_machine::SessionTurn::Idle;
-    session_access_log::task_replaced(&target.session_id, failure, turn_running, backlog);
 }
 
 impl SessionOwnerDoor {
@@ -137,17 +124,54 @@ impl SessionOwnerDoor {
                 #[cfg(any(test, feature = "test-support"))]
                 owner.preparation_fixture.wait_before_recovery().await;
                 let Some((next_task, next_ports, next_owner)) = weak.upgrade().and_then(|door| {
-                    door.recover_session_inner(&target, &owner, work_roots.clone())
+                    door.recover_failed_task(&target, &owner, work_roots.clone(), failure, backlog)
                 }) else {
                     return;
                 };
-                record_replacement(&target, &owner, failure, backlog);
                 guard.disarm();
                 task = next_task;
                 ports = next_ports;
                 owner = next_owner;
             }
         });
+    }
+
+    pub(super) fn recover_failed_task(
+        &self,
+        target: &SessionRef,
+        previous: &Arc<SessionOwnerAddress>,
+        work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
+        failure: TaskFailure,
+        backlog: switchboard_session_events::SaveStatus,
+    ) -> Option<(
+        SessionOwnerTask,
+        SessionOwnerExecution,
+        Arc<SessionOwnerAddress>,
+    )> {
+        let successor = self.recover_session_inner(target, previous, work_roots);
+        if self.retired.is_cancelled()
+            || self.intake_ended.is_cancelled()
+            || self.shutdown.is_cancelled()
+        {
+            return successor;
+        }
+        let outcome = if successor.is_some() {
+            TaskRecovery::Replaced
+        } else {
+            TaskRecovery::Lost
+        };
+        let snapshots = previous.snapshots();
+        let last = snapshots.borrow();
+        let turn_running = last.unattributed_running
+            || last.turn != provider_session_machines::session_turn_machine::SessionTurn::Idle;
+        session_access_log::task_recovery(
+            &target.session_id,
+            failure,
+            outcome,
+            turn_running,
+            backlog,
+        );
+        successor
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -164,7 +188,7 @@ impl SessionOwnerDoor {
         Self::recover_session_inner(self, target, previous, work_roots)
     }
 
-    pub(super) fn recover_session_inner(
+    fn recover_session_inner(
         &self,
         target: &SessionRef,
         previous: &Arc<SessionOwnerAddress>,

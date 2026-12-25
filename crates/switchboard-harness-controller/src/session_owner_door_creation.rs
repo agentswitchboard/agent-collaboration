@@ -189,10 +189,13 @@ impl SessionOwnerDoor {
                 if let Ok((target, owner, mut guard)) = adopted.try_recv() {
                     let Err(failure) = outcome else { return };
                     let backlog = owner.saves.status();
-                    if let Some((task, ports, replacement)) =
-                        door.recover_session_inner(&target, &owner, recover_roots.clone())
-                    {
-                        super::recovery::record_replacement(&target, &owner, failure, backlog);
+                    if let Some((task, ports, replacement)) = door.recover_failed_task(
+                        &target,
+                        &owner,
+                        recover_roots.clone(),
+                        failure,
+                        backlog,
+                    ) {
                         guard.disarm();
                         door.run_registered_inner(target, task, ports, replacement, recover_roots);
                     }

@@ -66,17 +66,25 @@ fn session_access_events_have_only_the_contract_fields_and_levels() {
         (TaskFailure::Panicked, "panicked"),
         (TaskFailure::Cancelled, "cancelled"),
     ] {
-        task_replaced(&session, failure, true, SaveStatus::default());
-        capture.assert_line(
-            Level::WARN,
-            "session task replaced",
-            &[
-                ("reason", &format!("{reason:?}")),
-                ("turn_running", "true"),
-                ("waiting_publications", "0"),
-                ("oldest_unsaved_ms", "0"),
-            ],
-        );
+        for (outcome, message) in [
+            (TaskRecovery::Replaced, "session task replaced"),
+            (
+                TaskRecovery::Lost,
+                "session task lost without a replacement",
+            ),
+        ] {
+            task_recovery(&session, failure, outcome, true, SaveStatus::default());
+            capture.assert_line(
+                Level::WARN,
+                message,
+                &[
+                    ("reason", &format!("{reason:?}")),
+                    ("turn_running", "true"),
+                    ("waiting_publications", "0"),
+                    ("oldest_unsaved_ms", "0"),
+                ],
+            );
+        }
     }
 
     let shutdown = CancellationToken::new();
