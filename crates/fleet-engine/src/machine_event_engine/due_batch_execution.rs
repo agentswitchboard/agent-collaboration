@@ -49,8 +49,9 @@ impl RunningPass {
     pub async fn central_lane(&self) -> futures_util::lock::MutexGuard<'_, ()> {
         self.central_lane.lock().await
     }
-    /// For a turn held from outside the lane. Units that take the lane wait for each other;
-    /// a schedule start on the Worker takes Central's turn without it, and can still cost one pass.
+    /// For a turn held from outside the lane, by a request or by a schedule start. A schedule
+    /// start takes Central's turn without the lane on both hosts, so every pass that starts one
+    /// can set a unit aside. The unit stays due: another pass, the next event or the alarm runs it.
     pub fn set_aside(&self, release: fleet_runtime::BusyTurn) {
         self.waiting
             .lock()
