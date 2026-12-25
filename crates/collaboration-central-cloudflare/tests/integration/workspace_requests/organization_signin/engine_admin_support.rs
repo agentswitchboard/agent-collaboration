@@ -121,6 +121,16 @@ impl EngineOrg {
             BatchOutcome::Applied { .. }
         ));
     }
+    /// Waits until the after-work of every reply has ended.
+    pub async fn settle_reply_drains(&self) {
+        assert!(
+            self.runtime()
+                .await
+                .control::<bool>("until-reply-drains-settle", &())
+                .await
+                .unwrap()
+        );
+    }
     pub async fn observe_retry(
         &self,
         retry: impl Future<Output = Value>,

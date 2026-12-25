@@ -326,7 +326,11 @@ pub async fn erase_batches_isolate_corruption_and_retain_only_live_markers(
         .observe_approval_passes(
             u64::try_from(first_mark - fixture.now_seconds())?,
             async |pass| {
-                let (kept, erased) = [(2, 249), (1, 250)][pass - 1];
+                let (kept, erased) = match pass {
+                    1 => (2, 249),
+                    2 => (1, 250),
+                    other => return Err(format!("unexpected erasure pass {other}").into()),
+                };
                 assert_count(
                     fixture,
                     "SELECT count(*) FROM approval_lifecycle_requests",

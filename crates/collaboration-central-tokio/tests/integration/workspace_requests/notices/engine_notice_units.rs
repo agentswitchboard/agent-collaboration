@@ -217,8 +217,7 @@ async fn a_failing_request_drain_records_against_the_unit_and_keeps_its_committe
     witness_fixture_attempt_ids(&f).await;
     f.area(8420).await;
     let runtime = runtime(&f).await;
-    // Ten seconds before a mark, so the next try (the mark) comes before the
-    // next due batch may start.
+    // Ten seconds before a mark, so the next try (the mark) comes soon.
     let mark = next_mark(f.clock.utc_now() + minutes(1));
     let at = mark - chrono::Duration::seconds(10);
     f.set_utc(at).await;
@@ -263,8 +262,8 @@ async fn a_failing_request_drain_records_against_the_unit_and_keeps_its_committe
     )
     .await;
 
-    // Healthy again, its next try reached, within 30 s of the last batch: the
-    // request drain succeeds for its workspace and clears its observed record.
+    // Healthy again and its next try reached: the request drain succeeds for its
+    // workspace and clears its observed record.
     assert_eq!(whole.len(), 1);
     repair_drain(&f, cursor).await;
     f.set_utc(mark + chrono::Duration::seconds(1)).await;

@@ -24,6 +24,7 @@ mod workspace_governance;
 
 use replies::{approval_reply, committed_write_reply, organization_read_reply, person_call_reply};
 
+use crate::person_event::PersonEvent;
 use crate::{
     WorkspaceRuntime, organization_authority::SignInVerification,
     organization_authority_cache::StampStanding,
@@ -674,9 +675,3 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "person_link_admission_test.rs"]
 mod tests;
-
-#[derive(Default)]
-struct PersonEvent {
-    committed: bool,
-    turns: fleet_runtime::ReplyTurns,
-}

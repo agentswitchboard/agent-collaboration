@@ -75,7 +75,7 @@ fn refusal(reason: RefusalReason) -> Result<PersonBoardRefusalReason, StoreFailu
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(super) async fn handle_person_post_to_thread(
         &self,
-        completed: &mut super::PersonEvent,
+        completed: &mut crate::person_event::PersonEvent,
         connection: &PersonSocketAttachment,
         correlation: CorrelationId,
         request: Envelope<OrganizationId, PostToThread>,

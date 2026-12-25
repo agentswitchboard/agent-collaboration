@@ -265,7 +265,7 @@ async fn a_failing_record_publishes_its_next_try_mark() {
     assert_eq!(
         alarm_ms(&runtime),
         ms(at(start, 10, 0)),
-        "next_try_at, not the 10:05:50 floor"
+        "next_try_at, the next five-minute mark"
     );
     fixture.host.close().await;
 }

@@ -556,9 +556,6 @@ async fn a_due_window_resumes_on_the_renewal_reply_at_the_same_injected_time() -
     let due = chrono::DateTime::parse_from_rfc3339(time)?.with_timezone(&chrono::Utc);
     let before = due - chrono::Duration::seconds(60);
     engine::set_now(&f, before);
-    f.host
-        .set_external_time_ms(before.timestamp_millis())
-        .await?;
     let _: bool = runtime.control("clock", &before.timestamp_millis()).await?;
     let token = support::fresh_auth(&f.host, &f.caller).token;
     let mut socket = support::http_client_builder()
@@ -584,7 +581,6 @@ async fn a_due_window_resumes_on_the_renewal_reply_at_the_same_injected_time() -
     let point = "beforeRenewalApplyingSample";
     let _: bool = runtime.control("hold-central", &point).await?;
     engine::set_now(&f, due);
-    f.host.set_external_time_ms(due.timestamp_millis()).await?;
     let _: bool = runtime.control("clock", &due.timestamp_millis()).await?;
     let token = support::fresh_auth(&f.host, &f.caller).token;
     fixture::send(
@@ -602,35 +598,47 @@ async fn a_due_window_resumes_on_the_renewal_reply_at_the_same_injected_time() -
         ()=runtime.until_held_engine(first)=>{}
     }
     let notices = "SELECT recipient_actor FROM mail_messages WHERE message_kind='notice' ORDER BY recipient_actor";
-    assert!(engine::rows(&runtime, notices, vec![]).await.is_empty());
-    assert_eq!(
-        engine::count(
-            &runtime,
-            "SELECT count(*) FROM engine_work_attempts WHERE machine_kind='notice_window'",
-            vec![]
-        )
-        .await,
-        0
-    );
+    if !engine::rows(&runtime, notices, vec![]).await.is_empty() {
+        return Err("a notice fired before the renewal reply".into());
+    }
+    let attempts = engine::count(
+        &runtime,
+        "SELECT count(*) FROM engine_work_attempts WHERE machine_kind='notice_window'",
+        vec![],
+    )
+    .await;
+    if attempts != 0 {
+        return Err(format!("held renewal charged {attempts} notice attempts").into());
+    }
     runtime.release_engine(first).await;
     let _: bool = runtime.control("release-central", &point).await?;
-    assert!(
-        matches!(fixture::receive(&mut socket).await?,DataFrame::MachineTokenRenewal{result:TokenRenewalResult::Renewed{central_time,..},..} if central_time==due)
-    );
+    if !matches!(
+        fixture::receive(&mut socket).await?,
+        DataFrame::MachineTokenRenewal {
+            result: TokenRenewalResult::Renewed { central_time, .. }, ..
+        } if central_time == due
+    ) {
+        return Err(format!("expected a renewal reply at {due}").into());
+    }
     let done = drive.await?.ok_or("alarm did not run")?;
-    assert_eq!(done.windows_fired, pending.len());
-    assert_eq!(
-        engine::rows(&runtime, notices, vec![]).await,
-        pending
-            .iter()
-            .map(|row| vec![row[1].clone()])
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(engine::now(&f), due);
-    assert_eq!(
-        runtime.control::<u64>("raw-alarm-count", &()).await?,
-        callbacks + 1
-    );
+    if done.windows_fired != pending.len() {
+        return Err(format!("fired {} of {} windows", done.windows_fired, pending.len()).into());
+    }
+    let expected: Vec<_> = pending.iter().map(|row| vec![row[1].clone()]).collect();
+    let delivered = engine::rows(&runtime, notices, vec![]).await;
+    if delivered != expected {
+        return Err(format!("expected notice recipients {expected:?}, got {delivered:?}").into());
+    }
+    if engine::now(&f) != due {
+        return Err(format!("clock moved during renewal from {due}").into());
+    }
+    let completed = runtime.control::<u64>("raw-alarm-count", &()).await?;
+    if completed != callbacks + 1 {
+        return Err(format!(
+            "expected one alarm callback, count went from {callbacks} to {completed}"
+        )
+        .into());
+    }
     drop(socket);
     f.host.close().await;
     Ok(())

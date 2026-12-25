@@ -257,11 +257,12 @@ async fn competing_reply(fixture: &Fixture) -> Result<()> {
         },
     )
     .await?;
+    // The held reply and the competing sign-in answer each hand over their after-work.
     if !observe_event(|| async {
         Ok(runtime
             .control::<(u64, u64)>("raw-reply-due-activity", &())
             .await?
-            == (activity.0 + 1, 0))
+            == (activity.0 + 2, 0))
     })
     .await?
     {

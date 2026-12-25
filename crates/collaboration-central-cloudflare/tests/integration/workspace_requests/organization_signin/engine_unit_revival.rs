@@ -374,6 +374,9 @@ async fn a_retired_engine_source_is_never_read_until_retry_and_other_kinds_run()
 async fn grid_source_failure_projects_retry(kind: &str) {
     let engine = EngineOrg::new().await;
     let first = next_mark(engine.now());
+    // An alarm with nothing due runs no batch; a wake gives this pass its reason.
+    let wake = engine.wake(first, "due beside the failing source").await;
+    engine.settle_reply_drains().await;
     let runtime = engine.runtime().await;
     runtime
         .inject_engine_read_fault(EngineReadFault { kind: kind.into() })
@@ -387,6 +390,7 @@ async fn grid_source_failure_projects_retry(kind: &str) {
         failing(1, retry)
     );
     assert_source_retry_projection(&engine, kind, retry).await;
+    assert_eq!(engine.wake_messages(&wake).await, 1, "other kinds run");
     engine.close().await;
 }
 

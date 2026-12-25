@@ -48,7 +48,7 @@ async fn one_receipt_frame_earns_one_four_pass_budget() -> Result<()> {
         assert_eq!(message.message_id().as_str(), message_id.as_str());
         applying_receipts.push(Receipt {
             target_generation,
-            message_id: message_id.clone(),
+            message_id,
             kind: ReceiptKind::Refused {
                 reason: MessageRefusal::UnknownSession,
             },

@@ -114,10 +114,10 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
 
     pub(crate) async fn prepare_after_reply(&self) -> Option<fleet_engine::AfterReply> {
         self.event_committed();
-        let work = FleetEngine::new(self).prepare_reply().await;
+        let work = FleetEngine::new(self).prepare_reply().await?;
         #[cfg(feature = "test-support")]
-        let work = work.map(|work| work.observed(self.execution.record_pending_reply_drain()));
-        work
+        let work = work.observed(self.execution.record_pending_reply_drain());
+        Some(work)
     }
 
     pub async fn reply_accepted(&self, after: fleet_engine::AfterReply) {

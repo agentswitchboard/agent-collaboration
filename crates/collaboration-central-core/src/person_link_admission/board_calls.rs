@@ -48,7 +48,7 @@ fn read_not_permitted(correlation: CorrelationId) -> PersonLinkReply {
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(super) async fn handle_person_board(
         &self,
-        completed: &mut super::PersonEvent,
+        completed: &mut crate::person_event::PersonEvent,
         connection: &PersonSocketAttachment,
         correlation: CorrelationId,
         call: PersonBoardCall,

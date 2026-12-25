@@ -19,7 +19,7 @@ use super::{PersonLinkReply, committed_write_reply, person_call_reply};
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(super) async fn handle_person_owner_decision(
         &self,
-        completed: &mut super::PersonEvent,
+        completed: &mut crate::person_event::PersonEvent,
         connection: &PersonSocketAttachment,
         correlation: CorrelationId,
         request: Envelope<OrganizationId, OwnerDecisionRequest>,

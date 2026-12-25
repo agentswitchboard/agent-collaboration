@@ -98,7 +98,7 @@ fn not_permitted(correlation: central_link_protocol::CorrelationId) -> PersonLin
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(super) async fn handle_workspace_content(
         &self,
-        completed: &mut super::PersonEvent,
+        completed: &mut crate::person_event::PersonEvent,
         connection: &PersonSocketAttachment,
         turn: Option<TurnGuard<'_>>,
         frame: PersonFrame,
