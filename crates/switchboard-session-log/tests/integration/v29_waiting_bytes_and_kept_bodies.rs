@@ -289,3 +289,198 @@ async fn the_restart_sweep_keeps_a_pulled_back_body_and_releases_a_cancelled_one
         BodyBlobRead::Released
     );
 }
+
+#[tokio::test]
+async fn row_fault_waiting_page_omits_only_the_request_with_an_unreadable_claim() {
+    let folder = tempfile::tempdir().expect("folder");
+    let mut store = open_store(folder.path()).await;
+    let key = add_session(&mut store, "waiting-page").await;
+    for index in 1..=3 {
+        queue(
+            &mut store,
+            &key,
+            &request(index),
+            receipt("waiting"),
+            WaitingState::Queued,
+        )
+        .await;
+    }
+    save(
+        &mut store,
+        &key,
+        &request(2),
+        command(CommandEvent::Claimed {
+            turn_id: None,
+            admission_id: "a".into(),
+        }),
+    )
+    .await
+    .expect("claim");
+    let head = store.head(&key).await.expect("head").expect("session");
+    let path = folder
+        .path()
+        .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+    let mut raw =
+        SqliteConnection::connect_with(&sqlx::sqlite::SqliteConnectOptions::new().filename(path))
+            .await
+            .expect("connection");
+    let changed = sqlx::query("UPDATE session_events SET encoding='future' WHERE event_number=4")
+        .execute(&mut raw)
+        .await
+        .expect("unreadable claim");
+    assert_eq!(changed.rows_affected(), 1);
+    let before = store
+        .waiting_prompts_as_of(&head.history_id, 3)
+        .await
+        .expect("earlier snapshot");
+    assert_eq!(before.len(), 3);
+    let after = store
+        .waiting_prompts_as_of(&head.history_id, 4)
+        .await
+        .expect("page survives");
+    assert_eq!(
+        after
+            .iter()
+            .map(|entry| entry.request_id.to_string())
+            .collect::<Vec<_>>(),
+        [request(1), request(3)]
+    );
+    assert_eq!(
+        store.waiting_prompts(&key).await.expect("action index"),
+        after
+    );
+}
+
+#[tokio::test]
+async fn row_fault_restart_preserves_a_broken_queue_and_pauses_its_neighbour() {
+    let folder = tempfile::tempdir().expect("folder");
+    let mut store = open_store(folder.path()).await;
+    let broken = add_session(&mut store, "broken").await;
+    let good = add_session(&mut store, "good").await;
+    queue(
+        &mut store,
+        &broken,
+        &request(1),
+        receipt("first"),
+        WaitingState::Queued,
+    )
+    .await;
+    queue(
+        &mut store,
+        &good,
+        &request(2),
+        receipt("second"),
+        WaitingState::Queued,
+    )
+    .await;
+    let mut raw = SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(
+            folder
+                .path()
+                .join(switchboard_session_log::SESSION_LOG_FILE_NAME),
+        ),
+    )
+    .await
+    .expect("connection");
+    sqlx::query("UPDATE session_events SET body='invalid' WHERE request_id=?")
+        .bind(request(1))
+        .execute(&mut raw)
+        .await
+        .expect("damage");
+    let report = store
+        .repair_open_work(AT_MS + 1)
+        .await
+        .expect("partial pause");
+    assert_eq!(report.paused_sessions, 1);
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT request_id,paused,entry_version FROM session_waiting_prompts ORDER BY request_id",
+    )
+    .fetch_all(&mut raw)
+    .await
+    .expect("unchanged damaged row");
+    assert_eq!(rows, [(request(1), 0, 1), (request(2), 1, 2)]);
+    assert_eq!(
+        store
+            .head(&broken)
+            .await
+            .expect("read")
+            .expect("head")
+            .newest_event_number,
+        1
+    );
+}
+
+#[tokio::test]
+async fn row_fault_constraint_on_second_event_rolls_back_its_first_event_only() {
+    use switchboard_session_log::{
+        SessionLogEventPayload as Payload, SessionLogGroupMember as Member,
+        SessionLogMemberOutcome as Outcome,
+    };
+    let folder = tempfile::tempdir().expect("folder");
+    let mut store = open_store(folder.path()).await;
+    let broken = add_session(&mut store, "broken").await;
+    let good = add_session(&mut store, "good").await;
+    let mut raw = SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(
+            folder
+                .path()
+                .join(switchboard_session_log::SESSION_LOG_FILE_NAME),
+        ),
+    )
+    .await
+    .expect("connection");
+    sqlx::raw_sql(
+        "CREATE TRIGGER reject_turn BEFORE INSERT ON session_turns WHEN NEW.turn_id='denied'
+        BEGIN SELECT RAISE(ABORT,'fixture constraint'); END",
+    )
+    .execute(&mut raw)
+    .await
+    .expect("failure during projection");
+    let turn = |id: &str| {
+        crate::session_log_fixtures::event_with_request(
+            &store,
+            "",
+            Payload::TurnStarted {
+                turn_id: id.parse().expect("turn"),
+            },
+        )
+    };
+    let members = [
+        Member::Events {
+            session_key: broken.clone(),
+            events: vec![turn("first"), turn("denied")],
+        },
+        Member::Events {
+            session_key: good,
+            events: vec![turn("survivor")],
+        },
+    ];
+    let outcomes = store
+        .commit_group(&members, AT_MS)
+        .await
+        .expect("neighbour survives constraint");
+    assert!(matches!(
+        outcomes.as_slice(),
+        [_, Outcome::EventsSaved { .. }]
+    ));
+    let rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT turn_id,event_number FROM session_events")
+            .fetch_all(&mut raw)
+            .await
+            .expect("saved events");
+    assert_eq!(rows, [("survivor".to_owned(), 1)]);
+    let turns: Vec<String> = sqlx::query_scalar("SELECT turn_id FROM session_turns")
+        .fetch_all(&mut raw)
+        .await
+        .expect("projections");
+    assert_eq!(turns, ["survivor"]);
+    assert_eq!(
+        store
+            .head(&broken)
+            .await
+            .expect("read")
+            .expect("head")
+            .newest_event_number,
+        0
+    );
+}

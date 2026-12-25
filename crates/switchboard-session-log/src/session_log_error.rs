@@ -39,7 +39,51 @@ pub enum SessionLogStoreError {
     InvalidRow(&'static str),
 }
 
+/// The scope in which a failed operation can be isolated.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionLogFault {
+    RowFault,
+    FileFault,
+}
+
+impl From<sqlx::Error> for SessionLogStoreError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::from_sqlx(error)
+    }
+}
+
 impl SessionLogStoreError {
+    #[must_use]
+    pub fn fault(&self) -> SessionLogFault {
+        match self {
+            Self::UnknownKind(_) | Self::Decode(_) | Self::InvalidRow(_) => {
+                SessionLogFault::RowFault
+            }
+            Self::Store { source, .. }
+                if matches!(
+                    source,
+                    sqlx::Error::ColumnDecode { .. } | sqlx::Error::Decode(_)
+                ) || primary_code(source) == Some(SQLITE_CONSTRAINT) =>
+            {
+                SessionLogFault::RowFault
+            }
+            Self::Migration(_) | Self::Store { .. } => SessionLogFault::FileFault,
+        }
+    }
+
+    pub(crate) fn row_reason(&self) -> &'static str {
+        match self {
+            Self::InvalidRow(reason) => reason,
+            Self::UnknownKind(kind) => kind.column,
+            Self::Decode(_) => "unreadable event",
+            Self::Store { source, .. } if primary_code(source) == Some(SQLITE_CONSTRAINT) => {
+                "constraint"
+            }
+            Self::Store { .. } => "invalid column type",
+            Self::Migration(_) => "migration",
+        }
+    }
+
     pub(crate) fn from_sqlx(source: sqlx::Error) -> Self {
         Self::Store {
             trouble: classify(&source),
@@ -48,10 +92,7 @@ impl SessionLogStoreError {
     }
 
     pub(crate) fn from_migration(source: sqlx::migrate::MigrateError) -> Self {
-        match source {
-            sqlx::migrate::MigrateError::Execute(inner) => Self::from_sqlx(inner),
-            other => Self::Migration(other),
-        }
+        Self::Migration(source)
     }
 
     /// The trouble readers are told about; decode and row errors read as a damaged file.
@@ -71,18 +112,20 @@ const SQLITE_BUSY: i64 = 5;
 const SQLITE_LOCKED: i64 = 6;
 const SQLITE_CORRUPT: i64 = 11;
 const SQLITE_FULL: i64 = 13;
+const SQLITE_CONSTRAINT: i64 = 19;
 const SQLITE_NOTADB: i64 = 26;
 
-fn classify(error: &sqlx::Error) -> SessionLogTrouble {
-    let Some(code) = error
+fn primary_code(error: &sqlx::Error) -> Option<i64> {
+    error
         .as_database_error()
         .and_then(|database| database.code())
         .and_then(|code| code.parse::<i64>().ok())
-    else {
-        return SessionLogTrouble::Io;
-    };
+        .map(|code| code & 0xff)
+}
+
+fn classify(error: &sqlx::Error) -> SessionLogTrouble {
     // Extended result codes carry the primary code in their low byte.
-    match code & 0xff {
+    match primary_code(error).unwrap_or_default() {
         SQLITE_BUSY | SQLITE_LOCKED => SessionLogTrouble::Busy,
         SQLITE_FULL => SessionLogTrouble::Full,
         SQLITE_CORRUPT | SQLITE_NOTADB => SessionLogTrouble::Damaged,

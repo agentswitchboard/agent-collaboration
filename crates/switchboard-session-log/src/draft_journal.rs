@@ -366,9 +366,9 @@ async fn journal_size(
     .await
     .map_err(SessionLogStoreError::from_sqlx)?;
     Ok(JournalSize {
-        rows: stored_count(row.get(0), "session_drafts.count")?,
-        bytes: stored_count(row.get(1), "session_drafts.byte_len")?,
-        cut: stored_flag(row.get(2), "session_drafts.cut")?,
+        rows: stored_count(row.try_get(0)?, "session_drafts.count")?,
+        bytes: stored_count(row.try_get(1)?, "session_drafts.byte_len")?,
+        cut: stored_flag(row.try_get(2)?, "session_drafts.cut")?,
     })
 }
 
@@ -394,7 +394,7 @@ async fn journal_text(
         cut: None,
     };
     for row in &rows {
-        apply_stored_row(&mut kept, &StoredDraftRow::read(row, 0)?)?;
+        apply_stored_row(&mut kept, &StoredDraftRow::read(row)?)?;
     }
     Ok(kept)
 }
@@ -407,14 +407,12 @@ struct StoredDraftRow<'row> {
 }
 
 impl<'row> StoredDraftRow<'row> {
-    /// Reads `layout, text, cut, full_byte_len, cut_head_byte_len` from five columns
-    /// starting at `first`.
-    fn read(row: &'row SqliteRow, first: usize) -> Result<Self, SessionLogStoreError> {
-        let layout: DraftLayout = decode_kind(row.get(first))?;
-        let text: &str = row.get(first + 1);
-        let is_cut = stored_flag(row.get(first + 2), "session_drafts.cut")?;
-        let full: Option<i64> = row.get(first + 3);
-        let head: Option<i64> = row.get(first + 4);
+    fn read(row: &'row SqliteRow) -> Result<Self, SessionLogStoreError> {
+        let layout: DraftLayout = decode_kind(row.try_get("layout")?)?;
+        let text: &str = row.try_get("text")?;
+        let is_cut = stored_flag(row.try_get("cut")?, "session_drafts.cut")?;
+        let full: Option<i64> = row.try_get("full_byte_len")?;
+        let head: Option<i64> = row.try_get("cut_head_byte_len")?;
         let cut = match (is_cut, full, head) {
             (false, None, None) => None,
             (true, Some(full), Some(head)) => {
@@ -487,9 +485,19 @@ pub(crate) async fn item_draft_texts(
     history_id: &str,
     item_id: &str,
 ) -> Result<Vec<DraftText>, SessionLogStoreError> {
+    item_draft_texts_for_repair(connection, history_id, item_id, &mut None).await
+}
+
+/// Keep the current draft's id on failure so recovery can name exactly what it left alone.
+pub(crate) async fn item_draft_texts_for_repair(
+    connection: &mut SqliteConnection,
+    history_id: &str,
+    item_id: &str,
+    draft_id: &mut Option<String>,
+) -> Result<Vec<DraftText>, SessionLogStoreError> {
     let rows = sqlx::query(
         "SELECT part_key, attempt, ordinal, captured_at, layout, text, cut, full_byte_len, \
-                cut_head_byte_len \
+                cut_head_byte_len, draft_row_id, encoding \
          FROM session_drafts \
          WHERE history_id = ? AND item_id = ? \
            AND attempt = (SELECT MAX(attempt) FROM session_drafts AS newest \
@@ -506,13 +514,15 @@ pub(crate) async fn item_draft_texts(
     // Each part's text is folded with its cut, and handed out with the cut's full size.
     let mut parts: Vec<(DraftText, KeptDraftText)> = Vec::new();
     for row in &rows {
-        let part: DraftPart = decode_kind(row.get(0))?;
-        let attempt = u32::try_from(row.get::<i64, _>(1))
+        *draft_id = Some(row.try_get("draft_row_id")?);
+        let _: DraftEncoding = decode_kind(row.try_get("encoding")?)?;
+        let part: DraftPart = decode_kind(row.try_get("part_key")?)?;
+        let attempt = u32::try_from(row.try_get::<i64, _>(1)?)
             .map_err(|_| SessionLogStoreError::InvalidRow("attempt"))?;
-        let revision = u64::try_from(row.get::<i64, _>(2))
+        let revision = u64::try_from(row.try_get::<i64, _>(2)?)
             .map_err(|_| SessionLogStoreError::InvalidRow("ordinal"))?;
-        let captured_at_ms: i64 = row.get(3);
-        let stored = StoredDraftRow::read(row, 4)?;
+        let captured_at_ms: i64 = row.try_get(3)?;
+        let stored = StoredDraftRow::read(row)?;
         if parts.last().is_none_or(|(current, _)| current.part != part) {
             parts.push((
                 DraftText {
@@ -536,6 +546,7 @@ pub(crate) async fn item_draft_texts(
         current.revision = revision;
         current.captured_at_ms = captured_at_ms;
     }
+    *draft_id = None;
     Ok(parts
         .into_iter()
         .map(|(draft, kept)| DraftText {

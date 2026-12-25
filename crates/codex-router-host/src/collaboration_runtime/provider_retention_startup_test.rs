@@ -48,6 +48,15 @@ async fn require_idle_wait(
 
 #[tokio::test(flavor = "current_thread")]
 async fn started_host_retention_wakes_on_its_supervisor_and_store() {
+    exercise_host_retention(false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn row_fault_failed_initial_prune_still_starts_the_host_and_arms_the_worker() {
+    exercise_host_retention(true).await;
+}
+
+async fn exercise_host_retention(fail_initial_prune: bool) {
     let seeded = Operations::open().await;
     let root = seeded._directory.path().to_path_buf();
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
@@ -62,6 +71,9 @@ async fn started_host_retention_wakes_on_its_supervisor_and_store() {
         .expect("held terminal row");
     let free = seeded.settled(old).await;
     let committed_later = seeded.dispatched().await;
+    if fail_initial_prune {
+        super::set_delete_fault(&seeded.path, true).await;
+    }
     let directory = seeded._directory;
     drop(seeded.supervisor);
     Arc::try_unwrap(seeded.store)
@@ -141,6 +153,27 @@ async fn started_host_retention_wakes_on_its_supervisor_and_store() {
         .provider_retention_observation
         .clone()
         .expect("started worker");
+    if fail_initial_prune {
+        observation.asleep_at_least(1).await;
+        assert!(
+            observation.snapshot().armed_deadline.is_some(),
+            "retry armed"
+        );
+        assert!(retained_row(&operations, &free).await.is_some());
+        super::set_delete_fault(&operations.path, false).await;
+        clock
+            .advance_to(observation.snapshot().armed_deadline.expect("retry"))
+            .expect("advance to retry");
+        observation.asleep_at_least(2).await;
+        assert!(retained_row(&operations, &free).await.is_none());
+        assert_eq!(retained_row(&operations, &held).await, Some(kept));
+        // Shutdown drains every live custodian, including the one held by this fixture.
+        assert!(operations.supervisor.publish_held_result(&held).await);
+        drop(operations.store);
+        drop(operations.supervisor);
+        runtime.shutdown().await.expect("stop after retry");
+        return;
+    }
     let first_wait = observation.probe_next_source_wait();
     let free_after_startup = retained_row(&operations, &free).await;
     if free_after_startup.is_some() {

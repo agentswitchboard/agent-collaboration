@@ -46,7 +46,7 @@ pub use event_codec::{
     TurnEndOutcome, WaitCloseState,
 };
 pub use pinned_reads::{HistoryStanding, ItemAsOf, PlaceWindow};
-pub use restart_recovery::{SessionLogRepairReport, with_saved_text};
+pub use restart_recovery::{SessionLogRepairReport, UnreadableLogRow, with_saved_text};
 pub use schema::{
     BUSY_ATTEMPTS_WITHIN_A19, DraftEncoding, DraftLayout, DraftPart, ItemState, SearchSpeaker,
     SessionLogDurability, TurnState, WaitLocalState,
@@ -56,7 +56,9 @@ pub use session_log_commit::{
     NewSessionLogEvent, SavedSessionLogEvent, SessionLogEventContext, SessionLogEventRefusal,
     SessionLogGroupError, SessionLogGroupMember, SessionLogMemberOutcome,
 };
-pub use session_log_error::{SessionLogStoreError, SessionLogTrouble, UnknownStoredKind};
+pub use session_log_error::{
+    SessionLogFault, SessionLogStoreError, SessionLogTrouble, UnknownStoredKind,
+};
 pub use session_log_ids::{
     SessionLogEventId, SessionLogHistoryId, SessionLogIdMint, SessionLogKey,
 };

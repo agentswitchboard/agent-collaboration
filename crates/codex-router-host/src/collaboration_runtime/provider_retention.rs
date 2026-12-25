@@ -18,9 +18,6 @@ impl CollaborationRuntime {
         retention_days: Option<NonZeroU32>,
     ) -> io::Result<u64> {
         let clock = self.clock.clone();
-        let now_ms = clock.now().unix_millis();
-        let cutoff_ms = provider_operation_retention_cutoff_ms(now_ms, retention_days)
-            .map_err(io::Error::other)?;
         let protected = self
             .external_provider_supervisor
             .as_ref()
@@ -31,15 +28,26 @@ impl CollaborationRuntime {
         };
         let pruned = {
             let mut store = store.lock().await;
-            let pruned = store
-                .prune_terminal_before(cutoff_ms, &protected)
-                .await
-                .map_err(io::Error::other)?;
-            store
-                .incremental_vacuum_step()
-                .await
-                .map_err(io::Error::other)?;
-            pruned
+            let cleanup = async {
+                let cutoff_ms = provider_operation_retention_cutoff_ms(
+                    clock.now().unix_millis(),
+                    retention_days,
+                )?;
+                store.prune_terminal_before(cutoff_ms, &protected).await
+            }
+            .await;
+            match cleanup {
+                Ok(pruned) => {
+                    if store.incremental_vacuum_step().await.is_err() {
+                        tracing::warn!("initial provider retention vacuum failed");
+                    }
+                    pruned
+                }
+                Err(_) => {
+                    tracing::warn!("initial provider retention failed, worker will retry");
+                    0
+                }
+            }
         };
         let (worker_loop, mut pass) = provider_retention_loop(
             Arc::clone(store),

@@ -2,7 +2,10 @@
 //! into a new turn's admission. The writer owns one [`HealthState`] and reports each force's
 //! start and outcome to it; session owners ask through the writer.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use router_clock::ClockInstant;
 use switchboard_session_log::{SessionLogKey, SessionLogTrouble};
@@ -97,6 +100,9 @@ impl From<RecordingHealth> for NewTurnAdmission {
 #[derive(Default)]
 pub(crate) struct HealthState {
     store_trouble: Option<RecordingBehindReason>,
+    damaged_sessions: BTreeMap<SessionLogKey, RecordingBehindReason>,
+    /// A later save cannot prove that startup paused a previous run’s queued prompts.
+    startup_damage: BTreeSet<SessionLogKey>,
     /// Each session's work in the writer, queued or in a force, not yet answered: how many
     /// requests carry work whose oldest change was taken at each instant. Answered work, saved
     /// or not, leaves it; a session with none here has nothing unsaved for `Overdue` to wait on.
@@ -118,6 +124,9 @@ impl HealthState {
     ) -> RecordingHealth {
         if let Some(trouble) = self.store_trouble {
             return RecordingHealth::Behind(trouble);
+        }
+        if let Some(reason) = self.damaged_sessions.get(session) {
+            return RecordingHealth::Behind(*reason);
         }
         if self
             .force_in_flight_since
@@ -173,6 +182,31 @@ impl HealthState {
         }
     }
 
+    pub(crate) fn startup_failed_for(&mut self, session: &SessionLogKey) {
+        self.startup_damage.insert(session.clone());
+        self.session_damaged(session);
+    }
+
+    pub(crate) fn session_damaged(&mut self, session: &SessionLogKey) {
+        let reason = RecordingBehindReason::Damaged;
+        if self
+            .damaged_sessions
+            .insert(session.clone(), reason)
+            .is_none()
+        {
+            tracing::warn!(target: "session_access", session_id = session_id(session), ?reason, "session recording damaged");
+        }
+    }
+
+    pub(crate) fn events_saved(&mut self, session: &SessionLogKey) {
+        if self.startup_damage.contains(session) {
+            return;
+        }
+        if let Some(reason) = self.damaged_sessions.remove(session) {
+            tracing::info!(target: "session_access", session_id = session_id(session), ?reason, "session recording recovered");
+        }
+    }
+
     /// A group's force begins at `began`.
     pub(crate) fn force_started(&mut self, began: ClockInstant) {
         self.force_in_flight_since = Some(began);
@@ -195,4 +229,10 @@ impl HealthState {
             self.store_trouble = None;
         }
     }
+}
+
+pub(crate) fn session_id(session: &SessionLogKey) -> &str {
+    session
+        .hub_session()
+        .map_or_else(|| session.as_str(), |(_, _, id)| id)
 }

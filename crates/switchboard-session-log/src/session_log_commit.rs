@@ -55,6 +55,13 @@ pub enum SessionLogGroupMember {
         session_key: SessionLogKey,
         binding: SessionRegistrationBinding,
     },
+    /// Setup and events belong to one writer request and share its rollback boundary.
+    EventsWithSetup {
+        session_key: SessionLogKey,
+        ensure: Option<SessionLogSessionInput>,
+        registration: Option<SessionRegistrationBinding>,
+        events: Vec<NewSessionLogEvent>,
+    },
     Events {
         session_key: SessionLogKey,
         events: Vec<NewSessionLogEvent>,
@@ -73,6 +80,9 @@ pub struct SavedSessionLogEvent {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SessionLogMemberOutcome {
     SessionEnsured,
+    MemberFailed {
+        reason: crate::SessionLogTrouble,
+    },
     /// `bound` is `false` when the session had no log to bind.
     RegistrationBound {
         bound: bool,
@@ -176,63 +186,27 @@ pub(crate) async fn commit_group(
     let mut outcomes = Vec::with_capacity(members.len());
     for member in members {
         savepoint(&mut transaction, "SAVEPOINT group_member").await?;
-        let outcome = match member {
-            SessionLogGroupMember::EnsureSession(input) => {
-                ensure_session_in(&mut transaction, scope.ids, input, at_ms)
-                    .await
-                    .map_err(SessionLogGroupError::NotSaved)?;
-                SessionLogMemberOutcome::SessionEnsured
-            }
-            SessionLogGroupMember::BindRegistration {
-                session_key,
-                binding,
-            } => SessionLogMemberOutcome::RegistrationBound {
-                bound: bind_registration_in(&mut transaction, session_key, binding, at_ms)
-                    .await
-                    .map_err(SessionLogGroupError::NotSaved)?,
-            },
-            SessionLogGroupMember::Events {
-                session_key,
-                events,
-            } => {
-                let mut writer = MemberWriter {
-                    connection: &mut transaction,
-                    ids: scope.ids,
-                    at_ms,
-                    #[cfg(feature = "test-support")]
-                    probe,
-                };
-                match writer.append_events(session_key, events).await {
-                    Ok(Ok((history_id, events))) => {
-                        SessionLogMemberOutcome::EventsSaved { history_id, events }
-                    }
-                    Ok(Err(refusal)) => SessionLogMemberOutcome::EventsRefused(refusal),
-                    Err(error) => return Err(SessionLogGroupError::NotSaved(error)),
+        let mut writer = MemberWriter {
+            connection: &mut transaction,
+            ids: scope.ids,
+            at_ms,
+            #[cfg(feature = "test-support")]
+            probe,
+        };
+        let outcome = match writer.save_member(member, scope.draft_bounds).await {
+            Ok(outcome) => outcome,
+            Err(error) if error.fault() == crate::SessionLogFault::RowFault => {
+                SessionLogMemberOutcome::MemberFailed {
+                    reason: crate::SessionLogTrouble::Damaged,
                 }
             }
-            SessionLogGroupMember::Draft(input) => {
-                match save_draft_row(
-                    &mut transaction,
-                    scope.ids,
-                    at_ms,
-                    scope.draft_bounds,
-                    input,
-                )
-                .await
-                {
-                    Ok(Ok(saved)) => {
-                        #[cfg(feature = "test-support")]
-                        crate::session_log_probe::hit(probe, SessionLogFaultPoint::DraftSaved);
-                        SessionLogMemberOutcome::DraftSaved(saved)
-                    }
-                    Ok(Err(refusal)) => SessionLogMemberOutcome::DraftRefused(refusal),
-                    Err(error) => return Err(SessionLogGroupError::NotSaved(error)),
-                }
-            }
+            Err(error) => return Err(SessionLogGroupError::NotSaved(error)),
         };
         if matches!(
             outcome,
-            SessionLogMemberOutcome::EventsRefused(_) | SessionLogMemberOutcome::DraftRefused(_)
+            SessionLogMemberOutcome::MemberFailed { .. }
+                | SessionLogMemberOutcome::EventsRefused(_)
+                | SessionLogMemberOutcome::DraftRefused(_)
         ) {
             savepoint(&mut transaction, "ROLLBACK TO group_member").await?;
         }
@@ -247,6 +221,67 @@ pub(crate) async fn commit_group(
         .map_err(|error| SessionLogGroupError::Uncertain(SessionLogStoreError::from_sqlx(error)))?;
     scope.hit(SessionLogFaultPoint::AfterCommit);
     Ok(outcomes)
+}
+
+impl MemberWriter<'_> {
+    async fn save_member(
+        &mut self,
+        member: &SessionLogGroupMember,
+        bounds: DraftBounds,
+    ) -> Result<SessionLogMemberOutcome, SessionLogStoreError> {
+        Ok(match member {
+            SessionLogGroupMember::EnsureSession(input) => {
+                ensure_session_in(self.connection, self.ids, input, self.at_ms).await?;
+                SessionLogMemberOutcome::SessionEnsured
+            }
+            SessionLogGroupMember::BindRegistration {
+                session_key,
+                binding,
+            } => SessionLogMemberOutcome::RegistrationBound {
+                bound: bind_registration_in(self.connection, session_key, binding, self.at_ms)
+                    .await?,
+            },
+            SessionLogGroupMember::EventsWithSetup {
+                session_key,
+                events,
+                ..
+            }
+            | SessionLogGroupMember::Events {
+                session_key,
+                events,
+            } => {
+                if let SessionLogGroupMember::EventsWithSetup {
+                    ensure,
+                    registration,
+                    ..
+                } = member
+                {
+                    if let Some(input) = ensure {
+                        ensure_session_in(self.connection, self.ids, input, self.at_ms).await?;
+                    }
+                    if let Some(binding) = registration {
+                        bind_registration_in(self.connection, session_key, binding, self.at_ms)
+                            .await?;
+                    }
+                }
+                match self.append_events(session_key, events).await? {
+                    Ok((history_id, events)) => {
+                        SessionLogMemberOutcome::EventsSaved { history_id, events }
+                    }
+                    Err(refusal) => SessionLogMemberOutcome::EventsRefused(refusal),
+                }
+            }
+            SessionLogGroupMember::Draft(input) => {
+                match save_draft_row(self.connection, self.ids, self.at_ms, bounds, input).await? {
+                    Ok(saved) => {
+                        self.hit(SessionLogFaultPoint::DraftSaved);
+                        SessionLogMemberOutcome::DraftSaved(saved)
+                    }
+                    Err(refusal) => SessionLogMemberOutcome::DraftRefused(refusal),
+                }
+            }
+        })
+    }
 }
 
 async fn savepoint(
@@ -290,7 +325,8 @@ impl MemberWriter<'_> {
         let row = sqlx::query(
             "SELECT headers.current_history_id, histories.newest_event_number \
              FROM session_headers AS headers \
-             JOIN session_histories AS histories ON histories.history_id = headers.current_history_id \
+             LEFT JOIN session_histories AS histories ON histories.history_id = headers.current_history_id \
+                 AND histories.session_log_id = headers.session_log_id \
              WHERE headers.session_key = ?",
         )
         .bind(session_key.as_str())
@@ -300,8 +336,11 @@ impl MemberWriter<'_> {
         let Some(row) = row else {
             return Ok(Err(SessionLogEventRefusal::UnknownSession));
         };
-        let history_id: String = row.get(0);
-        let mut newest = stored_count(row.get(1), "newest_event_number")?;
+        let history_id: String = row.try_get("current_history_id")?;
+        let newest = row
+            .try_get::<Option<i64>, _>("newest_event_number")?
+            .ok_or(SessionLogStoreError::InvalidRow("missing current history"))?;
+        let mut newest = stored_count(newest, "newest_event_number")?;
         let mut saved = Vec::with_capacity(events.len());
         for event in events {
             newest = newest.saturating_add(1);
@@ -713,7 +752,8 @@ impl MemberWriter<'_> {
             .fetch_optional(&mut *self.connection)
             .await
             .map_err(SessionLogStoreError::from_sqlx)?;
-        Ok(row.map(|row| (row.get(0), row.get(1))))
+        row.map(|row| Ok((row.try_get("turn_id")?, row.try_get("item_id")?)))
+            .transpose()
     }
 }
 

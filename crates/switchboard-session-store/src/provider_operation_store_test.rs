@@ -108,3 +108,46 @@ async fn existing_delete_mode_provider_database_reopens_in_wal_mode() -> Result<
     store.close().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn row_fault_retention_reads_past_a_batch_of_bad_ids_at_the_same_time()
+-> Result<(), Box<dyn Error>> {
+    use super::{
+        ProviderOperationEffect, ProviderOperationStage, ProviderReconciliationState, encode_enum,
+    };
+    let directory = tempfile::tempdir()?;
+    let mut store =
+        ProviderOperationStore::open(&directory.path().join("operations.sqlite")).await?;
+    let good = "01900000-0000-7000-8000-000000000001";
+    let bad_count = super::RETENTION_BATCH_LIMIT + 2;
+    sqlx::query(
+        "WITH RECURSIVE ids(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM ids WHERE n < ?)
+        INSERT INTO provider_operations (operation_id,operation_kind,binding_json,stage,effect,
+        reconciliation_state,admitted_at_ms,terminal_at_ms,updated_at_ms)
+        SELECT CASE WHEN n = ? THEN ? ELSE '!bad-' || n END,'prompt','{}',?,?,?,1,2,2 FROM ids",
+    )
+    .bind(bad_count)
+    .bind(bad_count)
+    .bind(good)
+    .bind(encode_enum(ProviderOperationStage::Terminal)?)
+    .bind(encode_enum(ProviderOperationEffect::Applied)?)
+    .bind(encode_enum(ProviderReconciliationState::Confirmed)?)
+    .execute(&mut store.connection)
+    .await?;
+
+    let protected = std::collections::HashSet::new();
+    let now = 1_765_000_000_000;
+    assert_eq!(
+        store.retention_due_ms(now, None, &protected).await?,
+        Some(now)
+    );
+    assert_eq!(store.prune_terminal_before(3, &protected).await?, 1);
+    assert_eq!(store.retention_due_ms(now, None, &protected).await?, None);
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM provider_operations WHERE operation_id LIKE '!bad-%'",
+    )
+    .fetch_one(&mut store.connection)
+    .await?;
+    assert_eq!(remaining, bad_count);
+    Ok(())
+}

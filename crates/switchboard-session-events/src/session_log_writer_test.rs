@@ -408,3 +408,313 @@ async fn requests_waiting_together_are_forced_as_one_group_in_arrival_order() {
     stop.cancel();
     running.await.expect("writer stopped");
 }
+
+#[derive(Clone, Default)]
+struct AccessEvents(Arc<Mutex<Vec<(tracing::Level, String)>>>);
+
+impl tracing::Subscriber for AccessEvents {
+    fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
+        meta.target() == "session_access"
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::Id {
+        tracing::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
+    fn enter(&self, _: &tracing::Id) {}
+    fn exit(&self, _: &tracing::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut fields = Vec::new();
+        event.record(
+            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                fields.push(format!("{}={value:?}", field.name()));
+            },
+        );
+        self.0
+            .lock()
+            .expect("capture")
+            .push((*event.metadata().level(), fields.join(" ")));
+    }
+}
+
+#[tokio::test]
+async fn row_fault_only_blocks_the_failed_session_until_its_next_event_save() {
+    use sqlx::Connection;
+    let folder = tempfile::tempdir().expect("temp folder");
+    let (writer, task) = open(folder.path(), manual_clock()).await;
+    writer.run_startup_recovery().await.expect("repair");
+    let logs = AccessEvents::default();
+    let _capture = tracing::subscriber::set_default(logs.clone());
+    let bad = session_input("bad");
+    let head = writer.ensure_session(&bad).await.expect("header");
+    let mut raw = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(
+            folder
+                .path()
+                .join(switchboard_session_log::SESSION_LOG_FILE_NAME),
+        ),
+    )
+    .await
+    .expect("connection");
+    sqlx::query("UPDATE session_histories SET newest_event_number = -1")
+        .execute(&mut raw)
+        .await
+        .expect("invalid count");
+
+    let mut replies = Vec::new();
+    for name in ["first", "bad", "last"] {
+        let input = session_input(name);
+        let reply = writer
+            .submit_events(
+                input.session_key.clone(),
+                Some(input.clone()),
+                vec![turn_started(&writer, "one")],
+            )
+            .expect("queue");
+        replies.push((input.session_key, reply));
+    }
+    let stop = CancellationToken::new();
+    let running = tokio::spawn(task.run(stop.clone()));
+    for (key, reply) in replies {
+        let result = reply.await.expect("reply");
+        if key == bad.session_key {
+            assert_eq!(
+                result,
+                Err(SessionLogCommitFailure::NotSaved(
+                    RecordingBehindReason::Damaged
+                ))
+            );
+            assert_eq!(
+                writer.admit_new_turn(&key),
+                NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Damaged)
+            );
+            assert!(
+                writer
+                    .events_after(&head.history_id, 0, 10)
+                    .await
+                    .expect("lost batch")
+                    .is_empty()
+            );
+        } else {
+            let saved = result.expect("neighbour saved");
+            assert_eq!(writer.admit_new_turn(&key), NewTurnAdmission::Admitted);
+            let events = writer
+                .events_after(&saved.history_id, 0, 10)
+                .await
+                .expect("history");
+            assert_eq!(events.len(), 1);
+            assert_eq!(events.first().map(|e| e.event_number), Some(1));
+        }
+    }
+
+    assert_eq!(
+        writer
+            .commit_events(
+                bad.session_key.clone(),
+                None,
+                vec![turn_started(&writer, "still-broken")]
+            )
+            .await,
+        Err(SessionLogCommitFailure::NotSaved(
+            RecordingBehindReason::Damaged
+        ))
+    );
+    sqlx::query("UPDATE session_histories SET newest_event_number = 0 WHERE history_id = ?")
+        .bind(head.history_id.as_str())
+        .execute(&mut raw)
+        .await
+        .expect("restore count");
+    writer
+        .commit_events(bad.session_key.clone(), None, Vec::new())
+        .await
+        .expect("empty save");
+    assert!(writer.recording_health(&bad.session_key).is_behind());
+    let saved = writer
+        .commit_events(
+            bad.session_key.clone(),
+            None,
+            vec![turn_started(&writer, "two")],
+        )
+        .await
+        .expect("recover");
+    assert_eq!(saved.durable_end(), Some(1));
+    assert_eq!(
+        writer.admit_new_turn(&bad.session_key),
+        NewTurnAdmission::Admitted
+    );
+    stop.cancel();
+    running.await.expect("stop");
+    let entries = logs.0.lock().expect("capture");
+    assert_eq!(
+        entries.iter().map(|(level, _)| *level).collect::<Vec<_>>(),
+        [tracing::Level::WARN, tracing::Level::INFO]
+    );
+    for (_, fields) in entries.iter() {
+        assert!(
+            fields.contains("session_id=\"bad\"") && fields.contains("reason=Damaged"),
+            "{fields}"
+        );
+        assert!(!fields.contains("still-broken"));
+    }
+}
+
+#[tokio::test]
+async fn row_fault_missing_history_keeps_the_prompt_unclaimed_and_blocks_only_its_session() {
+    check_failed_pause(true).await;
+}
+
+#[tokio::test]
+async fn row_fault_successful_save_cannot_unblock_an_unpaused_prompt_after_restart() {
+    check_failed_pause(false).await;
+}
+
+async fn check_failed_pause(missing_history: bool) {
+    use sqlx::Connection;
+    let folder = tempfile::tempdir().expect("folder");
+    let (writer, task) = open(folder.path(), manual_clock()).await;
+    let logs = AccessEvents::default();
+    let _capture = tracing::subscriber::set_default(logs.clone());
+    let bad = session_input("broken");
+    let good = session_input("good");
+    let mut raw = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(
+            folder
+                .path()
+                .join(switchboard_session_log::SESSION_LOG_FILE_NAME),
+        ),
+    )
+    .await
+    .expect("connection");
+    for input in [&bad, &good] {
+        let mut store = writer.store.lock().await;
+        use switchboard_session_log::{
+            AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb,
+            QueuedAuthority, ReceiptAction, WaitingState,
+        };
+        store.ensure_session(input, 1).await.expect("session");
+        let sender = "019f0000-0000-7000-8000-0000000000aa";
+        let event = writer.new_command_event(
+            &store.ids().mint_text(1),
+            SessionLogEventPayload::Command {
+                command: CommandEvent::Queued {
+                    receipt: CommandReceipt {
+                        sender: sender.parse().expect("sender"),
+                        content_sha256: "a".repeat(64).parse().expect("digest"),
+                        action: ReceiptAction::Prompt {
+                            prompt: AdmittedPrompt {
+                                verb: PromptVerb::Queue,
+                                model: None,
+                                mode: None,
+                                parts: vec![AdmittedPart::Text {
+                                    text: "private prompt".into(),
+                                }],
+                                display_alias: None,
+                                sender_sequence: None,
+                                expires_at_ms: u64::MAX,
+                            },
+                        },
+                    },
+                    queue_order: 1,
+                    state: WaitingState::Queued,
+                    authority: QueuedAuthority {
+                        person_id: sender.parse().expect("sender"),
+                        ticket: None,
+                        workspaces: Vec::new(),
+                    },
+                },
+            },
+        );
+        let outcomes = store
+            .commit_group(
+                &[SessionLogGroupMember::Events {
+                    session_key: input.session_key.clone(),
+                    events: vec![event],
+                }],
+                1,
+            )
+            .await
+            .expect("queue");
+        assert!(matches!(
+            outcomes.as_slice(),
+            [SessionLogMemberOutcome::EventsSaved { .. }]
+        ));
+    }
+    if missing_history {
+        sqlx::query(
+            "UPDATE session_headers SET current_history_id='absent' WHERE session_key='broken'",
+        )
+        .execute(&mut raw)
+        .await
+        .expect("missing history");
+    } else {
+        sqlx::raw_sql(
+            "CREATE TRIGGER refuse_pause BEFORE UPDATE ON session_waiting_prompts
+             WHEN OLD.session_log_id = (SELECT session_log_id FROM session_headers WHERE session_key = 'broken')
+             BEGIN SELECT RAISE(ABORT,'cannot pause'); END",
+        )
+        .execute(&mut raw)
+        .await
+        .expect("refuse one pause");
+    }
+    let report = writer
+        .run_startup_recovery()
+        .await
+        .expect("ready despite header");
+    assert_eq!(report.paused_sessions, 1);
+    let row_id: String =
+        sqlx::query_scalar("SELECT session_log_id FROM session_headers WHERE session_key='broken'")
+            .fetch_one(&mut raw)
+            .await
+            .expect("original header id");
+    let warnings = logs.0.lock().expect("capture").clone();
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|(level, fields)| *level == tracing::Level::WARN
+                && fields.contains("session_headers")
+                && fields.contains(&row_id)
+                && fields.contains(if missing_history {
+                    "missing current history"
+                } else {
+                    "constraint"
+                }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        writer.admit_new_turn(&bad.session_key),
+        NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Damaged)
+    );
+    assert_eq!(
+        writer.admit_new_turn(&good.session_key),
+        NewTurnAdmission::Admitted
+    );
+    assert!(
+        warnings
+            .iter()
+            .all(|(_, fields)| !fields.contains("private prompt"))
+    );
+    if !missing_history {
+        let (request, reply) = super::events_request(
+            bad.session_key.clone(),
+            None,
+            None,
+            vec![turn_started(&writer, "other-save")],
+            writer.clock.monotonic_now(),
+        );
+        task.force_group(vec![request]).await;
+        assert_eq!(
+            reply.await.expect("reply").expect("save").durable_end(),
+            Some(2)
+        );
+        assert_eq!(
+            writer.admit_new_turn(&bad.session_key),
+            NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Damaged)
+        );
+    }
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT session_key, paused FROM session_waiting_prompts JOIN session_headers USING(session_log_id) ORDER BY session_key",
+    )
+        .fetch_all(&mut raw).await.expect("prompt rows");
+    assert_eq!(rows, [("broken".to_owned(), 0), ("good".to_owned(), 1)]);
+}

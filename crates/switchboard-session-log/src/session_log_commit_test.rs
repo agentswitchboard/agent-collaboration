@@ -282,3 +282,65 @@ async fn the_view_rebuilt_from_the_log_matches_the_kept_view() {
         [1, 2, 3]
     );
 }
+
+#[hegel::test(test_cases = 40)]
+fn row_fault_generated_groups_save_exactly_the_valid_members(case: hegel::TestCase) {
+    use hegel::generators as gs;
+    let mut damaged = case.draw(gs::vecs(gs::booleans()).max_size(8));
+    damaged.extend([false, true, false]);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (_folder, mut store) = opened_store().await;
+        let mut members = Vec::new();
+        let mut expected = Vec::new();
+        for (index, bad) in damaged.into_iter().enumerate() {
+            let session_key = SessionLogKey::new(format!("session-{index}"));
+            let head = store
+                .ensure_session(
+                    &SessionLogSessionInput {
+                        session_key: session_key.clone(),
+                        agent_kind: None,
+                        agent_session_id: None,
+                    },
+                    AT_MS,
+                )
+                .await
+                .expect("session");
+            if bad {
+                sqlx::query(
+                    "UPDATE session_histories SET newest_event_number = X'ff' WHERE history_id = ?",
+                )
+                .bind(head.history_id.as_str())
+                .execute(&mut store.connection)
+                .await
+                .expect("wrong type");
+            }
+            let saved = event(
+                &store,
+                SessionLogEventPayload::TurnStarted {
+                    turn_id: "new-turn".parse().expect("turn"),
+                },
+            );
+            expected.push((head.history_id, bad, saved.event_id.clone()));
+            members.push(SessionLogGroupMember::Events {
+                session_key,
+                events: vec![saved],
+            });
+        }
+        let outcomes = store.commit_group(&members, AT_MS).await.expect("group");
+        assert_eq!(outcomes.len(), expected.len());
+        for ((history, bad, id), outcome) in expected.into_iter().zip(outcomes) {
+            assert_eq!(
+                matches!(outcome, SessionLogMemberOutcome::EventsSaved { .. }),
+                !bad
+            );
+            assert_eq!(
+                store.find_event(&id).await.expect("find"),
+                (!bad).then_some((history, 1))
+            );
+        }
+    });
+}

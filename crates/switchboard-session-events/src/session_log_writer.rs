@@ -92,7 +92,7 @@ impl From<SessionLogStoreError> for SessionLogReadError {
     }
 }
 
-/// Opens once startup repair has closed every open turn, item and wait; until then every
+/// Opens once startup repair has accounted for open work; until then every
 /// reader is refused and every save waits (R40).
 #[derive(Clone)]
 pub struct RecoveryReadinessGate {
@@ -341,7 +341,7 @@ impl SessionLogWriter {
         }
     }
 
-    /// Closes every turn, item and approval wait left open by an earlier run, once, then opens
+    /// Repairs readable work and records damage before opening
     /// the readiness gate. Run before any session owner attaches or any reader opens.
     pub async fn run_startup_recovery(
         &self,
@@ -352,6 +352,24 @@ impl SessionLogWriter {
             .await
             .repair_open_work(self.now_ms())
             .await?;
+        for piece in &report.unreadable {
+            let session_id = piece
+                .session
+                .as_ref()
+                .map(crate::recording_health::session_id)
+                .unwrap_or("unidentified");
+            tracing::warn!(
+                target: "session_access",
+                session_id, table = piece.table, row_id = piece.row_id.as_str(), reason = piece.reason,
+                "session log repair skipped unreadable row"
+            );
+        }
+        {
+            let mut health = self.health_state();
+            for session in &report.damaged_sessions {
+                health.startup_failed_for(session);
+            }
+        }
         self.ready.send_replace(true);
         Ok(report)
     }
@@ -715,38 +733,24 @@ impl SessionLogWriterTask {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .force_started(started);
-        let mut members: Vec<SessionLogGroupMember> = Vec::with_capacity(group.len());
-        let mut answer_at = Vec::with_capacity(group.len());
-        for request in &group {
-            match request {
+        let members = group
+            .iter()
+            .map(|request| match request {
                 WriterRequest::Events {
                     session,
                     ensure,
                     registration,
                     events,
                     ..
-                } => {
-                    if let Some(input) = ensure {
-                        members.push(SessionLogGroupMember::EnsureSession(input.clone()));
-                    }
-                    if let Some(binding) = registration {
-                        members.push(SessionLogGroupMember::BindRegistration {
-                            session_key: session.clone(),
-                            binding: binding.clone(),
-                        });
-                    }
-                    answer_at.push(members.len());
-                    members.push(SessionLogGroupMember::Events {
-                        session_key: session.clone(),
-                        events: events.clone(),
-                    });
-                }
-                WriterRequest::Draft { input, .. } => {
-                    answer_at.push(members.len());
-                    members.push(SessionLogGroupMember::Draft(input.clone()));
-                }
-            }
-        }
+                } => SessionLogGroupMember::EventsWithSetup {
+                    session_key: session.clone(),
+                    ensure: ensure.clone(),
+                    registration: registration.clone(),
+                    events: events.clone(),
+                },
+                WriterRequest::Draft { input, .. } => SessionLogGroupMember::Draft(input.clone()),
+            })
+            .collect::<Vec<_>>();
         let result = {
             let mut store = writer.store.lock().await;
             let mut attempts = 1;
@@ -767,10 +771,7 @@ impl SessionLogWriterTask {
             // Saved events reach the live stream before the store is released (M20).
             match result {
                 Ok(outcomes) => {
-                    let outcomes = answer_at
-                        .iter()
-                        .map(|index| outcomes.get(*index).cloned())
-                        .collect::<Vec<_>>();
+                    let outcomes = outcomes.into_iter().map(Some).collect::<Vec<_>>();
                     writer.live.publish_saved(&group, &outcomes);
                     Ok(outcomes)
                 }
@@ -786,7 +787,7 @@ impl SessionLogWriterTask {
         };
         match result {
             Ok(outcomes) => {
-                writer.record_health(None, &group);
+                writer.record_health(None, &group, &outcomes);
                 for (request, outcome) in group.into_iter().zip(outcomes) {
                     match outcome {
                         Some(outcome) => answer(request, outcome),
@@ -796,14 +797,14 @@ impl SessionLogWriterTask {
             }
             Err(GroupFailure::NotSaved(error)) => {
                 let reason = RecordingBehindReason::from(error.store_error().trouble());
-                writer.record_health(Some(reason), &group);
+                writer.record_health(Some(reason), &group, &[]);
                 for request in group {
                     fail(request, reason);
                 }
             }
             Err(GroupFailure::Reconciled { trouble, landed }) => {
                 let reason = RecordingBehindReason::from(trouble);
-                writer.record_health(Some(reason), &group);
+                writer.record_health(Some(reason), &group, &landed);
                 for (request, outcome) in group.into_iter().zip(landed) {
                     match outcome {
                         Some(outcome) => answer(request, outcome),
@@ -896,10 +897,24 @@ async fn reconcile_uncertain(
 impl SessionLogWriter {
     /// Records how a group's force ended and that each of its requests is answered, before
     /// any answer is sent: a caller woken by its answer never reads its own work as waiting.
-    fn record_health(&self, trouble: Option<RecordingBehindReason>, group: &[WriterRequest]) {
+    fn record_health(
+        &self,
+        trouble: Option<RecordingBehindReason>,
+        group: &[WriterRequest],
+        outcomes: &[Option<SessionLogMemberOutcome>],
+    ) {
         let mut health = self.health_state();
         health.force_ended(trouble);
-        for request in group {
+        for (index, request) in group.iter().enumerate() {
+            match outcomes.get(index).and_then(Option::as_ref) {
+                Some(SessionLogMemberOutcome::MemberFailed { .. }) => {
+                    health.session_damaged(request.session())
+                }
+                Some(SessionLogMemberOutcome::EventsSaved { events, .. }) if !events.is_empty() => {
+                    health.events_saved(request.session())
+                }
+                _ => {}
+            }
             health.work_answered(request.session(), request.queued_at());
             for &extra in request.extra_queued_at() {
                 health.work_answered(request.session(), extra);
@@ -925,6 +940,7 @@ fn answer(request: WriterRequest, outcome: SessionLogMemberOutcome) {
         (WriterRequest::Draft { reply, .. }, SessionLogMemberOutcome::DraftRefused(refusal)) => {
             let _caller_gone = reply.send(Err(DraftSaveFailure::Refused(refusal)));
         }
+        (request, SessionLogMemberOutcome::MemberFailed { reason }) => fail(request, reason.into()),
         (request, _mismatched) => fail(request, RecordingBehindReason::Unavailable),
     }
 }

@@ -7,6 +7,7 @@ use collaboration_protocol::{
     OperationId, ProviderOperationEffect, ProviderOperationStage, ProviderPromptStopReason,
     ProviderReconciliationState, SessionRef,
 };
+use sqlx::{Executor, Row};
 use std::{collections::HashSet, num::NonZeroU32};
 
 impl ProviderOperationStore {
@@ -250,7 +251,11 @@ impl ProviderOperationStore {
         before_ms: i64,
         limit: i64,
     ) -> Result<Vec<(OperationId, i64)>, ProviderOperationStoreError> {
-        sqlx::query!(
+        let wanted =
+            usize::try_from(limit).map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
+        // Stream the indexed order once. A SQL limit on raw rows would let broken ids
+        // exhaust the batch. Fetch raw rows so a column decode error cannot end the stream.
+        let candidates = sqlx::query!(
             r#"SELECT operation_id, terminal_at_ms AS "terminal_at_ms!" FROM provider_operations
              WHERE stage=? AND reconciliation_state!=? AND effect!=? AND terminal_at_ms<?
              ORDER BY terminal_at_ms,operation_id LIMIT ?"#,
@@ -258,17 +263,34 @@ impl ProviderOperationStore {
             encode_enum(ProviderReconciliationState::Unresolved)?,
             encode_enum(ProviderOperationEffect::Unknown)?,
             before_ms,
-            limit,
-        )
-        .fetch_all(&mut self.connection)
-        .await?
-        .into_iter()
-        .map(|row| {
-            OperationId::try_from(row.operation_id)
-                .map(|operation_id| (operation_id, row.terminal_at_ms))
-                .map_err(|_| ProviderOperationStoreError::InvalidRecord)
-        })
-        .collect()
+            -1_i64,
+        );
+        let mut rows = self.connection.fetch(candidates);
+        let mut readable = Vec::new();
+        let mut skipped = 0_u64;
+        while readable.len() < wanted {
+            let Some(row) = std::future::poll_fn(|cx| rows.as_mut().poll_next(cx)).await else {
+                break;
+            };
+            let row = row?;
+            let Some(operation_id) = row
+                .try_get::<String, _>("operation_id")
+                .ok()
+                .and_then(|id| OperationId::try_from(id).ok())
+            else {
+                skipped += 1;
+                continue;
+            };
+            readable.push((operation_id, row.try_get("terminal_at_ms!")?));
+        }
+        if skipped > 0 && !self.reported_invalid_retention_ids {
+            self.reported_invalid_retention_ids = true;
+            tracing::warn!(
+                skipped,
+                "provider retention skipped unreadable operation ids"
+            );
+        }
+        Ok(readable)
     }
 
     /// The first moment at or after `now_ms` when retention may delete an operation the

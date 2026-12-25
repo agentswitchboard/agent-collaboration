@@ -59,6 +59,8 @@ pub struct ProviderOperationStore {
     pub(crate) connection: SqliteConnection,
     pub(crate) database_path: PathBuf,
     commits: CommitSignal,
+    /// Both the due read and each prune pass may see the same bad prefix.
+    reported_invalid_retention_ids: bool,
     pub(crate) read_scope_changes: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
     pub(crate) registration_read_scope:
         Option<crate::provider_session_registration::RegistrationReadScope>,
@@ -169,6 +171,7 @@ impl ProviderOperationStore {
             connection,
             database_path: path.to_owned(),
             commits: CommitSignal::new(),
+            reported_invalid_retention_ids: false,
             read_scope_changes: std::sync::Arc::new(tokio::sync::watch::channel(0).0),
             registration_read_scope: None,
             #[cfg(any(test, feature = "test-support"))]

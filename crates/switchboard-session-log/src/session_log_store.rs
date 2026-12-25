@@ -232,20 +232,20 @@ impl SessionLogStore {
         .map_err(SessionLogStoreError::from_sqlx)?;
         row.map(|row| {
             Ok(SessionLogHead {
-                session_log_id: row.get(0),
-                history_id: SessionLogHistoryId::from_stored(row.get(1))?,
-                newest_event_number: stored_count(row.get(2), "newest_event_number")?,
+                session_log_id: row.try_get(0)?,
+                history_id: SessionLogHistoryId::from_stored(row.try_get(1)?)?,
+                newest_event_number: stored_count(row.try_get(2)?, "newest_event_number")?,
                 workspace_id: row
-                    .get::<Option<String>, _>(3)
+                    .try_get::<Option<String>, _>(3)?
                     .map(WorkspaceId::try_from)
                     .transpose()
                     .map_err(|_| SessionLogStoreError::InvalidRow("workspace_id"))?,
                 central_session_id: row
-                    .get::<Option<String>, _>(4)
+                    .try_get::<Option<String>, _>(4)?
                     .map(CentralSessionId::try_from)
                     .transpose()
                     .map_err(|_| SessionLogStoreError::InvalidRow("central_session_id"))?,
-                start_may_be_missing: stored_flag(row.get(5), "start_may_be_missing")?,
+                start_may_be_missing: stored_flag(row.try_get(5)?, "start_may_be_missing")?,
             })
         })
         .transpose()
@@ -300,12 +300,18 @@ impl SessionLogStore {
         rows.into_iter()
             .map(|row| {
                 Ok(StoredSessionLogEvent {
-                    event_id: SessionLogEventId::from_stored(row.get(0))?,
+                    event_id: SessionLogEventId::from_stored(row.try_get(0)?)?,
                     history_id: history_id.clone(),
-                    event_number: stored_count(row.get(1), "event_number")?,
+                    event_number: stored_count(row.try_get(1)?, "event_number")?,
                     record: self
                         .codec
-                        .decode(row.get(2), row.get(3), row.get(4), row.get(5), row.get(6))
+                        .decode(
+                            row.try_get(2)?,
+                            row.try_get(3)?,
+                            row.try_get(4)?,
+                            row.try_get(5)?,
+                            row.try_get(6)?,
+                        )
                         .map_err(SessionLogStoreError::Decode)?,
                 })
             })
@@ -325,8 +331,8 @@ impl SessionLogStore {
                 .map_err(SessionLogStoreError::from_sqlx)?;
         row.map(|row| {
             Ok((
-                SessionLogHistoryId::from_stored(row.get(0))?,
-                stored_count(row.get(1), "event_number")?,
+                SessionLogHistoryId::from_stored(row.try_get(0)?)?,
+                stored_count(row.try_get(1)?, "event_number")?,
             ))
         })
         .transpose()
@@ -338,10 +344,10 @@ impl SessionLogStore {
         history_id: &SessionLogHistoryId,
     ) -> Result<Vec<SessionLogViewRow>, SessionLogStoreError> {
         let rows = sqlx::query(
-            "SELECT items.place, items.item_state, events.event_number, events.format_version, \
+            "SELECT items.item_id, items.turn_id, items.created_at, items.place, items.item_state, events.event_number, events.format_version, \
                     events.encoding, events.event_kind, events.request_id, events.body \
              FROM session_items AS items \
-             JOIN session_events AS events ON events.event_id = items.latest_event_id \
+             LEFT JOIN session_events AS events ON events.event_id = items.latest_event_id AND events.history_id=items.history_id AND events.item_id=items.item_id \
              WHERE items.history_id = ? ORDER BY items.place, items.item_id",
         )
         .bind(history_id.as_str())
@@ -350,22 +356,16 @@ impl SessionLogStore {
         .map_err(SessionLogStoreError::from_sqlx)?;
         rows.into_iter()
             .map(|row| {
-                let record = self
-                    .codec
-                    .decode(row.get(3), row.get(4), row.get(5), row.get(6), row.get(7))
-                    .map_err(SessionLogStoreError::Decode)?;
-                let item =
-                    record
-                        .payload
-                        .item()
-                        .cloned()
-                        .ok_or(SessionLogStoreError::InvalidRow(
-                            "view row event has no item",
-                        ))?;
+                let (item, latest_event_number, substituted) =
+                    pinned_reads::display_item(&self.codec, &row)?;
                 Ok(SessionLogViewRow {
-                    place: stored_count(row.get(0), "place")?,
-                    state: decode_kind(row.get(1))?,
-                    latest_event_number: stored_count(row.get(2), "event_number")?,
+                    place: item.order.get(),
+                    state: if substituted {
+                        ItemState::Interrupted
+                    } else {
+                        decode_kind(row.try_get("item_state")?)?
+                    },
+                    latest_event_number,
                     item,
                 })
             })
@@ -512,12 +512,12 @@ impl SessionLogStore {
         rows.into_iter()
             .map(|row| {
                 Ok(StoredApprovalWait {
-                    private_ref: row.get(0),
-                    history_id: SessionLogHistoryId::from_stored(row.get(1))?,
-                    turn_id: row.get(2),
-                    item_id: row.get(3),
-                    router_run_id: row.get(4),
-                    local_state: decode_kind(row.get(5))?,
+                    private_ref: row.try_get(0)?,
+                    history_id: SessionLogHistoryId::from_stored(row.try_get(1)?)?,
+                    turn_id: row.try_get(2)?,
+                    item_id: row.try_get(3)?,
+                    router_run_id: row.try_get(4)?,
+                    local_state: decode_kind(row.try_get(5)?)?,
                 })
             })
             .collect()

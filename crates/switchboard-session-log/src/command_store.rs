@@ -64,6 +64,74 @@ fn waiting_part_bytes(parts: &[AdmittedPart]) -> usize {
         .fold(0, usize::saturating_add)
 }
 
+pub(crate) async fn waiting_rows(
+    connection: &mut sqlx::SqliteConnection,
+    session_key: &SessionLogKey,
+) -> Result<Vec<sqlx::sqlite::SqliteRow>, SessionLogStoreError> {
+    Ok(sqlx::query(
+        "SELECT waiting.waiting_row_id, waiting.request_id, waiting.queue_order, waiting.entry_version,
+                waiting.paused, events.event_number, events.format_version, events.encoding,
+                events.event_kind, events.request_id AS event_request, events.body
+         FROM session_waiting_prompts AS waiting
+         JOIN session_headers AS headers ON headers.session_log_id = waiting.session_log_id
+         LEFT JOIN session_events AS events ON events.event_id = waiting.queued_event_id
+         WHERE headers.session_key = ? ORDER BY waiting.queue_order",
+    ).bind(session_key.as_str()).fetch_all(connection).await?)
+}
+
+pub(crate) fn waiting_entry(
+    codec: &crate::SessionLogCodec,
+    row: &sqlx::sqlite::SqliteRow,
+) -> Result<WaitingEntry, SessionLogStoreError> {
+    let id: &str = row.try_get("request_id")?;
+    if row.try_get::<Option<&str>, _>("event_request")? != Some(id) {
+        return Err(SessionLogStoreError::InvalidRow("waiting event link"));
+    }
+    let record = codec
+        .decode(
+            row.try_get("format_version")?,
+            row.try_get("encoding")?,
+            row.try_get("event_kind")?,
+            id.to_owned(),
+            row.try_get("body")?,
+        )
+        .map_err(SessionLogStoreError::Decode)?;
+    let SessionLogEventPayload::Command {
+        command:
+            CommandEvent::Queued {
+                receipt:
+                    CommandReceipt {
+                        action: ReceiptAction::Prompt { prompt },
+                        ..
+                    },
+                authority,
+                ..
+            },
+    } = record.payload
+    else {
+        return Err(SessionLogStoreError::InvalidRow(
+            "waiting entry's queued event",
+        ));
+    };
+    Ok(WaitingEntry {
+        request_id: id
+            .parse()
+            .map_err(|_| SessionLogStoreError::InvalidRow("waiting request_id"))?,
+        order: u32::try_from(row.try_get::<i64, _>("queue_order")?)
+            .map_err(|_| SessionLogStoreError::InvalidRow("queue_order"))?,
+        version: u32::try_from(row.try_get::<i64, _>("entry_version")?)
+            .map_err(|_| SessionLogStoreError::InvalidRow("entry_version"))?,
+        state: if stored_flag(row.try_get("paused")?, "paused")? {
+            WaitingState::Paused
+        } else {
+            WaitingState::Queued
+        },
+        prompt,
+        authority,
+        queued_event_number: stored_count(row.try_get("event_number")?, "event_number")?,
+    })
+}
+
 impl SessionLogStore {
     /// Flushes one body in its own forced save, before any receipt names it (R78). `false`
     /// when the session has no log.
@@ -318,61 +386,10 @@ impl SessionLogStore {
         &mut self,
         session_key: &SessionLogKey,
     ) -> Result<Vec<WaitingEntry>, SessionLogStoreError> {
-        let rows = sqlx::query(
-            "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, \
-                    events.event_number, events.format_version, events.encoding, events.event_kind, \
-                    events.request_id, events.body \
-             FROM session_waiting_prompts AS waiting \
-             JOIN session_headers AS headers ON headers.session_log_id = waiting.session_log_id \
-             JOIN session_events AS events ON events.event_id = waiting.queued_event_id \
-             WHERE headers.session_key = ? ORDER BY waiting.queue_order",
-        )
-        .bind(session_key.as_str())
-        .fetch_all(&mut self.connection)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
-        rows.into_iter()
-            .map(|row| {
-                let record = self
-                    .codec
-                    .decode(row.get(5), row.get(6), row.get(7), row.get(8), row.get(9))
-                    .map_err(SessionLogStoreError::Decode)?;
-                let SessionLogEventPayload::Command {
-                    command:
-                        CommandEvent::Queued {
-                            receipt:
-                                crate::command_events::CommandReceipt {
-                                    action: crate::command_events::ReceiptAction::Prompt { prompt },
-                                    ..
-                                },
-                            authority,
-                            ..
-                        },
-                } = record.payload
-                else {
-                    return Err(SessionLogStoreError::InvalidRow(
-                        "waiting entry's queued event",
-                    ));
-                };
-                Ok(WaitingEntry {
-                    request_id: row
-                        .get::<String, _>(0)
-                        .parse()
-                        .map_err(|_| SessionLogStoreError::InvalidRow("waiting request_id"))?,
-                    order: u32::try_from(row.get::<i64, _>(1))
-                        .map_err(|_| SessionLogStoreError::InvalidRow("queue_order"))?,
-                    version: u32::try_from(row.get::<i64, _>(2))
-                        .map_err(|_| SessionLogStoreError::InvalidRow("entry_version"))?,
-                    state: if stored_flag(row.get(3), "paused")? {
-                        WaitingState::Paused
-                    } else {
-                        WaitingState::Queued
-                    },
-                    prompt,
-                    authority,
-                    queued_event_number: stored_count(row.get(4), "event_number")?,
-                })
-            })
+        waiting_rows(&mut self.connection, session_key)
+            .await?
+            .iter()
+            .map(|row| waiting_entry(&self.codec, row))
             .collect()
     }
 
@@ -384,6 +401,9 @@ impl SessionLogStore {
         as_of: u64,
     ) -> Result<Vec<WaitingEntry>, SessionLogStoreError> {
         let mut list = WaitingList::default();
+        // A later unreadable claim must also hide an earlier, readable queue entry.
+        // Keep these ids across page boundaries. Dispatch reads the strict index instead.
+        let mut unreadable = std::collections::BTreeSet::new();
         let mut after = 0;
         while after < as_of {
             let rows = sqlx::query(
@@ -399,26 +419,41 @@ impl SessionLogStore {
             .await
             .map_err(SessionLogStoreError::from_sqlx)?;
             let Some(last) = rows.last() else { break };
-            after = stored_count(last.get(0), "event_number")?;
+            after = stored_count(last.try_get("event_number")?, "event_number")?;
             for row in rows {
-                let number = stored_count(row.get(0), "event_number")?;
-                let request_id: String = row.get(4);
-                let record = self
-                    .codec
-                    .decode(
-                        row.get(1),
-                        row.get(2),
-                        row.get(3),
-                        request_id.clone(),
-                        row.get(5),
-                    )
-                    .map_err(SessionLogStoreError::Decode)?;
-                if let SessionLogEventPayload::Command { command } = &record.payload {
-                    list.apply(&request_id, number, command);
+                let number = stored_count(row.try_get("event_number")?, "event_number")?;
+                let request_id: String = match row.try_get("request_id") {
+                    Ok(id) => id,
+                    Err(sqlx::Error::ColumnDecode { .. }) => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                let read = || -> Result<_, SessionLogStoreError> {
+                    self.codec
+                        .decode(
+                            row.try_get("format_version")?,
+                            row.try_get("encoding")?,
+                            row.try_get("event_kind")?,
+                            request_id.clone(),
+                            row.try_get("body")?,
+                        )
+                        .map_err(SessionLogStoreError::Decode)
+                };
+                match read() {
+                    Ok(record) => {
+                        if let SessionLogEventPayload::Command { command } = &record.payload {
+                            list.apply(&request_id, number, command);
+                        }
+                    }
+                    Err(error) if error.fault() == crate::SessionLogFault::RowFault => {
+                        unreadable.insert(request_id);
+                    }
+                    Err(error) => return Err(error),
                 }
             }
         }
-        Ok(list.entries())
+        let mut entries = list.entries();
+        entries.retain(|entry| !unreadable.contains(entry.request_id.as_str()));
+        Ok(entries)
     }
 
     /// The session's waiting list rebuilt from its current history's receipt events alone.
