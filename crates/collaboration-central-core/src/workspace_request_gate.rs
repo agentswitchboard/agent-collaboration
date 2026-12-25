@@ -104,6 +104,11 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
         Ok(actor) => actor,
         Err(reason) => return Ok(reply(m::WorkspaceResult::Refused(reason))),
     };
+    #[cfg(feature = "test-support")]
+    runtime
+        .execution
+        .test_faults()
+        .check_workspace_stage(fleet_runtime::WorkspaceReadStage::Workspace)?;
     if let Err(refusal) = runtime
         .access()
         .admit_workspace(
@@ -156,7 +161,7 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
             if let Err(error) = runtime.drain_after_request(workspace).await {
                 return drain_failure(error);
             }
-            return enrich(runtime, answer, true).await;
+            return enrich(runtime, workspace, answer).await;
         }
     }
     let context = workspace_rules::WriteContext {
@@ -185,8 +190,8 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
     if !request.operation.is_write() {
         let admitted = enrich(
             runtime,
+            workspace,
             crate::workspace_item_reads::read_answer(&context, &request.operation, &rows)?,
-            false,
         )
         .await?;
         if matches!(
@@ -311,7 +316,7 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
     if let Err(error) = runtime.drain_after_request(workspace).await {
         return drain_failure(error);
     }
-    enrich(runtime, answer, true).await
+    enrich(runtime, workspace, answer).await
 }
 fn drain_failure(error: StoreFailure) -> Result<m::WorkspaceReply, ApplyingRequestFailure> {
     match error {
@@ -325,34 +330,17 @@ fn drain_failure(error: StoreFailure) -> Result<m::WorkspaceReply, ApplyingReque
 }
 async fn enrich<Host: CentralStore, Stores: WorkspaceStores>(
     runtime: &WorkspaceRuntime<Host, Stores>,
+    workspace: &m::WorkspaceId,
     result: m::WorkspaceResult,
-    durable_answer: bool,
 ) -> Result<m::WorkspaceReply, ApplyingRequestFailure> {
-    let actors = match runtime
-        .presented_actor_views(&crate::workspace_item_reads::actor_ids(&result))
-        .await
-    {
-        Ok(actors) => actors,
-        Err(error) => return enrichment_failure_result(error, durable_answer).map(reply),
-    };
+    let actors = runtime
+        .presented_actor_views(
+            Some(workspace),
+            fleet_contracts::ActorDisplaySurface::AgentReply,
+            crate::workspace_item_reads::actor_ids(&result),
+        )
+        .await?;
     Ok(m::WorkspaceReply { result, actors })
-}
-
-fn enrichment_failure_result(
-    error: StoreFailure,
-    durable_answer: bool,
-) -> Result<m::WorkspaceResult, ApplyingRequestFailure> {
-    match error {
-        StoreFailure::Unavailable | StoreFailure::AnswerLost | StoreFailure::Corrupt { .. } => {
-            // A committed or replayed answer survives a failed actor lookup.
-            Ok(if durable_answer {
-                m::WorkspaceResult::OutcomeUnknown
-            } else {
-                m::WorkspaceResult::CentralUnavailable
-            })
-        }
-        StoreFailure::AlarmUnpublishable { .. } => Err(error.into()),
-    }
 }
 
 fn unchanged_item(operation: &m::WorkspaceOperation) -> Result<m::ItemRef, StoreFailure> {
