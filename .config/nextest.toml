@@ -267,11 +267,22 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 # so a missing frame must not hang under the default local profile (AGENTS.md "Time").
 # The ci profile keeps its five-minute ceiling for slower Linux runners.
 [[profile.default.overrides]]
-filter = "package(=switchboard-session-read-service) & binary(=integration) & test(/^(v22_pages_against_live_writer|v22_revocation|v22_cutoff_pins_and_restart)::/)"
+filter = "package(=switchboard-session-read-service) & binary(=integration) & test(/^(v22_pages_against_live_writer|v22_revocation|v22_ticket_binding|v22_cutoff_pins_and_restart)::/)"
 slow-timeout = { period = "60s", terminate-after = 2 }
 
 [[profile.ci.overrides]]
-filter = "package(=switchboard-session-read-service) & binary(=integration) & test(/^(v22_pages_against_live_writer|v22_revocation|v22_cutoff_pins_and_restart)::/)"
+filter = "package(=switchboard-session-read-service) & binary(=integration) & test(/^(v22_pages_against_live_writer|v22_revocation|v22_ticket_binding|v22_cutoff_pins_and_restart)::/)"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# These tests await a follow frame that must arrive without moving the injected
+# clock. The runner bounds each case if the frame never arrives (AGENTS.md "Time").
+# The ci override keeps the five-minute ceiling.
+[[profile.default.overrides]]
+filter = "(package(=collaboration-mcp) & test(/^mcp_server::session_read_tools::tests::/)) | (package(=collaboration-central-tokio) & binary(=integration) & test(/^organization_signin::(daemon_ticket_reads|router_ticket_reads)::/))"
+slow-timeout = { period = "60s", terminate-after = 2 }
+
+[[profile.ci.overrides]]
+filter = "(package(=collaboration-mcp) & test(/^mcp_server::session_read_tools::tests::/)) | (package(=collaboration-central-tokio) & binary(=integration) & test(/^organization_signin::(daemon_ticket_reads|router_ticket_reads)::/))"
 slow-timeout = { period = "60s", terminate-after = 5 }
 
 # Wait for publication and read-scope changes on the injected clock. Nextest

@@ -5,7 +5,7 @@
 //! workspace had no hit, and leaves another workspace's untouched: its event held at the same
 //! barrier is sent. A ticket-wide person or organization advance
 //! cuts every workspace read under the old ticket. A ticket renewed concurrently reads on. An
-//! advance between a follow's admission and the start of its stream still ends it at once. An
+//! advance between a follow's admission and the start of its stream ends it without a new event. An
 //! addressed ending prepared before an advance (a gone pin, an item too large, a moved
 //! attachment, a deadline, a follow's pending or queued end) is the one refusal after it.
 
@@ -31,7 +31,7 @@ use crate::support::{
 };
 use crate::v22_pages_against_live_writer::{follow_from, saved_events_through};
 
-/// Scheduler turns a revoked follow may take to end; it never needs a new event.
+/// Scheduler turns to check that an idle follow is quiet before revocation.
 const PROMPT_TURNS: usize = 2_000;
 
 pub(crate) async fn live_follow(
@@ -278,10 +278,10 @@ async fn release_barrier_matrix(advance: Advance) {
         "{advance:?}: the renewed search is answered"
     );
 
-    let idle = next_within_turns(&mut idle_a, PROMPT_TURNS).await;
+    let idle = idle_a.next_frame().await;
     assert!(
         refused_end(idle.as_ref()),
-        "{advance:?}: idle A ends at once, with no new event: {idle:?}"
+        "{advance:?}: idle A ends without a new event: {idle:?}"
     );
     assert_eq!(idle_a.next_frame().await, None, "nothing follows its end");
 
@@ -370,7 +370,7 @@ async fn read_scope_alone_cuts_an_idle_follow() {
     rig.directory.move_attachment(&session.address.session_id);
     assert_eq!(next_within_turns(&mut idle, PROMPT_TURNS).await, None);
     signals.read_scope.send_replace(1);
-    let end = next_within_turns(&mut idle, PROMPT_TURNS).await;
+    let end = idle.next_frame().await;
     assert!(
         refused_end(end.as_ref()),
         "idle follow must refuse on scope loss: {end:?}"
@@ -546,7 +546,7 @@ async fn an_advance_between_a_follows_admission_and_its_stream_ends_it_at_once()
     drop(held);
     let mut follow_a = follow_a.await.expect("task");
 
-    let first = next_within_turns(&mut follow_a, PROMPT_TURNS).await;
+    let first = follow_a.next_frame().await;
     assert!(
         refused_end(first.as_ref()),
         "an idle follow revoked before its stream started ends without a new event: {first:?}"

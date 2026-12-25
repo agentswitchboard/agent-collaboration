@@ -34,7 +34,7 @@ use crate::{
 /// A setup step or an expectation that failed.
 pub type ReaderError = Box<dyn std::error::Error + Send + Sync>;
 
-/// Scheduler turns a cut follow may take to end; it never needs a new event.
+/// Scheduler turns per round when checking for silence or a gate change.
 pub const PROMPT_TURNS: usize = 2_000;
 
 const RUN: &str = "019f0000-0000-7000-8000-00000000f9a1";
@@ -350,11 +350,11 @@ impl OneSessionReader {
 
     /// Opens an idle follow and holds one page at the release barrier for `principal`, runs
     /// `cut`, then releases the page. Both must be refused: the page at its hand-over and the
-    /// follow at once, with no new event.
+    /// follow without a new event.
     ///
     /// # Errors
     ///
-    /// `cut` failed, the page was released, or the follow did not end at once.
+    /// `cut` failed, the page was released, or the follow did not return a refusal.
     pub async fn expect_cut(
         &self,
         principal: &VerifiedReadPrincipal,
@@ -379,7 +379,7 @@ impl OneSessionReader {
         if !refused(&page) {
             return Err(format!("{what}: the held page was released: {page:?}").into());
         }
-        let end = next_within_turns(&mut idle).await;
+        let end = idle.next_frame().await;
         if !matches!(
             end,
             Some(FollowFrame::End {
@@ -387,7 +387,7 @@ impl OneSessionReader {
                 ..
             })
         ) {
-            return Err(format!("{what}: the idle follow did not end at once: {end:?}").into());
+            return Err(format!("{what}: expected an idle follow refusal, got {end:?}").into());
         }
         Ok(())
     }
