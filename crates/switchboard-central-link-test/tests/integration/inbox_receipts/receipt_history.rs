@@ -4,13 +4,16 @@
     reason = "Every fixture and frame must be usable."
 )]
 
+use crate::custody_journey::recipient_session;
 use central_link_client::{CorrelatedReceiptResults, LinkLaneDisposition};
 use central_link_protocol::{MAX_RECEIPTS, ReceiptKind, ReceiptResult};
 use hegel::{TestCase, generators};
 use router_clock::ClockInstant;
 use serde_json::{Value, json};
-use sqlx::Connection;
 use std::collections::BTreeMap;
+use switchboard_machine_core_store::inbox_fixture::{
+    InboxSeed, copy_database, damage_state, delete_row, snapshot,
+};
 use switchboard_machine_core_store::{InboxDecision, InboxOfferExpiry, InboxStore, RecordDelivery};
 use switchboard_message_custody::{
     custody_operator::CustodyOperatorEvent,
@@ -19,9 +22,10 @@ use switchboard_message_custody::{
 use workspace_model::central_mail::MessageRecord;
 
 use super::{
-    direct_message_v4_cases::open_inbox,
-    inbox_custody::recipient_session,
-    receipt_fixtures::{NOW, StoredRow, at, connection, direct, key, notice, seen, wake, writing},
+    receipt_fixtures::{
+        NOW, StoredRow, at, connection, direct, key, notice, open_inbox, seen, stored_row, wake,
+        writing,
+    },
     receipt_model::{assert_settled, full_read_frame},
 };
 
@@ -30,7 +34,7 @@ fn refusal(kind: &str, state: &str, reason: &str) -> Value {
 }
 
 fn initial_refusal(n: usize, reason: &str) -> StoredRow {
-    let mut row = StoredRow::new(n, direct(), json!({"kind":"notRequired"}), false);
+    let mut row = stored_row(n, direct(), json!({"kind":"notRequired"}), false);
     row.message = None;
     let mut state: Value = serde_json::from_str(&row.state).unwrap();
     *state.get_mut("decision").unwrap() = json!({"kind":"refused","reason":reason});
@@ -41,12 +45,12 @@ fn initial_refusal(n: usize, reason: &str) -> StoredRow {
 fn base_rows() -> Vec<StoredRow> {
     let mut rows = vec![
         initial_refusal(1, "unknownSession"),
-        StoredRow::new(2, direct(), seen("direct", "owed"), false),
-        StoredRow::new(3, direct(), seen("direct", "owed"), true),
-        StoredRow::new(4, direct(), seen("direct", "owed"), true),
-        StoredRow::new(5, direct(), seen("direct", "owed"), false),
+        stored_row(2, direct(), seen("direct", "owed"), false),
+        stored_row(3, direct(), seen("direct", "owed"), true),
+        stored_row(4, direct(), seen("direct", "owed"), true),
+        stored_row(5, direct(), seen("direct", "owed"), false),
         initial_refusal(6, "ambiguousSession"),
-        StoredRow::new(7, wake(), seen("wake", "owed"), false),
+        stored_row(7, wake(), seen("wake", "owed"), false),
     ];
     for (body, handoff) in [
         (direct(), json!({"kind":"pending"})),
@@ -83,30 +87,30 @@ fn base_rows() -> Vec<StoredRow> {
         (notice(), json!({"kind":"completed"})),
         (notice(), json!({"kind":"pending"})),
     ] {
-        rows.push(StoredRow::new(rows.len() + 1, body, handoff, true));
+        rows.push(stored_row(rows.len() + 1, body, handoff, true));
     }
     for kind in ["direct", "wake"] {
         let mut rejected = seen(kind, "owed");
         *rejected.pointer_mut("/state/receipt").unwrap() =
             json!({"kind":"rejected","reason":"noSuchMessage"});
         let body = if kind == "direct" { direct() } else { wake() };
-        rows.push(StoredRow::new(rows.len() + 1, body, rejected, true));
+        rows.push(stored_row(rows.len() + 1, body, rejected, true));
     }
     rows
 }
 
 fn damaged_rows() -> Vec<StoredRow> {
-    let mut state = StoredRow::new(31, direct(), seen("direct", "owed"), true);
+    let mut state = stored_row(31, direct(), seen("direct", "owed"), true);
     state.state = "{".to_owned();
-    let mut text = StoredRow::new(32, wake(), seen("wake", "owed"), true);
+    let mut text = stored_row(32, wake(), seen("wake", "owed"), true);
     text.message = Some("{".to_owned());
-    let mut shape = StoredRow::new(33, direct(), seen("direct", "owed"), true);
+    let mut shape = stored_row(33, direct(), seen("direct", "owed"), true);
     shape.message = Some("{}".to_owned());
-    let mut mismatch = StoredRow::new(34, wake(), seen("wake", "owed"), true);
-    mismatch.message = StoredRow::new(90, wake(), seen("wake", "owed"), true).message;
-    let mut time = StoredRow::new(35, direct(), seen("direct", "owed"), true);
+    let mut mismatch = stored_row(34, wake(), seen("wake", "owed"), true);
+    mismatch.message = stored_row(90, wake(), seen("wake", "owed"), true).message;
+    let mut time = stored_row(35, direct(), seen("direct", "owed"), true);
     time.updated = i64::MAX;
-    let mut finished = StoredRow::new(36, direct(), seen("direct", "recorded"), true);
+    let mut finished = stored_row(36, direct(), seen("direct", "recorded"), true);
     finished.message = Some("{}".to_owned());
     vec![state, text, shape, mismatch, time, finished]
 }
@@ -124,11 +128,11 @@ fn draw_store(case: &TestCase) -> Vec<StoredRow> {
             4 => (wake(), refusal("wake", "refused", "cannotSteer")),
             _ => (wake(), seen("wake", "owed")),
         };
-        rows.push(StoredRow::new(n, body, handoff, true));
+        rows.push(stored_row(n, body, handoff, true));
     }
     let pending = case.draw(generators::integers::<u8>().max_value(40));
     for n in 200..200 + usize::from(pending) {
-        rows.push(StoredRow::new(n, direct(), seen("direct", "owed"), false));
+        rows.push(stored_row(n, direct(), seen("direct", "owed"), false));
     }
     for (index, row) in rows.iter_mut().enumerate() {
         // Keep the mutations in the first frame. Vary tied arrival groups independently of id.
@@ -164,8 +168,22 @@ fn answer(n: u8) -> ReceiptResult {
     }
 }
 
-#[hegel::test(test_cases = 8)]
-fn indexed_receipts_agree_with_full_history(case: TestCase) {
+#[test]
+fn indexed_receipts_agree_with_full_history() {
+    let mut nonempty = 0_usize;
+    hegel::Hegel::new(|case: TestCase| {
+        nonempty += usize::from(check_history(case));
+    })
+    .settings(hegel::Settings::new().test_cases(8))
+    .run();
+    eprintln!("nonempty frames after attachment upgrade={nonempty}");
+    assert!(
+        nonempty > 0,
+        "no new receipt frame after any attachment upgrade"
+    );
+}
+
+fn check_history(case: TestCase) -> bool {
     let rows = draw_store(&case);
     let rotation = case.draw(generators::integers::<u8>().max_value(3));
     let answers: Vec<_> = (0..MAX_RECEIPTS)
@@ -176,7 +194,7 @@ fn indexed_receipts_agree_with_full_history(case: TestCase) {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(Box::pin(compare_history(rows, answers, rotation, losses)));
+        .block_on(Box::pin(compare_history(rows, answers, rotation, losses)))
 }
 
 async fn change_in_flight(store: &mut InboxStore) {
@@ -200,18 +218,9 @@ async fn change_in_flight(store: &mut InboxStore) {
             }
         );
     }
-    let damaged =
-        sqlx::query("UPDATE inbox_messages SET delivery_state_json='{' WHERE message_id=?")
-            .bind(key(3).as_str())
-            .execute(store.test_connection())
-            .await
-            .unwrap();
-    let missing = sqlx::query("DELETE FROM inbox_messages WHERE message_id=?")
-        .bind(key(4).as_str())
-        .execute(store.test_connection())
-        .await
-        .unwrap();
-    assert_eq!((damaged.rows_affected(), missing.rows_affected()), (1, 1));
+    let damaged = damage_state(store, key(3).as_str()).await.unwrap();
+    let missing = delete_row(store, key(4).as_str()).await.unwrap();
+    assert_eq!((damaged, missing), (1, 1));
 }
 
 fn faults(events: &[CustodyOperatorEvent]) -> Vec<String> {
@@ -231,22 +240,19 @@ async fn compare_history(
     mut answers: Vec<ReceiptResult>,
     rotation: u8,
     losses: u8,
-) {
+) -> bool {
     let root = tempfile::tempdir().unwrap();
     let mut source = open_inbox(&root.path().join("reference.sqlite")).await;
     let file = root.path().join("indexed.sqlite");
-    let mut tx = source.test_connection().begin().await.unwrap();
+    let mut tx = InboxSeed::begin(&mut source).await.unwrap();
     for row in &rows {
-        row.insert(&mut tx).await;
+        tx.insert(row).await.unwrap();
     }
     tx.commit().await.unwrap();
-    // SQLite copies committed WAL contents too.
-    sqlx::query("VACUUM INTO ?")
-        .bind(file.to_str().unwrap())
-        .execute(source.test_connection())
+    copy_database(&mut source, file.to_str().unwrap())
         .await
         .unwrap();
-    let original = StoredRow::snapshot(source.test_connection()).await;
+    let original = snapshot(&mut source).await.unwrap();
     let expected = full_read_frame(&mut source).await;
     assert_eq!(expected.len(), MAX_RECEIPTS);
     for id in 1..=7 {
@@ -315,9 +321,9 @@ async fn compare_history(
             expected
         );
     }
-    assert_eq!(StoredRow::snapshot(store.test_connection()).await, original);
+    assert_eq!(snapshot(&mut store).await.unwrap(), original);
     change_in_flight(&mut store).await;
-    let before = StoredRow::snapshot(store.test_connection()).await;
+    let before = snapshot(&mut store).await.unwrap();
     // Walk all four answers on surviving finals, in a drawn rotation. Other
     // answer positions are drawn independently, including the superseded ones.
     let mut walked = 0;
@@ -361,9 +367,22 @@ async fn compare_history(
     assert_eq!(faults(&events), [key(3).to_string()]);
     drop(store);
     let mut reopened = open_inbox(&file).await;
-    let after = StoredRow::snapshot(reopened.test_connection()).await;
+    let after = snapshot(&mut reopened).await.unwrap();
     let settled = assert_settled(&before, &after, &expected, &answers);
     report_reach(&original, &settled, losses);
+
+    let next = full_read_frame(&mut reopened).await;
+    let prepared = ReceiptDelivery::default()
+        .prepare_frame(&mut reopened, &mut events, &attempt, NOW)
+        .await
+        .unwrap()
+        .map(|frame| frame.command(ClockInstant::ZERO));
+    let actual = prepared
+        .as_ref()
+        .map(|command| command.receipts.receipts())
+        .unwrap_or_default();
+    assert_eq!(actual, next, "frame after the newer attachment");
+    !actual.is_empty()
 }
 
 fn report_reach(rows: &[StoredRow], settled: &[ReceiptResult], losses: u8) {

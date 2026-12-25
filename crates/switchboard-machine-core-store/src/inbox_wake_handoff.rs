@@ -110,7 +110,7 @@ impl StoredDelivery {
 }
 
 impl InboxStore {
-    #[cfg(any(test, feature = "test-support"))]
+    /// Tests inspect the entire wake handover history here, and production must not call this reader.
     pub async fn scan_wake_handoffs(
         &mut self,
     ) -> Result<StoreScan<Vec<WakeHandoffRow>>, InboxStoreError> {

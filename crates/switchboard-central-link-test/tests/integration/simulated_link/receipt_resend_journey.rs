@@ -65,7 +65,7 @@ fn lost_receipt_answer_resends_on_the_new_connection_and_only_matching_full_answ
         assert_eq!(notice.target(), &case.session);
         assert_eq!(case.link.clock.monotonic_now(), mark);
         let taken_at = case.link.clock.utc_now();
-        wait_for_seen(&mut case.inbox, taken_at, HandoffReceiptState::Owed).await;
+        wait_for_seen(&mut case.inbox, None, taken_at, HandoffReceiptState::Owed).await;
 
         let (first, answer_lost) = hold_receipt_answer(&case).await;
         let (original_correlation, original_facts) = receipt_facts(&first);
@@ -409,5 +409,133 @@ fn reopening_custody_and_the_link_resends_the_same_saved_receipt() {
         );
         assert_eq!(offers_for(&reopened, &message).len(), 1);
         reopened.close().await;
+    });
+}
+
+#[test]
+fn one_new_message_reaches_seen_once_among_ten_thousand_retained_rows() {
+    use switchboard_machine_core_store::inbox_fixture::{InboxSeed, snapshot};
+    use workspace_model::{WorkspaceAnswer, WorkspaceReply, WorkspaceResult};
+
+    run_link_case(|link| async move {
+        let (offers, mut written) = tokio::sync::mpsc::unbounded_channel();
+        let takes = Arc::new(AtomicUsize::new(0));
+        let enabled = Arc::new(AtomicBool::new(false));
+        let port = Arc::new(ManagedPromptPort {
+            clock: link.clock.clone(),
+            enabled: enabled.clone(),
+            calls: takes.clone(),
+            offers,
+            result: NoticeResultScript::ReturnWriterTake,
+            outcome_entries: Arc::default(),
+        });
+        let (mut case, ()) = NetworkCustody::setup_with_custody(
+            link,
+            |_| (),
+            |custody| custody.with_notice_port(port),
+        )
+        .await;
+        // The 810 pending notices address another session and every historical
+        // timestamp uses the harness clock so no row is due for retention.
+        assert_ne!(case.session, crate::custody_journey::recipient_session());
+        let mut seed = InboxSeed::begin(&mut case.inbox).await.unwrap();
+        crate::inbox_receipts::seed_history(
+            &mut seed,
+            10_000,
+            &case.session,
+            case.link.clock.utc_now().timestamp_millis(),
+        )
+        .await;
+        seed.commit().await.unwrap();
+        let original = snapshot(&mut case.inbox).await.unwrap();
+        assert_eq!(original.len(), 10_000);
+
+        let message = send_and_keep(&mut case).await;
+        enabled.store(true, Ordering::SeqCst);
+        let mark = advance_local_mark(&case).await;
+        let notice = written.recv().await.unwrap();
+        assert_eq!(notice.target(), &case.session);
+        assert_eq!(notice.count(), 1);
+        assert!(
+            notice.board_notices().is_empty(),
+            "{:?}",
+            notice.board_notices()
+        );
+        assert_eq!(case.link.clock.monotonic_now(), mark);
+        let taken_at = case.link.clock.utc_now();
+        wait_for_seen(
+            &mut case.inbox,
+            Some(&message),
+            taken_at,
+            HandoffReceiptState::Owed,
+        )
+        .await;
+        let (sent, reply) = hold_receipt_answer(&case).await;
+        let (correlation, _) = receipt_facts(&sent);
+        assert_recorded_answer(&reply, correlation, 2);
+        case.link.network.release_and_wait().await;
+        case.wait_for_confirmation(&[ReceiptResult::Recorded; 2])
+            .await;
+        wait_for_seen(
+            &mut case.inbox,
+            Some(&message),
+            taken_at,
+            HandoffReceiptState::Recorded,
+        )
+        .await;
+
+        // Inspect both the sender's result and Central's response on the socket.
+        let start = case.link.network.frames().len();
+        let seen = MessageStatus::Seen {
+            completed_at: taken_at,
+        };
+        assert_eq!(case.central_status(&message).await, seen);
+        assert!(case.link.network.frames().iter().skip(start).any(|wire| {
+            matches!(&wire.frame,LinkFrame::Data(DataFrame::Reply {result,..})
+                if matches!(result.as_ref(),central_link_protocol::ReplyPayload::Workspace(WorkspaceReply {
+                    result:WorkspaceResult::Done(WorkspaceAnswer::MessageStatus {status}), ..
+                }) if status == &seen))
+        }));
+
+        case.advance_to_next_mark().await;
+        case.wait_until_next_mark_is_armed().await;
+        assert_eq!(offers_for(&case, &message).len(), 1);
+        while let Ok(extra) = written.try_recv() {
+            eprintln!(
+                "extra handover for {:?}, board ids {:?}",
+                extra.target(),
+                extra.board_notices()
+            );
+        }
+        assert_eq!(takes.load(Ordering::SeqCst), 1);
+        let frames = case.link.network.frames();
+        let mut kinds = Vec::new();
+        for wire in &frames {
+            if let LinkFrame::Data(DataFrame::Receipts { receipts, .. }) = &wire.frame {
+                for receipt in receipts.receipts() {
+                    assert_eq!(receipt.message_id, message);
+                    kinds.push(&receipt.kind);
+                }
+            }
+        }
+        assert!(
+            matches!(kinds.as_slice(),
+                [ReceiptKind::Delivered {..},ReceiptKind::Seen {completed_at}] if *completed_at == taken_at
+            ),
+            "{kinds:?}"
+        );
+        let pending = case.inbox.pending_receipts().await.unwrap();
+        assert!(pending.corrupt_rows.is_empty());
+        assert!(pending.healthy.is_empty());
+        assert!(!case.inbox.has_handoff_receipt_owed().await.unwrap());
+
+        let mut after = snapshot(&mut case.inbox).await.unwrap();
+        assert_eq!(after.len(), 10_001);
+        after.retain(|row| row.id != message.as_str());
+        assert_eq!(after.len(), original.len());
+        for (old, current) in original.iter().zip(&after) {
+            assert_eq!(old, current, "history changed at {}", old.id);
+        }
+        case.close().await;
     });
 }

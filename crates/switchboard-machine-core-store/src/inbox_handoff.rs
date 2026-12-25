@@ -291,7 +291,7 @@ impl InboxStore {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    /// Tests inspect the entire history for any owed receipt here, and production must not call this reader.
     pub async fn has_handoff_receipt_owed(&mut self) -> Result<bool, InboxStoreError> {
         let owed = indexed_inbox_rows!(any_owed_handoff_receipts)
             .fetch_one(&mut self.store.connection)
@@ -299,7 +299,7 @@ impl InboxStore {
         Ok(owed)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    /// Tests inspect the entire direct handover history here, and production must not call this reader.
     pub async fn scan_direct_handoffs(
         &mut self,
     ) -> Result<StoreScan<Vec<DirectHandoffRow>>, InboxStoreError> {
@@ -325,7 +325,6 @@ impl InboxStore {
         }))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     async fn scan_direct_rows(
         &mut self,
     ) -> Result<StoreScan<Vec<StoredDelivery>>, InboxStoreError> {

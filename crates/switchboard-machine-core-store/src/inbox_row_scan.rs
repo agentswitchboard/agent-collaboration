@@ -234,7 +234,7 @@ fn receipt_rows(rows: Vec<InboxRow>) -> StoreScan<Vec<InboxReceiptRow>> {
 
 impl InboxStore {
     #[cfg(feature = "test-support")]
-    pub fn test_connection(&mut self) -> &mut SqliteConnection {
+    pub(crate) fn test_connection(&mut self) -> &mut SqliteConnection {
         &mut self.store.connection
     }
 
@@ -277,7 +277,6 @@ impl InboxStore {
         }))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub(super) async fn all_wake_rows(
         &mut self,
     ) -> Result<StoreScan<Vec<StoredDelivery>>, InboxStoreError> {

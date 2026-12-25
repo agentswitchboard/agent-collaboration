@@ -6,34 +6,46 @@
 
 use central_link_client::{CorrelatedReceiptResults, LinkLaneDisposition};
 use central_link_protocol::ReceiptResult;
-use router_clock::ClockInstant;
+use router_clock::{ClockInstant, ManualClock};
 use serde_json::json;
-use sqlx::Connection;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use switchboard_central_link::link_lane::link_lane_channel;
 use switchboard_machine_core_store::{
-    DirectHandoff, InboxStore, MACHINE_LOCAL_DATABASE, WakeHandoff,
-    sqlite_steps::count_sqlite_steps,
+    DirectHandoff, InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalOutbox, MachineLocalStore,
+    WakeHandoff,
+    inbox_fixture::{InboxSeed, count_steps},
 };
 use switchboard_message_custody::{
+    custody_link::CustodyLink,
     custody_task::custody_task,
+    flush_clock::MachineFlushJitter,
+    handover_notice::{ManagedNoticePort, ManagedNoticeRun, NoticeDeferred, NoticeFuture},
+    outbox_work::OutboxWork,
     receipt_delivery::{ReceiptDelivery, ReceiptFrameOutcome},
+    recipient_inbox::RecipientInbox,
     wake_handover::{
         WakeDeliveryFuture, WakeDeliveryPort, WakeDeliveryRequest, WakeHandoverUncertain,
     },
 };
+use switchboard_message_system::test_support::RecordCustody;
 use tokio::sync::mpsc;
+use workspace_ids::SessionRef;
 
-use super::{
-    batch_limits::{custody_with_store, limits_fixture},
-    board_notice_fixtures::ScriptedNoticePort,
-    custody_task::ObserveTask,
-    direct_message_v4_cases::open_inbox,
-    inbox_custody::recipient_session,
-    receipt_fixtures::{NOW, StoredRow, connection, direct, key, notice, seen, wake, writing},
+use super::receipt_fixtures::{
+    NOW, at, connection, direct, key, notice, open_inbox, seen, seen_at, stored_row, stored_row_at,
+    wake, writing,
 };
+use crate::custody_journey::{KnownDeliverySession, recipient_session};
 
-async fn seed_work(store: &mut InboxStore, history: usize) {
-    let mut tx = store.test_connection().begin().await.unwrap();
+pub(crate) async fn seed_history(
+    tx: &mut InboxSeed<'_>,
+    history: u32,
+    target: &SessionRef,
+    now: i64,
+) {
     // Round cumulative shares, assigning the small remainder to notKnown.
     let mut start = 0;
     for (share, body, handoff) in [
@@ -43,9 +55,9 @@ async fn seed_work(store: &mut InboxStore, history: usize) {
             json!({"kind":"direct","state":{"kind":"notSeen"}}),
         ),
         (6580, notice(), json!({"kind":"completed"})),
-        (8910, direct(), seen("direct", "recorded")),
+        (8910, direct(), seen_at("direct", "recorded", now)),
         (9720, notice(), json!({"kind":"pending"})),
-        (9970, wake(), seen("wake", "recorded")),
+        (9970, wake(), seen_at("wake", "recorded", now)),
         (
             10000,
             direct(),
@@ -53,11 +65,26 @@ async fn seed_work(store: &mut InboxStore, history: usize) {
         ),
     ] {
         let end = history * share / 10_000;
-        StoredRow::new(1, body, handoff, true)
-            .repeat(&mut tx, start + 1, end - start)
-            .await;
+        let recipient =
+            if handoff.get("kind").and_then(serde_json::Value::as_str) == Some("pending") {
+                recipient_session()
+            } else {
+                target.clone()
+            };
+        tx.repeat(
+            &stored_row_at(1, body, handoff, true, recipient, now),
+            start + 1,
+            end - start,
+        )
+        .await
+        .unwrap();
         start = end;
     }
+}
+
+async fn seed_work(store: &mut InboxStore, history: u32) {
+    let mut tx = InboxSeed::begin(store).await.unwrap();
+    seed_history(&mut tx, history, &recipient_session(), NOW).await;
     for (n, body, handoff) in [
         (11001, direct(), seen("direct", "owed")),
         (11002, wake(), seen("wake", "owed")),
@@ -66,9 +93,9 @@ async fn seed_work(store: &mut InboxStore, history: usize) {
         (11005, direct(), writing("direct")),
         (11006, wake(), writing("wake")),
     ] {
-        StoredRow::new(n, body, handoff, n < 11005)
-            .insert(&mut tx)
-            .await;
+        tx.insert(&stored_row(n, body, handoff, n < 11005))
+            .await
+            .unwrap();
     }
     tx.commit().await.unwrap();
 }
@@ -92,58 +119,54 @@ async fn measure(store: &mut InboxStore, call: Call) -> (usize, usize) {
     } else {
         None
     };
-    let measured = Box::pin(count_sqlite_steps(
-        store,
-        InboxStore::test_connection,
-        async |store| match call {
-            Call::Prepare => {
-                let frame = pump
-                    .prepare_frame(store, &mut events, &attempt, NOW)
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let sent = frame.command(ClockInstant::ZERO);
-                let ids: Vec<_> = sent
-                    .receipts
-                    .receipts()
-                    .iter()
-                    .map(|r| r.message_id.clone())
-                    .collect();
-                assert_eq!(ids, [11005, 11006, 11001, 11003, 11002, 11004].map(key));
-                ids.len()
-            }
-            Call::Settle => {
-                let frame = frame.unwrap();
-                let sent = frame.command(ClockInstant::ZERO);
-                let results = vec![ReceiptResult::Recorded; 6];
-                let answer = LinkLaneDisposition::Answered {
-                    reply: CorrelatedReceiptResults {
-                        correlation_id: sent.correlation_id,
-                        results: results.clone(),
-                    },
-                    accepted_at: ClockInstant::ZERO,
-                };
-                let outcome = pump
-                    .settle_frame(store, &mut events, frame, Some(&attempt), answer, NOW)
-                    .await
-                    .unwrap();
-                assert_eq!(outcome, ReceiptFrameOutcome::Confirmed { results });
-                sent.receipts.receipts().len()
-            }
-            Call::Wakes => {
-                let scan = store.scan_unfinished_wake_handoffs().await.unwrap();
-                assert!(scan.corrupt_rows.is_empty());
-                assert_eq!(scan.healthy.first().unwrap().message_id, key(11006));
-                scan.healthy.len()
-            }
-            Call::Recovery => {
-                let scan = store.scan_writing_direct_handoffs().await.unwrap();
-                assert!(scan.corrupt_rows.is_empty());
-                assert_eq!(scan.healthy.first().unwrap().message_id, key(11005));
-                scan.healthy.len()
-            }
-        },
-    ))
+    let measured = Box::pin(count_steps(store, async |store| match call {
+        Call::Prepare => {
+            let frame = pump
+                .prepare_frame(store, &mut events, &attempt, NOW)
+                .await
+                .unwrap()
+                .unwrap();
+            let sent = frame.command(ClockInstant::ZERO);
+            let ids: Vec<_> = sent
+                .receipts
+                .receipts()
+                .iter()
+                .map(|r| r.message_id.clone())
+                .collect();
+            assert_eq!(ids, [11005, 11006, 11001, 11003, 11002, 11004].map(key));
+            ids.len()
+        }
+        Call::Settle => {
+            let frame = frame.unwrap();
+            let sent = frame.command(ClockInstant::ZERO);
+            let results = vec![ReceiptResult::Recorded; 6];
+            let answer = LinkLaneDisposition::Answered {
+                reply: CorrelatedReceiptResults {
+                    correlation_id: sent.correlation_id,
+                    results: results.clone(),
+                },
+                accepted_at: ClockInstant::ZERO,
+            };
+            let outcome = pump
+                .settle_frame(store, &mut events, frame, Some(&attempt), answer, NOW)
+                .await
+                .unwrap();
+            assert_eq!(outcome, ReceiptFrameOutcome::Confirmed { results });
+            sent.receipts.receipts().len()
+        }
+        Call::Wakes => {
+            let scan = store.scan_unfinished_wake_handoffs().await.unwrap();
+            assert!(scan.corrupt_rows.is_empty());
+            assert_eq!(scan.healthy.first().unwrap().message_id, key(11006));
+            scan.healthy.len()
+        }
+        Call::Recovery => {
+            let scan = store.scan_writing_direct_handoffs().await.unwrap();
+            assert!(scan.corrupt_rows.is_empty());
+            assert_eq!(scan.healthy.first().unwrap().message_id, key(11005));
+            scan.healthy.len()
+        }
+    }))
     .await
     .unwrap();
     assert!(events.is_empty(), "{events:?}");
@@ -194,6 +217,26 @@ async fn fixed_work_does_not_load_retained_history() {
     }
 }
 
+// Recovery must not even probe the managed writer for an interrupted claim.
+#[derive(Default)]
+struct NoNoticeOffers(AtomicUsize);
+
+impl NoNoticeOffers {
+    fn ready_calls(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl ManagedNoticePort for NoNoticeOffers {
+    fn ready<'a>(
+        &'a self,
+        _: &'a SessionRef,
+    ) -> NoticeFuture<'a, Result<Box<dyn ManagedNoticeRun>, NoticeDeferred>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(Err(NoticeDeferred::WaitingForSession)))
+    }
+}
+
 struct NoWakeOffers;
 
 impl WakeDeliveryPort for NoWakeOffers {
@@ -204,43 +247,61 @@ impl WakeDeliveryPort for NoWakeOffers {
 
 #[tokio::test]
 async fn startup_settles_both_interrupted_writes_among_a_thousand_finished_rows() {
-    let (root, initial, lane, clock) = limits_fixture().await;
-    drop(initial);
+    let root = tempfile::tempdir().unwrap();
     let file = root.path().join(MACHINE_LOCAL_DATABASE);
     let mut store = open_inbox(&file).await;
-    let db = store.test_connection();
-    StoredRow::new(1, direct(), seen("direct", "recorded"), true)
-        .repeat(db, 1, 750)
-        .await;
-    StoredRow::new(1, wake(), seen("wake", "recorded"), true)
-        .repeat(db, 751, 250)
-        .await;
-    StoredRow::new(1001, direct(), writing("direct"), true)
-        .insert(db)
-        .await;
-    StoredRow::new(1002, wake(), writing("wake"), true)
-        .insert(db)
-        .await;
-    let mut broken = StoredRow::new(1003, direct(), seen("direct", "recorded"), true);
+    let mut seed = InboxSeed::begin(&mut store).await.unwrap();
+    seed.repeat(
+        &stored_row(1, direct(), seen("direct", "recorded"), true),
+        1,
+        750,
+    )
+    .await
+    .unwrap();
+    seed.repeat(
+        &stored_row(1, wake(), seen("wake", "recorded"), true),
+        751,
+        250,
+    )
+    .await
+    .unwrap();
+    seed.insert(&stored_row(1001, direct(), writing("direct"), true))
+        .await
+        .unwrap();
+    seed.insert(&stored_row(1002, wake(), writing("wake"), true))
+        .await
+        .unwrap();
+    let mut broken = stored_row(1003, direct(), seen("direct", "recorded"), true);
     broken.message = Some("{".to_owned());
-    broken.insert(db).await;
+    seed.insert(&broken).await.unwrap();
+    seed.commit().await.unwrap();
     drop(store);
 
-    let custody = custody_with_store(
-        &file,
-        lane,
+    let clock = Arc::new(ManualClock::new(at(NOW - 20_000)));
+    let session = recipient_session();
+    let (lane, _owner) = link_lane_channel();
+    let outbox = MachineLocalOutbox::new(MachineLocalStore::open(&file).await.unwrap());
+    let custody = CustodyLink::new(
+        Arc::new(lane),
         clock.clone(),
-        clock,
-        recipient_session().machine_id,
-    )
-    .await;
-    let port = ScriptedNoticePort::new([]);
+        Arc::new(MachineFlushJitter::new(&session.machine_id)),
+        OutboxWork::new(Box::new(outbox), clock.clone()),
+        RecipientInbox::new(
+            open_inbox(&file).await,
+            session.machine_id,
+            Arc::new(KnownDeliverySession {
+                session_id: session.session_id,
+            }),
+            clock,
+        ),
+    );
+    let port = Arc::new(NoNoticeOffers::default());
     let (sink, mut events) = mpsc::unbounded_channel();
     let (_calls, group) = custody_task(
         custody
             .with_notice_port(port.clone())
             .with_wake_delivery_port(Arc::new(NoWakeOffers)),
-        Arc::new(ObserveTask(sink)),
+        Arc::new(RecordCustody(sink)),
     );
     // Both runners recover before their first stop check. Join is the barrier.
     group.request_stop();

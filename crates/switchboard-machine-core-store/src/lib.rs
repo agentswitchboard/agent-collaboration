@@ -5,6 +5,8 @@ mod daemon_peer_generation_store;
 pub use daemon_peer_generation_store::{DaemonPeerGenerationStore, GenerationError};
 #[cfg(all(feature = "test-support", debug_assertions))]
 mod inbox_commit_pause;
+#[cfg(feature = "test-support")]
+pub mod inbox_fixture;
 mod inbox_receipt_row;
 pub use inbox_receipt_row::InboxReceiptRow;
 mod inbox_store;

@@ -8,7 +8,3 @@ Sibling `*_test.rs` modules exercise the pure flush and custody policies, includ
 session and reoffers across reconnects and restarts. `direct_message_sigkill`
 kills the writer before and after the durable claim, reads SQLite before recovery
 and checks whether the restarted worker offers the message again.
-
-`receipt_work` counts SQLite instructions at fixed open work and checks startup
-recovery. `receipt_history` compares frames and stored outcomes with a full-read
-model on two copies of the file. Both use invented rows from `receipt_fixtures`.
