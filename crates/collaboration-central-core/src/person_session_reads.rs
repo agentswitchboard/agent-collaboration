@@ -22,17 +22,27 @@ use fleet_runtime_ports::{
 use std::collections::BTreeSet;
 use workspace_ids::{MachineId, PersonId, SessionRef, WorkspaceId};
 
-const SELECT_READABLE_SESSIONS: &str = "SELECT s.central_session_id,s.current_machine_id,s.current_agent_session_id,s.attachment_generation,s.workspace_id,s.agent_program,s.title,s.session_state,s.registered_at,s.settled_at \
-FROM actor_machine_sessions AS s \
-JOIN directory_workspaces AS w ON w.workspace_id=s.workspace_id AND w.state='active' \
-WHERE s.workspace_id IN (SELECT value FROM json_each(?)) \
-AND EXISTS (SELECT 1 FROM workspace_members AS m WHERE m.workspace_id=s.workspace_id AND m.person_id=? AND m.state='active') \
-AND EXISTS (SELECT 1 FROM login_machine_allowances AS a WHERE a.machine_id=s.current_machine_id AND a.workspace_id=s.workspace_id AND a.state='active') \
-AND (?='' OR (s.title IS NOT NULL AND s.title LIKE ? ESCAPE '\\')) \
-AND (?=0 OR s.registered_at<? OR (s.registered_at=? AND s.central_session_id<?)) \
-AND (? = '' OR s.current_machine_id = ?) \
-ORDER BY s.registered_at DESC, s.central_session_id DESC \
-LIMIT ?";
+// Keeping the seek predicate outside an OR lets SQLite start at the cursor on every refill.
+macro_rules! readable_sessions_sql {
+    ($position:literal) => {
+        concat!(
+            "SELECT s.central_session_id,s.current_machine_id,s.current_agent_session_id,s.attachment_generation,s.workspace_id,s.agent_program,s.title,s.session_state,s.registered_at,s.settled_at \
+             FROM actor_machine_sessions AS s \
+             JOIN directory_workspaces AS w ON w.workspace_id=s.workspace_id AND w.state='active' \
+             WHERE s.workspace_id IN (SELECT value FROM json_each(?)) \
+             AND EXISTS (SELECT 1 FROM workspace_members AS m WHERE m.workspace_id=s.workspace_id AND m.person_id=? AND m.state='active') \
+             AND EXISTS (SELECT 1 FROM login_machine_allowances AS a WHERE a.machine_id=s.current_machine_id AND a.workspace_id=s.workspace_id AND a.state='active') \
+             AND (?='' OR (s.title IS NOT NULL AND s.title LIKE ? ESCAPE '\\')) \
+             AND (? = '' OR s.current_machine_id = ?) ",
+            $position,
+            "ORDER BY s.registered_at DESC, s.central_session_id DESC LIMIT ?"
+        )
+    };
+}
+
+const SELECT_READABLE_SESSIONS_FIRST: &str = readable_sessions_sql!("");
+const SELECT_READABLE_SESSIONS_AFTER: &str =
+    readable_sessions_sql!("AND (s.registered_at, s.central_session_id) < (?, ?) ");
 
 /// One question for a page of a person's readable sessions.
 pub(crate) struct PersonSessionQuery<'query> {
@@ -78,29 +88,23 @@ pub(crate) async fn read_person_sessions(
     let mut sessions = Vec::new();
     let mut skipped = SkippedStoredRows::default();
     while sessions.len() < wanted {
-        let (registered, session_id) = after
-            .as_ref()
-            .map_or(("", ""), |(time, id)| (time.as_str(), id.as_str()));
-        let has_cursor = SafeInteger::new(i64::from(after.is_some()))
-            .map_err(|_| corrupt("actor_machine_sessions.page_cursor"))?;
-        let rows = host
-            .read(Statement {
-                sql: SELECT_READABLE_SESSIONS,
-                args: vec![
-                    SqlValue::Text(workspaces.clone()),
-                    text(query.person),
-                    SqlValue::Text(filter.clone()),
-                    SqlValue::Text(filter.clone()),
-                    SqlValue::Integer(has_cursor),
-                    text(registered),
-                    text(registered),
-                    text(session_id),
-                    text(machine_pin),
-                    text(machine_pin),
-                    SqlValue::Integer(limit),
-                ],
-            })
-            .await?;
+        let mut args = vec![
+            SqlValue::Text(workspaces.clone()),
+            text(query.person),
+            SqlValue::Text(filter.clone()),
+            SqlValue::Text(filter.clone()),
+            text(machine_pin),
+            text(machine_pin),
+        ];
+        let sql = match after.take() {
+            None => SELECT_READABLE_SESSIONS_FIRST,
+            Some((registered_at, session_id)) => {
+                args.extend([SqlValue::Text(registered_at), SqlValue::Text(session_id)]);
+                SELECT_READABLE_SESSIONS_AFTER
+            }
+        };
+        args.push(SqlValue::Integer(limit));
+        let rows = host.read(Statement { sql, args }).await?;
         for row in &rows.rows {
             let id = string(&rows, row, "central_session_id")?;
             if let Some(session) = skipped.readable(id, decode_row(&rows, row))? {

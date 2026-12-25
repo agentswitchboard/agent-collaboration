@@ -1,6 +1,32 @@
 use super::SkippedStoredRows;
 use crate::workspace_decode_error::corrupt;
-use central_storage::StoreFailure;
+use central_storage::{CorruptReason, StoreFailure};
+
+#[test]
+fn missing_column_fails_the_read_without_counting_another_damaged_row() {
+    let mut skipped = SkippedStoredRows::default();
+    assert_eq!(
+        skipped.readable::<()>("damaged", Err(corrupt("registered_at"))),
+        Ok(None)
+    );
+    let unknown = StoreFailure::Corrupt {
+        reason: CorruptReason::UnknownKind {
+            column: "agent_program".to_owned(),
+        },
+    };
+    assert_eq!(skipped.readable::<()>("unknown", Err(unknown)), Ok(None));
+    let missing = StoreFailure::Corrupt {
+        reason: CorruptReason::MissingColumn {
+            column: "registered_at".to_owned(),
+        },
+    };
+    assert_eq!(
+        skipped.readable::<()>("other", Err(missing.clone())),
+        Err(missing)
+    );
+    assert_eq!(skipped.count(), 2);
+    assert_eq!(skipped.ids(), ["damaged", "unknown"]);
+}
 
 #[test]
 fn skipped_rows_store_only_safe_ids_and_count_beyond_the_sample() {

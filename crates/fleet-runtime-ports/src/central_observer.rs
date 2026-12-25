@@ -1,5 +1,7 @@
 //! Where the runtime reports what it observed; the host decides how to record it.
 
+use central_storage::{CorruptReason, StoreFailure};
+
 pub trait Observer<Observation>: Send + Sync {
     fn observe(&self, observation: Observation);
 }
@@ -31,11 +33,13 @@ impl SkippedStoredRows {
     pub fn readable<T>(
         &mut self,
         stored_id: &str,
-        result: Result<T, central_storage::StoreFailure>,
-    ) -> Result<Option<T>, central_storage::StoreFailure> {
+        result: Result<T, StoreFailure>,
+    ) -> Result<Option<T>, StoreFailure> {
         match result {
             Ok(value) => Ok(Some(value)),
-            Err(central_storage::StoreFailure::Corrupt { .. }) => {
+            Err(StoreFailure::Corrupt {
+                reason: CorruptReason::BadValue { .. } | CorruptReason::UnknownKind { .. },
+            }) => {
                 self.count += 1;
                 if self.ids.len() < 20 {
                     self.ids.push(log_safe_identifier(stored_id).to_owned());
