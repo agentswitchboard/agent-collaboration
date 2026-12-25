@@ -201,62 +201,72 @@ async fn send_text_revisions(
 
 #[tokio::test]
 async fn stopping_immediately_after_the_prompt_answer_saves_the_entire_turn() {
-    within_steps(2_000_000, "shutdown with 256 text revisions", async {
-        let (mut setup, log, _) = load_with_session_log(ScriptControls {
-            work: ScriptedWork::HoldPromptReply,
-            ..Default::default()
-        })
+    // Two backlog sizes: a longer one can also wait for inbox room while the Router stops.
+    for pieces in [64, 256] {
+        within_steps(
+            2_000_000,
+            &format!("shutdown with {pieces} text revisions"),
+            stop_right_after_the_answer(pieces),
+        )
         .await;
-        let owner = setup.owner();
-        let incarnation = owner.snapshots().borrow().owner.incarnation;
-        let events = setup.script.run_events(incarnation).unwrap();
-        let board = ProviderIdentity::session_to_board(&setup.target).unwrap();
-        let key = switchboard_session_events::session_log_key(&board);
-        let mut live = attach_after_load(&setup).await;
-        let (input, caller) = setup.start_watcher_turn(&owner).await;
-        assert_eq!(caller.accepted.await.unwrap(), InputAcceptance::Started);
-        setup
-            .observe(|event| matches!(event, ScriptObservation::PromptTaken(_)))
-            .await;
-        while !matches!(live.next_event().await, SessionEvent::TurnStarted { .. }) {}
-        let text = send_text_revisions(&setup, &input, &events, 256, 0).await;
-        assert_eq!(
-            setup.script.finish_prompt(incarnation).unwrap().input_id,
-            input.input
-        );
-        let answer = caller.terminal.await.unwrap();
-        setup.door.shutdown().await;
-        script::assert_prompt_end(&input, answer);
-        let cut = log.durable_cut(&key, 0).await.unwrap().unwrap();
-        let turn = input.turn.0.to_string();
-        let mut messages = Vec::new();
-        let mut ends = Vec::new();
-        for event in &cut.events {
-            match &event.record.payload {
-                SessionLogEventPayload::ItemFinished { item }
-                    if item.turn.as_ref().is_some_and(|id| id.as_str() == turn) =>
-                {
-                    if let ItemBody::Assistant {
-                        body: AssistantBody::Message { text },
-                        ..
-                    } = &item.body
-                    {
-                        messages.push(text.text());
-                    }
-                }
-                SessionLogEventPayload::TurnEnded { turn_id, outcome } => {
-                    ends.push((turn_id.as_str(), *outcome));
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(
-            (messages, ends),
-            (
-                vec![text.as_str()],
-                vec![(turn.as_str(), TurnEndOutcome::Ended)]
-            )
-        );
+    }
+}
+
+async fn stop_right_after_the_answer(pieces: usize) {
+    let (mut setup, log, _) = load_with_session_log(ScriptControls {
+        work: ScriptedWork::HoldPromptReply,
+        ..Default::default()
     })
     .await;
+    let owner = setup.owner();
+    let incarnation = owner.snapshots().borrow().owner.incarnation;
+    let events = setup.script.run_events(incarnation).unwrap();
+    let board = ProviderIdentity::session_to_board(&setup.target).unwrap();
+    let key = switchboard_session_events::session_log_key(&board);
+    let mut live = attach_after_load(&setup).await;
+    let (input, caller) = setup.start_watcher_turn(&owner).await;
+    assert_eq!(caller.accepted.await.unwrap(), InputAcceptance::Started);
+    setup
+        .observe(|event| matches!(event, ScriptObservation::PromptTaken(_)))
+        .await;
+    while !matches!(live.next_event().await, SessionEvent::TurnStarted { .. }) {}
+    let text = send_text_revisions(&setup, &input, &events, pieces, 0).await;
+    assert_eq!(
+        setup.script.finish_prompt(incarnation).unwrap().input_id,
+        input.input
+    );
+    let answer = caller.terminal.await.unwrap();
+    setup.door.shutdown().await;
+    script::assert_prompt_end(&input, answer);
+    let cut = log.durable_cut(&key, 0).await.unwrap().unwrap();
+    let turn = input.turn.0.to_string();
+    let mut messages = Vec::new();
+    let mut ends = Vec::new();
+    for event in &cut.events {
+        match &event.record.payload {
+            SessionLogEventPayload::ItemFinished { item }
+                if item.turn.as_ref().is_some_and(|id| id.as_str() == turn) =>
+            {
+                if let ItemBody::Assistant {
+                    body: AssistantBody::Message { text },
+                    ..
+                } = &item.body
+                {
+                    messages.push(text.text());
+                }
+            }
+            SessionLogEventPayload::TurnEnded { turn_id, outcome } => {
+                ends.push((turn_id.as_str(), *outcome));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        (messages, ends),
+        (
+            vec![text.as_str()],
+            vec![(turn.as_str(), TurnEndOutcome::Ended)]
+        ),
+        "{pieces} text revisions"
+    );
 }

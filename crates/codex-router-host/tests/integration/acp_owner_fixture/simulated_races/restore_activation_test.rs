@@ -255,9 +255,11 @@ async fn bounded_live_event_port_overflow_during_load_never_blocks_controller() 
         incarnation: OwnerIncarnation(Uuid::now_v7()),
         connection_epoch: ConnectionEpoch(Uuid::now_v7()),
     };
-    // Four slots give the stream two credits and preserve room for exact replies.
-    let capacity = NonZeroUsize::new(4).expect("carrier capacity");
-    let (task, handle) = SessionOwnerTask::new(address, restore_clock(), capacity, capacity);
+    // Only stream events are limited. Two events fill the stream; exact replies need no slot.
+    let command_limit = NonZeroUsize::new(4).expect("command limit");
+    let event_limit = NonZeroUsize::new(2).expect("event limit");
+    let (task, handle) =
+        SessionOwnerTask::new(address, restore_clock(), command_limit, event_limit);
     let retired = CancellationToken::new();
     let stop = CancellationToken::new();
     let (route_preparing, preparing) = oneshot::channel();
