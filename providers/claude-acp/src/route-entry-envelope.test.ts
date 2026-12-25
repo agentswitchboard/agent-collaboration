@@ -25,6 +25,8 @@ const hostRoute = {
   CLAUDE_CODE_OAUTH_TOKEN: "",
   ANTHROPIC_CUSTOM_HEADERS: "",
 };
+const sessionEnvironment = { ...hostRoute, CLAUDE_CODE_PROMPT_CACHE_TTL: "1h" };
+const defaultSettings = { env: hostRoute, apiKeyHelper: "", idleCompaction: false };
 const recordSchema = z.record(z.string(), z.unknown());
 const envelopeSchema = z.object({
   calls: z.array(z.object({ method: z.string(), params: recordSchema, sameReceiver: z.boolean() })),
@@ -40,7 +42,7 @@ const envelopeSchema = z.object({
 async function runEntry(
   params: unknown,
   methods: string[] = [...lifecycleMethods, "setSessionConfigOption"],
-  modelConfig?: string,
+  { modelConfig, cacheTtl }: { readonly modelConfig?: string; readonly cacheTtl?: string } = {},
 ): Promise<z.infer<typeof envelopeSchema>> {
   const temporaryRoot = await mkdtemp(join(tmpdir(), "route-entry-test-"));
   const source = await readFile(
@@ -49,6 +51,9 @@ async function runEntry(
   );
   const environment: NodeJS.ProcessEnv = {
     ...process.env,
+    CLAUDE_CODE_PROMPT_CACHE_TTL: cacheTtl,
+    CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: undefined,
+    FORCE_PROMPT_CACHING_5M: undefined,
     HOME: "/synthetic-route-home",
     TMPDIR: temporaryRoot,
     ANTHROPIC_BASE_URL: hostRoute.ANTHROPIC_BASE_URL,
@@ -137,7 +142,7 @@ await test("shipped entry carries the actual Host binding in both public SDK slo
       ...params,
       _meta: {
         vendor: "kept",
-        claudeCode: { options: { env: hostRoute, settings: { env: hostRoute, apiKeyHelper: "" } } },
+        claudeCode: { options: { env: sessionEnvironment, settings: defaultSettings } },
       },
     });
   }
@@ -159,6 +164,36 @@ function optionsFor(params: unknown): Record<string, unknown> {
   const claude = recordSchema.parse(metadata.claudeCode);
   return recordSchema.parse(claude.options);
 }
+
+await test("shipped session inherits the wrapper cache lifetime only in the process environment", async (): Promise<void> => {
+  const row = await runEntry({ sessionId: "fixture" }, lifecycleMethods, { cacheTtl: "5m" });
+  assert.equal(row.calls.length, lifecycleMethods.length);
+  for (const call of row.calls) {
+    const options = optionsFor(call.params);
+    assert.deepEqual(options.env, { ...hostRoute, CLAUDE_CODE_PROMPT_CACHE_TTL: "5m" });
+    assert.deepEqual(options.settings, defaultSettings);
+  }
+});
+
+await test("shipped session preserves caller cache overrides and explicit idle compaction", async (): Promise<void> => {
+  const env = {
+    CLAUDE_CODE_PROMPT_CACHE_TTL: "",
+    CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: "1h",
+    FORCE_PROMPT_CACHING_5M: "1",
+  };
+  const params = {
+    sessionId: "fixture",
+    _meta: { claudeCode: { options: { env, settings: { idleCompaction: true } } } },
+  };
+  const row = await runEntry(params, lifecycleMethods, { cacheTtl: "5m" });
+  assert.equal(row.calls.length, lifecycleMethods.length);
+  for (const call of row.calls) {
+    const options = optionsFor(call.params);
+    assert.deepEqual(options.env, { ...hostRoute, ...env });
+    assert.deepEqual(options.settings, { ...defaultSettings, idleCompaction: true });
+  }
+  assert.equal(row.inputUnchanged, true);
+});
 
 await test("shipped route overlay resets only its closed keys and preserves deep caller data", async (): Promise<void> => {
   const conflicting = Object.fromEntries(Object.keys(hostRoute).map((key) => [key, "conflict"]));
@@ -193,8 +228,9 @@ await test("shipped route overlay resets only its closed keys and preserves deep
           ...params._meta.claudeCode,
           options: {
             ...params._meta.claudeCode.options,
-            env: { ...hostRoute, KEEP_ENV: "sdk-unrelated" },
+            env: { ...sessionEnvironment, KEEP_ENV: "sdk-unrelated" },
             settings: {
+              idleCompaction: false,
               apiKeyHelper: "",
               permissions: { allow: ["Read"] },
               env: { ...hostRoute, KEEP_SETTING_ENV: "settings-unrelated" },
@@ -227,15 +263,14 @@ for (const settings of [
       _meta: { claudeCode: { options: settings === undefined ? {} : { settings } } },
     };
     const rawConfig = JSON.stringify(configuredModels);
-    const row = await runEntry(params, lifecycleMethods, rawConfig);
+    const row = await runEntry(params, lifecycleMethods, { modelConfig: rawConfig });
     for (const call of row.calls) {
       assert.deepEqual(optionsFor(call.params).settings, {
         ...(settings ?? {
           availableModels: configuredModels.availableModels,
           modelOverrides: configuredModels.modelOverrides,
         }),
-        env: hostRoute,
-        apiKeyHelper: "",
+        ...defaultSettings,
       });
       assert.equal(call.sameReceiver, true);
     }
@@ -254,10 +289,12 @@ for (const rawConfig of [
   '{"availableModels":null,"modelOverrides":false}',
 ]) {
   await test(`shipped absent model fallback adds no invented catalogue: ${JSON.stringify(rawConfig)}`, async (): Promise<void> => {
-    const row = await runEntry({ sessionId: "fixture" }, lifecycleMethods, rawConfig);
+    const row = await runEntry({ sessionId: "fixture" }, lifecycleMethods, {
+      modelConfig: rawConfig,
+    });
     assert.equal(row.calls.length, 3);
     for (const call of row.calls)
-      assert.deepEqual(optionsFor(call.params).settings, { env: hostRoute, apiKeyHelper: "" });
+      assert.deepEqual(optionsFor(call.params).settings, defaultSettings);
     assert.equal(row.ambientModelConfig, rawConfig);
     assert.equal(row.inputUnchanged, true);
   });
@@ -269,7 +306,7 @@ for (const rawConfig of ['{"secret-sentinel":', "null", "[]", "[{}]", "42", "tru
       const row = await runEntry(
         { sessionId: "fixture", _meta: { claudeCode: { options: { settings } } } },
         lifecycleMethods,
-        rawConfig,
+        { modelConfig: rawConfig },
       );
       assert.deepEqual(row.calls, []);
       assert.equal(row.results.length, 3);
@@ -335,7 +372,7 @@ await test("dedicated stock setter keeps literal params and does not acquire cre
     value: "haiku",
     _meta: { vendor: "kept" },
   };
-  const row = await runEntry(params, ["setSessionConfigOption"], '{"invalid":');
+  const row = await runEntry(params, ["setSessionConfigOption"], { modelConfig: '{"invalid":' });
   assert.deepEqual(row.calls, [{ method: "setSessionConfigOption", params, sameReceiver: true }]);
   assert.equal(row.inputUnchanged, true);
   assert.deepEqual(row.forbiddenAccesses, []);
@@ -404,8 +441,7 @@ await test("shipped Router work-root layer is appended to caller settings and ne
     assert.deepEqual(optionsFor(call.params).settings, {
       permissions: { additionalDirectories: ["/owner-root", "/work-root"] },
       hooks: { PreToolUse: [ownerHook] },
-      env: hostRoute,
-      apiKeyHelper: "",
+      ...defaultSettings,
     });
     assert.equal(recordSchema.parse(call.params._meta).codexRouter, undefined);
   }
@@ -415,7 +451,9 @@ await test("shipped Router work-root layer is appended to caller settings and ne
 
 await test("shipped Router work-root layer keeps the model-config fallback when no caller settings are given", async (): Promise<void> => {
   const params = { sessionId: "fixture", _meta: { codexRouter: routerLayer } };
-  const row = await runEntry(params, lifecycleMethods, JSON.stringify(configuredModels));
+  const row = await runEntry(params, lifecycleMethods, {
+    modelConfig: JSON.stringify(configuredModels),
+  });
   assert.equal(row.calls.length, 3);
   for (const call of row.calls)
     assert.deepEqual(optionsFor(call.params).settings, {
@@ -423,8 +461,7 @@ await test("shipped Router work-root layer keeps the model-config fallback when 
       modelOverrides: configuredModels.modelOverrides,
       permissions: { additionalDirectories: ["/work-root"] },
 
-      env: hostRoute,
-      apiKeyHelper: "",
+      ...defaultSettings,
     });
 });
 
@@ -452,6 +489,5 @@ await test("shipped Router auto start without a work-root layer delegates withou
     lifecycleMethods,
   );
   assert.equal(row.calls.length, 3);
-  for (const call of row.calls)
-    assert.deepEqual(optionsFor(call.params).settings, { env: hostRoute, apiKeyHelper: "" });
+  for (const call of row.calls) assert.deepEqual(optionsFor(call.params).settings, defaultSettings);
 });
