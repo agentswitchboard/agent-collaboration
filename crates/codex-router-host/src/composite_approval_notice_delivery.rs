@@ -16,9 +16,7 @@ use switchboard_message_system::approval_notice_driver::{
 };
 use workspace_ids::{MachineId, SessionRef};
 
-#[path = "approval_notice_book.rs"]
-mod approval_notice_book;
-pub(crate) use approval_notice_book::{NoticeBook, Submission};
+use crate::approval_notice_book::NoticeBook;
 
 const APPROVAL_TIER_WRITE_BUDGET: Duration = Duration::from_secs(5);
 type Lookup = Arc<

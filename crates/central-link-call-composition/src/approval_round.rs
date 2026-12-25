@@ -1,24 +1,24 @@
 //! One physical socket drains its first offers before spending any second tries.
-#[cfg(feature = "test-support")]
-use crate::FixtureMacDeliveryEvent;
-use crate::{OrganizationApprovalTransactions, approval_delivery::ApprovalDelivery};
 use central_link_protocol::{
     MacCallAddress, MacCallDeliveryKey, MacCallSkip, SocketMacCallState,
     approval_rpc::{ApprovalHolderTarget, ApprovalNoticeTarget},
 };
-use fleet_approvals::{CommittedApprovalEffects, CommittedApprovalNotice, CommittedApprovalOffer};
-use fleet_lent_transaction::CentralTransaction;
-use fleet_rpc::CallFailure;
-use futures_util::stream::{self, StreamExt};
-use sqlx_core::{
-    arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
-    encode::Encode, types::Type,
-};
+use fleet_approvals::{CommittedApprovalNotice, CommittedApprovalOffer};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[path = "approval_notice_slots.rs"]
 mod approval_notice_slots;
-const OPEN_OFFERS: usize = 8;
+
+#[cfg(feature = "test-support")]
+#[derive(Clone, Copy)]
+pub enum FixtureMacDeliveryEvent {
+    BeforeMacEndingOffer,
+    AfterMacEndingOffer,
+    BeforeMacNoticeOffer,
+    AfterMacNoticeOffer,
+    MacEndingRecoveryStarted,
+    MacEndingRecoveryFinished,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalTry {
@@ -55,14 +55,14 @@ impl ApprovalTry {
     }
 }
 
-enum Offer {
+pub(crate) enum Offer {
     Ending(CommittedApprovalOffer),
     Notice(CommittedApprovalNotice),
 }
 
 impl Offer {
     #[cfg(feature = "test-support")]
-    fn before(&self) -> FixtureMacDeliveryEvent {
+    pub(crate) fn before(&self) -> FixtureMacDeliveryEvent {
         match self {
             Self::Ending(_) => FixtureMacDeliveryEvent::BeforeMacEndingOffer,
             Self::Notice(_) => FixtureMacDeliveryEvent::BeforeMacNoticeOffer,
@@ -70,14 +70,14 @@ impl Offer {
     }
 
     #[cfg(feature = "test-support")]
-    fn after(&self) -> FixtureMacDeliveryEvent {
+    pub(crate) fn after(&self) -> FixtureMacDeliveryEvent {
         match self {
             Self::Ending(_) => FixtureMacDeliveryEvent::AfterMacEndingOffer,
             Self::Notice(_) => FixtureMacDeliveryEvent::AfterMacNoticeOffer,
         }
     }
 
-    fn address(&self) -> MacCallAddress {
+    pub(crate) fn address(&self) -> MacCallAddress {
         match self {
             Self::Ending(ending) => {
                 let holder = ending.holder_address();
@@ -100,7 +100,7 @@ impl Offer {
         }
     }
 
-    fn key(&self) -> MacCallDeliveryKey {
+    pub(crate) fn key(&self) -> MacCallDeliveryKey {
         match self {
             Self::Ending(ending) => MacCallDeliveryKey::Ending(
                 ending.request_id().clone(),
@@ -115,7 +115,7 @@ impl Offer {
 }
 
 #[derive(Default)]
-struct Round(Vec<(Offer, ApprovalTry)>);
+pub(crate) struct Round(pub(crate) Vec<(Offer, ApprovalTry)>);
 
 impl Round {
     fn merge(&mut self, other: Self) {
@@ -161,7 +161,7 @@ impl SocketActivity {
     }
 }
 
-struct LiveOffer(Arc<SocketApprovalRounds>, MacCallDeliveryKey);
+pub(crate) struct LiveOffer(Arc<SocketApprovalRounds>, MacCallDeliveryKey);
 
 impl Drop for LiveOffer {
     fn drop(&mut self) {
@@ -221,7 +221,17 @@ impl SocketApprovalRounds {
                 .is_some_and(|active| active.keys.contains(key))
     }
 
-    fn submit(self: &Arc<Self>, round: Round) -> Option<(RoundOwner, Round)> {
+    /// Marks one new offer as open for as long as the returned value lives.
+    pub(crate) fn begin_live(self: &Arc<Self>, key: MacCallDeliveryKey) -> LiveOffer {
+        self.pending().live.push(key.clone());
+        LiveOffer(self.clone(), key)
+    }
+
+    pub(crate) async fn notice_place(&self) -> approval_notice_slots::NoticePermit<'_> {
+        self.notices.acquire().await
+    }
+
+    pub(crate) fn submit(self: &Arc<Self>, round: Round) -> Option<(RoundOwner, Round)> {
         let mut pending = self.pending();
         if let Some(next) = pending.recovery.as_mut() {
             next.following.merge(round);
@@ -232,10 +242,10 @@ impl SocketApprovalRounds {
     }
 }
 
-struct RoundOwner(Option<Arc<SocketApprovalRounds>>);
+pub(crate) struct RoundOwner(Option<Arc<SocketApprovalRounds>>);
 
 impl RoundOwner {
-    fn next(&mut self) -> Option<Round> {
+    pub(crate) fn next(&mut self) -> Option<Round> {
         let owner = self.0.take()?;
         let mut pending = owner.pending();
         let active = pending.recovery.take()?;
@@ -266,171 +276,5 @@ impl Drop for RoundOwner {
                 wake();
             }
         }
-    }
-}
-
-impl<Transactions, Db> ApprovalDelivery<Transactions>
-where
-    Transactions: OrganizationApprovalTransactions,
-    for<'connection> Transactions::Transaction<'connection>: CentralTransaction<Database = Db>,
-    Db: Database,
-    Db::Arguments: IntoArguments<Db>,
-    String: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
-    Option<String>: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
-    Option<i64>: Type<Db> + for<'row> Decode<'row, Db>,
-    i64: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
-    for<'row> &'row str: ColumnIndex<Db::Row>,
-{
-    pub(crate) fn offer_all(
-        &self,
-        offers: CommittedApprovalEffects,
-    ) -> collaboration_central_core::LinkCallCompletion {
-        let delivery = self.clone();
-        Box::pin(async move { delivery.offer_rounds(offers, ApprovalTry::New).await })
-    }
-
-    pub(crate) async fn offer_rounds(
-        &self,
-        offers: CommittedApprovalEffects,
-        attempt: ApprovalTry,
-    ) {
-        self.reclaim_settled(offers.settled_mac_calls).await;
-        let mut batches: Vec<(Arc<SocketApprovalRounds>, Round)> = Vec::new();
-        let items = offers
-            .endings
-            .into_iter()
-            .map(Offer::Ending)
-            .chain(offers.notices.into_iter().map(Offer::Notice));
-        for item in items {
-            #[cfg(feature = "test-support")]
-            self.transport
-                .fixture_mac_delivery_event(item.before())
-                .await;
-            let socket = self
-                .transport
-                .rounds_for(&item.address(), Some(&item.key()));
-            let Some(socket) =
-                socket.filter(|owner| attempt != ApprovalTry::New || !owner.is_active(&item.key()))
-            else {
-                #[cfg(feature = "test-support")]
-                self.transport
-                    .fixture_mac_delivery_event(item.after())
-                    .await;
-                continue;
-            };
-            if attempt == ApprovalTry::New {
-                batches.push((socket, Round(vec![(item, attempt)])));
-            } else if let Some((_, batch)) = batches
-                .iter_mut()
-                .find(|(other, _)| Arc::ptr_eq(other, &socket))
-            {
-                batch.0.push((item, attempt));
-            } else {
-                batches.push((socket, Round(vec![(item, attempt)])));
-            }
-        }
-
-        stream::iter(batches)
-            .for_each_concurrent(None, |(socket, batch)| async move {
-                if attempt == ApprovalTry::New {
-                    let Some((offer, _)) = batch.0.first() else {
-                        return;
-                    };
-                    let key = offer.key();
-                    socket.pending().live.push(key.clone());
-                    let _claim = LiveOffer(socket.clone(), key);
-                    let (retry, delay) = self.offer_batch(&socket, batch).await;
-                    if let Some(delay) = delay {
-                        delay.await;
-                        self.offer_batch(&socket, retry).await;
-                    }
-                    return;
-                }
-                let Some((mut owner, mut batch)) = socket.submit(batch) else {
-                    return;
-                };
-                loop {
-                    let (retry, delay) = self.offer_batch(&socket, batch).await;
-                    if let Some(delay) = delay {
-                        delay.await;
-                        self.offer_batch(&socket, retry).await;
-                    }
-                    let Some(next) = owner.next() else { return };
-                    batch = next;
-                }
-            })
-            .await;
-    }
-
-    async fn offer_batch(
-        &self,
-        socket: &Arc<SocketApprovalRounds>,
-        mut batch: Round,
-    ) -> (
-        Round,
-        Option<collaboration_central_core::LinkCallCompletion>,
-    ) {
-        batch
-            .0
-            .sort_by_key(|(offer, _)| matches!(offer, Offer::Notice(_)));
-        let mut attempts = stream::iter(batch.0)
-            .map(|(offer, attempt)| async move {
-                #[cfg(feature = "test-support")]
-                if attempt == ApprovalTry::Second {
-                    self.transport
-                        .fixture_mac_delivery_event(offer.before())
-                        .await;
-                }
-                let _permit = if matches!(&offer, Offer::Notice(_)) {
-                    Some(socket.notices.acquire().await)
-                } else { None };
-                let current = self.transport.rounds_for(&offer.address(), None);
-                let retry = if current
-                    .as_ref()
-                    .is_some_and(|active| Arc::ptr_eq(active, socket))
-                {
-                    match &offer {
-                        Offer::Ending(ending) => self.offer_one(ending.clone(), attempt).await,
-                        Offer::Notice(notice) => {
-                            let (_, _, id) = notice.clone().into_destination();
-                            match self.transport.offer_notice(notice.clone(), attempt).await {
-                                Err(failure) => {
-                                    let retry = failure == CallFailure::NeverReached;
-                                    attempt.missed(&id, "notice", if retry { "write" } else { "reply" }, failure, retry);
-                                    retry
-                                }
-                                Ok(crate::ApprovalMacCall::Attempted(Ok(central_link_protocol::approval_rpc::ApprovalNoticeReply::NotHere {}))) => {
-                                    attempt.missed(&id, "notice", "reply", "NotHere", false);
-                                    false
-                                }
-                                Ok(crate::ApprovalMacCall::Attempted(Err(reason))) => {
-                                    attempt.missed(&id, "notice", "reply", reason, false);
-                                    false
-                                }
-                                Ok(_) => false,
-                            }
-                        },
-                    }
-                } else {
-                    false
-                };
-                let delay = (retry && attempt != ApprovalTry::Second)
-                    .then(|| self.transport.wait_for_retry());
-                #[cfg(feature = "test-support")]
-                self.transport
-                    .fixture_mac_delivery_event(offer.after())
-                    .await;
-                delay.map(|delay| (offer, delay))
-            })
-            .buffer_unordered(OPEN_OFFERS);
-        let mut retry = Round::default();
-        let mut latest = None;
-        while let Some(result) = attempts.next().await {
-            if let Some((item, delay)) = result {
-                latest = Some(delay);
-                retry.0.push((item, ApprovalTry::Second));
-            }
-        }
-        (retry, latest)
     }
 }

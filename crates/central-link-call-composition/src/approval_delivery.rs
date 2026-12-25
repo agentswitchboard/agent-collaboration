@@ -1,3 +1,5 @@
+#[cfg(feature = "test-support")]
+use crate::approval_round::FixtureMacDeliveryEvent;
 use crate::{
     OrganizationApprovalTransactions,
     approval_dispatch::{
@@ -43,17 +45,6 @@ use std::{
 pub enum ApprovalMacCall<Attempt> {
     Skipped,
     Attempted(Attempt),
-}
-
-#[cfg(feature = "test-support")]
-#[derive(Clone, Copy)]
-pub enum FixtureMacDeliveryEvent {
-    BeforeMacEndingOffer,
-    AfterMacEndingOffer,
-    BeforeMacNoticeOffer,
-    AfterMacNoticeOffer,
-    MacEndingRecoveryStarted,
-    MacEndingRecoveryFinished,
 }
 
 type EndingFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;

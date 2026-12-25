@@ -32,7 +32,7 @@ use switchboard_message_system::approval_notice_driver::{
 use tokio::sync::watch;
 
 use super::super::{ExternalProviderSupervisor, PromptBusyPolicy, ProviderPromptContentsRequest};
-use crate::composite_approval_notice_delivery::NoticeBook;
+use crate::approval_notice_book::NoticeBook;
 use crate::session_owner_notice::{NoticePlacement, NoticeRun, notice_waits_for_session};
 
 #[path = "provider_approval_notice_drain.rs"]
@@ -282,7 +282,7 @@ impl ApprovalNoticeAdapter {
         session: &CentralSessionId,
         target: &SessionRef,
         request_id: &ApprovalRequestId,
-        submission: &mut crate::composite_approval_notice_delivery::Submission,
+        submission: &mut crate::approval_notice_book::Submission,
     ) -> RunDelivery {
         let Some(owner) = self
             .0

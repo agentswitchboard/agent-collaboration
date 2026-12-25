@@ -15,16 +15,16 @@ struct Slots {
 }
 
 #[derive(Default)]
-pub(super) struct NoticeSlots(Mutex<Slots>);
+pub(crate) struct NoticeSlots(Mutex<Slots>);
 
-pub(super) struct NoticePermit<'a> {
+pub(crate) struct NoticePermit<'a> {
     slots: &'a NoticeSlots,
     key: Arc<()>,
     open: bool,
 }
 
 impl NoticeSlots {
-    pub(super) async fn acquire(&self) -> NoticePermit<'_> {
+    pub(crate) async fn acquire(&self) -> NoticePermit<'_> {
         let mut permit = NoticePermit {
             slots: self,
             key: Arc::new(()),
