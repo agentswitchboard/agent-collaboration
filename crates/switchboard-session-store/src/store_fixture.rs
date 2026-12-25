@@ -31,7 +31,10 @@ pub struct StoreFixture<Clock> {
 
 impl<Clock> StoreFixture<Clock> {
     pub async fn new(clock: Arc<Clock>) -> Self {
-        let root = tempfile::tempdir().expect("root");
+        let root = tempfile::Builder::new()
+            .prefix(&format!("session-store-{}-", std::process::id()))
+            .tempdir()
+            .expect("root");
         let path = root.path().join("operations.sqlite");
         let store = ProviderOperationStore::open(&path)
             .await

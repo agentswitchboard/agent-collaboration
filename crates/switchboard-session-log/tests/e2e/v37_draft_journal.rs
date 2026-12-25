@@ -9,7 +9,7 @@
 use sqlx::{Connection, SqliteConnection};
 use switchboard_session_log::{ItemState, SearchReadScope, SessionLogKey, SessionLogStore};
 
-use crate::crash_child::{SESSION, Snapshot, read_snapshot, run_child};
+use crate::crash_child::{SESSION, Snapshot, read_snapshot, run_child, session_log_folder};
 
 const STEPS: usize = 7;
 const SAVE_POINTS: [&str; 9] = [
@@ -205,7 +205,7 @@ async fn every_journal_holds_exactly_the_record_at_every_cut_of_every_save() {
         let layout = journal.workload;
         for step in 1..=STEPS {
             for point in SAVE_POINTS {
-                let folder = tempfile::tempdir().expect("temp folder");
+                let folder = session_log_folder();
                 let log = folder
                     .path()
                     .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
@@ -264,7 +264,7 @@ async fn a_repair_cut_part_way_recovers_the_last_saved_text_in_every_journal() {
         let layout = journal.workload;
         for steps in 2..=6 {
             for point in REPAIR_POINTS {
-                let folder = tempfile::tempdir().expect("temp folder");
+                let folder = session_log_folder();
                 let log = folder
                     .path()
                     .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
@@ -312,7 +312,7 @@ async fn a_repair_cut_part_way_recovers_the_last_saved_text_in_every_journal() {
 
 #[tokio::test]
 async fn the_wrong_build_that_saves_a_replace_as_an_append_fails_the_record() {
-    let folder = tempfile::tempdir().expect("temp folder");
+    let folder = session_log_folder();
     let log = folder
         .path()
         .join(switchboard_session_log::SESSION_LOG_FILE_NAME);

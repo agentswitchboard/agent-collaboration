@@ -400,6 +400,30 @@ pub(super) async fn control(
                 .map_err(error)?;
             Response::from_json(&differences)
         }
+        "/test/indexed-alarm-reads" => {
+            let reads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let observed = reads.clone();
+            let connection = sqlx_durable_object::DoConnection::new(object.state.storage())
+                .with_fetch_observer(move |sql, count| {
+                    if sql
+                        == include_str!(
+                            "../../fleet-engine/src/queries/read_indexed_alarm_inputs.sql"
+                        )
+                    {
+                        observed
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push(count);
+                    }
+                });
+            let times = statement_store::engine_alarm_inputs(&connection)
+                .await
+                .map_err(|failure| error(failure.to_string()))?;
+            let counts = reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Response::from_json(&(times.earliest_on_grid_due_unix_millis, counts.as_slice()))
+        }
         "/test/engine-alarm-inputs" => {
             use fleet_runtime_ports::CentralStore as _;
 
@@ -414,6 +438,28 @@ pub(super) async fn control(
                     times.earliest_legacy_due_unix_millis,
                 ]
             }))
+        }
+        "/test/workspace-read-failure" => {
+            let (stage, failure) = request.json().await?;
+            runtime
+                .runtime()
+                .test_faults()
+                .arm_workspace_failure(stage, failure);
+            Response::from_json(&true)
+        }
+        "/test/display-read-counts" => {
+            let (writes, alarms) = object.controls.faults.batch_counts();
+            let (loan_writes, loan_alarms) = object
+                .controls
+                .approval_write_probe
+                .write_and_alarm_counts();
+            Response::from_json(&[
+                writes,
+                runtime.runtime().test_faults().standing_reads(),
+                alarms,
+                loan_writes,
+                loan_alarms,
+            ])
         }
         "/test/engine-completion-entries" => {
             Response::from_json(&runtime.runtime().engine_completion_entries())
@@ -441,6 +487,25 @@ pub(super) async fn control(
                 .zero_next_write_alarm
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             Response::from_json(&true)
+        }
+        "/test/notice-read-fault" => {
+            let (point, failure) = request.json().await?;
+            object.controls.faults.arm_notice_read(point, failure);
+            Response::from_json(&true)
+        }
+        "/test/notice-cutoff" => {
+            runtime
+                .runtime()
+                .test_faults()
+                .set_notice_cutoff(request.json().await?);
+            Response::from_json(&true)
+        }
+        "/test/notice-row-counts" => {
+            let (reads, writes) = object.controls.faults.row_counts();
+            Response::from_json(&(
+                reads + runtime.runtime().test_faults().row_counts().0,
+                writes,
+            ))
         }
         "/test/legacy-unit-invocations" => {
             Response::from_json(&runtime.runtime().legacy_unit_invocations())

@@ -5,6 +5,18 @@ use fleet_contracts::CentralObservation;
 /// Modern org runtime sink; only the core closed classification crosses here.
 pub(crate) fn observe_signin(observation: CentralObservation) {
     match observation {
+        CentralObservation::UnresolvedDisplayActors {
+            organization,
+            workspace,
+            surface,
+            reason,
+            count,
+        } => {
+            worker::console_warn!(
+                "unresolved display actors: organization={} workspace={workspace:?} surface={surface:?} reason={reason} count={count}",
+                organization.as_str()
+            );
+        }
         CentralObservation::MacCallLedgerSaturated { capacity } => {
             worker::console_log!("Mac call ledger saturated: capacity={capacity}");
         }
@@ -16,6 +28,16 @@ pub(crate) fn observe_signin(observation: CentralObservation) {
                 "central engine store down: kind={} key={} failure={failure:?}",
                 kind.0,
                 log_safe(&key.0)
+            );
+        }
+        CentralObservation::WorkspaceNoticeSkips {
+            workspace,
+            unresolved,
+            unreadable,
+            expired,
+        } => {
+            worker::console_warn!(
+                "workspace notice skips workspace={workspace} unresolved={unresolved} unreadable={unreadable} expired={expired}"
             );
         }
         CentralObservation::EngineItemFailed {

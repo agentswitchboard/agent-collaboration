@@ -43,7 +43,7 @@ async fn insert_other_renamed_sessions(store: &mut SessionLogStore, sessions: i6
             query
         };
         query
-            .execute(&mut store.connection)
+            .execute(store.connection.get().await.expect("writer connection"))
             .await
             .expect("other sessions");
     }
@@ -52,7 +52,7 @@ async fn insert_other_renamed_sessions(store: &mut SessionLogStore, sessions: i6
 /// Central's list matches every title now in the log.
 async fn settle_every_title(store: &mut SessionLogStore) {
     sqlx::query("UPDATE session_titles SET central_published_event_number = title_event_number")
-        .execute(&mut store.connection)
+        .execute(store.connection.get().await.expect("writer connection"))
         .await
         .expect("settled titles");
 }
@@ -83,6 +83,9 @@ async fn count_vm_steps(store: &mut SessionLogStore) -> Arc<AtomicUsize> {
     let counter = Arc::clone(&steps);
     store
         .connection
+        .get()
+        .await
+        .expect("writer connection")
         .lock_handle()
         .await
         .expect("handle")
@@ -96,6 +99,9 @@ async fn count_vm_steps(store: &mut SessionLogStore) -> Arc<AtomicUsize> {
 async fn stop_counting_vm_steps(store: &mut SessionLogStore) {
     store
         .connection
+        .get()
+        .await
+        .expect("writer connection")
         .lock_handle()
         .await
         .expect("handle")
@@ -197,7 +203,7 @@ async fn the_titles_owed_to_central_are_read_through_their_partial_index() {
     let plan: Vec<String> = sqlx::query(sqlx::AssertSqlSafe(format!(
         "EXPLAIN QUERY PLAN {UNPUBLISHED_TITLES}"
     )))
-    .fetch_all(&mut store.connection)
+    .fetch_all(store.connection.get().await.expect("writer connection"))
     .await
     .expect("plan")
     .iter()
@@ -223,7 +229,7 @@ async fn a_damaged_title_row_is_refused() {
     let (_folder, mut store, key) = store_with_session("renamed").await;
     rename(&mut store, &key).await;
     sqlx::query("UPDATE session_titles SET title_event_number = 'not a number'")
-        .execute(&mut store.connection)
+        .execute(store.connection.get().await.expect("writer connection"))
         .await
         .expect("damage");
 
@@ -246,7 +252,7 @@ async fn a_damaged_title_row_is_refused() {
 async fn overwrite_stored_title(store: &mut SessionLogStore, title: &str) {
     let changed = sqlx::query("UPDATE session_titles SET title = ?")
         .bind(title)
-        .execute(&mut store.connection)
+        .execute(store.connection.get().await.expect("writer connection"))
         .await
         .expect("overwritten title");
     assert_eq!(changed.rows_affected(), 1);

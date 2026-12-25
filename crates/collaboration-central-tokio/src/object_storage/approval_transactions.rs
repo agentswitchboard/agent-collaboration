@@ -177,6 +177,8 @@ impl OrganizationApprovalTransactions for NativeSessionTransactions {
             ControlFlow::Break(failure) => return Err(failure),
         };
         let publication_failure = inputs.and_then(|inputs| {
+            #[cfg(feature = "test-support")]
+            self.storage.approval_write_probe.record_alarm_publication();
             let publication = self.storage.publish_engine_alarm(
                 inputs.earliest_on_grid_due_unix_millis,
                 inputs.earliest_legacy_due_unix_millis,

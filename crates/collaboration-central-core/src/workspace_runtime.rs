@@ -385,6 +385,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         caller: &WorkspaceCaller,
     ) -> Result<Result<Option<crate::CheckedRequestSession>, RefusalReason>, ApplyingRequestFailure>
     {
+        #[cfg(feature = "test-support")]
+        self.execution
+            .test_faults()
+            .check_workspace_stage(fleet_runtime::WorkspaceReadStage::Caller)?;
         let (claimed, proof) = match caller.presented_session() {
             Ok(Some(presented)) => presented,
             Ok(None) => return Ok(Ok(None)),
@@ -415,6 +419,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         confirmation: Option<central_storage::GuardedStatement>,
     ) -> Result<(), StoreFailure> {
         if let Some(statement) = confirmation {
+            #[cfg(feature = "test-support")]
+            self.execution
+                .test_faults()
+                .check_workspace_stage(fleet_runtime::WorkspaceReadStage::Confirmation)?;
             crate::central_statement_values::applied(
                 self.execution
                     .statement_host()

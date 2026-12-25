@@ -18,7 +18,7 @@ use provider_session_machines::{
         CancelReservationRefusal, DispatchAuthorization, DispatchResult, HarnessBinding,
         OwnerIncarnation, OwnerInput, PromptCompletion, ReplyAdmission, ReservedWorkReply,
         SessionOwnerReply, SettingObservation, SettingOffer, SteerIdlePolicy, TakeBackRefusal,
-        WireOutcome, WorkOfferRefusal, WriterState,
+        WireOutcome, WorkOfferRefusal,
     },
     session_setting_machine::SettingValueId,
     session_turn_machine::TurnId,
@@ -211,10 +211,7 @@ impl HarnessBinding for ScriptedBinding {
                 state.cancel_drain_reply = Some((authorization.clone(), reply));
                 CancelDrainStart::Waiting
             }
-            ReplyAdmission::Refused(WriterState::Full) => {
-                CancelDrainStart::Refused(CancelReservationRefusal::Full)
-            }
-            ReplyAdmission::Refused(WriterState::Stopped) => {
+            ReplyAdmission::OwnerStopped => {
                 CancelDrainStart::Refused(CancelReservationRefusal::Stopped)
             }
         };

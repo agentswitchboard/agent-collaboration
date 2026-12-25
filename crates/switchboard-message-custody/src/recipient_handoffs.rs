@@ -1,0 +1,129 @@
+//! Reads and commits for the recipient's local handover runners and inbox.
+
+use super::{
+    Arc, InboxCustodyError, RecipientInbox, RecipientSessionDirectory, SessionRef, inbox_scan,
+};
+
+impl RecipientInbox {
+    pub(crate) fn recipient_directory(&self) -> Arc<dyn RecipientSessionDirectory> {
+        self.directory.clone()
+    }
+
+    pub(crate) async fn writing_direct_handoffs(
+        &mut self,
+    ) -> Result<Vec<switchboard_machine_core_store::DirectHandoffRow>, InboxCustodyError> {
+        let scan = self.store.scan_writing_direct_handoffs().await?;
+        Ok(inbox_scan(scan, &mut self.operator_events))
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn direct_handoffs(
+        &mut self,
+    ) -> Result<Vec<switchboard_machine_core_store::DirectHandoffRow>, InboxCustodyError> {
+        let scan = self.store.scan_direct_handoffs().await?;
+        Ok(inbox_scan(scan, &mut self.operator_events))
+    }
+
+    pub(crate) async fn waiting_notice_handoffs(
+        &mut self,
+    ) -> Result<Vec<switchboard_machine_core_store::DirectHandoffRow>, InboxCustodyError> {
+        let scan = self.store.scan_waiting_notice_handoffs().await?;
+        Ok(inbox_scan(scan, &mut self.operator_events))
+    }
+
+    pub(crate) async fn commit_direct_handoffs(
+        &mut self,
+        target: &SessionRef,
+        changes: &[switchboard_machine_core_store::DirectHandoffChange],
+    ) -> Result<switchboard_machine_core_store::HandoffCommit, InboxCustodyError> {
+        Ok(self
+            .store
+            .compare_and_set_direct_handoffs(target, changes, self.clock.utc_now())
+            .await?)
+    }
+
+    /// Kept board notices that have not finished their handover. A damaged row becomes an
+    /// operator event and every healthy notice is still returned.
+    pub(crate) async fn board_notice_handoffs(
+        &mut self,
+    ) -> Result<Vec<switchboard_machine_core_store::BoardNoticeHandoffRow>, InboxCustodyError> {
+        let scan = self.store.scan_board_notice_handoffs().await?;
+        Ok(inbox_scan(scan, &mut self.operator_events))
+    }
+
+    /// Commits one session's board-notice steps together or not at all, as a claim needs.
+    pub(crate) async fn commit_board_notice_handoffs(
+        &mut self,
+        target: &SessionRef,
+        changes: &[switchboard_machine_core_store::BoardNoticeHandoffChange],
+    ) -> Result<switchboard_machine_core_store::HandoffCommit, InboxCustodyError> {
+        #[cfg(test)]
+        self.scripted_board_fault()?;
+        Ok(self
+            .store
+            .compare_and_set_board_notice_handoffs(target, changes, self.clock.utc_now())
+            .await?)
+    }
+
+    /// Settles one session's claimed board notices row by row; a row pruned or changed since
+    /// its claim is skipped and every other row still settles.
+    pub(crate) async fn settle_board_notice_handoffs(
+        &mut self,
+        target: &SessionRef,
+        changes: &[switchboard_machine_core_store::BoardNoticeHandoffChange],
+    ) -> Result<switchboard_machine_core_store::BoardNoticeSettlement, InboxCustodyError> {
+        #[cfg(test)]
+        self.scripted_board_fault()?;
+        Ok(self
+            .store
+            .settle_board_notice_handoffs(target, changes, self.clock.utc_now())
+            .await?)
+    }
+
+    #[cfg(test)]
+    fn scripted_board_fault(&mut self) -> Result<(), InboxCustodyError> {
+        if let Some(left) = self.board_commits_before_fault.as_mut() {
+            if *left == 0 {
+                self.board_commits_before_fault = None;
+                return Err(InboxCustodyError::Store(
+                    switchboard_machine_core_store::InboxStoreError::Corrupt {
+                        message_id: "scripted store fault".to_owned(),
+                        field: "board-notice commit",
+                    },
+                ));
+            }
+            *left -= 1;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn read_inbox(
+        &mut self,
+        session: &crate::inbox_read::AdmittedLocalSession,
+        read: crate::inbox_read::InboxRead,
+    ) -> Result<crate::inbox_read::RecipientInboxPage, crate::inbox_read::InboxReadError> {
+        let target = session.address();
+        let now = self.clock.utc_now();
+        let messages = match read {
+            crate::inbox_read::InboxRead::Recent { limit } => {
+                let scan = self
+                    .store
+                    .direct_inbox_messages(target, limit, now)
+                    .await
+                    .map_err(InboxCustodyError::from)?;
+                inbox_scan(scan, &mut self.operator_events)
+            }
+            crate::inbox_read::InboxRead::Exact { message_id } => {
+                let scan = self
+                    .store
+                    .direct_inbox_message(target, &message_id, now)
+                    .await
+                    .map_err(InboxCustodyError::from)?;
+                inbox_scan(scan, &mut self.operator_events)
+                    .into_iter()
+                    .collect()
+            }
+        };
+        Ok(crate::inbox_read::RecipientInboxPage::new(messages))
+    }
+}

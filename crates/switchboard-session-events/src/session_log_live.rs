@@ -13,16 +13,20 @@
 //! no reader sees text of an item the log does not yet hold. Text for a finished item, an
 //! older revision or the wrong offset is refused.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
 
 use switchboard_session_log::{
-    PLAIN_JSON_ENCODING, SESSION_LOG_FORMAT_VERSION, SessionLogEventPayload, SessionLogEventRecord,
-    SessionLogHistoryId, SessionLogKey, SessionLogMemberOutcome, StoredSessionLogEvent,
+    NewSessionLogEvent, PLAIN_JSON_ENCODING, SESSION_LOG_FORMAT_VERSION, SavedSessionLogEvent,
+    SessionLogEventPayload, SessionLogEventRecord, SessionLogHistoryId, SessionLogKey,
+    SessionLogMemberOutcome, SessionLogStore, SessionLogStoreError, StoredSessionLogEvent,
 };
 use switchboard_session_payloads::{ItemId, PartId};
 use tokio::sync::broadcast;
 
-use super::{SessionLogReadError, SessionLogWriter, WriterRequest};
+use super::{SessionLogCommitted, SessionLogReadError, SessionLogWriter, WriterRequest};
 
 /// How many changes one session's live stream holds for its slowest reader before that reader
 /// lags and is cut off (R39). The writer never waits for a reader.
@@ -125,7 +129,15 @@ struct LivePart {
     visible: bool,
 }
 
+/// Only an uncertain commit followed by an unreadable receipt opens this queue.
+/// Later commits stay behind it until the original events can be looked up.
+struct PendingLiveEvents {
+    events: Vec<NewSessionLogEvent>,
+    live_steps: Vec<(usize, Vec<LiveTextStep>)>,
+}
+
 struct SessionLive {
+    pending: VecDeque<Arc<PendingLiveEvents>>,
     history_id: Option<SessionLogHistoryId>,
     sender: broadcast::Sender<SessionLiveChange>,
     opened_items: BTreeSet<ItemId>,
@@ -136,6 +148,7 @@ struct SessionLive {
 impl SessionLive {
     fn new() -> Self {
         Self {
+            pending: VecDeque::new(),
             history_id: None,
             sender: broadcast::channel(LIVE_STREAM_CAPACITY).0,
             opened_items: BTreeSet::new(),
@@ -315,6 +328,42 @@ impl SessionLive {
         }
     }
 
+    fn publish_events(
+        &mut self,
+        events: &[NewSessionLogEvent],
+        live_at_event_count: &[(usize, Vec<LiveTextStep>)],
+        history_id: &SessionLogHistoryId,
+        saved: &[SavedSessionLogEvent],
+    ) {
+        let mut next_live = 0;
+        while let Some((at, steps)) = live_at_event_count.get(next_live)
+            && *at == 0
+        {
+            self.apply_live_steps(steps);
+            next_live += 1;
+        }
+        for (idx, (event, number)) in events.iter().zip(saved).enumerate() {
+            self.apply_saved(StoredSessionLogEvent {
+                event_id: event.event_id.clone(),
+                history_id: history_id.clone(),
+                event_number: number.event_number,
+                record: SessionLogEventRecord {
+                    format_version: SESSION_LOG_FORMAT_VERSION,
+                    encoding: PLAIN_JSON_ENCODING.to_owned(),
+                    request_id: event.request_id.clone(),
+                    payload: event.payload.clone(),
+                },
+            });
+            let count = idx + 1;
+            while let Some((at, steps)) = live_at_event_count.get(next_live)
+                && *at == count
+            {
+                self.apply_live_steps(steps);
+                next_live += 1;
+            }
+        }
+    }
+
     fn snapshot(&self) -> Vec<OpenPartText> {
         self.parts
             .iter()
@@ -360,7 +409,8 @@ impl SessionLogLive {
         &self,
         group: &[WriterRequest],
         outcomes: &[Option<SessionLogMemberOutcome>],
-    ) {
+    ) -> BTreeSet<SessionLogKey> {
+        let mut deferred = BTreeSet::new();
         let mut sessions = self.sessions();
         for (request, outcome) in group.iter().zip(outcomes) {
             let (
@@ -381,32 +431,87 @@ impl SessionLogLive {
             let live = sessions
                 .entry(session.clone())
                 .or_insert_with(SessionLive::new);
-            let mut next_live = 0;
-            while let Some((at, steps)) = live_at_event_count.get(next_live)
-                && *at == 0
-            {
-                live.apply_live_steps(steps);
-                next_live += 1;
+            if live.pending.is_empty() {
+                live.publish_events(events, live_at_event_count, history_id, saved);
+            } else {
+                live.pending.push_back(Arc::new(PendingLiveEvents {
+                    events: events.clone(),
+                    live_steps: live_at_event_count.clone(),
+                }));
+                deferred.insert(session.clone());
             }
-            for (idx, (event, number)) in events.iter().zip(saved).enumerate() {
-                live.apply_saved(StoredSessionLogEvent {
-                    event_id: event.event_id.clone(),
-                    history_id: history_id.clone(),
-                    event_number: number.event_number,
-                    record: SessionLogEventRecord {
-                        format_version: SESSION_LOG_FORMAT_VERSION,
-                        encoding: PLAIN_JSON_ENCODING.to_owned(),
-                        request_id: event.request_id.clone(),
-                        payload: event.payload.clone(),
-                    },
+        }
+        deferred
+    }
+
+    pub(super) fn reconcile_events(
+        &self,
+        request: &WriterRequest,
+        lookup: Result<Option<SessionLogCommitted>, SessionLogStoreError>,
+    ) -> Option<SessionLogMemberOutcome> {
+        match lookup {
+            Ok(Some(receipt)) => {
+                let outcome = Some(SessionLogMemberOutcome::EventsSaved {
+                    history_id: receipt.history_id,
+                    events: receipt.events,
                 });
-                let count = idx + 1;
-                while let Some((at, steps)) = live_at_event_count.get(next_live)
-                    && *at == count
+                let _pending = self.publish_saved(
+                    std::slice::from_ref(request),
+                    std::slice::from_ref(&outcome),
+                );
+                outcome
+            }
+            Ok(None) => None,
+            Err(_) => {
+                if let WriterRequest::Events {
+                    session,
+                    events,
+                    live_at_event_count,
+                    ..
+                } = request
                 {
-                    live.apply_live_steps(steps);
-                    next_live += 1;
+                    self.sessions()
+                        .entry(session.clone())
+                        .or_insert_with(SessionLive::new)
+                        .pending
+                        .push_back(Arc::new(PendingLiveEvents {
+                            events: events.clone(),
+                            live_steps: live_at_event_count.clone(),
+                        }));
                 }
+                None
+            }
+        }
+    }
+
+    /// The writer, retry and join all hold the store while deciding a receipt.
+    /// Leave the front in place across the read, including if the read is cancelled.
+    pub(super) async fn resolve_pending(
+        &self,
+        store: &mut SessionLogStore,
+        session: &SessionLogKey,
+    ) -> Result<(), SessionLogStoreError> {
+        loop {
+            let first = self
+                .sessions()
+                .get(session)
+                .and_then(|live| live.pending.front().cloned());
+            let Some(first) = first else {
+                return Ok(());
+            };
+            let landed = super::find_commit(store, &first.events).await?;
+            let mut sessions = self.sessions();
+            let live = sessions
+                .entry(session.clone())
+                .or_insert_with(SessionLive::new);
+            live.pending.pop_front();
+            if let Some(receipt) = landed {
+                live.publish_events(
+                    &first.events,
+                    &first.live_steps,
+                    &receipt.history_id,
+                    &receipt.events,
+                );
             }
         }
     }
@@ -416,6 +521,7 @@ impl SessionLogLive {
         let live = sessions
             .entry(session.clone())
             .or_insert_with(SessionLive::new);
+        live.pending.clear();
         live.start_history(history_id.clone());
         live.send(SessionLiveChange::HistoryReplaced { history_id });
     }
@@ -431,6 +537,7 @@ impl SessionLogWriter {
         self.check_ready()?;
         // Holding the store keeps every commit, and its publication, on one side of the join.
         let mut store = self.store.lock().await;
+        self.live.resolve_pending(&mut store, session).await?;
         let Some(head) = store.head(session).await? else {
             return Ok(None);
         };

@@ -275,12 +275,12 @@ async fn direct_sigkill_after_claim_commit_preserves_writing_image_and_suppresse
     let port = ScriptedNoticePort::new([("bravo", vec![written(&clock), written(&clock)])]);
     let running = start(custody_over(&database, &clock, port.clone()).await);
     let mut store = open_inbox(&database).await;
-    for _ in 0..1_000 {
-        if handoff(&mut store, ALPHA_DIRECT).await == DirectHandoff::NotKnown {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    super::wait_for_stored_handoff(
+        &format!("interrupted direct message {ALPHA_DIRECT} to recover to NotKnown"),
+        async || handoff(&mut store, ALPHA_DIRECT).await,
+        |state| *state == DirectHandoff::NotKnown,
+    )
+    .await;
     assert_eq!(
         handoff(&mut store, ALPHA_DIRECT).await,
         DirectHandoff::NotKnown
