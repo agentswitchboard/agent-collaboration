@@ -345,7 +345,6 @@ impl HubSessionInbox {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn try_offer(
         &self,
         publication: HubPublication,
@@ -354,7 +353,7 @@ impl HubSessionInbox {
             .map_err(|(refusal, _publication)| refusal)
     }
 
-    /// A refused publication comes back unchanged, so a
+    /// Like [`Self::try_offer`], but a refused publication comes back unchanged, so a
     /// publisher waiting on a full inbox can offer exactly the same batch again.
     pub fn try_offer_returning(
         &self,
