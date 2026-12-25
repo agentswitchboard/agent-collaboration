@@ -120,7 +120,7 @@ impl CommandCore {
             .await
         {
             Delivered::Answered(ending) => ending,
-            Delivered::Paused => {
+            Delivered::PauseForAuthority => {
                 crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
             }
         }
@@ -189,9 +189,13 @@ impl CommandCore {
                 return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
             }
         };
-        let parked = waiting
-            .iter()
-            .any(|entry| entry.state == WaitingState::Paused);
+        if waiting.is_empty() {
+            state.pause_owed = None;
+        }
+        let parked = state.pause_owed.is_some()
+            || waiting
+                .iter()
+                .any(|entry| entry.state == WaitingState::Paused);
         let idle_now = !running && waiting.is_empty() && state.stop_fence.is_none();
         if idle_now {
             let mut started = receipt.clone();
@@ -220,7 +224,7 @@ impl CommandCore {
                 .await
             {
                 Delivered::Answered(ending) => ending,
-                Delivered::Paused => {
+                Delivered::PauseForAuthority => {
                     crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
                 }
             };

@@ -171,6 +171,7 @@ pub enum QueuePauseReason {
 pub enum WaitingEntryChange {
     Cancelled,
     PulledBack,
+    /// Read old logs only. The request deadline limits arrival, never time in the queue.
     Expired,
     /// Released to run now; it stays waiting until claimed.
     Released,
@@ -247,7 +248,7 @@ pub enum CommandEvent {
         content_sha256: Sha256Hex,
         reason: CommandRefusalCode,
     },
-    /// One waiting entry changed, by this command (R67) or by its expiry.
+    /// One waiting entry changed (R67).
     EntryChanged {
         target_request_id: RequestId,
         change: WaitingEntryChange,

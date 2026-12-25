@@ -79,8 +79,8 @@ pub(crate) fn command_sender(delivery: &Delivery) -> crate::command_ports::Comma
 /// What came of a delivery attempt, for the owner's queue and its answer.
 pub(crate) enum Delivered {
     Answered(CommandEnding),
-    /// Central could not be asked: the waiting list paused; nothing was sent.
-    Paused,
+    /// Central could not be asked. The owner must park the queue.
+    PauseForAuthority,
 }
 
 /// The text a user message's item shows, and its body reference when it is kept by one.

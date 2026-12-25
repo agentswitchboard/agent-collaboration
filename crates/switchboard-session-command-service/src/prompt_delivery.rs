@@ -5,7 +5,7 @@
 use switchboard_session_calls::CommandEnding;
 use switchboard_session_log::{
     AdmittedPart, AdmittedPrompt, BodyBlobRead, CommandEndOutcome, CommandEvent, PromptVerb,
-    QueuePauseReason, SessionLogEventPayload, SessionLogKey,
+    SessionLogEventPayload, SessionLogKey,
 };
 use switchboard_session_payloads::{
     CommandRefusalCode, FirstSeenAtMs, Item, ItemBody, ItemId, Sha256Hex, UserBody,
@@ -37,6 +37,10 @@ impl CommandCore {
         // R79: every body kept by reference is read whole and checked before anything acts.
         let text = match self.whole_text(&delivery.log_key, &delivery.prompt).await {
             Ok(text) => text,
+            // The queue owns the only copy. Retry a failed read before claiming it.
+            Err(reason @ CommandRefusalCode::RecordingBehind) if !immediate => {
+                return Delivered::Answered(unrecorded(reason));
+            }
             Err(reason) => {
                 let mut events = Vec::new();
                 if let Some(receipt) = delivery.receipt.clone() {
@@ -283,10 +287,7 @@ impl CommandCore {
             .map_or(EffectCheck::Withdrawn, |fence| self.effect_allowed(fence));
         match check {
             EffectCheck::Allowed => None,
-            EffectCheck::AuthorityUnavailable if !immediate => {
-                self.pause_for_authority(&delivery.log_key).await;
-                Some(Delivered::Paused)
-            }
+            EffectCheck::AuthorityUnavailable if !immediate => Some(Delivered::PauseForAuthority),
             EffectCheck::AuthorityUnavailable | EffectCheck::Withdrawn => {
                 let reason = CommandRefusalCode::PermissionWithdrawn;
                 let saved = self
@@ -304,20 +305,6 @@ impl CommandCore {
                 }))
             }
         }
-    }
-
-    /// R70: Central could not be asked whether a waiting prompt's sender may still drive, so
-    /// every waiting entry pauses and nothing is sent.
-    pub(crate) async fn pause_for_authority(&self, log_key: &SessionLogKey) {
-        let _ = self
-            .save(
-                log_key,
-                "",
-                vec![command(CommandEvent::QueuePaused {
-                    reason: QueuePauseReason::AuthorityUnavailable,
-                })],
-            )
-            .await;
     }
 
     /// The prompt's whole text, every body kept by reference read whole and verified against

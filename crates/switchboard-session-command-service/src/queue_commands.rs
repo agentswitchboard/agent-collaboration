@@ -14,6 +14,31 @@ use crate::command_values::{Delivered, Delivery, EntryChange, command};
 use crate::queued_authority::restored_fence;
 use crate::saved_answer::composer_parts;
 
+enum QueuedDelivery {
+    RefusalSaved,
+    NotRecorded(CommandRefusalCode),
+    Claimed,
+    PauseForAuthority,
+}
+
+impl From<Delivered> for QueuedDelivery {
+    fn from(delivered: Delivered) -> Self {
+        match delivered {
+            Delivered::Answered(CommandEnding::Refused {
+                event_number: Some(_),
+                ..
+            }) => Self::RefusalSaved,
+            Delivered::Answered(CommandEnding::Refused {
+                reason,
+                event_number: None,
+                ..
+            }) => Self::NotRecorded(reason),
+            Delivered::Answered(_) => Self::Claimed,
+            Delivered::PauseForAuthority => Self::PauseForAuthority,
+        }
+    }
+}
+
 impl CommandCore {
     /// Delete, pull back or send now one waiting entry, named with its version (R67).
     pub(crate) async fn change_entry(
@@ -100,22 +125,22 @@ impl CommandCore {
                 change,
             },
         };
-        let saved = self
-            .save(
-                &admitted.log_key,
-                request_id,
-                vec![
-                    command(CommandEvent::Received { receipt }),
-                    command(CommandEvent::EntryChanged {
-                        target_request_id: target.clone(),
-                        change: entry_change,
-                    }),
-                    command(CommandEvent::Ended {
-                        outcome: CommandEndOutcome::Done,
-                    }),
-                ],
-            )
-            .await;
+        let mut events = vec![command(CommandEvent::Received { receipt })];
+        // A named release must not release its neighbours. Park them in the same
+        // save, before releasing the entry whose version we just checked.
+        if change == QueueChangeKind::SendNow
+            && let Some(reason) = state.pause_owed
+        {
+            events.push(command(CommandEvent::QueuePaused { reason }));
+        }
+        events.push(command(CommandEvent::EntryChanged {
+            target_request_id: target.clone(),
+            change: entry_change,
+        }));
+        events.push(command(CommandEvent::Ended {
+            outcome: CommandEndOutcome::Done,
+        }));
+        let saved = self.save(&admitted.log_key, request_id, events).await;
         let Ok(numbers) = saved else {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
@@ -139,6 +164,7 @@ impl CommandCore {
                 state.queued_fences.remove(target.as_str());
             }
             QueueChangeKind::SendNow => {
+                state.pause_owed = None;
                 self.dispatch_named(state, &admitted.log_key, Some(target.as_str()))
                     .await;
             }
@@ -185,6 +211,7 @@ impl CommandCore {
         else {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
+        state.pause_owed = None;
         self.step(CommandStep::QueueChangeFlushed);
         self.dispatch_named(state, &admitted.log_key, None).await;
         CommandEnding::QueueChanged {
@@ -203,30 +230,45 @@ impl CommandCore {
     ) {
         if state.stop_fence.as_ref() == Some(turn_id) {
             state.stop_fence = None;
-            let parked_any = self
-                .writer
-                .waiting_prompts(log_key)
-                .await
-                .is_ok_and(|waiting| {
-                    waiting
-                        .iter()
-                        .any(|entry| entry.state == WaitingState::Queued)
-                });
-            if parked_any {
-                let _ = self
-                    .save(
-                        log_key,
-                        "",
-                        vec![command(CommandEvent::QueuePaused {
-                            reason: QueuePauseReason::UserInterrupt,
-                        })],
-                    )
-                    .await;
-                self.step(CommandStep::QueueChangeFlushed);
-            }
+            state.pause_owed = Some(QueuePauseReason::UserInterrupt);
+            self.flush_owed_pause(state, log_key).await;
             return;
         }
         self.dispatch_named(state, log_key, None).await;
+    }
+
+    /// Set the obligation before awaiting either store call. Restart recovery
+    /// independently parks every waiting entry before commands are served.
+    async fn flush_owed_pause(&self, state: &mut OwnerState, log_key: &SessionLogKey) {
+        let Some(reason) = state.pause_owed else {
+            return;
+        };
+        let Ok(waiting) = self.writer.waiting_prompts(log_key).await else {
+            tracing::warn!(?reason, "cannot read waiting prompts to pause them");
+            return;
+        };
+        if waiting
+            .iter()
+            .any(|entry| entry.state == WaitingState::Queued)
+        {
+            if self
+                .save(
+                    log_key,
+                    "",
+                    vec![command(CommandEvent::QueuePaused { reason })],
+                )
+                .await
+                .is_err()
+            {
+                tracing::warn!(
+                    ?reason,
+                    "queue pause not saved; automatic delivery remains blocked"
+                );
+                return;
+            }
+            self.step(CommandStep::QueueChangeFlushed);
+        }
+        state.pause_owed = None;
     }
 
     /// Runs the waiting entry `named`, or the first queued one, when the session is idle, no
@@ -238,6 +280,10 @@ impl CommandCore {
         log_key: &SessionLogKey,
         named: Option<&str>,
     ) {
+        if state.pause_owed.is_some() {
+            self.flush_owed_pause(state, log_key).await;
+            return;
+        }
         loop {
             if state.stop_fence.is_some() || self.writer.recording_health(log_key).is_behind() {
                 return;
@@ -255,20 +301,6 @@ impl CommandCore {
             });
             let Some(entry) = next else { return };
             let request_id = entry.request_id.to_string();
-            if entry.prompt.expires_at_ms <= self.now_ms() {
-                let _ = self
-                    .save(
-                        log_key,
-                        &request_id,
-                        vec![command(CommandEvent::EntryChanged {
-                            target_request_id: entry.request_id.clone(),
-                            change: WaitingEntryChange::Expired,
-                        })],
-                    )
-                    .await;
-                self.release_bodies(&entry.prompt.parts).await;
-                continue;
-            }
             // R70 at effect: the fence admitted in this run, or, for a prompt admitted in an
             // earlier run (D35), its kept authority under the feed session ready now.
             let fence = match state.queued_fences.get(&request_id) {
@@ -277,7 +309,8 @@ impl CommandCore {
                     let Some(fence) = restored_fence(&entry.authority, self.gate.ready_epoch())
                     else {
                         // Central cannot be asked: the list pauses and nothing is sent.
-                        self.pause_for_authority(log_key).await;
+                        state.pause_owed = Some(QueuePauseReason::AuthorityUnavailable);
+                        self.flush_owed_pause(state, log_key).await;
                         return;
                     };
                     fence
@@ -306,13 +339,32 @@ impl CommandCore {
                     fence: Some(fence),
                 })
                 .await;
-            state.queued_fences.remove(&request_id);
-            match delivered {
-                Delivered::Paused => return,
-                Delivered::Answered(CommandEnding::Refused { .. }) => {
+            match QueuedDelivery::from(delivered) {
+                QueuedDelivery::RefusalSaved => {
+                    state.queued_fences.remove(&request_id);
                     self.release_bodies(&entry.prompt.parts).await;
                 }
-                Delivered::Answered(_) => return,
+                QueuedDelivery::NotRecorded(reason) => {
+                    // A saved claim already prevents replay. Before a claim, the
+                    // same waiting entry needs both its body and original fence.
+                    tracing::warn!(
+                        ?reason,
+                        "queued prompt outcome not saved; stopping dispatch"
+                    );
+                    return;
+                }
+                QueuedDelivery::PauseForAuthority => {
+                    state.pause_owed = Some(QueuePauseReason::AuthorityUnavailable);
+                    self.flush_owed_pause(state, log_key).await;
+                    if state.pause_owed.is_none() {
+                        state.queued_fences.remove(&request_id);
+                    }
+                    return;
+                }
+                QueuedDelivery::Claimed => {
+                    state.queued_fences.remove(&request_id);
+                    return;
+                }
             }
         }
     }

@@ -91,6 +91,8 @@ pub struct CommandServiceParts {
 pub(crate) struct OwnerState {
     /// R68: the turn a stop was sent for; no next turn starts until it settles.
     pub(crate) stop_fence: Option<TurnId>,
+    /// A settled stop or unavailable authority parks the queue even if the log is down.
+    pub(crate) pause_owed: Option<switchboard_session_log::QueuePauseReason>,
     /// D46: stops sent once while the disk could not write, by request id.
     pub(crate) unrecorded_stops: BTreeMap<String, UnrecordedStop>,
     /// Prompts being sent in pieces, by stage id.
