@@ -138,6 +138,8 @@ impl OrganizationApprovalTransactions for WorkerApprovalTransactions {
                     ));
                 }
                 if (wrote || alarm_dirty.into_inner()) && alarm.publishes_with_commit() {
+                    #[cfg(feature = "test-support")]
+                    approval_write_probe.record_alarm_publication();
                     statement_store::publish_approval_alarm(&transaction, policy)
                         .await
                         .map_err(|failure| WorkerApprovalAbort::Applying(failure.into()))?;

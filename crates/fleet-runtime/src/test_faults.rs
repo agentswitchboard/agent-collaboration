@@ -8,15 +8,34 @@ use central_storage::{
 use serde::{Deserialize, Serialize};
 use std::sync::{
     Mutex, PoisonError,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum WorkspaceReadStage {
+    Caller,
+    Workspace,
+    Items,
+    Confirmation,
+    Identity,
+    Standing,
+}
+
+#[derive(Default)]
+struct StorageCounts {
+    returned: u64,
+    affected: u64,
+    alarm_publications: usize,
+}
 
 #[derive(Default)]
 pub struct TestFaults {
+    workspace_failure: Mutex<Option<(WorkspaceReadStage, StoreFailure)>>,
+    standing_reads: AtomicUsize,
     commit: Mutex<Option<EngineCommitFault>>,
     read: Mutex<Option<EngineReadFault>>,
     notice_read: Mutex<Option<(NoticeRead, StoreFailure)>>,
-    rows: Mutex<(u64, u64)>,
+    storage: Mutex<StorageCounts>,
     notice_cutoff: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
     alarm_batch: Mutex<Option<StoreFailure>>,
     alarm_publication: Mutex<Option<AlarmPublicationFailure>>,
@@ -32,6 +51,32 @@ pub enum NoticeRead {
 }
 
 impl TestFaults {
+    pub fn arm_workspace_failure(&self, stage: WorkspaceReadStage, failure: StoreFailure) {
+        *self
+            .workspace_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((stage, failure));
+    }
+
+    pub fn check_workspace_stage(&self, stage: WorkspaceReadStage) -> Result<(), StoreFailure> {
+        let mut armed = self
+            .workspace_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, failure)) = armed.take_if(|(target, _)| *target == stage) {
+            return Err(failure);
+        }
+        Ok(())
+    }
+
+    pub fn record_standing_read(&self) {
+        self.standing_reads.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn standing_reads(&self) -> usize {
+        self.standing_reads.load(Ordering::Relaxed)
+    }
+
     pub fn arm_notice_read(&self, point: NoticeRead, failure: StoreFailure) {
         *self
             .notice_read
@@ -56,17 +101,36 @@ impl TestFaults {
 
     /// Logical rows returned to the caller and affected by committed statements.
     pub fn row_counts(&self) -> (u64, u64) {
-        *self.rows.lock().unwrap_or_else(PoisonError::into_inner)
+        let counts = self.storage.lock().unwrap_or_else(PoisonError::into_inner);
+        (counts.returned, counts.affected)
+    }
+
+    pub fn batch_counts(&self) -> (usize, usize) {
+        let counts = self.storage.lock().unwrap_or_else(PoisonError::into_inner);
+        (
+            usize::try_from(counts.affected).unwrap_or(usize::MAX),
+            counts.alarm_publications,
+        )
     }
 
     pub fn record_read(&self, count: usize) {
-        self.rows.lock().unwrap_or_else(PoisonError::into_inner).0 += count as u64;
+        self.storage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .returned += count as u64;
     }
 
     pub fn record_batch(&self, outcome: &BatchOutcome) {
-        if let BatchOutcome::Applied { rows_affected, .. } = outcome {
-            self.rows.lock().unwrap_or_else(PoisonError::into_inner).1 +=
-                rows_affected.iter().sum::<u64>();
+        if let BatchOutcome::Applied {
+            rows_affected,
+            publication,
+        } = outcome
+        {
+            let mut counts = self.storage.lock().unwrap_or_else(PoisonError::into_inner);
+            counts.affected += rows_affected.iter().sum::<u64>();
+            if !matches!(publication, central_storage::AlarmPublication::Unchanged) {
+                counts.alarm_publications += 1;
+            }
         }
     }
 
