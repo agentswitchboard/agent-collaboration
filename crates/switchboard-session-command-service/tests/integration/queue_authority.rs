@@ -49,10 +49,11 @@ pub(super) enum Change {
     Role,
     Generation,
     Retired,
+    RevokedWhileAway,
     Reconnected,
 }
 
-pub(super) const CHANGES: [Change; 17] = [
+pub(super) const CHANGES: [Change; 18] = [
     Change::Offline,
     Change::MissingOrganization,
     Change::MissingPerson,
@@ -69,12 +70,21 @@ pub(super) const CHANGES: [Change; 17] = [
     Change::Role,
     Change::Generation,
     Change::Retired,
+    Change::RevokedWhileAway,
     Change::Reconnected,
 ];
 
 impl Change {
     pub(super) fn apply(self, feed: &TicketAuthorityGate) {
         use Change as C;
+        if self == C::RevokedWhileAway {
+            C::Retired.apply(feed);
+            feed.link_lost();
+            // Central revokes the retired key while disconnected. The new
+            // snapshot excludes it and the Mac never sees a revocation push.
+            sync_after_removal(feed);
+            return;
+        }
         if self == C::Offline {
             feed.link_lost();
             return;
@@ -505,4 +515,64 @@ async fn reconnect_after_a_named_release_keeps_previously_paused_neighbours_park
     rig.end_turn(&session).await;
     check_pastes(&rig, &session, &ids, Some(target)).await;
     watches.close().await;
+}
+
+const NEW_KID: &str = "019f0000-0000-7000-8000-00000000fe06";
+
+fn sync_after_removal(feed: &TicketAuthorityGate) {
+    let mut chunk = snapshot(fixture_feed_epoch());
+    chunk.ticket_keys.first_mut().expect("active key").kid = NEW_KID.parse().expect("new key");
+    sync(feed, chunk);
+}
+
+#[tokio::test]
+async fn retirement_before_disconnect_needs_the_senders_new_ticket_after_reconnect() {
+    let rig = Rig::open().await;
+    let (session, ids) = waiting_pastes(&rig, 1).await;
+    let authority = rig.waiting(&session).await.remove(0).authority;
+    Change::RevokedWhileAway.apply(&rig.feed);
+    rig.end_turn(&session).await;
+    check_pastes(&rig, &session, &ids, None).await;
+    assert!(matches!(
+        rig.gate.waiting_permission(&authority),
+        WaitingPermission::Unknown { .. }
+    ));
+    let resume = || rig.command(&session, &rig.new_request_id(), CommandAction::ResumeQueue);
+    let old = sender(fixture_feed_epoch(), u64::MAX, 1, true);
+    assert_eq!(rig.submit(&old, resume()).await, CommandResponse::Refused);
+    let fresh = bound_workspace_ticket_reader(
+        person(1),
+        TicketAuthorityFloors {
+            organization_revision: 1,
+            person_revision: 1,
+        },
+        ticket_binding(
+            NEW_KID.parse().expect("key"),
+            u64::MAX,
+            fixture_feed_epoch(),
+        ),
+        vec![drive_grant(workspace(1), 1, 1)],
+    )
+    .expect("driver");
+    assert!(matches!(
+        rig.ending(&fresh, resume()).await,
+        CommandEnding::QueueChanged { .. }
+    ));
+    check_pastes(&rig, &session, &ids, ids.first()).await;
+}
+
+#[tokio::test]
+async fn revocation_before_disconnect_stays_withdrawn_after_reconnect() {
+    let rig = Rig::open().await;
+    let (session, ids) = waiting_pastes(&rig, 1).await;
+    let authority = rig.waiting(&session).await.remove(0).authority;
+    Change::Revoked.apply(&rig.feed);
+    rig.feed.link_lost();
+    sync_after_removal(&rig.feed);
+    assert_eq!(
+        rig.gate.waiting_permission(&authority),
+        WaitingPermission::Withdrawn
+    );
+    rig.end_turn(&session).await;
+    check_pastes(&rig, &session, &ids, None).await;
 }

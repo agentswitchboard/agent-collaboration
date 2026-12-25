@@ -152,7 +152,10 @@ struct CurrentAuthority {
     workspace_auth_epochs: BTreeMap<(PersonId, WorkspaceId), Floor<u64>>,
     allowance_generations: BTreeMap<WorkspaceId, Floor<u64>>,
     published_keys: BTreeSet<TicketSigningKeyId>,
+    /// Ordinary retirement can become revocation while disconnected.
     retired_keys: BTreeSet<TicketSigningKeyId>,
+    /// Emergency revocations observed in this run are final across reconnects.
+    revoked_keys: BTreeSet<TicketSigningKeyId>,
     ready_count: u64,
     /// Signing keys retired or revoked. A key never comes back, so this only grows.
     removed_keys: BTreeSet<TicketSigningKeyId>,
@@ -174,11 +177,10 @@ impl CurrentAuthority {
             return unknown;
         }
         let kid = &ticket.signing_key_id;
-        let retired = self.retired_keys.contains(kid);
-        if self.removed_keys.contains(kid) && !retired {
+        if self.revoked_keys.contains(kid) {
             return WaitingPermission::Withdrawn;
         }
-        let mut result = if retired || self.published_keys.contains(kid) {
+        let mut result = if self.retired_keys.contains(kid) || self.published_keys.contains(kid) {
             WaitingPermission::Deliver
         } else {
             unknown
@@ -503,7 +505,8 @@ impl RevocationGate {
     /// revocation always wins, including one seen before a replayed retirement.
     pub fn ticket_key_retired(&self, kid: &TicketSigningKeyId) {
         self.advance(|current| {
-            if current.removed_keys.insert(kid.clone()) {
+            current.removed_keys.insert(kid.clone());
+            if !current.revoked_keys.contains(kid) {
                 current.retired_keys.insert(kid.clone());
             }
         });
@@ -514,16 +517,18 @@ impl RevocationGate {
     pub fn ticket_key_removed(&self, kid: &TicketSigningKeyId) {
         self.advance(|current| {
             current.removed_keys.insert(kid.clone());
+            current.revoked_keys.insert(kid.clone());
             current.retired_keys.remove(kid);
         });
     }
 
     /// The feed's link was lost or it must resync: every read under a ticket or a workspace is
-    /// cut until it is ready again. Values already applied stay, and only move forward.
+    /// cut until it is ready again. Counter maxima and emergency revocations survive.
     pub fn authority_lost(&self) {
         self.advance(|current| {
             current.feed = AuthorityFeed::Unavailable;
             current.published_keys.clear();
+            current.retired_keys.clear();
             // Retain the high water marks for live fences, but require fresh
             // evidence for each permission in the next snapshot.
             if let Some(floor) = &mut current.organization_revision {

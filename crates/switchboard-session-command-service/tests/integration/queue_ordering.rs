@@ -266,3 +266,67 @@ async fn immediate_queue_before_late_outside_end_keeps_the_queue_running() {
     rig.end_turn(&session).await;
     assert_eq!(rig.agent.prompt_calls_for(&next), 1);
 }
+
+async fn start_before_outside_end(explicit: bool, fail_pause: bool) {
+    use super::super::{FAIL_PAUSE, REPAIR_PAUSE, alter_log, enqueue};
+    use crate::support::command_rig::{auto, start};
+    use switchboard_session_log::WaitingState;
+
+    let rig = Rig::open().await;
+    let (session, old) = waiting_pastes(&rig, 1).await;
+    rig.agent.begin_external_stop();
+    let ended = rig.agent.end_turn().expect("outside stop");
+    if fail_pause {
+        alter_log(&rig, FAIL_PAUSE).await;
+    }
+    let action = if explicit {
+        start("new", rig.idle_state(&session).await)
+    } else {
+        auto("new")
+    };
+    let answer = issue(&rig, &session, action).await;
+    assert!(
+        matches!(answer, CommandEnding::Started { .. }),
+        "{answer:?}"
+    );
+    if fail_pause {
+        assert_eq!(
+            rig.waiting(&session).await.first().expect("old").state,
+            WaitingState::Queued
+        );
+        alter_log(&rig, REPAIR_PAUSE).await;
+    } else {
+        check_pastes(&rig, &session, &old, None).await;
+    }
+    let next = enqueue(&rig, &session, "behind new").await;
+    rig.service.turn_ended(&session.key, &ended).await;
+    let waiting = rig.waiting(&session).await;
+    assert!(
+        matches!(waiting.as_slice(), [before, after] if before.state == WaitingState::Paused
+        && after.state == WaitingState::Queued && after.request_id == next)
+    );
+    rig.end_turn(&session).await;
+    assert_eq!(rig.agent.prompt_calls_for(&next), 1);
+    assert_eq!(
+        rig.agent.prompt_for(&next).expect("new follower").text,
+        "behind new"
+    );
+    check_pastes(&rig, &session, &old, None).await;
+}
+
+#[tokio::test]
+async fn auto_before_outside_end_parks_only_the_older_queue() {
+    start_before_outside_end(false, false).await;
+}
+
+#[tokio::test]
+async fn explicit_start_before_outside_end_parks_only_the_older_queue() {
+    start_before_outside_end(true, false).await;
+}
+
+#[tokio::test]
+async fn a_failed_pause_before_outside_end_does_not_block_either_new_start() {
+    for explicit in [false, true] {
+        start_before_outside_end(explicit, true).await;
+    }
+}

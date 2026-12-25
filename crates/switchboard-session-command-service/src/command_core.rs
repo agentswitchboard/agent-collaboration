@@ -97,6 +97,18 @@ pub(crate) enum AfterStop {
     Named(BTreeMap<String, String>),
 }
 
+impl AfterStop {
+    /// A release saved before the stop's queue-wide pause must survive that pause.
+    pub(crate) fn remember_release(&mut self, target: &str, request: &str) {
+        if matches!(self, Self::Pause) {
+            *self = Self::Named(BTreeMap::new());
+        }
+        if let Self::Named(releases) = self {
+            releases.insert(target.to_owned(), request.to_owned());
+        }
+    }
+}
+
 /// One session's in-memory command state, held under its owner's lock. Nothing here is a
 /// second record: it is lost on restart, and the log alone decides every answer after one.
 #[derive(Default)]
@@ -107,6 +119,8 @@ pub(crate) struct OwnerState {
     /// The last turn whose end was settled. A missed end is settled early, and its event
     /// can still arrive: it must not pause what someone has resumed since.
     pub(crate) settled_turn: Option<TurnId>,
+    /// Followers of this direct start do not inherit the previous turn's stop.
+    pub(crate) started_after_stop: Option<TurnId>,
     /// A settled stop or unavailable authority parks the queue even if the log is down.
     pub(crate) pause_owed: Option<switchboard_session_log::QueuePauseReason>,
     /// D46: stops sent once while the disk could not write, by request id.
@@ -143,6 +157,7 @@ impl OwnerState {
         if self.settled_turn.as_ref() == Some(turn) {
             return;
         }
+        self.started_after_stop = None;
         self.settled_turn = Some(turn.clone());
         if self.stop_fence.as_ref() == Some(turn) {
             self.stop_fence = None;

@@ -220,12 +220,9 @@ impl CommandCore {
                 state.renewals.extend(renewals);
                 state.accept_release(snapshot.as_ref());
                 if state.stop_fence.is_some() {
-                    if matches!(state.after_stop, AfterStop::Pause) {
-                        state.after_stop = AfterStop::Named(Default::default());
-                    }
-                    if let AfterStop::Named(releases) = &mut state.after_stop {
-                        releases.insert(target.to_string(), request_id.to_owned());
-                    }
+                    state
+                        .after_stop
+                        .remember_release(target.as_str(), request_id);
                     return CommandEnding::QueueChanged {
                         event_number,
                         change: answer,
@@ -325,6 +322,31 @@ impl CommandCore {
         }
         self.dispatch_queue(state, log_key, QueueTrigger::TurnEnded(turn_id))
             .await;
+    }
+
+    /// Settle the idle snapshot without dispatching ahead of a direct start.
+    /// A failed pause remains owed and keeps its recording wake.
+    pub(crate) async fn settle_before_start(
+        &self,
+        state: &mut OwnerState,
+        log_key: &SessionLogKey,
+        live: Option<&AgentLiveState>,
+    ) -> bool {
+        let Some((ended, ending)) = live.and_then(|live| live.last_ended.as_ref()) else {
+            return false;
+        };
+        if state.settled_turn.as_ref() == Some(ended) {
+            return false;
+        }
+        state.settle_end(ended, *ending);
+        if *ending != TurnEnding::Cancelled {
+            return false;
+        }
+        self.writer.wait_for_recording(log_key);
+        if self.flush_owed_pause(state, log_key).await.is_ok() {
+            self.writer.clear_recording_wait(log_key);
+        }
+        true
     }
 
     /// Set the obligation before awaiting either store call. Restart recovery

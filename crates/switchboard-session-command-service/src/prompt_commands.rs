@@ -88,7 +88,7 @@ impl CommandCore {
                 .queue_or_start(state, admitted, &prompt, receipt, live.as_ref())
                 .await;
         }
-        if matches!(verb, PromptVerb::Start { .. }) {
+        let after_stop = if matches!(verb, PromptVerb::Start { .. }) {
             let unloaded = !live.as_ref().is_some_and(|live| live.loaded);
             if let Some(reason) = self.restore_if_unloaded(admitted, live.as_ref()).await {
                 return refuse(reason).await;
@@ -108,7 +108,11 @@ impl CommandCore {
                     return refuse(reason).await;
                 }
             }
-        }
+            self.settle_before_start(state, &admitted.log_key, live.as_ref())
+                .await
+        } else {
+            false
+        };
         match self
             .deliver(Delivery {
                 log_key: admitted.log_key.clone(),
@@ -119,7 +123,12 @@ impl CommandCore {
             })
             .await
         {
-            Delivered::Answered(ending) => ending,
+            Delivered::Answered(ending) => {
+                if after_stop && let CommandEnding::Started { turn_id, .. } = &ending {
+                    state.started_after_stop = Some(turn_id.clone());
+                }
+                ending
+            }
             Delivered::HandedBack { reason, .. } => crate::command_values::unrecorded(reason),
             Delivered::PauseForAuthority { .. } => {
                 crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
@@ -195,11 +204,16 @@ impl CommandCore {
         if waiting.entries.is_empty() {
             state.pause_owed = None;
         }
-        let parked = state.pause_owed.is_some()
-            || waiting
-                .entries
-                .iter()
-                .any(|entry| entry.state == WaitingState::Paused);
+        let follows_new_start = state.stop_fence.is_none()
+            && live
+                .and_then(AgentLiveState::running_turn)
+                .is_some_and(|turn| state.started_after_stop.as_ref() == Some(turn));
+        let parked = !follows_new_start
+            && (state.pause_owed.is_some()
+                || waiting
+                    .entries
+                    .iter()
+                    .any(|entry| entry.state == WaitingState::Paused));
         let idle_now = live.is_none_or(|live| live.running_turn().is_none())
             && waiting.entries.is_empty()
             && state.stop_fence.is_none();
@@ -300,6 +314,15 @@ impl CommandCore {
         };
         self.step(CommandStep::ReceiptFlushed);
         state.authority_wait = None;
+        // If the earlier pause is still owed, its eventual queue-wide save
+        // must release this later arrival in the same transaction.
+        if follows_new_start
+            && state.pause_owed == Some(switchboard_session_log::QueuePauseReason::UserInterrupt)
+        {
+            state
+                .after_stop
+                .remember_release(&prompt.request_id, &prompt.request_id);
+        }
         CommandEnding::Queued {
             event_number: numbers.last().copied().unwrap_or_default(),
             order: NonZeroU32::new(order).unwrap_or(NonZeroU32::MIN),
