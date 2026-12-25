@@ -88,7 +88,7 @@ async fn check_managed_inventory(custom: bool) {
         ROUTER.to_owned().try_into().unwrap(),
         Some(store.clone()),
         Some(supervisor.clone()),
-        &[],
+        std::slice::from_ref(&target.endpoint),
     )
     .unwrap();
     let session = session_id(SAVED);

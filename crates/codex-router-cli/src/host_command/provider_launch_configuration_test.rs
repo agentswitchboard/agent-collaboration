@@ -452,7 +452,7 @@ fn malformed_custom_section_still_launches_both_built_ins() {
         .iter()
         .map(|start| match start {
             ExternalProviderStartup::Launch(binding) => binding.provider().unwrap(),
-            _ => panic!("expected the built-in to start"),
+            ExternalProviderStartup::Unavailable { .. } => panic!("expected the built-in to start"),
         })
         .collect();
     assert_eq!(agents, [ProviderKind::ClaudeCode, ProviderKind::Cursor]);
