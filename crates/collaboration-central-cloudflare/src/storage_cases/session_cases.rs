@@ -309,15 +309,17 @@ async fn apply_command(
             let Some(admitted) = admit_fixture(&mut lender, &caller, now).await? else {
                 return Ok(json!({ "result": "revoked" }));
             };
-            Ok(call_reply(
-                SessionService::in_transaction(&mut lender)
-                    .ended_sessions_since(
-                        &admitted,
-                        request,
-                        central_link_protocol::session_lifecycle_rpc::ENDED_SESSIONS_PAGE_BYTES,
-                    )
-                    .await?,
-            ))
+            let outcome = SessionService::in_transaction(&mut lender)
+                .ended_sessions_since(
+                    &admitted,
+                    request,
+                    central_link_protocol::session_lifecycle_rpc::ENDED_SESSIONS_PAGE_BYTES,
+                )
+                .await?;
+            Ok(call_reply(match outcome {
+                SessionCallOutcome::Answered((page, _)) => SessionCallOutcome::Answered(page),
+                SessionCallOutcome::Revoked => SessionCallOutcome::Revoked,
+            }))
         }
         SessionCommand::Authenticate {
             session_id,
