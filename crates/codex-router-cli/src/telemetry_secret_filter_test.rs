@@ -119,6 +119,10 @@ fn emit_diagnostics() {
         target: "codex_router_host",
         "Host lifecycle diagnostic remains visible"
     );
+    tracing::warn!(
+        target: "codex_router_host::provider_startup_composition",
+        "Claude runs on an unqualified adapter"
+    );
 }
 
 fn assert_no_wire_frame(output: &str, case: &str) {
@@ -149,6 +153,7 @@ fn wire_frame_diagnostics_are_suppressed_at_normal_and_trace_verbosity() {
             "safe WebSocket warning remains visible",
             "safe tokio WebSocket warning remains visible",
             "Host lifecycle diagnostic remains visible",
+            "Claude runs on an unqualified adapter",
         ] {
             assert!(output.contains(visible), "{case} hid {visible}:\n{output}");
         }
