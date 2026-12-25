@@ -44,7 +44,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         .await?
         .holding(WorkspacePermission::ReadSessions);
         let limit = request.limit.get();
-        let mut sessions = read_person_sessions(
+        let (mut sessions, skipped) = read_person_sessions(
             host,
             PersonSessionQuery {
                 readable_workspaces: &readable,
@@ -56,6 +56,13 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             },
         )
         .await?;
+        if skipped.count() > 0 {
+            self.execution
+                .observe(fleet_contracts::CentralObservation::UnreadableStoredRows {
+                    list: fleet_contracts::StoredList::PersonSessions,
+                    skipped,
+                });
+        }
         let more = sessions.len() > usize::from(limit);
         sessions.truncate(usize::from(limit));
         fill_reply_frame(sessions, more, correlation, target).map_err(|_| StoreFailure::Unavailable)
