@@ -282,7 +282,7 @@ fn write_settings(root: &Path, custom: serde_json::Value) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn config_only_agent_registers_answers_restores_and_ends() {
+async fn config_only_agent_registers_answers_restores_and_closes() {
     use central_link_protocol::person_link_rpc::PersonSessionState;
     use tokio::io::AsyncWriteExt as _;
     let fixture = Fixture::start().await;
@@ -490,7 +490,7 @@ async fn config_only_agent_registers_answers_restores_and_ends() {
         settled(&host, load).await,
         Settlement::Loaded { .. }
     ));
-    let after = std::fs::read_to_string(receipt).unwrap();
+    let after = std::fs::read_to_string(&receipt).unwrap();
     let second = after.strip_prefix(&before).unwrap();
     assert!(
         second.contains("start default low")
@@ -518,6 +518,17 @@ async fn config_only_agent_registers_answers_restores_and_ends() {
         settled(&host, close).await,
         Settlement::Closed { .. }
     ));
+    let closed = std::fs::read_to_string(&receipt).unwrap();
+    assert_eq!(
+        closed
+            .strip_prefix(&after)
+            .unwrap()
+            .matches("session/close")
+            .count(),
+        1,
+        "a close must reach the agent once"
+    );
+    // A closed session can be loaded again, so Central keeps it.
     assert!(
         person
             .list_sessions(None)
@@ -526,9 +537,10 @@ async fn config_only_agent_registers_answers_restores_and_ends() {
             .iter()
             .any(
                 |row| row.central_session_id == registered.central_session_id
-                    && row.session_state == PersonSessionState::Ended
+                    && row.session_state == PersonSessionState::Active
             )
     );
+    drop(person);
     drop(host);
     runtime.shutdown().await.unwrap();
     fixture.close().await;
