@@ -214,6 +214,18 @@ impl EngineObservations {
                 .finish(),
         )
     }
+    pub(super) fn notice_warnings(&self) -> Vec<Value> {
+        let bytes = self.0.lock().unwrap().clone();
+        String::from_utf8(bytes)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| {
+                event.pointer("/fields/message").and_then(Value::as_str)
+                    == Some("workspace notice skips")
+            })
+            .collect()
+    }
     pub(super) fn failures(&self) -> Vec<ItemFailed> {
         let bytes = self.0.lock().unwrap().clone();
         String::from_utf8(bytes)

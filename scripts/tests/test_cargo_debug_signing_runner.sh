@@ -11,6 +11,8 @@ trap 'rm -rf "$fixture_root"' EXIT
 
 fake_tools="$fixture_root/bin"
 mkdir -p "$fake_tools"
+export FIXTURE_SYSTEM
+FIXTURE_SYSTEM="$(uname -s)"
 
 # uname: pretend to be macOS so the runner signs, on any CI host.
 cat > "$fake_tools/uname" <<'EOF'
@@ -40,6 +42,9 @@ EOF
 cat > "$fake_tools/codesign" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ -n "${FAKE_CHECK_LOG:-}" ]]; then
+  printf '%s %s\n' "$1" "$2" >> "$FAKE_CHECK_LOG"
+fi
 case "$1" in
   -dv)
     file="$2"
@@ -67,10 +72,29 @@ case "$1" in
       esac
     done
     [[ "$options" == runtime,hard,kill ]] || { echo 'missing --options runtime,hard,kill' >&2; exit 20; }
+    if [[ -n "${FAKE_HOLD_SIGNING:-}" ]]; then
+      printf 'partial signature\n' > "$file.cstemp"
+      echo "$file" >&6
+      read -r _ <&7
+      exit 21
+    fi
     echo "# SIGNED $identifier" >> "$file"
     echo "$identifier" >> "$FAKE_SIGN_LOG"
     ;;
 esac
+EOF
+# Ubuntu's cp has no Darwin -c. Record the actual request before translating
+# it to the byte-copy fallback. On macOS run the real clone-capable command.
+cat > "$fake_tools/cp" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+if [[ -n "${FAKE_COPY_LOG:-}" ]]; then echo "$1" >> "$FAKE_COPY_LOG"; fi
+if [[ -n "${FAKE_COPY_FAIL:-}" ]]; then echo "copy failed" >&2; exit 22; fi
+if [[ "$FIXTURE_SYSTEM" == Linux && "$1" == -cp ]]; then
+  shift
+  exec /bin/cp -p "$@"
+fi
+exec /bin/cp "$@"
 EOF
 # find: the real one, or with FAKE_FIND_FAIL a partial listing then a failure.
 real_find="$(command -v find)"
@@ -286,4 +310,430 @@ grep -qx 'dev.shravansunder.agent-sessions.debug' "$FAKE_SIGN_LOG"
 : > "$FAKE_SIGN_LOG"
 "$runner" --sign-only "$legacy"
 [[ ! -s "$FAKE_SIGN_LOG" ]]
+
+# The production path is fixed. In a fixture copy only, substitute a missing
+# utility or Ubuntu's descriptor-based flock. Neither requires a runner flag.
+fixture_runner="$fixture_root/fixture-runner"
+lock_assignment="readonly lockf=\"\$FIXTURE_LOCKF\""
+sed "s|^readonly lockf=/usr/bin/lockf$|$lock_assignment|" "$runner" > "$fixture_runner"
+grep -Fqx "$lock_assignment" "$fixture_runner"
+chmod +x "$fixture_runner"
+if [[ -x /usr/bin/lockf ]]; then
+  export FIXTURE_LOCKF=/usr/bin/lockf
+  try_lock() { /usr/bin/lockf -s -t 0 8; }
+else
+  export FIXTURE_LOCKF=/usr/bin/flock
+  [[ -x "$FIXTURE_LOCKF" ]]
+  try_lock() { /usr/bin/flock -n 8; }
+  runner="$fixture_runner"
+fi
+
+# 13. Concurrent launches of the same test share all the signing work.
+burst="$fixture_root/burst"
+mkdir -p "$burst/deps"
+for name in one two three four five deps/six; do
+  make_executable "$burst/$name"
+done
+: > "$FAKE_SIGN_LOG"
+export FAKE_COPY_LOG="$fixture_root/copy.log"
+launches=()
+for ((i=0; i<16; i++)); do
+  FAKE_CHECK_LOG="$fixture_root/check-$i.log" "$runner" "$burst/deps/six" > "$fixture_root/launch-$i" &
+  launches+=("$!")
+done
+for ((i=0; i<16; i++)); do
+  wait "${launches[i]}"
+  [[ "$(cat "$fixture_root/launch-$i")" == 'ran six' ]]
+done
+echo "16 launches, $(wc -l < "$FAKE_SIGN_LOG" | tr -d ' ') signings for 6 programs"
+for name in one two three four five six; do
+  [[ "$(grep -Fxc "dev.shravansunder.test.$name" "$FAKE_SIGN_LOG")" == 1 ]]
+done
+[[ "$(grep -Fxc -- -cp "$FAKE_COPY_LOG")" == 6 ]]
+# Only the first signer inspects signatures, even if all launches saw a miss.
+checks=("$fixture_root"/check-*.log)
+[[ "${#checks[@]}" == 1 && -s "${checks[0]}" ]]
+
+# 14. Even while another process holds the profile lock, a warm launch
+# finishes without asking codesign to inspect a single program.
+export FAKE_CHECK_LOG="$fixture_root/warm.log"
+exec 8>>"$burst/.debug-signing-lock"
+"$FIXTURE_LOCKF" 8
+output="$("$runner" "$burst/deps/six" 8>&-)"
+[[ "$output" == "ran six" && ! -s "$FAKE_CHECK_LOG" ]]
+exec 8>&-
+
+# The child announces the precise step it reached on 6 and waits on 7.
+mkfifo "$fixture_root/ready" "$fixture_root/resume"
+exec 6<>"$fixture_root/ready" 7<>"$fixture_root/resume"
+
+# 15. A cold launch lets a second signer through while its test still runs.
+live="$fixture_root/live"
+mkdir -p "$live/deps"
+cat > "$live/deps/held-test" <<'EOF'
+#!/usr/bin/env bash
+echo running >&6
+read -r _ <&7
+echo finished
+EOF
+chmod +x "$live/deps/held-test"
+"$runner" "$live/deps/held-test" > "$fixture_root/held.out" &
+running=$!
+read -r state <&6
+[[ "$state" == running ]]
+try_lock 8>>"$live/.debug-signing-lock"
+make_executable "$live/new-bin"
+exec 5<"$live/new-bin"
+"$runner" --sign-only "$live/new-bin"
+grep -q '^# SIGNED ' "$live/new-bin"
+# An open reader keeps the old file after the signed copy replaces it.
+[[ "$(tail -1 <&5)" == 'echo ran new-bin' ]]
+exec 5<&-
+[[ ! -s "$fixture_root/held.out" ]]
+echo resume >&7
+wait "$running"
+grep -qx finished "$fixture_root/held.out"
+
+# 16. A copy failure leaves the unsigned build intact and refuses to run.
+make_executable "$live/deps/no-copy"
+if FAKE_COPY_FAIL=1 "$runner" "$live/deps/no-copy" > "$fixture_root/copy.out" 2> "$fixture_root/copy.err"; then
+  echo "runner ran after a failed copy" >&2
+  exit 1
+fi
+[[ ! -s "$fixture_root/copy.out" ]]
+grep -q 'could not copy for signing: copy failed' "$fixture_root/copy.err"
+[[ "$(tail -1 "$live/deps/no-copy")" == 'echo ran no-copy' ]]
+if compgen -G "$live/deps/no-copy.signing.*" > /dev/null; then exit 1; fi
+
+# 17. Stop a real --sign-only process while its private copy is being signed.
+# Check contention through an independent open of the profile's lock file.
+interrupted="$live/deps/interrupted"
+make_executable "$interrupted"
+for signal in TERM KILL; do
+  FAKE_HOLD_SIGNING=1 "$runner" --sign-only "$interrupted" 2> "$fixture_root/stop.err" &
+  signer=$!
+  IFS= read -r private_copy <&6
+  [[ "$private_copy" == "$interrupted".signing.?????? && -f "$private_copy" ]]
+  if try_lock 8>>"$live/.debug-signing-lock"; then
+    echo "--sign-only did not lock its profile" >&2
+    exit 1
+  fi
+  kill -s "$signal" "$signer"
+  echo resume >&7
+  status=0
+  wait "$signer" 2>/dev/null || status=$?
+  if [[ "$signal" == TERM ]]; then
+    [[ "$status" == 143 && ! -e "$private_copy" ]]
+  else
+    [[ "$status" == 137 && -f "$private_copy" ]]
+  fi
+done
+
+# 18. Hold a launch at the lock after its first scan. Install another bin
+# before releasing it. The waiter must find that bin and the abandoned copy.
+cat > "$fake_tools/observed-lock" <<'EOF'
+#!/usr/bin/env bash
+echo waiting >&6
+exec "$REAL_LOCKF" "$@"
+EOF
+chmod +x "$fake_tools/observed-lock"
+exec 8>>"$live/.debug-signing-lock"
+"$FIXTURE_LOCKF" 8
+export REAL_LOCKF="$FIXTURE_LOCKF"
+FIXTURE_LOCKF="$fake_tools/observed-lock" \
+  "$fixture_runner" "$interrupted" 8>&- > "$fixture_root/waiter.out" &
+waiter=$!
+read -r state <&6
+[[ "$state" == waiting && -f "$private_copy" ]]
+make_executable "$live/late-bin"
+exec 8>&-
+wait "$waiter"
+grep -qx 'ran interrupted' "$fixture_root/waiter.out"
+grep -q '^# SIGNED ' "$live/late-bin"
+[[ ! -e "$private_copy" ]]
+exec 6>&- 7>&-
+
+# 19. With no lock utility or no usable lock file, sign privately and
+# preserve the copy another signer may still be writing.
+for unavailable in utility file; do
+  fallback="$fixture_root/fallback-$unavailable"
+  mkdir "$fallback"
+  make_executable "$fallback/tool"
+  echo active > "$fallback/tool.signing.abc123"
+  echo writing > "$fallback/tool.signing.abc123.cstemp"
+  if [[ "$unavailable" == utility ]]; then
+    output="$(FIXTURE_LOCKF="$fixture_root/absent" "$fixture_runner" "$fallback/tool")"
+  else
+    mkdir "$fallback/.debug-signing-lock"
+    output="$("$runner" "$fallback/tool")"
+  fi
+  [[ "$output" == 'ran tool' ]]
+  grep -q '^# SIGNED ' "$fallback/tool"
+  grep -qx active "$fallback/tool.signing.abc123"
+  grep -qx writing "$fallback/tool.signing.abc123.cstemp"
+done
+
+# 20. Launching one test must not evict the other test from the same profile.
+# Match the runner's absolute paths even when TMPDIR ends in a slash.
+alternate="$(cd "$fixture_root" && pwd)/alternate profile"
+first="$alternate/deps/first test"
+second="$alternate/deps/second test"
+verified="$alternate/.debug-signing-verified"
+mkdir -p "$alternate/deps"
+make_executable "$first"
+make_executable "$second"
+"$runner" --sign-only "$first" "$second"
+[[ "$("$runner" "$first")" == 'ran first test' ]]
+[[ "$("$runner" "$second")" == 'ran second test' ]]
+: > "$FAKE_CHECK_LOG"
+for ((i=0; i<5; i++)); do
+  [[ "$("$runner" "$first")" == 'ran first test' ]]
+  [[ "$("$runner" "$second")" == 'ran second test' ]]
+done
+echo "10 alternating launches, $(wc -l < "$FAKE_CHECK_LOG" | tr -d ' ') codesign calls"
+[[ ! -s "$FAKE_CHECK_LOG" ]]
+
+# 21. Rebuilding one program invalidates only its own identity.
+make_executable "$first"
+: > "$FAKE_SIGN_LOG"
+[[ "$("$runner" "$first")" == 'ran first test' ]]
+if ! grep -Fqx -- "-dv $first" "$FAKE_CHECK_LOG" || grep -Fq -- "$second" "$FAKE_CHECK_LOG"; then
+  echo "expected only the rebuilt program to be checked" >&2
+  cat "$FAKE_CHECK_LOG" >&2
+  exit 1
+fi
+[[ "$(cat "$FAKE_SIGN_LOG")" == 'dev.shravansunder.test.first test' ]]
+[[ "$(wc -l < "$verified")" -eq 2 ]]
+: > "$FAKE_CHECK_LOG"
+[[ "$("$runner" "$second")" == 'ran second test' ]]
+[[ "$("$runner" "$first")" == 'ran first test' ]]
+[[ ! -s "$FAKE_CHECK_LOG" ]]
+
+# 22. The next rewrite forgets a deleted program and keeps the surviving one.
+rm -f "$second"
+make_executable "$alternate/deps/third test"
+[[ "$("$runner" "$alternate/deps/third test")" == 'ran third test' ]]
+[[ "$(wc -l < "$verified")" -eq 2 ]]
+if grep -Fq -- " $second" "$verified"; then
+  echo "deleted test still on the verified list" >&2
+  exit 1
+fi
+: > "$FAKE_CHECK_LOG"
+[[ "$("$runner" "$first")" == 'ran first test' ]]
+[[ ! -s "$FAKE_CHECK_LOG" ]]
+
+# 23. Replace the program as verification finishes. Keep new builds off
+# the scan until the wrapper installs them.
+swap_root="$(cd "$fixture_root" && pwd)/replacements"
+mkdir -p "$swap_root/bin" "$swap_root/profile/deps"
+program="$swap_root/profile/deps/program"
+list="$swap_root/profile/.debug-signing-verified"
+cat > "$swap_root/bin/codesign" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+"$ORIGINAL_CODESIGN" "$@"
+if [[ "$1" == "$SWAP_STEP" && ( "$2" == "$SWAP_PROGRAM" ||
+      ( "$1" == --force && "${!#}" == "$SWAP_PROGRAM".signing.?????? ) ) ]]; then
+  if [[ -f "$SWAP_ROOT/remove" ]]; then
+    rm -f "$SWAP_PROGRAM" "$SWAP_ROOT/remove"
+    exit 0
+  fi
+  for replacement in "$SWAP_ROOT"/new-*; do
+    if [[ -f "$replacement" ]]; then
+      mv -f "$replacement" "$SWAP_PROGRAM"
+      break
+    fi
+  done
+  if [[ "$1" == --verify && -f "$SWAP_ROOT/fail-once" ]]; then
+    rm -f "$SWAP_ROOT/fail-once"
+    exit 1
+  fi
+fi
+EOF
+chmod +x "$swap_root/bin/codesign"
+run_during_rebuild() {
+  ORIGINAL_CODESIGN="$fake_tools/codesign" SWAP_STEP="$1" SWAP_ROOT="$swap_root" \
+    SWAP_PROGRAM="$program" PATH="$swap_root/bin:$PATH" "$runner" "${2:-$program}"
+}
+make_executable "$program"
+# Check the signature and the sole list entry at launch, before any later
+# invocation could repair an unsigned or incorrectly recorded replacement.
+cat > "$swap_root/new-1" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+if ! grep -Fqx '# SIGNED dev.shravansunder.test.program' "$0"; then
+  echo "ran the unsigned replacement" >&2
+  exit 1
+fi
+if stat --version > /dev/null 2>&1; then
+  identity="$(stat -L -c '%i:%z' "$0")"
+else
+  identity="$(stat -L -f '%i:%Fc' "$0")"
+fi
+[[ "$(cat "$SWAP_ROOT/profile/.debug-signing-verified")" == "runtime-hard-kill:$identity $0" ]]
+echo ran new-1
+EOF
+chmod +x "$swap_root/new-1"
+: > "$FAKE_CHECK_LOG"
+: > "$FAKE_SIGN_LOG"
+output="$(run_during_rebuild --verify)"
+[[ "$output" == 'ran new-1' && ! -e "$swap_root/new-1" ]]
+[[ "$(grep -Fxc -- "--verify $program" "$FAKE_CHECK_LOG")" == 2 ]]
+[[ "$(grep -Fxc 'dev.shravansunder.test.program' "$FAKE_SIGN_LOG")" == 2 ]]
+
+# 23b. Even a failed installed check is superseded by a new build. A
+# changing bin in the profile must not prevent a different test starting.
+requested="$swap_root/profile/deps/requested"
+make_executable "$requested"
+program="$swap_root/profile/neighbor"
+make_executable "$program"
+make_executable "$swap_root/new-neighbor"
+: > "$swap_root/fail-once"
+: > "$FAKE_CHECK_LOG"
+output="$(run_during_rebuild --verify "$requested")"
+[[ "$output" == 'ran requested' && ! -e "$swap_root/fail-once" ]]
+grep -Fqx 'echo ran new-neighbor' "$program"
+grep -Fqx '# SIGNED dev.shravansunder.test.neighbor' "$program"
+[[ "$(grep -Fxc -- "--verify $program" "$FAKE_CHECK_LOG")" == 2 ]]
+grep -Fq -- " $program" "$list"
+
+# 23c. Without a replacement the failed installed check is final.
+make_executable "$program"
+: > "$swap_root/fail-once"
+: > "$FAKE_CHECK_LOG"
+if run_during_rebuild --verify "$requested" > "$fixture_root/swap.out" 2> "$fixture_root/swap.err"; then
+  echo "ignored an invalid signature on the unchanged program" >&2
+  exit 1
+fi
+[[ ! -s "$fixture_root/swap.out" ]]
+grep -Fq 'neighbor: installed program failed signature verification' "$fixture_root/swap.err"
+[[ "$(grep -Fxc -- "--verify $program" "$FAKE_CHECK_LOG")" == 1 ]]
+
+# 23d. A neighbor can disappear during inspection, signing or verification.
+# The requested test still runs. No copy or stale verified entry survives.
+for step in --verify --force -dv; do
+  make_executable "$program"
+  : > "$swap_root/remove"
+  output="$(run_during_rebuild "$step" "$requested" 2> "$swap_root/removed.err")"
+  [[ "$output" == 'ran requested' && ! -s "$swap_root/removed.err" ]]
+  [[ ! -e "$program" && ! -e "$swap_root/remove" ]]
+  grep -Fq -- " $requested" "$list"
+  if grep -Fq -- " $program" "$list" || compgen -G "$program.signing.*" > /dev/null ||
+      compgen -G "$list.*" > /dev/null; then
+    echo "removed neighbor left a verified entry or temporary file at $step" >&2
+    exit 1
+  fi
+done
+
+# 23e. A missing requested test is fatal even in GitHub Actions.
+program="$swap_root/profile/deps/vanishing-test"
+for ci in false true; do
+  make_executable "$program"
+  : > "$swap_root/remove"
+  if GITHUB_ACTIONS="$ci" run_during_rebuild --verify > "$swap_root/request.out" 2> "$swap_root/request.err"; then
+    echo "accepted a missing requested program" >&2
+    exit 1
+  fi
+  [[ ! -e "$program" && ! -s "$swap_root/request.out" ]]
+  grep -Fxq 'cargo debug runner: requested program vanishing-test disappeared' "$swap_root/request.err"
+done
+
+# 23f. Fail the first identity read of a cached neighbor. Only an actual
+# removal permits the launch, and its old entry must then be pruned.
+program="$swap_root/profile/neighbor"
+make_executable "$program"
+make_executable "$requested"
+[[ "$("$runner" "$requested")" == 'ran requested' ]]
+grep -Fq -- " $program" "$list"
+cat > "$swap_root/bin/stat" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+if [[ "$SWAP_STEP" == stat && "${!#}" == "$SWAP_PROGRAM" ]]; then
+  if [[ -f "$SWAP_ROOT/remove" ]]; then rm -f "$SWAP_PROGRAM" "$SWAP_ROOT/remove"; fi
+  exit 1
+fi
+exec /usr/bin/stat "$@"
+EOF
+chmod +x "$swap_root/bin/stat"
+if run_during_rebuild stat "$requested" > "$swap_root/stat.out" 2> "$swap_root/stat.err"; then
+  echo "ignored a failed stat on an existing neighbor" >&2
+  exit 1
+fi
+[[ -f "$program" && ! -s "$swap_root/stat.out" ]]
+grep -Fxq 'cargo debug runner: could not read file identity for neighbor' "$swap_root/stat.err"
+: > "$swap_root/remove"
+[[ "$(run_during_rebuild stat "$requested")" == 'ran requested' ]]
+[[ ! -e "$program" ]]
+grep -Fq -- " $requested" "$list"
+if grep -Fq -- " $program" "$list"; then exit 1; fi
+
+# 24. A build arriving during signing wins. A third consecutive change
+# is a refusal and must leave that third build intact.
+program="$swap_root/profile/deps/program"
+make_executable "$program"
+make_executable "$swap_root/new-2"
+: > "$FAKE_SIGN_LOG"
+[[ "$(run_during_rebuild --force)" == 'ran new-2' ]]
+[[ "$(wc -l < "$FAKE_SIGN_LOG")" -eq 2 ]]
+grep -qx '# SIGNED dev.shravansunder.test.program' "$program"
+make_executable "$program"
+for build in 3 4 5; do make_executable "$swap_root/new-$build"; done
+: > "$FAKE_SIGN_LOG"
+if run_during_rebuild --force > "$fixture_root/swaps.out" 2> "$fixture_root/swaps.err"; then
+  echo "ran after three builds replaced the program during signing" >&2
+  exit 1
+fi
+[[ ! -s "$fixture_root/swaps.out" && "$(wc -l < "$FAKE_SIGN_LOG")" -eq 3 ]]
+grep -Fq 'refusing to run unsigned program: program kept changing' "$fixture_root/swaps.err"
+[[ "$(tail -1 "$program")" == 'echo ran new-5' ]]
+if compgen -G "$program.signing.*" > /dev/null; then exit 1; fi
+
+# 25. The program inherits no descriptor 9 on either a cold or a warm launch.
+descriptor="$live/deps/descriptor"
+cat > "$descriptor" <<'EOF'
+#!/usr/bin/env bash
+if [[ -e /dev/fd/9 ]]; then exit 23; fi
+echo closed
+EOF
+chmod +x "$descriptor"
+[[ "$("$runner" "$descriptor" 9>>"$fixture_root/inherited")" == closed ]]
+: > "$FAKE_CHECK_LOG"
+[[ "$("$runner" "$descriptor" 9>>"$fixture_root/inherited")" == closed ]]
+[[ ! -s "$FAKE_CHECK_LOG" ]]
+
+# A background suite can inherit an ignored SIGINT that its children cannot
+# trap. Probe in a child before waiting for the signing job to exit on INT.
+if ! "$BASH" -c 'trap "exit 0" INT; kill -INT "$$"; exit 1'; then
+  echo "SIGINT is ignored. Run the signing runner suite in the foreground." >&2
+  exit 1
+fi
+
+# 26. Interrupt the entire signing job after codesign has opened its own
+# temporary output. Job control gives this child a separate process group.
+exec 6<>"$fixture_root/ready" 7<>"$fixture_root/resume"
+for signal in TERM INT HUP KILL; do
+  make_executable "$interrupted"
+  set -m
+  FAKE_HOLD_SIGNING=1 "$runner" --sign-only "$interrupted" 2> "$fixture_root/group.err" &
+  signer=$!
+  set +m
+  IFS= read -r private_copy <&6
+  [[ "$private_copy" == "$interrupted".signing.?????? && -s "$private_copy.cstemp" ]]
+  kill -s "$signal" -- "-$signer"
+  status=0
+  wait "$signer" 2>/dev/null || status=$?
+  case "$signal" in
+    TERM) [[ "$status" == 143 ]] ;;
+    INT)  [[ "$status" == 130 ]] ;;
+    HUP)  [[ "$status" == 129 ]] ;;
+    KILL)
+      [[ "$status" == 137 && -e "$private_copy.cstemp" ]]
+      "$runner" --sign-only "$interrupted"
+      grep -q '^# SIGNED ' "$interrupted"
+      ;;
+  esac
+  [[ ! -e "$private_copy" && ! -e "$private_copy.cstemp" ]]
+  echo "$signal group: exit $status, no signing files left"
+done
+exec 6>&- 7>&-
 echo "cargo debug signing runner: all checks passed"
