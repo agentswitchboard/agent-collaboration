@@ -23,11 +23,7 @@ Private cloud Workers follow their owning private repository's deployment proced
 
 ## 0. Authorization & Safety Boundaries
 
-1. **Explicit owner grant per target and action:**
-   - A PR merge grant **never** authorizes staging deploy, production deploy, GitHub tag push, Homebrew release, or local Router restart.
-   - A staging deploy grant **never** authorizes production deploy.
-   - A Cloudflare production deploy grant **never** authorizes a GitHub release tag, Homebrew tap push, or local production `codex-router` restart.
-   - Never stop, restart, or replace a running production Mac `codex-router` process unless the owner explicitly says: `"replace the production Codex router process"`.
+1. **Deploy.** The owner, 25 December 2026, of the production Router: "you can restart it. when I say deploy it means do the whole process".
 2. **Account isolation guard:** Before every Cloudflare API read or Wrangler command, verify the active token resolves to **exactly one** expected account (`accounts.length === 1 && accounts[0].name === "<expected-account>"` — staging vs production). Abort immediately on mismatch.
 3. **Secrets & private ops hygiene:** Real account IDs, Cloudflare tokens, private Wrangler configs, D1 IDs, and deployment receipts live strictly outside Git in owner-private `0700`/`0600` ops directories. Never commit credentials, vault paths, or personal runtime logs.
 4. **Write-only secret verification and eventual-consistency readback.**
@@ -298,9 +294,9 @@ satisfies a `draft` surface only where §3.4–§3.6 explicitly permit it.
 
 ---
 
-## 4. Production Cloudflare Cutover (Explicit Owner GO Required)
+## 4. Production Cloudflare Cutover (Covered By An Owner Order To Deploy, §0.1)
 
-Execute ONLY after a 100% PASS staging receipt (with any `draft` surface such as §3.5.3 explicitly reconciled via a written §3.7 Owner Waiver) and an explicit owner authorization naming the exact target Workers and commit SHAs.
+Execute ONLY after a 100% PASS staging receipt (with any `draft` surface such as §3.5.3 explicitly reconciled via a written §3.7 Owner Waiver) and an owner order to deploy ([§0.1](#0-authorization--safety-boundaries)).
 
 ### 4.1 Preflight & `before-full.json` (`0600`)
 
@@ -376,11 +372,11 @@ If any post-deploy smoke, inventory invariant, or real-browser check fails, halt
 1. **Before Merging Releasable Rust Changes:**
    - Advance the workspace package version (`Cargo.toml`, `Cargo.lock`, and any version-checked schema files such as `provider_observation.schema.json`) to the next unused semantic version.
    - Serialize concurrent PRs targeting `main` so each PR claims a unique sequential version slot before merge.
-2. **Publishing `v<version>` (Explicit Owner GO Required, Separate from Cloudflare Deploy):**
+2. **Publishing `v<version>` (Covered By An Owner Order To Deploy, §0.1):**
    - Only after the versioned commit is on `main`, push the matching `v<version>` tag, then start the release from `main` with `gh workflow run release.yml --ref main -f tag=v<version> -f dry_run=false` (pushing the tag alone starts nothing) so `.github/workflows/release.yml` builds the Developer ID signed Apple Silicon release asset (`dev.shravansunder.<executable>`).
    - Once the build job has published the GitHub release asset, optionally run `node verification/tooling/publish-homebrew-tap-local.ts` from the repository root on Apple Silicon to verify the digest, update `ShravanSunder/homebrew-taps`, test a real Homebrew install, and push without waiting for a second CI runner. Confirm `.github/workflows/release.yml` completes green on both jobs.
    - Do **not** `cargo install` release binaries into `~/.cargo/bin` (they shadow `/opt/homebrew/bin`).
-   - Installing or upgrading Homebrew (`brew update && brew upgrade codex-router`) never authorizes restarting the running production `codex-router` process.
+   - An owner order to deploy also covers the installation and the restart of the production Router ([§0.1](#0-authorization--safety-boundaries)). Installing or upgrading Homebrew alone never authorizes the restart.
    - Complete [§3.7 Cutover unverified-boundary reconciliation](#37-cutover-unverified-boundary-reconciliation)
      before declaring a Homebrew release cutover complete.
 
