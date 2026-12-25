@@ -214,3 +214,6 @@ async fn review_674_driver_panic_after_submission_recovers_the_saved_text_once_b
     })
     .await;
 }
+
+#[path = "session_owner_rollback_stop_test.rs"]
+mod rollback_stop;
