@@ -71,11 +71,10 @@ impl ExternalProviderSupervisor {
             &self,
             request: ProviderPromptContentsRequest,
         ) -> ProviderConversationFuture<'static, super::ConversationOperationSubmission> {
-            let deadline = self.admission_deadline();
             let backend = self.clone();
             Box::pin(async move {
                 backend
-                    .place_owner_prompt(deadline, request, None)
+                    .place_owner_prompt(request, None)
                     .await
                     .map(|placement| placement.submission)
             })
@@ -90,14 +89,11 @@ impl ExternalProviderSupervisor {
         request: ProviderPromptContentsRequest,
         turn: TurnId,
     ) -> ProviderConversationFuture<'static, OwnerPromptPlacement> {
-        let deadline = self.admission_deadline();
         let operation = request.operation_id.clone();
         let target = Some(request.target.clone());
         let backend = self.clone();
         self.retain_operation(operation, target, async move {
-            backend
-                .place_owner_prompt(deadline, request, Some(turn))
-                .await
+            backend.place_owner_prompt(request, Some(turn)).await
         })
     }
 
@@ -107,7 +103,6 @@ impl ExternalProviderSupervisor {
     )]
     async fn place_owner_prompt(
         &self,
-        deadline: router_clock::ClockInstant,
         request: ProviderPromptContentsRequest,
         named_turn: Option<TurnId>,
     ) -> Result<OwnerPromptPlacement, ConversationOperationFailure> {
@@ -115,6 +110,7 @@ impl ExternalProviderSupervisor {
         {
             let target = request.target.clone();
             let lease = backend.fence_prompt(&target, &request.operation_id).await?;
+            let deadline = backend.admission_deadline();
             let (binding, runtime) = backend.runtime_binding(
                 &target.endpoint,
                 &request.operation_id,
