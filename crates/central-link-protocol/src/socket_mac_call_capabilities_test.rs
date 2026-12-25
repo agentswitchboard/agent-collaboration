@@ -214,5 +214,28 @@ fn version_0_1_254_finished_entries_are_recoverable_and_never_rewritten_as_finis
     assert_eq!(socket.items.len(), 1);
 }
 
+#[test]
+fn finish_settled_removes_the_slot_and_resumes_a_saturated_ledger() {
+    let mut socket = SocketMacCallState::default();
+    socket
+        .announce(MacCapabilities {
+            handled_calls: HandledMacCalls::try_from(vec![MacCallKind::ApprovalNotice]).unwrap(),
+        })
+        .unwrap();
+    for index in 0..MAX_SOCKET_MAC_CALL_ITEMS {
+        assert_eq!(socket.begin(notice_item(index)), Ok(()));
+    }
+    assert_eq!(
+        socket.begin(notice_item(MAX_SOCKET_MAC_CALL_ITEMS)),
+        Err(MacCallSkip::FirstSaturation {
+            capacity: MAX_SOCKET_MAC_CALL_ITEMS,
+        })
+    );
+    assert!(socket.finish_settled(&notice_item(0)));
+    assert!(!socket.remembers(&notice_item(0)));
+    assert_eq!(socket.items.len(), MAX_SOCKET_MAC_CALL_ITEMS - 1);
+    assert_eq!(socket.begin(notice_item(MAX_SOCKET_MAC_CALL_ITEMS)), Ok(()));
+}
+
 #[path = "generated_socket_ledger_test.rs"]
 mod generated_socket_ledger_test;

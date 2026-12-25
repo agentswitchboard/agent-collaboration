@@ -20,8 +20,13 @@ use collaboration_central_tokio::test_support::MACHINE_LINK_FIXTURE_MACHINE;
 use fleet_identity_protocol::RegisterFleetSessionReply;
 use fleet_runtime::PausePoint;
 use router_clock::RuntimeClock;
+use runtime_primitives::SyncTime;
+use switchboard_machine_core_store::{InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalStore};
 use switchboard_message_custody::{
-    custody_task::CustodyTaskEvent, receipt_delivery::ReceiptFrameOutcome,
+    custody_task::CustodyTaskEvent,
+    flush_clock::{FlushJitter, MachineFlushJitter},
+    flush_marks::next_mark_after,
+    receipt_delivery::ReceiptFrameOutcome,
 };
 use switchboard_message_system::{CentralWorkOutcome, test_support::DriverWait};
 use workspace_ids::SessionRef;
@@ -151,6 +156,9 @@ async fn unanswered_raise(first: FirstRaise) {
                 link,
                 "link changed after the first attempt"
             );
+            // Wait until custody has armed the five-second retry before moving time.
+            let retry_due = stack.clock.monotonic_now().after(Duration::from_secs(5));
+            stack.clock.not_due_check_now(retry_due).await;
             // The proposed first retry is five seconds after settlement.
             // The independent mail receipt, not elapsed time, ends observation.
             stack.clock.advance(Duration::from_secs(5)).unwrap();
@@ -267,6 +275,35 @@ async fn deliver_mail_to_mac(stack: &mut JoinedApprovalStack) {
     )
     .await
     .unwrap();
+    let mut inbox = InboxStore::new(
+        MachineLocalStore::open(&stack.enrolled.root().join(MACHINE_LOCAL_DATABASE))
+            .await
+            .unwrap(),
+    );
+    loop {
+        let pending = inbox.pending_receipts().await.unwrap();
+        assert!(pending.corrupt_rows.is_empty(), "{pending:?}");
+        if pending.healthy.iter().any(|row| row.message_id == message) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    // Receipts flush on the next 1-minute mark with the Mac's deterministic jitter.
+    let now_ms = stack.clock.utc_now().timestamp_millis();
+    let mark = next_mark_after(SyncTime::from_unix_millis(now_ms));
+    let jitter = MachineFlushJitter::new(&stack.enrolled.address.machine_id).jitter_millis(mark);
+    let wake = SyncTime::from_unix_millis(mark.unix_millis() + jitter);
+    let wait_ms = u64::try_from(wake.unix_millis().saturating_sub(now_ms)).unwrap();
+    stack
+        .clock
+        .not_due_check_now(
+            stack
+                .clock
+                .monotonic_now()
+                .after(Duration::from_millis(wait_ms)),
+        )
+        .await;
+    stack.clock.advance_to(wake).unwrap();
     loop {
         match stack.mac.events.recv().await.expect("live custody") {
             CustodyTaskEvent::Receipt(ReceiptFrameOutcome::Confirmed { results }) => {

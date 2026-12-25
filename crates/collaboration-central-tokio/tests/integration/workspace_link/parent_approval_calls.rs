@@ -225,7 +225,9 @@ async fn observe_delivery(case: C2DeliveryCase) -> Result<()> {
             pass_notice_reaches_a_separate_destination(&fixture, control).await
         }
         C2DeliveryCase::Deadline => queued_notice_stops_at_deadline(&fixture, control).await,
-        C2DeliveryCase::StalePage(settlement) => stale_recovery_page(&fixture, settlement).await,
+        C2DeliveryCase::StalePage(settlement) => {
+            stale_recovery_page(&fixture, control, settlement).await
+        }
         C2DeliveryCase::Race(competitor, order) => {
             decide_against(&fixture, control, competitor, order).await
         }

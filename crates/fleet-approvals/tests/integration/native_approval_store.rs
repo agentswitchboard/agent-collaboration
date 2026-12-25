@@ -1,6 +1,6 @@
 use std::{
     path::PathBuf,
-    sync::atomic::{AtomicI64, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
 };
 
 use central_engine_model::IdSource;
@@ -56,9 +56,13 @@ struct StoreFixtureIds<'fixture>(&'fixture NativeApprovalStoreFixture);
 impl IdSource for StoreFixtureIds<'_> {
     fn next_id(&mut self) -> uuid::Uuid {
         let number = self.0.ids.fetch_add(1, Ordering::Relaxed);
-        // Match ClockIds at the epoch and during rollback. Keep the deterministic suffix.
-        let millis = u128::try_from(self.0.clock.now().unix_millis()).unwrap_or(0);
-        uuid::Uuid::from_u128((millis << 80) | 0x7000_8000_0000_0000_0000 | u128::from(number))
+        if self.0.clock_ids.load(Ordering::Relaxed) {
+            // Match ClockIds at the epoch and during rollback. Keep the deterministic suffix.
+            let millis = u128::try_from(self.0.clock.now().unix_millis()).unwrap_or(0);
+            uuid::Uuid::from_u128((millis << 80) | 0x7000_8000_0000_0000_0000 | u128::from(number))
+        } else {
+            uuid::Uuid::from_u128(0x019a_c19f_aa00_7000_8000_0000_0000_0000 + u128::from(number))
+        }
     }
 }
 
@@ -235,12 +239,17 @@ pub struct NativeApprovalStoreFixture {
     workspace: PathBuf,
     pub clock: StoreClock,
     ids: AtomicU64,
+    clock_ids: AtomicBool,
     /// A crash-cut child attaches to its parent's workspace and never removes it.
     owns_workspace: bool,
     armed_crash_cut: std::sync::Mutex<Option<CrashCut>>,
 }
 
 impl NativeApprovalStoreFixture {
+    pub fn enable_clock_ids(&self) {
+        self.clock_ids.store(true, Ordering::Relaxed);
+    }
+
     pub async fn open_fresh() -> Self {
         let workspace = std::env::temp_dir().join(format!(
             "fleet-approvals-proof-{}-{}",
@@ -252,6 +261,7 @@ impl NativeApprovalStoreFixture {
             workspace,
             clock: StoreClock(AtomicI64::new(0)),
             ids: AtomicU64::new(1_000_000),
+            clock_ids: AtomicBool::new(false),
             owns_workspace: true,
             armed_crash_cut: std::sync::Mutex::new(None),
         };

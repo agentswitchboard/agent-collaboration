@@ -228,14 +228,6 @@ pub(super) async fn offer_mac_call(
             .await;
     }
     #[cfg(feature = "test-support")]
-    if queued.approval_notice().is_some() {
-        runtime
-            .runtime()
-            .pause_points()
-            .reached_central(fleet_runtime::PausePoint::BeforeApprovalNoticeWrite)
-            .await;
-    }
-    #[cfg(feature = "test-support")]
     if queued.schedule_start().is_some() {
         runtime
             .runtime()
@@ -271,12 +263,16 @@ pub(super) async fn offer_mac_call(
                 if let Some((holder, request)) = queued.committed_ending()
                     && !runtime.approval_ending_is_owed_in_held_turn(holder, request).await?
                 {
+                    queued.mark_settled();
                     return Ok(Ok(None));
                 }
                 if let Some(notice) = queued.approval_notice() {
                     match runtime.approval_notice_deadline_in_held_turn(notice).await {
                         Ok(Some(deadline)) if writes.clock.now().unix_millis() < deadline.timestamp_millis() => {}
-                        Ok(_) => return Ok(Ok(None)),
+                        Ok(_) => {
+                            queued.mark_settled();
+                            return Ok(Ok(None));
+                        }
                         Err(failure) => {
                             tracing::warn!(?failure, "could not validate queued approval notice");
                             return Ok(Ok(None));

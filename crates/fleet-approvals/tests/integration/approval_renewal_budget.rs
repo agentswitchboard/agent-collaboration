@@ -20,6 +20,8 @@ const MINUTE: i64 = 60_000;
 
 async fn enrolled_store() -> NativeApprovalStoreFixture {
     let store = NativeApprovalStoreFixture::open_fresh().await;
+    store.enable_clock_ids();
+    store.provision_organization().await;
     store.clock.set_millis(SAVED_MS);
     register(&store, &first_holder()).await;
     store

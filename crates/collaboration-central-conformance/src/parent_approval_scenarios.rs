@@ -163,6 +163,7 @@ impl ParentSetup {
             ApprovalNoticeReply::Received {},
         )
         .await?;
+        heartbeat(&mut socket).await?;
         Ok(Self {
             target,
             socket,

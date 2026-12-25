@@ -7,11 +7,8 @@ use approval_request_protocol::{
     PassOnApprovalRequest, ReadApprovalForSessionReply, ReadApprovalForSessionRequest,
 };
 use central_link_protocol::{
-    CentralLinkRpc, DataFrame, LinkFrame, MacCall, MacLinkRpc, TypedCallResult,
-    approval_rpc::{
-        ApprovalNoticeRpc, ApprovalServiceTarget, PassOnApprovalForSessionRpc,
-        ReadApprovalForSessionRpc,
-    },
+    CentralLinkRpc, DataFrame, LinkFrame, TypedCallResult,
+    approval_rpc::{ApprovalServiceTarget, PassOnApprovalForSessionRpc, ReadApprovalForSessionRpc},
 };
 use central_storage::{SqlValue, Statement};
 use fleet_identity_protocol::OrganizationId;
@@ -221,46 +218,19 @@ pub enum SettlesRecoveredNotice {
     Ending,
 }
 
-pub async fn stale_recovery_page(
+pub async fn stale_recovery_page<F: Future<Output = Result<()>>>(
     fixture: &impl ApprovalLinkFixture,
+    control: impl Fn(ParentApprovalPause, PauseControl) -> F,
     settlement: SettlesRecoveredNotice,
 ) -> Result<()> {
+    use ParentApprovalPause::BeforeNoticeWrite;
     let mut setup = ParentSetup::open(fixture, Chain::Direct).await?;
-    let earlier = setup.approval.request_id().clone();
-    let second = provider_raise(
-        &setup.target,
-        &setup.child.session_id,
-        0x190,
-        ProviderAsk::Approval,
-    )?;
-    let later = second.request_id().clone();
-    require_receipt(raise(&mut setup.socket, &setup.target.organization_id, second).await?)?;
-    acknowledge_notice(
-        &mut setup.socket,
-        &setup.target,
-        &setup.parent.session_id,
-        &later,
-        ApprovalNoticeReply::Received {},
-    )
-    .await?;
+    let pending = setup.approval.request_id().clone();
     setup.socket.close(CloseCode::Normal, None).await?;
     fixture.arm_notice_recovery().await?;
+    control(BeforeNoticeWrite, PauseControl::Arm).await?;
     setup.socket = fixture.connect().await?;
-    let LinkFrame::Data(DataFrame::CallMac {
-        correlation_id,
-        request,
-    }) = receive_frame(&mut setup.socket).await?
-    else {
-        return Err("expected first owed notice".into());
-    };
-    let MacCall::ApprovalNotice(notice) = *request else {
-        return Err("expected notice".into());
-    };
-    let pending = match notice.body.request_id {
-        ref id if id == &earlier => later,
-        ref id if id == &later => earlier,
-        _ => return Err("recovery offered an unrelated notice".into()),
-    };
+    control(BeforeNoticeWrite, PauseControl::Wait).await?;
     match settlement {
         SettlesRecoveredNotice::Read => assert!(matches!(
             setup.read(pending).await?,
@@ -271,19 +241,7 @@ pub async fn stale_recovery_page(
             super::DecideApprovalAsSessionReply::SavedDecision { .. }
         )),
     }
-    send_frame(
-        &mut setup.socket,
-        LinkFrame::Data(DataFrame::MacCallReply {
-            correlation_id,
-            result: Box::new(TypedCallResult::Answered {
-                reply: ApprovalNoticeRpc::reply(Envelope {
-                    target: notice.target,
-                    body: ApprovalNoticeReply::Received {},
-                }),
-            }),
-        }),
-    )
-    .await?;
+    control(BeforeNoticeWrite, PauseControl::Release).await?;
     observe_no_recovered_notice(fixture, &mut setup.socket).await
 }
 

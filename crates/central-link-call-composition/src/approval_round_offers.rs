@@ -145,15 +145,16 @@ where
                                     attempt.missed(&id, "notice", if retry { "write" } else { "reply" }, failure, retry);
                                     retry
                                 }
+                                Ok(crate::ApprovalMacCall::Skipped | crate::ApprovalMacCall::Settled) => false,
                                 Ok(crate::ApprovalMacCall::Attempted(Ok(central_link_protocol::approval_rpc::ApprovalNoticeReply::NotHere {}))) => {
                                     attempt.missed(&id, "notice", "reply", "NotHere", false);
                                     false
                                 }
+                                Ok(crate::ApprovalMacCall::Attempted(Ok(central_link_protocol::approval_rpc::ApprovalNoticeReply::Received {}))) => false,
                                 Ok(crate::ApprovalMacCall::Attempted(Err(reason))) => {
                                     attempt.missed(&id, "notice", "reply", reason, false);
                                     false
                                 }
-                                Ok(_) => false,
                             }
                         },
                     }

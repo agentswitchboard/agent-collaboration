@@ -206,7 +206,7 @@ async fn workerd_an_ending_survives_unavailable_storage_during_socket_selection(
         async || {
             fixture
                 .runtime()
-                .fail_machine_restore_after(0, central_storage::StoreFailure::Unavailable)
+                .fail_held_machine_restore_after(0, central_storage::StoreFailure::Unavailable)
                 .await?;
             fixture.release_mac_event(point).await
         },

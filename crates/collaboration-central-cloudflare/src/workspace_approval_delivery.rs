@@ -1,11 +1,11 @@
 use super::super::workspace_pending_mac_calls::PendingMacCalls;
 use super::{
-    MacCallAddress, MacLinkRpc, OrgRuntime, SocketAttachment, is_current_socket,
-    matching_attachment, socket_open, socket_tag,
+    MacCallAddress, MacLinkRpc, OrgRuntime, SocketAttachment, attachment_permits,
+    is_current_socket, matching_attachment, socket_open, socket_tag,
 };
 use crate::worker_clock::WorkspaceClock;
 use central_link_call_composition::{
-    ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall, ApprovalTry,
+    ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall, ApprovalTry, EndingSendOutcome,
     SelectedApprovalSocket, SocketApprovalRounds,
 };
 use central_link_protocol::{
@@ -56,22 +56,26 @@ impl WorkerApprovalDelivery {
     }
 }
 
+enum WorkerWriteStart<Written> {
+    Written(Written),
+    Settled,
+}
+
 impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
     fn rounds_for(
         &self,
         address: &MacCallAddress,
         first_key: Option<&MacCallDeliveryKey>,
     ) -> Option<Arc<SocketApprovalRounds>> {
+        let organization = address.organization_id()?;
         let socket = self
             .state
             .get_websockets_with_tag(address.machine_id().as_str())
             .into_iter()
             .find(socket_open)?;
-        if let Some(key) = first_key
-            && SocketAttachment::read(&socket)
-                .ok()??
-                .mac_calls
-                .remembers(key)
+        if let Ok(Some(attachment)) = SocketAttachment::read(&socket)
+            && (!attachment_permits(&attachment, address, organization)
+                || first_key.is_some_and(|key| attachment.mac_calls.remembers(key)))
         {
             return None;
         }
@@ -142,7 +146,7 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                 match runtime.approval_notice_deadline_in_held_turn(notice).await {
                     Ok(Some(approval_deadline))
                         if clock.now().unix_millis() < approval_deadline.timestamp_millis() => {}
-                    Ok(_) => return Err(CallFailure::NeverReached),
+                    Ok(_) => return Ok(WorkerWriteStart::Settled),
                     Err(failure) => {
                         worker::console_warn!(
                             "could not validate queued approval notice: {failure:?}"
@@ -156,14 +160,16 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                 let attachment = matching_attachment(&socket, &address, &target.organization_id)?;
                 restore_before_write(&runtime, &pending_calls, &state, &socket, &attachment)
                     .await?;
-                pending_calls.begin_mac_call(
-                    &clock,
-                    &socket,
-                    tag,
-                    Box::new(request),
-                    address,
-                    clock.now().after(TYPED_LINK_CALL_TIMEOUT),
-                )
+                pending_calls
+                    .begin_mac_call(
+                        &clock,
+                        &socket,
+                        tag,
+                        Box::new(request),
+                        address,
+                        clock.now().after(TYPED_LINK_CALL_TIMEOUT),
+                    )
+                    .map(WorkerWriteStart::Written)
             };
             let attempt = match select(stopped, pin!(write)).await {
                 Either::Left(_) => Err(CallFailure::NeverReached),
@@ -175,7 +181,17 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                 .pause_points()
                 .reached_central(fleet_runtime::PausePoint::AfterApprovalNoticeAttempt)
                 .await;
-            let answer = match attempt {
+            let written = match attempt {
+                Ok(WorkerWriteStart::Settled) => {
+                    if approval_attempt.finish(ApprovalAttemptEnd::Settled) {
+                        resume_worker_recovery(&runtime, &state, &socket, &pending_calls).await;
+                    }
+                    return Ok(ApprovalMacCall::Settled);
+                }
+                Ok(WorkerWriteStart::Written(written)) => Ok(written),
+                Err(failure) => Err(failure),
+            };
+            let answer = match written {
                 Ok(written) => written.wait_for_authorized_reply(&clock).await,
                 Err(failure) => Err(failure),
             };
@@ -301,7 +317,12 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                 .find(socket_open)
                 .ok_or(CallFailure::NeverReached)?;
             // Selection only reads the authority; the answer applies in its own turn.
-            let authority = matching_attachment(&socket, &address, &target.organization_id)?;
+            let authority = SocketAttachment::read(&socket)
+                .map_err(|_| CallFailure::NeverReached)?
+                .ok_or(CallFailure::NeverReached)?;
+            if !attachment_permits(&authority, &address, &target.organization_id) {
+                return Ok(ApprovalMacCall::Skipped);
+            }
             let machine =
                 restore_before_write(&runtime, &pending_calls, &state, &socket, &authority).await?;
             let item = MacCallDeliveryKey::Ending(request_id, target.router_run.clone());
@@ -396,7 +417,7 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                                 .await
                                 .map_err(|_| CallFailure::NeverReached)?
                             {
-                                return Err(CallFailure::NeverReached);
+                                return Ok(WorkerWriteStart::Settled);
                             }
                             if !is_current_socket(&state, &socket, &target.machine_id) {
                                 return Err(CallFailure::NeverReached);
@@ -411,14 +432,16 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                                 &current,
                             )
                             .await?;
-                            pending_calls.begin_mac_call(
-                                &clock,
-                                &socket,
-                                tag,
-                                Box::new(call),
-                                address,
-                                clock.now().after(TYPED_LINK_CALL_TIMEOUT),
-                            )
+                            pending_calls
+                                .begin_mac_call(
+                                    &clock,
+                                    &socket,
+                                    tag,
+                                    Box::new(call),
+                                    address,
+                                    clock.now().after(TYPED_LINK_CALL_TIMEOUT),
+                                )
+                                .map(WorkerWriteStart::Written)
                         };
                         let stop = stopped_before_write;
                         let write = match select(pin!(stop), pin!(write)).await {
@@ -435,8 +458,17 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                                 )
                                 .await;
                         }
-                        let answer = write?.wait_for_authorized_reply(&clock).await;
-                        finish_mac_call::<DeliverEndingRpc>(&target, answer?)
+                        match write? {
+                            WorkerWriteStart::Settled => Ok(EndingSendOutcome::Settled),
+                            WorkerWriteStart::Written(written) => {
+                                let answer = written.wait_for_authorized_reply(&clock).await?;
+                                Ok(EndingSendOutcome::Replied(finish_mac_call::<
+                                    DeliverEndingRpc,
+                                >(
+                                    &target, answer
+                                )?))
+                            }
+                        }
                     }))
                 }),
             }))
@@ -497,6 +529,7 @@ impl WorkerApprovalAttempt {
         };
         let resume = match outcome {
             ApprovalAttemptEnd::Done => current.mac_calls.finish_done(&item),
+            ApprovalAttemptEnd::Settled => current.mac_calls.finish_settled(&item),
             ApprovalAttemptEnd::Missed => current.mac_calls.finish(&item),
         };
         current.save(&self.socket).is_ok() && resume

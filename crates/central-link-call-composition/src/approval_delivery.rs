@@ -14,13 +14,11 @@ use approval_request_protocol::{
 use central_link_protocol::{
     CentralCallReply, CentralLinkRpc, LinkCallRefusal, MacCallAddress, MacCallDeliveryKey,
     TypedCallResult,
-    approval_rpc::{
-        ApprovalHolderTarget, ApprovalNoticeTarget, ApprovalServiceTarget, DeliverEndingRpc,
-    },
+    approval_rpc::{ApprovalHolderTarget, ApprovalNoticeTarget, ApprovalServiceTarget},
 };
 use central_storage::StoreFailure;
 use collaboration_central_core::{
-    CentralCallWork, LinkCallCompletion, MacCallResult, TargetCheckedCentralCall, TypedCallCarrier,
+    CentralCallWork, LinkCallCompletion, TargetCheckedCentralCall, TypedCallCarrier,
     ValidatedMachineConnection,
 };
 use fleet_approvals::{
@@ -41,10 +39,17 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-/// A local admission skip is a normal outcome, separate from transport failure.
+/// A local admission skip or pre-write settlement is a normal outcome, separate from transport failure.
 pub enum ApprovalMacCall<Attempt> {
     Skipped,
+    Settled,
     Attempted(Attempt),
+}
+
+/// Outcome of offering a committed ending on a selected physical socket.
+pub enum EndingSendOutcome {
+    Settled,
+    Replied(TypedCallResult<Envelope<ApprovalHolderTarget, DeliverEndingReply>>),
 }
 
 type EndingFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
@@ -55,6 +60,7 @@ pub type ApplyEndingAnswer =
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalAttemptEnd {
     Done,
+    Settled,
     Missed,
 }
 
@@ -64,7 +70,9 @@ pub struct SelectedApprovalSocket {
     pub ended: LinkCallCompletion,
     pub apply_answer: Box<dyn FnOnce(ApplyEndingAnswer) -> LinkCallCompletion + Send>,
     pub send: Box<
-        dyn FnOnce(Box<DeliverEndingRequest>) -> EndingFuture<MacCallResult<DeliverEndingRpc>>
+        dyn FnOnce(
+                Box<DeliverEndingRequest>,
+            ) -> EndingFuture<Result<EndingSendOutcome, CallFailure>>
             + Send,
     >,
 }
@@ -329,7 +337,7 @@ where
             .await
         {
             Ok(ApprovalMacCall::Attempted(selected)) => selected,
-            Ok(ApprovalMacCall::Skipped) => return false,
+            Ok(ApprovalMacCall::Skipped | ApprovalMacCall::Settled) => return false,
             Err(failure) => {
                 attempt.missed(offer.request_id(), "ending", "claim", failure, true);
                 return true;
@@ -344,8 +352,12 @@ where
             }
         };
         let answer = match (selected.send)(request.clone()).await {
-            Ok(TypedCallResult::Answered { reply }) => reply.body,
-            Ok(TypedCallResult::Refused {
+            Ok(EndingSendOutcome::Settled) => {
+                (selected.finish)(ApprovalAttemptEnd::Settled).await;
+                return false;
+            }
+            Ok(EndingSendOutcome::Replied(TypedCallResult::Answered { reply })) => reply.body,
+            Ok(EndingSendOutcome::Replied(TypedCallResult::Refused {
                 reason:
                     reason @ (LinkCallRefusal::UnknownCall
                     | LinkCallRefusal::WrongTarget
@@ -353,7 +365,7 @@ where
                     | LinkCallRefusal::SessionProofNotAccepted
                     | LinkCallRefusal::CentralFault
                     | LinkCallRefusal::AuthorityLapsed { .. }),
-            }) => {
+            })) => {
                 attempt.missed(request.request_id(), "ending", "reply", reason, false);
                 (selected.finish)(ApprovalAttemptEnd::Missed).await;
                 return false;

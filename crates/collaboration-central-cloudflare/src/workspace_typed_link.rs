@@ -481,6 +481,21 @@ impl CentralObject {
     }
 }
 
+pub(super) fn attachment_permits(
+    attachment: &SocketAttachment,
+    address: &MacCallAddress,
+    organization: &OrganizationId,
+) -> bool {
+    let authority = &attachment.authority;
+    authority.organization_id() == organization
+        && address.permits(
+            authority.organization_id(),
+            authority.machine_id(),
+            authority.enrollment_id(),
+            attachment.registered_run.as_ref(),
+        )
+}
+
 pub(super) fn matching_attachment(
     socket: &WebSocket,
     address: &MacCallAddress,
@@ -488,16 +503,7 @@ pub(super) fn matching_attachment(
 ) -> Result<SocketAttachment, CallFailure> {
     SocketAttachment::read(socket)
         .map_err(|_| CallFailure::NeverReached)?
-        .filter(|attachment| {
-            let authority = &attachment.authority;
-            authority.organization_id() == organization
-                && address.permits(
-                    authority.organization_id(),
-                    authority.machine_id(),
-                    authority.enrollment_id(),
-                    attachment.registered_run.as_ref(),
-                )
-        })
+        .filter(|attachment| attachment_permits(attachment, address, organization))
         .ok_or(CallFailure::NeverReached)
 }
 

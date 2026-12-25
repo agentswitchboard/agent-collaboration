@@ -8,19 +8,22 @@ use super::{
     provider_raise, raise, receive_frame, register_run, require_receipt, send_frame,
 };
 use crate::approval_link_scenarios::{
-    announce_mac_calls, answer_ending, exchange_direct_mail, next_ending, observe_received,
-    require_owed,
+    announce_mac_calls, answer_ending, next_ending, observe_received, require_owed,
 };
 use crate::fixture_link_reader::read_fixture_frame;
 use approval_request_protocol::{DeliverEndingReply, Raise};
 use central_link_protocol::{
-    MAX_SOCKET_MAC_CALL_ITEMS, MacCallKind,
+    MacCallKind,
     approval_rpc::{ApprovalHolderTarget, ApprovalNoticeEnvelope},
 };
 use central_storage::SqlValue;
 use futures_util::future::{Either, select};
 use reqwest_websocket::{CloseCode, Message};
 use std::{future::Future, pin::pin};
+
+#[path = "mac_call_ledger_full_table.rs"]
+mod full_table;
+pub use full_table::full_mac_call_ledger_recovers_on_committed_read;
 
 #[derive(Clone, Copy)]
 pub enum MacDeliveryEvent {
@@ -293,94 +296,6 @@ pub async fn unsupported_mac_call_registers_no_wait(fixture: &impl LedgerFixture
     )
     .await?;
     assert_eq!(fixture.mac_timer_waits().await?, before);
-    heartbeat(&mut socket).await?;
-    socket.close(CloseCode::Normal, None).await?;
-    Ok(())
-}
-
-pub async fn full_mac_call_ledger_recovers_on_committed_read(
-    fixture: &impl LedgerFixture,
-) -> Result<()> {
-    let holder = fixture.target()?;
-    let mut socket = fixture.connect_without_capabilities().await?;
-    announce_mac_calls(
-        &mut socket,
-        vec![MacCallKind::ApprovalNotice, MacCallKind::DeliverEnding],
-    )
-    .await?;
-    register(&mut socket, &holder).await?;
-    let (parent, child) = parent_and_child(&mut socket, &holder, 101).await?;
-    let mut oldest = Vec::new();
-    for index in 0..MAX_SOCKET_MAC_CALL_ITEMS {
-        let request = provider_raise(
-            &holder,
-            &child,
-            200 + u16::try_from(index)?,
-            ProviderAsk::Approval,
-        )?;
-        if index < 2 {
-            oldest.push(request.clone());
-        }
-        require_receipt(raise(&mut socket, &holder.organization_id, request.clone()).await?)?;
-        let (correlation, notice) = next_notice(&mut socket, request.request_id()).await?;
-        answer_notice(&mut socket, correlation, notice).await?;
-        wait_without_frame(
-            &mut socket,
-            fixture.wait_mac_event_count(
-                MacDeliveryEvent::AfterNoticeOffer,
-                u64::try_from(index)? + 1,
-            ),
-        )
-        .await?;
-    }
-    fixture.hibernate_ledger_socket().await?;
-    let previous_offers = fixture
-        .mac_event_count(MacDeliveryEvent::AfterNoticeOffer)
-        .await?;
-    let extra = provider_raise(&holder, &child, 400, ProviderAsk::Approval)?;
-    require_receipt(raise(&mut socket, &holder.organization_id, extra.clone()).await?)?;
-    let (correlation, notice) = next_notice(&mut socket, extra.request_id()).await?;
-    answer_notice(&mut socket, correlation, notice).await?;
-    wait_without_frame(
-        &mut socket,
-        fixture.wait_mac_event_count(MacDeliveryEvent::AfterNoticeOffer, previous_offers + 1),
-    )
-    .await?;
-    assert_eq!(
-        first_read(fixture, &parent.session_id, extra.request_id()).await?,
-        [[SqlValue::Null]]
-    );
-    exchange_direct_mail(fixture, &mut socket, &holder.machine_id, 61).await?;
-
-    // A request from the parent itself consumes no additional parent notice.
-    let ending = provider_raise(&holder, &parent.session_id, 401, ProviderAsk::Approval)?;
-    require_receipt(raise(&mut socket, &holder.organization_id, ending.clone()).await?)?;
-    fixture
-        .decide_provider_approval(ending.request_id())
-        .await?;
-    let (correlation, offered) = next_ending(&mut socket, &holder).await?;
-    assert_eq!(offered.request_id(), ending.request_id());
-    answer_ending(
-        &mut socket,
-        holder.clone(),
-        correlation,
-        DeliverEndingReply::Received {},
-    )
-    .await?;
-    observe_received(fixture, &ending).await?;
-    heartbeat(&mut socket).await?;
-
-    let evicted = oldest.first().ok_or("no request was sent")?;
-    assert_eq!(
-        first_read(fixture, &parent.session_id, evicted.request_id()).await?,
-        [[SqlValue::Null]]
-    );
-    crate::approval_link_scenarios::renew(&mut socket, fixture.refresh().await?).await?;
-    for expected in &oldest {
-        let (correlation, notice) = next_notice(&mut socket, expected.request_id()).await?;
-        answer_notice(&mut socket, correlation, notice).await?;
-    }
-    commit_parent_read(&mut socket, &holder, &parent, evicted).await?;
     heartbeat(&mut socket).await?;
     socket.close(CloseCode::Normal, None).await?;
     Ok(())

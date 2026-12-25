@@ -35,7 +35,7 @@ pub use apply_failure::{
 };
 pub use approval_delivery::{
     ApplyEndingAnswer, ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall,
-    SelectedApprovalSocket,
+    EndingSendOutcome, SelectedApprovalSocket,
 };
 #[cfg(feature = "test-support")]
 pub use approval_round::FixtureMacDeliveryEvent;

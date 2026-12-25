@@ -247,6 +247,12 @@ impl SocketMacCallState {
         self.finish_as(item, MacCallAttemptPhase::Done)
     }
 
+    /// The item settled before a wire write: drop its slot and resume if capacity freed.
+    pub fn finish_settled(&mut self, item: &MacCallDeliveryKey) -> bool {
+        self.items.retain(|(existing, _)| existing != item);
+        self.resume_if_capacity()
+    }
+
     fn finish_as(&mut self, item: &MacCallDeliveryKey, outcome: MacCallAttemptPhase) -> bool {
         self.items.retain_mut(|(existing, phase)| {
             if existing != item {
