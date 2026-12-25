@@ -95,7 +95,9 @@ async fn claude_failover_is_sticky_per_session_and_stays_on_the_provider() {
     let refused = runtime
         .select_and_pin_claude_session(&req, three, None)
         .await;
-    assert!(matches!(refused, Err(HarnessAccountsError::Exhausted(_))));
+    assert!(
+        matches!(refused, Err(HarnessAccountsError::SelectionRefused { ref reason, .. }) if matches!(reason.as_ref(), switchboard_account_controller::SelectionError::Exhausted(_)))
+    );
     assert_eq!(f.pins.pinned_profile(three).await.unwrap(), None);
     let events = hooks.0.lock().unwrap().clone();
     assert!(events.iter().any(|event| matches!(event,
@@ -125,7 +127,7 @@ async fn claude_failover_is_sticky_per_session_and_stays_on_the_provider() {
         runtime
             .select_and_pin_claude_session(&req, three, None)
             .await,
-        Err(HarnessAccountsError::Exhausted(_))
+        Err(HarnessAccountsError::SelectionRefused { ref reason, .. }) if matches!(reason.as_ref(), switchboard_account_controller::SelectionError::Exhausted(_))
     ));
     assert_eq!(f.pins.pinned_profile(three).await.unwrap(), None);
     assert!(!recovered(&hooks.0.lock().unwrap()));

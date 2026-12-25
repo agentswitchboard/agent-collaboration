@@ -11,7 +11,7 @@ pub enum AntigravityAdapterError {
     GeminiDirectoryOverlap,
     #[error("invalid Antigravity profile directory: {reason}")]
     InvalidProfileDirectory { reason: &'static str },
-    #[error("Antigravity profile directory lock busy")]
+    #[error("This account is being updated. Try again in a moment.")]
     DirectoryLockBusy,
     #[error("the Antigravity profile belongs to another person")]
     OwnerMismatch,
@@ -61,12 +61,12 @@ impl From<AntigravityAdapterError> for AdapterPortError {
     fn from(error: AntigravityAdapterError) -> Self {
         use AntigravityAdapterError as E;
         match error {
+            E::DirectoryLockBusy => Self::Busy,
             E::WrongHarness
             | E::GeminiDirectoryOverlap
             | E::OwnerMismatch
             | E::AuthMethodMismatch => Self::NotSupported,
             E::InvalidProfileDirectory { .. }
-            | E::DirectoryLockBusy
             | E::InvalidProbeOutput { .. }
             | E::MalformedUsage { .. }
             | E::InvalidTimestamp

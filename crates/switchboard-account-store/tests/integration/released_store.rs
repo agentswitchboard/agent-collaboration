@@ -204,7 +204,7 @@ async fn damaged_projection_is_isolated_and_query_failures_are_errors() {
     assert_eq!(store.list_projections(p.harness).await.unwrap(), expected);
     assert_eq!(
         store.account_inventory(None).await.unwrap().unreadable_ids,
-        [bad.clone()]
+        std::slice::from_ref(&bad)
     );
     assert_eq!(
         sqlx::query_scalar::<_, String>(

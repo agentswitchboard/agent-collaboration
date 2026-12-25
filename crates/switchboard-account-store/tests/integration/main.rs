@@ -453,7 +453,7 @@ VALUES (?,'codex','fixture',?,'enabled',1,1)")
                 .await
                 .unwrap()
                 .unreadable_ids,
-            [key.clone()]
+            std::slice::from_ref(&key)
         );
     }
 }

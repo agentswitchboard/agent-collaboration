@@ -82,11 +82,11 @@ impl<C: ClaudeCliPort> ClaudeAccountAdapter<C> {
     /// Create or verify the profile's isolated directory. Only this crate creates it.
     pub async fn prepare_door(&self, profile: &AccountProfile) -> Result<ClaudeProfileHome, Error> {
         check_profile(profile)?;
-        let homes = self.homes.clone();
-        let profile = profile.clone();
-        tokio::task::spawn_blocking(move || homes.prepare_profile_home(&profile))
-            .await
-            .map_err(|_| Error::DoorUnavailable)?
+        Ok(self
+            .homes
+            .sync_profile_with_retry(profile, self.clock.as_ref())
+            .await?
+            .home)
     }
 
     async fn custody<T: Send + 'static>(
@@ -270,17 +270,27 @@ impl<C> ClaudeAccountAdapter<C> {
 }
 
 impl ClaudeAccountAdapter<crate::NativeClaudeCli> {
-    async fn retry_busy<T, F: Future<Output = Result<T, Error>>>(
+    async fn lock_profile(
         &self,
-        attempt: impl FnMut() -> F,
-    ) -> Result<T, Error> {
-        switchboard_account_contracts::retry_profile_lock(
-            attempt,
-            |error| matches!(error, Error::DirectoryLockBusy),
-            || self.now_ms(),
-            |delay| self.clock.sleep_for(delay),
-        )
-        .await
+        profile: &AccountProfile,
+    ) -> Result<
+        (
+            crate::ClaudeDirectoryLockGuard,
+            tokio::sync::OwnedMutexGuard<()>,
+        ),
+        Error,
+    > {
+        self.homes
+            .locks
+            .acquire(
+                profile.profile_id,
+                || async { self.homes.acquire_lock(profile) },
+                |error| matches!(error, Error::DirectoryLockBusy),
+                Error::DirectoryLockBusy,
+                || self.now_ms(),
+                |delay| self.clock.sleep_for(delay),
+            )
+            .await
     }
     pub fn homes(&self) -> &ClaudeHomeManager {
         &self.homes
@@ -293,14 +303,14 @@ impl ClaudeAccountAdapter<crate::NativeClaudeCli> {
         if profile.auth_method != HarnessAuthMethod::OAuth {
             return Err(Error::AuthMethodMismatch);
         }
-        let home = self.retry_busy(|| self.prepare_door(profile)).await?;
+        let home = self.prepare_door(profile).await?;
         self.cli.browser_login(&home).await
     }
     pub async fn confirm_sign_in(
         &self,
         profile: &AccountProfile,
     ) -> Result<AuthProbeResult, Error> {
-        self.retry_busy(|| self.probe_auth_status(profile)).await
+        self.probe_auth_status(profile).await
     }
 
     pub async fn discard_new_profile(
@@ -309,9 +319,7 @@ impl ClaudeAccountAdapter<crate::NativeClaudeCli> {
         store: &impl switchboard_account_contracts::AccountProfileStorePort,
     ) -> Result<(), Error> {
         check_profile(profile)?;
-        let guard = self
-            .retry_busy(|| async { self.homes.acquire_lock(profile) })
-            .await?;
+        let (guard, _local) = self.lock_profile(profile).await?;
         if store
             .load_profile(profile.profile_id)
             .await
@@ -341,9 +349,7 @@ impl ClaudeAccountAdapter<crate::NativeClaudeCli> {
         token: &HarnessToken,
     ) -> Result<switchboard_credential_custody::SealedTokenRestore, Error> {
         check_profile(profile)?;
-        let guard = self
-            .retry_busy(|| async { self.homes.acquire_lock(profile) })
-            .await?;
+        let (guard, _local) = self.lock_profile(profile).await?;
         let id = profile.profile_id;
         let backend = self.custody.clone();
         let token = HarnessToken::copy_from(token.expose_secret()).ok_or(Error::Custody(

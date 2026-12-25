@@ -3,11 +3,15 @@ use crate::{
     service::Service,
     wire_mapping::{ALL, harness, text, time, wire},
 };
-use central_link_protocol::{harness_accounts_mac_rpc::*, person_link_rpc::*};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
+use central_link_protocol::{
+    harness_accounts_mac_rpc::{
+        ReportWorkspaceExtensionProjection, ReportWorkspaceExtensionProjectionRefusal,
+        ReportWorkspaceExtensionProjectionReply, ReportWorkspaceExtensionProjectionRpc,
+        SyncWorkspaceExtensions, SyncWorkspaceExtensionsRefusal, SyncWorkspaceExtensionsReply,
+    },
+    person_link_rpc::{ExtensionProjectionStateWire, WorkspaceExtensionProjectionRecordWire},
 };
+use std::{collections::BTreeMap, sync::Arc};
 use switchboard_account_contracts::{
     AccountHarnessKind as Kind, AccountProfileStorePort, ProfileAdminStatus, ProjectionId,
     ProjectionReport, ProjectionState, WorkspaceSkillBundle, WorkspaceSkillFile,
@@ -15,24 +19,12 @@ use switchboard_account_contracts::{
 };
 use switchboard_account_store::ProfileProjection;
 use switchboard_credential_custody::skill_projection::{
-    SkillProjectionError, project_workspaces, sync_workspace_bundle, verify_workspace_skill_bundle,
+    SkillProjectionError, sync_workspace_bundle, verified_workspaces, verify_workspace_skill_bundle,
 };
 use switchboard_message_system::harness_accounts::HarnessAccountCallFault as Fault;
-use tokio_util::sync::CancellationToken;
 use workspace_ids::WorkspaceId;
 
-#[derive(Clone)]
-struct Revision {
-    number: u32,
-    digest: String,
-}
-type Batch = BTreeMap<WorkspaceId, Revision>;
-#[derive(Default)]
-pub(crate) struct SyncQueue {
-    pending: Mutex<BTreeMap<Kind, Batch>>,
-    reports: Mutex<BTreeMap<(Kind, WorkspaceId), (u32, CancellationToken)>>,
-}
-
+use crate::projection_state::{Batch, Revision};
 impl Service {
     pub async fn sync_bundle(
         self: Arc<Self>,
@@ -91,43 +83,83 @@ impl Service {
         Ok(Accepted {})
     }
 
-    async fn local_revisions(&self) -> Batch {
+    async fn local_revisions(&self) -> (Batch, Vec<WorkspaceId>) {
         let root = self.root.clone();
-        let read = tokio::task::spawn_blocking(move || {
-            // Verify the machine copy under the existing reader contract. A
-            // damaged workspace cannot suppress replay of its healthy siblings.
-            project_workspaces(&root, |entry| {
-                Ok(ProjectionReport {
-                    state: ProjectionState::Projected,
-                    revision: entry.bundle.revision,
-                    observed_digest: Some(entry.bundle.expected_digest),
-                })
-            })
-        })
-        .await;
-        let Ok(Ok(copies)) = read else {
+        let mut revisions = Batch::new();
+        let mut damaged = Vec::new();
+        let Ok(Ok(copies)) = tokio::task::spawn_blocking(move || verified_workspaces(&root)).await
+        else {
             tracing::error!("cannot read local workspace revisions");
-            return Batch::new();
+            return (revisions, damaged);
         };
-        copies
-            .into_iter()
-            .filter_map(|(id, entry)| {
-                let Ok(report) = entry else {
-                    tracing::error!("workspace copy failed verification");
-                    return None;
-                };
-                Some((
+        for (id, entry) in copies {
+            if let Ok(copy) = entry
+                && let Ok(number) = u32::try_from(copy.bundle.revision)
+            {
+                revisions.insert(
                     id,
                     Revision {
-                        number: report.revision.try_into().ok()?,
-                        digest: report.observed_digest?,
+                        number,
+                        digest: copy.bundle.expected_digest,
                     },
-                ))
-            })
-            .collect()
+                );
+            } else {
+                tracing::error!(
+                    workspace = id.as_str(),
+                    "workspace copy failed verification"
+                );
+                damaged.push(id);
+            }
+        }
+        (revisions, damaged)
     }
+
+    // A damaged manifest cannot identify its own revision. Only a stored
+    // projection can name a target in a failure report in that case.
+    async fn record_damaged_copies(
+        self: &Arc<Self>,
+        kind: Kind,
+        damaged: &[WorkspaceId],
+        profiles: &[switchboard_account_contracts::AccountProfile],
+        rows: &[ProfileProjection],
+    ) {
+        for id in damaged {
+            let mut latest = None;
+            for row in rows.iter().filter(|row| &row.workspace_id == id) {
+                if !profiles.iter().any(|p| {
+                    p.profile_id == row.profile_id
+                        && p.owner_person_id == self.owner
+                        && p.admin_status != ProfileAdminStatus::Retired
+                }) {
+                    continue;
+                }
+                let Ok(number) = u32::try_from(row.report.revision) else {
+                    continue;
+                };
+                latest = latest.max(Some(number));
+                let mut failed = row.clone();
+                failed.report.state = ProjectionState::Failed;
+                failed.report.observed_digest = None;
+                failed.error_code = Some(Failure::Sync.code().to_owned());
+                failed.updated_at_ms = self.now();
+                if self
+                    .accounts
+                    .store()
+                    .upsert_projection(&failed)
+                    .await
+                    .is_err()
+                {
+                    tracing::error!(workspace = id.as_str(), "failed to store workspace failure");
+                }
+            }
+            if let Some(number) = latest {
+                self.report_sync(kind, id, number, Err(Failure::Sync));
+            }
+        }
+    }
+
     pub async fn bootstrap_sync(self: &Arc<Self>) {
-        let revisions = self.local_revisions().await;
+        let (revisions, damaged) = self.local_revisions().await;
         for (id, revision) in &revisions {
             self.discovery
                 .reset(id, u64::from(revision.number), Kind::Claude);
@@ -135,7 +167,7 @@ impl Service {
         for kind in ALL {
             if matches!(kind, Kind::GrokBuild | Kind::Cursor) {
                 for (id, revision) in &revisions {
-                    self.report_sync(kind, id, revision, Some(Failure::UnsupportedHarness));
+                    self.report_sync(kind, id, revision.number, Err(Failure::UnsupportedHarness));
                 }
                 continue;
             }
@@ -147,6 +179,8 @@ impl Service {
                 self.queue(kind, revisions.clone());
                 continue;
             };
+            self.record_damaged_copies(kind, &damaged, &profiles, &rows)
+                .await;
             let mut stale = Batch::new();
             for (id, rev) in &revisions {
                 let current = profiles
@@ -166,7 +200,7 @@ impl Service {
                     });
                 if current {
                     // The row survived startup. Central may never have received its report.
-                    self.report_sync(kind, id, rev, None);
+                    self.report_sync(kind, id, rev.number, Ok(&rev.digest));
                 } else {
                     stale.insert(id.clone(), rev.clone());
                 }
@@ -176,7 +210,17 @@ impl Service {
     }
 
     pub async fn after_save(self: &Arc<Self>, kind: Kind) {
-        let revisions = self.local_revisions().await;
+        let (revisions, damaged) = self.local_revisions().await;
+        if !damaged.is_empty() {
+            let store = self.accounts.store();
+            if let (Ok(profiles), Ok(rows)) = (
+                store.list_profiles(kind).await,
+                store.list_projections(kind).await,
+            ) {
+                self.record_damaged_copies(kind, &damaged, &profiles, &rows)
+                    .await;
+            }
+        }
         if revisions.is_empty() {
             self.wake.notify_one();
         } else {
@@ -294,7 +338,12 @@ impl Service {
             }
         }
         for (id, rev) in batch {
-            self.report_sync(kind, id, rev, faults.get(id).copied());
+            self.report_sync(
+                kind,
+                id,
+                rev.number,
+                faults.get(id).copied().map_or(Ok(rev.digest.as_str()), Err),
+            );
         }
         self.wake.notify_one();
     }
@@ -302,31 +351,31 @@ impl Service {
         self: &Arc<Self>,
         kind: Kind,
         id: &WorkspaceId,
-        rev: &Revision,
-        error: Option<Failure>,
+        target_revision: u32,
+        result: Result<&str, Failure>,
     ) {
         use ReportWorkspaceExtensionProjectionRefusal as Denied;
         use ReportWorkspaceExtensionProjectionReply::Refused;
         let Ok(updated_at) = time(self.now()) else {
             return;
         };
-        let Ok(digest) = text(rev.digest.clone()) else {
+        let Ok(observed_digest) = result.ok().map(text).transpose() else {
             return;
         };
-        let ok = error.is_none();
+        let ok = result.is_ok();
         let projection = WorkspaceExtensionProjectionRecordWire {
             workspace_id: id.clone(),
             machine_id: self.machine.clone(),
             harness: wire(kind),
-            target_revision: rev.number,
-            observed_revision: ok.then_some(rev.number),
-            observed_digest: ok.then_some(digest),
+            target_revision,
+            observed_revision: ok.then_some(target_revision),
+            observed_digest,
             state: if ok {
                 ExtensionProjectionStateWire::Projected
             } else {
                 ExtensionProjectionStateWire::Failed
             },
-            last_error_code: error.map(|e| e.code().to_owned()),
+            last_error_code: result.err().map(|e| e.code().to_owned()),
             updated_at,
         };
         let stop = self.shutdown.child_token();
@@ -334,10 +383,10 @@ impl Service {
             return;
         };
         let key = (kind, id.clone());
-        if reports.get(&key).is_some_and(|(n, _)| *n > rev.number) {
+        if reports.get(&key).is_some_and(|(n, _)| *n > target_revision) {
             return;
         }
-        if let Some((_, old)) = reports.insert(key, (rev.number, stop.clone())) {
+        if let Some((_, old)) = reports.insert(key, (target_revision, stop.clone())) {
             old.cancel();
         }
         let service = self.clone();

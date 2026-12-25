@@ -42,12 +42,7 @@ fn exhaustion_identifies_the_owner_and_reports_profile_auth_time_capacity_and_lo
                 time_until_reset_ms: Some(750000),
             }],
         }];
-        let error = SelectionError::NoHealthyProfile {
-            per_profile_reasons: Default::default(),
-            per_profile_breakdowns: profiles.clone(),
-            earliest_reset_at_ms: Some(750005),
-            time_until_earliest_reset_ms: Some(750000),
-        };
+        let error = SelectionError::from_breakdowns(profiles.clone(), Some(750005), 5);
         let event = Event::AllAccountsExhausted {
             event_id,
             episode_id,
@@ -138,12 +133,7 @@ fn only_the_human_refusal_offers_a_paid_credit_command() {
         }];
         let human = format_human_exhaustion_refusal(
             &scope,
-            &SelectionError::NoHealthyProfile {
-                per_profile_reasons: Default::default(),
-                per_profile_breakdowns: profiles.clone(),
-                earliest_reset_at_ms: Some(1100),
-                time_until_earliest_reset_ms: Some(1000),
-            },
+            &SelectionError::from_breakdowns(profiles.clone(), Some(1100), 100),
         );
         let agent = format_exhaustion_notice(&Event::AllAccountsExhausted {
             event_id: AccountRouterHookEventId::new_v7(2, [2; 10]),
@@ -175,4 +165,97 @@ fn only_the_human_refusal_offers_a_paid_credit_command() {
             String::from(id)
         )));
     }
+}
+
+#[test]
+fn only_nonempty_allowance_failures_describe_an_exhausted_pool() {
+    use ProfileIneligibilityReason as R;
+    let id = |seed| AccountProfileId::new_v7(1, [seed; 10]);
+    let scope = ExhaustionScope {
+        machine_id: String::from(id(3)).parse().unwrap(),
+        owner_person_id: String::from(id(4)).parse().unwrap(),
+        harness: AccountHarnessKind::Claude,
+    };
+    let row = |seed, reason| ProfileExhaustionBreakdown {
+        profile_id: id(seed),
+        label: format!("profile-{seed}").try_into().unwrap(),
+        owner_person_id: scope.owner_person_id.clone(),
+        auth_method: HarnessAuthMethod::OAuth,
+        credit_policy: CreditUsagePolicy::Disallow,
+        credits_summary: CreditsSummary::None,
+        credits_blocked_by_policy: reason == R::CreditsBlockedByPolicy,
+        weekly_quota_floor_bps: None,
+        reason,
+        load: Default::default(),
+        windows: vec![],
+    };
+    let excluded = [
+        R::Disabled,
+        R::Draining,
+        R::Retired,
+        R::OwnerMismatch,
+        R::HarnessMismatch,
+    ];
+    let unavailable = [
+        R::SignedOut,
+        R::PrincipalMismatch,
+        R::ReauthRequired,
+        R::AuthUnavailable,
+        R::QuotaUnavailable,
+        R::RuntimeUnhealthy,
+    ];
+    let allowance = [
+        R::OrdinaryUsageDisallowed,
+        R::SpendControlReached,
+        R::RateLimitReached,
+        R::BucketExhausted,
+        R::CooldownActive,
+        R::BelowWeeklyQuotaFloor,
+        R::CreditsBlockedByPolicy,
+    ];
+    for reason in excluded.into_iter().chain(unavailable).chain(allowance) {
+        let pinned = switchboard_account_machines::PinnedProfileError {
+            profile_id: id(1),
+            reason,
+        };
+        let message = pinned.to_string();
+        assert!(message.contains(&format!("{reason:?}")));
+        assert_eq!(
+            message.starts_with("Pinned account exhausted"),
+            allowance.contains(&reason)
+        );
+        for sibling in [false, true] {
+            let mut rows = vec![row(1, reason)];
+            if sibling {
+                rows.push(row(2, R::RateLimitReached));
+            }
+            let error = SelectionError::from_breakdowns(rows, None, 0);
+            let exhausted = allowance.contains(&reason) || (sibling && excluded.contains(&reason));
+            if let SelectionError::Exhausted(pool) = &error {
+                assert_eq!(
+                    pool.blocked_accounts().count(),
+                    usize::from(sibling) + usize::from(allowance.contains(&reason))
+                );
+            }
+            let text = format_human_exhaustion_refusal(&scope, &error);
+            assert_eq!(
+                matches!(error, SelectionError::Exhausted(_)),
+                exhausted,
+                "{reason:?}"
+            );
+            assert_eq!(text.contains("All accounts exhausted"), exhausted);
+            assert_eq!(text.starts_with("No account can be used now"), !exhausted);
+            if !exhausted {
+                assert!(text.contains(&format!("{reason:?}")));
+            }
+        }
+    }
+    assert!(matches!(
+        SelectionError::from_breakdowns(vec![], None, 0),
+        SelectionError::NoneAvailable(_)
+    ));
+    assert_eq!(
+        format_human_exhaustion_refusal(&scope, &SelectionError::Busy),
+        "This account is being updated. Try again in a moment."
+    );
 }

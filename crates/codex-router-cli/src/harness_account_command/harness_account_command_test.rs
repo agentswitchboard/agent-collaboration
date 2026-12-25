@@ -382,6 +382,15 @@ async fn sync_profile_compiles_local_files_for_each_primary_harness_and_defers_p
                 && human.contains("discovery unchecked")
         );
         assert_eq!(store.load_profile(profile_id).await.unwrap(), Some(profile));
+        let workspace = "019f0000-0000-7000-8000-000000000012";
+        let folder = root.join("workspace-plugins").join(workspace);
+        fs::create_dir_all(&folder).unwrap();
+        let manifest = folder.join("manifest.json");
+        fs::write(&manifest, "{}").unwrap();
+        let failed = invoke(root, &command).await.unwrap_err();
+        assert!(failed.to_string().contains(workspace));
+        fs::remove_file(manifest).unwrap();
+        fs::remove_dir(folder).unwrap();
     }
 }
 

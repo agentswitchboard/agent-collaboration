@@ -293,3 +293,28 @@ async fn persisted_weekly_floor_changes_new_session_selection() {
         .unwrap();
     assert_eq!(selected, first.profile_id);
 }
+
+#[tokio::test]
+async fn a_stopped_admission_refuses_exhaustion_delivery_without_writing() {
+    let fixture = Fixture::new().await;
+    let sender = fixture.record("sending", None).await;
+    let parent = fixture.record("parent", None).await;
+    let admission = Arc::new(Observations::default());
+    let transport = Arc::new(Observations::default());
+    let delivery = MessageUnitExhaustionDelivery::new(admission.clone(), transport.clone());
+    let notice = RenderedExhaustionNotice {
+        episode_id: ExhaustionEpisodeId::new_v7(2, [1; 10]),
+        observed_at_ms: 2,
+        scope: fixture.scope.clone(),
+        earliest_reset_at_ms: None,
+        time_until_earliest_reset_ms: None,
+        summary_text: "account allowance".to_owned(),
+    };
+    delivery.deliver(&sender, &parent, &notice).await.unwrap();
+    drop(admission);
+    assert_eq!(
+        delivery.deliver(&sender, &parent, &notice).await,
+        Err(AdapterPortError::Unavailable)
+    );
+    assert_eq!(transport.writes.lock().unwrap().len(), 1);
+}

@@ -1,7 +1,6 @@
 use super::*;
 use serde_json::json;
 
-#[expect(clippy::expect_used, reason = "a malformed fixture must stop the test")]
 fn sample() -> MachineHarnessSnapshotWire {
     let id = "019ac19f-aa00-7000-8000-0000000000aa";
     serde_json::from_value(json!({

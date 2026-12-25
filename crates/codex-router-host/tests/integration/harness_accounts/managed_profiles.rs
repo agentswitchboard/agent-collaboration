@@ -233,12 +233,7 @@ async fn cursor_pins_restore_and_parser_driven_exhaustion_reaches_the_delegate_p
             .select_and_pin_cursor_session(&request, &retry, None)
             .await,
         Err(codex_router_host::HarnessAccountsError::Controller(
-            ControllerError::Selection(SelectionError::NoHealthyProfile {
-                earliest_reset_at_ms: Some(61_100),
-                time_until_earliest_reset_ms: Some(1),
-                ..
-            })
-        ))
+            ControllerError::Selection(SelectionError::Exhausted(pool)))) if pool.details().earliest_reset_at_ms == Some(61_100) && pool.details().time_until_earliest_reset_ms == Some(1)
     ));
     assert_eq!(f.pins.pinned_profile(&retry).await.unwrap(), None);
     assert_eq!(observed.events.lock().unwrap().len(), 2);

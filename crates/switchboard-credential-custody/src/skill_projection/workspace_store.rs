@@ -91,31 +91,31 @@ pub struct ProfileSync<T> {
     pub workspaces: WorkspaceResults,
 }
 
-impl<T> ProfileSync<T> {
-    pub fn into_ready_home(self) -> Result<T, Error> {
-        for result in self.workspaces.into_values() {
-            result?;
-        }
-        Ok(self.home)
-    }
-}
-
 pub fn project_workspaces(
     root: &Path,
     mut write: impl FnMut(SyncedWorkspace) -> Result<ProjectionReport, Error>,
 ) -> Result<WorkspaceResults, Error> {
-    let mut reports = WorkspaceResults::new();
-    for (id, entry) in read_workspaces(root)? {
-        let result = entry.and_then(|workspace| {
-            verify_workspace_skill_bundle(&workspace.bundle)?;
-            write(workspace)
-        });
-        reports.insert(id, result);
-    }
-    Ok(reports)
+    Ok(verified_workspaces(root)?
+        .into_iter()
+        .map(|(id, entry)| (id, entry.and_then(&mut write)))
+        .collect())
 }
 
-type WorkspaceRead = (WorkspaceId, Result<SyncedWorkspace, Error>);
+/// Retain the identity of a damaged copy so readers can process its siblings.
+pub fn verified_workspaces(root: &Path) -> Result<Vec<WorkspaceRead>, Error> {
+    Ok(read_workspaces(root)?
+        .into_iter()
+        .map(|(id, entry)| {
+            let verified = entry.and_then(|workspace| {
+                verify_workspace_skill_bundle(&workspace.bundle)?;
+                Ok(workspace)
+            });
+            (id, verified)
+        })
+        .collect())
+}
+
+pub type WorkspaceRead = (WorkspaceId, Result<SyncedWorkspace, Error>);
 fn read_workspaces(router_root: &Path) -> Result<Vec<WorkspaceRead>, Error> {
     let root = std::path::absolute(router_root)?.join(STORE);
     if !root.try_exists()? {

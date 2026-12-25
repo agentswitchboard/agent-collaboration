@@ -51,7 +51,7 @@ fn notice_request_id(
 }
 
 pub struct MessageUnitExhaustionDelivery {
-    admission: Arc<dyn MessageCallerAdmission>,
+    admission: Weak<dyn MessageCallerAdmission>,
     messages: Arc<dyn MessageUnitPort>,
 }
 impl MessageUnitExhaustionDelivery {
@@ -60,7 +60,7 @@ impl MessageUnitExhaustionDelivery {
         messages: Arc<dyn MessageUnitPort>,
     ) -> Self {
         Self {
-            admission,
+            admission: Arc::downgrade(&admission),
             messages,
         }
     }
@@ -72,6 +72,10 @@ impl MessageUnitExhaustionDelivery {
     ) -> Result<(), Error> {
         let caller = self
             .admission
+            .upgrade().ok_or_else(|| {
+                tracing::warn!(harness=?notice.scope.harness, machine=notice.scope.machine_id.as_str(), "Cannot deliver account notice after message admission stopped");
+                Error::Unavailable
+            })?
             .admit(Some(sender.session_id.clone()))
             .await
             .map_err(|_| Error::Unavailable)?;

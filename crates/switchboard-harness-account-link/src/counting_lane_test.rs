@@ -32,11 +32,13 @@ pub(super) struct Input {
 impl Probe {
     pub(super) fn project(&self, profile: AccountProfile) -> Result<WorkspaceResults, Failure> {
         self.syncs.fetch_add(1, Ordering::SeqCst);
-        let root = self.projection_root.lock().expect("projection root");
+        let root = self.projection_root.lock().map_err(|_| Failure::Sync)?;
         let Some(root) = root.as_ref() else {
             return Ok(WorkspaceResults::new());
         };
-        assert_eq!(profile.harness, AccountHarnessKind::Codex);
+        if profile.harness != AccountHarnessKind::Codex {
+            return Err(Failure::UnsupportedHarness);
+        }
         project_workspaces(root, |workspace| {
             sync_codex_skills(&root.join("skills"), &workspace)
         })

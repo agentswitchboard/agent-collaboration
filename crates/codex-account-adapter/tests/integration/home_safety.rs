@@ -29,7 +29,7 @@ async fn managed_removal_respects_lock_and_preserves_sibling() {
     ));
     assert!(matches!(
         homes.lock_directory(&first).await,
-        Err(AdapterPortError::Unavailable)
+        Err(AdapterPortError::Busy)
     ));
     assert!(matches!(
         homes.remove_profile_home(&first),

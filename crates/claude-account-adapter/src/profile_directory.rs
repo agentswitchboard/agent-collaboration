@@ -33,6 +33,7 @@ pub struct ClaudeProfileHome {
 
 #[derive(Debug, Clone)]
 pub struct ClaudeHomeManager {
+    pub(crate) locks: switchboard_credential_custody::ProfileLocks,
     router_root: PathBuf,
     default_claude_home: PathBuf,
 }
@@ -148,6 +149,7 @@ impl ClaudeHomeManager {
                     .nfc()
                     .collect::<String>(),
             ),
+            locks: Default::default(),
             default_claude_home,
         };
         manager.check_default_overlap()?;
@@ -222,9 +224,7 @@ impl ClaudeHomeManager {
         &self,
         profile: &AccountProfile,
     ) -> Result<ClaudeProfileHome, Error> {
-        self.sync_profile(profile)?
-            .into_ready_home()
-            .map_err(|_| Error::DoorUnavailable)
+        Ok(self.sync_profile(profile)?.home)
     }
 
     /// Explicit sync and automatic worker preparation share one locked update.
@@ -308,19 +308,23 @@ impl ClaudeHomeManager {
         switchboard_credential_custody::skill_projection::ProfileSync<ClaudeProfileHome>,
         Error,
     > {
-        switchboard_account_contracts::retry_profile_lock(
-            || async {
-                let homes = self.clone();
-                let request = profile.clone();
-                tokio::task::spawn_blocking(move || homes.sync_profile(&request))
-                    .await
-                    .map_err(|_| Error::DoorUnavailable)?
-            },
-            |error| matches!(error, Error::DirectoryLockBusy),
-            || clock.utc_now().timestamp_millis(),
-            |delay| clock.sleep_for(delay),
-        )
-        .await
+        self.locks
+            .acquire(
+                profile.profile_id,
+                || async {
+                    let homes = self.clone();
+                    let request = profile.clone();
+                    tokio::task::spawn_blocking(move || homes.sync_profile(&request))
+                        .await
+                        .map_err(|_| Error::DoorUnavailable)?
+                },
+                |error| matches!(error, Error::DirectoryLockBusy),
+                Error::DirectoryLockBusy,
+                || clock.utc_now().timestamp_millis(),
+                |delay| clock.sleep_for(delay),
+            )
+            .await
+            .map(|(result, _guard)| result)
     }
 }
 

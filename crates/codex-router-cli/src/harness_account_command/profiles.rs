@@ -89,7 +89,13 @@ impl Accounts {
             created_at_ms: now,
             updated_at_ms: now,
         };
-        self.sync_profile(&profile).await?;
+        codex_router_host::HarnessDefaultHomes::beside_codex_home(&self.default_home)?
+            .prepare_profile_home(
+                std::path::absolute(&self.root)?,
+                &profile,
+                self.clock.clone(),
+            )
+            .await?;
         self.store.save_profile(&profile).await?;
         self.harness_profile(harness, profile.profile_id).await
     }

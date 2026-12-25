@@ -272,23 +272,23 @@ fn all_candidates_receive_reasons_and_pins_enforce_their_own_fences() {
                 pool.push(c);
             }
             pool.rotate_left(case.draw(gs::integers::<usize>().max_value(17)));
-            let SelectionError::NoHealthyProfile {
+            let SelectionDetails {
                 per_profile_reasons,
                 per_profile_breakdowns,
                 earliest_reset_at_ms,
                 time_until_earliest_reset_ms,
-            } = select(&pool, now).unwrap_err();
+            } = select(&pool, now).unwrap_err().details().unwrap().clone();
             assert_eq!(per_profile_reasons, expected);
             assert_eq!(per_profile_breakdowns.len(), pool.len());
             assert_eq!(earliest_reset_at_ms, Some(now + 1));
             assert_eq!(time_until_earliest_reset_ms, Some(1));
             // Without the cooling profile the weekly floor clears first.
             pool.retain(|profile| profile.cooldown_until_ms.is_none());
-            let SelectionError::NoHealthyProfile {
+            let SelectionDetails {
                 earliest_reset_at_ms,
                 time_until_earliest_reset_ms,
                 ..
-            } = select(&pool, now).unwrap_err();
+            } = select(&pool, now).unwrap_err().details().unwrap().clone();
             assert_eq!(earliest_reset_at_ms, Some(now + 25));
             assert_eq!(time_until_earliest_reset_ms, Some(25));
             for label in labels {
@@ -394,7 +394,7 @@ fn reset_time_excludes_foreign_and_closed_profiles_but_keeps_their_reasons() {
     pool[2].admin_status = ProfileAdminStatus::Disabled;
     pool[3].admin_status = ProfileAdminStatus::Retired;
     for (count, expected) in [(5, Some(200)), (4, None)] {
-        let SelectionError::NoHealthyProfile {
+        let SelectionDetails {
             per_profile_reasons,
             earliest_reset_at_ms,
             time_until_earliest_reset_ms,
@@ -407,7 +407,10 @@ fn reset_time_excludes_foreign_and_closed_profiles_but_keeps_their_reasons() {
             None,
             &mut WeightedDeficitSelector::default(),
         )
-        .unwrap_err();
+        .unwrap_err()
+        .details()
+        .unwrap()
+        .clone();
         assert_eq!(per_profile_reasons.len(), count);
         for (profile, reason) in pool[..count].iter().zip([
             Reason::HarnessMismatch,
@@ -562,7 +565,7 @@ fn last_profile_block_at_500_outlasts_short_window_at_300() {
 fn pool_recovers_at_500_even_when_second_profile_waits_until_900() {
     let owner = person(1);
     let pool = [floor_blocked(&owner, 1, 500), floor_blocked(&owner, 2, 900)];
-    let SelectionError::NoHealthyProfile {
+    let SelectionDetails {
         earliest_reset_at_ms,
         time_until_earliest_reset_ms,
         ..
@@ -574,7 +577,10 @@ fn pool_recovers_at_500_even_when_second_profile_waits_until_900() {
         None,
         &mut WeightedDeficitSelector::default(),
     )
-    .unwrap_err();
+    .unwrap_err()
+    .details()
+    .unwrap()
+    .clone();
     assert_eq!(
         (earliest_reset_at_ms, time_until_earliest_reset_ms),
         (Some(500), Some(400))

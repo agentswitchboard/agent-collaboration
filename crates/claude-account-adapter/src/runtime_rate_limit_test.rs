@@ -300,14 +300,10 @@ mod selection {
     }
 
     fn refusal(result: Result<AccountProfileId, SelectionError>, id: AccountProfileId) -> Reason {
-        let Err(SelectionError::NoHealthyProfile {
-            per_profile_reasons,
-            ..
-        }) = result
-        else {
+        let Err(error) = result else {
             panic!("expected a refusal, got {result:?}")
         };
-        per_profile_reasons[&id]
+        error.details().unwrap().per_profile_reasons[&id]
     }
 
     #[test]

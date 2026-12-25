@@ -132,6 +132,7 @@ pub(super) async fn start_message_services(
     startup: Option<HostMessageStartup>,
     clock: Arc<dyn RuntimeClock>,
     inventories: HostMessageInventory,
+    tasks: &mut tokio::task::JoinSet<io::Result<()>>,
 ) -> io::Result<HostMessageServices> {
     use crate::recipient_session_inventory::{
         AdmittedInteractiveSessionInventory, AntigravityCliSessionInventory,
@@ -290,6 +291,7 @@ pub(super) async fn start_message_services(
             clock.clone(),
             inventories.provider_hub.as_ref(),
             inventories.shutdown.clone(),
+            tasks,
         )
         .await?
     } else {

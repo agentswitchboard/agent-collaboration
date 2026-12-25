@@ -612,7 +612,7 @@ fn errors_spend_only_the_addressed_ceremony() {
 #[test]
 fn single_flight_purge_and_cancel_follow_caller_time() {
     let key = Arc::new(identity());
-    let mut opener = OnboardingEnvelopeOpener::new(key.clone());
+    let mut opener = OnboardingEnvelopeOpener::new(key);
     let method = OnboardingMethod::NativeApiKey;
     opener
         .begin_ceremony(ceremony(1), machine(), Claude, method, None, 5, 0)
@@ -643,7 +643,7 @@ fn wire_decoding_and_pending_memory_are_bounded() {
         assert!(decode_bounded(bad, 4).is_err(), "{bad}");
     }
     let key = Arc::new(identity());
-    let mut opener = OnboardingEnvelopeOpener::new(key.clone());
+    let mut opener = OnboardingEnvelopeOpener::new(key);
     let method = OnboardingMethod::SetupToken;
     for expiry in [-1, 0, MAX_SAFE_JS_INTEGER + 1] {
         assert!(matches!(

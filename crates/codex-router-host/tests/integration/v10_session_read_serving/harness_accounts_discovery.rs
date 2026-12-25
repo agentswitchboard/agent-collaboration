@@ -186,8 +186,8 @@ async fn commands_sent_before_account_placement_appear_in_the_next_snapshot() {
         }
         assert!(i < 499, "bootstrap projection was never published");
     }
-    super::super::live_session::create_live_session(&stack, "019f0000-0000-7000-8000-00000000df01")
-        .await;
+    let operation = "019f0000-0000-7000-8000-00000000df01";
+    let target = super::super::live_session::create_live_session(&stack, operation).await;
     let mut matched = false;
     for i in 0..500 {
         if i % 25 == 0 {
@@ -211,6 +211,42 @@ async fn commands_sent_before_account_placement_appear_in_the_next_snapshot() {
         matched,
         "early command list did not reach the registered workspace"
     );
-    stack.stop().await;
+    let path = stack.collaboration.join("provider-operations.sqlite");
+    let operation =
+        collaboration_protocol::OperationId::try_from(operation.to_owned()).expect("operation");
+    let records = || async {
+        let mut db = switchboard_session_store::ProviderOperationStore::open(&path)
+            .await
+            .expect("reopen provider database");
+        let create = db
+            .inspect(&operation)
+            .await
+            .expect("inspect")
+            .expect("saved create");
+        let session = db
+            .session_record(&target)
+            .await
+            .expect("session")
+            .expect("saved session");
+        let registration = db
+            .provider_registration_state(&target)
+            .await
+            .expect("registration")
+            .expect("saved registration");
+        let pin = db
+            .account_profile_pin(&target)
+            .await
+            .expect("pin")
+            .expect("saved account pin");
+        db.close().await.expect("close reader");
+        (create, session, registration, pin)
+    };
+    let before = records().await;
+    let stopped = stack.runtime.take().expect("running Host").shutdown().await;
+    // Read back even on a failed stop so ownership and data loss are distinct failures.
+    let after = records().await;
+    assert_eq!(before, after, "managed session records changed on shutdown");
+    eprintln!("create, session, registration and account pin survived shutdown");
+    stopped.expect("runtime stops");
     stack.central.close().await.expect("stop Central");
 }

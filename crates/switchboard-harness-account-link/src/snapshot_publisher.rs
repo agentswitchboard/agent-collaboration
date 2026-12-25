@@ -1,190 +1,27 @@
 use crate::{
     Failure, PoolRequest,
-    reports::{Delivery, backoff, retry_on_link},
-    service::Service,
+    reports::{backoff, retry_on_link},
+    service::{Delivery, Service},
     wire_mapping::{self, ALL, text},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use central_link_protocol::{harness_accounts_mac_rpc::*, person_link_rpc::*};
-use router_clock::ClockInstant;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-    time::Duration,
+use central_link_protocol::{
+    harness_accounts_mac_rpc::{
+        PublishMachineHarnessSnapshot, PublishMachineHarnessSnapshotRefusal,
+        PublishMachineHarnessSnapshotReply, PublishMachineHarnessSnapshotRpc,
+        RegisterMachineHandoffKey, RegisterMachineHandoffKeyRefusal,
+        RegisterMachineHandoffKeyReply, RegisterMachineHandoffKeyRpc,
+    },
+    person_link_rpc::{
+        MachineHandoffPublicKeyWire, MachineHarnessSnapshotWire, harness_snapshot_fits,
+    },
 };
+
+use std::sync::Arc;
 use switchboard_account_contracts::{AccountHarnessKind, CeremonyId, ExhaustionScope};
 use switchboard_message_system::harness_accounts::AccountRegistration;
 
-const CHECK_INTERVAL: Duration = Duration::from_secs(300);
-const COALESCE: Duration = Duration::from_secs(2);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Trigger {
-    Registration,
-    Change,
-    Check,
-    Retry,
-}
-
-/// The socket is temporary. Only a change of target invalidates its accepted rows.
-#[derive(Default)]
-struct Publisher {
-    target: Option<HarnessMachineTarget>,
-    accepted: BTreeMap<AccountHarnessKind, MachineHarnessSnapshotWire>,
-    usage_after: BTreeMap<AccountHarnessKind, ClockInstant>,
-    check: Option<ClockInstant>,
-    checking: bool,
-    change: Option<ClockInstant>,
-    resets: BTreeMap<AccountHarnessKind, ClockInstant>,
-    retry: Option<ClockInstant>,
-    failures: u32,
-    pending: BTreeSet<AccountHarnessKind>,
-    warned: BTreeSet<AccountHarnessKind>,
-}
-
-impl Publisher {
-    fn register(&mut self, target: &HarnessMachineTarget, now: ClockInstant) {
-        if self.target.is_none() || self.checking || self.resets.values().any(|at| *at <= now) {
-            self.arm(now);
-        }
-        self.checking = false;
-        if self.target.as_ref() != Some(target) {
-            self.target = Some(target.clone());
-            self.accepted.clear();
-            self.usage_after.clear();
-            self.resets.clear();
-            self.pending.clear();
-        }
-        self.retry = None;
-        self.failures = 0;
-        self.change = None;
-    }
-
-    fn arm(&mut self, at: ClockInstant) {
-        self.check = Some(self.check.map_or(at, |due| due.min(at)));
-    }
-
-    fn observe_reset(
-        &mut self,
-        kind: AccountHarnessKind,
-        snapshot: &MachineHarnessSnapshotWire,
-        service: &Service,
-    ) {
-        self.resets.remove(&kind);
-        let pool = &snapshot.exhaustion;
-        if pool.usable_count == 0
-            && pool.blocked_count > 0
-            && let Some(reset) = pool.earliest_reset_at_ms
-        {
-            let left = reset.0.saturating_sub(service.now());
-            if left > 0 {
-                self.resets.insert(
-                    kind,
-                    service.clock.monotonic_now() + Duration::from_millis(left.unsigned_abs()),
-                );
-            }
-        }
-    }
-
-    async fn next(&mut self, service: &Service) -> Trigger {
-        loop {
-            let now = service.clock.monotonic_now();
-            // A refresh may be waiting on provider I/O. Keep processing
-            // events and retries, but never start a second refresh over it.
-            let (check, reset) = if self.checking {
-                (None, None)
-            } else {
-                (self.check, self.resets.values().copied().min())
-            };
-            let due = |at: Option<ClockInstant>| at.is_some_and(|at| at <= now);
-            if due(check) || due(reset) {
-                if due(check) {
-                    self.check = None;
-                }
-                self.resets.retain(|_, at| *at > now);
-                self.checking = true;
-                return Trigger::Check;
-            }
-            if due(self.change) {
-                self.change = None;
-                return Trigger::Change;
-            }
-            if due(self.retry) {
-                self.retry = None;
-                return Trigger::Retry;
-            }
-            let deadline = [check, reset, self.change, self.retry]
-                .into_iter()
-                .flatten()
-                .min();
-            tokio::select! {
-                () = service.wake.notified() => {
-                    let now = service.clock.monotonic_now();
-                    self.change.get_or_insert(now + COALESCE);
-                    self.arm(now + CHECK_INTERVAL);
-                }
-                () = async {
-                    match deadline {
-                        Some(at) => service.clock.sleep_until(at).await,
-                        None => std::future::pending().await,
-                    }
-                } => {}
-            }
-        }
-    }
-
-    fn should_publish(
-        &mut self,
-        kind: AccountHarnessKind,
-        candidate: &MachineHarnessSnapshotWire,
-        trigger: Trigger,
-        now: ClockInstant,
-    ) -> bool {
-        let Some(old) = self.accepted.get(&kind) else {
-            return true;
-        };
-        if wire_mapping::state_changed(old, candidate) {
-            return true;
-        }
-        if !wire_mapping::usage_changed(old, candidate) {
-            return false;
-        }
-        if self.pending.contains(&kind) {
-            return true;
-        }
-        // A reconnect must not pull a pending usage check forward.
-        if matches!(trigger, Trigger::Change | Trigger::Retry)
-            || (trigger == Trigger::Registration && self.check.is_some())
-        {
-            return false;
-        }
-        if let Some(&after) = self.usage_after.get(&kind)
-            && now < after
-        {
-            self.arm(after);
-            return false;
-        }
-        true
-    }
-
-    fn accept(
-        &mut self,
-        kind: AccountHarnessKind,
-        candidate: MachineHarnessSnapshotWire,
-        now: ClockInstant,
-    ) {
-        if self
-            .accepted
-            .get(&kind)
-            .is_some_and(|previous| !wire_mapping::state_changed(previous, &candidate))
-        {
-            self.usage_after.insert(kind, now + CHECK_INTERVAL);
-        }
-        self.accepted.insert(kind, candidate);
-        self.pending.remove(&kind);
-    }
-}
-
+use crate::publisher_state::{CHECK_INTERVAL, Publisher, Trigger};
 impl Service {
     fn public_key(
         &self,
@@ -276,7 +113,7 @@ impl Service {
                 tracing::warn!(?kind, "omitted oversized skill discovery");
             }
         }
-        publisher.observe_reset(kind, &snapshot, self);
+        publisher.observe_reset(kind, &snapshot, self.clock.as_ref());
         if !publisher.should_publish(kind, &snapshot, trigger, self.clock.monotonic_now()) {
             publisher.pending.remove(&kind);
             return Some(false);
@@ -364,7 +201,7 @@ impl Service {
             let mut sample = loop {
                 tokio::select! {
                     sample = &mut refresh => break sample,
-                    trigger = publisher.next(self) => {
+                    trigger = publisher.next(self.clock.as_ref(), &self.wake) => {
                         self.publish_cached(link, publisher, trigger, key).await?;
                         interrupted = true;
                     }
@@ -396,7 +233,7 @@ impl Service {
             .await?;
         self.ready.send_replace(Some(link.clone()));
         loop {
-            match publisher.next(self).await {
+            match publisher.next(self.clock.as_ref(), &self.wake).await {
                 Trigger::Check => self.check_quota(&link, publisher, key.as_ref()).await?,
                 trigger => {
                     self.publish_cached(&link, publisher, trigger, key.as_ref())

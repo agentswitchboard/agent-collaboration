@@ -44,12 +44,12 @@ impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
         }
     }
 
-    async fn prepare(&self, profile: &AccountProfile) -> Result<ProfileHomeSpec, Error> {
-        let homes = self.homes.clone();
-        let profile = profile.clone();
-        tokio::task::spawn_blocking(move || homes.prepare_profile_home(&profile))
-            .await
-            .map_err(|_| Error::TransportUnavailable)?
+    pub async fn prepare(&self, profile: &AccountProfile) -> Result<ProfileHomeSpec, Error> {
+        Ok(self
+            .homes
+            .sync_profile_with_retry(profile, self.clock.as_ref())
+            .await?
+            .home)
     }
 
     /// The native app-server writes the profile's auth.json. Acknowledgement alone

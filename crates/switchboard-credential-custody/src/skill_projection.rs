@@ -17,7 +17,7 @@ use switchboard_account_contracts::{
 };
 pub use workspace_store::{
     ProfileSync, SyncedWorkspace, WorkspaceResults, project_workspaces, sync_workspace_bundle,
-    synced_workspaces, workspace_plugin_paths,
+    synced_workspaces, verified_workspaces, workspace_plugin_paths,
 };
 
 const MANAGED: &str = "switchboard.managed";

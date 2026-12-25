@@ -203,7 +203,9 @@ impl Journey {
                     state: OnboardingCeremonyStateWire::PendingChallenge,
                     ..
                 } => {}
-                _ => panic!("challenge unavailable for {harness} {method}"),
+                MachineOnboardingReply::Refused { .. } | MachineOnboardingReply::Status { .. } => {
+                    panic!("challenge unavailable for {harness} {method}")
+                }
             }
             if n % 20 == 19 {
                 self.central

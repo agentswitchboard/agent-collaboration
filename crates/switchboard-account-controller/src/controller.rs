@@ -213,7 +213,10 @@ impl<
         ) {
             None
         } else {
-            self.adapters.runtime_status(&profile).await.ok()
+            match self.adapters.runtime_status(&profile).await {
+                Err(AdapterPortError::Busy) => return Err(SelectionError::Busy.into()),
+                status => status.ok(),
+            }
         };
         let runtime = runtime.unwrap_or(RuntimeStatus {
             principal: PrincipalHealth::Unavailable,
@@ -237,6 +240,7 @@ impl<
             None => match self.adapters.initial_quota(&profile).await {
                 Err(AdapterPortError::NotSupported) => (None, false),
                 Err(AdapterPortError::Unavailable) => (None, true),
+                Err(AdapterPortError::Busy) => return Err(SelectionError::Busy.into()),
                 Ok(quota) => {
                     let (initial, _) = AccountHealthAndSelectionMachine::observe(
                         &AccountHealth::default(),
@@ -444,14 +448,26 @@ impl<
     }
 
     /// Choose and reserve a healthy profile. Selection and reservation share one
-    /// critical section; no I/O holds the lock. An empty pool reports exhaustion.
+    /// critical section. No I/O holds the lock.
     async fn select_reserved(
         &self,
         request: &PoolRequest<'_>,
         is_load_bearing: bool,
     ) -> Result<Selected, ControllerError> {
+        let mut pool = Vec::new();
+        let mut busy = false;
+        let profiles = self.store.list_profiles(request.scope.harness).await?;
+        for profile in profiles.into_iter().filter(|p| request.allows(p)) {
+            if profile.admin_status == ProfileAdminStatus::Draining {
+                continue;
+            }
+            match self.candidate(profile, self.now()).await {
+                Ok(candidate) => pool.push(candidate),
+                Err(ControllerError::Selection(SelectionError::Busy)) => busy = true,
+                Err(error) => return Err(error),
+            }
+        }
         let now = self.now();
-        let mut pool = self.pool(request, now).await?;
         let selected = {
             let mut balancer = self.lock()?;
             Self::sample_load(&balancer, &mut pool, now);
@@ -489,6 +505,7 @@ impl<
                 pool,
                 now,
             }),
+            Err(_) if busy => Err(SelectionError::Busy.into()),
             Err(error) => {
                 // A failed notice must preserve the selection refusal and its reset details.
                 let _ = self.exhausted(request, &pool, &error, now).await;
@@ -702,15 +719,15 @@ impl<
         error: &SelectionError,
         now: i64,
     ) -> Result<(), ControllerError> {
-        if pool.is_empty() {
+        let SelectionError::Exhausted(exhaustion) = error else {
             return Ok(());
-        }
-        let SelectionError::NoHealthyProfile {
+        };
+        let switchboard_account_machines::SelectionDetails {
             per_profile_breakdowns,
             earliest_reset_at_ms,
             time_until_earliest_reset_ms,
             ..
-        } = error;
+        } = exhaustion.details();
         let mut affected = BTreeSet::new();
         for session in request.active_sessions {
             if session.machine_id != request.scope.machine_id {
@@ -722,7 +739,7 @@ impl<
                 Err(ControllerError::Port(AdapterPortError::NotSupported)) => None,
                 Err(error) => return Err(error),
             };
-            if pin.is_some_and(|pin| pool.iter().any(|c| c.profile_id == pin)) {
+            if pin.is_some_and(|pin| exhaustion.blocked_accounts().any(|(id, _)| id == pin)) {
                 affected.insert(session.clone());
             }
         }
@@ -786,7 +803,7 @@ impl<
         }
         let healthy = pool.len() - reasons.len();
         if healthy == 0 && !pool.is_empty() {
-            let error = SelectionError::exhausted(
+            let error = SelectionError::from_candidates(
                 request.scope.harness,
                 pool,
                 reasons,

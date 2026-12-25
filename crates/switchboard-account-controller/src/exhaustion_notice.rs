@@ -119,12 +119,29 @@ fn details(
 }
 
 pub fn format_human_exhaustion_refusal(scope: &ExhaustionScope, error: &SelectionError) -> String {
-    let SelectionError::NoHealthyProfile {
+    let exhaustion = match error {
+        SelectionError::Busy => return error.to_string(),
+        SelectionError::NoneAvailable(details) => {
+            let mut text = error.to_string();
+            for row in &details.per_profile_breakdowns {
+                let _ = write!(
+                    text,
+                    "\nprofile_id={} label={:?} reason={:?}",
+                    String::from(row.profile_id),
+                    row.label.as_str(),
+                    row.reason
+                );
+            }
+            return text;
+        }
+        SelectionError::Exhausted(pool) => pool,
+    };
+    let switchboard_account_machines::SelectionDetails {
         per_profile_breakdowns,
         earliest_reset_at_ms,
         time_until_earliest_reset_ms,
         ..
-    } = error;
+    } = exhaustion.details();
     details(
         Audience::Human,
         scope,

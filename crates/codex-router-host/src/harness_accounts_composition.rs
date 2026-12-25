@@ -437,14 +437,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
                     && &p.owner_person_id == requester
             })
             .ok_or(ControllerError::OutsideScope)?;
-        let homes = self.homes.clone();
-        let (profile, home) = tokio::task::spawn_blocking(move || {
-            homes
-                .prepare_profile_home(&profile)
-                .map(|home| (profile, home))
-        })
-        .await
-        .map_err(|_| AdapterPortError::Unavailable)??;
+        let home = self.adapter.prepare(&profile).await?;
         let epoch = self.lifecycle.lock().await.bind_probed_door(&home)?;
         let spec = self
             .adapter

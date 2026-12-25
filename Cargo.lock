@@ -6638,6 +6638,7 @@ dependencies = [
  "switchboard-account-contracts",
  "tempfile",
  "thiserror 2.0.18",
+ "tokio",
  "tracing",
  "uuid",
  "workspace-ids",

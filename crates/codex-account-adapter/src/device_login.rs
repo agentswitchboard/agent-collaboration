@@ -19,6 +19,7 @@ pub struct CodexDeviceLogin {
     login_id: String,
     profile: AccountProfile,
     _guard: DirectoryLockGuard,
+    _local: tokio::sync::OwnedMutexGuard<()>,
     clock: Arc<dyn RuntimeClock>,
     lifetime: Duration,
 }
@@ -41,12 +42,7 @@ impl CodexDeviceLogin {
         if profile.auth_method != HarnessAuthMethod::OAuth {
             return Err(Error::UnsupportedAuthMethod);
         }
-        let (homes, profile, home, guard) = tokio::task::spawn_blocking(move || {
-            let (home, guard) = homes.prepare_locked_profile_home(&profile)?;
-            Ok::<_, Error>((homes, profile, home, guard))
-        })
-        .await
-        .map_err(|_| Error::TransportUnavailable)??;
+        let ((home, guard), local) = homes.lock_for_login(&profile, clock.as_ref()).await?;
         let connector = UnixSocketCodexConnector::new(clock.clone(), lifetime);
         let adapter = CodexAccountAdapter::new(
             homes,
@@ -98,6 +94,7 @@ impl CodexDeviceLogin {
                     login_id,
                     profile,
                     _guard: guard,
+                    _local: local,
                     clock,
                     lifetime,
                 },

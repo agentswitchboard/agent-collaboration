@@ -37,6 +37,7 @@ pub(super) async fn compose(
     clock: Arc<dyn RuntimeClock>,
     hub: Option<&Arc<ProviderSessionEventHub>>,
     shutdown: CancellationToken,
+    tasks: &mut tokio::task::JoinSet<io::Result<()>>,
 ) -> io::Result<Option<Arc<AccountLink>>> {
     let Some((runtime, owner)) = accounts else {
         return Ok(None);
@@ -97,7 +98,7 @@ pub(super) async fn compose(
         }
     });
     if let Some(hub) = hub {
-        install_commands(hub, runtime, Arc::downgrade(&link), shutdown)?;
+        install_commands(hub, runtime, Arc::downgrade(&link), shutdown, tasks)?;
     }
     Ok(Some(link))
 }

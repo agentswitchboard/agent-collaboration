@@ -1,15 +1,21 @@
 //! Mac side of the enrolled harness-account link.
+mod account_link;
+mod ceremony_state;
 mod discovery;
+mod discovery_state;
 mod extension_sync;
 mod onboarding;
+mod ports;
+mod projection_state;
+mod publisher_state;
 mod reports;
 mod service;
 mod snapshot_publisher;
 mod wire_mapping;
 
-pub use service::{
-    AccountEnrollment, AccountLink, Failure, ProfileSignIn, SignInPrompt, SignInResult,
-    SignInSession, Started,
+pub use account_link::AccountLink;
+pub use ports::{
+    AccountEnrollment, Failure, ProfileSignIn, SignInPrompt, SignInResult, SignInSession, Started,
 };
 pub use switchboard_account_contracts::OnboardingMethod;
 pub use switchboard_account_controller::PoolRequest;

@@ -1,5 +1,8 @@
 //! Match a Claude advertisement with its durable pin and workspace after create.
-use super::*;
+use super::{
+    AccountLink, Arc, CancellationToken, HarnessAccountsRuntime, Kind, ProviderRegistrationState,
+    ProviderSessionEventHub, SessionCommandListObserver, SessionPinStorePort, SessionRef, Weak, io,
+};
 use std::collections::VecDeque;
 use tokio::sync::mpsc;
 
@@ -70,6 +73,7 @@ pub(super) fn install_commands(
     runtime: Arc<HarnessAccountsRuntime>,
     link: Weak<AccountLink>,
     stop: CancellationToken,
+    tasks: &mut tokio::task::JoinSet<io::Result<()>>,
 ) -> io::Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     if !hub.install_command_list_observer(Arc::new(Commands(tx.clone()))) {
@@ -81,14 +85,13 @@ pub(super) fn install_commands(
             let _ = tx.send(Update::Settled(session.session_id.as_str().to_owned()));
         }))
         .map_err(|_| io::Error::other("duplicate create observer"))?;
-    tokio::spawn(async move {
+    tasks.spawn(async move {
         let mut pending = Unplaced::default();
-        loop {
-            let Some(event) =
-                (tokio::select! {biased;()=stop.cancelled()=>None,event=rx.recv()=>event})
-            else {
-                break;
-            };
+        while let Some(event) = tokio::select! {
+            biased;
+            () = stop.cancelled() => None,
+            event = rx.recv() => event,
+        } {
             let (id, names, settled) = match event {
                 Update::List(id, names) => {
                     pending.take(&id);
@@ -112,6 +115,7 @@ pub(super) fn install_commands(
                 }
             }
         }
+        Ok(())
     });
     Ok(())
 }

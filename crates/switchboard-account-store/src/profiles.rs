@@ -1,6 +1,6 @@
 use crate::{
     AccountStore,
-    rows::{ProfileRow, admin_tag, auth_method_tag, credit_policy_tag, harness_tag},
+    rows::{ProfileRow, admin_tag, auth_method_tag, changed, credit_policy_tag, harness_tag},
 };
 use Error::Unavailable;
 use switchboard_account_contracts::{
@@ -9,14 +9,6 @@ use switchboard_account_contracts::{
     ProfileAdminStatus, QuotaRunRateObservation as Observation, WeeklyQuotaFloorBps,
 };
 
-pub(super) fn changed(
-    result: Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error>,
-) -> Result<(), Error> {
-    match result {
-        Ok(row) if row.rows_affected() == 1 => Ok(()),
-        _ => Err(Unavailable),
-    }
-}
 fn validate_observation(
     obs: Observation,
     created_at: i64,

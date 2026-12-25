@@ -1,20 +1,11 @@
-use crate::{AccountStore, profiles::changed, rows::harness_tag};
+use crate::{
+    AccountStore, ProfileProjection,
+    rows::{changed, harness_tag},
+};
 use Error::Unavailable;
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfileId, AdapterPortError as Error, ProjectionId,
-    ProjectionReport, ProjectionState,
+    AccountHarnessKind, AdapterPortError as Error, ProjectionReport, ProjectionState,
 };
-use workspace_ids::WorkspaceId;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProfileProjection {
-    pub id: ProjectionId,
-    pub profile_id: AccountProfileId,
-    pub workspace_id: WorkspaceId,
-    pub report: ProjectionReport,
-    pub error_code: Option<String>,
-    pub updated_at_ms: i64,
-}
 
 const STATES: [(ProjectionState, &str); 5] = [
     (ProjectionState::Unprojected, "unprojected"),

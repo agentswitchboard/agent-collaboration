@@ -57,6 +57,7 @@ fn ensure_probe_link(link: &Path, target: &Path) -> Result<(), Error> {
 
 #[derive(Debug, Clone)]
 pub struct AntigravityHomeManager {
+    pub(crate) locks: switchboard_credential_custody::ProfileLocks,
     pub(crate) router_root: PathBuf,
     pub(crate) default_gemini_dir: PathBuf,
 }
@@ -155,6 +156,7 @@ impl AntigravityHomeManager {
         reject_relative_or_traversal(&default_gemini_dir)?;
         let manager = Self {
             router_root: router_root.to_owned(),
+            locks: Default::default(),
             default_gemini_dir,
         };
         manager.check_default_overlap()?;
@@ -289,19 +291,23 @@ impl AntigravityHomeManager {
         switchboard_credential_custody::skill_projection::ProfileSync<AntigravityProfileHome>,
         Error,
     > {
-        switchboard_account_contracts::retry_profile_lock(
-            || async {
-                let homes = self.clone();
-                let request = profile.clone();
-                tokio::task::spawn_blocking(move || homes.sync_profile(&request))
-                    .await
-                    .map_err(|_| Error::DoorUnavailable)?
-            },
-            |error| matches!(error, Error::DirectoryLockBusy),
-            || clock.now_ms(),
-            |delay| clock.sleep_for(delay),
-        )
-        .await
+        self.locks
+            .acquire(
+                profile.profile_id,
+                || async {
+                    let homes = self.clone();
+                    let request = profile.clone();
+                    tokio::task::spawn_blocking(move || homes.sync_profile(&request))
+                        .await
+                        .map_err(|_| Error::DoorUnavailable)?
+                },
+                |error| matches!(error, Error::DirectoryLockBusy),
+                Error::DirectoryLockBusy,
+                || clock.now_ms(),
+                |delay| clock.sleep_for(delay),
+            )
+            .await
+            .map(|(result, _guard)| result)
     }
 }
 

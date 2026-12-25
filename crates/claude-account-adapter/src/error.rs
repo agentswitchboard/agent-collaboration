@@ -13,7 +13,7 @@ pub enum ClaudeAdapterError {
     DefaultHomeProtected,
     #[error("invalid Claude profile directory: {reason}")]
     InvalidProfileDirectory { reason: &'static str },
-    #[error("Claude profile directory lock busy")]
+    #[error("This account is being updated. Try again in a moment.")]
     DirectoryLockBusy,
     #[error("a Claude profile serves only its owner")]
     OwnerMismatch,
@@ -65,13 +65,13 @@ impl From<ClaudeAdapterError> for AdapterPortError {
     fn from(error: ClaudeAdapterError) -> Self {
         use ClaudeAdapterError as E;
         match error {
+            E::DirectoryLockBusy => Self::Busy,
             E::WrongHarness
             | E::DefaultHomeProtected
             | E::OwnerMismatch
             | E::AuthMethodMismatch
             | E::BareFlagForbidden => Self::NotSupported,
             E::InvalidProfileDirectory { .. }
-            | E::DirectoryLockBusy
             | E::MalformedAuthStatus { .. }
             | E::MalformedUsage { .. }
             | E::ConfigDirectoryMismatch

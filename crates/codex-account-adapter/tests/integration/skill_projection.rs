@@ -406,6 +406,9 @@ fn hostile_skill_inputs_are_rejected_before_any_disk_effect() {
     eprintln!("cases={cases} {reach:?}");
 }
 
+#[path = "profile_contention.rs"]
+mod profile_contention;
+
 struct Clock(std::sync::Arc<router_clock::ManualClock>);
 impl antigravity_account_adapter::AntigravityClock for Clock {
     fn now_ms(&self) -> i64 {
@@ -682,7 +685,17 @@ fn a_bad_workspace_does_not_mask_sibling_sync_or_repair() {
                 fs::copy(&wrong, &manifest).unwrap();
             }
         }
-        assert!(homes.prepare_profile_home(&account).is_err());
+        homes.prepare_profile_home(&account).unwrap();
+        drop(homes.prepare_locked_profile_home(&account).unwrap());
+        assert!(
+            homes
+                .sync_profile(&account)
+                .unwrap()
+                .workspaces
+                .get(&a)
+                .unwrap()
+                .is_err()
+        );
         sync_workspace_bundle(&root, &a, &input).unwrap();
         homes.prepare_profile_home(&account).unwrap();
     }

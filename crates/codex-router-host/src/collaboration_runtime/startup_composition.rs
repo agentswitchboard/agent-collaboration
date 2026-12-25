@@ -622,6 +622,7 @@ impl CollaborationRuntime {
                 provider_delivery: provider_delivery_route.clone(),
                 shutdown: shutdown.clone(),
             },
+            &mut tasks,
         )
         .await?;
         let harness_accounts = if let Some(accounts) = startup_accounts {

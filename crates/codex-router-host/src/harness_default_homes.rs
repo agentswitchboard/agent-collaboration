@@ -37,33 +37,50 @@ impl HarnessDefaultHomes {
         self,
         root: PathBuf,
         profile: &AccountProfile,
-        _clock: Arc<dyn RuntimeClock>,
+        clock: Arc<dyn RuntimeClock>,
     ) -> Result<(), HarnessAccountsError> {
-        let profile = profile.clone();
-        tokio::task::spawn_blocking(move || {
-            match profile.harness {
-                AccountHarnessKind::Codex => {
-                    CodexHomeManager::for_router_root(&root, self.codex)?
-                        .prepare_profile_home(&profile)?;
-                }
-                AccountHarnessKind::Claude => {
-                    claude_account_adapter::prepare_profile_home(&root, self.claude, &profile)?;
-                }
-                AccountHarnessKind::Antigravity => {
-                    antigravity_account_adapter::prepare_profile_home(
-                        &root,
-                        self.gemini,
-                        &profile,
-                    )?;
-                }
-                AccountHarnessKind::Cursor | AccountHarnessKind::GrokBuild => {
-                    return Err(AdapterPortError::NotSupported.into());
-                }
+        self.sync_profile(root, profile, clock).await.map(drop)
+    }
+
+    /// Explicit sync returns individual workspace results to the command.
+    pub async fn sync_profile(
+        self,
+        root: PathBuf,
+        profile: &AccountProfile,
+        clock: Arc<dyn RuntimeClock>,
+    ) -> Result<
+        switchboard_credential_custody::skill_projection::WorkspaceResults,
+        HarnessAccountsError,
+    > {
+        Ok(match profile.harness {
+            AccountHarnessKind::Codex => {
+                CodexHomeManager::for_router_root(&root, self.codex)?
+                    .sync_profile_with_retry(profile, clock.as_ref())
+                    .await?
+                    .workspaces
             }
-            Ok(())
+            AccountHarnessKind::Claude => {
+                claude_account_adapter::ClaudeHomeManager::for_router_root(&root, self.claude)?
+                    .sync_profile_with_retry(profile, clock.as_ref())
+                    .await?
+                    .workspaces
+            }
+            AccountHarnessKind::Antigravity => {
+                antigravity_account_adapter::AntigravityHomeManager::for_router_root(
+                    &root,
+                    self.gemini,
+                )?
+                .sync_profile_with_retry(
+                    profile,
+                    &crate::harness_accounts_antigravity_compose::RuntimeClockPort(clock),
+                )
+                .await?
+                .workspaces
+            }
+            AccountHarnessKind::Cursor | AccountHarnessKind::GrokBuild => {
+                return Err(AdapterPortError::NotSupported.into());
+            }
         })
-        .await
-        .map_err(|_| AdapterPortError::Unavailable)?
     }
 }
 

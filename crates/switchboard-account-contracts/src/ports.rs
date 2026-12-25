@@ -7,6 +7,8 @@ use workspace_ids::SessionRef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AdapterPortError {
+    #[error("This account is being updated. Try again in a moment.")]
+    Busy,
     #[error("account operation unsupported")]
     NotSupported,
     #[error("account operation unavailable")]

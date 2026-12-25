@@ -163,7 +163,7 @@ async fn a_failed_claude_door_start_backs_the_profile_out_of_selection_until_its
         runtime
             .select_and_pin_claude_session(&req, &sessions[1], None)
             .await,
-        Err(HarnessAccountsError::Exhausted(_))
+        Err(HarnessAccountsError::SelectionRefused { ref reason, .. }) if matches!(reason.as_ref(), switchboard_account_controller::SelectionError::NoneAvailable(_))
     ));
     assert_eq!(f.pins.pinned_profile(&sessions[1]).await.unwrap(), None);
     f.clock.advance(Duration::from_secs(1)).unwrap();

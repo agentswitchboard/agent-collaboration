@@ -39,20 +39,99 @@ pub struct SelectionCandidate {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SelectionError {
-    #[error("no healthy profile")]
-    NoHealthyProfile {
-        per_profile_reasons: BTreeMap<AccountProfileId, Reason>,
-        per_profile_breakdowns: Vec<ProfileExhaustionBreakdown>,
-        earliest_reset_at_ms: Option<i64>,
-        time_until_earliest_reset_ms: Option<i64>,
-    },
+    #[error("All accounts exhausted")]
+    Exhausted(ExhaustedPool),
+    #[error("No account can be used now")]
+    NoneAvailable(SelectionDetails),
+    #[error("This account is being updated. Try again in a moment.")]
+    Busy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllowanceReason {
+    OrdinaryUsageDisallowed,
+    SpendControlReached,
+    RateLimitReached,
+    BucketExhausted,
+    CooldownActive,
+    BelowWeeklyQuotaFloor,
+    CreditsBlockedByPolicy,
+}
+
+impl TryFrom<Reason> for AllowanceReason {
+    type Error = Reason;
+    fn try_from(reason: Reason) -> Result<Self, Reason> {
+        Ok(match reason {
+            Reason::OrdinaryUsageDisallowed => Self::OrdinaryUsageDisallowed,
+            Reason::SpendControlReached => Self::SpendControlReached,
+            Reason::RateLimitReached => Self::RateLimitReached,
+            Reason::BucketExhausted => Self::BucketExhausted,
+            Reason::CooldownActive => Self::CooldownActive,
+            Reason::BelowWeeklyQuotaFloor => Self::BelowWeeklyQuotaFloor,
+            Reason::CreditsBlockedByPolicy => Self::CreditsBlockedByPolicy,
+            Reason::Disabled
+            | Reason::Draining
+            | Reason::Retired
+            | Reason::OwnerMismatch
+            | Reason::HarnessMismatch
+            | Reason::PrincipalMismatch
+            | Reason::SignedOut
+            | Reason::ReauthRequired
+            | Reason::AuthUnavailable
+            | Reason::QuotaUnavailable
+            | Reason::RuntimeUnhealthy => return Err(reason),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectionDetails {
+    pub per_profile_reasons: BTreeMap<AccountProfileId, Reason>,
+    pub per_profile_breakdowns: Vec<ProfileExhaustionBreakdown>,
+    pub earliest_reset_at_ms: Option<i64>,
+    pub time_until_earliest_reset_ms: Option<i64>,
+}
+
+/// Only the classifier can pair the diagnostic data with a nonempty set
+/// of accounts blocked exclusively by allowance limits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExhaustedPool {
+    first: (AccountProfileId, AllowanceReason),
+    remaining: Vec<(AccountProfileId, AllowanceReason)>,
+    details: Box<SelectionDetails>,
+}
+
+impl ExhaustedPool {
+    pub fn details(&self) -> &SelectionDetails {
+        &self.details
+    }
+    pub fn blocked_accounts(
+        &self,
+    ) -> impl Iterator<Item = (AccountProfileId, AllowanceReason)> + '_ {
+        std::iter::once(self.first).chain(self.remaining.iter().copied())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("pinned profile is unavailable: {reason:?}")]
 pub struct PinnedProfileError {
     pub profile_id: AccountProfileId,
     pub reason: Reason,
+}
+
+impl std::fmt::Display for PinnedProfileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = if AllowanceReason::try_from(self.reason).is_ok() {
+            "Pinned account exhausted"
+        } else {
+            "No account can be used now"
+        };
+        write!(
+            f,
+            "{message}. profile_id={} reason={:?}",
+            String::from(self.profile_id),
+            self.reason
+        )
+    }
 }
 
 pub fn acquire_pinned_profile(
@@ -329,7 +408,7 @@ pub fn select_for_new_session(
     {
         return Ok(id);
     }
-    Err(SelectionError::exhausted(
+    Err(SelectionError::from_candidates(
         requested_harness,
         candidates,
         per_profile_reasons,
@@ -339,7 +418,7 @@ pub fn select_for_new_session(
 }
 
 impl SelectionError {
-    pub fn exhausted(
+    pub fn from_candidates(
         requested_harness: AccountHarnessKind,
         candidates: &[SelectionCandidate],
         per_profile_reasons: BTreeMap<AccountProfileId, Reason>,
@@ -355,6 +434,7 @@ impl SelectionError {
                     Some(
                         Reason::HarnessMismatch
                             | Reason::OwnerMismatch
+                            | Reason::Draining
                             | Reason::Disabled
                             | Reason::Retired
                     )
@@ -370,11 +450,58 @@ impl SelectionError {
                     .map(|reason| c.breakdown(*reason, now_ms))
             })
             .collect();
-        Self::NoHealthyProfile {
-            per_profile_reasons,
+        Self::from_breakdowns(per_profile_breakdowns, earliest_reset_at_ms, now_ms)
+    }
+
+    pub fn from_breakdowns(
+        per_profile_breakdowns: Vec<ProfileExhaustionBreakdown>,
+        earliest_reset_at_ms: Option<i64>,
+        now_ms: i64,
+    ) -> Self {
+        let details = SelectionDetails {
+            per_profile_reasons: per_profile_breakdowns
+                .iter()
+                .map(|b| (b.profile_id, b.reason))
+                .collect(),
             per_profile_breakdowns,
             earliest_reset_at_ms,
             time_until_earliest_reset_ms: time_left(earliest_reset_at_ms, now_ms),
+        };
+        let mut blocked = Vec::new();
+        for profile in &details.per_profile_breakdowns {
+            let id = profile.profile_id;
+            let reason = profile.reason;
+            if matches!(
+                reason,
+                Reason::Disabled
+                    | Reason::Draining
+                    | Reason::Retired
+                    | Reason::OwnerMismatch
+                    | Reason::HarnessMismatch
+            ) {
+                continue;
+            }
+            let Ok(limit) = AllowanceReason::try_from(reason) else {
+                return Self::NoneAvailable(details);
+            };
+            blocked.push((id, limit));
+        }
+        let mut blocked = blocked.into_iter();
+        match blocked.next() {
+            Some(first) => Self::Exhausted(ExhaustedPool {
+                first,
+                remaining: blocked.collect(),
+                details: Box::new(details),
+            }),
+            None => Self::NoneAvailable(details),
+        }
+    }
+
+    pub fn details(&self) -> Option<&SelectionDetails> {
+        match self {
+            Self::Exhausted(pool) => Some(pool.details()),
+            Self::NoneAvailable(details) => Some(details),
+            Self::Busy => None,
         }
     }
 }

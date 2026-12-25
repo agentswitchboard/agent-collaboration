@@ -1,17 +1,13 @@
-use crate::service::Service;
-use central_link_protocol::{LinkCallRefusal, MacWorkRpc, harness_accounts_mac_rpc::*};
+use crate::service::{Delivery, Service};
+use central_link_protocol::{
+    LinkCallRefusal, MacWorkRpc, harness_accounts_mac_rpc::HarnessMachineTarget,
+};
 use std::time::Duration;
 use switchboard_message_system::{
     CallEnding, CallNotReached, CentralWorkOutcome as Outcome,
     harness_accounts::AccountRegistration,
 };
 
-pub(crate) enum Delivery<T> {
-    Reply(T),
-    Retry,
-    Reconnect,
-    Stop,
-}
 pub(crate) fn backoff(attempt: u32) -> Duration {
     Duration::from_secs((1u64 << attempt.min(4)).min(15))
 }

@@ -3,12 +3,13 @@ use std::time::Duration;
 
 /// Retry only contention. The caller supplies both time samples and sleeps.
 pub async fn retry_profile_lock<T, E, F: Future<Output = Result<T, E>>, S: Future<Output = ()>>(
+    started_at_ms: i64,
     mut attempt: impl FnMut() -> F,
     busy: impl Fn(&E) -> bool,
     now: impl Fn() -> i64,
     sleep: impl Fn(Duration) -> S,
 ) -> Result<T, E> {
-    let deadline = now().saturating_add(10_000);
+    let deadline = started_at_ms.saturating_add(10_000);
     loop {
         match attempt().await {
             Err(error) if busy(&error) => {

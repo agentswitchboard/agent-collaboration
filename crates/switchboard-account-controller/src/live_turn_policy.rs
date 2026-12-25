@@ -110,6 +110,13 @@ impl<
         event_reason: Reason,
         now: i64,
     ) -> Result<(), ControllerError> {
+        if switchboard_account_machines::AllowanceReason::try_from(event_reason).is_err() {
+            return Err(PinnedProfileError {
+                profile_id: candidate.profile_id,
+                reason: event_reason,
+            }
+            .into());
+        }
         let id = candidate.profile_id;
         let reset = candidate.earliest_blocking_reset(request.limit_id, now);
         let headroom = pool

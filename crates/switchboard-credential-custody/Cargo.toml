@@ -21,6 +21,7 @@ rustix.workspace = true
 switchboard-account-contracts.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 workspace-ids.workspace = true

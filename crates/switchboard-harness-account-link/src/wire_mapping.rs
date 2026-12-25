@@ -1,8 +1,26 @@
 use crate::Failure;
-use central_link_protocol::{harness_accounts_mac_rpc::HarnessMachineTarget, person_link_rpc::*};
+use central_link_protocol::{
+    harness_accounts_mac_rpc::HarnessMachineTarget,
+    person_link_rpc::{
+        AccountHealthStateWire, CreditUsagePolicyWire, CreditsSummaryWire,
+        ExhaustionEpisodeStateWire, ExtensionDiscoveryStatusWire, ExtensionProjectionStateWire,
+        HarnessAccountKindWire, HarnessAuthMethodWire, MachineHandoffPublicKeyWire,
+        MachineHarnessSnapshotWire, MachineProfileStatusWire, OnboardingMethodWire,
+        PoolExhaustionSummaryWire, PrincipalHealthStateWire, ProfileAdminStatusWire,
+        ProfileExtensionDiscoveryWire, ProfileIneligibilityReasonWire, ProfileLoadSnapshotWire,
+        ProfileRuntimeStateWire, ProfileStatusReasonWire, QuotaRunRateConfidenceWire,
+        QuotaWindowKindWire, WindowExhaustionSummaryWire,
+    },
+};
 use fleet_identity_protocol::UnixMillis;
 use std::collections::BTreeMap;
-use switchboard_account_contracts::*;
+use switchboard_account_contracts::{
+    AccountHarnessKind, AccountHealthStateTag, AccountPoolStatusSnapshot, AccountProfileId,
+    CreditUsagePolicy, CreditsSummary, ExhaustionEpisodeStateTag, ExtensionDiscoveryStatus,
+    HarnessAuthMethod, OnboardingMethod, ProfileAdminStatus, ProfileExtensionDiscovery,
+    ProfileIneligibilityReason, ProfilePoolStatusEntry, ProfilePrincipalStateTag,
+    ProfileRuntimeStateTag, ProjectionState, QuotaRunRateConfidence, QuotaWindowKind,
+};
 
 macro_rules! map_tags{
     ($fn:ident,$src:ident,$dest:ident,$($tag:ident),+)=>{pub(crate) fn $fn(value:$src)->$dest{

@@ -81,25 +81,77 @@ async fn boot_replays_current_results_and_reprojects_old_failed_or_missing_rows(
             sync_workspace_bundle(root.path(), &workspace, &current)
                 .expect("new copy before crash");
         }
+        let damaged: WorkspaceId = "019f0000-0000-7000-8000-000000000002"
+            .parse()
+            .expect("damaged workspace");
+        if scenario == "current" {
+            sync_workspace_bundle(root.path(), &damaged, &current).expect("second copy");
+            store
+                .upsert_projection(&ProfileProjection {
+                    id: ProjectionId::new_v7(1, [8; 10]),
+                    profile_id: id,
+                    workspace_id: damaged.clone(),
+                    report: ProjectionReport {
+                        revision: 2,
+                        state: ProjectionState::Projected,
+                        observed_digest: Some(current.expected_digest.clone()),
+                    },
+                    error_code: None,
+                    updated_at_ms: 1,
+                })
+                .await
+                .expect("previously projected");
+            std::fs::write(
+                root.path()
+                    .join("workspace-plugins")
+                    .join(damaged.as_str())
+                    .join("manifest.json"),
+                "{}",
+            )
+            .expect("damage one manifest");
+        }
         // No Central report was sent before closing. Keep only the durable files.
         store.close().await.expect("close");
         let controls = Arc::new(Controls::default());
         *controls.snapshots.projection_root.lock().expect("root") = Some(root.path().to_owned());
         let mut f = Fixture::open(root.clone(), controls).await;
-        f.drive_until(|f| f.traffic.reports.len() >= 5 && f.passes() >= 2)
+        let expected = if scenario == "current" { 6 } else { 5 };
+        f.drive_until(|f| f.traffic.reports.len() >= expected && f.passes() >= 2)
             .await;
         assert_eq!(
             f.controls.snapshots.syncs.load(Ordering::SeqCst),
             usize::from(scenario != "current"),
             "{scenario}"
         );
-        assert_eq!(f.traffic.reports.len(), 5);
+        assert_eq!(f.traffic.reports.len(), expected);
+        if scenario == "current" {
+            let failure = f
+                .traffic
+                .reports
+                .iter()
+                .find(|r| r.workspace_id == damaged)
+                .expect("damaged copy reported");
+            assert_eq!(failure.harness, HarnessAccountKindWire::Codex);
+            assert_eq!(failure.target_revision, 2);
+            assert_eq!(failure.state, ExtensionProjectionStateWire::Failed);
+            assert_eq!(failure.observed_digest, None);
+            let discoveries = f.account.0.discoveries(AccountHarnessKind::Codex).await;
+            assert!(
+                discoveries
+                    .get(&id)
+                    .expect("healthy discovery")
+                    .iter()
+                    .any(|d| d.workspace_id == workspace)
+            );
+        }
         for harness in crate::wire_mapping::ALL {
             let rows = f
                 .traffic
                 .reports
                 .iter()
-                .filter(|r| r.harness == crate::wire_mapping::wire(harness))
+                .filter(|r| {
+                    r.workspace_id == workspace && r.harness == crate::wire_mapping::wire(harness)
+                })
                 .collect::<Vec<_>>();
             let [row] = rows.as_slice() else {
                 panic!("expected one report per harness")
@@ -132,6 +184,14 @@ async fn boot_replays_current_results_and_reprojects_old_failed_or_missing_rows(
             .list_projections(AccountHarnessKind::Codex)
             .await
             .expect("readback");
+        if scenario == "current" {
+            let failed = stored
+                .iter()
+                .find(|r| r.workspace_id == damaged)
+                .expect("failed row");
+            assert_eq!(failed.report.state, ProjectionState::Failed);
+            assert_eq!(failed.error_code.as_deref(), Some("profile_sync_failed"));
+        }
         assert_eq!(stored.first().expect("workspace row").report.revision, 2);
         assert_eq!(
             std::fs::read_to_string(

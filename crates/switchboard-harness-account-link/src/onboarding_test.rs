@@ -1,8 +1,8 @@
 use super::*;
 use hegel::generators as gs;
 use state_machine_core::StateTag;
+use tokio_util::sync::CancellationToken;
 
-#[expect(clippy::expect_used, reason = "the fixture begins in a live ceremony")]
 fn active() -> Running {
     let mut entry = Running {
         id: CeremonyId::new_v7(1, [1; 10]),

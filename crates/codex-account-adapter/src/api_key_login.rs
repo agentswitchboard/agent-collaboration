@@ -86,16 +86,14 @@ impl CodexHomeManager {
             return Err(Error::UnsupportedAuthMethod);
         }
         validate_api_key(key)?;
-        let manager = self.clone();
-        let profile = profile.clone();
-        let (home, _lock, before) = tokio::task::spawn_blocking(move || {
-            let (home, guard) = manager.prepare_locked_profile_home(&profile)?;
+        let ((home, _lock), _local) = self.lock_for_login(profile, clock).await?;
+        let (home, before) = tokio::task::spawn_blocking(move || {
             let before = match fs::symlink_metadata(home.root_dir.join("auth.json")) {
                 Ok(metadata) => Some(metadata),
                 Err(error) if error.kind() == ErrorKind::NotFound => None,
                 Err(error) => return Err(Error::Io(error)),
             };
-            Ok((home, guard, before))
+            Ok((home, before))
         })
         .await
         .map_err(|_| Error::TransportUnavailable)??;

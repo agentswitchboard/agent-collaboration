@@ -161,6 +161,48 @@ async fn native_account_ports_negotiate_and_preserve_direct_launch() {
     let (_guard, root) = fixture_root();
     let homes = CodexHomeManager::new(root.clone(), root.join("default"));
     let account = profile(1);
+    use switchboard_account_contracts::{
+        WorkspaceSkillBundle, WorkspaceSkillFile, WorkspaceSkillSpec,
+    };
+    use switchboard_credential_custody::skill_projection::{
+        sync_workspace_bundle, workspace_skill_bundle_digest,
+    };
+    let good = "019f0000-0000-7000-8000-000000000011".parse().unwrap();
+    let bad = "019f0000-0000-7000-8000-000000000012".parse().unwrap();
+    let skills = vec![WorkspaceSkillSpec {
+        name: "demo".into(),
+        relative_files: vec![WorkspaceSkillFile {
+            path: "SKILL.md".into(),
+            content: "demo".into(),
+        }],
+    }];
+    let bundle = WorkspaceSkillBundle {
+        revision: 2,
+        expected_digest: workspace_skill_bundle_digest(&skills).unwrap(),
+        skills,
+    };
+    for id in [&good, &bad] {
+        sync_workspace_bundle(&root, id, &bundle).unwrap();
+    }
+    std::fs::write(
+        root.join("workspace-plugins")
+            .join(bad.as_str())
+            .join("manifest.json"),
+        "{}",
+    )
+    .unwrap();
+    let results = homes.sync_profile(&account).unwrap().workspaces;
+    assert!(results.get(&bad).unwrap().is_err());
+    assert_eq!(
+        results
+            .get(&good)
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .observed_digest
+            .as_ref(),
+        Some(&bundle.expected_digest)
+    );
     let home = homes.prepare_profile_home(&account).unwrap();
     let clock = manual_clock();
     let adapter = CodexAccountAdapter::new(
@@ -537,4 +579,80 @@ async fn api_key_login_requires_native_ack_and_matching_private_auth_file() {
         matches!(probe.unwrap(),AuthProbeResult::Authenticated { auth_mode, plan_type:None, .. } if auth_mode == "apiKey")
     );
     assert!(!root.join("default").exists());
+}
+
+#[tokio::test]
+async fn checks_and_creates_queue_behind_sync_but_external_contention_expires() {
+    use router_clock::RuntimeClock as _;
+    use std::time::Duration;
+    use switchboard_account_contracts::AccountDirectoryLockPort;
+    let clock = manual_clock();
+    let (_root, root) = fixture_root();
+    let account = profile(1);
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"));
+    let home = homes.prepare_profile_home(&account).unwrap();
+    let adapter = CodexAccountAdapter::new(
+        homes.clone(),
+        UnixSocketCodexConnector::new(clock.clone(), Duration::from_secs(3)),
+        clock.clone(),
+        "codex".into(),
+        false,
+        Duration::from_secs(60),
+    );
+    let listener = UnixListener::bind(&home.socket_path).unwrap();
+    let server = async {
+        let mut socket = initialized(&listener).await;
+        let request = read(&mut socket).await;
+        assert_eq!(request.get("method"), Some(&json!("account/read")));
+        send(&mut socket,json!({"id":request.get("id").unwrap(),"result":{"requiresOpenaiAuth":true,"account":null}})).await;
+    };
+    let epoch = DoorEpoch::initial().next().unwrap();
+    let create = || {
+        adapter.launch_spec(
+            &account,
+            &account.owner_person_id,
+            epoch,
+            LaunchMode::Create,
+        )
+    };
+    let held = homes.lock_directory(&account).await.unwrap();
+    let retry = clock.monotonic_now() + Duration::from_millis(100);
+    let mut sync = std::pin::pin!(homes.sync_profile_with_retry(&account, clock.as_ref()));
+    tokio::select! {
+        _ = &mut sync => panic!("sync bypassed the file lock"),
+        () = clock.not_due_check_now(retry) => {}
+    }
+    let mut check = std::pin::pin!(adapter.probe_auth(&account));
+    let mut launch = std::pin::pin!(create());
+    let deadline = clock.monotonic_now() + Duration::from_secs(10);
+    tokio::select! {
+        biased;
+        _ = &mut check => panic!("probe bypassed sync"),
+        _ = &mut launch => panic!("launch bypassed sync"),
+        () = std::future::ready(()) => {}
+    }
+    assert_eq!(
+        clock
+            .active_waits()
+            .iter()
+            .filter(|w| w.deadline == deadline)
+            .count(),
+        2
+    );
+    drop(held);
+    clock.advance(Duration::from_millis(100)).unwrap();
+    sync.await.unwrap();
+    let ((), checked, launched) = tokio::join!(server, check, launch);
+    checked.unwrap();
+    launched.unwrap();
+
+    let _external = homes.lock_directory(&account).await.unwrap();
+    let mut blocked = std::pin::pin!(create());
+    let retry = clock.monotonic_now() + Duration::from_millis(100);
+    tokio::select! {
+        _ = &mut blocked => panic!("launch did not retry the file lock"),
+        () = clock.not_due_check_now(retry) => {}
+    }
+    clock.advance(Duration::from_secs(10)).unwrap();
+    assert!(matches!(blocked.await, Err(AdapterPortError::Busy)));
 }

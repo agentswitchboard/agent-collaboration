@@ -1,4 +1,8 @@
 use super::*;
+use central_link_protocol::harness_accounts_mac_rpc::{
+    RegisterMachineHandoffKeyReply, ReportMachineOnboardingChallengeReply,
+    ReportWorkspaceExtensionProjectionReply, SettleMachineOnboardingCeremonyReply,
+};
 #[test]
 fn deadlines_and_faults_back_off_but_lost_carriers_wait_for_registration() {
     assert_eq!(
@@ -32,10 +36,6 @@ fn deadlines_and_faults_back_off_but_lost_carriers_wait_for_registration() {
 async fn challenge_key_settlement_and_sync_retry_interrupted_answers_on_the_same_link() {
     use router_clock::{ManualClock, RuntimeClock};
     use std::cell::Cell;
-    #[expect(
-        clippy::expect_used,
-        reason = "manual clock setup and monotonic advances must succeed"
-    )]
     async fn exercise<T: Clone>(answer: T) {
         let clock = ManualClock::new("2030-01-01T00:00:00Z".parse().expect("clock"));
         let calls = Cell::new(0);

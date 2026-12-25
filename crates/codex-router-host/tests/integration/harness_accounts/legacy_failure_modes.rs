@@ -147,17 +147,14 @@ async fn fm1_exhaustion_keeps_the_pin_and_only_fails_over_inside_the_harness() {
     )
     .await
     .unwrap();
-    let Err(ControllerError::Selection(SelectionError::NoHealthyProfile {
-        per_profile_reasons,
-        ..
-    })) = ctrl
+    let Err(ControllerError::Selection(SelectionError::Exhausted(pool))) = ctrl
         .select_and_pin_new_session(&req, &third, Some(winner), true)
         .await
     else {
         panic!("escaped Codex scope")
     };
     assert_eq!(
-        per_profile_reasons,
+        pool.details().per_profile_reasons,
         std::collections::BTreeMap::from([
             (id, Reason::CreditsBlockedByPolicy),
             (winner, Reason::RateLimitReached)
@@ -395,9 +392,7 @@ async fn fm3_window_reset_cannot_clear_a_standing_codex_refusal() {
         let refused = ctrl.select_for_new_session(&req).await;
         assert!(
             matches!(refused,
-                Err(ControllerError::Selection(SelectionError::NoHealthyProfile {
-                    per_profile_reasons, ..
-                })) if per_profile_reasons.get(&id) == Some(&Reason::CreditsBlockedByPolicy)
+                Err(ControllerError::Selection(SelectionError::Exhausted(pool))) if pool.details().per_profile_reasons.get(&id) == Some(&Reason::CreditsBlockedByPolicy)
             ),
             "expected a credit policy refusal at {now}"
         );

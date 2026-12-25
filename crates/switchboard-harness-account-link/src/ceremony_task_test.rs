@@ -1,9 +1,5 @@
 //! Drive the actual ceremony tasks, account store and custody over a registered
 //! in-memory call lane. The sign-in port controls child completion and cleanup.
-#![expect(
-    clippy::expect_used,
-    reason = "a missing fixture prerequisite stops the journey"
-)]
 use super::*;
 use central_link_protocol::{
     CentralCall, CentralLinkRpc, harness_accounts_mac_rpc::*, person_link_rpc::*,

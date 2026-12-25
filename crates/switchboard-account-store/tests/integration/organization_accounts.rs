@@ -57,7 +57,7 @@ async fn organization_accounts_and_projections_remain_stored_but_unavailable() {
     let harness = person.harness;
     assert_eq!(
         store.list_profiles(harness).await.unwrap(),
-        [person.clone()]
+        std::slice::from_ref(&person)
     );
     assert_eq!(store.load_profile(id).await.unwrap(), None);
     assert_eq!(
@@ -77,7 +77,7 @@ async fn organization_accounts_and_projections_remain_stored_but_unavailable() {
     assert_eq!(store.count_organization_accounts(None).await.unwrap(), 1);
     assert_eq!(
         store.list_projections(harness).await.unwrap(),
-        [projection.clone()]
+        std::slice::from_ref(&projection)
     );
 
     let mut replacement = person;

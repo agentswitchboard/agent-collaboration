@@ -112,3 +112,12 @@ pub(super) fn readable_rows<R, T: TryFrom<R, Error = Error>>(
     }
     readable
 }
+
+pub(super) fn changed(
+    result: Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error>,
+) -> Result<(), Error> {
+    match result {
+        Ok(row) if row.rows_affected() == 1 => Ok(()),
+        _ => Err(Unavailable),
+    }
+}

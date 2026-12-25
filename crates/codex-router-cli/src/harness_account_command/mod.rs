@@ -95,13 +95,19 @@ impl Accounts {
         ) {
             return Err(Error::Phase2HarnessDeferred);
         }
-        codex_router_host::HarnessDefaultHomes::beside_codex_home(&self.default_home)?
-            .prepare_profile_home(
-                std::path::absolute(&self.root)?,
-                profile,
-                self.clock.clone(),
-            )
-            .await?;
+        let results =
+            codex_router_host::HarnessDefaultHomes::beside_codex_home(&self.default_home)?
+                .sync_profile(
+                    std::path::absolute(&self.root)?,
+                    profile,
+                    self.clock.clone(),
+                )
+                .await?;
+        for (id, result) in results {
+            result.map_err(|_| {
+                std::io::Error::other(format!("Could not sync workspace {}", id.as_str()))
+            })?;
+        }
         Ok(())
     }
 

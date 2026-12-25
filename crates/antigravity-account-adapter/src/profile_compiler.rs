@@ -92,7 +92,7 @@ impl AntigravityHomeManager {
         &self,
         profile: &AccountProfile,
     ) -> Result<AntigravityProfileHome, Error> {
-        Ok(self.sync_profile(profile)?.into_ready_home()?)
+        Ok(self.sync_profile(profile)?.home)
     }
 
     pub fn profile_skill_read_only_roots(

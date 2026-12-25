@@ -156,7 +156,9 @@ async fn antigravity_failover_is_sticky_per_session_and_stays_on_the_provider() 
     let refused = runtime
         .select_and_pin_antigravity_session(&req, three, None)
         .await;
-    assert!(matches!(refused, Err(HarnessAccountsError::Exhausted(_))));
+    assert!(
+        matches!(refused, Err(HarnessAccountsError::SelectionRefused { ref reason, .. }) if matches!(reason.as_ref(), switchboard_account_controller::SelectionError::Exhausted(_)))
+    );
     assert_eq!(f.pins.pinned_profile(three).await.unwrap(), None);
     let events = hooks.0.lock().unwrap().clone();
     assert!(events.iter().any(|event| matches!(event,
@@ -356,7 +358,9 @@ async fn personal_antigravity_profiles_refuse_other_people_on_create_and_restore
             .await;
         if scope == &foreign_scope {
             // The intruder's own pool contains no profiles.
-            assert!(matches!(refused, Err(HarnessAccountsError::Exhausted(_))));
+            assert!(
+                matches!(refused, Err(HarnessAccountsError::SelectionRefused { ref reason, .. }) if matches!(reason.as_ref(), switchboard_account_controller::SelectionError::NoneAvailable(_)))
+            );
         } else {
             assert!(matches!(
                 refused,

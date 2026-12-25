@@ -6,12 +6,66 @@ use crate::{custody_backend::WriteOutcome, error::CustodyError};
 use rustix::fs::{self, AtFlags, Mode, OFlags};
 use rustix::io::Errno;
 use std::{
+    collections::BTreeMap,
     fs::{DirBuilder, File},
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::Path,
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
 };
+use switchboard_account_contracts::{AccountProfileId, retry_profile_lock};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use zeroize::Zeroizing;
+
+type ProfileQueues = BTreeMap<AccountProfileId, Weak<AsyncMutex<()>>>;
+
+/// Cloned managers share a queue per profile. Only another process should
+/// contend for the file lock. Idle queues are reclaimed on the next lookup.
+#[derive(Clone, Debug, Default)]
+pub struct ProfileLocks {
+    queues: Arc<Mutex<ProfileQueues>>,
+}
+
+impl ProfileLocks {
+    pub async fn acquire<T, E, F, S>(
+        &self,
+        profile: AccountProfileId,
+        attempt: impl FnMut() -> F,
+        busy: impl Fn(&E) -> bool,
+        timeout: E,
+        now: impl Fn() -> i64,
+        sleep: impl Fn(Duration) -> S,
+    ) -> Result<(T, OwnedMutexGuard<()>), E>
+    where
+        F: Future<Output = Result<T, E>>,
+        S: Future<Output = ()>,
+    {
+        let queue = {
+            let Ok(mut queues) = self.queues.lock() else {
+                return Err(timeout);
+            };
+            queues.retain(|_, queue| queue.strong_count() > 0);
+            let entry = queues.entry(profile).or_default();
+            entry.upgrade().unwrap_or_else(|| {
+                let queue = Arc::new(AsyncMutex::new(()));
+                *entry = Arc::downgrade(&queue);
+                queue
+            })
+        };
+        let started = now();
+        let guard = tokio::select! {
+            biased;
+            guard = queue.lock_owned() => guard,
+            () = sleep(Duration::from_secs(10)) => return Err(timeout),
+        };
+        if now().saturating_sub(started) >= 10_000 {
+            return Err(timeout);
+        }
+        let result = retry_profile_lock(started, attempt, busy, now, sleep).await?;
+        Ok((result, guard))
+    }
+}
 
 const LOCK: &str = ".custody.lock";
 

@@ -21,8 +21,11 @@ pub enum HarnessAccountsError {
     AntigravityAdapter(#[from] AntigravityAdapterError),
     #[error(transparent)]
     Port(#[from] AdapterPortError),
-    #[error("{0}")]
-    Exhausted(String),
+    #[error("{message}")]
+    SelectionRefused {
+        reason: Box<switchboard_account_controller::SelectionError>,
+        message: String,
+    },
     #[error(transparent)]
     Grok(#[from] grok_account_adapter::GrokAdapterError),
     #[error(transparent)]
@@ -33,10 +36,11 @@ pub(crate) fn selection_refusal(
     request: &PoolRequest<'_>,
     err: ControllerError,
 ) -> HarnessAccountsError {
-    match &err {
-        ControllerError::Selection(reason) => {
-            HarnessAccountsError::Exhausted(format_human_exhaustion_refusal(request.scope, reason))
-        }
+    match err {
+        ControllerError::Selection(reason) => HarnessAccountsError::SelectionRefused {
+            message: format_human_exhaustion_refusal(request.scope, &reason),
+            reason: Box::new(reason),
+        },
         ControllerError::OutsideScope
         | ControllerError::Stale
         | ControllerError::Pinned(_)
