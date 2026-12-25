@@ -103,12 +103,11 @@ impl RecipientInbox {
         read: crate::inbox_read::InboxRead,
     ) -> Result<crate::inbox_read::RecipientInboxPage, crate::inbox_read::InboxReadError> {
         let target = session.address();
-        let now = self.clock.utc_now();
         let messages = match read {
             crate::inbox_read::InboxRead::Recent { limit } => {
                 let scan = self
                     .store
-                    .direct_inbox_messages(target, limit, now)
+                    .direct_inbox_messages(target, limit)
                     .await
                     .map_err(InboxCustodyError::from)?;
                 inbox_scan(scan, &mut self.operator_events)
@@ -116,7 +115,7 @@ impl RecipientInbox {
             crate::inbox_read::InboxRead::Exact { message_id } => {
                 let scan = self
                     .store
-                    .direct_inbox_message(target, &message_id, now)
+                    .direct_inbox_message(target, &message_id)
                     .await
                     .map_err(InboxCustodyError::from)?;
                 inbox_scan(scan, &mut self.operator_events)

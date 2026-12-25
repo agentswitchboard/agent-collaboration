@@ -576,3 +576,62 @@ async fn managed_claude_recovery_preserves_logins_on_a_fresh_database_and_after_
     }
     saved.stop().await;
 }
+
+/// A create waits for the worker it has to start past the Router's own ten seconds, and a
+/// worker that never answers ends it at the handshake's fifteen, with that start's error.
+#[tokio::test]
+async fn a_create_waits_for_its_new_worker_until_the_handshake_ends() {
+    let (first, second) = pair();
+    let boot = boot(
+        true,
+        &[first.clone(), second.clone()],
+        Some(owner()),
+        Agent::RejectsUsage,
+    )
+    .await;
+    set_status(&boot, &first, ProfileAdminStatus::Disabled).await;
+    let started = boot.root.join("silent-worker-started");
+    // It never answers the handshake. The shell keeps its output open, and ends with `cat` when
+    // the Host closes its input.
+    std::fs::write(
+        boot.root.join("claude-agent-acp"),
+        format!("#!/bin/sh\n: > '{}'\ncat > /dev/null\n", started.display()),
+    )
+    .unwrap();
+
+    let request = claude_create_request(&boot, human()).await;
+    let answered = std::cell::Cell::new(false);
+    let (refused, waited_past_ten_seconds) = tokio::join!(
+        async {
+            let answer = crate::provider_conversation_submission::create_provider_conversation(
+                &boot.client,
+                request,
+            )
+            .await;
+            answered.set(true);
+            answer
+        },
+        async {
+            wait_for_account_state("the second profile's worker to start", async || {
+                started.exists()
+            })
+            .await;
+            boot.clock.advance(Duration::from_secs(10)).unwrap();
+            // A whole request to the same Host gives a refusal at ten seconds time to arrive.
+            boot.client.list_endpoints().await.unwrap();
+            let still_waiting = !answered.get();
+            boot.clock.advance(Duration::from_secs(5)).unwrap();
+            still_waiting
+        }
+    );
+
+    let refusal = format!("{:?}", refused.unwrap_err());
+    assert!(
+        refusal.contains("provider ACP initialization timed out"),
+        "{refusal}"
+    );
+    assert!(waited_past_ten_seconds, "{refusal}");
+    assert_eq!(active(&boot, &second), 0);
+    assert!(turns_under(&boot, &second).is_empty());
+    boot.runtime.shutdown().await.unwrap();
+}

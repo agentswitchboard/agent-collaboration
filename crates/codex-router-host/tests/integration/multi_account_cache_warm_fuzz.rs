@@ -60,6 +60,8 @@ macro_rules! start_history {
 
 #[path = "multi_account_retirement.rs"]
 mod retirement;
+#[path = "multi_account_slow_start.rs"]
+mod slow_start;
 
 #[tokio::test]
 async fn wake_after_reauth_replaces_stale_door_and_does_not_starve() {

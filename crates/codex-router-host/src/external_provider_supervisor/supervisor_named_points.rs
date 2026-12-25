@@ -15,9 +15,10 @@ mod cache_warm_expectations;
 mod cache_warm_fixture;
 mod cache_warm_harness;
 mod cache_warm_history;
-pub(crate) use cache_warm_fixture::WarmFixturePorts;
+pub(crate) use cache_warm_fixture::{CacheWarmFixture, WarmFixturePorts};
 pub(crate) use cache_warm_harness::ConnectMockAcp;
 pub use cache_warm_history::CacheWarmHistory;
+pub(crate) use cache_warm_history::actor;
 
 impl ExternalProviderSupervisor {
     /// Joins the operation tasks after a fixture has stopped submitting work.

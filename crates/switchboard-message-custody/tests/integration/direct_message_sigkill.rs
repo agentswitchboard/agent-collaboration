@@ -308,5 +308,5 @@ async fn direct_sigkill_after_claim_commit_preserves_writing_image_and_suppresse
         handoff(&mut store, ALPHA_DIRECT).await,
         DirectHandoff::NotKnown
     );
-    assert_alpha_inbox(&mut store, &clock, &[(ALPHA_DIRECT, "ship it")]).await;
+    assert_alpha_inbox(&mut store, &[(ALPHA_DIRECT, "ship it")]).await;
 }

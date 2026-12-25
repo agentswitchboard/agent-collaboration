@@ -240,7 +240,6 @@ impl ExternalProviderSupervisor {
     ) -> Result<crate::session_owner_calls::InputAcceptance, ObservedRunSubmissionError> {
         use crate::session_owner_calls::InputAcceptance;
 
-        let deadline = self.admission_deadline();
         let target = request.target.clone();
         let operation = request.operation_id.clone();
         let Some(admission::DeliveryDoor {
@@ -254,6 +253,7 @@ impl ExternalProviderSupervisor {
             });
         };
         let sign_ins = runtime.begin_login_use();
+        let deadline = self.admission_deadline();
         let binding = runtime.identity.clone();
         let snapshot = owner.snapshots().borrow().clone();
         let stale_named_run = matches!(admission,

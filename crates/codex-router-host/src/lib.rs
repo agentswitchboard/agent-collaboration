@@ -56,6 +56,8 @@ use switchboard_harness_controller::provider_session_setup;
 #[cfg(any(test, feature = "test-support"))]
 pub mod provider_test_support;
 #[cfg(any(test, feature = "test-support"))]
+mod queued_prompt_submission;
+#[cfg(any(test, feature = "test-support"))]
 pub use switchboard_harness_controller::session_close_evidence;
 mod session_authority_adapters;
 mod session_command_adapter;

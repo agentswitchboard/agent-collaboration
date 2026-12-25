@@ -29,7 +29,6 @@ impl ExternalProviderSupervisor {
         registration: Option<Box<dyn super::controller_ports::PreparedStart>>,
     ) -> ProviderConversationFuture<'static, ConversationOperationSubmission> {
         let operation_id = request.operation_id.clone();
-        let mut deadline = self.admission_deadline();
         let backend = self.clone();
         self.retain_operation(operation_id, None, async move {
             let entry = backend.endpoint_identity(&request.endpoint, &request.operation_id)?;
@@ -85,20 +84,11 @@ impl ExternalProviderSupervisor {
             }
             let model = request.settings.as_ref().and_then(|settings| settings.model.clone());
             let (runtime, reserved, seat, account_profile_id) = if let Some(pool) = entry.pool() {
-                let choose = pool.select(
+                let selection = pool.select(
                     backend.inner.door_builder(entry),
                     model.as_deref(),
                     &request.operation_id,
-                );
-                let selection = if binding.runtime.provider == collaboration_protocol::ProviderKind::ClaudeCode {
-                    // Managed account selection owns the profile wait. Do not
-                    // charge it against the subsequent store admission budget.
-                    let selected = choose.await?;
-                    deadline = backend.admission_deadline();
-                    selected
-                } else {
-                    backend.within_admission(deadline, &request.operation_id, None, choose).await??
-                };
+                ).await?;
                 match selection {
                     super::account_doors::CreateSeat::Reserved { reservation, start } => {
                         (start.await?, Some(reservation), None, None)
@@ -111,7 +101,8 @@ impl ExternalProviderSupervisor {
                 })?;
                 (door, None, None, None)
             };
-            let sign_ins=runtime.begin_login_use();
+            let deadline = backend.admission_deadline();
+            let sign_ins = runtime.begin_login_use();
             let reservation = reserved.as_ref().map(Arc::downgrade);
             let account = reserved.as_ref().map(|held| held.id());
             // Registration and every outcome of this create must agree at the first insert.

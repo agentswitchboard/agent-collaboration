@@ -302,14 +302,25 @@ impl ProviderItemProjection {
         self.emit_typed(TypedItemFact::Completed { correlation })
     }
 
-    fn emit_tool_draft(&self, tool_id: &str) -> Result<(), ItemProjectionError> {
-        let Some(record) = self.tool_records.get(tool_id) else {
-            return Ok(());
-        };
-        self.emit_typed(TypedItemFact::Drafted {
-            correlation: tool_correlation(tool_id),
-            body: record.body(self.tool_input),
-        })
+    fn project_tool_report(
+        &mut self,
+        tool_id: String,
+        apply: impl FnOnce(&mut AcpToolCallRecord),
+    ) -> Result<(), ItemProjectionError> {
+        let correlation = tool_correlation(&tool_id);
+        let record = self
+            .tool_records
+            .entry(tool_id)
+            .or_insert_with(AcpToolCallRecord::unannounced);
+        let was_final = record.is_final();
+        apply(record);
+        let completion = (!was_final && record.is_final()).then(|| correlation.clone());
+        let body = record.body(self.tool_input);
+        self.emit_typed(TypedItemFact::Drafted { correlation, body })?;
+        if let Some(correlation) = completion {
+            self.emit_typed(TypedItemFact::Completed { correlation })?;
+        }
+        Ok(())
     }
 
     pub(crate) fn observe(
@@ -548,9 +559,7 @@ impl ProviderItemProjection {
         } else {
             SessionEvent::ItemStarted { item }
         })?;
-        self.tool_records
-            .insert(item_id.clone(), AcpToolCallRecord::started(tool_call));
-        self.emit_tool_draft(&item_id)
+        self.project_tool_report(item_id, |record| record.replace_from_call(tool_call))
     }
 
     fn observe_tool_update(&mut self, update: &ToolCallUpdate) -> Result<(), ItemProjectionError> {
@@ -593,11 +602,7 @@ impl ProviderItemProjection {
         } else {
             SessionEvent::ItemStarted { item }
         })?;
-        self.tool_records
-            .entry(item_id.clone())
-            .or_insert_with(AcpToolCallRecord::unannounced)
-            .merge(&update.fields);
-        self.emit_tool_draft(&item_id)
+        self.project_tool_report(item_id, |record| record.merge(&update.fields))
     }
 
     fn observe_plan(
@@ -640,9 +645,15 @@ impl ProviderItemProjection {
         self.finish_text()?;
         self.complete_typed_texts(None)?;
         for item_id in std::mem::take(&mut self.tool_order) {
-            let correlation = tool_correlation(&item_id);
+            let already_finished = self
+                .tool_records
+                .get(&item_id)
+                .is_some_and(AcpToolCallRecord::is_final);
+            let correlation = (!already_finished).then(|| tool_correlation(&item_id));
             self.emit(SessionEvent::ItemCompleted { item_id })?;
-            self.emit_typed(TypedItemFact::Completed { correlation })?;
+            if let Some(correlation) = correlation {
+                self.emit_typed(TypedItemFact::Completed { correlation })?;
+            }
         }
         let plan_correlation = self.plan_correlation.take();
         if let Some(plan) = self.plan_item.take() {

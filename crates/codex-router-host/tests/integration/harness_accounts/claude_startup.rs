@@ -430,6 +430,41 @@ pub(super) async fn create_claude_session(
     create_claude_session_by(boot, human()).await
 }
 
+/// An ordinary create on the managed Claude endpoint, on behalf of `creator`.
+pub(super) async fn claude_create_request(
+    boot: &Boot,
+    creator: collaboration_protocol::ProviderIdentity,
+) -> collaboration_protocol::ConversationCreateRequest {
+    let endpoint = boot
+        .client
+        .list_endpoints()
+        .await
+        .unwrap()
+        .endpoints
+        .into_iter()
+        .find(|endpoint| String::from(endpoint.endpoint.endpoint_id.clone()) == "claude-local")
+        .unwrap()
+        .endpoint;
+    collaboration_protocol::ConversationCreateRequest {
+        operation_id: collaboration_protocol::OperationId::generate(),
+        endpoint,
+        generation: None,
+        working_directory: boot.root.to_str().unwrap().to_owned().try_into().unwrap(),
+        created_by: creator,
+        approver: human(),
+        requested_policy: ProviderRequestedPolicy {
+            access: RouterAccess::WriteRestricted,
+        },
+        settings: Some(collaboration_protocol::ProviderRequestedSettings {
+            mode: Some("default".into()),
+            ..Default::default()
+        }),
+        work_roots: vec![],
+        target_machine_id: None,
+        full_access_approval_id: None,
+    }
+}
+
 /// The same create, on behalf of `creator`: a session creator is its parent.
 pub(super) async fn create_claude_session_by(
     boot: &Boot,
@@ -455,36 +490,9 @@ pub(super) async fn try_create_target(
     boot: &Boot,
     creator: collaboration_protocol::ProviderIdentity,
 ) -> Result<collaboration_protocol::SessionRef, String> {
-    let endpoint = boot
-        .client
-        .list_endpoints()
-        .await
-        .unwrap()
-        .endpoints
-        .into_iter()
-        .find(|endpoint| String::from(endpoint.endpoint.endpoint_id.clone()) == "claude-local")
-        .unwrap()
-        .endpoint;
     let created = crate::provider_conversation_submission::create_provider_conversation(
         &boot.client,
-        collaboration_protocol::ConversationCreateRequest {
-            operation_id: collaboration_protocol::OperationId::generate(),
-            endpoint,
-            generation: None,
-            working_directory: boot.root.to_str().unwrap().to_owned().try_into().unwrap(),
-            created_by: creator,
-            approver: human(),
-            requested_policy: ProviderRequestedPolicy {
-                access: RouterAccess::WriteRestricted,
-            },
-            settings: Some(collaboration_protocol::ProviderRequestedSettings {
-                mode: Some("default".into()),
-                ..Default::default()
-            }),
-            work_roots: vec![],
-            target_machine_id: None,
-            full_access_approval_id: None,
-        },
+        claude_create_request(boot, creator).await,
     )
     .await
     .map_err(|error| format!("{error:?}"))?;
