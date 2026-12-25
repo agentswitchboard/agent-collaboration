@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use codex_acp_adapter::{HeldBindingCheckout, UnmaterializedBindingStore};
+use codex_acp_adapter::{HeldBindingCheckout, NativeRefusalLog, UnmaterializedBindingStore};
 use codex_native_integration::{
     NativeConnectionError as Error, NativeOperation as Op, NativePayloadSchemas,
     NativeProtocolConnection as Connection,
@@ -362,6 +362,11 @@ impl Attempt<'_> {
                     let request = callback
                         .or_else(|| pending.into_iter().find(|item| item.key == request_key))
                         .ok_or(Failure::ProtocolViolation)?;
+                    request.log.warn_before_reply(
+                        &request.id,
+                        native_failure_summary(kind),
+                        interrupt_turn,
+                    );
                     self.refuse(connection, turn, request, interrupt_turn).await;
                     return Err(kind);
                 }
@@ -394,14 +399,17 @@ impl Attempt<'_> {
             return Event::InvalidServerMessage;
         }
         let method = msg.get("method").and_then(Value::as_str);
-        if msg.pointer("/params/threadId").and_then(Value::as_str) != Some(self.thread) {
+        let Some(params) = msg.get("params") else {
+            return Event::Unrelated;
+        };
+        if params.get("threadId").and_then(Value::as_str) != Some(self.thread) {
             return Event::Unrelated;
         }
         if msg.get("id").is_some_and(|id| !id.is_null()) && msg.get("method").is_some() {
             let Some(method) = method else {
                 return Event::InvalidServerMessage;
             };
-            let source = msg.pointer("/params/turnId").and_then(Value::as_str);
+            let source = params.get("turnId").and_then(Value::as_str);
             let matched_turn = source == Some(turn);
             let standalone = method == "mcpServer/elicitation/request" && source.is_none();
             if !(matched_turn || standalone) {
@@ -417,6 +425,7 @@ impl Attempt<'_> {
             };
             let key = id.to_string();
             *callback = Some(PendingApproval {
+                log: NativeRefusalLog::from_callback(method, params),
                 key: key.clone(),
                 id: id.clone(),
                 response,
@@ -474,6 +483,7 @@ impl Attempt<'_> {
 }
 
 struct PendingApproval {
+    log: NativeRefusalLog,
     key: String,
     id: Value,
     response: Value,

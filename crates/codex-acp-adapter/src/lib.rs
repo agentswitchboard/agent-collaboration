@@ -15,6 +15,8 @@ mod managed_codex_launch;
 mod mcp_configuration;
 pub use managed_codex_launch::{ManagedCodexLaunch, PendingCodexBinding};
 mod native_prompt_execution;
+mod native_refusal_log;
+pub use native_refusal_log::NativeRefusalLog;
 mod permission_translation;
 mod prompt_connection_task;
 mod prompt_content_translation;

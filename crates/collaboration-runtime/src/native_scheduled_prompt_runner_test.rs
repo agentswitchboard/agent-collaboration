@@ -12,6 +12,9 @@ use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
+#[path = "scheduled_refusal_warning_test.rs"]
+mod refusal_warning;
+
 const THREAD: &str = "01960000-0000-7000-8000-000000000001";
 const TURN: &str = "01960000-0000-7000-8000-000000000002";
 const OTHER: &str = "01960000-0000-7000-8000-000000000003";
