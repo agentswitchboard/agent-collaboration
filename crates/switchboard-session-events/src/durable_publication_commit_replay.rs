@@ -53,7 +53,7 @@ pub(super) fn spawn_commit_offer(
         registration,
         stamp,
         observed_at_seconds,
-        key,
+        save,
         ..
     } = entry.input;
     tokio::spawn(async move {
@@ -79,10 +79,10 @@ pub(super) fn spawn_commit_offer(
         if let Some(writer) = &context.writer {
             registration.bind_once(writer, &context.session).await;
         }
-        if let Some(key) = key {
+        if let Some(save) = save {
             context.inbox.saves().update(|book| match outcome {
-                DurablePublicationOutcome::Shown => book.shown(key),
-                DurablePublicationOutcome::NotShown => book.not_shown(key),
+                DurablePublicationOutcome::Shown => book.shown(save.key),
+                DurablePublicationOutcome::NotShown => book.not_shown(save.key),
             });
         }
         let _ = reply.send(outcome);

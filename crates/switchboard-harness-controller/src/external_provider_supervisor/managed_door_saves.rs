@@ -1,6 +1,6 @@
 //! A pool can remove a worker from its live set before its connection has joined.
 //! Keep the save wait reachable independently of both that set and the agent timeout.
-use super::ConnectionShutdown;
+use super::{ConnectionShutdown, account_doors::Door};
 use crate::session_owner_door::SessionOwnerDoor;
 use futures_util::{
     FutureExt,
@@ -10,11 +10,10 @@ use std::sync::{
     Arc, Mutex, PoisonError,
     atomic::{AtomicBool, Ordering},
 };
-use switchboard_harness_controller::external_provider_supervisor::account_doors::Door;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
-pub(crate) struct ManagedDoorSaves {
+pub struct ManagedDoorSaves {
     workers: Mutex<Workers>,
     endpoint_stopping: CancellationToken,
     stop_now: CancellationToken,
@@ -32,7 +31,7 @@ struct WorkerSave {
 }
 
 impl ManagedDoorSaves {
-    pub(crate) fn register(&self, door: &Door) {
+    pub fn register(&self, door: &Door) {
         let owners = door.owners.clone();
         let stop_now = self.stop_now.clone();
         let wait = async move { owners.finish_saves(&stop_now).await }
@@ -48,7 +47,7 @@ impl ManagedDoorSaves {
             });
     }
 
-    pub(crate) async fn retire(&self, door: Door, join_failed: &AtomicBool) {
+    pub async fn retire(&self, door: Door, join_failed: &AtomicBool) {
         door.retirement.cancel();
         door.owners.finish_agent_work().await;
         if matches!(
@@ -70,7 +69,7 @@ impl ManagedDoorSaves {
             };
             (worker.wait.clone(), workers.drain_started)
         };
-        // Ordinary replacement finishes the old worker before publishing the next one.
+        // The pool can publish the next worker while the old saves are still draining.
         // An endpoint stop takes over the same future, preserving its warning history.
         // A worker still starting at close can only be discarded, and retires here.
         tokio::select! {
@@ -85,11 +84,11 @@ impl ManagedDoorSaves {
             .retain(|w| !Arc::ptr_eq(&door.owners, &w.owners));
     }
 
-    pub(crate) fn begin_endpoint_stop(&self) {
+    pub fn begin_endpoint_stop(&self) {
         self.endpoint_stopping.cancel();
     }
 
-    pub(crate) async fn finish_saves(&self, stop_now: &CancellationToken) {
+    pub async fn finish_saves(&self, stop_now: &CancellationToken) {
         let workers = {
             let mut workers = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
             workers.drain_started = true;

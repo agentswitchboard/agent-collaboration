@@ -3,6 +3,8 @@
 pub mod account_doors;
 mod binding_reconciliation;
 pub mod harness_connection;
+mod managed_door_saves;
+pub use managed_door_saves::ManagedDoorSaves;
 #[cfg(any(test, feature = "test-support"))]
 pub mod provider_admission_policy;
 #[cfg(not(any(test, feature = "test-support")))]

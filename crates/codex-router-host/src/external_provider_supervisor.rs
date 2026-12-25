@@ -2,10 +2,8 @@
 mod account_doors;
 mod claude_create_settlement;
 mod claude_managed_doors;
-mod managed_door_saves;
 pub(crate) use claude_managed_doors::{ClaudeManagedBoot, ClaudeWorkerStarter};
-#[cfg(test)]
-pub(crate) use managed_door_saves::ManagedDoorSaves;
+pub(crate) use core::ManagedDoorSaves;
 pub(crate) mod harness_connection;
 pub use core::{
     ConnectionShutdown, HarnessConnection, PromptBusyPolicy, PromptRefusal, PromptSelectionRefusal,

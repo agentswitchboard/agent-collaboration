@@ -4,7 +4,7 @@ use crate::session_access_log;
 use collaboration_protocol::SessionId;
 use futures_util::future::join_all;
 use std::{sync::Arc, time::Duration};
-use switchboard_session_events::SessionSaves;
+use switchboard_session_events::SaveWait;
 use tokio_util::sync::CancellationToken;
 
 const OPEN_REPLY_BUDGET: Duration = Duration::from_secs(10);
@@ -34,29 +34,40 @@ impl SessionOwnerDoor {
         self.end_intake().await;
     }
 
-    async fn end_intake(&self) {
+    async fn end_intake(&self) -> &[(SessionId, SaveWait)] {
         self.intake_ended.cancel();
         self.session_tasks.close();
         self.session_tasks.wait().await;
+        // A new program can publish during connection shutdown. Freeze the
+        // prefix once, before releasing the inboxes to that program.
+        let waits = self.save_waits.get_or_init(|| {
+            self.sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(|(target, session)| (target.session_id.clone(), session.saves.mark_for_stop()))
+                .collect()
+        });
+        // The inbox closes when its worker drops. A replacement door can then
+        // attach to the same save queue while this door still waits for disk.
+        self.stop_readers.cancel();
+        self.reader_tasks.close();
+        self.reader_tasks.wait().await;
+        waits
     }
 
     pub async fn finish_saves(&self, stop_now: &CancellationToken) {
         // The endpoint deadline can interrupt step one. No producer may still
         // be adding batches when the publications tracker reports empty.
         self.retired.cancel();
-        self.end_intake().await;
+        let waits = self.end_intake().await;
         self.publications.close();
-        // Build the futures under the registry lock and release it before polling.
-        let waits = {
-            let sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            join_all(sessions.iter().map(|(target, session)| {
-                self.wait_for_records(target.session_id.clone(), session.saves.clone(), stop_now)
-            }))
-        };
-        waits.await;
+        join_all(
+            waits
+                .iter()
+                .map(|(session, saves)| self.wait_for_records(session.clone(), saves, stop_now)),
+        )
+        .await;
         tokio::select! {
             () = self.publications.wait() => {}
             () = stop_now.cancelled() => {}
@@ -69,7 +80,7 @@ impl SessionOwnerDoor {
     async fn wait_for_records(
         &self,
         session: SessionId,
-        saves: Arc<SessionSaves>,
+        saves: &SaveWait,
         stop_now: &CancellationToken,
     ) {
         let mut reported = false;

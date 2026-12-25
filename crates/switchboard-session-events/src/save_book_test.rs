@@ -7,6 +7,55 @@ fn at(ms: u64) -> ClockInstant {
 }
 
 #[test]
+fn a_stop_mark_counts_older_entries_even_when_newer_work_has_an_earlier_timestamp() {
+    let mut book = SaveBook::default();
+    let prior = book.take(at(1));
+    assert!(book.refused(prior, SaveRefusal::Unplaceable));
+    let waiting = book.take(at(10));
+    let attempt = book.writing(waiting).unwrap();
+    assert!(book.retry(waiting, attempt, RecordingBehindReason::Busy));
+    let confirmed = book.take(at(10));
+    let attempt = book.writing(confirmed).unwrap();
+    assert!(book.saved(confirmed, attempt));
+    let mark = book.mark();
+
+    let newer = book.take(at(5));
+    let attempt = book.writing(newer).unwrap();
+    assert!(book.retry(newer, attempt, RecordingBehindReason::Full));
+    let tied = book.take(at(10));
+    assert!(book.refused(tied, SaveRefusal::Unplaceable));
+    assert_eq!(
+        book.status_before(&mark, at(100)),
+        SaveStatus {
+            unsaved: 1,
+            oldest_unsaved_ms: 90,
+            trouble: Some(RecordingBehindReason::Busy),
+            lost: 1,
+        }
+    );
+    assert!(book.give_up(waiting, GiveUpReason::WriterEnded));
+    assert!(!book.settled_before(&mark));
+    assert!(book.not_shown(confirmed));
+    assert!(book.settled_before(&mark));
+    assert_eq!(
+        book.status_before(&mark, at(100)),
+        SaveStatus {
+            lost: 2,
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        book.status(at(100)),
+        SaveStatus {
+            unsaved: 1,
+            oldest_unsaved_ms: 95,
+            trouble: Some(RecordingBehindReason::Full),
+            lost: 3,
+        }
+    );
+}
+
+#[test]
 fn staging_a_draft_keeps_its_intake_time_only_if_it_needs_a_record() {
     let mut book = SaveBook::default();
     let live = book.reserve_candidate(at(1));

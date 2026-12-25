@@ -9,10 +9,15 @@ use crate::save_machine::{
 use router_clock::ClockInstant;
 use state_machine_core::StateMachine;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicUsize, Ordering},
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SaveStatus {
     pub unsaved: usize,
+    /// Upper bound including writes whose driver ended before the receipt arrived.
     pub lost: usize,
     pub oldest_unsaved_ms: u64,
     /// The oldest batch waiting to retry supplies the cause, even if an earlier batch is untried.
@@ -25,6 +30,12 @@ pub struct SaveStatus {
 pub(crate) struct SaveKey {
     started: ClockInstant,
     ordinal: u128,
+}
+
+/// A retiring door owns this prefix. Keep its loss count without retaining ended keys.
+pub(crate) struct SaveMark {
+    before: u128,
+    lost: AtomicUsize,
 }
 
 enum Unconfirmed {
@@ -41,6 +52,7 @@ pub(crate) struct SaveBook {
     unsaved: BTreeMap<SaveKey, Unconfirmed>,
     awaiting_readers: BTreeSet<SaveKey>,
     lost: usize,
+    marks: Vec<Weak<SaveMark>>,
 }
 
 impl SaveBook {
@@ -122,6 +134,21 @@ impl SaveBook {
         self.apply(key, SaveEvent::NotShown)
     }
 
+    /// An absent key has already ended. A confirmed save can only lose its reader offer.
+    pub(crate) fn end_dropped(&mut self, key: SaveKey) -> Option<GiveUpReason> {
+        self.resolve_candidate(key, true);
+        let reason = match self.state(key)? {
+            SaveState::Waiting { .. } => GiveUpReason::SaveDriverCrashed,
+            SaveState::Writing(_) => GiveUpReason::SaveDriverCrashedOutcomeUnknown,
+            SaveState::Saved => {
+                self.not_shown(key);
+                return None;
+            }
+            SaveState::Ended(_) => return None,
+        };
+        self.give_up(key, reason).then_some(reason)
+    }
+
     fn state(&self, key: SaveKey) -> Option<SaveState> {
         match self.unsaved.get(&key) {
             Some(Unconfirmed::Candidate) => None,
@@ -154,21 +181,67 @@ impl SaveBook {
             SaveState::Ended(SaveEnd::Refused(_) | SaveEnd::GivenUp(_)) => {
                 self.unsaved.remove(&key);
                 self.lost += 1;
+                self.marks.retain(|weak| {
+                    let Some(mark) = weak.upgrade() else {
+                        return false;
+                    };
+                    if key.ordinal < mark.before {
+                        mark.lost.fetch_add(1, Ordering::Relaxed);
+                    }
+                    true
+                });
             }
         }
         true
     }
 
     pub(crate) fn status(&self, now: ClockInstant) -> SaveStatus {
-        let oldest_unsaved_ms = self.oldest().map_or(0, |started| {
-            let age = now.saturating_duration_since(started);
+        Self::summarize(now, self.unsaved.iter(), self.unsaved.len(), self.lost)
+    }
+
+    pub(crate) fn mark(&mut self) -> Arc<SaveMark> {
+        let mark = Arc::new(SaveMark {
+            before: self.next_ordinal,
+            lost: AtomicUsize::new(self.lost),
+        });
+        self.marks.retain(|weak| weak.strong_count() != 0);
+        self.marks.push(Arc::downgrade(&mark));
+        mark
+    }
+
+    pub(crate) fn settled_before(&self, mark: &SaveMark) -> bool {
+        !self
+            .unsaved
+            .keys()
+            .chain(&self.awaiting_readers)
+            .any(|key| key.ordinal < mark.before)
+    }
+
+    pub(crate) fn status_before(&self, mark: &SaveMark, now: ClockInstant) -> SaveStatus {
+        let entries = self
+            .unsaved
+            .iter()
+            .filter(|(key, _)| key.ordinal < mark.before);
+        let count = entries.clone().count();
+        Self::summarize(now, entries, count, mark.lost.load(Ordering::Relaxed))
+    }
+
+    fn summarize<'a>(
+        now: ClockInstant,
+        entries: impl Iterator<Item = (&'a SaveKey, &'a Unconfirmed)>,
+        unsaved: usize,
+        lost: usize,
+    ) -> SaveStatus {
+        let mut entries = entries.peekable();
+        let oldest_unsaved_ms = entries.peek().map_or(0, |(key, _)| {
+            let age = now.saturating_duration_since(key.started);
             u64::try_from(age.as_millis()).unwrap_or(u64::MAX)
         });
         SaveStatus {
-            unsaved: self.unsaved.len(),
-            lost: self.lost,
+            unsaved,
+            lost,
             oldest_unsaved_ms,
-            trouble: self.unsaved.values().find_map(|entry| {
+            trouble: entries.find_map(|(_, entry)| {
                 if let Unconfirmed::Batch(SaveState::Waiting { trouble, .. }) = entry {
                     *trouble
                 } else {
@@ -180,6 +253,10 @@ impl SaveBook {
 
     pub(crate) fn has_unsaved(&self) -> bool {
         !self.unsaved.is_empty()
+    }
+
+    pub(crate) fn pending_count(&self) -> usize {
+        self.unsaved.len() + self.awaiting_readers.len()
     }
 
     pub(crate) fn oldest(&self) -> Option<ClockInstant> {

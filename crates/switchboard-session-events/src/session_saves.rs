@@ -1,7 +1,7 @@
 //! Per-session save accounting shared across publisher replacements.
 use crate::{
     SaveStatus,
-    save_book::{SaveBook, SaveKey},
+    save_book::{SaveBook, SaveKey, SaveMark},
     save_machine::{GiveUpReason, SaveRefusal},
 };
 use router_clock::RuntimeClock;
@@ -30,6 +30,50 @@ pub struct SessionSaves {
     pub(crate) stop_now: CancellationToken,
 }
 
+/// The records accepted up to one door's end of intake, including pending reader offers.
+pub struct SaveWait {
+    saves: Arc<SessionSaves>,
+    mark: Arc<SaveMark>,
+}
+
+impl SaveWait {
+    #[must_use]
+    pub fn status(&self) -> SaveStatus {
+        self.saves
+            .progress
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .book
+            .status_before(&self.mark, self.saves.clock.monotonic_now())
+    }
+
+    pub async fn settled(&self) {
+        self.saves
+            .wait_until(|book| book.settled_before(&self.mark))
+            .await;
+    }
+
+    pub fn request_immediate_stop(&self) {
+        self.saves.request_immediate_stop();
+    }
+}
+
+/// Moves from intake through the driver to the reader offer, independently of the caller.
+pub(crate) struct BatchSave {
+    pub(crate) key: SaveKey,
+    saves: Arc<SessionSaves>,
+}
+
+impl Drop for BatchSave {
+    fn drop(&mut self) {
+        self.saves.update(|book| {
+            if let Some(reason) = book.end_dropped(self.key) {
+                self.saves.report_give_up(reason);
+            }
+        });
+    }
+}
+
 impl SessionSaves {
     pub(crate) fn new(clock: Arc<dyn RuntimeClock>, session_id: String) -> Arc<Self> {
         Arc::new(Self {
@@ -50,16 +94,34 @@ impl SessionSaves {
             .status(self.clock.monotonic_now())
     }
 
+    #[must_use]
+    pub fn mark_for_stop(self: &Arc<Self>) -> SaveWait {
+        let mark = self
+            .progress
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .book
+            .mark();
+        SaveWait {
+            saves: self.clone(),
+            mark,
+        }
+    }
+
     pub async fn settled(&self) {
+        self.wait_until(SaveBook::is_empty).await;
+    }
+
+    async fn wait_until(&self, done: impl Fn(&SaveBook) -> bool) {
         loop {
             let changed = self.settled.notified();
-            if self
-                .progress
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .book
-                .is_empty()
-            {
+            if done(
+                &self
+                    .progress
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .book,
+            ) {
                 return;
             }
             changed.await;
@@ -70,7 +132,7 @@ impl SessionSaves {
         self.stop_now.cancel();
     }
 
-    pub(crate) fn take(self: &Arc<Self>, definite: bool) -> SaveKey {
+    pub(crate) fn take(self: &Arc<Self>, definite: bool) -> BatchSave {
         let mut state = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
         let start = self.clock.monotonic_now();
         let key = if definite {
@@ -78,14 +140,29 @@ impl SessionSaves {
         } else {
             state.book.reserve_candidate(start)
         };
+        let batch = BatchSave {
+            key,
+            saves: self.clone(),
+        };
         if !state.monitoring && !state.reported {
             state.monitoring = true;
+            drop(state);
             let saves = Arc::clone(self);
             tokio::spawn(async move {
                 saves.monitor().await;
             });
         }
-        key
+        batch
+    }
+
+    pub(crate) fn take_after_rollback(
+        self: &Arc<Self>,
+        started: router_clock::ClockInstant,
+    ) -> BatchSave {
+        BatchSave {
+            key: self.update(|book| book.take(started)),
+            saves: self.clone(),
+        }
     }
 
     async fn monitor(&self) {
@@ -131,6 +208,7 @@ impl SessionSaves {
         self.report_age(&mut state);
         // Only a report needs to search the backlog for the oldest retry.
         let had_unsaved = state.book.has_unsaved();
+        let pending = state.book.pending_count();
         let result = change(&mut state.book);
         if had_unsaved && !state.book.has_unsaved() {
             let after = state.book.status(self.clock.monotonic_now());
@@ -150,7 +228,8 @@ impl SessionSaves {
             state.reported = false;
             self.settled.notify_waiters();
         }
-        if state.book.is_empty() {
+        // A retiring door's last entry can end while its successor still has work.
+        if state.book.pending_count() < pending {
             self.settled.notify_waiters();
         }
         result
@@ -173,16 +252,23 @@ impl SessionSaves {
         self.update(|book| {
             book.resolve_candidate(key, true);
             if book.give_up(key, reason) {
-                match reason {
-                    GiveUpReason::SecondStop => {}
-                    GiveUpReason::WriterEnded => tracing::warn!(target: "session_access",
-                        session_id = self.session_id.as_str(),
-                        reason = "writerEnded",
-                        "session record batch given up"
-                    ),
-                }
+                self.report_give_up(reason);
             }
         });
+    }
+
+    fn report_give_up(&self, reason: GiveUpReason) {
+        let reason = match reason {
+            GiveUpReason::SecondStop => return,
+            GiveUpReason::WriterEnded => "writerEnded",
+            GiveUpReason::SaveDriverCrashed => "saveDriverCrashed",
+            GiveUpReason::SaveDriverCrashedOutcomeUnknown => "saveDriverCrashedOutcomeUnknown",
+        };
+        tracing::warn!(target: "session_access",
+            session_id = self.session_id.as_str(),
+            reason,
+            "session record batch given up"
+        );
     }
 }
 

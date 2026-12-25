@@ -51,8 +51,13 @@ pub(crate) fn stopped_with_unsaved_records(
     }: SaveStatus,
 ) {
     let session_id = String::from(session);
+    let reason = if waiting_publications == 0 {
+        "alreadyLost"
+    } else {
+        save_wait_reason(trouble)
+    };
     tracing::warn!(target: "session_access", session_id, waiting_publications, refused_publications,
-        oldest_unsaved_ms, reason = save_wait_reason(trouble), "session stopped with unsaved records");
+        oldest_unsaved_ms, reason, "session stopped with unsaved records");
 }
 
 pub(crate) enum TaskRecovery {

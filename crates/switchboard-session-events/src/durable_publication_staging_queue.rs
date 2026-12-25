@@ -21,7 +21,7 @@ use crate::{
 #[path = "durable_publication_commit_run.rs"]
 mod commit_run;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use commit_run::AfterPlanHook;
 use commit_run::{QueuedCommit, drive_commit_run};
 
@@ -30,7 +30,7 @@ const MAX_COALESCED_COMMITS: usize = 64;
 
 /// Inputs captured synchronously by `DurablePublisher::publish_commit` when enqueuing a commit.
 pub(super) struct QueuedCommitInput {
-    pub(super) key: Option<crate::save_book::SaveKey>,
+    pub(super) save: Option<crate::session_saves::BatchSave>,
     pub(super) current: bool,
     pub(super) stamp: HubPublicationStamp,
     pub(super) observed_at_seconds: i64,
@@ -67,8 +67,10 @@ struct StageQueueState {
 #[derive(Default)]
 pub(super) struct StageQueue {
     state: Mutex<StageQueueState>,
-    #[cfg(test)]
-    after_plan_hook: AfterPlanHook,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) after_plan_hook: AfterPlanHook,
+    #[cfg(feature = "test-support")]
+    pub(super) after_submit_hook: AfterPlanHook,
 }
 
 /// Releases `active` (and spawns a successor if work remains) if the detached driver panics.
@@ -261,6 +263,7 @@ async fn run_queue_until_empty(queue: Arc<StageQueue>) {
                             tokio::select! {
                                 biased;
                                 () = saves.stop_now.cancelled() => Err(StagingRefused),
+                                () = rebase.inbox.closed() => Err(StagingRefused),
                                 () = rebase.writer.closed() => Err(StagingRefused),
                                 result = hub.stage_owner_rebase(rebase.registration.session(), rebase.incarnation, &rebase.inbox, &rebase.baseline) => result,
                             }
@@ -274,8 +277,10 @@ async fn run_queue_until_empty(queue: Arc<StageQueue>) {
                 drive_commit_run(
                     commits,
                     |rem| queue.push_front_commits(rem),
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     &queue.after_plan_hook,
+                    #[cfg(feature = "test-support")]
+                    &queue.after_submit_hook,
                 )
                 .await;
             }

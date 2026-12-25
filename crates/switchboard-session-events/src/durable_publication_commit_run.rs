@@ -20,7 +20,7 @@ use commit_replay::{
     spawn_failed_outcome,
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) type AfterPlanHook = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>;
 
 pub(super) struct QueuedCommit {
@@ -32,11 +32,11 @@ pub(super) struct QueuedCommit {
 
 impl QueuedCommit {
     fn end(self, why: Result<SaveRefusal, GiveUpReason>) {
-        if let Some(key) = self.input.key {
+        if let Some(save) = self.input.save {
             let saves = self.input.context.inbox.saves();
             match why {
-                Ok(reason) => saves.refuse(key, reason),
-                Err(reason) => saves.give_up(key, reason),
+                Ok(reason) => saves.refuse(save.key, reason),
+                Err(reason) => saves.give_up(save.key, reason),
             }
         }
         spawn_failed_outcome(
@@ -88,11 +88,11 @@ impl CommitRun {
             let commit = &mut entry.commit;
             if entry.count > 0
                 && commit.attempt.is_none()
-                && let Some(key) = commit.input.key
+                && let Some(save) = &commit.input.save
             {
                 commit.attempt = self.saves.update(|book| {
-                    book.resolve_candidate(key, true);
-                    book.writing(key)
+                    book.resolve_candidate(save.key, true);
+                    book.writing(save.key)
                 });
             }
         }
@@ -127,10 +127,11 @@ impl CommitRun {
             if entry.count == 0 {
                 continue;
             }
-            if let (Some(key), Some(attempt)) =
-                (entry.commit.input.key, entry.commit.attempt.take())
+            if let (Some(save), Some(attempt)) =
+                (&entry.commit.input.save, entry.commit.attempt.take())
             {
-                self.saves.update(|book| book.retry(key, attempt, reason));
+                self.saves
+                    .update(|book| book.retry(save.key, attempt, reason));
             }
         }
     }
@@ -143,12 +144,13 @@ impl CommitRun {
             .into_iter();
         for mut entry in self.entries.into_ordered_entries() {
             let commit = &mut entry.commit;
-            if let Some(key) = commit.input.key {
+            if let Some(save) = &commit.input.save {
                 if let Some(attempt) = commit.attempt {
-                    self.saves.update(|book| book.saved(key, attempt));
+                    self.saves.update(|book| book.saved(save.key, attempt));
                 } else {
-                    self.saves.update(|book| book.resolve_candidate(key, false));
-                    commit.input.key = None;
+                    self.saves
+                        .update(|book| book.resolve_candidate(save.key, false));
+                    commit.input.save = None;
                 }
             }
             drop(commit.input.reserved.take());
@@ -301,7 +303,8 @@ impl CommitRun {
 pub(super) async fn drive_commit_run(
     commits: Vec<QueuedCommit>,
     requeue: impl FnOnce(Vec<QueuedCommit>),
-    #[cfg(test)] after_plan_hook: &AfterPlanHook,
+    #[cfg(any(test, feature = "test-support"))] after_plan_hook: &AfterPlanHook,
+    #[cfg(feature = "test-support")] after_submit_hook: &AfterPlanHook,
 ) {
     let mut live = Vec::new();
     for commit in commits {
@@ -320,7 +323,7 @@ pub(super) async fn drive_commit_run(
     let hub = registration.hub();
     let key = first.input.session.session_key.clone();
     let prepare = async {
-        let binding = if live.iter().any(|c| c.input.key.is_some()) {
+        let binding = if live.iter().any(|c| c.input.save.is_some()) {
             resolve_registration(&registration).await
         } else {
             None
@@ -369,15 +372,15 @@ pub(super) async fn drive_commit_run(
         };
         let count = planned.events.len();
         if count == 0 && commit.attempt.is_none() {
-            if let Some(candidate) = commit.input.key.take() {
-                saves.update(|book| book.resolve_candidate(candidate, false));
+            if let Some(candidate) = commit.input.save.take() {
+                saves.update(|book| book.resolve_candidate(candidate.key, false));
             }
         } else if count != 0
-            && commit.input.key.is_none()
+            && commit.input.save.is_none()
             && let Some(reserved) = &commit.input.reserved
         {
             // A rollback can make a live-only edit the item's first durable opening.
-            commit.input.key = Some(saves.update(|book| book.take(reserved.queued_at())));
+            commit.input.save = Some(saves.take_after_rollback(reserved.queued_at()));
         }
         let base = events.len();
         append_events_and_records(&writer, planned.events.drain(..), &mut events, &mut records);
@@ -399,7 +402,7 @@ pub(super) async fn drive_commit_run(
             }
         }
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(hook) = after_plan_hook
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -432,6 +435,14 @@ pub(super) async fn drive_commit_run(
     // Submit before releasing the allocator, then never hold history over disk I/O.
     let receipt = run.submit();
     drop(history);
+    #[cfg(feature = "test-support")]
+    if let Some(hook) = after_submit_hook
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+    {
+        hook();
+    }
     let failure = match run.commit(receipt).await {
         Ok(WriteResult::Confirmed(saved)) => {
             run.complete(saved);

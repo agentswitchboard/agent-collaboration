@@ -407,6 +407,16 @@ impl HubSessionInbox {
         self.inner.capacity_returned.subscribe()
     }
 
+    /// Subscribe before checking state so closure cannot be missed between the two.
+    pub(crate) async fn closed(&self) {
+        let mut changes = self.capacity_returned();
+        while !self.state().closed {
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
     /// Atomically verifies `incarnation` is still current on this inbox and invokes `run` with
     /// `displaced_projection` while holding the inbox state lock (G4). Uses the same lock order
     /// as `HubInboxTask::apply_one` (`SessionHistory` first, then inbox `state`).

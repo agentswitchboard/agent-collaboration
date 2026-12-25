@@ -1,9 +1,6 @@
 //! Wires a managed Claude endpoint to its `ClaudeManagedPool`: how a worker door is
 //! composed, attached, watched and stopped. The pool decides everything else.
-use super::{
-    ConnectionShutdown, ExternalProviderBinding, RuntimeBinding,
-    managed_door_saves::ManagedDoorSaves,
-};
+use super::{ConnectionShutdown, ExternalProviderBinding, ManagedDoorSaves, RuntimeBinding};
 use claude_account_adapter::{
     ClaudeCreateTicket, ClaudeManagedAccounts, ClaudeManagedPool, ClaudePoolError,
     ClaudePoolFuture, ClaudeSessionFences, ClaudeWorkerDoor, ClaudeWorkerSpawner,

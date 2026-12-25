@@ -745,3 +745,44 @@ async fn coalesced_refusal_replay_preserves_original_publication_age_while_block
         NewTurnAdmission::Admitted
     );
 }
+
+#[test]
+fn review_674_dropped_reader_offer_after_confirmation_finishes_without_loss() {
+    use futures_util::FutureExt;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (fixture, held, reply) = runtime.block_on(async {
+        let fixture = ClosureFixture::new(390).await;
+        fixture.rebase_and_start("turn-1").await;
+        // Block only the detached reader offer, after the writer has confirmed the save.
+        let held = super::OrderedTurn::take(&fixture.publisher.previous_offer);
+        let reply = fixture
+            .publisher
+            .publish_commit(fixture.stamp(3), vec![finished("turn-1")], 0);
+        let saves = fixture.publisher.saves();
+        super::within_steps("confirmed before offering", async {
+            while saves.status().unsaved != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert_eq!(fixture.read_events().await.len(), 2);
+        assert!(saves.settled().now_or_never().is_none());
+        (fixture, held, reply)
+    });
+    drop(runtime);
+    let saves = fixture.publisher.saves();
+    assert_eq!(
+        reply.now_or_never(),
+        Some(DurablePublicationOutcome::NotShown)
+    );
+    assert_eq!(saves.status(), Default::default());
+    assert_eq!(
+        saves.settled().now_or_never(),
+        Some(()),
+        "a dropped reader left the book open"
+    );
+    drop(held);
+}

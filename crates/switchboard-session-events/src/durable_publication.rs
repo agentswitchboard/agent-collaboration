@@ -146,6 +146,24 @@ impl DurablePublisher {
         self.stage_queue.arm_after_plan_pause()
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn after_plan_for_test(&self, hook: impl FnOnce() + Send + 'static) {
+        *self
+            .stage_queue
+            .after_plan_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(hook));
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn after_submit_for_test(&self, hook: impl FnOnce() + Send + 'static) {
+        *self
+            .stage_queue
+            .after_submit_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(hook));
+    }
+
     /// The publisher a session owner incarnation offers its batches through: forced into the
     /// hub's session log first, then applied to `inbox`.
     #[must_use]
@@ -200,7 +218,7 @@ impl DurablePublisher {
         stamp: HubPublicationStamp,
         facts: Vec<HubPublicationFact>,
         observed_at_seconds: i64,
-    ) -> impl Future<Output = DurablePublicationOutcome> + Send + 'static {
+    ) -> impl Future<Output = DurablePublicationOutcome> + Send + 'static + use<> {
         let turn = OrderedTurn::take(&self.previous_offer);
         let context = self.context();
         let registration = Arc::clone(&self.registration);
@@ -213,7 +231,7 @@ impl DurablePublisher {
             // publication, through its staging and any registration lookup (R48).
             let reserved = may_save(&facts)
                 .then(|| writer.reserve_pending_work(self.session.session_key.clone()));
-            let key = reserved.as_ref().map(|_| {
+            let save = reserved.as_ref().map(|_| {
                 self.saves().take(
                     facts
                         .iter()
@@ -226,7 +244,7 @@ impl DurablePublisher {
                 registration.hub().as_deref(),
             );
             let ticket = self.stage_queue.enqueue_commit(QueuedCommitInput {
-                key,
+                save,
                 current,
                 stamp,
                 observed_at_seconds,

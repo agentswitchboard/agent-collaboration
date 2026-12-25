@@ -148,6 +148,23 @@ fn session_access_events_have_only_the_contract_fields_and_levels() {
             ("reason", "\"notSavedYet\""),
         ],
     );
+    stopped_with_unsaved_records(
+        session.clone(),
+        SaveStatus {
+            lost: 2,
+            ..Default::default()
+        },
+    );
+    capture.assert_line(
+        Level::WARN,
+        "session stopped with unsaved records",
+        &[
+            ("waiting_publications", "0"),
+            ("refused_publications", "2"),
+            ("oldest_unsaved_ms", "0"),
+            ("reason", "\"alreadyLost\""),
+        ],
+    );
     saved_waiting_records(session);
     capture.assert_line(Level::INFO, "session saved its waiting records", &[]);
 }

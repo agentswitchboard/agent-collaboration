@@ -38,6 +38,8 @@ fn declared_edges_cover_every_state_event_pair() {
             SaveEvent::Refused(SECOND, SaveRefusal::SupersededBeforeIntake),
             SaveEvent::GiveUp(GiveUpReason::SecondStop),
             SaveEvent::GiveUp(GiveUpReason::WriterEnded),
+            SaveEvent::GiveUp(GiveUpReason::SaveDriverCrashed),
+            SaveEvent::GiveUp(GiveUpReason::SaveDriverCrashedOutcomeUnknown),
             SaveEvent::Shown,
             SaveEvent::NotShown,
         ]);
@@ -117,10 +119,11 @@ fn draw_event(case: &hegel::TestCase, next: SaveAttempt) -> SaveEvent {
                 _ => SaveRefusal::SupersededBeforeIntake,
             },
         ),
-        7 => SaveEvent::GiveUp(if case.draw(gs::booleans()) {
-            GiveUpReason::SecondStop
-        } else {
-            GiveUpReason::WriterEnded
+        7 => SaveEvent::GiveUp(match case.draw(gs::integers::<u8>().max_value(3)) {
+            0 => GiveUpReason::SecondStop,
+            1 => GiveUpReason::WriterEnded,
+            2 => GiveUpReason::SaveDriverCrashed,
+            _ => GiveUpReason::SaveDriverCrashedOutcomeUnknown,
         }),
         8 => SaveEvent::Shown,
         _ => SaveEvent::NotShown,

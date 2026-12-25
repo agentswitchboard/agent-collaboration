@@ -174,6 +174,19 @@ impl SessionOwnerRegistry {
         hook.close_session_run(target, &provider_session_id, &(incarnation, generation))
     }
 
+    /// Undo only the registration whose launch failed before its task started.
+    pub(crate) fn discard_unlaunched(&self, target: &SessionRef, incarnation: OwnerIncarnation) {
+        let mut entries = self.entries();
+        if entries
+            .sessions
+            .get(target)
+            .is_some_and(|entry| entry.owner.owner.address.incarnation == incarnation)
+            && let Some(entry) = entries.sessions.remove(target)
+        {
+            entry.owner.shutdown.cancel();
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn remove_session_for_test(
         &self,

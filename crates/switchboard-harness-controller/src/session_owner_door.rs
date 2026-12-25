@@ -11,7 +11,7 @@ use crate::{
     session_owner_registry::{RegisteredOwner, SessionOwnerRegistry},
     session_owner_storage::SessionOwnerStorage,
 };
-use collaboration_protocol::SessionRef;
+use collaboration_protocol::{SessionId, SessionRef};
 use provider_session_machines::session_owner::{
     ConnectionEpoch, OwnerEvent, SessionOwnerRejection, SessionSnapshot,
 };
@@ -20,13 +20,13 @@ use std::{
     collections::BTreeMap,
     num::NonZeroUsize,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
 #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
 use switchboard_harness_shared_mechanics::work_observation::WorkObservationSink;
-use switchboard_session_events::ProviderSessionEventHub;
+use switchboard_session_events::{ProviderSessionEventHub, SaveWait};
 use switchboard_session_store_contracts::SessionStore;
 
 use tokio::sync::{oneshot, watch};
@@ -66,6 +66,9 @@ pub struct SessionOwnerDoor {
     retired: CancellationToken,
     intake_ended: CancellationToken,
     session_tasks: TaskTracker,
+    save_waits: OnceLock<Vec<(SessionId, SaveWait)>>,
+    stop_readers: CancellationToken,
+    reader_tasks: TaskTracker,
     shutdown: CancellationToken,
     tasks: TaskTracker,
     publications: TaskTracker,
@@ -144,6 +147,7 @@ impl SessionOwnerDoor {
         ) -> Self {
             let tasks = TaskTracker::new();
             let provider = build_provider(tasks.clone());
+            let shutdown = CancellationToken::new();
             Self {
                 store: store.clone(),
                 registry: Arc::new(SessionOwnerRegistry::new(
@@ -161,7 +165,10 @@ impl SessionOwnerDoor {
                 retired,
                 intake_ended: CancellationToken::new(),
                 session_tasks: TaskTracker::new(),
-                shutdown: CancellationToken::new(),
+                save_waits: OnceLock::new(),
+                stop_readers: shutdown.child_token(),
+                reader_tasks: TaskTracker::new(),
+                shutdown,
                 tasks,
                 publications: TaskTracker::new(),
                 sessions: Mutex::default(),
@@ -243,7 +250,9 @@ impl SessionOwnerDoor {
                 Some(lane),
                 None,
                 work_roots.clone(),
-            )?;
+            ).inspect_err(|_| {
+                self.registry.discard_unlaunched(&target, launch.owner.address.incarnation);
+            })?;
             self.run_registered_inner(
                 target.clone(),
                 launch.task,
@@ -309,7 +318,8 @@ impl SessionOwnerDoor {
             .install_incarnation(expected, registered.owner.address.incarnation.0)
             .map_err(|_| OwnerDoorError::Unavailable)?;
         if let Some(publisher) = publisher_task {
-            self.tasks.spawn(publisher.run(self.shutdown.clone()));
+            self.reader_tasks
+                .spawn(publisher.run(self.stop_readers.clone()));
         }
         if let Some(lane) = lane {
             self.tasks

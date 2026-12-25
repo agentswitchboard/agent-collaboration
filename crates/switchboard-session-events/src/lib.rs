@@ -11,7 +11,7 @@ mod save_book;
 mod save_machine;
 mod session_saves;
 pub use save_book::SaveStatus;
-pub use session_saves::SessionSaves;
+pub use session_saves::{SaveWait, SessionSaves};
 #[cfg(test)]
 mod save_book_file_test;
 #[cfg(test)]

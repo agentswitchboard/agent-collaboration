@@ -22,6 +22,8 @@ pub(crate) enum SaveRefusal {
 pub(crate) enum GiveUpReason {
     SecondStop,
     WriterEnded,
+    SaveDriverCrashed,
+    SaveDriverCrashedOutcomeUnknown,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

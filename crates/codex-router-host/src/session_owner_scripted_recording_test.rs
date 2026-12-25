@@ -119,6 +119,15 @@ fn recording_door(
         )
         .with_session_log(Arc::clone(log)),
     );
+    recording_door_on_hub(store, clock, hub, controls)
+}
+
+fn recording_door_on_hub(
+    store: &Arc<tokio::sync::Mutex<ProviderOperationStore>>,
+    clock: &Arc<router_clock::ManualClock>,
+    hub: Arc<ProviderSessionEventHub>,
+    controls: ScriptControls,
+) -> RecordingDoor {
     let mut harness = None;
     let preparation =
         Arc::new(crate::session_owner_preparation_fixture::PreparationFixture::default());
