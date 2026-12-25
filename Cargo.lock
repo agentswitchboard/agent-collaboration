@@ -1784,6 +1784,7 @@ dependencies = [
  "codex-router-core",
  "codex-router-selection",
  "futures-util",
+ "hegeltest",
  "rusqlite",
  "sha2 0.10.9",
  "sqlite-storage-maintenance",
