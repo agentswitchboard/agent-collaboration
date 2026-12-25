@@ -155,7 +155,7 @@ impl CommandCore {
                 event_number: claim_number,
             });
         };
-        let (message_text, body_ref) = message_text(&delivery.prompt.parts);
+        let (message_text, body_ref) = message_text(&delivery.prompt.parts, &text);
         let agent_prompt = AgentPrompt {
             request_id: request,
             item_id: item_id.clone(),
@@ -166,7 +166,11 @@ impl CommandCore {
             user_message: PromptUserMessage {
                 text: message_text,
                 sender: delivery.sender.to_string(),
-                display_alias: delivery.prompt.display_alias.clone(),
+                display_alias: delivery
+                    .prompt
+                    .display_alias
+                    .as_deref()
+                    .map(switchboard_session_payloads::bounded_display_alias),
                 body_ref,
                 first_seen_at_ms,
             },
@@ -286,18 +290,19 @@ impl CommandCore {
         let HubPlacement {
             turn_id,
             place,
+            live_place,
             item_id,
             first_seen_at_ms,
         } = placed;
         // R62: a steer is answered only by output after its own message; a prompt that
         // started its turn (or that the agent started one for) by any on it.
         let answering = if steered {
-            AnsweringOutput::AfterPlace(place.get())
+            AnsweringOutput::AfterPlace(live_place.get())
         } else {
             AnsweringOutput::AnyOnTurn
         };
         let message = prompt.user_message.clone();
-        let item = Item {
+        let item = switchboard_session_events::item_within_limit(Item {
             id: item_id.clone(),
             turn: Some(turn_id.clone()),
             order: place,
@@ -310,7 +315,7 @@ impl CommandCore {
                     body_ref: message.body_ref,
                 },
             },
-        };
+        });
         let numbers = self
             .save(
                 &delivery.log_key,

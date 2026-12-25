@@ -23,7 +23,6 @@ use switchboard_session_command_service::{
     CentralSessionCommandPort, CommandAgentPort, CommandSender, ForkOutcome, ForkedChild,
     HubPlacement, PlacementOutcome, PortCall, RestoreOutcome, StopOutcome, TurnEnding,
 };
-use switchboard_session_events::RouterUserMessage;
 use switchboard_session_log::SessionLogKey;
 use switchboard_session_payloads::{CommandRefusalCode, ItemId, TurnId};
 use switchboard_session_store::ProviderOperationStore;
@@ -289,38 +288,15 @@ impl HostSessionCommandAdapter {
         ) else {
             return PlacementOutcome::Lost;
         };
-        let message = &prompt.user_message;
-        // B1: the hub, the one owner of places, gives the user message its place, and the id
-        // and first sight it keeps: the prompt's, or those of the agent's echo placed before
-        // it (R25).
         let placed = self
             .hub
-            .place_router_user_message(
-                &board,
-                RouterUserMessage {
-                    item_id: prompt.item_id.clone(),
-                    turn: placed_turn.clone(),
-                    text: message.text.clone(),
-                    sender: message.sender.clone(),
-                    display_alias: message.display_alias.clone(),
-                    body_ref: message.body_ref.clone(),
-                    first_seen_at_ms: message.first_seen_at_ms,
-                    // The whole text the agent was sent, so its echo is recognised even
-                    // when the saved message is a cut preview.
-                    echo_match_text: prompt.text.clone(),
-                },
-            )
+            .place_router_user_message(&board, prompt.router_message(placed_turn.clone()))
             .await;
         match placed {
             Ok(placed) => {
                 // The session's history is in the hub now; its agent output is watched.
                 self.turn_ends.watch(session);
-                PlacementOutcome::Placed(HubPlacement {
-                    turn_id: placed_turn,
-                    place: placed.order,
-                    item_id: placed.id,
-                    first_seen_at_ms: placed.first_seen_at_ms,
-                })
+                PlacementOutcome::Placed(HubPlacement::from_hub(placed_turn, placed))
             }
             Err(_) => PlacementOutcome::Lost,
         }

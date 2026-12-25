@@ -5,8 +5,8 @@
 
 use switchboard_session_log::{
     BodyBlobInput, BodyBlobRead, NewSessionLogEvent, PlacedUnseenPrompt, SessionLogEventContext,
-    SessionLogEventPayload, SessionLogHistoryId, SessionLogKey, StoredReceipt, StoredTitle,
-    WaitingEntry, WaitingPrompts,
+    SessionLogEventPayload, SessionLogKey, StoredReceipt, StoredTitle, WaitingEntry,
+    WaitingPrompts,
 };
 use switchboard_session_payloads::BodyBlobId;
 
@@ -159,21 +159,6 @@ impl SessionLogWriter {
                 "skipping unreadable waiting prompts");
         }
         Ok(waiting)
-    }
-
-    /// The waiting list of a history as of a saved event, folded from its receipts (R72).
-    pub async fn waiting_prompts_as_of(
-        &self,
-        history_id: &SessionLogHistoryId,
-        as_of: u64,
-    ) -> Result<Vec<WaitingEntry>, SessionLogReadError> {
-        self.check_ready()?;
-        Ok(self
-            .store
-            .lock()
-            .await
-            .waiting_prompts_as_of(history_id, as_of)
-            .await?)
     }
 
     /// The session's waiting list rebuilt from its receipt events alone.

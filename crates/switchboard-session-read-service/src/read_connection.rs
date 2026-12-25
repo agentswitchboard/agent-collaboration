@@ -15,17 +15,17 @@ use switchboard_session_ports::{VerifiedReadPrincipal, WorkspaceSessionPermissio
 use workspace_ids::{HistoryId, PinId, SessionReadAddress};
 
 use crate::approval_history::WaitsCut;
+use crate::captured_position::CapturedPosition;
 use crate::follow_queue::StreamEnding;
 use crate::follow_stream::{AdmittedFollow, FollowFrom, FollowRelease, ReadFollow, ReceiptDetail};
 use crate::page_reader::{PageCut, PageOutcome, PageSlice};
 use crate::pin_table::{ConnectionId, PinLookup, PinReservation, PinnedCut};
 use crate::read_authorization::{authorize_search, authorize_session_for};
 use crate::read_core::{
-    AdmittedAuthority, AdmittedSession, AuthorizedEnd, Ended, ReadCore, authorized_ending, refused,
-    serves, store_unavailable, unavailable_reason,
+    AdmittedAuthority, AdmittedSession, AuthorizedEnd, Ended, ReadCore, authorized_ending,
+    failed_store_read, refused, serves, unavailable_reason,
 };
 use crate::search_reader::wire_hits;
-use crate::waiting_prompts::waiting_at;
 
 /// One reader connection. Its pins are released when it drops.
 pub struct ReadConnection {
@@ -63,11 +63,10 @@ fn ok<Body>(
     }
 }
 
-/// The pinned cut a page or waits read reads.
+/// The position used by a continuation or a waiting-approvals read.
 struct FoundPin {
     pin_id: PinId,
-    history_id: SessionLogHistoryId,
-    as_of: u64,
+    position: CapturedPosition,
 }
 
 impl ReadConnection {
@@ -97,6 +96,7 @@ impl ReadConnection {
         address: &SessionReadAddress,
         admitted: &AdmittedSession,
         pin_id: PinId,
+        position: &CapturedPosition,
     ) -> Option<PinReservation<'_>> {
         let now = self.core.now();
         self.core
@@ -108,8 +108,7 @@ impl ReadConnection {
                     person_id: principal.person_id().clone(),
                     address: address.clone(),
                     log_key: admitted.entry.log_key.clone(),
-                    history_id: admitted.head.history_id.clone(),
-                    as_of: admitted.head.newest_event_number,
+                    position: position.clone(),
                     fence: admitted.fence.clone(),
                     expires_at: now.after(self.core.limits.pin_lifetime),
                 },
@@ -147,7 +146,7 @@ impl ReadConnection {
                 admitted.fence.clone(),
             )),
             PinLookup::Found(cut) if !self.core.gate.holds(&cut.fence) => Err(Ended::Refused),
-            PinLookup::Found(cut) if cut.history_id != admitted.head.history_id => {
+            PinLookup::Found(cut) if cut.position.history_id != admitted.head.history_id => {
                 Err(Ended::authorized(
                     AuthorizedSessionEnding::StartAgain {
                         address: address.clone(),
@@ -158,8 +157,7 @@ impl ReadConnection {
             }
             PinLookup::Found(cut) => Ok(FoundPin {
                 pin_id: pin_id.clone(),
-                history_id: cut.history_id,
-                as_of: cut.as_of,
+                position: cut.position,
             }),
         }
     }
@@ -179,18 +177,11 @@ impl ReadConnection {
             Ok(admitted) => admitted,
             Err(ended) => return self.core.ending_reply(ended).await,
         };
-        let Ok(waiting) = waiting_at(
-            &self.core.writer,
-            &admitted.head.history_id,
-            admitted.head.newest_event_number,
-        )
-        .await
-        else {
-            return self
-                .release(&admitted, authorized_ending(store_unavailable(address)))
-                .await;
+        let position = match self.core.capture_position(&admitted, address).await {
+            Ok(position) => position,
+            Err(ended) => return self.core.ending_reply(ended).await,
         };
-        let saved_head = admitted.head.newest_event_number.into();
+        let saved_head = position.cut.event_number.into();
         let history_id = admitted.wire_history.clone();
         let readiness = if admitted.entry.running {
             SessionReadiness::Live {
@@ -204,8 +195,15 @@ impl ReadConnection {
                 saved_head,
             }
         };
-        self.release(&admitted, ok(address, waiting, InspectBody { readiness }))
-            .await
+        self.release(
+            &admitted,
+            ok(
+                address,
+                position.waiting.to_vec(),
+                InspectBody { readiness },
+            ),
+        )
+        .await
     }
 
     async fn page_now(
@@ -228,16 +226,18 @@ impl ReadConnection {
         let mut reservation = None;
         let (found, slice) = match &request.selector {
             PageSelector::Newest => {
-                let Some(reserved) = self
-                    .mint()
-                    .and_then(|pin_id| self.reserve_pin(principal, address, &admitted, pin_id))
-                else {
+                let position = match self.core.capture_position(&admitted, address).await {
+                    Ok(position) => position,
+                    Err(ended) => return self.core.ending_reply(ended).await,
+                };
+                let Some(reserved) = self.mint().and_then(|pin_id| {
+                    self.reserve_pin(principal, address, &admitted, pin_id, &position)
+                }) else {
                     return refused();
                 };
                 let found = FoundPin {
                     pin_id: reserved.pin_id().clone(),
-                    history_id: admitted.head.history_id.clone(),
-                    as_of: admitted.head.newest_event_number,
+                    position,
                 };
                 reservation = Some(reserved);
                 (found, PageSlice::Newest)
@@ -261,26 +261,16 @@ impl ReadConnection {
             }
         };
         let outcome = self
-            .page_cut(
-                &request,
-                &admitted,
-                &found.pin_id,
-                &found.history_id,
-                found.as_of,
-            )
+            .page_cut(&request, &admitted, &found.pin_id, &found.position)
             .read(&self.core.writer, slice)
             .await;
-        // The waiting list is read at the page's own cut (R72).
-        let waiting = waiting_at(&self.core.writer, &found.history_id, found.as_of).await;
-        let response = match (outcome, waiting) {
-            (Ok(PageOutcome::Page(body)), Ok(waiting)) => ok(address, waiting, body),
-            (Ok(PageOutcome::TooLarge { needed_bytes }), _) => SessionCallResponse::TargetError {
+        let response = match outcome {
+            Ok(PageOutcome::Page(body)) => ok(address, found.position.waiting.to_vec(), body),
+            Ok(PageOutcome::TooLarge { needed_bytes }) => SessionCallResponse::TargetError {
                 address: address.clone(),
                 error: SessionTargetError::ItemTooLarge { needed_bytes },
             },
-            (Ok(PageOutcome::Page(_)), Err(_)) | (Err(_), _) => {
-                authorized_ending(store_unavailable(address))
-            }
+            Err(error) => authorized_ending(failed_store_read(address, error)),
         };
         let response = self.release(&admitted, response).await;
         keep_pin_if_answered(reservation, &response);
@@ -292,17 +282,15 @@ impl ReadConnection {
         request: &'cut PageRequest,
         admitted: &'cut AdmittedSession,
         pin_id: &'cut PinId,
-        history_id: &'cut SessionLogHistoryId,
-        as_of: u64,
+        position: &'cut CapturedPosition,
     ) -> PageCut<'cut> {
         PageCut {
             address: &request.address,
             pin_id,
-            history_id,
+            position,
             wire_history: &admitted.wire_history,
-            as_of,
-            limit: request.limit,
-            max_bytes: request.max_bytes,
+            limit: request.limit.min(self.core.limits.page_item_cap),
+            max_bytes: request.max_bytes.min(self.core.limits.page_byte_cap),
         }
     }
 
@@ -324,9 +312,12 @@ impl ReadConnection {
         let Some(pin_id) = self.mint::<PinId>() else {
             return refused();
         };
-        let as_of = admitted.head.newest_event_number;
+        let position = match self.core.capture_position(admitted, address).await {
+            Ok(position) => position,
+            Err(ended) => return self.core.ending_reply(ended).await,
+        };
         let outcome = self
-            .page_cut(request, admitted, &pin_id, &admitted.head.history_id, as_of)
+            .page_cut(request, admitted, &pin_id, &position)
             .around(&self.core.writer, target)
             .await;
         let (response, reservation) = match outcome {
@@ -340,19 +331,14 @@ impl ReadConnection {
             ),
             // The fresh pin is taken only for a page, and kept only once it is delivered.
             Ok(Some(PageOutcome::Page(body))) => {
-                let Ok(waiting) =
-                    waiting_at(&self.core.writer, &admitted.head.history_id, as_of).await
+                let Some(reserved) =
+                    self.reserve_pin(principal, address, admitted, pin_id, &position)
                 else {
-                    return self
-                        .release(admitted, authorized_ending(store_unavailable(address)))
-                        .await;
-                };
-                let Some(reserved) = self.reserve_pin(principal, address, admitted, pin_id) else {
                     return refused();
                 };
-                (ok(address, waiting, body), Some(reserved))
+                (ok(address, position.waiting.to_vec(), body), Some(reserved))
             }
-            Err(_) => (authorized_ending(store_unavailable(address)), None),
+            Err(error) => (authorized_ending(failed_store_read(address, error)), None),
         };
         let response = self.release(admitted, response).await;
         keep_pin_if_answered(reservation, &response);
@@ -380,20 +366,28 @@ impl ReadConnection {
         };
         let cut = WaitsCut {
             pin_id: &found.pin_id,
-            history_id: &found.history_id,
+            history_id: &found.position.history_id,
             wire_history: &admitted.wire_history,
-            as_of: found.as_of,
+            as_of: found.position.cut.event_number,
             replay_batch: self.core.limits.replay_batch_events,
         };
         let read = cut
             .read(&self.core.writer, principal, self.core.disclosure.as_ref())
             .await;
-        let waiting = waiting_at(&self.core.writer, &found.history_id, found.as_of).await;
-        match (read, waiting) {
-            (Ok(body), Ok(waiting)) => self.release(&admitted, ok(address, waiting, body)).await,
-            _ => {
-                self.release(&admitted, authorized_ending(store_unavailable(address)))
-                    .await
+        match read {
+            Ok(body) => {
+                self.release(
+                    &admitted,
+                    ok(address, found.position.waiting.to_vec(), body),
+                )
+                .await
+            }
+            Err(error) => {
+                self.release(
+                    &admitted,
+                    authorized_ending(failed_store_read(address, error)),
+                )
+                .await
             }
         }
     }

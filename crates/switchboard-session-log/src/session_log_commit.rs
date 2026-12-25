@@ -101,6 +101,8 @@ pub enum SessionLogEventRefusal {
     ItemNotOpen,
     #[error("the item has not finished, so it cannot be corrected")]
     ItemNotFinished,
+    #[error("the item's saved place cannot change")]
+    ItemPlaceChanged,
     #[error("the approval wait was already opened")]
     WaitAlreadyOpened,
     #[error("the approval wait is not open")]
@@ -378,6 +380,13 @@ impl MemberWriter<'_> {
         event: &NewSessionLogEvent,
     ) -> Result<Result<(), SessionLogEventRefusal>, SessionLogStoreError> {
         use SessionLogEventPayload as Payload;
+        let same_place = |item: &Item, place| {
+            if item.order.get() == place {
+                Ok(())
+            } else {
+                Err(SessionLogEventRefusal::ItemPlaceChanged)
+            }
+        };
         Ok(match &event.payload {
             Payload::TurnStarted { turn_id } => {
                 match self.turn_state(history_id, turn_id.as_str()).await? {
@@ -393,25 +402,39 @@ impl MemberWriter<'_> {
                     }
                 }
             }
-            Payload::ItemOpened { item } => match self.item_state(history_id, item).await? {
-                None => Ok(()),
-                Some(_) => Err(SessionLogEventRefusal::ItemAlreadyOpen),
-            },
-            Payload::ItemFinished { item } => match self.item_state(history_id, item).await? {
-                None | Some(ItemState::Open) => Ok(()),
-                Some(ItemState::Finished | ItemState::Interrupted) => {
-                    Err(SessionLogEventRefusal::ItemNotOpen)
+            Payload::ItemOpened { item } => {
+                match self.item_state_and_place(history_id, item).await? {
+                    None => Ok(()),
+                    Some((ItemState::Open | ItemState::Finished | ItemState::Interrupted, _)) => {
+                        Err(SessionLogEventRefusal::ItemAlreadyOpen)
+                    }
                 }
-            },
-            Payload::ItemInterrupted { item } => match self.item_state(history_id, item).await? {
-                Some(ItemState::Open) => Ok(()),
-                Some(ItemState::Finished | ItemState::Interrupted) | None => {
-                    Err(SessionLogEventRefusal::ItemNotOpen)
+            }
+            Payload::ItemFinished { item } => {
+                match self.item_state_and_place(history_id, item).await? {
+                    None => Ok(()),
+                    Some((ItemState::Open, place)) => same_place(item, place),
+                    Some((ItemState::Finished | ItemState::Interrupted, _)) => {
+                        Err(SessionLogEventRefusal::ItemNotOpen)
+                    }
                 }
-            },
-            Payload::ItemCorrected { item } => match self.item_state(history_id, item).await? {
-                Some(ItemState::Finished | ItemState::Interrupted) => Ok(()),
-                Some(ItemState::Open) | None => Err(SessionLogEventRefusal::ItemNotFinished),
+            }
+            Payload::ItemInterrupted { item } => {
+                match self.item_state_and_place(history_id, item).await? {
+                    Some((ItemState::Open, place)) => same_place(item, place),
+                    Some((ItemState::Finished | ItemState::Interrupted, _)) | None => {
+                        Err(SessionLogEventRefusal::ItemNotOpen)
+                    }
+                }
+            }
+            Payload::ItemCorrected { item } => match self
+                .item_state_and_place(history_id, item)
+                .await?
+            {
+                Some((ItemState::Finished | ItemState::Interrupted, place)) => {
+                    same_place(item, place)
+                }
+                Some((ItemState::Open, _)) | None => Err(SessionLogEventRefusal::ItemNotFinished),
             },
             Payload::ApprovalWaitOpened { private_ref, .. } => {
                 if event.context.router_run_id.is_none() {
@@ -674,20 +697,26 @@ impl MemberWriter<'_> {
         state.as_deref().map(decode_kind).transpose()
     }
 
-    async fn item_state(
+    async fn item_state_and_place(
         &mut self,
         history_id: &str,
         item: &Item,
-    ) -> Result<Option<ItemState>, SessionLogStoreError> {
-        let state: Option<String> = sqlx::query_scalar(
-            "SELECT item_state FROM session_items WHERE history_id = ? AND item_id = ?",
+    ) -> Result<Option<(ItemState, u64)>, SessionLogStoreError> {
+        let row = sqlx::query(
+            "SELECT item_state, place FROM session_items WHERE history_id = ? AND item_id = ?",
         )
         .bind(history_id)
         .bind(item.id.as_str())
         .fetch_optional(&mut *self.connection)
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
-        state.as_deref().map(decode_kind).transpose()
+        row.map(|row| {
+            Ok((
+                decode_kind(row.get("item_state"))?,
+                stored_count(row.get("place"), "place")?,
+            ))
+        })
+        .transpose()
     }
 
     async fn wait_state(
