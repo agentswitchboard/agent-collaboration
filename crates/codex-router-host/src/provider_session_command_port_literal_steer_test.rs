@@ -361,8 +361,7 @@ async fn literal_native_steer_reports_idle_after_the_real_take_fence() {
     );
     assert_eq!(
         idle_interrupt,
-        json!({"id":4,"error":{"code":-32000,"message":"provider session unavailable"}})
-            .to_string()
+        json!({"id":4,"error":{"code":-32600,"message":"no active turn to interrupt"}}).to_string()
     );
     assert_peer_had_only_foreground(&rig);
 }

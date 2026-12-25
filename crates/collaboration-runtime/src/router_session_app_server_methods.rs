@@ -539,16 +539,25 @@ pub(super) async fn handle_app_server_turn_request(
             Ok(json!({"turnId":turn_id}))
         }
         "turn/interrupt" => {
-            if params.get("turnId").and_then(Value::as_str).is_none() {
-                return Err(ThreadMethodError::InvalidParams);
-            }
+            use collaboration_contracts::{CancelSessionCommand, CancelTurn, CommandFailure};
+            let turn_id = params
+                .get("turnId")
+                .and_then(Value::as_str)
+                .ok_or(ThreadMethodError::InvalidParams)?;
             commands
-                .cancel(SessionTargetCommand {
+                .cancel(CancelSessionCommand {
                     target: session,
                     actor,
+                    turn: CancelTurn::Named(turn_id.to_owned()),
                 })
                 .await
-                .map_err(|_| ThreadMethodError::Unavailable)?;
+                .map_err(|error| match error {
+                    CommandFailure::NoActiveTurn => ThreadMethodError::NoActiveTurnToInterrupt,
+                    CommandFailure::TurnMismatch { expected, actual } => {
+                        ThreadMethodError::TurnMismatch { expected, actual }
+                    }
+                    _ => ThreadMethodError::Unavailable,
+                })?;
             Ok(json!({}))
         }
         _ => Err(ThreadMethodError::InvalidParams),
@@ -559,8 +568,8 @@ fn steer_command_error(error: collaboration_contracts::CommandFailure) -> Thread
     use collaboration_contracts::CommandFailure;
     match error {
         CommandFailure::NoActiveTurn => ThreadMethodError::NoActiveTurnToSteer,
-        CommandFailure::SteerTurnMismatch { expected, actual } => {
-            ThreadMethodError::SteerTurnMismatch { expected, actual }
+        CommandFailure::TurnMismatch { expected, actual } => {
+            ThreadMethodError::TurnMismatch { expected, actual }
         }
         CommandFailure::ProviderOperation(_) | CommandFailure::ProviderSteerOperation(_) => {
             steer_command_error(error.classification().into_owned())
@@ -622,7 +631,7 @@ fn command_error(error: collaboration_contracts::CommandFailure) -> ThreadMethod
         }
         CommandFailure::Busy
         | CommandFailure::NoActiveTurn
-        | CommandFailure::SteerTurnMismatch { .. } => ThreadMethodError::Busy,
+        | CommandFailure::TurnMismatch { .. } => ThreadMethodError::Busy,
         CommandFailure::SessionNotFound => ThreadMethodError::NotFound,
         CommandFailure::InvalidSetting { .. } | CommandFailure::UnsupportedContent(_) => {
             ThreadMethodError::InvalidParams
