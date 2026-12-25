@@ -341,7 +341,9 @@ impl FilledLog {
                     .expect("request"),
             );
         }
-        let titles = store.unpublished_titles().await.expect("owed titles");
+        let owed = store.unpublished_titles().await.expect("owed titles");
+        assert_eq!(owed.skipped, Default::default(), "every title reads");
+        let titles = owed.titles;
         assert_eq!(
             store
                 .latest_title(&self.writing)

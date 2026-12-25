@@ -10,6 +10,10 @@ use super::{
 #[cfg(test)]
 pub(crate) type BeforeProviderRetention = Box<dyn FnOnce(&CollaborationRuntime) + Send>;
 
+#[cfg(test)]
+#[path = "operator_stop_test.rs"]
+mod operator_stop;
+
 impl CollaborationRuntime {
     /// Binds both private listeners before spawning tasks. No native process is started.
     pub async fn start(inputs: CollaborationRuntimeInputs) -> io::Result<Self> {
@@ -338,6 +342,8 @@ impl CollaborationRuntime {
             session_log_task,
             draft_journal,
         );
+        #[cfg(test)]
+        operator_stop::hold_save_if_requested(&session_log_lifecycle, &session_log, &shutdown);
         // Accounts compose before the providers so a managed harness can start under one.
         let startup_accounts = match account_root.as_deref() {
             Some(root) => {

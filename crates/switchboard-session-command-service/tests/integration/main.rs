@@ -24,6 +24,7 @@ mod r68_interrupt;
 mod r68_r70_at_effect;
 mod r70_permission;
 mod r75_r76_actions;
+mod r75_title_upgrade;
 mod r78_r79_bodies;
 mod v30_races_hegel;
 mod v31_status_no_effect;
