@@ -15,7 +15,7 @@ use crate::queued_authority::restored_fence;
 use crate::saved_answer::composer_parts;
 
 enum QueuedDelivery {
-    HandedBack(CommandRefusalCode),
+    HandedBack { paused: Option<QueuePauseReason> },
     RefusalSaved,
     NotRecorded(CommandRefusalCode),
     Claimed,
@@ -25,7 +25,7 @@ enum QueuedDelivery {
 impl From<Delivered> for QueuedDelivery {
     fn from(delivered: Delivered) -> Self {
         match delivered {
-            Delivered::HandedBack(reason) => Self::HandedBack(reason),
+            Delivered::HandedBack { paused, .. } => Self::HandedBack { paused },
             Delivered::Answered(CommandEnding::Refused {
                 event_number: Some(_),
                 ..
@@ -43,23 +43,29 @@ impl From<Delivered> for QueuedDelivery {
 
 impl CommandCore {
     /// Only an explicit release can reload a session. A failed restore must
-    /// leave the original queue and versions untouched.
+    /// leave the original queue and versions untouched. Answers the turn that is being
+    /// stopped, which another client may have asked for without this owner hearing of it.
     async fn prepare_release(
         &self,
         admitted: &Admitted,
         request_id: &str,
         digest: &Sha256Hex,
-    ) -> Option<CommandEnding> {
+    ) -> Result<Option<TurnId>, CommandEnding> {
         let live = self.agent.live_state(&admitted.log_key).await;
         if live
             .as_ref()
-            .is_none_or(|state| state.running_turn.is_none())
+            .is_none_or(|state| state.running_turn().is_none())
             && let Some(reason) = self.restore_if_unloaded(admitted, live.as_ref()).await
         {
-            return Some(self.refuse(admitted, request_id, digest, reason).await);
+            return Err(self.refuse(admitted, request_id, digest, reason).await);
         }
-        self.refuse_unless_effect_allowed(admitted, request_id, digest)
+        if let Some(refused) = self
+            .refuse_unless_effect_allowed(admitted, request_id, digest)
             .await
+        {
+            return Err(refused);
+        }
+        Ok(live.and_then(|state| state.stopping_turn().cloned()))
     }
 
     /// Delete, pull back or send now one waiting entry, named with its version (R67).
@@ -136,10 +142,12 @@ impl CommandCore {
                 )
                 .await;
         }
-        if change == QueueChangeKind::SendNow
-            && let Some(refused) = self.prepare_release(admitted, request_id, digest).await
-        {
-            return refused;
+        let mut stopping = None;
+        if change == QueueChangeKind::SendNow {
+            stopping = match self.prepare_release(admitted, request_id, digest).await {
+                Ok(stopping) => stopping,
+                Err(refused) => return refused,
+            };
         }
         let entry = entry.clone();
         let entry_change = match change {
@@ -196,6 +204,7 @@ impl CommandCore {
             }
             QueueChangeKind::SendNow => {
                 state.pause_owed = None;
+                state.stop_fence = state.stop_fence.take().or(stopping);
                 if state.stop_fence.is_some() {
                     if matches!(state.after_stop, AfterStop::Pause) {
                         state.after_stop = AfterStop::Named(Default::default());
@@ -237,10 +246,12 @@ impl CommandCore {
         let Ok(waiting) = self.writer.waiting_prompts(&admitted.log_key).await else {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
-        if !waiting.entries.is_empty()
-            && let Some(refused) = self.prepare_release(admitted, request_id, digest).await
-        {
-            return refused;
+        let mut stopping = None;
+        if !waiting.entries.is_empty() {
+            stopping = match self.prepare_release(admitted, request_id, digest).await {
+                Ok(stopping) => stopping,
+                Err(refused) => return refused,
+            };
         }
         let receipt = CommandReceipt {
             sender: admitted.person.clone(),
@@ -264,6 +275,7 @@ impl CommandCore {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
         state.pause_owed = None;
+        state.stop_fence = state.stop_fence.take().or(stopping);
         state.after_stop = if state.stop_fence.is_some() {
             AfterStop::Resume
         } else {
@@ -285,6 +297,11 @@ impl CommandCore {
         log_key: &SessionLogKey,
         turn_id: &TurnId,
     ) {
+        if state.settled_turn.as_ref() == Some(turn_id) {
+            self.dispatch_named(state, log_key, None).await;
+            return;
+        }
+        state.settled_turn = Some(turn_id.clone());
         let stopped = state.stop_fence.as_ref() == Some(turn_id);
         if stopped
             || self.agent.turn_ending(log_key, turn_id)
@@ -378,7 +395,7 @@ impl CommandCore {
         if state.pause_owed.is_some() && !self.flush_owed_pause(state, log_key).await {
             return;
         }
-        let mut retrying_busy = false;
+        let mut retrying = false;
         loop {
             if state.stop_fence.is_some() {
                 return;
@@ -397,7 +414,7 @@ impl CommandCore {
                 self.flush_owed_pause(state, log_key).await;
                 return;
             }
-            if live.is_some_and(|live| live.running_turn.is_some()) {
+            if live.is_some_and(|live| live.running_turn().is_some()) {
                 return;
             }
             let Ok(waiting) = self.writer.waiting_prompts(log_key).await else {
@@ -448,30 +465,29 @@ impl CommandCore {
                     origin: DeliveryOrigin::Waiting {
                         order: entry.order,
                         version: entry.version,
-                        retrying_busy,
+                        retrying,
                     },
                     fence: Some(fence),
                 })
                 .await;
             match QueuedDelivery::from(delivered) {
-                QueuedDelivery::HandedBack(CommandRefusalCode::TurnRunning) if !retrying_busy => {
-                    // A Busy admission can also be a deadline. Recheck live state
-                    // at the top of the loop and try this entry only once more.
-                    retrying_busy = true;
-                }
-                QueuedDelivery::HandedBack(CommandRefusalCode::RecordingBehind)
-                    if !retrying_busy =>
-                {
-                    self.writer.wait_for_recording(log_key);
+                // The turn may have ended, or the log caught up, before the hand-back was
+                // saved, and then nothing wakes this queue again. The top of the loop looks
+                // at both anew: it waits if one still holds, else tries this entry once more.
+                QueuedDelivery::HandedBack { paused: None } => retrying = true,
+                QueuedDelivery::HandedBack {
+                    paused: Some(reason),
+                } => {
+                    // The next feed session must check the entry's kept authority afresh.
+                    if reason == QueuePauseReason::AuthorityUnavailable {
+                        state.queued_fences.remove(&request_id);
+                    }
                     return;
                 }
-                QueuedDelivery::HandedBack(_) => return,
                 QueuedDelivery::RefusalSaved => {
                     state.queued_fences.remove(&request_id);
                     self.release_bodies(&entry.prompt.parts).await;
-                    if retrying_busy {
-                        return;
-                    }
+                    retrying = false;
                 }
                 QueuedDelivery::NotRecorded(reason) => {
                     self.writer.wait_for_recording(log_key);

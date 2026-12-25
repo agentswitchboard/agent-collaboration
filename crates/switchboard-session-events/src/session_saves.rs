@@ -275,6 +275,7 @@ fn refusal_reason(reason: SaveRefusal) -> &'static str {
             Log::ItemAlreadyOpen => "itemAlreadyOpen",
             Log::ItemNotOpen => "itemNotOpen",
             Log::ItemNotFinished => "itemNotFinished",
+            Log::ItemPlaceChanged => "itemPlaceChanged",
             Log::WaitAlreadyOpened => "waitAlreadyOpened",
             Log::WaitNotOpen => "waitNotOpen",
             Log::WaitLinkMismatch => "waitLinkMismatch",

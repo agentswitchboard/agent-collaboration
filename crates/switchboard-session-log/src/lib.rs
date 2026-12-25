@@ -2,7 +2,7 @@
 //!
 //! Every lasting fact is a numbered event; the readable view, the search index and the draft
 //! journal are kept in the same file and changed in the same forced save as the events they
-//! follow. Clean start: the schema only ever applies to an empty store.
+//! follow. Opening an existing log applies pending migrations before serving reads.
 
 mod approval_view;
 mod body_blobs;
@@ -15,6 +15,8 @@ mod draft_cut;
 mod draft_journal;
 mod event_codec;
 mod pinned_reads;
+#[cfg(test)]
+mod position_capture_test;
 mod restart_recovery;
 mod schema;
 mod search_index;
@@ -48,7 +50,7 @@ pub use event_codec::{
     SessionLogCodec, SessionLogDecodeError, SessionLogEventPayload, SessionLogEventRecord,
     TurnEndOutcome, WaitCloseState,
 };
-pub use pinned_reads::{HistoryStanding, ItemAsOf, PlaceWindow};
+pub use pinned_reads::{CapturedPosition, HistoryStanding, ItemAsOf, ItemCut, PlaceWindow};
 pub use restart_recovery::{SessionLogRepairReport, with_saved_text};
 pub use schema::{
     BUSY_ATTEMPTS_WITHIN_A19, DraftEncoding, DraftLayout, DraftPart, ItemState, SearchSpeaker,
@@ -73,7 +75,7 @@ pub use session_rows::{FIRST_ITEM_PLACE, SessionLogSessionInput, SessionRegistra
 pub use session_title_store::{
     SESSION_TITLE_MAX_BYTES, SkippedTitles, StoredTitle, UnpublishedTitles, validate_session_title,
 };
-pub use waiting_list::{WaitingEntry, WaitingList};
+pub use waiting_list::{MAX_WAITING_ENTRIES, WaitingEntry, WaitingList};
 
 /// The log's file name under the Router's state folder, beside `provider_operations.sqlite`.
 pub const SESSION_LOG_FILE_NAME: &str = "session-log.sqlite";

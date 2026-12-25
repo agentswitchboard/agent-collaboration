@@ -160,6 +160,64 @@ async fn check_neighbours(fault: Damage, bad: usize) {
     assert!(rows.entries.is_empty());
 }
 
+/// The person can neither run, delete nor take back the damaged entry, so nothing they do
+/// could free a queue that waited for it.
+#[tokio::test]
+async fn a_new_prompt_starts_on_an_idle_session_beside_a_damaged_entry() {
+    for fault in [Damage::Body, Damage::Order] {
+        for paused in [false, true] {
+            for restart in [false, true] {
+                Box::pin(start_beside_damage(fault, paused, restart)).await;
+            }
+        }
+    }
+}
+
+async fn start_beside_damage(fault: Damage, paused: bool, restart: bool) {
+    let case = format!("{fault:?} paused={paused} restart={restart}");
+    let mut rig = Rig::open().await;
+    let session = rig.add_session("idle", Some(&workspace(1))).await;
+    rig.agent.begin_turn(turn("busy"));
+    let bad = enqueue(&rig, &session, "bad").await;
+    if paused {
+        super::stop(&rig, &session).await;
+        rig.end_turn(&session).await;
+        damage(&rig, &bad, fault).await;
+    } else {
+        damage(&rig, &bad, fault).await;
+        rig.end_turn(&session).await;
+    }
+    if restart {
+        rig = Box::pin(rig.restart()).await;
+    }
+    assert_eq!(rig.agent.running(), None, "{case}");
+
+    let first = rig.new_request_id();
+    let sender = driver(person(1), &workspace(1));
+    let answer = rig
+        .ending(&sender, rig.command(&session, &first, queue("first")))
+        .await;
+    let second = enqueue(&rig, &session, "second").await;
+
+    assert!(
+        matches!(answer, CommandEnding::Started { .. }),
+        "{case}: {answer:?}"
+    );
+    assert_eq!(rig.agent.prompt_for(&first).expect("started").text, "first");
+    rig.end_turn(&session).await;
+    assert_eq!(
+        rig.agent.prompt_for(&second).expect("next in line").text,
+        "second"
+    );
+    assert_eq!(rig.agent.prompt_calls_for(&bad), 0, "{case}");
+    let rows = rig
+        .writer
+        .waiting_prompts(&session.key)
+        .await
+        .expect("entry retained");
+    assert_eq!(rows.unreadable_request_ids, [bad.to_string()], "{case}");
+}
+
 #[tokio::test]
 async fn a_damaged_row_still_counts_towards_the_entry_cap() {
     let rig = Rig::open().await;

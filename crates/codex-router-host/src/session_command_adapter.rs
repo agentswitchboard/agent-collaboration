@@ -17,10 +17,9 @@ use collaboration_protocol::{
 use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use provider_session_machines::session_turn_machine::{SessionTurn, TurnId as OwnerTurnId};
 use switchboard_session_command_service::{
-    AgentCapabilities, AgentLiveState, AgentPrompt, CommandAgentPort, CommandSender, ForkOutcome,
-    HubPlacement, PlacementOutcome, PortCall, RestoreOutcome, StopOutcome,
+    AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, CommandAgentPort, CommandSender,
+    ForkOutcome, HubPlacement, PlacementOutcome, PortCall, RestoreOutcome, StopOutcome, TurnEnding,
 };
-use switchboard_session_events::RouterUserMessage;
 use switchboard_session_log::SessionLogKey;
 use switchboard_session_payloads::{CommandRefusalCode, ItemId, TurnId};
 use switchboard_session_store::ProviderOperationStore;
@@ -35,7 +34,7 @@ use switchboard_session_command_service::TurnEndWatches;
 
 #[path = "session_command_acceptance.rs"]
 mod acceptance;
-use acceptance::{Taken, taken};
+use acceptance::{Taken, agent_turn, ending_of, refused_stop, taken};
 
 /// The Host's half of the command owner's ports.
 pub(crate) struct HostSessionCommandAdapter {
@@ -99,8 +98,9 @@ impl HostSessionCommandAdapter {
         };
         let record = match self.store.session_record(&target).await {
             Ok(Some(record)) => record,
-            Ok(None) => return PlacementOutcome::Refused(CommandRefusalCode::HistoryNotRestored),
-            Err(_) => return PlacementOutcome::Lost,
+            // Nothing has gone to the agent yet, so a waiting prompt keeps its place.
+            Ok(None) => return PlacementOutcome::NotNow(CommandRefusalCode::HistoryNotRestored),
+            Err(_) => return PlacementOutcome::NotNow(CommandRefusalCode::SessionStateChanged),
         };
         let Ok(content) = session_event_model::PromptContent::text(prompt.text.clone()) else {
             return PlacementOutcome::Refused(CommandRefusalCode::ContentUnsupported);
@@ -144,38 +144,15 @@ impl HostSessionCommandAdapter {
         ) else {
             return PlacementOutcome::Lost;
         };
-        let message = &prompt.user_message;
-        // B1: the hub, the one owner of places, gives the user message its place, and the id
-        // and first sight it keeps: the prompt's, or those of the agent's echo placed before
-        // it (R25).
         let placed = self
             .hub
-            .place_router_user_message(
-                &board,
-                RouterUserMessage {
-                    item_id: prompt.item_id.clone(),
-                    turn: placed_turn.clone(),
-                    text: message.text.clone(),
-                    sender: message.sender.clone(),
-                    display_alias: message.display_alias.clone(),
-                    body_ref: message.body_ref.clone(),
-                    first_seen_at_ms: message.first_seen_at_ms,
-                    // The whole text the agent was sent, so its echo is recognised even
-                    // when the saved message is a cut preview.
-                    echo_match_text: prompt.text.clone(),
-                },
-            )
+            .place_router_user_message(&board, prompt.router_message(placed_turn.clone()))
             .await;
         match placed {
             Ok(placed) => {
                 // The session's history is in the hub now; its agent output is watched.
                 self.turn_ends.watch(session);
-                PlacementOutcome::Placed(HubPlacement {
-                    turn_id: placed_turn,
-                    place: placed.order,
-                    item_id: placed.id,
-                    first_seen_at_ms: placed.first_seen_at_ms,
-                })
+                PlacementOutcome::Placed(HubPlacement::from_hub(placed_turn, placed))
             }
             Err(_) => PlacementOutcome::Lost,
         }
@@ -201,8 +178,10 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             ) else {
                 return CompactOutcome::Refused(CommandRefusalCode::ContentUnsupported);
             };
-            let Ok(Some(record)) = self.store.session_record(&target).await else {
-                return CompactOutcome::Lost;
+            let record = match self.store.session_record(&target).await {
+                Ok(Some(record)) => record,
+                Ok(None) => return CompactOutcome::Refused(CommandRefusalCode::HistoryNotRestored),
+                Err(_) => return CompactOutcome::Refused(CommandRefusalCode::SessionStateChanged),
             };
             let request = ProviderPromptContentsRequest {
                 operation_id: OperationId::generate(),
@@ -306,32 +285,12 @@ impl CommandAgentPort for HostSessionCommandAdapter {
         })
     }
 
-    fn turn_ending(
-        &self,
-        session: &SessionLogKey,
-        turn: &TurnId,
-    ) -> Option<switchboard_session_command_service::TurnEnding> {
-        use session_event_model::{LocalCause, StopReason, TurnOutcome};
-        use switchboard_session_command_service::TurnEnding;
+    fn turn_ending(&self, session: &SessionLogKey, turn: &TurnId) -> Option<TurnEnding> {
         let ended = self
             .supervisor
             .owner_session_snapshot(&provider_session(session)?)?
             .last_live_turn?;
-        if ended.turn != owner_turn(turn)? {
-            return None;
-        }
-        Some(match ended.outcome {
-            TurnOutcome::Lost { .. }
-            | TurnOutcome::Ended {
-                local_cause: Some(LocalCause::OutputOverflow),
-                ..
-            } => TurnEnding::Failed,
-            TurnOutcome::Ended {
-                stop_reason: StopReason::Cancelled,
-                ..
-            } => TurnEnding::Cancelled,
-            TurnOutcome::Ended { .. } => TurnEnding::Finished,
-        })
+        (ended.turn == owner_turn(turn)?).then(|| ending_of(&ended))
     }
 
     fn live_state<'call>(
@@ -353,17 +312,13 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                 }),
                 None => None,
             };
-            let running_turn = snapshot.as_ref().and_then(|snapshot| match snapshot.turn {
-                SessionTurn::Running { turn } | SessionTurn::Cancelling { turn } => {
-                    command_turn(turn)
-                }
-                SessionTurn::Idle => None,
-            });
             Some(AgentLiveState {
                 loaded: snapshot.as_ref().is_some_and(|snapshot| {
                     matches!(snapshot.lifecycle, SessionLifecycle::Live { .. })
                 }),
-                running_turn,
+                turn: snapshot
+                    .as_ref()
+                    .map_or(AgentTurn::Idle, |snapshot| agent_turn(snapshot.turn)),
                 capabilities,
             })
         })
@@ -411,13 +366,8 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             match owner.cancel_turn(generation, turn).await {
                 Ok(Ok(_drained)) => StopOutcome::Sent,
                 Ok(Err(_)) | Err(crate::session_owner_door::OwnerDoorError::Refused { .. }) => {
-                    if self.supervisor.owner_session_snapshot(&target).is_some_and(|snapshot|
-                        matches!(snapshot.turn, SessionTurn::Cancelling { turn: stopping } if stopping == turn))
-                    {
-                        StopOutcome::AlreadyStopping
-                    } else {
-                        StopOutcome::TurnAlreadyEnded
-                    }
+                    let now = self.supervisor.owner_session_snapshot(&target);
+                    refused_stop(now.map(|snapshot| snapshot.turn), turn)
                 }
                 Err(_) => StopOutcome::Lost,
             }

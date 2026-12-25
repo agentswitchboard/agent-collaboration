@@ -46,6 +46,8 @@ use crate::provider_acp_message_fifo_support::{
 };
 use crate::provider_fixture_launch;
 
+use super::agent_output::HeldScript;
+
 pub(super) const MACHINE: &str = "01a22cde-9655-7901-9dfd-3bd58f3b0001";
 const RUN: &str = "01a22cde-9655-7901-9dfd-3bd58f3b0002";
 /// The human the Mac's local owner is to the agent (B2).
@@ -67,6 +69,9 @@ pub(super) enum FixtureAgent {
     Antigravity,
     /// Record the competing prompt and both queued prompts across the output barrier.
     HeldQueue,
+    /// [`Self::HeldQueue`] that reads a stop of its held turn before the barrier, and then ends
+    /// that turn as finished rather than cancelled.
+    FinishesDespiteStop,
     /// `scripted-acp-agent.ts` playing one prompt's turn: it holds the turn's output until the
     /// rig signals it over [`Rig::output_signal_path`], then answers and ends the turn. With
     /// `echo_prompt` it first echoes that text back as a `user_message_chunk`, as real agents
@@ -114,11 +119,15 @@ impl FixtureAgent {
                 ),
                 Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
             ),
-            Self::HeldQueue => (
+            Self::HeldQueue | Self::FinishesDespiteStop => (
                 super::agent_output::held_output_agent(
                     &output_signal_path(Path::new(&receipt)),
                     None,
-                    true,
+                    if matches!(self, Self::HeldQueue) {
+                        HeldScript::Queue
+                    } else {
+                        HeldScript::QueueAfterStop
+                    },
                 ),
                 Arc::new(acp_provider_adapters::StandardAcpBehavior),
             ),
@@ -126,7 +135,7 @@ impl FixtureAgent {
                 super::agent_output::held_output_agent(
                     &output_signal_path(Path::new(&receipt)),
                     echo_prompt,
-                    false,
+                    HeldScript::OnePrompt,
                 ),
                 Arc::new(acp_provider_adapters::StandardAcpBehavior),
             ),
@@ -469,6 +478,59 @@ impl Rig {
     /// there before it prompts.
     pub(super) fn output_signal_path(&self) -> PathBuf {
         output_signal_path(&self.receipt)
+    }
+
+    /// The prompt texts a held-queue agent recorded, in order.
+    pub(super) fn held_prompted_texts(&self) -> Vec<String> {
+        std::fs::read_to_string(self.output_signal_path().with_file_name("prompts.jsonl"))
+            .expect("recorded prompts")
+            .lines()
+            .map(|line| {
+                let frame = serde_json::from_str(line).expect("frame");
+                prompt_text(&frame).expect("prompt").to_owned()
+            })
+            .collect()
+    }
+
+    /// Runs `sql` on one of the rig's files through a connection of its own.
+    pub(super) async fn alter_file(&self, name: &str, sql: &'static str) {
+        let mut file = self.second_connection(name).await;
+        sqlx::raw_sql(sql)
+            .execute(&mut file)
+            .await
+            .expect("fixture change");
+        sqlx::Connection::close(file).await.expect("close");
+    }
+
+    pub(super) async fn second_connection(&self, name: &str) -> sqlx::SqliteConnection {
+        let path = self.root.path().join(name);
+        <sqlx::SqliteConnection as sqlx::Connection>::connect(&format!(
+            "sqlite://{}",
+            path.display()
+        ))
+        .await
+        .expect("second connection")
+    }
+
+    /// Stops the running turn as another client does, past the command owner, and returns once
+    /// the session's owner is cancelling it.
+    pub(super) async fn stop_from_another_client(&self, session: &RigSession) {
+        self.route
+            .cancel_active_turn(
+                session.target.clone(),
+                human(LOCAL_OWNER),
+                collaboration_contracts::CancelTurn::Current,
+            )
+            .await
+            .expect("the stop is admitted");
+        while !matches!(
+            self.supervisor
+                .owner_session_snapshot_for_test(&session.target)
+                .map(|snapshot| snapshot.turn),
+            Some(SessionTurn::Cancelling { .. })
+        ) {
+            tokio::task::yield_now().await;
+        }
     }
 
     /// Lets the fixture end what it holds behind `<receipt>.<name>`.

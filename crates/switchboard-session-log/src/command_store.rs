@@ -1,14 +1,14 @@
 //! The store's command reads and body writes (M19, R60, R62, R72, R75, R78, R79). Every read
 //! goes through the log's one connection between forced saves.
 
-use sqlx::Row;
+use sqlx::{Row, sqlite::SqliteRow};
 use switchboard_session_payloads::{
     BodyBlobId, CommandReceiptState, CommandRefusalCode, ItemId, TurnId,
 };
 
 use crate::{
-    SessionLogEventPayload, SessionLogHistoryId, SessionLogKey, SessionLogStore,
-    SessionLogStoreError,
+    CapturedPosition, ItemCut, MAX_WAITING_ENTRIES, SessionLogEventPayload, SessionLogHistoryId,
+    SessionLogKey, SessionLogStore, SessionLogStoreError,
     body_blobs::{self, BodyBlobInput, BodyBlobRead},
     command_events::{
         AdmittedPart, CommandEvent, CommandReceipt, PromptVerb, ReceiptAction, WaitingState,
@@ -67,14 +67,15 @@ impl WaitingPrompts {
 }
 
 const WAITING_ROWS: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, \
-    events.event_number, events.format_version, events.encoding, events.event_kind, events.request_id, \
-    events.body, length(CAST(events.body AS BLOB)) AS stored_bytes \
+    events.event_number, events.format_version, events.encoding, events.event_kind, \
+    events.request_id AS event_request_id, events.body, \
+    length(CAST(events.body AS BLOB)) AS stored_bytes \
     FROM session_waiting_prompts AS waiting \
     JOIN session_events AS events ON events.event_id = waiting.queued_event_id";
 
 /// A damaged event may have referred to a much larger paste. Its stored
 /// byte length is the fallback charge, not an upper bound on that paste.
-fn stored_event_bytes(row: &sqlx::sqlite::SqliteRow) -> Result<usize, SessionLogStoreError> {
+fn stored_event_bytes(row: &SqliteRow) -> Result<usize, SessionLogStoreError> {
     usize::try_from(
         row.try_get::<i64, _>("stored_bytes")
             .map_err(SessionLogStoreError::from_sqlx)?,
@@ -82,57 +83,47 @@ fn stored_event_bytes(row: &sqlx::sqlite::SqliteRow) -> Result<usize, SessionLog
     .map_err(|_| SessionLogStoreError::InvalidRow("stored_bytes"))
 }
 
-fn waiting_entry(
-    codec: &crate::SessionLogCodec,
-    row: &sqlx::sqlite::SqliteRow,
-) -> Option<WaitingEntry> {
-    let id: &str = row.try_get(0).ok()?;
-    let record = codec
-        .decode(
-            row.try_get(5).ok()?,
-            row.try_get(6).ok()?,
-            row.try_get(7).ok()?,
-            row.try_get(8).ok()?,
-            row.try_get(9).ok()?,
-        )
-        .ok()?;
-    let SessionLogEventPayload::Command {
-        command:
-            CommandEvent::Queued {
-                receipt:
-                    CommandReceipt {
-                        action: ReceiptAction::Prompt { prompt },
-                        ..
-                    },
-                authority,
-                queue_order,
-                ..
-            },
-    } = record.payload
-    else {
-        return None;
-    };
-    let order = u32::try_from(row.try_get::<i64, _>(1).ok()?).ok()?;
-    let version = u32::try_from(row.try_get::<i64, _>(2).ok()?).ok()?;
-    if record.request_id != id || order == 0 || order != queue_order || version == 0 {
-        return None;
-    }
-    Some(WaitingEntry {
-        request_id: id.parse().ok()?,
-        order,
-        version,
-        prompt,
-        authority,
-        state: if stored_flag(row.try_get(3).ok()?, "paused").ok()? {
-            WaitingState::Paused
-        } else {
-            WaitingState::Queued
-        },
-        queued_event_number: stored_count(row.try_get(4).ok()?, "event_number").ok()?,
+/// Why a waiting row gave no entry.
+enum WaitingRowFault {
+    /// This row, or the event it names, does not hold a waiting prompt. The others may.
+    Damaged,
+    /// The read itself failed, so it says nothing about any row.
+    Read(SessionLogStoreError),
+}
+
+/// One column of a waiting row. Only a value of the wrong kind is that row's damage.
+fn waiting_column<'row, Value>(row: &'row SqliteRow, name: &str) -> Result<Value, WaitingRowFault>
+where
+    Value: sqlx::Decode<'row, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite>,
+{
+    row.try_get(name).map_err(|error| match error {
+        sqlx::Error::ColumnDecode { .. } => WaitingRowFault::Damaged,
+        error => WaitingRowFault::Read(SessionLogStoreError::from_sqlx(error)),
     })
 }
 
+/// The id a damaged row is reported by, whatever its column holds.
+fn damaged_request_id(row: &SqliteRow) -> Result<String, SessionLogStoreError> {
+    row.try_get_unchecked::<Vec<u8>, _>("request_id")
+        .map(|id| String::from_utf8_lossy(&id).into_owned())
+        .map_err(SessionLogStoreError::from_sqlx)
+}
+
+// A replacement keeps the previous history's waiting rows. A missing referenced event
+// is corruption, so keep its row: the capture leaves it out and reports it.
+pub(crate) const CAPTURE_WAITING_SQL: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, \
+            events.event_number, events.format_version, events.encoding, events.event_kind, \
+            events.request_id AS event_request_id, events.body \
+     FROM session_waiting_prompts AS waiting \
+     LEFT JOIN session_events AS events ON events.event_id = waiting.queued_event_id \
+     WHERE waiting.session_log_id = ? AND (events.history_id = ? OR events.event_id IS NULL) \
+     ORDER BY waiting.queue_order LIMIT ?";
+
 const PAGE: u32 = 512;
+
+pub(crate) const WAITING_PROMPTS_FOLD_SQL: &str = "SELECT event_number, format_version, encoding, event_kind, request_id, body \
+    FROM session_events WHERE history_id = ? AND event_number > ? AND event_number <= ? \
+    AND event_kind = 'command' ORDER BY event_number LIMIT ?";
 
 /// The bytes one waiting prompt's parts hold: a part kept by reference counts its whole body,
 /// not its preview, so the waiting caps bound what the list really keeps (R66, A20).
@@ -259,12 +250,16 @@ impl SessionLogStore {
         let Some(head) = self.head(session_key).await? else {
             return Ok(Vec::new());
         };
-        let rows = sqlx::query(EVENTS_SQL)
-            .bind(head.history_id.as_str())
-            .bind(request_id)
-            .fetch_all(self.connection.get().await?)
-            .await
-            .map_err(SessionLogStoreError::from_sqlx)?;
+        // Without + SQLite reads the whole history in order instead of using session_events_by_request.
+        let rows = sqlx::query(
+            "SELECT event_id, event_number, format_version, encoding, event_kind, request_id, body \
+             FROM session_events WHERE history_id = ? AND request_id = ? ORDER BY +event_number",
+        )
+        .bind(head.history_id.as_str())
+        .bind(request_id)
+        .fetch_all(self.connection.get().await?)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
         rows.into_iter()
             .map(|row| {
                 Ok(crate::StoredSessionLogEvent {
@@ -397,25 +392,136 @@ impl SessionLogStore {
             .map_err(SessionLogStoreError::from_sqlx)?;
         let mut waiting = WaitingPrompts::default();
         for row in rows {
-            let paused = row.try_get::<i64, _>(3).ok();
+            let paused = row.try_get::<i64, _>("paused").ok();
             waiting.has_paused |= paused != Some(0);
             waiting.has_queued |= paused == Some(0);
-            if let Some(entry) = waiting_entry(&self.codec, &row) {
-                waiting.entries.push(entry);
-            } else {
-                let id: String = row.try_get(0).map_err(SessionLogStoreError::from_sqlx)?;
-                waiting.unreadable_request_ids.push(id);
-                waiting.unreadable_bytes = waiting
-                    .unreadable_bytes
-                    .saturating_add(stored_event_bytes(&row)?);
+            match self.waiting_entry(&row) {
+                Ok(entry) => waiting.entries.push(entry),
+                Err(WaitingRowFault::Damaged) => {
+                    waiting
+                        .unreadable_request_ids
+                        .push(damaged_request_id(&row)?);
+                    waiting.unreadable_bytes = waiting
+                        .unreadable_bytes
+                        .saturating_add(stored_event_bytes(&row)?);
+                }
+                Err(WaitingRowFault::Read(error)) => return Err(error),
             }
         }
         Ok(waiting)
     }
 
-    /// The waiting list of `history_id` as of saved event `as_of`, folded from its receipt
-    /// events alone, so a prompt placed at or before `as_of` is never listed (R72).
-    pub async fn waiting_prompts_as_of(
+    /// The one decoder of a waiting row, by column name: the row and the event it names must
+    /// agree on the request and its place.
+    fn waiting_entry(&self, row: &SqliteRow) -> Result<WaitingEntry, WaitingRowFault> {
+        use WaitingRowFault::Damaged;
+        let request_id: String = waiting_column(row, "request_id")?;
+        if waiting_column::<&str>(row, "event_request_id")? != request_id {
+            return Err(Damaged);
+        }
+        let record = self
+            .codec
+            .decode(
+                waiting_column(row, "format_version")?,
+                waiting_column(row, "encoding")?,
+                waiting_column(row, "event_kind")?,
+                request_id.clone(),
+                waiting_column(row, "body")?,
+            )
+            .map_err(|_| Damaged)?;
+        let SessionLogEventPayload::Command {
+            command:
+                CommandEvent::Queued {
+                    receipt:
+                        CommandReceipt {
+                            action: ReceiptAction::Prompt { prompt },
+                            ..
+                        },
+                    authority,
+                    queue_order,
+                    ..
+                },
+        } = record.payload
+        else {
+            return Err(Damaged);
+        };
+        let order =
+            u32::try_from(waiting_column::<i64>(row, "queue_order")?).map_err(|_| Damaged)?;
+        let version =
+            u32::try_from(waiting_column::<i64>(row, "entry_version")?).map_err(|_| Damaged)?;
+        if order == 0 || order != queue_order || version == 0 {
+            return Err(Damaged);
+        }
+        let paused = stored_flag(waiting_column(row, "paused")?, "paused").map_err(|_| Damaged)?;
+        Ok(WaitingEntry {
+            request_id: request_id.parse().map_err(|_| Damaged)?,
+            order,
+            version,
+            state: if paused {
+                WaitingState::Paused
+            } else {
+                WaitingState::Queued
+            },
+            prompt,
+            authority,
+            queued_event_number: stored_count(waiting_column(row, "event_number")?, "event_number")
+                .map_err(|_| Damaged)?,
+        })
+    }
+
+    /// The newest cut and its FIFO queue. The writer holds the store across both reads. One
+    /// damaged row is left out and named, so it never closes the session to its readers.
+    pub async fn capture_position(
+        &mut self,
+        session_key: &SessionLogKey,
+    ) -> Result<Option<CapturedPosition>, SessionLogStoreError> {
+        let Some(head) = self.head(session_key).await? else {
+            return Ok(None);
+        };
+        let rows = sqlx::query(CAPTURE_WAITING_SQL)
+            .bind(&head.session_log_id)
+            .bind(head.history_id.as_str())
+            .bind(
+                i64::try_from(MAX_WAITING_ENTRIES + 1)
+                    .map_err(|_| SessionLogStoreError::InvalidRow("waiting limit"))?,
+            )
+            .fetch_all(self.connection.get().await?)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        if rows.len() > MAX_WAITING_ENTRIES {
+            return Err(SessionLogStoreError::InvalidRow("waiting count"));
+        }
+        let mut waiting = Vec::with_capacity(rows.len());
+        let mut unreadable_request_ids = Vec::new();
+        let mut previous = 0;
+        for row in &rows {
+            match self.waiting_entry(row) {
+                Ok(entry)
+                    if entry.order > previous
+                        && (1..=head.newest_event_number).contains(&entry.queued_event_number) =>
+                {
+                    previous = entry.order;
+                    waiting.push(entry);
+                }
+                Ok(_) | Err(WaitingRowFault::Damaged) => {
+                    unreadable_request_ids.push(damaged_request_id(row)?);
+                }
+                Err(WaitingRowFault::Read(error)) => return Err(error),
+            }
+        }
+        Ok(Some(CapturedPosition {
+            history_id: head.history_id,
+            cut: ItemCut {
+                event_number: head.newest_event_number,
+                last_item_place: head.last_item_place,
+            },
+            waiting,
+            unreadable_request_ids,
+        }))
+    }
+
+    /// Rebuild independently of the waiting index for parity checks.
+    pub(crate) async fn fold_waiting_prompts(
         &mut self,
         history_id: &SessionLogHistoryId,
         as_of: u64,
@@ -423,18 +529,14 @@ impl SessionLogStore {
         let mut list = WaitingList::default();
         let mut after = 0;
         while after < as_of {
-            let rows = sqlx::query(
-                "SELECT event_number, format_version, encoding, event_kind, request_id, body \
-                 FROM session_events WHERE history_id = ? AND event_number > ? AND event_number <= ? \
-                   AND event_kind = 'command' ORDER BY event_number LIMIT ?",
-            )
-            .bind(history_id.as_str())
-            .bind(i64::try_from(after).unwrap_or(i64::MAX))
-            .bind(i64::try_from(as_of).unwrap_or(i64::MAX))
-            .bind(i64::from(PAGE))
-            .fetch_all(self.connection.get().await?)
-            .await
-            .map_err(SessionLogStoreError::from_sqlx)?;
+            let rows = sqlx::query(WAITING_PROMPTS_FOLD_SQL)
+                .bind(history_id.as_str())
+                .bind(i64::try_from(after).unwrap_or(i64::MAX))
+                .bind(i64::try_from(as_of).unwrap_or(i64::MAX))
+                .bind(i64::from(PAGE))
+                .fetch_all(self.connection.get().await?)
+                .await
+                .map_err(SessionLogStoreError::from_sqlx)?;
             let Some(last) = rows.last() else { break };
             after = stored_count(last.get(0), "event_number")?;
             for row in rows {
@@ -466,7 +568,7 @@ impl SessionLogStore {
         let Some(head) = self.head(session_key).await? else {
             return Ok(Vec::new());
         };
-        self.waiting_prompts_as_of(&head.history_id, head.newest_event_number)
+        self.fold_waiting_prompts(&head.history_id, head.newest_event_number)
             .await
     }
 
@@ -478,9 +580,10 @@ impl SessionLogStore {
             .map_err(SessionLogStoreError::from_sqlx)?;
         let mut total = 0usize;
         for row in rows {
-            let bytes = match waiting_entry(&self.codec, &row) {
-                Some(entry) => waiting_part_bytes(&entry.prompt.parts),
-                None => stored_event_bytes(&row)?,
+            let bytes = match self.waiting_entry(&row) {
+                Ok(entry) => waiting_part_bytes(&entry.prompt.parts),
+                Err(WaitingRowFault::Damaged) => stored_event_bytes(&row)?,
+                Err(WaitingRowFault::Read(error)) => return Err(error),
             };
             total = total.saturating_add(bytes);
         }
@@ -533,9 +636,6 @@ pub(crate) const RECEIPT_SQL: &str = "SELECT receipts.request_id, receipts.sende
              JOIN session_events AS first ON first.event_id = receipts.receipt_event_id \
              JOIN session_events AS latest ON latest.event_id = receipts.latest_event_id \
              WHERE headers.session_key = ? AND receipts.request_id = ?";
-
-pub(crate) const EVENTS_SQL: &str = "SELECT event_id, event_number, format_version, encoding, event_kind, request_id, body \
-             FROM session_events WHERE history_id = ? AND request_id = ? ORDER BY event_number";
 
 pub(crate) const PLACEMENTS_SQL: &str = "SELECT receipts.request_id, \
                     opened.format_version, opened.encoding, opened.event_kind, opened.body, \

@@ -7,7 +7,7 @@
 //! `workspace-architecture-check/tests/integration/session_read_policy.rs`; case 6 (schema round
 //! trips, a position above 2^53) by `switchboard-session-calls`' contract tests. Case 8's proof
 //! over `host.sock` across a completed `RestartRouter` runs the whole Host in
-//! `host_socket_owner_proof`. The live provider exchange of case 1 is not here.
+//! `host_socket_owner_proof`. The live Haiku case is an explicit, ignored gate.
 
 #![expect(
     clippy::expect_used,
@@ -22,6 +22,7 @@
 mod daily_commands;
 mod harness_accounts_enrollment;
 mod host_socket_owner_proof;
+mod live_claude_haiku;
 mod live_session;
 mod live_session_items;
 mod managed_codex_admission;
@@ -30,6 +31,7 @@ mod real_tailscale;
 mod seeded_session;
 mod session_command_serving;
 mod stack;
+mod v34_host_draft_kill;
 
 use read_client::ticket_credential;
 use seeded_session::SEEDED_REPLY;

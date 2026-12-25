@@ -11,15 +11,7 @@ impl Schedule {
                     self.save_finished("saved").await;
                 }
                 let (id, place) = self.finished[usize::from(pick) % self.finished.len()].clone();
-                let text = format!("corrected {place} at {}", self.model.head() + 1);
-                self.save(
-                    SessionLogEventPayload::ItemCorrected {
-                        item: reply(&id, place, &text),
-                    },
-                    place,
-                    text,
-                )
-                .await;
+                self.correct(&id, place).await;
             }
             Step::Draft => self.draft(),
             Step::Pin => {
@@ -29,6 +21,7 @@ impl Schedule {
             Step::Follow(pick) => self.follow(pick).await,
             Step::SaveDuringJoin(pick) => self.save_during_join(pick).await,
             Step::Baseline => self.baseline().await,
+            Step::OlderBaseline(pick) => self.older_baseline(pick).await,
             Step::ResumeApplied(pick, applied) => self.resume_applied(pick, applied).await,
             Step::FinishDraft => self.finish_draft().await,
             Step::ReplaceHistory => self.replace_history().await,
@@ -109,6 +102,12 @@ impl Schedule {
             held.page.items.len()
         );
         assert_eq!(walked, held.page.items, "the walk is the pin's page");
+        assert!(
+            walked
+                .windows(2)
+                .any(|pair| pair[1].order.get() > pair[0].order.get() + 1),
+            "the cursor walk crossed a gap in the saved places"
+        );
         assert_eq!(
             page_view(&walked),
             self.model.as_of(held.page.as_of.get()),
@@ -243,6 +242,58 @@ impl Schedule {
             other => panic!("a fresh follow starts with its baseline: {other:?}"),
         }
         self.expect_exactly(&mut follow, Vec::new()).await;
+    }
+
+    async fn correct(&mut self, id: &str, place: u64) {
+        let text = format!("corrected {place} at {}", self.model.head() + 1);
+        self.save(
+            SessionLogEventPayload::ItemCorrected {
+                item: reply(id, place, &text),
+            },
+            place,
+            text,
+        )
+        .await;
+    }
+
+    async fn older_baseline(&mut self, pick: u8) {
+        let index = self.live_pin_with_two_items(pick).await;
+        let page = &self.pins[index].page;
+        let requested = page.as_of;
+        let (id, place) = self
+            .finished
+            .iter()
+            .find(|(id, _)| page.items.iter().any(|item| item.id.as_str() == id))
+            .expect("a finished item on the held page")
+            .clone();
+        self.save_finished("after the page").await;
+        self.correct(&id, place).await;
+        let expected = self.model.after(requested.get());
+        assert!(expected.len() >= 2);
+
+        let mut follow = self
+            .follow_pin(
+                index,
+                FollowStart::BaselineAsOf {
+                    as_of: Some(requested),
+                },
+            )
+            .await;
+        let FollowFrame::Baseline {
+            history_id,
+            as_of,
+            items,
+            ..
+        } = next_frame_without_time(&mut follow).await
+        else {
+            panic!("expected the held page's baseline");
+        };
+        assert_eq!(history_id, self.pins[index].page.history_id);
+        assert_eq!(as_of, requested);
+        assert_eq!(items, self.pins[index].page.items);
+        assert_eq!(page_view(&items), self.model.as_of(requested.get()));
+        self.expect_exactly(&mut follow, expected).await;
+        self.reach.older_baselines += 1;
     }
 
     async fn resume_applied(&mut self, pick: u8, applied: u8) {

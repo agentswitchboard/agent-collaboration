@@ -160,6 +160,7 @@ enum Step {
     Follow(u8),
     SaveDuringJoin(u8),
     Baseline,
+    OlderBaseline(u8),
     /// Follow from a pin, apply only some of what is offered, drop the link, and resume from
     /// what was applied.
     ResumeApplied(u8, u8),
@@ -198,6 +199,8 @@ struct Reach {
     /// A pin's page walked by its older cursor at least once, each page read twice alike, the
     /// whole equal to the pin's page and the model.
     cursor_walks: usize,
+    /// A held page's older baseline, followed by every later event through a live sentinel.
+    older_baselines: usize,
 }
 
 impl Reach {
@@ -225,6 +228,11 @@ impl Reach {
             drawn(|step| matches!(step, Step::Reread(_))),
             "each reread walked a page by a real cursor"
         );
+        assert_eq!(
+            self.older_baselines,
+            drawn(|step| matches!(step, Step::OlderBaseline(_))),
+            "each older baseline replayed the later saves exactly once"
+        );
     }
 }
 
@@ -235,7 +243,8 @@ impl Reach {
 /// model's latest view; a reader that applied strictly less than it was offered resumes with
 /// exactly the rest; a replaced history or a restart starts old pins again while a saved
 /// position outlives the restart. Every drawn step acts and reaches its outcome, and across
-/// the campaign a restart, a history replacement and a delayed apply were each reached.
+/// the campaign a restart, a history replacement, a delayed apply, a sparse cursor walk
+/// and a baseline older than its join were each reached.
 #[test]
 fn pages_and_follows_agree_with_an_independent_saved_event_model() {
     let campaign = CampaignReach::default();
@@ -246,8 +255,11 @@ fn pages_and_follows_agree_with_an_independent_saved_event_model() {
         ("restart", &campaign.restart),
         ("history replacement", &campaign.history_replacement),
         ("delayed apply", &campaign.delayed_apply),
+        ("sparse cursor walk", &campaign.cursor_walks),
+        ("older baseline", &campaign.older_baselines),
     ] {
         let hits = counter.load(Ordering::Relaxed);
+        eprintln!("V22 {outcome}: {hits}");
         assert!(hits >= 1, "the campaign never reached a {outcome}");
     }
 }
@@ -262,6 +274,8 @@ struct CampaignReach {
     history_replacement: AtomicUsize,
     /// A resume that applied strictly fewer events than were offered.
     delayed_apply: AtomicUsize,
+    cursor_walks: AtomicUsize,
+    older_baselines: AtomicUsize,
 }
 
 impl CampaignReach {
@@ -280,13 +294,17 @@ impl CampaignReach {
         );
         self.delayed_apply
             .fetch_add(reach.lagging_apply, Ordering::Relaxed);
+        self.cursor_walks
+            .fetch_add(reach.cursor_walks, Ordering::Relaxed);
+        self.older_baselines
+            .fetch_add(reach.older_baselines, Ordering::Relaxed);
     }
 }
 
 /// Draws one schedule and runs it; the returned reach has passed its per-case assertions.
 fn run_generated_schedule(case: &hegel::TestCase) -> Reach {
     let steps: Vec<Step> = (0..case.draw(gs::integers::<u8>().min_value(4).max_value(24)))
-        .map(|_| match case.draw(gs::integers::<u8>().max_value(11)) {
+        .map(|_| match case.draw(gs::integers::<u8>().max_value(12)) {
             0 => Step::Save,
             1 => Step::Correct(case.draw(gs::integers::<u8>())),
             2 => Step::Draft,
@@ -301,7 +319,8 @@ fn run_generated_schedule(case: &hegel::TestCase) -> Reach {
             ),
             9 => Step::FinishDraft,
             10 => Step::ReplaceHistory,
-            _ => Step::Restart,
+            11 => Step::Restart,
+            _ => Step::OlderBaseline(case.draw(gs::integers::<u8>())),
         })
         .collect();
     tokio::runtime::Builder::new_multi_thread()
@@ -322,6 +341,7 @@ async fn a_fixed_schedule_reaches_every_harder_outcome() {
         Step::Pin,
         Step::Correct(0),
         Step::Reread(3),
+        Step::OlderBaseline(0),
         Step::ResumeApplied(0, 0),
         Step::ResumeApplied(1, 7),
         Step::Follow(1),
@@ -352,6 +372,7 @@ async fn a_fixed_schedule_reaches_every_harder_outcome() {
         ),
         ("strictly lagging apply", reach.lagging_apply),
         ("cursor walk", reach.cursor_walks),
+        ("older baseline", reach.older_baselines),
     ] {
         assert!(count >= 1, "{outcome} was reached and asserted: {reach:?}");
     }
@@ -420,7 +441,8 @@ impl Schedule {
 
     fn place(&mut self) -> u64 {
         let place = self.next_place;
-        self.next_place += 1;
+        // Leave a gap after each history's first place, then mix gaps and adjacent places.
+        self.next_place += 1 + u64::from(self.model.events.is_empty() || place % 3 == 1);
         place
     }
 

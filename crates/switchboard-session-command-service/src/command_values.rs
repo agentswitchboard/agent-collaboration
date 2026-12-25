@@ -8,8 +8,11 @@ use switchboard_session_calls::{
     BeginStageRequest, CommandEnding, CommandNextMove, ExpectedIdleState, StageEndReason,
 };
 use switchboard_session_log::{
-    AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, QueueChangeKind, RetiredStageEnd,
-    SessionLogEventPayload, SessionLogKey,
+    AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, QueueChangeKind, QueuePauseReason,
+    RetiredStageEnd, SessionLogEventPayload, SessionLogKey,
+};
+use switchboard_session_payloads::text_size_bounds::{
+    MESSAGE_TEXT_HEAD, MESSAGE_TEXT_TAIL, bounded_head_and_tail, full_size,
 };
 use switchboard_session_payloads::{BoundedText, CommandRefusalCode, Sha256Hex, StageId};
 use switchboard_session_read_service::ReleaseFence;
@@ -51,15 +54,13 @@ pub(crate) fn entry_bytes(parts: &[AdmittedPart]) -> usize {
         .fold(0, usize::saturating_add)
 }
 
-/// The most text a user message's item carries before it is cut (D47: 320 KiB per item).
-pub(crate) const ITEM_TEXT_MAX_BYTES: usize = 320 * 1024;
-
 pub(crate) enum DeliveryOrigin<'a> {
     Immediate(&'a CommandReceipt),
     Waiting {
         order: u32,
         version: u32,
-        retrying_busy: bool,
+        /// This entry was handed back in this pass and is tried once more.
+        retrying: bool,
     },
 }
 
@@ -86,7 +87,11 @@ pub(crate) fn command_sender(delivery: &Delivery<'_>) -> crate::command_ports::C
 /// What came of a delivery attempt, for the owner's queue and its answer.
 pub(crate) enum Delivered {
     Answered(CommandEnding),
-    HandedBack(CommandRefusalCode),
+    /// Nothing was sent and the entry waits again. `paused` is the queue pause saved with it.
+    HandedBack {
+        reason: CommandRefusalCode,
+        paused: Option<QueuePauseReason>,
+    },
     /// Central could not be asked. The owner must park the queue.
     PauseForAuthority,
 }
@@ -94,37 +99,33 @@ pub(crate) enum Delivered {
 /// The text a user message's item shows, and its body reference when it is kept by one.
 pub(crate) fn message_text(
     parts: &[AdmittedPart],
+    delivered_text: &str,
 ) -> (
     BoundedText,
     Option<switchboard_session_payloads::LargeBodyRef>,
 ) {
-    let mut body_ref = None;
-    let mut text = String::new();
-    for part in parts {
-        match part {
-            AdmittedPart::Text { text: part } => text.push_str(part),
-            AdmittedPart::ByReference {
-                body_ref: reference,
-                preview,
-            } => {
-                text.push_str(preview);
-                body_ref.get_or_insert_with(|| reference.clone());
-            }
-        }
-    }
-    if text.len() <= ITEM_TEXT_MAX_BYTES {
-        return (BoundedText::whole(text), body_ref);
-    }
-    let mut end = ITEM_TEXT_MAX_BYTES;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let full = u64::try_from(text.len()).unwrap_or(u64::MAX);
-    let kept = text.get(..end).unwrap_or_default().to_owned();
-    (
-        BoundedText::cut(kept.clone(), full.into()).unwrap_or_else(|_| BoundedText::whole(kept)),
-        body_ref,
-    )
+    let bound = |text: &str| bounded_head_and_tail(text, MESSAGE_TEXT_HEAD, MESSAGE_TEXT_TAIL);
+    let Some(reference) = parts.iter().find_map(|part| match part {
+        AdmittedPart::ByReference { body_ref, .. } => Some(body_ref),
+        AdmittedPart::Text { .. } => None,
+    }) else {
+        return (bound(delivered_text), None);
+    };
+    // A staged preview can be the file name. Only a strict prefix represents cut text.
+    let preview: String = parts
+        .iter()
+        .map(|part| match part {
+            AdmittedPart::Text { text } => text.as_str(),
+            AdmittedPart::ByReference { preview, .. } => preview.as_str(),
+        })
+        .collect();
+    let bounded = if delivered_text.len() > preview.len() && delivered_text.starts_with(&preview) {
+        let kept = bound(&preview);
+        BoundedText::cut(kept.text(), full_size(delivered_text)).unwrap_or(kept)
+    } else {
+        BoundedText::whole(preview)
+    };
+    (bounded, Some(reference.clone()))
 }
 
 pub(crate) fn command(command: CommandEvent) -> SessionLogEventPayload {

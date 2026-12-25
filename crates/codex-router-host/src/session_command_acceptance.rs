@@ -1,6 +1,10 @@
-use super::{CommandRefusalCode, OwnerTurnId};
+use super::{
+    AgentTurn, CommandRefusalCode, OwnerTurnId, SessionTurn, StopOutcome, TurnEnding, command_turn,
+};
 use crate::session_owner_calls::InputAcceptance;
 use collaboration_protocol::ConversationOperationFailure;
+use provider_session_machines::session_owner::LastLiveTurn;
+use session_event_model::{LocalCause, StopReason, TurnOutcome};
 
 #[cfg(test)]
 #[path = "session_command_adapter_test.rs"]
@@ -104,5 +108,45 @@ fn unsent_failure(kind: collaboration_protocol::ConversationOperationFailureKind
         | Kind::ProviderRejected => Taken::Refused(Code::ContentUnsupported),
         Kind::CannotSteer => Taken::Refused(Code::SteerUnsupported),
         Kind::NoActiveTurn => Taken::Refused(Code::NoRunningTurn),
+    }
+}
+
+pub(super) fn agent_turn(turn: SessionTurn) -> AgentTurn {
+    match turn {
+        SessionTurn::Idle => AgentTurn::Idle,
+        SessionTurn::Running { turn } => {
+            command_turn(turn).map_or(AgentTurn::Idle, AgentTurn::Running)
+        }
+        SessionTurn::Cancelling { turn } => {
+            command_turn(turn).map_or(AgentTurn::Idle, AgentTurn::Stopping)
+        }
+    }
+}
+
+/// How the owner's last turn ended, for the queue behind it. The Router's own output limit
+/// also cancels a turn, and is nobody's stop. Any other end of a turn that was being
+/// cancelled counts as stopped, however the agent answered (D37).
+pub(super) fn ending_of(ended: &LastLiveTurn) -> TurnEnding {
+    match &ended.outcome {
+        TurnOutcome::Ended {
+            local_cause: Some(LocalCause::OutputOverflow),
+            ..
+        } => TurnEnding::Failed,
+        _ if ended.cancel_requested => TurnEnding::Cancelled,
+        TurnOutcome::Ended {
+            stop_reason: StopReason::Cancelled,
+            ..
+        } => TurnEnding::Cancelled,
+        TurnOutcome::Ended { .. } => TurnEnding::Finished,
+        TurnOutcome::Lost { .. } => TurnEnding::Failed,
+    }
+}
+
+/// What the owner's refusal to cancel `target` means, from the turn it has now.
+pub(super) fn refused_stop(now: Option<SessionTurn>, target: OwnerTurnId) -> StopOutcome {
+    if now == Some(SessionTurn::Cancelling { turn: target }) {
+        StopOutcome::AlreadyStopping
+    } else {
+        StopOutcome::TurnAlreadyEnded
     }
 }

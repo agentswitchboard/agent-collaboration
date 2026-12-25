@@ -1,7 +1,7 @@
 //! Stops, lost availability and the next opportunity to dispatch.
 use super::{issue, stage, stop, two_kib_body};
 use crate::support::command_rig::{
-    Rig, TestSession, driver, interrupt, person, queue, turn, version, workspace,
+    Rig, TestSession, driver, driver_in, interrupt, person, queue, turn, version, workspace,
 };
 use crate::support::made_up_agent::{AgentCall, MadeUpAgent, Placement};
 use std::sync::{Arc, OnceLock};
@@ -13,6 +13,9 @@ use switchboard_session_log::{AdmittedPart, BodyBlobRead, WaitingState};
 use switchboard_session_payloads::CommandRefusalCode as Code;
 use switchboard_session_read_service::RevocationGate;
 use workspace_ids::RequestId;
+
+#[path = "queue_ordering.rs"]
+mod ordering;
 
 async fn waiting_pastes(rig: &Rig, count: u8) -> (TestSession, Vec<RequestId>) {
     let shared = workspace(1);
@@ -340,9 +343,16 @@ async fn losing_central_after_claim_parks_instead_of_withdrawing() {
                 }
             })
         ));
-        rig.gate
-            .authority_ready(switchboard_session_ports::test_support::fixture_feed_epoch());
-        issue(&rig, &session, CommandAction::ResumeQueue).await;
+        let new_feed: workspace_ids::TicketAuthoritySyncId = "019abcde-f001-7a23-8b45-6789abcdef45"
+            .parse()
+            .expect("new feed session");
+        rig.gate.authority_ready(new_feed.clone());
+        let sender = driver_in(new_feed, person(1), &workspace(1));
+        let resume = rig.command(&session, &rig.new_request_id(), CommandAction::ResumeQueue);
+        assert!(matches!(
+            rig.ending(&sender, resume).await,
+            CommandEnding::QueueChanged { .. }
+        ));
         assert_eq!(
             rig.agent.prompt_for(first).expect("recovered").text,
             two_kib_body(0)

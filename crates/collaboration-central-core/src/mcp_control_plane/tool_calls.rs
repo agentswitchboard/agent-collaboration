@@ -46,8 +46,8 @@ enum Rejoined {
     Ended(McpPortalReply),
 }
 
-/// How long a raised approval waits for a human.
-pub const MCP_APPROVAL_PENDING_TTL_MS: i64 = 15 * 60 * 1000;
+/// initiative/D163 gives a person one hour to answer a connected tool's approval request.
+pub const MCP_APPROVAL_PENDING_TTL_MS: i64 = 60 * 60 * 1000;
 /// How long an operation's key and bounded result are kept.
 pub const MCP_OPERATION_RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 

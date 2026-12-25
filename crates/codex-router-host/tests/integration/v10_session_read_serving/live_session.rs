@@ -18,11 +18,12 @@ fn operation(id: &str) -> OperationId {
     OperationId::try_from(id.to_owned()).expect("operation id")
 }
 
-/// Waits for `operation_id` to settle; the runtime's clock never moves here, so the wait ends
-/// only when the operation does.
-async fn settled(stack: &V10Stack, operation_id: OperationId) -> ConversationOperationSettlement {
-    let waited = stack
-        .supervisor()
+/// Waits for settlement on the supervisor's injected clock.
+async fn settled(
+    supervisor: &codex_router_host::ExternalProviderSupervisor,
+    operation_id: OperationId,
+) -> ConversationOperationSettlement {
+    let waited = supervisor
         .wait(ConversationOperationWaitRequest {
             operation_id,
             timeout_seconds: PositiveSeconds::try_from(30).expect("seconds"),
@@ -38,27 +39,51 @@ async fn settled(stack: &V10Stack, operation_id: OperationId) -> ConversationOpe
 /// Starts a session at `claude-local` as the owner's operator start in the session workspace;
 /// answers its hub address.
 pub(super) async fn create_live_session(stack: &V10Stack, operation_id: &str) -> SessionRef {
-    let supervisor = stack.supervisor();
+    create_live_session_with_model(stack, operation_id, None).await
+}
+
+pub(super) async fn create_live_session_with_model(
+    stack: &V10Stack,
+    operation_id: &str,
+    model: Option<String>,
+) -> SessionRef {
+    create_on(
+        &stack.supervisor(),
+        &stack.session,
+        stack.work_directory(),
+        stack.owner(),
+        operation_id,
+        model,
+    )
+    .await
+}
+
+pub(super) async fn create_on(
+    supervisor: &codex_router_host::ExternalProviderSupervisor,
+    session: &SessionRef,
+    directory: &std::path::Path,
+    owner: collaboration_protocol::ProviderIdentity,
+    operation_id: &str,
+    model: Option<String>,
+) -> SessionRef {
     let request = ConversationCreateRequest {
         operation_id: operation(operation_id),
         endpoint: EndpointRef {
-            service_id: stack.session.endpoint.service_id.clone(),
+            service_id: session.endpoint.service_id.clone(),
             endpoint_id: "claude-local".to_owned().try_into().expect("endpoint"),
         },
         generation: None,
-        working_directory: ProviderWorkingDirectory::try_from(
-            stack.work_directory().display().to_string(),
-        )
-        .expect("working directory"),
-        created_by: stack.owner(),
-        approver: stack.owner(),
+        working_directory: ProviderWorkingDirectory::try_from(directory.display().to_string())
+            .expect("working directory"),
+        created_by: owner.clone(),
+        approver: owner,
         requested_policy: ProviderRequestedPolicy {
             access: RouterAccess::WorkspaceWrite,
         },
         // The agent picks its own default mode, as `--mode auto` asks.
         settings: Some(ProviderRequestedSettings {
             mode: Some("auto".to_owned()),
-            model: None,
+            model: model.clone(),
             effort: None,
             fast: None,
         }),
@@ -80,23 +105,62 @@ pub(super) async fn create_live_session(stack: &V10Stack, operation_id: &str) ->
         .create_admitted_for_test(admitted)
         .await
         .expect("create submitted");
-    match settled(stack, operation(operation_id)).await {
-        ConversationOperationSettlement::Created { target, .. } => target,
+    match settled(supervisor, operation(operation_id)).await {
+        ConversationOperationSettlement::Created {
+            target,
+            effective_settings,
+        } => {
+            if model.is_some() {
+                let applied = effective_settings
+                    .model
+                    .as_deref()
+                    .expect("provider confirmed a model");
+                assert!(
+                    applied.to_ascii_lowercase().contains("haiku"),
+                    "provider did not select Haiku"
+                );
+            }
+            target
+        }
         other => panic!("the session was not created: {other:?}"),
     }
 }
 
 /// Prompts `target` with `text` as the owner and waits for the turn to settle.
 pub(super) async fn prompt(stack: &V10Stack, target: &SessionRef, operation_id: &str, text: &str) {
-    stack
-        .supervisor()
+    submit_prompt(
+        &stack.supervisor(),
+        stack.owner(),
+        target,
+        operation_id,
+        text,
+    )
+    .await;
+    let settlement = settled(&stack.supervisor(), operation(operation_id)).await;
+    assert!(
+        matches!(
+            settlement,
+            ConversationOperationSettlement::PromptCompleted { .. }
+        ),
+        "the prompt did not complete"
+    );
+}
+
+pub(super) async fn submit_prompt(
+    supervisor: &codex_router_host::ExternalProviderSupervisor,
+    owner: collaboration_protocol::ProviderIdentity,
+    target: &SessionRef,
+    operation_id: &str,
+    text: &str,
+) {
+    supervisor
         .prompt(ConversationPromptRequest {
             operation_id: operation(operation_id),
             input_id: None,
             target: target.clone(),
             generation: None,
-            requested_by: stack.owner(),
-            approver: stack.owner(),
+            requested_by: owner.clone(),
+            approver: owner,
             prompt: MessageContent::HumanUser {
                 text: text.to_owned().try_into().expect("prompt text"),
             },
@@ -104,14 +168,6 @@ pub(super) async fn prompt(stack: &V10Stack, target: &SessionRef, operation_id: 
         })
         .await
         .expect("prompt submitted");
-    let settlement = settled(stack, operation(operation_id)).await;
-    assert!(
-        matches!(
-            settlement,
-            ConversationOperationSettlement::PromptCompleted { .. }
-        ),
-        "the prompt completed: {settlement:?}"
-    );
 }
 
 /// Closes `target` as the owner: its agent program stops; its history stays saved.
@@ -127,7 +183,7 @@ pub(super) async fn close(stack: &V10Stack, target: &SessionRef, operation_id: &
         })
         .await
         .expect("close submitted");
-    let settlement = settled(stack, operation(operation_id)).await;
+    let settlement = settled(&stack.supervisor(), operation(operation_id)).await;
     assert!(
         matches!(settlement, ConversationOperationSettlement::Closed { .. }),
         "the session closed: {settlement:?}"

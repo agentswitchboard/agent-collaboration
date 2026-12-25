@@ -5,7 +5,10 @@ use crate::{
     DraftBounds, DraftLayout, DraftPart, DraftRefusal, DraftRowInput, SessionLogEventPayload,
     SessionLogGroupMember, SessionLogHistoryId, SessionLogKey, SessionLogMemberOutcome,
     SessionLogStore, fold_draft_rows,
-    session_log_test_support::{AT_MS, assistant_message, event, store_with_session},
+    session_log_test_support::{
+        AT_MS, assistant_message, command_event, event, queued_command, save_commands,
+        store_with_session,
+    },
 };
 
 /// The draft journal of item-1 in one history of one session.
@@ -358,6 +361,64 @@ async fn interrupted_reply_after_restart(
             _ => None,
         })
         .expect("the interrupted reply")
+}
+
+/// A prompt that was handed back while a reply was being written: after a crash the reply
+/// keeps its text, and the prompt waits in its place, paused, with its newest version.
+#[tokio::test]
+async fn a_crash_after_a_hand_back_keeps_the_unfinished_text_and_the_waiting_prompt() {
+    use crate::CommandEvent;
+    let (folder, mut store, key) = store_with_session("handed-back").await;
+    let journal = open_item(&mut store, &key).await;
+    let request = store.ids().mint_text(AT_MS);
+    for command in [
+        queued_command(1),
+        CommandEvent::Claimed {
+            turn_id: None,
+            admission_id: "not sent".into(),
+        },
+        CommandEvent::HandedBack {
+            queue_order: 1,
+            entry_version: 2,
+            reason: switchboard_session_payloads::CommandRefusalCode::TurnRunning,
+        },
+    ] {
+        let saved = command_event(&store, &request, command);
+        save_commands(&mut store, &key, vec![saved]).await;
+    }
+    save(
+        &mut store,
+        draft(&journal, 1, 1, DraftLayout::Replace, "so far"),
+    )
+    .await;
+
+    let recovered = interrupted_reply_after_restart(&folder, store, &key).await;
+
+    assert_eq!(recovered.text(), "so far");
+    let mut store = SessionLogStore::open(&folder.path().join(crate::SESSION_LOG_FILE_NAME))
+        .await
+        .expect("reopen");
+    let captured = store
+        .capture_position(&key)
+        .await
+        .expect("capture")
+        .expect("log");
+    let waiting: Vec<_> = captured
+        .waiting
+        .iter()
+        .map(|entry| {
+            (
+                entry.request_id.as_str(),
+                entry.order,
+                entry.version,
+                entry.state,
+            )
+        })
+        .collect();
+    assert_eq!(
+        waiting,
+        [(request.as_str(), 1, 3, crate::WaitingState::Paused)]
+    );
 }
 
 /// The Verifier's mixed-width case: the cut's start stops one byte short of 256 KiB because

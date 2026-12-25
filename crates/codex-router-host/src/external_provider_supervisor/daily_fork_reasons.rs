@@ -17,6 +17,7 @@ use switchboard_session_payloads::CommandReceiptState;
 #[derive(Clone, Copy)]
 pub(super) enum Failure {
     RecordRead,
+    CompactRecord,
     Unbounded,
     NoRegistrar,
     Admission,
@@ -36,6 +37,10 @@ pub(super) enum Failure {
     EmptyId,
 }
 
+#[tokio::test]
+async fn compact_refuses_a_missing_or_unreadable_record_before_dispatch() {
+    Box::pin(run(Scenario::ForkFailure(Failure::CompactRecord))).await;
+}
 #[tokio::test]
 async fn unreadable_parent_refuses_before_dispatch() {
     Box::pin(run(Scenario::ForkFailure(Failure::RecordRead))).await;
@@ -293,7 +298,10 @@ impl Case<'_> {
             Failure::NoRuntime | Failure::NoMode | Failure::ChangedLink => {
                 return self.check_launch_guard(failure).await;
             }
-            Failure::RecordRead | Failure::Unbounded | Failure::LaunchSave => {
+            Failure::RecordRead
+            | Failure::CompactRecord
+            | Failure::Unbounded
+            | Failure::LaunchSave => {
                 let path = self.path.with_file_name("provider.sqlite");
                 let mut db =
                     sqlx::SqliteConnection::connect(&format!("sqlite://{}", path.display()))
@@ -310,7 +318,7 @@ impl Case<'_> {
                     .unwrap();
                 } else {
                     let update = match failure {
-                        Failure::RecordRead => sqlx::query(
+                        Failure::RecordRead | Failure::CompactRecord => sqlx::query(
                             "UPDATE provider_session_records SET requested_policy_json='{' WHERE target_session_id='main-session'",
                         ),
                         _ => sqlx::query(
@@ -320,6 +328,34 @@ impl Case<'_> {
                     assert_eq!(update.execute(&mut db).await.unwrap().rows_affected(), 1);
                 }
                 db.close().await.unwrap();
+                if matches!(failure, Failure::CompactRecord) {
+                    use switchboard_session_command_service::{
+                        CommandAgentPort, CommandSender, CompactOutcome,
+                    };
+                    let (service, endpoint, _) = self.key.hub_session().unwrap();
+                    let missing = switchboard_session_log::SessionLogKey::for_hub_session(
+                        service,
+                        endpoint,
+                        "missing-session",
+                    );
+                    for (key, reason) in [
+                        (&missing, Reason::HistoryNotRestored),
+                        (self.key, Reason::SessionStateChanged),
+                    ] {
+                        let turn = self.writer.mint_event_id().as_str().parse().unwrap();
+                        let answer = self
+                            .adapter
+                            .compact_session(key, &turn, CommandSender::LocalOwner)
+                            .await;
+                        assert_eq!(answer, CompactOutcome::Refused(reason));
+                    }
+                    assert!(
+                        !frames(self.path)
+                            .iter()
+                            .any(|frame| frame["method"] == "session/prompt")
+                    );
+                    return;
+                }
             }
             Failure::Admission => self.withdraw_workspace().await,
             Failure::Mint => {

@@ -56,7 +56,7 @@ pub struct CommandLimits {
 impl Default for CommandLimits {
     fn default() -> Self {
         Self {
-            max_waiting_entries: 32,
+            max_waiting_entries: switchboard_session_log::MAX_WAITING_ENTRIES,
             max_waiting_bytes: 4 * 1024 * 1024,
             max_waiting_bytes_global: 16 * 1024 * 1024,
             idle_state_lifetime: Duration::from_secs(30),
@@ -103,6 +103,9 @@ pub(crate) struct OwnerState {
     /// R68: the turn a stop was sent for; no next turn starts until it settles.
     pub(crate) stop_fence: Option<TurnId>,
     pub(crate) after_stop: AfterStop,
+    /// The last turn whose end was settled. A missed end is settled early, and its event
+    /// can still arrive: it must not pause what someone has resumed since.
+    pub(crate) settled_turn: Option<TurnId>,
     /// A settled stop or unavailable authority parks the queue even if the log is down.
     pub(crate) pause_owed: Option<switchboard_session_log::QueuePauseReason>,
     /// D46: stops sent once while the disk could not write, by request id.

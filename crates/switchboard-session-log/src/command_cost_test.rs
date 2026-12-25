@@ -1,7 +1,7 @@
 //! Compare actual calls on the production schema. Only seeding is outside the counter.
 use crate::session_log_test_support::{AT_MS, event, store_with_session, user_message};
 use crate::{
-    CommandEndOutcome, CommandEvent, CommandReceipt, PlaceWindow, ReceiptAction,
+    CommandEndOutcome, CommandEvent, CommandReceipt, ReceiptAction,
     SessionLogEventPayload as Payload, SessionLogGroupMember, SessionLogStore,
 };
 use sqlx::Row;
@@ -100,19 +100,12 @@ async fn command_cost_is_bounded_by_visible_results() {
             .expect("seed");
         let head = store.head(&key).await.expect("head").expect("session");
         assert_eq!(head.newest_event_number, n * 3 + 3);
-        let window = PlaceWindow::Older {
-            before: None,
-            limit: 24,
-        };
-        let (sql, _, _) = crate::pinned_reads::item_window_sql(window);
         use crate::command_store as commands;
         for (name, sql) in [
             ("archive", commands::ARCHIVED_SQL),
             ("receipt", commands::RECEIPT_SQL),
-            ("events", commands::EVENTS_SQL),
             ("placed", commands::PLACEMENTS_SQL),
             ("recovery", commands::RECOVERY_SQL),
-            ("snapshot", sql.as_str()),
         ] {
             eprintln!("{n} {name}");
             explain(&mut store, sql).await;
@@ -174,13 +167,6 @@ async fn command_cost_is_bounded_by_visible_results() {
             .expect("recovery");
         assert_eq!(watched, std::slice::from_ref(&key));
         let recovery = count();
-        let page = store
-            .items_as_of(&head.history_id, head.newest_event_number, window)
-            .await
-            .expect("page");
-        assert_eq!(page.len(), 24);
-        assert_eq!(page.first().expect("latest").place, n);
-        let snapshot = count();
         store
             .connection
             .get()
@@ -190,8 +176,8 @@ async fn command_cost_is_bounded_by_visible_results() {
             .await
             .expect("handle")
             .remove_progress_handler();
-        eprintln!("{n} VM steps hit={hit} miss={miss} recovery={recovery} snapshot={snapshot}");
-        samples.push([hit, miss, recovery, snapshot]);
+        eprintln!("{n} VM steps hit={hit} miss={miss} recovery={recovery}");
+        samples.push([hit, miss, recovery]);
     }
     for (small, large) in samples[0].iter().zip(samples[1]) {
         assert!(*small > 0 && large > 0 && large < 2 * small, "{samples:?}")

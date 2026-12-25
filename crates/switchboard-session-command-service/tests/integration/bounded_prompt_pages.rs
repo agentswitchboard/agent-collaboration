@@ -1,0 +1,274 @@
+//! Drive the command and page ports over the same real writer. The second case
+//! supplies oversized historical rows directly, bypassing the new producer.
+use crate::support::command_rig::{MACHINE, RUN, Rig, TestSession, auto, local_owner, person};
+use std::{num::NonZeroU32, sync::Arc};
+use switchboard_session_calls::{
+    CommandEnding, PageBody, PageEdge, PageRequest, PageResponse, PageSelector,
+    ReadContractVersion, SearchHitRef, SessionCallResponse, SessionTargetError,
+};
+use switchboard_session_events::ITEM_LIMIT_BYTES;
+use switchboard_session_log::{
+    CommandEvent, ReceiptAction, SessionLogEventPayload, StoredSessionLogEvent,
+};
+use switchboard_session_payloads::{BoundedText, FirstSeenAtMs, Item, ItemBody, UserBody};
+use switchboard_session_ports::{SessionReadPort, VerifiedReadPrincipal};
+use switchboard_session_read_service::{
+    ApprovalWaitDisclosure, ReadConnection, ReadServiceParts, SessionReadService,
+};
+use workspace_ids::ApprovalRequestId;
+
+const CAP: u32 = 512 * 1024;
+struct NoApprovals;
+impl ApprovalWaitDisclosure for NoApprovals {
+    fn destination_request(&self, _: &VerifiedReadPrincipal, _: &str) -> Option<ApprovalRequestId> {
+        None
+    }
+}
+
+async fn request(
+    connection: &ReadConnection,
+    session: &TestSession,
+    selector: PageSelector,
+    bytes: u32,
+    count: u32,
+) -> PageResponse {
+    connection
+        .page(
+            &local_owner(person(1)),
+            PageRequest {
+                address: session.address.clone(),
+                selector,
+                max_bytes: NonZeroU32::new(bytes).expect("budget"),
+                limit: NonZeroU32::new(count).expect("count"),
+                read_version: ReadContractVersion::SERVED,
+            },
+        )
+        .await
+}
+
+fn page(response: PageResponse) -> PageBody {
+    assert!(serde_json::to_vec(&response).expect("wire").len() <= CAP as usize);
+    let SessionCallResponse::Ok { body, .. } = response else {
+        panic!("page blocked: {response:?}")
+    };
+    assert!(!body.items.is_empty());
+    body
+}
+
+async fn check_pages(rig: &Rig, session: &TestSession, expected: &[Item], quote_revision: u64) {
+    let connection = SessionReadService::new(ReadServiceParts {
+        writer: rig.writer.clone(),
+        directory: rig.directory.clone(),
+        disclosure: Arc::new(NoApprovals),
+        gate: rig.gate.clone(),
+        clock: rig.clock.clone(),
+        machine_id: MACHINE.parse().expect("machine"),
+        router_run_id: RUN.parse().expect("run"),
+        limits: Default::default(),
+    })
+    .connect();
+    let newest = page(request(&connection, session, PageSelector::Newest, CAP, 64).await);
+    assert_eq!(newest.items, expected);
+    let mut cursor = page(request(&connection, session, PageSelector::Newest, CAP, 1).await);
+    let pin = cursor.pin_id.clone();
+    let history_id = cursor.history_id.clone();
+    let mut seen = cursor.items.clone();
+    while let PageEdge::More { from } = cursor.older {
+        let selector = PageSelector::OlderThan {
+            pin_id: pin.clone(),
+            before: from,
+        };
+        cursor = page(request(&connection, session, selector, CAP, 1).await);
+        assert_eq!(cursor.pin_id, pin);
+        seen.splice(0..0, cursor.items.iter().cloned());
+        assert!(seen.len() <= expected.len());
+    }
+    assert_eq!(seen, expected);
+    let mut forward = cursor.items;
+    while let PageEdge::More { from } = cursor.newer {
+        let selector = PageSelector::NewerThan {
+            pin_id: pin.clone(),
+            after: from,
+        };
+        cursor = page(request(&connection, session, selector, CAP, 1).await);
+        assert_eq!(cursor.pin_id, pin);
+        forward.extend(cursor.items);
+        assert!(forward.len() <= expected.len());
+    }
+    assert_eq!(forward, expected);
+
+    let quoted = expected.get(2).expect("quoted prompt");
+    let around = PageSelector::Around {
+        target: SearchHitRef {
+            history_id,
+            item_id: quoted.id.clone(),
+            place: quoted.order,
+            revision: quote_revision.into(),
+        },
+    };
+    let whole = page(request(&connection, session, around.clone(), CAP, 64).await);
+    assert_eq!(whole.items, expected);
+    let small = request(&connection, session, around.clone(), 1, 1).await;
+    let SessionCallResponse::TargetError {
+        error: SessionTargetError::ItemTooLarge { needed_bytes },
+        ..
+    } = small
+    else {
+        panic!("expected exact size")
+    };
+    assert!(needed_bytes.get() <= CAP);
+    let exact = request(&connection, session, around, needed_bytes.get(), 1).await;
+    assert_eq!(
+        serde_json::to_vec(&exact).expect("wire").len(),
+        needed_bytes.get() as usize
+    );
+    assert_eq!(page(exact).items, std::slice::from_ref(quoted));
+}
+
+fn cases() -> [(String, Option<String>); 4] {
+    [
+        ("before".into(), None),
+        (
+            "label".into(),
+            Some(format!(
+                "{}é{}",
+                "a".repeat(255),
+                "b".repeat(600 * 1024 - 257)
+            )),
+        ),
+        ("\"".repeat(320 * 1024), None),
+        ("after".into(), None),
+    ]
+}
+
+fn expected_message(text: &str, alias: Option<&str>) -> ItemBody {
+    let text = if text.len() == 320 * 1024 {
+        BoundedText::cut("\"".repeat(160 * 1024), (320_u64 * 1024).into()).expect("cut")
+    } else {
+        BoundedText::whole(text)
+    };
+    ItemBody::User {
+        body: UserBody::Message {
+            text,
+            display_alias: alias.map(|_| "a".repeat(255)),
+            sender: person(1).to_string(),
+            body_ref: None,
+        },
+    }
+}
+
+#[tokio::test]
+async fn delivered_oversized_prompts_keep_whole_receipts_and_readable_neighbours() {
+    let rig = Rig::open().await;
+    let session = rig.add_session("delivered", None).await;
+    let mut expected = Vec::new();
+    let mut quote_revision = 0;
+    for (words, alias) in cases() {
+        let id = rig.new_request_id();
+        let mut command = rig.command(&session, &id, auto(&words));
+        command.display_alias.clone_from(&alias);
+        let ending = rig.ending(&local_owner(person(1)), command).await;
+        let CommandEnding::Started { item_id, .. } = ending else {
+            panic!("not delivered: {ending:?}")
+        };
+        let sent = rig.agent.prompt_for(&id).expect("delivered");
+        assert_eq!(sent.text, words);
+        let events = rig
+            .writer
+            .request_events(&session.key, id.as_str())
+            .await
+            .expect("request");
+        let receipt = events
+            .iter()
+            .find_map(|row| match &row.record.payload {
+                SessionLogEventPayload::Command {
+                    command: CommandEvent::Received { receipt },
+                } => Some(receipt),
+                _ => None,
+            })
+            .expect("original receipt");
+        let ReceiptAction::Prompt { prompt } = &receipt.action else {
+            panic!("prompt receipt")
+        };
+        assert_eq!(prompt.display_alias, alias);
+        let (number, item) = events
+            .into_iter()
+            .find_map(|row| match row.record.payload {
+                SessionLogEventPayload::ItemFinished { item } => Some((row.event_number, item)),
+                _ => None,
+            })
+            .expect("saved user item");
+        assert_eq!(item.id, item_id);
+        assert_eq!(item.body, expected_message(&words, alias.as_deref()));
+        let ItemBody::User {
+            body:
+                UserBody::Message {
+                    text,
+                    display_alias,
+                    ..
+                },
+        } = &item.body
+        else {
+            panic!("user message")
+        };
+        assert_eq!(text, &sent.user_message.text);
+        assert_eq!(display_alias, &sent.user_message.display_alias);
+        assert!(serde_json::to_vec(&item).expect("item").len() <= ITEM_LIMIT_BYTES);
+        if text.is_cut() {
+            quote_revision = number;
+        }
+        expected.push(item);
+        rig.end_turn(&session).await;
+    }
+    assert_ne!(quote_revision, 0);
+    check_pages(&rig, &session, &expected, quote_revision).await;
+}
+
+async fn stored(rig: &Rig, session: &TestSession) -> Vec<StoredSessionLogEvent> {
+    rig.writer
+        .durable_cut(&session.key, 0)
+        .await
+        .expect("read")
+        .expect("log")
+        .events
+}
+
+#[tokio::test]
+async fn already_saved_oversized_messages_stay_readable_without_rewriting_events() {
+    let rig = Rig::open().await;
+    let session = rig.add_session("legacy", None).await;
+    let mut expected = Vec::new();
+    let mut events = Vec::new();
+    for (place, (words, alias)) in (1_u64..).zip(cases()) {
+        let mut item = Item {
+            id: format!("old-{place}").parse().expect("id"),
+            turn: None,
+            order: place.into(),
+            first_seen_at_ms: FirstSeenAtMs::try_from(123).expect("time"),
+            body: ItemBody::User {
+                body: UserBody::Message {
+                    text: BoundedText::whole(&words),
+                    display_alias: alias.clone(),
+                    sender: person(1).to_string(),
+                    body_ref: None,
+                },
+            },
+        };
+        if matches!(place, 2 | 3) {
+            assert!(serde_json::to_vec(&item).expect("item").len() > CAP as usize);
+        }
+        events.push(
+            rig.writer
+                .new_event(SessionLogEventPayload::ItemFinished { item: item.clone() }),
+        );
+        item.body = expected_message(&words, alias.as_deref());
+        expected.push(item);
+    }
+    rig.writer
+        .commit_events(session.key.clone(), None, events)
+        .await
+        .expect("direct save");
+    let original = stored(&rig, &session).await;
+    check_pages(&rig, &session, &expected, 3).await;
+    assert_eq!(stored(&rig, &session).await, original);
+}

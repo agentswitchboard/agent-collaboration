@@ -94,7 +94,7 @@ async fn search(
 
 /// One of the four values a reply is released under.
 #[derive(Clone, Copy, Debug)]
-enum Advance {
+pub(crate) enum Advance {
     WorkspaceAuthEpoch,
     AllowanceGeneration,
     PersonRevision,
@@ -107,7 +107,7 @@ impl Advance {
     }
 
     /// Moves the value on: for the workspace values, only workspace A's.
-    fn apply(self, rig: &Rig, a: &WorkspaceId) {
+    pub(crate) fn apply(self, rig: &Rig, a: &WorkspaceId) {
         match self {
             Self::WorkspaceAuthEpoch => rig.gate.advance_workspace_auth_epoch(&person(2), a, 2),
             Self::AllowanceGeneration => rig.gate.advance_allowance_generation(a, 2),
@@ -121,7 +121,7 @@ impl Advance {
     }
 
     /// The same person's ticket renewed at the advanced value.
-    fn renewed(self, a: &WorkspaceId, b: &WorkspaceId) -> VerifiedReadPrincipal {
+    pub(crate) fn renewed(self, a: &WorkspaceId, b: &WorkspaceId) -> VerifiedReadPrincipal {
         let (epoch, allowance) = match self {
             Self::WorkspaceAuthEpoch => (2, 1),
             Self::AllowanceGeneration => (1, 2),

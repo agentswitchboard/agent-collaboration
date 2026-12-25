@@ -33,7 +33,7 @@ impl SessionCommandService {
                 .agent
                 .live_state(session)
                 .await
-                .is_some_and(|live| live.running_turn.as_ref() != Some(&turn))
+                .is_some_and(|live| live.running_turn() != Some(&turn))
             {
                 self.core.turn_ended(state, session, &turn).await;
             }

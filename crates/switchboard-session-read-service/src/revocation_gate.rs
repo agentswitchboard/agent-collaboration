@@ -166,6 +166,8 @@ pub struct RevocationGate {
     release_hold: crate::release_hold::ReleaseHold,
     #[cfg(feature = "test-support")]
     join_hold: crate::release_hold::ReleaseHold,
+    #[cfg(feature = "test-support")]
+    capture_hold: crate::release_hold::ReleaseHold,
 }
 
 impl RevocationGate {
@@ -180,6 +182,8 @@ impl RevocationGate {
             release_hold: crate::release_hold::ReleaseHold::default(),
             #[cfg(feature = "test-support")]
             join_hold: crate::release_hold::ReleaseHold::default(),
+            #[cfg(feature = "test-support")]
+            capture_hold: crate::release_hold::ReleaseHold::default(),
         }
     }
 
@@ -443,6 +447,13 @@ impl RevocationGate {
     #[must_use]
     pub fn release_hold(&self) -> &crate::release_hold::ReleaseHold {
         &self.release_hold
+    }
+
+    /// Test support: hold a fresh read after admission but before it captures the log.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn capture_hold(&self) -> &crate::release_hold::ReleaseHold {
+        &self.capture_hold
     }
 
     /// Test support: holds every follow between its atomic join with the writer and the start

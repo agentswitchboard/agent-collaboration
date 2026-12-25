@@ -144,14 +144,15 @@ async fn the_log_requires_a_claim_and_the_original_queued_receipt_and_place() {
 
 #[tokio::test]
 async fn a_hand_back_keeps_the_original_authority_fence() {
-    let rig = Rig::open().await;
+    let probe = Arc::new(TurnAtClaim::default());
+    let rig = Rig::open_with_steps(probe.clone()).await;
     let session = rig.add_session("fence", Some(&workspace(1))).await;
     rig.agent.begin_turn(turn("busy"));
     let id = enqueue(&rig, &session, "original").await;
-    rig.agent
-        .set_placement(Placement::NotNow(Code::RecordingBehind));
+    probe.arm(&rig);
     rig.end_turn(&session).await;
     assert_eq!(rig.waiting(&session).await.len(), 1);
+    rig.agent.end_turn();
     rig.gate.authority_ready(
         "019abcde-f001-7a23-8b45-6789abcdef45"
             .parse()
@@ -238,11 +239,12 @@ async fn events(rig: &Rig, session: &TestSession, id: &RequestId) -> Vec<Command
 #[tokio::test]
 async fn repeat_uses_the_new_version_and_only_an_unavailable_agent_parks_the_queue() {
     for reason in [
-        Code::RecordingBehind,
+        Code::TurnRunning,
         Code::HistoryNotRestored,
         Code::SessionStateChanged,
     ] {
-        let rig = Rig::open().await;
+        let probe = Arc::new(TurnAtClaim::default());
+        let rig = Rig::open_with_steps(probe.clone()).await;
         let shared = workspace(1);
         let sender = driver(person(1), &shared);
         let session = rig.add_session("handover", Some(&shared)).await;
@@ -251,10 +253,14 @@ async fn repeat_uses_the_new_version_and_only_an_unavailable_agent_parks_the_que
         let next = enqueue(&rig, &session, "second").await;
         let mut expected = rig.waiting(&session).await;
         let head = rig.newest(&session).await;
-        rig.agent.set_placement(Placement::NotNow(reason));
+        let paused = reason != Code::TurnRunning;
+        if paused {
+            rig.agent.set_placement(Placement::NotNow(reason));
+        } else {
+            probe.arm(&rig);
+        }
         rig.end_turn(&session).await;
 
-        let paused = reason != Code::RecordingBehind;
         let saved = events(&rig, &session, &id).await;
         let [
             CommandEvent::Queued { .. },
@@ -317,6 +323,7 @@ async fn repeat_uses_the_new_version_and_only_an_unavailable_agent_parks_the_que
             }
         );
         assert_eq!(rig.agent.call_count(), 0);
+        rig.agent.end_turn();
         rig.service.dispatch_waiting(&session.key).await;
         if paused {
             assert_eq!(rig.agent.call_count(), 0);

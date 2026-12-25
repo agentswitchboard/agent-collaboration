@@ -30,7 +30,7 @@ mod turn_end_watches;
 
 pub use command_core::{CommandLimits, CommandServiceParts};
 pub use command_ports::{
-    AgentCapabilities, AgentLiveState, AgentPrompt, ArchiveOutcome, CentralRefused,
+    AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, ArchiveOutcome, CentralRefused,
     CentralSessionCommandPort, CloseOutcome, CommandAgentPort, CommandSender, CompactOutcome,
     ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome, PortCall, PromptUserMessage,
     RestoreOutcome, StopOutcome, TurnEnding,

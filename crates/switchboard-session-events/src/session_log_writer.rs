@@ -204,6 +204,8 @@ fn coalesced_events_request(
 #[path = "pending_save_work.rs"]
 mod pending_save_work;
 pub(crate) use pending_save_work::PendingSaveWork;
+#[path = "draft_journal_writer.rs"]
+pub(crate) mod draft_journal_writer;
 #[path = "session_log_live.rs"]
 mod session_log_live;
 pub(crate) use session_log_live::LiveTextStep;
@@ -221,6 +223,8 @@ mod session_log_reads;
 /// The one writer of the Router's session log, shared by every session owner and custody.
 pub struct SessionLogWriter {
     requests: mpsc::UnboundedSender<WriterRequest>,
+    #[cfg(test)]
+    reject_next_draft: std::sync::atomic::AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
     queued_requests: Mutex<usize>,
     store: Arc<tokio::sync::Mutex<SessionLogStore>>,
@@ -312,6 +316,8 @@ impl SessionLogWriter {
         let (requests, receiver) = mpsc::unbounded_channel();
         let writer = Arc::new(Self {
             requests,
+            #[cfg(test)]
+            reject_next_draft: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
             queued_requests: Mutex::default(),
             store: Arc::new(tokio::sync::Mutex::new(store)),
@@ -568,6 +574,13 @@ impl SessionLogWriter {
         input: DraftRowInput,
         oldest_change_at: ClockInstant,
     ) -> Result<oneshot::Receiver<Result<DraftSaved, DraftSaveFailure>>, DraftSaveFailure> {
+        #[cfg(test)]
+        if self
+            .reject_next_draft
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(DraftSaveFailure::WriterStopped);
+        }
         let (reply, receiver) = oneshot::channel();
         self.queue(WriterRequest::Draft {
             input,

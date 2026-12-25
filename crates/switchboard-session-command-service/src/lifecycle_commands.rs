@@ -90,7 +90,7 @@ impl CommandCore {
         let live = self.agent.live_state(key).await;
         let refusal = if state.stop_fence.is_some() {
             Some(Reason::StopNotSettled)
-        } else if live.as_ref().is_some_and(|s| s.running_turn.is_some()) {
+        } else if live.as_ref().is_some_and(|s| s.running_turn().is_some()) {
             Some(Reason::TurnRunning)
         } else if live
             .as_ref()
@@ -125,7 +125,7 @@ impl CommandCore {
         if live.as_ref().is_some_and(|s| s.capabilities.is_none()) {
             let restored = self.agent.live_state(key).await;
             let reason = match restored {
-                Some(s) if s.running_turn.is_some() => Some(Reason::TurnRunning),
+                Some(s) if s.running_turn().is_some() => Some(Reason::TurnRunning),
                 Some(s) => match s.capabilities {
                     Some(known) if known.compact => None,
                     Some(_) => Some(Reason::CompactUnsupported),
@@ -215,6 +215,11 @@ impl CommandCore {
         if waiting.has_queued {
             self.step(CommandStep::QueueChangeFlushed);
         }
+        let closing_turn = self
+            .agent
+            .live_state(key)
+            .await
+            .and_then(|live| live.running_turn().cloned());
         let refused = if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
             Some(Reason::PermissionWithdrawn)
         } else {
@@ -244,8 +249,12 @@ impl CommandCore {
             }
             return self.end_claimed_before_effect(admitted, id, reason).await;
         }
-        state.stop_fence = None;
+        // The close has already parked this turn's queue, even for a stop from another client.
+        if let Some(turn) = closing_turn.or(state.stop_fence.take()) {
+            state.settled_turn = Some(turn);
+        }
         state.after_stop = AfterStop::Pause;
+        state.pause_owed = None;
         if archive {
             use crate::ArchiveOutcome;
             if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {

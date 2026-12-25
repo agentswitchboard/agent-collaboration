@@ -9,7 +9,8 @@ use super::test_fixtures::{ALICE, QUINN, W, W2, World, at};
 use super::tool_approval_rows::read_tool_approval;
 use super::{StartedToolCall, VerifiedMcpCaller};
 use central_link_protocol::mcp_control_plane_rpc::{
-    AccountOwnership, McpPortalRefusal, McpPortalReply, ToolRuleSetting,
+    AccountOwnership, McpPersonRefusal, McpPersonReply, McpPortalRefusal, McpPortalReply,
+    ToolRuleSetting,
 };
 use serde_json::json;
 use workspace_ids::RequestId;
@@ -42,6 +43,68 @@ async fn mcp_approvals(world: &World) -> i64 {
         .store
         .count("SELECT count(*) FROM durable_action_approvals WHERE kind='mcp_tool_call'")
         .await
+}
+
+/// initiative/D163: the hour starts when the card is raised, even if the caller retries.
+#[tokio::test]
+async fn a_connected_tool_approval_waits_one_hour_for_a_person() {
+    let world = org_world().await;
+    let alice = world.person_caller(ALICE, W);
+    let session = world.session_caller();
+    let tool = "linear__create_issue";
+    let deadline = 10 + 60 * 60_000;
+    let first = start(&world, &alice, tool, None, 10).await;
+    let second = start(&world, &session, tool, key(), 10).await;
+    assert!(first.raised.is_some() && second.raised.is_some());
+    let timely = pending(&first.reply);
+    let unanswered = pending(&second.reply);
+    assert_ne!(timely.approval, unanswered.approval);
+
+    let retry = start(&world, &alice, tool, None, 10 + 15 * 60_000).await;
+    assert!(retry.raised.is_none());
+    assert!(matches!(
+        retry.reply,
+        McpPortalReply::Pending { approval_id, operation_id, expires_at, .. }
+            if approval_id == timely.approval
+                && operation_id == timely.operation
+                && expires_at == at(deadline)
+    ));
+    assert_eq!(mcp_approvals(&world).await, 2);
+    assert!(matches!(
+        approve(&world, &timely.approval, QUINN, 10 + 59 * 60_000).await,
+        McpPersonReply::Approval { .. }
+    ));
+    assert!(matches!(
+        read_tool_approval(&world.store, &timely.approval)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        McpToolApprovalStatus::ApprovedUnconsumed { .. }
+    ));
+
+    let expired = start(&world, &session, tool, key(), deadline).await;
+    assert!(expired.raised.is_none());
+    assert_eq!(
+        expired.reply,
+        McpPortalReply::NotDispatched {
+            operation_id: unanswered.operation,
+            reason: McpNotDispatchedReason::Expired
+        }
+    );
+    assert_eq!(
+        approve(&world, &unanswered.approval, QUINN, deadline + 1).await,
+        McpPersonReply::Refused {
+            reason: McpPersonRefusal::AlreadyTerminal
+        }
+    );
+    assert_eq!(
+        world
+            .store
+            .count("SELECT count(*) FROM mcp_operations WHERE state_kind='armed'")
+            .await,
+        0
+    );
 }
 
 /// F2: Alice's stock call waits (pending until its expiry; or approved and

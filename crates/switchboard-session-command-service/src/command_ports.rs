@@ -6,6 +6,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use switchboard_session_events::{PlacedRouterUserMessage, RouterUserMessage};
 use switchboard_session_log::SessionLogKey;
 use switchboard_session_payloads::{
     BoundedText, CommandRefusalCode, FirstSeenAtMs, ItemId, ItemOrder, LargeBodyRef, TurnId,
@@ -25,14 +26,43 @@ pub struct AgentCapabilities {
     pub compact: bool,
 }
 
+/// The turn the agent has under way, if any.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AgentTurn {
+    Idle,
+    Running(TurnId),
+    /// A stop was sent for this turn, by any client, and it has not ended yet.
+    Stopping(TurnId),
+}
+
 /// Where the agent's session stands now.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentLiveState {
     /// An agent program runs the session in this Router run.
     pub loaded: bool,
-    pub running_turn: Option<TurnId>,
+    pub turn: AgentTurn,
     /// None until a managed session has a connection on its pinned account.
     pub capabilities: Option<AgentCapabilities>,
+}
+
+impl AgentLiveState {
+    /// The turn that has not ended yet, whether or not it is being stopped.
+    #[must_use]
+    pub fn running_turn(&self) -> Option<&TurnId> {
+        match &self.turn {
+            AgentTurn::Idle => None,
+            AgentTurn::Running(turn) | AgentTurn::Stopping(turn) => Some(turn),
+        }
+    }
+
+    /// The turn that is being stopped.
+    #[must_use]
+    pub fn stopping_turn(&self) -> Option<&TurnId> {
+        match &self.turn {
+            AgentTurn::Idle | AgentTurn::Running(_) => None,
+            AgentTurn::Stopping(turn) => Some(turn),
+        }
+    }
 }
 
 /// Who sent a prompt, as the agent is told (Lead ruling B2). Only a sender admitted without a
@@ -70,16 +100,47 @@ pub struct AgentPrompt {
     pub user_message: PromptUserMessage,
 }
 
-/// Where the hub put a prompt's user message, which the log saves exactly (M12): the turn the
-/// agent took the prompt into, its place, the id the hub knows it by and when the hub first saw
-/// it. The id and first sight are the prompt's own unless the agent's echo of it was placed
-/// first, whose id and first sight the message then keeps (R25).
+impl AgentPrompt {
+    /// Match the agent's echo against the whole prompt even when the item shows a preview.
+    #[must_use]
+    pub fn router_message(&self, turn: TurnId) -> RouterUserMessage {
+        RouterUserMessage {
+            item_id: self.item_id.clone(),
+            turn,
+            text: self.user_message.text.clone(),
+            sender: self.user_message.sender.clone(),
+            display_alias: self.user_message.display_alias.clone(),
+            body_ref: self.user_message.body_ref.clone(),
+            first_seen_at_ms: self.user_message.first_seen_at_ms,
+            echo_match_text: self.text.clone(),
+        }
+    }
+}
+
+/// A prompt's user message retains its echo's first place and time in the log (R25).
+/// The current view can have a different numbering after a rebuild.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HubPlacement {
     pub turn_id: TurnId,
+    /// Where the log saves the message.
     pub place: ItemOrder,
+    /// Where the agent's answering output must follow a steer.
+    pub live_place: ItemOrder,
     pub item_id: ItemId,
     pub first_seen_at_ms: FirstSeenAtMs,
+}
+
+impl HubPlacement {
+    #[must_use]
+    pub fn from_hub(turn_id: TurnId, placed: PlacedRouterUserMessage) -> Self {
+        Self {
+            turn_id,
+            place: placed.order,
+            live_place: placed.live_order,
+            item_id: placed.id,
+            first_seen_at_ms: placed.first_seen_at_ms,
+        }
+    }
 }
 
 /// How a start or a steer ended at the agent.
@@ -98,6 +159,7 @@ pub enum PlacementOutcome {
 /// The observed terminal outcome of one named turn.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TurnEnding {
+    /// A stop of this turn had been asked for, however the agent then ended it.
     Cancelled,
     Finished,
     Failed,
