@@ -212,7 +212,9 @@ pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompleti
             Ok(Some(PromptEvent::NativeCallback(_))) => {
                 let _cancel = pending.cancel().await;
                 return PromptTaskCompletion {
-                    cancellation_barrier: frontend_detached.then(|| pending.cancellation_barrier()),
+                    cancellation_barrier: pending
+                        .blocks_next_prompt()
+                        .then(|| pending.cancellation_barrier()),
                     binding: None,
                     terminal: (!frontend_detached).then(|| {
                         failure(
@@ -226,7 +228,9 @@ pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompleti
                 let message = error.to_string();
                 let _cancel = pending.cancel().await;
                 return PromptTaskCompletion {
-                    cancellation_barrier: frontend_detached.then(|| pending.cancellation_barrier()),
+                    cancellation_barrier: pending
+                        .blocks_next_prompt()
+                        .then(|| pending.cancellation_barrier()),
                     binding: None,
                     terminal: (!frontend_detached).then(|| failure(&inputs.request_id, &message)),
                 };
