@@ -137,6 +137,49 @@ fn accepted_write_words_report_what_central_has_confirmed() {
 }
 
 #[test]
+fn status_words_distinguish_a_wait_from_the_end_of_notice_attempts() {
+    use workspace_model::message_wait::{MessageStatusDetail, MessageWait, MessageWaitReason};
+    let arrived_at = "2026-12-25T14:17:00Z".parse().unwrap();
+    for (deadline_passed, reason, words) in [
+        (
+            false,
+            MessageWaitReason::NotOpen,
+            "Not shown yet: the session is not open. The Router stops trying at 14:32 UTC; the message stays in the inbox.",
+        ),
+        (
+            false,
+            MessageWaitReason::NoWayIn,
+            "Not shown yet: the Router can't reach this chat from outside; it sees the message when it reads its inbox. The Router stops trying at 14:32 UTC; the message stays in the inbox.",
+        ),
+        (
+            true,
+            MessageWaitReason::NotOpen,
+            "Not shown within 15 minutes: the session is not open.",
+        ),
+    ] {
+        let detail = MessageStatusDetail {
+            status: MessageStatus::Delivered {
+                arrived_at,
+                deadline_passed,
+            },
+            wait: Some(MessageWait {
+                reason,
+                observed_at: arrived_at,
+            }),
+            cutoff: "2026-12-25T14:32:00Z".parse().unwrap(),
+        };
+        let answer = MessageToolResult::Returned(MessageWriteStatus::Answered {
+            message_id: "019a0000-0000-7000-8000-000000000003".parse().unwrap(),
+            delivery: MessageDeliveryObservation::Detailed(detail),
+        });
+        assert!(
+            message_status_text(&answer)
+                .ends_with(&format!("Delivered to the recipient's Mac. {words}"))
+        );
+    }
+}
+
+#[test]
 fn status_text_names_the_unknown_session_refusal() {
     assert_delivery_refusal_text(
         MessageRefusal::UnknownSession,

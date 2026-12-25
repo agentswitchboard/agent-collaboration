@@ -12,8 +12,10 @@ use workspace_ids::SessionRef;
 
 use super::{HandoverRunner, RecipientTurn, in_pass_order};
 use crate::{
-    custody_run_group::wait_for_stop, handover::NoticeWriteOutcome, handover_notice::ClaimedNotice,
-    outcome_summary::WriteOutcomeSummary,
+    custody_run_group::wait_for_stop,
+    handover::NoticeWriteOutcome,
+    handover_notice::ClaimedNotice,
+    outcome_summary::{DeliveryExplanation, WriteOutcomeSummary},
 };
 
 /// One mark's sender sessions with their outcomes, in this pass's order.
@@ -71,7 +73,7 @@ impl HandoverRunner {
     async fn visit_outcome_sender(
         &mut self,
         target: &SessionRef,
-        summary: WriteOutcomeSummary,
+        mut summary: WriteOutcomeSummary,
         end: SyncTime,
         waiting: usize,
     ) -> (RecipientTurn, OutcomeVisit) {
@@ -92,6 +94,34 @@ impl HandoverRunner {
         };
         if self.clock.monotonic_now() >= visit_deadline || self.stop.borrow().stopped {
             return (RecipientTurn::Continue, OutcomeVisit::NotWritten(summary));
+        }
+        if let Some(port) = &self.wait_port {
+            let enrich = async {
+                for pending in summary.pending_explanations() {
+                    let DeliveryExplanation::Pending(message) =
+                        std::mem::replace(pending, DeliveryExplanation::Checked(None))
+                    else {
+                        continue;
+                    };
+                    let reply = port.detail(target, message, Some(visit_deadline)).await;
+                    if let Some(wait) = reply
+                        .and_then(|reply| reply.detail)
+                        .and_then(|detail| detail.wait)
+                    {
+                        *pending = DeliveryExplanation::Checked(Some(wait.reason));
+                    }
+                }
+            };
+            tokio::select! {
+                biased;
+                () = wait_for_stop(&mut self.stop) => {
+                    return (RecipientTurn::Stopped, OutcomeVisit::NotWritten(summary));
+                }
+                () = self.clock.sleep_until(visit_deadline) => {
+                    return (RecipientTurn::Continue, OutcomeVisit::NotWritten(summary));
+                }
+                () = enrich => {}
+            }
         }
         // The writer consumes the claim, so a copy is kept for a proven non-write.
         let kept = summary.clone();

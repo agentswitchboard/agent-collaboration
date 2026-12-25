@@ -548,6 +548,32 @@ impl DirectStateUpdate {
     }
 }
 
+/// Only the authenticated recipient can supply evidence. Nothing here changes a receipt,
+/// the due rows, the delivery window or the time of the last lifecycle transition.
+pub async fn report_message_waits<T: CentralTransaction>(
+    tx: &mut T,
+    recipient: &MachineId,
+    reports: &[workspace_model::message_wait::MessageWaitReport],
+    now: Timestamp,
+) -> Result<(), StoreFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'value> Encode<'value, T::Database>,
+{
+    for report in reports {
+        query::<T::Database>(include_str!("queries/report_message_wait.sql"))
+            .bind(enum_text(report.reason)?)
+            .bind(format_utc_millis(report.observed_at))
+            .bind(report.message_id.to_string())
+            .bind(recipient.to_string())
+            .bind(format_utc_millis(now))
+            .execute(tx.executor())
+            .await
+            .map_err(|_| StoreFailure::Unavailable)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "direct_store_writes_test.rs"]
 mod tests;

@@ -35,6 +35,7 @@ pub(crate) struct HostTextRoutes {
 }
 
 pub(crate) struct HostPushDelivery {
+    pub(crate) endpoints: Arc<dyn switchboard_message_custody::handover_notice::AdmittedEndpoint>,
     pub(crate) fallback:
         Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
     pub(crate) provider_supervisor: Option<Arc<ExternalProviderSupervisor>>,
@@ -67,6 +68,7 @@ impl HostPushDelivery {
                         .with_rex(self.fallback.is_some()),
                 ),
             )
+            .with_endpoints(self.endpoints.clone())
             .with_fallback(self.fallback.clone()),
         )
     }

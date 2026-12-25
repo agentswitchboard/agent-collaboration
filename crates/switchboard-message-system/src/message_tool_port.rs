@@ -114,7 +114,8 @@ impl MessageUnitPort for MessageFront {
         Box::pin(async move {
             let handle = self.outbox_and_inbox()?;
             let admission = handle.reserve().await.map_err(|_| self.stopped_tool())?;
-            let caller = Caller::Session(caller.address().clone());
+            let sender = caller.address();
+            let caller = Caller::Session(sender.clone());
             let status = admission
                 .request_status(
                     caller.clone(),
@@ -132,11 +133,26 @@ impl MessageUnitPort for MessageFront {
                 CustodyRequestStatus::Sent => Ok(MessageWriteStatus::InFlight),
                 CustodyRequestStatus::Answered(reply) => {
                     let message_id = answered_message(reply)?;
-                    let delivery = match handle.message_status(caller, message_id.clone()).await {
-                        Ok(status) => MessageDeliveryObservation::Checked(
-                            status.unwrap_or(MessageStatus::NotFound {}),
-                        ),
-                        Err(_) => MessageDeliveryObservation::Unknown,
+                    let delivery = match handle
+                        .message_status_detail(sender, message_id.clone())
+                        .await
+                    {
+                        Some(reply) => match reply.detail {
+                            Some(detail)
+                                if detail.wait.is_some()
+                                    && matches!(detail.status, MessageStatus::Delivered { .. }) =>
+                            {
+                                MessageDeliveryObservation::Detailed(detail)
+                            }
+                            Some(detail) => MessageDeliveryObservation::Checked(detail.status),
+                            None => MessageDeliveryObservation::Checked(MessageStatus::NotFound {}),
+                        },
+                        None => match handle.message_status(caller, message_id.clone()).await {
+                            Ok(status) => MessageDeliveryObservation::Checked(
+                                status.unwrap_or(MessageStatus::NotFound {}),
+                            ),
+                            Err(_) => MessageDeliveryObservation::Unknown,
+                        },
                     };
                     Ok(MessageWriteStatus::Answered {
                         message_id,

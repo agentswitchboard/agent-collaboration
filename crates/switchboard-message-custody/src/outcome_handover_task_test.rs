@@ -271,6 +271,85 @@ async fn a_proven_non_write_waits_and_a_possible_write_is_never_repeated() {
     assert!(fixture.outcomes.lock().is_empty());
 }
 
+#[tokio::test]
+async fn a_proven_non_write_reuses_the_sender_explanation_without_another_lookup() {
+    use crate::custody_link::outbox_driver::AppliedSenderNotice;
+    use central_link_protocol::message_wait_rpc::{MessageStatusDetailReply, ReportMessageWaits};
+    use router_clock::ClockInstant;
+    use switchboard_machine_core_store::StoredSenderOutcome;
+    use workspace_model::{
+        central_mail::{MessageOutcome, MessageStatus},
+        message_wait::{MessageStatusDetail, MessageWait, MessageWaitReason},
+    };
+
+    struct Details(Mutex<Vec<MessageId>>);
+    impl crate::message_waits::MessageWaitPort for Details {
+        fn detail<'a>(
+            &'a self,
+            caller: &'a SessionRef,
+            id: MessageId,
+            _: Option<ClockInstant>,
+        ) -> NoticeFuture<'a, Option<MessageStatusDetailReply>> {
+            assert_eq!(caller, &sender());
+            self.0.lock().unwrap().push(id);
+            let arrived_at = "2030-01-01T00:00:00Z".parse().unwrap();
+            Box::pin(ready(Some(MessageStatusDetailReply {
+                detail: Some(MessageStatusDetail {
+                    status: MessageStatus::Delivered {
+                        arrived_at,
+                        deadline_passed: true,
+                    },
+                    cutoff: "2030-01-01T00:15:00Z".parse().unwrap(),
+                    wait: Some(MessageWait {
+                        observed_at: arrived_at,
+                        reason: MessageWaitReason::Busy,
+                    }),
+                }),
+            })))
+        }
+
+        fn report(&self, _: ReportMessageWaits, _: ClockInstant) -> NoticeFuture<'_, bool> {
+            panic!("the sender does not submit reports")
+        }
+    }
+
+    let mut fixture = Fixture::start(vec![
+        Script::Takes(NoticeWriteOutcome::SteerNotInjected),
+        Script::Takes(NoticeWriteOutcome::NotKnown(
+            NoticeUncertainty::WriterOutcomeLost,
+        )),
+    ])
+    .await;
+    let port = Arc::new(Details(Mutex::default()));
+    fixture.runner.wait_port = Some(port.clone());
+    let id: MessageId = "019f0000-0000-7000-8000-000000000002".parse().unwrap();
+    fixture.settle(&FlushReport {
+        sender_notices: vec![AppliedSenderNotice {
+            caller: Caller::Session(sender()),
+            notice: StoredSenderOutcome {
+                inbox_message_id: "019f0000-0000-7000-8000-000000000003".parse().unwrap(),
+                request_id: request(1),
+                message_id: id.clone(),
+                outcome: MessageOutcome::DeliveredSeenNotConfirmed {
+                    arrived_at: "2030-01-01T00:00:00Z".parse().unwrap(),
+                },
+                reported_at: "2030-01-01T00:15:00Z".parse().unwrap(),
+            },
+        }],
+        ..FlushReport::default()
+    });
+    let first = fixture.mark().await;
+    assert_eq!(first, fixture.mark().await);
+    assert_eq!(
+        first,
+        [format!(
+            "Outbox outcomes: 0 accepted; delivery {}: delivered, not shown within 15 minutes: the session can't take it right now.",
+            request(1)
+        )]
+    );
+    assert_eq!(*port.0.lock().unwrap(), [id]);
+}
+
 #[test]
 fn the_pass_that_goes_first_moves_on_every_mark() {
     // Arrange

@@ -55,6 +55,60 @@ use restore_recovery_fixture::{
 use router_clock::{ClockInstant, ManualClock, RuntimeClock as _};
 
 #[tokio::test]
+async fn a_running_turn_defers_notices_for_approval_or_sign_in() {
+    use crate::session_owner_notice::notice_waits_for_session;
+    use provider_session_machines::session_turn_machine::SessionTurn;
+    use session_event_model::{
+        ApprovalChoice, ApprovalEffect, ApprovalRequest, ApprovalScope, OfferedOption,
+        OfferedOptionId, OfferedOptions, PendingInteraction, PendingInteractions, SessionState,
+    };
+
+    let rig = RestoreRig::new();
+    rig.seed_session().await;
+    let host = rig.open_host("silent-prompts").await;
+    rig.assert_loads(&host).await;
+    host.prompt(rig.prompt_request(OperationId::generate(), "hold the turn open"))
+        .await
+        .expect("foreground admitted");
+    rig.until_wire_request("prompts").await;
+    let mut snapshot = host
+        .owner_session_snapshot(&rig.target)
+        .expect("live owner");
+    assert!(matches!(snapshot.turn, SessionTurn::Running { .. }));
+    assert!(!notice_waits_for_session(&snapshot));
+
+    // Vary only the projected state of the same running turn.
+    let approval = PendingInteraction::Approval {
+        approver: session_event_model::Identity::Human {
+            human_id: "019f0000-0000-7000-8000-000000000001"
+                .to_owned()
+                .try_into()
+                .expect("approver"),
+        },
+        request: Box::new(ApprovalRequest {
+            request_id: OperationId::generate().into(),
+            title: "Allow this edit?".to_owned(),
+            description: None,
+            subject: None,
+            options_origin: Default::default(),
+            options: OfferedOptions::new(vec![OfferedOption {
+                option_id: OfferedOptionId::new("allow").expect("option"),
+                label: "Allow once".to_owned(),
+                choice: ApprovalChoice::new(ApprovalEffect::Allow, ApprovalScope::Once),
+            }])
+            .expect("approval options"),
+        }),
+    };
+    snapshot.projection.state = SessionState::RequiresAction {
+        pending: PendingInteractions::new(vec![approval]).expect("one pending approval"),
+    };
+    assert!(notice_waits_for_session(&snapshot));
+    snapshot.projection.state = SessionState::AuthenticationRequired;
+    assert!(notice_waits_for_session(&snapshot));
+    host.shutdown().await.expect("stop Host");
+}
+
+#[tokio::test]
 async fn host_close_without_a_wire_route_retires_the_exact_opening_as_not_enqueued() {
     use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 

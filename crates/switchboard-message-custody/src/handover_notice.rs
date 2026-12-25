@@ -16,12 +16,38 @@ pub use workspace_ids::{MachineId, MessageId, SessionRef};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NoticeDeferred {
     NotOpen,
+    NoWayIn,
+    WaitingForPerson,
     UnprovedRecipient,
     WaitingForSession,
     RunChanged,
 }
 
 pub type NoticeFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub use central_link_protocol::keep_warm_rpc::HarnessKind;
+
+pub trait AdmittedEndpoint: Send + Sync {
+    fn endpoint<'a>(
+        &'a self,
+        target: &'a SessionRef,
+    ) -> NoticeFuture<'a, Result<Option<HarnessKind>, ()>>;
+}
+
+/// Only after all delivery routes have said the session is absent can the admitted
+/// program distinguish a closed session from one we cannot reach from outside.
+pub async fn after_routes_not_open(
+    directory: &dyn AdmittedEndpoint,
+    target: &SessionRef,
+) -> NoticeDeferred {
+    match directory.endpoint(target).await {
+        Ok(Some(HarnessKind::Antigravity | HarnessKind::Codex | HarnessKind::Cursor)) => {
+            NoticeDeferred::NoWayIn
+        }
+        Ok(Some(HarnessKind::Claude) | None) => NoticeDeferred::NotOpen,
+        Err(()) => NoticeDeferred::UnprovedRecipient,
+    }
+}
 
 /// A writer for an exact managed session run and a claimed notice.
 pub trait ManagedNoticeRun: Send {

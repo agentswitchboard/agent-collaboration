@@ -52,10 +52,11 @@ pub fn custody_task(
     sink: Arc<dyn CustodyEventSink>,
 ) -> (CustodyTaskHandle, CustodyRunGroup) {
     let stop = CustodyStop::new();
-    let (calls, mut commands) = command_queue(
+    let (mut calls, mut commands) = command_queue(
         MAX_LINK_REQUEST_BATCH_SIZE,
         StopOnExit::new(&stop, CustodyRunFailure::WorkerPanicked),
     );
+    calls.waits = custody.message_waits.clone();
     let (saved, offers) = mpsc::unbounded_channel();
     let (retry_offers, retries) = mpsc::channel(1);
     let offers_stopped = stop.0.subscribe();
@@ -86,6 +87,7 @@ pub fn custody_task(
                 worker_stopped.clone(),
                 outcomes,
             )
+            .with_message_waits(custody.message_waits.clone())
         });
     let sink: Arc<dyn CustodyEventSink> = match outcomes {
         Some(outcomes) => Arc::new(RecordWriteOutcomes { outcomes, sink }),

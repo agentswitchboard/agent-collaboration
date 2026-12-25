@@ -32,6 +32,7 @@ pub enum CustodyQueueClosed {
 /// Tool access to the running custody worker.
 #[derive(Clone)]
 pub struct CustodyTaskHandle {
+    pub(super) waits: Option<std::sync::Arc<dyn crate::message_waits::MessageWaitPort>>,
     commands: mpsc::Sender<CustodyCommand>,
     stop: CustodyStop,
 }
@@ -142,6 +143,7 @@ pub(super) fn command_queue(
     let (commands, receiver) = mpsc::channel(capacity);
     (
         CustodyTaskHandle {
+            waits: None,
             commands,
             stop: exit.stop.clone(),
         },
@@ -210,6 +212,17 @@ impl CustodyTaskHandle {
             Ok(admission) => admission.request_status(caller, query).resolve().await,
             Err(CustodyQueueClosed::Closed) => CustodyRequestStatus::StatusUnavailable,
         }
+    }
+
+    pub async fn message_status_detail(
+        &self,
+        sender: &SessionRef,
+        message: MessageId,
+    ) -> Option<central_link_protocol::message_wait_rpc::MessageStatusDetailReply> {
+        if self.stop.0.borrow().stopped || self.commands.is_closed() {
+            return None;
+        }
+        self.waits.as_ref()?.detail(sender, message, None).await
     }
 
     pub async fn message_status(

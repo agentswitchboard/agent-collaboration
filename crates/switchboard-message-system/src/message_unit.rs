@@ -260,7 +260,7 @@ impl MessageUnit {
         let central_calls = lane.central_calls();
         let registered_watch = lane.watch_registered();
         let outbox = OutboxWork::new(Box::new(outbox), clock.clone());
-        let outbox = match session_proofs {
+        let outbox = match session_proofs.clone() {
             Some(provider) => outbox.with_session_proof(provider),
             None => outbox,
         };
@@ -276,6 +276,12 @@ impl MessageUnit {
                 clock.clone(),
             ),
         );
+        let custody =
+            custody.with_message_waits(Arc::new(crate::message_wait_link::MessageWaitLink::new(
+                central_calls.clone(),
+                session_proofs,
+                clock.clone(),
+            )));
         let custody = match notice_port {
             Some(port) => custody.with_notice_port(port),
             None => custody,
