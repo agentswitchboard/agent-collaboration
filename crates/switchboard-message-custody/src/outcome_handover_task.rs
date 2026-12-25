@@ -96,14 +96,19 @@ impl HandoverRunner {
             return (RecipientTurn::Continue, OutcomeVisit::NotWritten(summary));
         }
         if let Some(port) = &self.wait_port {
+            let now = self.clock.monotonic_now();
+            let lookup_deadline = now.after(visit_deadline.saturating_duration_since(now) / 2);
             let enrich = async {
                 for pending in summary.pending_explanations() {
+                    if self.clock.monotonic_now() >= lookup_deadline {
+                        break;
+                    }
                     let DeliveryExplanation::Pending(message) =
                         std::mem::replace(pending, DeliveryExplanation::Checked(None))
                     else {
                         continue;
                     };
-                    let reply = port.detail(target, message, Some(visit_deadline)).await;
+                    let reply = port.detail(target, message, lookup_deadline).await.ok();
                     if let Some(wait) = reply
                         .and_then(|reply| reply.detail)
                         .and_then(|detail| detail.wait)
@@ -117,10 +122,12 @@ impl HandoverRunner {
                 () = wait_for_stop(&mut self.stop) => {
                     return (RecipientTurn::Stopped, OutcomeVisit::NotWritten(summary));
                 }
-                () = self.clock.sleep_until(visit_deadline) => {
-                    return (RecipientTurn::Continue, OutcomeVisit::NotWritten(summary));
-                }
+                () = self.clock.sleep_until(lookup_deadline) => {}
                 () = enrich => {}
+            }
+            // Do not spend another visit on explanations that missed this visit's budget.
+            for pending in summary.pending_explanations() {
+                *pending = DeliveryExplanation::Checked(None);
             }
         }
         // The writer consumes the claim, so a copy is kept for a proven non-write.

@@ -32,7 +32,7 @@ fn status_detail_requires_session_proof_and_keeps_the_old_status_closed() {
         .unwrap()
         .remove("secret");
     assert!(serde_json::from_value::<CentralCall>(request).is_err());
-    for reason in ["noWayIn", "busy", "notOpen", "waitingForPerson"] {
+    for reason in ["noWayIn", "busy", "notOpen", "waitingForApproval"] {
         let mut reply = json!({"call":"messageStatusDetail","envelope":{"target":ID,
             "body":{"detail":{"cutoff":AT, "wait":{"reason":reason,"observedAt":AT},
                 "status":{"kind":"delivered","arrivedAt":AT,"deadlinePassed":false}}}}});

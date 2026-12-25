@@ -10,13 +10,23 @@ use workspace_model::{
     message_wait::{MessageWaitReason, MessageWaitReport},
 };
 
+/// Only an unsupported call can use the older status query on this connection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DetailFailure {
+    Unsupported,
+    Unavailable,
+}
+
+pub type DetailResult =
+    Result<central_link_protocol::message_wait_rpc::MessageStatusDetailReply, DetailFailure>;
+
 pub trait MessageWaitPort: Send + Sync {
     fn detail<'a>(
         &'a self,
         sender: &'a SessionRef,
         message: MessageId,
-        deadline: Option<ClockInstant>,
-    ) -> NoticeFuture<'a, Option<central_link_protocol::message_wait_rpc::MessageStatusDetailReply>>;
+        deadline: ClockInstant,
+    ) -> NoticeFuture<'a, DetailResult>;
 
     fn report(&self, batch: ReportMessageWaits, deadline: ClockInstant) -> NoticeFuture<'_, bool>;
 }
@@ -44,7 +54,7 @@ impl MessageWaits {
             NoticeDeferred::UnprovedRecipient => return,
             NoticeDeferred::NoWayIn => MessageWaitReason::NoWayIn,
             NoticeDeferred::NotOpen => MessageWaitReason::NotOpen,
-            NoticeDeferred::WaitingForPerson => MessageWaitReason::WaitingForPerson,
+            NoticeDeferred::WaitingForApproval => MessageWaitReason::WaitingForApproval,
             NoticeDeferred::WaitingForSession | NoticeDeferred::RunChanged => {
                 MessageWaitReason::Busy
             }

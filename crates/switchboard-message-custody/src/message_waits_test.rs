@@ -11,9 +11,8 @@ impl MessageWaitPort for Reports {
         &'a self,
         _: &'a SessionRef,
         _: MessageId,
-        _: Option<ClockInstant>,
-    ) -> NoticeFuture<'a, Option<central_link_protocol::message_wait_rpc::MessageStatusDetailReply>>
-    {
+        _: ClockInstant,
+    ) -> NoticeFuture<'a, DetailResult> {
         panic!("reporting must not query a sender")
     }
 
@@ -49,7 +48,7 @@ async fn marks_report_changes_in_batches_and_skip_unproved_or_unconfirmed_rows()
         NoticeDeferred::NotOpen,
         NoticeDeferred::UnprovedRecipient,
         NoticeDeferred::NotOpen,
-        NoticeDeferred::WaitingForPerson,
+        NoticeDeferred::WaitingForApproval,
     ] {
         waits.start_mark(&rows);
         waits.deferred(&rows, reason, at);
@@ -66,6 +65,6 @@ async fn marks_report_changes_in_batches_and_skip_unproved_or_unconfirmed_rows()
     assert_eq!(batches[0].reports()[0].reason, MessageWaitReason::NotOpen);
     assert_eq!(
         batches[3].reports()[0].reason,
-        MessageWaitReason::WaitingForPerson
+        MessageWaitReason::WaitingForApproval
     );
 }

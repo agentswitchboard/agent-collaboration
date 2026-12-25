@@ -17,7 +17,7 @@ pub use workspace_ids::{MachineId, MessageId, SessionRef};
 pub enum NoticeDeferred {
     NotOpen,
     NoWayIn,
-    WaitingForPerson,
+    WaitingForApproval,
     UnprovedRecipient,
     WaitingForSession,
     RunChanged,

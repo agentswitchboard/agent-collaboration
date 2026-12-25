@@ -42,7 +42,7 @@ async fn unknown_call_suppresses_both_new_requests_only_on_that_connection() {
         calls.refuse_unknown_call_for_test(&first, clock.clone()),
         Some(CentralCall::MessageStatusDetail(_))
     ));
-    assert!(pending.await.is_none());
+    assert_eq!(pending.await, Err(DetailFailure::Unsupported));
     assert_eq!(calls.registered_work_link().unwrap().connection(), &first);
     assert_eq!(
         link.call::<MessageStatusDetailRpc>(
@@ -51,7 +51,7 @@ async fn unknown_call_suppresses_both_new_requests_only_on_that_connection() {
             deadline
         )
         .now_or_never(),
-        Some(None)
+        Some(Err(DetailFailure::Unsupported))
     );
     assert_eq!(
         link.report(ReportMessageWaits::new(vec![]).unwrap(), deadline)
@@ -70,5 +70,5 @@ async fn unknown_call_suppresses_both_new_requests_only_on_that_connection() {
     ));
     assert!(retry.as_mut().now_or_never().is_none());
     assert!(calls.refuse_unknown_call_for_test(&next, clock).is_some());
-    assert!(retry.await.is_none());
+    assert_eq!(retry.await, Err(DetailFailure::Unsupported));
 }

@@ -189,7 +189,7 @@ impl CustodyLink {
 
     /// Submit through the frozen seam. Only a message or thread post enters the outbox.
     pub async fn submit(&mut self, caller: Caller, payload: SubmissionPayload) -> Submission {
-        match self.prepare_submission(caller, payload).await {
+        match self.prepare_submission(caller, payload, None).await {
             PreparedSubmission::Complete(submission) => submission,
             PreparedSubmission::Immediate(command) => {
                 let request = command.request.clone();
@@ -203,8 +203,10 @@ impl CustodyLink {
         &mut self,
         caller: Caller,
         payload: SubmissionPayload,
+        send_before: Option<ClockInstant>,
     ) -> PreparedSubmission {
-        let send_before = self.clock.monotonic_now().after(IMMEDIATE_COMMAND_WINDOW);
+        let send_before = send_before
+            .unwrap_or_else(|| self.clock.monotonic_now().after(IMMEDIATE_COMMAND_WINDOW));
         let route = match choose_submission_route(payload) {
             Ok(route) => route,
             Err(refusal) => return PreparedSubmission::Complete(Submission::Refused(refusal)),

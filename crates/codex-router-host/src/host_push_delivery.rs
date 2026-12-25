@@ -63,10 +63,7 @@ impl HostPushDelivery {
                     machine.clone(),
                     self.clock.clone(),
                 )),
-                Arc::new(
-                    ClaudePeerNoticeAdapter::new(self.claude_terminals(machine))
-                        .with_rex(self.fallback.is_some()),
-                ),
+                Arc::new(ClaudePeerNoticeAdapter::new(self.claude_terminals(machine))),
             )
             .with_endpoints(self.endpoints.clone())
             .with_fallback(self.fallback.clone()),

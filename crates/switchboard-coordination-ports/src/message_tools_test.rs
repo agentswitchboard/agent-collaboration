@@ -152,6 +152,11 @@ fn status_words_distinguish_a_wait_from_the_end_of_notice_attempts() {
             "Not shown yet: the Router can't reach this chat from outside; it sees the message when it reads its inbox. The Router stops trying at 14:32 UTC; the message stays in the inbox.",
         ),
         (
+            false,
+            MessageWaitReason::WaitingForApproval,
+            "Not shown yet: the session waits for an approval or a sign-in. The Router stops trying at 14:32 UTC; the message stays in the inbox.",
+        ),
+        (
             true,
             MessageWaitReason::NotOpen,
             "Not shown within 15 minutes: the session is not open.",

@@ -133,27 +133,16 @@ impl MessageUnitPort for MessageFront {
                 CustodyRequestStatus::Sent => Ok(MessageWriteStatus::InFlight),
                 CustodyRequestStatus::Answered(reply) => {
                     let message_id = answered_message(reply)?;
-                    let delivery = match handle
-                        .message_status_detail(sender, message_id.clone())
-                        .await
-                    {
-                        Some(reply) => match reply.detail {
-                            Some(detail)
-                                if detail.wait.is_some()
-                                    && matches!(detail.status, MessageStatus::Delivered { .. }) =>
-                            {
-                                MessageDeliveryObservation::Detailed(detail)
-                            }
-                            Some(detail) => MessageDeliveryObservation::Checked(detail.status),
-                            None => MessageDeliveryObservation::Checked(MessageStatus::NotFound {}),
+                    let delivery = delivery_observation(
+                        handle.status_clock(),
+                        |deadline| {
+                            handle.message_status_detail(sender, message_id.clone(), deadline)
                         },
-                        None => match handle.message_status(caller, message_id.clone()).await {
-                            Ok(status) => MessageDeliveryObservation::Checked(
-                                status.unwrap_or(MessageStatus::NotFound {}),
-                            ),
-                            Err(_) => MessageDeliveryObservation::Unknown,
+                        |deadline| {
+                            handle.message_status_before(caller, message_id.clone(), deadline)
                         },
-                    };
+                    )
+                    .await;
                     Ok(MessageWriteStatus::Answered {
                         message_id,
                         delivery,
@@ -176,6 +165,51 @@ impl MessageUnitPort for MessageFront {
             }
         })
     }
+}
+
+/// Both forms of the sender's status read spend the same command budget.
+async fn delivery_observation(
+    clock: &dyn router_clock::RuntimeClock,
+    detail: impl AsyncFnOnce(
+        router_clock::ClockInstant,
+    ) -> switchboard_message_custody::message_waits::DetailResult,
+    legacy: impl AsyncFnOnce(
+        router_clock::ClockInstant,
+    ) -> Result<
+        Option<MessageStatus>,
+        switchboard_message_custody::custody_status::MessageStatusError,
+    >,
+) -> MessageDeliveryObservation {
+    use MessageDeliveryObservation::{Checked, Detailed, Unknown};
+    use switchboard_message_custody::message_waits::DetailFailure;
+
+    let deadline = clock
+        .monotonic_now()
+        .after(switchboard_message_custody::custody_link::IMMEDIATE_COMMAND_WINDOW);
+    let read = async {
+        match detail(deadline).await {
+            Ok(reply) => match reply.detail {
+                Some(detail)
+                    if detail.wait.is_some()
+                        && matches!(detail.status, MessageStatus::Delivered { .. }) =>
+                {
+                    Detailed(detail)
+                }
+                Some(detail) => Checked(detail.status),
+                None => Checked(MessageStatus::NotFound {}),
+            },
+            Err(DetailFailure::Unsupported) if clock.monotonic_now() < deadline => {
+                match legacy(deadline).await {
+                    Ok(status) => Checked(status.unwrap_or(MessageStatus::NotFound {})),
+                    Err(_) => Unknown,
+                }
+            }
+            Err(DetailFailure::Unavailable | DetailFailure::Unsupported) => Unknown,
+        }
+    };
+    router_clock::timeout_at(clock, deadline, read)
+        .await
+        .unwrap_or(Unknown)
 }
 
 impl MessageFront {

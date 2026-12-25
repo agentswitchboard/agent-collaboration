@@ -147,7 +147,7 @@ fn only_changed_waits_before_the_end_reach_the_sender(case: hegel::TestCase) {
             let observed_at = at(minute);
             let reason = match action % 4 {
                 0 => MessageWaitReason::Busy,
-                1 => MessageWaitReason::WaitingForPerson,
+                1 => MessageWaitReason::WaitingForApproval,
                 2 => MessageWaitReason::NoWayIn,
                 _ => MessageWaitReason::NotOpen,
             };

@@ -8,7 +8,7 @@ use workspace_ids::MessageId;
 pub enum MessageWaitReason {
     NoWayIn,
     NotOpen,
-    WaitingForPerson,
+    WaitingForApproval,
     Busy,
 }
 
@@ -20,7 +20,7 @@ impl MessageWaitReason {
                 "the Router can't reach this chat from outside; it sees the message when it reads its inbox"
             }
             Self::NotOpen => "the session is not open",
-            Self::WaitingForPerson => "the session waits for a person",
+            Self::WaitingForApproval => "the session waits for an approval or a sign-in",
             Self::Busy => "the session can't take it right now",
         }
     }

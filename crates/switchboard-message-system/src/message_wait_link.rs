@@ -1,9 +1,7 @@
 //! An older Central refuses both wait calls without ending the registered connection.
 use central_link_protocol::{
     LinkCallRefusal, MacWorkRpc,
-    message_wait_rpc::{
-        MessageStatusDetailReply, MessageStatusDetailRpc, ReportMessageWaits, ReportMessageWaitsRpc,
-    },
+    message_wait_rpc::{MessageStatusDetailRpc, ReportMessageWaits, ReportMessageWaitsRpc},
     wake_rpc::{OrganizationId, WakeSessionCall},
 };
 use router_clock::{ClockInstant, RuntimeClock};
@@ -11,7 +9,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use switchboard_central_link::central_call_lane::{
     CallSettlement, CentralCallHandle, CentralCallSubmission, RegisteredWorkLink,
 };
-use switchboard_message_custody::{handover_notice::NoticeFuture, message_waits::MessageWaitPort};
+use switchboard_message_custody::{
+    handover_notice::NoticeFuture,
+    message_waits::{DetailFailure, DetailResult, MessageWaitPort},
+};
 
 use switchboard_message_custody::session_proof::RequestSessionProofProvider;
 use workspace_ids::{MessageId, SessionRef};
@@ -51,17 +52,19 @@ impl MessageWaitLink {
         link: RegisteredWorkLink,
         request: R::Request,
         deadline: ClockInstant,
-    ) -> Option<R::Reply> {
+    ) -> Result<R::Reply, DetailFailure> {
         if self.supported_link().as_ref() != Some(&link) {
-            return None;
+            return Err(DetailFailure::Unsupported);
         }
         let call = R::work_request(link.enrollment().organization_id.clone(), request);
         let CentralCallSubmission::Accepted(receipt) = self.calls.submit_on(&link, call, deadline)
         else {
-            return None;
+            return Err(DetailFailure::Unavailable);
         };
         match receipt.resolve().await {
-            CallSettlement::Answered(reply) => R::take_work_reply(*reply),
+            CallSettlement::Answered(reply) => {
+                R::take_work_reply(*reply).ok_or(DetailFailure::Unavailable)
+            }
             CallSettlement::RefusedByCentral(LinkCallRefusal::UnknownCall) => {
                 if self.calls.registered_work_link().ok().as_ref() == Some(&link) {
                     *self
@@ -69,11 +72,11 @@ impl MessageWaitLink {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner) = Some(link);
                 }
-                None
+                Err(DetailFailure::Unsupported)
             }
             CallSettlement::RefusedByCentral(_)
             | CallSettlement::NotReached(_)
-            | CallSettlement::AnswerLost(_) => None,
+            | CallSettlement::AnswerLost(_) => Err(DetailFailure::Unavailable),
         }
     }
 }
@@ -83,23 +86,18 @@ impl MessageWaitPort for MessageWaitLink {
         &'a self,
         sender: &'a SessionRef,
         message: MessageId,
-        deadline: Option<ClockInstant>,
-    ) -> NoticeFuture<'a, Option<MessageStatusDetailReply>> {
+        deadline: ClockInstant,
+    ) -> NoticeFuture<'a, DetailResult> {
         Box::pin(async move {
-            let deadline = deadline.unwrap_or_else(|| {
-                self.clock
-                    .monotonic_now()
-                    .after(switchboard_message_custody::custody_link::IMMEDIATE_COMMAND_WINDOW)
-            });
-            let link = self.supported_link()?;
+            let link = self.supported_link().ok_or(DetailFailure::Unsupported)?;
             if sender.machine_id != link.enrollment().machine_id {
-                return None;
+                return Err(DetailFailure::Unavailable);
             }
-            let provider = self.proofs.as_ref()?;
+            let provider = self.proofs.as_ref().ok_or(DetailFailure::Unsupported)?;
             let proof = tokio::select! {
                 biased;
-                () = self.clock.sleep_until(deadline) => return None,
-                result = provider.current_proof(sender) => result.ok()?,
+                () = self.clock.sleep_until(deadline) => return Err(DetailFailure::Unavailable),
+                result = provider.current_proof(sender) => result.map_err(|_| DetailFailure::Unsupported)?,
             };
             self.call::<MessageStatusDetailRpc>(
                 link,
@@ -121,7 +119,7 @@ impl MessageWaitPort for MessageWaitLink {
             };
             self.call::<ReportMessageWaitsRpc>(link, batch, deadline)
                 .await
-                .is_some()
+                .is_ok()
         })
     }
 }

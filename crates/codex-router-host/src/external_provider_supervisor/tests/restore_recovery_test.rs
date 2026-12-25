@@ -56,16 +56,21 @@ use router_clock::{ClockInstant, ManualClock, RuntimeClock as _};
 
 #[tokio::test]
 async fn a_running_turn_defers_notices_for_approval_or_sign_in() {
+    use crate::push_delivery_test_support::{MACHINE, mail_target_for};
     use crate::session_owner_notice::notice_waits_for_session;
-    use provider_session_machines::session_turn_machine::SessionTurn;
+    use provider_session_machines::{
+        session_lifecycle_machine::SessionLifecycle, session_owner::OwnerEvent,
+        session_turn_machine::SessionTurn,
+    };
     use session_event_model::{
         ApprovalChoice, ApprovalEffect, ApprovalRequest, ApprovalScope, OfferedOption,
-        OfferedOptionId, OfferedOptions, PendingInteraction, PendingInteractions, SessionState,
+        OfferedOptionId, OfferedOptions, PendingInteraction, SessionEvent, SessionState,
     };
+    use switchboard_message_custody::handover_notice::{ManagedNoticePort, NoticeDeferred};
 
     let rig = RestoreRig::new();
     rig.seed_session().await;
-    let host = rig.open_host("silent-prompts").await;
+    let host = Arc::new(rig.open_host("silent-prompts").await);
     rig.assert_loads(&host).await;
     host.prompt(rig.prompt_request(OperationId::generate(), "hold the turn open"))
         .await
@@ -74,10 +79,17 @@ async fn a_running_turn_defers_notices_for_approval_or_sign_in() {
     let mut snapshot = host
         .owner_session_snapshot(&rig.target)
         .expect("live owner");
-    assert!(matches!(snapshot.turn, SessionTurn::Running { .. }));
+    let (SessionLifecycle::Live { generation }, SessionTurn::Running { turn }) =
+        (snapshot.lifecycle, snapshot.turn)
+    else {
+        panic!("expected a running turn");
+    };
+    let recipient = mail_target_for(MACHINE, &String::from(rig.target.session_id.clone()));
+    let adapter = crate::ManagedAcpNoticeAdapter::new(host.clone(), recipient.machine_id.clone());
+    assert!(adapter.ready(&recipient).await.is_ok());
     assert!(!notice_waits_for_session(&snapshot));
 
-    // Vary only the projected state of the same running turn.
+    // Feed the running owner a permission request before its turn ends.
     let approval = PendingInteraction::Approval {
         approver: session_event_model::Identity::Human {
             human_id: "019f0000-0000-7000-8000-000000000001"
@@ -99,10 +111,39 @@ async fn a_running_turn_defers_notices_for_approval_or_sign_in() {
             .expect("approval options"),
         }),
     };
-    snapshot.projection.state = SessionState::RequiresAction {
-        pending: PendingInteractions::new(vec![approval]).expect("one pending approval"),
-    };
+    let owner = host
+        .session_owner_for(&rig.target)
+        .expect("running session");
+    let request_id = approval.request_id().to_owned();
+    owner
+        .report_event(OwnerEvent::Stream {
+            run: generation,
+            expected_turn: Some(turn),
+            event: SessionEvent::InteractionRequested {
+                interaction: approval,
+            },
+        })
+        .expect("report approval");
+    owner.drain_events_for_test().await;
+    snapshot = owner.snapshots().borrow().clone();
+    assert!(matches!(
+        snapshot.projection.state,
+        SessionState::RequiresAction { .. }
+    ));
+    assert!(matches!(
+        adapter.ready(&recipient).await,
+        Err(NoticeDeferred::WaitingForApproval)
+    ));
     assert!(notice_waits_for_session(&snapshot));
+    owner
+        .report_event(OwnerEvent::Stream {
+            run: generation,
+            expected_turn: Some(turn),
+            event: SessionEvent::InteractionResolved { request_id },
+        })
+        .expect("resolve approval");
+    owner.drain_events_for_test().await;
+    assert!(adapter.ready(&recipient).await.is_ok());
     snapshot.projection.state = SessionState::AuthenticationRequired;
     assert!(notice_waits_for_session(&snapshot));
     host.shutdown().await.expect("stop Host");

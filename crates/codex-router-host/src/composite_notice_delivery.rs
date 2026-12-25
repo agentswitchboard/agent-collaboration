@@ -72,7 +72,7 @@ impl ManagedNoticePort for CompositeManagedNoticePort {
                     Err(
                         deferred @ (NoticeDeferred::UnprovedRecipient
                         | NoticeDeferred::NoWayIn
-                        | NoticeDeferred::WaitingForPerson
+                        | NoticeDeferred::WaitingForApproval
                         | NoticeDeferred::WaitingForSession
                         | NoticeDeferred::RunChanged),
                     ) => return Err(deferred),

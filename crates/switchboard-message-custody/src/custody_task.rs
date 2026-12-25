@@ -54,6 +54,7 @@ pub fn custody_task(
     let stop = CustodyStop::new();
     let (mut calls, mut commands) = command_queue(
         MAX_LINK_REQUEST_BATCH_SIZE,
+        custody.clock.clone(),
         StopOnExit::new(&stop, CustodyRunFailure::WorkerPanicked),
     );
     calls.waits = custody.message_waits.clone();
@@ -421,6 +422,7 @@ async fn handle_tool(
 ) {
     match command {
         CustodyCommand::Submit {
+            send_before,
             caller,
             payload,
             reply,
@@ -429,7 +431,10 @@ async fn handle_tool(
             if reply.is_closed() {
                 return;
             }
-            match custody.prepare_submission(caller, payload).await {
+            match custody
+                .prepare_submission(caller, payload, send_before)
+                .await
+            {
                 PreparedSubmission::Complete(result) => {
                     let _ = reply.send(result);
                 }
