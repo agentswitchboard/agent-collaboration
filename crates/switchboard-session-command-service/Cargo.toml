@@ -49,6 +49,7 @@ switchboard-session-events = { workspace = true, features = ["test-support"] }
 switchboard-session-log = { workspace = true, features = ["test-support"] }
 switchboard-session-ports = { workspace = true, features = ["test-support"] }
 tempfile = "3.27.0"
+tracing-subscriber.workspace = true
 
 [[bin]]
 name = "session-command-child"

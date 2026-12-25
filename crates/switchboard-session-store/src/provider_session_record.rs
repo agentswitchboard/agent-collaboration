@@ -339,7 +339,8 @@ impl ProviderOperationStore {
     ) -> Result<Vec<ProviderSessionRecord>, ProviderOperationStoreError> {
         let target_service_id = String::from(endpoint.service_id.clone());
         let target_endpoint_id = String::from(endpoint.endpoint_id.clone());
-        let rows = sqlx::query!(
+        let rows = sqlx::query_as!(
+            ListedSessionRow,
             "SELECT target_session_id,working_directory,requested_policy_json,
                     created_by_json,approver_json,updated_at_ms,
                     requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
@@ -354,52 +355,99 @@ impl ProviderOperationStore {
         .fetch_all(&mut self.connection)
         .await?;
         let mut sessions = Vec::new();
+        let mut skipped_ids = Vec::new();
+        let mut count = 0usize;
         for row in rows {
-            let target = SessionRef {
-                endpoint: endpoint.clone(),
-                session_id: SessionId::try_from(row.target_session_id)
-                    .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-            };
-            if !(StoredProviderRegistration {
-                registration_phase: row.registration_phase,
-                registration_attachment_json: row.registration_attachment_json,
-                registration_launch_json: row.registration_launch_json,
-                central_session_id: row.central_session_id,
-                central_settlement_json: row.central_settlement_json,
-            })
-            .allows_session_read(&target, self.registration_read_scope.as_ref())?
-            {
-                continue;
-            }
-            let record = ProviderSessionRecord {
-                antigravity_account_id: decode_pin(row.antigravity_account_id)?,
-                target,
-                working_directory: ProviderWorkingDirectory::try_from(row.working_directory)
-                    .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-                requested_policy: serde_json::from_str(&row.requested_policy_json)
-                    .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-                created_by: serde_json::from_str(&row.created_by_json)
-                    .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-                approver: serde_json::from_str(&row.approver_json)
-                    .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-                updated_at_ms: row.updated_at_ms,
-                resume: StoredResumeInputs {
-                    requested_mode: row.requested_mode,
-                    work_roots_json: row.work_roots_json,
-                    scratch_folder: row.scratch_folder,
+            let stored_id = row.target_session_id.clone();
+            match row.decode(endpoint, self.registration_read_scope.as_ref()) {
+                Ok(Some(record)) => sessions.push(record),
+                Ok(None) => {}
+                Err(
+                    ProviderOperationStoreError::InvalidRecord
+                    | ProviderOperationStoreError::InvalidIdentity,
+                ) => {
+                    count += 1;
+                    if skipped_ids.len() < 20 {
+                        skipped_ids.push(stored_id);
+                    }
                 }
-                .decode()?,
-            };
-            // Sessions saved before account pins cannot be routed to a profile.
-            if record.is_legacy_unpinned_antigravity() {
-                record.validate_common()?;
-                continue;
+                Err(error) => return Err(error),
             }
-            record.validate()?;
-            sessions.push(record);
+        }
+        if count > 0 {
+            tracing::error!(agent_program = ?target_endpoint_id, count, ?skipped_ids, "skipping unreadable provider sessions");
         }
         Ok(sessions)
     }
+}
+
+impl ListedSessionRow {
+    fn decode(
+        self,
+        endpoint: &EndpointRef,
+        scope: Option<&crate::provider_session_registration::RegistrationReadScope>,
+    ) -> Result<Option<ProviderSessionRecord>, ProviderOperationStoreError> {
+        let target = SessionRef {
+            endpoint: endpoint.clone(),
+            session_id: SessionId::try_from(self.target_session_id)
+                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
+        };
+        if !(StoredProviderRegistration {
+            registration_phase: self.registration_phase,
+            registration_attachment_json: self.registration_attachment_json,
+            registration_launch_json: self.registration_launch_json,
+            central_session_id: self.central_session_id,
+            central_settlement_json: self.central_settlement_json,
+        })
+        .allows_session_read(&target, scope)?
+        {
+            return Ok(None);
+        }
+        let record = ProviderSessionRecord {
+            antigravity_account_id: decode_pin(self.antigravity_account_id)?,
+            target,
+            working_directory: ProviderWorkingDirectory::try_from(self.working_directory)
+                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
+            requested_policy: serde_json::from_str(&self.requested_policy_json)
+                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
+            created_by: serde_json::from_str(&self.created_by_json)
+                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
+            approver: serde_json::from_str(&self.approver_json)
+                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
+            updated_at_ms: self.updated_at_ms,
+            resume: StoredResumeInputs {
+                requested_mode: self.requested_mode,
+                work_roots_json: self.work_roots_json,
+                scratch_folder: self.scratch_folder,
+            }
+            .decode()?,
+        };
+        // Sessions saved before account pins cannot be routed to a profile.
+        if record.is_legacy_unpinned_antigravity() {
+            record.validate_common()?;
+            return Ok(None);
+        }
+        record.validate()?;
+        Ok(Some(record))
+    }
+}
+
+struct ListedSessionRow {
+    target_session_id: String,
+    working_directory: String,
+    requested_policy_json: String,
+    created_by_json: String,
+    approver_json: String,
+    updated_at_ms: i64,
+    requested_mode: Option<String>,
+    work_roots_json: Option<String>,
+    scratch_folder: Option<String>,
+    antigravity_account_id: Option<String>,
+    registration_phase: Option<String>,
+    registration_attachment_json: Option<String>,
+    registration_launch_json: Option<String>,
+    central_session_id: Option<String>,
+    central_settlement_json: Option<String>,
 }
 
 fn encode_json(value: &impl Serialize) -> Result<String, ProviderOperationStoreError> {

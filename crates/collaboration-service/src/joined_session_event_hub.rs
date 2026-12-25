@@ -192,22 +192,39 @@ impl SessionEventHub for JoinedSessionEventHub {
                 .list_sessions(&to_stored_endpoint(&endpoint)?)
                 .await
                 .map_err(|_| SessionEventHubError::Unavailable)?;
-            let sessions = records
-                .iter()
-                .map(|entry| from_stored_session(&entry.target))
-                .collect::<Result<Vec<_>, _>>()?;
+            let mut sessions = Vec::with_capacity(records.len());
+            let mut metadata = Vec::with_capacity(records.len());
+            let mut skipped_ids = Vec::new();
+            let mut count = 0usize;
+            for entry in records {
+                match (
+                    from_stored_session(&entry.target),
+                    entry.approver.to_board_identity(),
+                ) {
+                    (Ok(session), Ok(approver)) => {
+                        sessions.push(session);
+                        metadata.push((entry, approver));
+                    }
+                    _ => {
+                        count += 1;
+                        if skipped_ids.len() < 20 {
+                            skipped_ids.push(String::from(entry.target.session_id));
+                        }
+                    }
+                }
+            }
+            if count > 0 {
+                tracing::error!(agent_program = ?endpoint.endpoint_id.as_str(), count, ?skipped_ids, "skipping invalid session addresses or approvers");
+            }
             let overlays = self.hub.live_session_overlays_for(&sessions).await;
-            records
+            Ok(metadata
                 .into_iter()
                 .zip(sessions)
-                .map(|(entry, session)| {
+                .map(|((entry, approver), session)| {
                     let live = overlays.get(&session);
-                    Ok(HubSessionSummary {
+                    HubSessionSummary {
                         session,
-                        approver: entry
-                            .approver
-                            .to_board_identity()
-                            .map_err(|_| SessionEventHubError::Unavailable)?,
+                        approver,
                         working_directory: String::from(entry.working_directory).into(),
                         updated_at_seconds: live
                             .and_then(|h| h.updated_at_seconds)
@@ -217,9 +234,9 @@ impl SessionEventHub for JoinedSessionEventHub {
                         name: live.and_then(|h| h.name.clone()),
                         model: live.and_then(|h| h.model.clone()),
                         mode: live.and_then(|h| h.mode.clone()),
-                    })
+                    }
                 })
-                .collect()
+                .collect())
         })
     }
 }
