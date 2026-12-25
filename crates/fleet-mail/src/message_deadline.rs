@@ -4,6 +4,7 @@ use chrono::{DateTime, Duration, Utc};
 
 /// The one delivery window, from when the agent sent the message.
 pub(crate) const DELIVERY_WINDOW: Duration = Duration::minutes(15);
+/// Limits both delivery time for queued notices and the age of changes awaiting a notice.
 pub const SYSTEM_MESSAGE_DELIVERY_WINDOW: Duration = Duration::hours(24);
 pub(crate) const EXPIRED_24_HOURS: &str = "expired24Hours";
 /// Due items run on this grid, like wakes.

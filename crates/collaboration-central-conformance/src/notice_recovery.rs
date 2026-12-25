@@ -313,20 +313,66 @@ pub async fn recent_page(host: &impl NoticeHost) -> Result<()> {
     Ok(())
 }
 
-pub enum Membership {
+enum Membership {
     Eligible,
     Missing,
     Unreadable,
 }
 
+pub struct NoticePageCase {
+    members: Vec<Membership>,
+    ages_ms: Vec<i64>,
+    cut: usize,
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// Both hosts supply inclusive Hegel draws so the conformance crate needs no test engine.
+pub fn draw_notice_pages(
+    mut index: impl FnMut(usize) -> usize,
+    mut age_ms: impl FnMut(i64, i64) -> i64,
+) -> NoticePageCase {
+    let mut members: Vec<_> = (0..index(5))
+        .map(|_| match index(2) {
+            0 => Membership::Eligible,
+            1 => Membership::Missing,
+            _ => Membership::Unreadable,
+        })
+        .collect();
+    members.insert(index(members.len()), Membership::Eligible);
+
+    // Choose two distinct age groups with equal weight. When the edge is
+    // selected, take the endpoint opposite the other change's eligibility.
+    let (recent, old) = match index(2) {
+        0 => (age_ms(0, DAY_MS - 1), age_ms(DAY_MS, 2 * DAY_MS)),
+        1 => (DAY_MS - 1, age_ms(DAY_MS, 2 * DAY_MS)),
+        _ => (age_ms(0, DAY_MS - 1), DAY_MS),
+    };
+    let mut ages_ms: Vec<_> = (0..index(6))
+        .map(|_| match index(2) {
+            0 => age_ms(0, DAY_MS - 1),
+            1 => age_ms(DAY_MS - 1, DAY_MS),
+            _ => age_ms(DAY_MS, 2 * DAY_MS),
+        })
+        .collect();
+    ages_ms.insert(index(ages_ms.len()), recent);
+    ages_ms.insert(index(ages_ms.len()), old);
+    let cut = index(ages_ms.len());
+    NoticePageCase {
+        members,
+        ages_ms,
+        cut,
+    }
+}
+
 /// Move the fixed 250-row boundary through the generated changes using filler
 /// that has no thread or addressees. Compare the entire multiset after each page.
-pub async fn generated_pages(
-    host: &impl NoticeHost,
-    members: &[Membership],
-    ages_ms: &[i64],
-    cut: u32,
-) -> Result<()> {
+pub async fn generated_pages(host: &impl NoticeHost, case: NoticePageCase) -> Result<()> {
+    let NoticePageCase {
+        members,
+        ages_ms,
+        cut,
+    } = case;
     let (thread, _) = host.thread_pair().await;
     let mut good = Vec::new();
     for (index, kind) in members.iter().enumerate() {
@@ -349,21 +395,36 @@ pub async fn generated_pages(
         join(host, &thread, &actor, u32::try_from(index)?).await;
     }
     let start = cursor(host).await?;
-    let padding = 250 - cut;
+    let padding = 250 - u32::try_from(cut)?;
     host.workspace_write("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<?1)
         INSERT INTO workspace_changes(change_id,position,change_kind,item_kind,item_id,actor,created_at,updated_at)
         SELECT printf('019f0000-0000-7000-8900-%012x',n),?2+n,'updated','area',area_id,creator,?3,?3
         FROM seq CROSS JOIN workspace_threads WHERE thread_id=?4",
         vec![integer(i64::from(padding))?,integer(start.try_into()?)?,stamp(host.now()),text(&thread)],u64::from(padding)).await;
+    let mut expected = Vec::new();
     for (i, age) in ages_ms.iter().enumerate() {
+        let number = u32::try_from(i)?;
         pending(
             host,
             &thread,
-            u32::try_from(i)?,
+            number,
             host.now() - Duration::milliseconds(*age),
         )
         .await;
+        if *age < DAY_MS {
+            for actor in &good {
+                expected.push((i, vec![text(actor), text(change_id(number))]));
+            }
+        }
     }
+    assert!(
+        !expected.is_empty(),
+        "case must require at least one delivery"
+    );
+    assert!(
+        expected.len() < good.len() * ages_ms.len(),
+        "case must exclude at least one expired change"
+    );
     let end = start + u64::from(padding) + u64::try_from(ages_ms.len())?;
     let mut through = start;
     while through < end {
@@ -372,18 +433,11 @@ pub async fn generated_pages(
         assert_eq!(cursor(host).await?, next);
         through = next;
         let seen = usize::try_from(through - start - u64::from(padding))?;
-        let mut expected = Vec::new();
-        for (i, age) in ages_ms.iter().take(seen).enumerate() {
-            if *age < 86_400_000 {
-                for actor in &good {
-                    expected.push(vec![text(actor), text(change_id(u32::try_from(i)?))]);
-                }
-            }
-        }
+        let expected_count = expected.partition_point(|(i, _)| *i < seen);
         let actual = windows(host).await;
-        assert_eq!(actual.len(), expected.len());
-        for item in expected {
-            assert!(actual.contains(&item), "{item:?}");
+        assert_eq!(actual.len(), expected_count);
+        for (_, item) in expected.iter().take(expected_count) {
+            assert!(actual.contains(item), "{item:?}");
         }
     }
     eprintln!(
@@ -397,8 +451,8 @@ pub async fn generated_pages(
             .iter()
             .filter(|m| matches!(m, Membership::Unreadable))
             .count(),
-        ages_ms.iter().filter(|age| **age < 86_400_000).count(),
-        ages_ms.iter().filter(|age| **age >= 86_400_000).count()
+        ages_ms.iter().filter(|age| **age < DAY_MS).count(),
+        ages_ms.iter().filter(|age| **age >= DAY_MS).count()
     );
     Ok(())
 }

@@ -260,31 +260,17 @@ async fn full_recent_page_with_eight_live_members_and_one_missing() {
 #[hegel::test(test_cases = 15)]
 fn every_recent_change_reaches_exactly_the_eligible_members_across_pages(case: hegel::TestCase) {
     use hegel::generators as gs;
-    use scenario::Membership;
-    let size = case.draw(gs::integers::<u32>().min_value(0).max_value(6));
-    let members: Vec<_> = (0..size)
-        .map(
-            |_| match case.draw(gs::integers::<u8>().min_value(0).max_value(2)) {
-                0 => Membership::Eligible,
-                1 => Membership::Missing,
-                _ => Membership::Unreadable,
-            },
-        )
-        .collect();
-    let changes = case.draw(gs::integers::<u32>().min_value(2).max_value(8));
-    let ages: Vec<_> = (0..changes)
-        .map(|_| case.draw(gs::integers::<i64>().min_value(0).max_value(172_800_000)))
-        .collect();
-    let cut = case.draw(gs::integers::<u32>().min_value(0).max_value(changes));
+    let pages = scenario::draw_notice_pages(
+        |max| case.draw(gs::integers::<usize>().min_value(0).max_value(max)),
+        |min, max| case.draw(gs::integers::<i64>().min_value(min).max_value(max)),
+    );
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
             let f = Fixture::new().await;
-            scenario::generated_pages(&f, &members, &ages, cut)
-                .await
-                .unwrap();
+            scenario::generated_pages(&f, pages).await.unwrap();
             f.host.close().await;
         });
 }
