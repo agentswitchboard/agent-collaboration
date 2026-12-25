@@ -16,8 +16,7 @@ impl Fixture {
             incarnation: OwnerIncarnation(Uuid::now_v7()),
             connection_epoch: ConnectionEpoch(Uuid::now_v7()),
         };
-        let (task, handle) =
-            SessionOwnerTask::new(address, clock.clone(), NonZeroUsize::MIN, NonZeroUsize::MIN);
+        let (task, handle) = SessionOwnerTask::new(address, clock.clone());
         let (observed, effects) = mpsc::unbounded_channel();
         let stop = CancellationToken::new();
         let worker = tokio::spawn(task.run(
@@ -47,21 +46,21 @@ impl Fixture {
         self.effects.recv().await.expect("owner emitted an effect")
     }
 
-    async fn begin_create(&mut self) -> Uuid {
+    async fn begin_create(&mut self) -> (Uuid, provider_session_machines::session_owner::BatchId) {
         let operation = Uuid::now_v7();
         self.submit_create(operation)
             .await
             .expect("received admission")
             .expect("accepted");
-        assert!(matches!(
-            self.next_effect().await,
-            OwnerEffect::Publish(PublicationBatch::Rebase { .. })
-        ));
+        let OwnerEffect::Publish(PublicationBatch::Rebase { id, .. }) = self.next_effect().await
+        else {
+            panic!("expected the initial rebase");
+        };
         assert_eq!(
             self.next_effect().await,
             OwnerEffect::Wire(SessionWireRequest::Create { operation })
         );
-        operation
+        (operation, id)
     }
 
     async fn finish(self) {
@@ -71,9 +70,49 @@ impl Fixture {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_due_deadline_settles_before_the_full_business_mailbox_is_read() {
+async fn carrier_order_queued_answer_supersedes_its_due_create_timer() {
     let mut fixture = Fixture::start(false);
-    let first = fixture.begin_create().await;
+    let (first, _) = fixture.begin_create().await;
+    let budget = Duration::from_secs(30);
+    fixture
+        .clock
+        .not_due_check_now(ClockInstant::ZERO.after(budget))
+        .await;
+    let answer = fixture
+        .handle
+        .completion_port()
+        .reserve(fixture.address)
+        .unwrap();
+    answer.send(OwnerEvent::Create(CreateProgress::Failed {
+        operation: first,
+        remote: RemoteEffect::None,
+    }));
+    let next = Uuid::now_v7();
+    let second = fixture.submit_create(next);
+    fixture.clock.advance(budget).unwrap();
+    assert_eq!(
+        fixture.next_effect().await,
+        OwnerEffect::CreateSettled {
+            operation: first,
+            outcome: CreateOutcome::Failed(RemoteEffect::None),
+        },
+        "the provider answered before expiry; a timeout would report Unknown"
+    );
+    second
+        .await
+        .unwrap()
+        .expect("the queued answer freed admission before the next command");
+    assert_eq!(
+        fixture.next_effect().await,
+        OwnerEffect::Wire(SessionWireRequest::Create { operation: next })
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_command_already_waiting_is_checked_before_a_due_create_timer() {
+    let mut fixture = Fixture::start(false);
+    let (first, _) = fixture.begin_create().await;
     let budget = Duration::from_secs(30);
     fixture
         .clock
@@ -81,16 +120,7 @@ async fn a_due_deadline_settles_before_the_full_business_mailbox_is_read() {
         .await;
 
     let second = Uuid::now_v7();
-    let admitted_after_deadline = fixture.submit_create(second);
-    assert!(matches!(
-        fixture.handle.try_submit(
-            fixture.address,
-            SessionOwnerCommand::Create {
-                operation: Uuid::now_v7()
-            }
-        ),
-        Err(OwnerMailboxUnavailable::Busy)
-    ));
+    let second_decision = fixture.submit_create(second);
     fixture
         .clock
         .advance(budget)
@@ -103,9 +133,16 @@ async fn a_due_deadline_settles_before_the_full_business_mailbox_is_read() {
             outcome: CreateOutcome::Failed(RemoteEffect::Unknown),
         }
     );
-    admitted_after_deadline
+    assert!(matches!(
+        second_decision.await.unwrap().unwrap_err().rejection,
+        SessionOwnerRejection::Refused(SessionOwnerRefusal::EffectInProgress(
+            provider_session_machines::session_owner::EffectInProgress::Create
+        ))
+    ));
+    fixture
+        .submit_create(second)
         .await
-        .expect("new create received")
+        .unwrap()
         .expect("deadline freed admission");
     assert_eq!(
         fixture.next_effect().await,
@@ -115,9 +152,9 @@ async fn a_due_deadline_settles_before_the_full_business_mailbox_is_read() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn reserved_completion_is_delivered_with_a_full_business_mailbox() {
+async fn reserved_completion_is_delivered_after_queued_commands() {
     let mut fixture = Fixture::start(false);
-    let first = fixture.begin_create().await;
+    let (first, _) = fixture.begin_create().await;
     let completions = fixture.handle.completion_port();
     let completed = completions
         .reserve(fixture.address)
@@ -127,7 +164,9 @@ async fn reserved_completion_is_delivered_with_a_full_business_mailbox() {
         .collect();
 
     let second = Uuid::now_v7();
-    let admitted_after_completion = fixture.submit_create(second);
+    let decisions: Vec<_> = (0..96)
+        .map(|_| fixture.submit_create(Uuid::now_v7()))
+        .collect();
     completed.send(OwnerEvent::Create(CreateProgress::Failed {
         operation: first,
         remote: RemoteEffect::None,
@@ -140,9 +179,18 @@ async fn reserved_completion_is_delivered_with_a_full_business_mailbox() {
             outcome: CreateOutcome::Failed(RemoteEffect::None),
         }
     );
-    admitted_after_completion
+    for decision in decisions {
+        assert!(matches!(
+            decision.await.unwrap().unwrap_err().rejection,
+            SessionOwnerRejection::Refused(SessionOwnerRefusal::EffectInProgress(
+                provider_session_machines::session_owner::EffectInProgress::Create
+            ))
+        ));
+    }
+    fixture
+        .submit_create(second)
         .await
-        .expect("new create received")
+        .unwrap()
         .expect("completion freed admission");
     drop(outstanding);
     assert_eq!(
@@ -155,16 +203,7 @@ async fn reserved_completion_is_delivered_with_a_full_business_mailbox() {
 #[tokio::test(flavor = "current_thread")]
 async fn publication_rebases_on_the_injected_clock_without_another_command() {
     let mut fixture = Fixture::start(true);
-    let mut snapshots = fixture.handle.snapshots();
-    fixture.begin_create().await;
-    let refused = snapshots
-        .wait_for(|snapshot| matches!(snapshot.publication, PublicationStatus::Degraded { .. }))
-        .await
-        .expect("refusal is visible")
-        .publication;
-    let PublicationStatus::Degraded { since, .. } = refused else {
-        panic!("publication must show the refused batch");
-    };
+    let (_, refused) = fixture.begin_create().await;
     let budget = Duration::from_secs(10);
     fixture
         .clock
@@ -173,14 +212,17 @@ async fn publication_rebases_on_the_injected_clock_without_another_command() {
 
     fixture.clock.advance(budget).expect("advance to rebase");
     let rebased = fixture.next_effect().await;
+    let OwnerEffect::Publish(PublicationBatch::Rebase { id, .. }) = rebased else {
+        panic!("no retry after refused initial rebase");
+    };
+    assert_eq!(id.incarnation, refused.incarnation);
+    assert!(id.sequence > refused.sequence);
+    fixture.clock.advance(budget).unwrap();
+    fixture.handle.drain_events_for_test().await;
     assert!(
-        matches!(rebased, OwnerEffect::Publish(PublicationBatch::Rebase { id, .. })
-        if id.incarnation == since.incarnation && id.sequence > since.sequence)
+        fixture.effects.try_recv().is_err(),
+        "no further rebase after success"
     );
-    snapshots
-        .wait_for(|snapshot| snapshot.publication == PublicationStatus::Current)
-        .await
-        .expect("confirmed rebase restores Current");
     fixture.finish().await;
 }
 
@@ -191,13 +233,8 @@ fn only_the_next_task_effect_consumes_the_failure_guard() {
         incarnation: OwnerIncarnation(Uuid::now_v7()),
         connection_epoch: ConnectionEpoch(Uuid::now_v7()),
     };
-    let (_task, handle) = SessionOwnerTask::new(
-        address,
-        clock,
-        NonZeroUsize::new(32).unwrap(),
-        NonZeroUsize::new(16).unwrap(),
-    );
-    for _ in 0..32 {
+    let (_task, handle) = SessionOwnerTask::new(address, clock);
+    for _ in 0..10_000 {
         drop(
             handle
                 .try_submit(
@@ -209,15 +246,6 @@ fn only_the_next_task_effect_consumes_the_failure_guard() {
                 .unwrap(),
         );
     }
-    assert!(matches!(
-        handle.try_submit(
-            address,
-            SessionOwnerCommand::Create {
-                operation: Uuid::now_v7()
-            }
-        ),
-        Err(OwnerMailboxUnavailable::Busy)
-    ));
     let port = handle.completion_port();
     let cancelled = port.fail_next_effect_reservation();
     drop(cancelled);
@@ -285,12 +313,7 @@ fn publication_reply_order_never_stops_command_processing(case: hegel::TestCase)
         connection_epoch: ConnectionEpoch(Uuid::now_v7()),
     };
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let (mut task, handle) = SessionOwnerTask::new(
-        address,
-        clock.clone(),
-        NonZeroUsize::MIN,
-        NonZeroUsize::new(16).unwrap(),
-    );
+    let (mut task, handle) = SessionOwnerTask::new(address, clock.clone());
     let (reply, mut created) = oneshot::channel();
     task.process(
         OwnerMailboxEvent {

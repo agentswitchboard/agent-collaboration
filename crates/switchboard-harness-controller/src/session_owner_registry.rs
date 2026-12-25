@@ -16,7 +16,6 @@ use router_clock::RuntimeClock;
 use session_event_model::InputId;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    num::NonZeroUsize,
     sync::{Arc, Mutex, MutexGuard},
 };
 use switchboard_session_store_contracts::SessionStore;
@@ -107,25 +106,16 @@ pub struct SessionOwnerRegistry {
     approval_bindings: Arc<std::sync::OnceLock<Arc<dyn SessionApprovalHookPort>>>,
     store: Arc<dyn SessionStore>,
     clock: Arc<dyn RuntimeClock>,
-    command_limit: NonZeroUsize,
-    event_limit: NonZeroUsize,
 }
 
 impl SessionOwnerRegistry {
-    pub fn new(
-        store: Arc<dyn SessionStore>,
-        clock: Arc<dyn RuntimeClock>,
-        command_limit: NonZeroUsize,
-        event_limit: NonZeroUsize,
-    ) -> Self {
+    pub fn new(store: Arc<dyn SessionStore>, clock: Arc<dyn RuntimeClock>) -> Self {
         Self {
             entries: Mutex::default(),
             binding: Arc::default(),
             approval_bindings: Arc::default(),
             store,
             clock,
-            command_limit,
-            event_limit,
         }
     }
 
@@ -364,18 +354,7 @@ impl SessionOwnerRegistry {
         let target_slot = Arc::new(std::sync::OnceLock::<SessionRef>::new());
         let observer_target = Arc::clone(&target_slot);
         let observer_bindings = Arc::clone(&self.approval_bindings);
-        let (task, handle) = SessionOwnerTask::new(
-            address,
-            Arc::clone(&self.clock),
-            self.command_limit,
-            self.event_limit,
-        );
-        let record_target = Arc::clone(&target_slot);
-        let task = task.with_record_observer(move |change| {
-            if let Some(target) = record_target.get() {
-                change.log(&target.session_id);
-            }
-        });
+        let (task, handle) = SessionOwnerTask::new(address, Arc::clone(&self.clock));
         let task = task.with_lifecycle_observer(move |event| {
             let (Some(target), Some(hook)) = (observer_target.get(), observer_bindings.get())
             else {

@@ -21,6 +21,7 @@ router-clock.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 session-event-model = { path = "../session-event-model", version = "0.1.39" }
+state-machine-core.workspace = true
 switchboard-session-log.workspace = true
 switchboard-session-payloads.workspace = true
 thiserror.workspace = true

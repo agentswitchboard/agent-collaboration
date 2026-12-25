@@ -61,7 +61,7 @@ pub(super) fn record_replacement(
     target: &SessionRef,
     previous: &SessionOwnerAddress,
     failure: TaskFailure,
-    backlog: session_access_log::PublicationBacklog,
+    backlog: switchboard_session_events::SaveStatus,
 ) {
     let snapshots = previous.snapshots();
     let last = snapshots.borrow();
@@ -117,7 +117,6 @@ impl SessionOwnerDoor {
         let stop = self.shutdown.clone();
         let intake_ended = self.intake_ended.clone();
         let session_task = self.session_tasks.token();
-        let clock = self.clock.clone();
         let tasks = self.tasks.clone();
         self.tasks.spawn(async move {
             let _session_task = session_task;
@@ -130,7 +129,7 @@ impl SessionOwnerDoor {
                 let Err(failure) = run_supervised_attempt(attempt).await else {
                     return;
                 };
-                let backlog = owner.pending.at_stop(clock.as_ref());
+                let backlog = owner.saves.status();
                 debug_assert!(
                     owner.snapshots().has_changed().is_err(),
                     "recovery requires a stopped publisher"

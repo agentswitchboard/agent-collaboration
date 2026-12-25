@@ -1,7 +1,6 @@
 //! Generated schedules through the production owner, durable publisher and session log.
 use super::*;
 use hegel::generators as gs;
-use provider_session_machines::session_owner::PublicationGap;
 use std::time::Duration;
 use switchboard_session_log::TurnEndOutcome;
 
@@ -10,7 +9,7 @@ enum Step {
     Answers(usize),
     Hold,
     Release,
-    Deadline,
+    TenSeconds,
     Cancel,
     StaleCommand,
 }
@@ -36,7 +35,7 @@ fn generated_save_orders_preserve_the_owner_and_exact_durable_turn() {
         let mut steps = Vec::new();
         let mut held = false;
         let mut cancellation_sent = false;
-        let mut deadline_passed = false;
+        let mut advanced = false;
         for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(12)) {
             let step = match case.draw(gs::integers::<u8>().max_value(7)) {
                 0 | 1 if !held => {
@@ -47,9 +46,9 @@ fn generated_save_orders_preserve_the_owner_and_exact_durable_turn() {
                     held = false;
                     Step::Release
                 }
-                3 if held && !deadline_passed => {
-                    deadline_passed = true;
-                    Step::Deadline
+                3 if held && !advanced => {
+                    advanced = true;
+                    Step::TenSeconds
                 }
                 4 if !cancellation_sent => {
                     cancellation_sent = true;
@@ -89,7 +88,7 @@ async fn exercise(steps: &[Step], refuse_end: bool, reach: &mut Coverage) {
     })
     .await;
     let owner = setup.owner();
-    let mut snapshots = owner.snapshots();
+    let snapshots = owner.snapshots();
     let incarnation = snapshots.borrow().owner.incarnation;
     let events = setup.script.run_events(incarnation).unwrap();
     let board = ProviderIdentity::session_to_board(&setup.target).unwrap();
@@ -108,7 +107,7 @@ async fn exercise(steps: &[Step], refuse_end: bool, reach: &mut Coverage) {
     let mut held_items = 0;
     let mut delayed = false;
     let mut backlog = false;
-    let mut expired = false;
+    let mut still_waiting = false;
     for step in steps {
         match *step {
             Step::Answers(count) => {
@@ -134,7 +133,7 @@ async fn exercise(steps: &[Step], refuse_end: bool, reach: &mut Coverage) {
                 held_items = 0;
             }
             Step::Release => drop(held.take()),
-            Step::Deadline => {
+            Step::TenSeconds => {
                 if held_items == 0 {
                     within_steps(
                         250_000,
@@ -155,17 +154,11 @@ async fn exercise(steps: &[Step], refuse_end: bool, reach: &mut Coverage) {
                     .advance(Duration::from_secs(10))
                     .unwrap();
                 mailbox_barrier(&owner, &input).await;
-                assert!(
-                    matches!(
-                        snapshots.borrow().publication,
-                        PublicationStatus::Degraded {
-                            reason: PublicationGap::Expired,
-                            ..
-                        }
-                    ),
-                    "{steps:?}"
-                );
-                expired = true;
+                let status = owner.save_status_for_test();
+                assert!(status.unsaved >= held_items, "{steps:?}");
+                assert_eq!(status.oldest_unsaved_ms, 10_000, "{steps:?}");
+                assert_eq!(status.lost, 0);
+                still_waiting = true;
             }
             Step::Cancel => {
                 owner
@@ -191,7 +184,8 @@ async fn exercise(steps: &[Step], refuse_end: bool, reach: &mut Coverage) {
         drop(held.take());
         // Wait for all earlier items, then make this turn's end already durable.
         // The real writer rejects a second end (TurnNotOpen).
-        script::replay_after_stream_marker(&setup.hub, &board, &events, input.generation).await;
+        owner.drain_events_for_test().await;
+        wait_for_settled_publications(&owner).await;
         log.commit_events(
             key.clone(),
             None,
@@ -202,10 +196,7 @@ async fn exercise(steps: &[Step], refuse_end: bool, reach: &mut Coverage) {
         )
         .await
         .unwrap();
-        snapshots
-            .wait_for(|s| s.publication == PublicationStatus::Current)
-            .await
-            .unwrap();
+        assert_eq!(owner.save_status_for_test().lost, 0);
     }
 
     let answered = setup.script.finish_prompt(incarnation).unwrap();
@@ -213,18 +204,8 @@ async fn exercise(steps: &[Step], refuse_end: bool, reach: &mut Coverage) {
     script::assert_prompt_end(&input, caller.terminal.await.unwrap());
     drop(held);
     if refuse_end {
-        snapshots
-            .wait_for(|s| {
-                matches!(
-                    s.publication,
-                    PublicationStatus::Degraded {
-                        reason: PublicationGap::Refused,
-                        ..
-                    }
-                )
-            })
-            .await
-            .unwrap();
+        wait_for_settled_publications(&owner).await;
+        assert_eq!(owner.save_status_for_test().lost, 1);
         reach.refused += 1;
     } else {
         while !matches!(live.next_event().await, SessionEvent::TurnEnded { .. }) {}
@@ -239,7 +220,7 @@ async fn exercise(steps: &[Step], refuse_end: bool, reach: &mut Coverage) {
     assert_saved_turn(&cut, &input, items);
     reach.slow += usize::from(delayed);
     reach.over_32 += usize::from(backlog);
-    reach.late += usize::from(expired);
+    reach.late += usize::from(still_waiting);
     setup.door.shutdown().await;
     gate.finish().await;
 }

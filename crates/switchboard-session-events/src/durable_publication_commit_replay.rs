@@ -1,25 +1,17 @@
-//! Detached post-save hub offers (`F1`), single-commit `LogRefused` raw-fact replay (`F2`),
-//! and session-log save submission helpers for [`super::drive_commit_run`].
-
-use std::sync::Arc;
-
+//! Offer confirmed records to readers in order and settle the corresponding save.
 use switchboard_session_log::{
-    NewSessionLogEvent, SessionLogEventId, SessionLogEventPayload, SessionLogSessionInput,
-    SessionRegistrationBinding, StoredSessionLogEvent,
+    NewSessionLogEvent, SessionLogEventId, SessionLogEventPayload, SessionRegistrationBinding,
+    StoredSessionLogEvent,
 };
 use tokio::sync::oneshot;
 
-use super::super::super::{
-    BatchNotSaved, DurablePublicationOutcome, LastingSave, OrderedTurn, stored_events,
-};
-use super::StagedEntry;
+use super::super::super::{DurablePublicationOutcome, OrderedTurn};
+use super::QueuedCommit;
 use crate::{
-    ProviderSessionEventHub, RegistrationLookup, SessionLogWriter,
-    owner_inbox::{
-        HubPublication, HubPublicationFact, PlannedCommit, StagingRefused, tell_live_text,
-    },
+    RegistrationLookup, SessionLogWriter,
+    owner_inbox::{HubPublication, HubPublicationFact},
     registration_lookup::RegistrationForSave,
-    session_log_writer::{LiveTextStep, PendingSaveWork},
+    session_log_writer::LiveTextStep,
 };
 
 pub(super) type EventRecord = (SessionLogEventId, String, SessionLogEventPayload);
@@ -50,21 +42,20 @@ pub(super) async fn resolve_registration(
 /// Runs the ordered hub offer, reconciliation, and registration fallback on a detached task so
 /// cancelling a caller after submission still advances the inbox stamp for later siblings (`F1`).
 pub(super) fn spawn_commit_offer(
-    entry: StagedEntry,
+    entry: QueuedCommit,
     mut hub_facts: Vec<HubPublicationFact>,
     durable: Option<Vec<StoredSessionLogEvent>>,
 ) {
-    // A pure stream needs no write. Every other offer follows a confirmed commit.
-    entry.context.save.set_pending(false);
-    let StagedEntry {
+    let reply = entry.reply;
+    let super::QueuedCommitInput {
         mut turn,
         context,
         registration,
         stamp,
         observed_at_seconds,
-        reply,
+        key,
         ..
-    } = entry;
+    } = entry.input;
     tokio::spawn(async move {
         turn.wait().await;
         let durable_end = durable
@@ -88,6 +79,12 @@ pub(super) fn spawn_commit_offer(
         if let Some(writer) = &context.writer {
             registration.bind_once(writer, &context.session).await;
         }
+        if let Some(key) = key {
+            context.inbox.saves().update(|book| match outcome {
+                DurablePublicationOutcome::Shown => book.shown(key),
+                DurablePublicationOutcome::NotShown => book.not_shown(key),
+            });
+        }
         let _ = reply.send(outcome);
     });
 }
@@ -104,26 +101,6 @@ pub(super) fn spawn_failed_outcome(
         turn.finish();
         let _ = reply.send(outcome);
     });
-}
-
-pub(super) fn submit_save(
-    session: &SessionLogSessionInput,
-    reservations: Vec<PendingSaveWork>,
-    binding: Option<SessionRegistrationBinding>,
-    events: Vec<NewSessionLogEvent>,
-    live_at_event_count: Vec<(usize, Vec<LiveTextStep>)>,
-) -> LastingSave {
-    let carries_registration = binding.is_some();
-    LastingSave {
-        receipt: PendingSaveWork::submit_coalesced_events_with_registration(
-            reservations,
-            Some(session.clone()),
-            binding,
-            events,
-            live_at_event_count,
-        ),
-        carries_registration,
-    }
 }
 
 pub(super) fn append_events_and_records(
@@ -148,128 +125,5 @@ pub(super) fn append_events_and_records(
             event.payload.clone(),
         ));
         events.push(event);
-    }
-}
-
-/// Replays each commit from a refused coalesced run individually from its raw facts (`F2`),
-/// fencing superseded incarnations (`F5`) and preserving R48 original publication age.
-pub(super) async fn replay_individually(
-    hub: Option<&Arc<ProviderSessionEventHub>>,
-    entries: Vec<StagedEntry>,
-    replay_reservations: Vec<Option<PendingSaveWork>>,
-) {
-    for (mut entry, replay_reserved) in entries.into_iter().zip(replay_reservations) {
-        if !entry
-            .context
-            .inbox
-            .is_incarnation_current(entry.stamp.incarnation)
-        {
-            drop(replay_reserved);
-            spawn_failed_outcome(entry.turn, entry.reply, DurablePublicationOutcome::Refused);
-            continue;
-        }
-        let binding = resolve_registration(&entry.registration).await;
-        let (mut lock, planned) = match hub {
-            Some(hub) => {
-                let Some(mut lock) = hub.lock_replan_history(entry.registration.session()).await
-                else {
-                    drop(replay_reserved);
-                    spawn_failed_outcome(
-                        entry.turn,
-                        entry.reply,
-                        DurablePublicationOutcome::Refused,
-                    );
-                    continue;
-                };
-                if !entry
-                    .context
-                    .inbox
-                    .is_incarnation_current(entry.stamp.incarnation)
-                {
-                    drop(lock);
-                    drop(replay_reserved);
-                    spawn_failed_outcome(
-                        entry.turn,
-                        entry.reply,
-                        DurablePublicationOutcome::Refused,
-                    );
-                    continue;
-                }
-                match lock.stage_and_plan(std::mem::take(&mut entry.raw_facts)) {
-                    Ok(planned) => (Some(lock), planned),
-                    Err(StagingRefused) => {
-                        drop(lock);
-                        drop(replay_reserved);
-                        spawn_failed_outcome(
-                            entry.turn,
-                            entry.reply,
-                            DurablePublicationOutcome::Refused,
-                        );
-                        continue;
-                    }
-                }
-            }
-            None => (
-                None,
-                PlannedCommit::unstaged(std::mem::take(&mut entry.raw_facts)),
-            ),
-        };
-        entry.context.save.set_pending(!planned.events.is_empty());
-        if planned.events.is_empty() {
-            drop(lock);
-            drop(replay_reserved);
-            if !planned.live.is_empty() {
-                let steps = planned.live.into_iter().map(|(_, step)| step).collect();
-                tell_live_text(&entry.writer, &entry.session.session_key, steps);
-            }
-            spawn_commit_offer(entry, planned.facts, None);
-            continue;
-        }
-        let mut events = Vec::with_capacity(planned.events.len());
-        let mut records = Vec::with_capacity(planned.events.len());
-        append_events_and_records(&entry.writer, planned.events, &mut events, &mut records);
-        let mut live_at_event_count = Vec::new();
-        for (local_offset, step) in planned.live {
-            push_live_at(&mut live_at_event_count, local_offset, step);
-        }
-        let reserved = replay_reserved.unwrap_or_else(|| {
-            entry
-                .writer
-                .reserve_pending_work(entry.session.session_key.clone())
-        });
-        let save = submit_save(
-            &entry.session,
-            vec![reserved],
-            binding,
-            events,
-            live_at_event_count,
-        );
-        drop(lock.take());
-        match save.committed(&entry.registration).await {
-            Ok(committed) => {
-                spawn_commit_offer(
-                    entry,
-                    planned.facts,
-                    Some(stored_events(&committed, records)),
-                );
-            }
-            Err(error) => {
-                if let Some(hub) = hub {
-                    hub.revert_staged_commits(entry.registration.session(), vec![planned.undo])
-                        .await;
-                }
-                let outcome = match error {
-                    BatchNotSaved::LogRefused(refusal) => {
-                        tracing::warn!(%refusal, "the session log refused an owner batch's facts");
-                        DurablePublicationOutcome::LogRefused(refusal)
-                    }
-                    BatchNotSaved::Unsaved(reason) => {
-                        tracing::warn!(%reason, "an owner batch was not saved to the session log");
-                        DurablePublicationOutcome::Refused
-                    }
-                };
-                spawn_failed_outcome(entry.turn, entry.reply, outcome);
-            }
-        }
     }
 }

@@ -311,12 +311,7 @@ async fn acp_unsupported_restore_setter_refuses_before_reserving_a_reply_from_a_
     let unavailable_off = readback
         .fast_on
         .expect("the real ACP catalogue reads fast on");
-    let (task, handle) = SessionOwnerTask::new(
-        owner,
-        fixture.runtime.client.runtime_clock(),
-        NonZeroUsize::MIN,
-        NonZeroUsize::MIN,
-    );
+    let (task, handle) = SessionOwnerTask::new(owner, fixture.runtime.client.runtime_clock());
     let completions = handle.completion_port();
     drop(task);
     assert!(matches!(

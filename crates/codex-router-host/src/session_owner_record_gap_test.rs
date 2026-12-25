@@ -1,11 +1,113 @@
-//! A history-lock refusal and a log refusal have different first causes.
+//! Waiting for the session history is recoverable. A duplicate terminal is a real refusal.
 use super::*;
 use std::time::Duration;
 use tracing_subscriber::layer::SubscriberExt;
 
+#[path = "session_owner_full_probe_test.rs"]
+mod full_probe;
+
 #[tokio::test(flavor = "current_thread")]
-async fn history_held_past_staging_deadline_loses_the_batch_but_not_the_owner() {
-    within_steps(2_000_000, "history staging timeout", observe_gap(true)).await;
+async fn history_held_past_ten_seconds_keeps_the_batch_and_the_owner() {
+    within_steps(2_000_000, "waiting for history", observe_gap(true)).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_turn_end_saved_after_ten_seconds_is_retained_and_recovery_is_logged_once() {
+    within_steps(2_000_000, "ten-second late save", late_save_recovery()).await;
+}
+
+async fn late_save_recovery() {
+    let (sender, mut lines) = mpsc::unbounded_channel();
+    let _subscriber =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(RecordEvents(sender)));
+    let (mut setup, log, gate) = load_with_writer_gate(ScriptControls {
+        work: ScriptedWork::HoldPromptReply,
+        ..Default::default()
+    })
+    .await;
+    let owner = setup.owner();
+    let incarnation = owner.snapshots().borrow().owner.incarnation;
+    let board = ProviderIdentity::session_to_board(&setup.target).unwrap();
+    let key = switchboard_session_events::session_log_key(&board);
+    let mut live = attach_after_load(&setup).await;
+    let (input, caller) = setup.start_watcher_turn(&owner).await;
+    assert_eq!(caller.accepted.await.unwrap(), InputAcceptance::Started);
+    setup
+        .observe(|event| matches!(event, ScriptObservation::PromptTaken(_)))
+        .await;
+    while !matches!(live.next_event().await, SessionEvent::TurnStarted { .. }) {}
+    let held = gate.hold();
+    setup
+        .script
+        .finish_prompt(incarnation)
+        .expect("prompt reply");
+    script::assert_prompt_end(&input, caller.terminal.await.unwrap());
+
+    wait_for_writer_backlog(&log).await;
+    setup.fixture.clock.advance(Duration::from_secs(9)).unwrap();
+    assert_eq!(owner.save_status_for_test().oldest_unsaved_ms, 9000);
+    assert!(lines.try_recv().is_err());
+    setup.fixture.clock.advance(Duration::from_secs(1)).unwrap();
+    let (level, warning) = within_steps(250_000, "late save warning", lines.recv())
+        .await
+        .unwrap();
+    assert_eq!(level, tracing::Level::WARN);
+    assert!(
+        warning.contains("session record fell behind")
+            && warning.contains(SCRIPTED_SESSION)
+            && warning.contains("oldest_unsaved_ms=10000 ")
+            && warning.contains("waiting_publications=1 "),
+        "{warning}"
+    );
+    assert_eq!(
+        log.head(&key).await.unwrap().unwrap().newest_event_number,
+        1
+    );
+
+    drop(held);
+    within_steps(
+        250_000,
+        "waiting for TurnEnded on original live attachment after release",
+        async {
+            loop {
+                match live.next_event().await {
+                    SessionEvent::TurnEnded { .. } => break,
+                    SessionEvent::ResyncRequired { .. } => {
+                        panic!("attachment reset before TurnEnded")
+                    }
+                    _ => {}
+                }
+            }
+        },
+    )
+    .await;
+    wait_for_settled_publications(&owner).await;
+    assert_eq!(owner.save_status_for_test().unsaved, 0);
+    assert_eq!(owner.save_status_for_test().lost, 0);
+    let (level, recovery) = within_steps(250_000, "late save recovery", lines.recv())
+        .await
+        .unwrap();
+    assert_eq!(level, tracing::Level::INFO);
+    assert!(
+        recovery.contains("session record caught up") && recovery.contains(SCRIPTED_SESSION),
+        "{recovery}"
+    );
+    let cut = log.durable_cut(&key, 0).await.unwrap().unwrap();
+    let turn = input.turn.0.to_string();
+    let [start, end] = cut.events.as_slice() else {
+        panic!("one turn saved exactly once")
+    };
+    assert!(
+        matches!(&start.record.payload, SessionLogEventPayload::TurnStarted { turn_id } if turn_id.as_str() == turn)
+    );
+    assert!(
+        matches!(&end.record.payload, SessionLogEventPayload::TurnEnded {
+        turn_id, outcome: switchboard_session_log::TurnEndOutcome::Ended
+    } if turn_id.as_str() == turn)
+    );
+    setup.door.shutdown().await;
+    gate.finish().await;
+    assert!(lines.try_recv().is_err());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -56,93 +158,70 @@ async fn observe_gap(hold_history: bool) {
         .unwrap();
         None
     };
-    let checkpoint = setup.fixture.clock.wait_checkpoint();
     setup.script.finish_prompt(incarnation).unwrap();
     script::assert_prompt_end(&input, caller.terminal.await.unwrap());
     if hold_history {
-        // Wait for both the owner deadline and the staging lock timeout to be armed.
-        let due = router_clock::ClockInstant::ZERO.after(Duration::from_secs(10));
-        within_steps(250_000, "owner and staging deadlines armed", async {
-            while setup
-                .fixture
-                .clock
-                .active_waits()
-                .iter()
-                .filter(|wait| {
-                    wait.id >= checkpoint && wait.deadline == due && wait.first_polled_at.is_some()
-                })
-                .count()
-                < 2
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
         setup
             .fixture
             .clock
             .advance(Duration::from_secs(11))
             .unwrap();
+        let (level, warning) = lines.recv().await.unwrap();
+        assert_eq!(level, tracing::Level::WARN);
+        assert!(
+            warning.contains("session record fell behind")
+                && warning.contains(SCRIPTED_SESSION)
+                && warning.contains("waiting_publications=1 "),
+            "{warning}"
+        );
+        let status = owner.save_status_for_test();
+        assert_eq!(
+            (status.unsaved, status.lost, status.oldest_unsaved_ms),
+            (1, 0, 11_000)
+        );
+        assert_eq!(
+            log.head(&key).await.unwrap().unwrap().newest_event_number,
+            1
+        );
     }
-    snapshots
-        .wait_for(|s| matches!(s.publication, PublicationStatus::Degraded { .. }))
-        .await
-        .unwrap();
+    drop(held);
     wait_for_settled_publications(&owner).await;
     mailbox_barrier(&owner, &input).await;
-    let (level, fields) = lines.try_recv().unwrap();
-    assert_eq!(level, tracing::Level::WARN);
-    let expected = if hold_history {
-        "saveTimedOut"
-    } else {
-        "saveRefused"
-    };
-    assert!(
-        fields.contains("session record fell behind")
-            && fields.contains(SCRIPTED_SESSION)
-            && fields.contains(expected),
-        "{fields}"
+    let status = owner.save_status_for_test();
+    assert_eq!(
+        (status.unsaved, status.lost),
+        (0, usize::from(!hold_history))
     );
-    assert!(lines.try_recv().is_err(), "only one warning for the gap");
-    drop(held);
+    if !hold_history {
+        let (level, refused) = lines.try_recv().expect("refused batch before loss summary");
+        assert_eq!(level, tracing::Level::WARN);
+        assert!(
+            refused.contains("session record batch refused")
+                && refused.contains(&format!("session_id={SCRIPTED_SESSION:?} "))
+                && refused.contains("reason=\"turnNotOpen\" "),
+            "{refused}"
+        );
+    }
+    let (level, fields) = lines.recv().await.unwrap();
+    if hold_history {
+        assert_eq!(level, tracing::Level::INFO);
+        assert!(fields.contains("session record caught up"), "{fields}");
+    } else {
+        assert_eq!(level, tracing::Level::WARN);
+        assert!(
+            fields.contains("session record is incomplete") && fields.contains("lost_batches=1 "),
+            "{fields}"
+        );
+    }
+    assert!(fields.contains(SCRIPTED_SESSION), "{fields}");
+    assert!(lines.try_recv().is_err(), "only one outcome for the gap");
     assert_eq!(
         setup.owner().snapshots().borrow().owner.incarnation,
         incarnation
     );
     let cut = log.durable_cut(&key, 0).await.unwrap().unwrap();
-    assert_eq!(cut.events.len(), if hold_history { 1 } else { 2 });
-    assert!(matches!(
-        cut.events.first().unwrap().record.payload,
-        SessionLogEventPayload::TurnStarted { .. }
-    ));
-    assert_eq!(
-        cut.events
-            .iter()
-            .filter(|event| matches!(
-                event.record.payload,
-                SessionLogEventPayload::TurnEnded { .. }
-            ))
-            .count(),
-        usize::from(!hold_history)
-    );
+    assert_saved_turn(&cut, &input, 0);
     if hold_history {
-        // The missing stamp requires the owner's scheduled rebase. The old
-        // attachment cannot be used after a rebase, so observe a fresh one.
-        setup
-            .fixture
-            .clock
-            .advance(Duration::from_secs(10))
-            .unwrap();
-        within_steps(
-            250_000,
-            "owner confirms its scheduled rebase",
-            snapshots.wait_for(|s| s.publication == PublicationStatus::Current),
-        )
-        .await
-        .unwrap();
-        let (level, recovery) = lines.try_recv().unwrap();
-        assert_eq!(level, tracing::Level::INFO);
-        assert!(recovery.contains("session record caught up"), "{recovery}");
         let mut live = setup.hub.attach_loaded_live(&board).await.unwrap();
         let (next, caller) = setup.start_watcher_turn(&owner).await;
         assert_eq!(caller.accepted.await.unwrap(), InputAcceptance::Started);
@@ -201,8 +280,15 @@ async fn observe_gap(hold_history: bool) {
         assert_eq!(snapshots.borrow().owner.incarnation, incarnation);
     }
     setup.door.shutdown().await;
-    assert!(
-        lines.try_recv().is_err(),
-        "unexpected extra session warning"
-    );
+    let remaining = std::iter::from_fn(|| lines.try_recv().ok()).collect::<Vec<_>>();
+    if hold_history {
+        assert!(remaining.is_empty(), "{remaining:?}");
+    } else {
+        assert!(
+            remaining
+                .iter()
+                .all(|(_, line)| line.contains("session stopped with unsaved records")),
+            "{remaining:?}"
+        );
+    }
 }

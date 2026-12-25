@@ -4,10 +4,7 @@ use collaboration_protocol::{ProviderSettingName, ProviderSettingsSetRequest};
 use provider_session_machines::{
     session_lifecycle_answers::state_answer,
     session_lifecycle_machine::SessionLifecycle,
-    session_owner::{
-        OwnerEvent, PublicationStatus, RunAttempt, SessionOwnerCommand, SessionWireResult,
-        WireOutcome,
-    },
+    session_owner::{OwnerEvent, RunAttempt, SessionOwnerCommand, SessionWireResult, WireOutcome},
     session_refusal_answers::{session_busy_answer, settings_hold_answer},
     session_setting_machine::UnresolvedCause,
 };
@@ -67,7 +64,7 @@ async fn connection_loss_during_a_held_opening_refuses_queued_work_and_late_acti
     queued_completion
         .await
         .expect("the old HostReady completion was enqueued");
-    // The owner consumes queued completions before admitting this command.
+    owner.drain_events_for_test().await;
     let barrier = owner
         .admit(SessionOwnerCommand::AcceptSettings { generation })
         .await
@@ -256,6 +253,7 @@ async fn connection_loss_after_close_is_offered_keeps_the_outcome_unknown() {
             outcome: WireOutcome::Confirmed(()),
         }))
         .expect("deliver the late confirmation to its original owner and attempt");
+    owner.drain_events_for_test().await;
     owner
         .admit(SessionOwnerCommand::AcceptSettings { generation })
         .await
@@ -286,7 +284,14 @@ async fn assert_lost_session_is_retained(
         snapshot.lifecycle,
         SessionLifecycle::NotLoaded { .. }
     ));
-    assert_eq!(snapshot.publication, PublicationStatus::Current);
+    owner.drain_events_for_test().await;
+    while !owner.publications_settled_for_test() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        owner.save_status_for_test(),
+        switchboard_session_events::SaveStatus::default()
+    );
     assert_eq!(
         snapshot.projection.state,
         session_event_model::SessionState::Unloaded

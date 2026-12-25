@@ -21,11 +21,18 @@ impl SessionOwnerDoor {
 }
 
 impl SessionOwnerAddress {
+    pub async fn drain_events_for_test(&self) {
+        self.owner.handle.drain_events_for_test().await;
+    }
+
     pub fn abort_registered_task_for_test(&self) {
         self.task_abort.get().expect("registered task").abort();
     }
     pub fn publications_settled_for_test(&self) -> bool {
-        self.pending.is_empty()
+        self.deliveries.is_empty() && self.saves.status().unsaved == 0
+    }
+    pub fn save_status_for_test(&self) -> switchboard_session_events::SaveStatus {
+        self.saves.status()
     }
 
     pub fn registered_for_test(&self) -> &super::RegisteredOwner {

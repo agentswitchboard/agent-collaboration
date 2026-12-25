@@ -77,17 +77,12 @@ async fn run_burst(pieces: usize, span_ms: u64) -> BurstLoss {
     };
     let mut next_ok = false;
     if same_owner() {
-        // Wait only after the terminal has been sent. A refused publication
-        // can leave a gap on the old queue, which is counted from the log.
-        let mut snapshots = owner.snapshots();
-        within_steps(250_000, "burst publication or observed gap", async {
-            loop {
-                tokio::select! {
-                    _ = snapshots.wait_for(|s| matches!(s.publication, PublicationStatus::Degraded { .. })) => break,
-                    event = live.next_event() => if matches!(event, SessionEvent::TurnEnded { .. }) {break},
-                }
-            }
-        }).await;
+        within_steps(250_000, "live turn end after the complete burst", async {
+            while !matches!(live.next_event().await, SessionEvent::TurnEnded { .. }) {}
+        })
+        .await;
+        wait_for_settled_publications(&owner).await;
+        assert_eq!(owner.save_status_for_test().lost, 0);
     }
     if same_owner() {
         let (next, next_caller) = setup.start_watcher_turn(&owner).await;

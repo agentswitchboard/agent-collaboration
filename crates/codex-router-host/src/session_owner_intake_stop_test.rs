@@ -1,5 +1,5 @@
 //! The producer's successful sends define the durable prefix, including the
-//! last full carrier when intake closes with a prompt still running.
+//! full burst already in the carrier when intake closes with a prompt still running.
 use super::*;
 use hegel::generators as gs;
 use std::time::Duration;
@@ -36,7 +36,7 @@ async fn running_agent_fills_the_carrier_while_the_writer_waits_and_intake_ends(
         exercise(Schedule {
             prefix: 2,
             waiting: 48,
-            tail: 16,
+            tail: 64,
             reply: Reply::AfterIntake,
             release: Release::AfterIntake,
         }),
@@ -132,8 +132,7 @@ async fn exercise(schedule: Schedule) {
         assert!(futures_util::poll!(&mut stop).is_pending());
         assert!(!setup.door.intake_ended_token_for_test().is_cancelled());
     }
-    // Fill the last credits without yielding to the owner. A reply can still
-    // join the FIFO behind those items, but another stream send must wait.
+    // Enqueue a complete burst without yielding. Its reply stays behind it.
     for _ in 0..schedule.tail {
         let mut event = events.send(answer_item(&input, accepted));
         assert_eq!(
@@ -142,11 +141,7 @@ async fn exercise(schedule: Schedule) {
         );
         accepted += 1;
     }
-    let mut late = events.send(answer_item(&input, accepted));
-    if schedule.tail == 16 && matches!(schedule.reply, Reply::QueuedAtDeadline | Reply::AfterIntake)
-    {
-        assert!(futures_util::poll!(&mut late).is_pending());
-    }
+    let late = events.send(answer_item(&input, accepted));
     if schedule.reply != Reply::AfterIntake {
         assert_eq!(
             setup.script.finish_prompt(incarnation).unwrap().input_id,

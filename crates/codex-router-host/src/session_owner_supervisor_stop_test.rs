@@ -6,6 +6,8 @@ use tracing_subscriber::layer::SubscriberExt;
 
 #[path = "session_owner_managed_stop_test.rs"]
 mod managed_stop;
+#[path = "session_owner_second_stop_test.rs"]
+mod second_request;
 
 const TIMEOUT: &str = "external provider runtime shutdown timed out";
 
@@ -134,13 +136,14 @@ async fn two_endpoints() -> StopFixture {
 const WAITING: &str = "session stop waits for unsaved records";
 const SAVED: &str = "session saved its waiting records";
 const LOST: &str = "session stopped with unsaved records";
+const BATCH_LOSS: &str = "session record batch";
 
 type StopLines = mpsc::UnboundedReceiver<(tracing::Level, String)>;
 
 fn stop_lines(lines: &mut StopLines) -> Vec<(tracing::Level, String)> {
     std::iter::from_fn(|| lines.try_recv().ok())
         .filter(|(_, fields)| {
-            [WAITING, SAVED, LOST]
+            [WAITING, SAVED, LOST, BATCH_LOSS]
                 .iter()
                 .any(|message| fields.contains(*message))
         })
@@ -149,6 +152,12 @@ fn stop_lines(lines: &mut StopLines) -> Vec<(tracing::Level, String)> {
 
 fn assert_backlogs(lines: &mut StopLines, message: &str, turns: &[RecordedTurn; 2], age_ms: u64) {
     let warnings = stop_lines(lines);
+    if message == LOST {
+        assert!(
+            warnings.iter().all(|(_, line)| !line.contains(BATCH_LOSS)),
+            "a second stop must report only the combined backlog per session: {warnings:?}"
+        );
+    }
     assert_eq!(warnings.len(), 2, "at {age_ms} ms: {warnings:?}");
     for turn in turns {
         let backlog = format!("waiting_publications={} ", turn.items + 1);
@@ -167,6 +176,7 @@ fn assert_backlogs(lines: &mut StopLines, message: &str, turns: &[RecordedTurn; 
 }
 
 async fn wait_for_both_doors(
+    turns: &[RecordedTurn; 2],
     clock: &router_clock::ManualClock,
     stop: &mut (impl Future<Output = Result<(), &'static str>> + Unpin),
 ) {
@@ -179,16 +189,19 @@ async fn wait_for_both_doors(
         async {
             loop {
                 assert!(futures_util::poll!(&mut *stop).is_pending());
-                if clock
-                    .active_waits()
+                if turns
                     .iter()
-                    .filter(|wait| {
-                        wait.id >= checkpoint
-                            && wait.deadline == due
-                            && wait.first_polled_at.is_some()
-                    })
-                    .count()
-                    >= 2
+                    .all(|turn| turn.connection_stopped.is_cancelled())
+                    && clock
+                        .active_waits()
+                        .iter()
+                        .filter(|wait| {
+                            wait.id >= checkpoint
+                                && wait.deadline == due
+                                && wait.first_polled_at.is_some()
+                        })
+                        .count()
+                        >= 2
                 {
                     break;
                 }
@@ -219,7 +232,7 @@ async fn supervisor_stop_saves_both_complete_turns_after_five_minutes_of_waiting
             } = two_endpoints().await;
             turns[0].release_connection.cancel();
             let mut stop = Box::pin(supervisor.shutdown());
-            wait_for_both_doors(&clock, &mut stop).await;
+            wait_for_both_doors(&turns, &clock, &mut stop).await;
             for interval in 1..=30 {
                 clock.advance(Duration::from_millis(9_999)).unwrap();
                 assert!(futures_util::poll!(&mut stop).is_pending());
@@ -388,7 +401,7 @@ async fn second_stop(already_requested: bool) {
     }
     turns[0].release_connection.cancel();
     if !already_requested {
-        wait_for_both_doors(&clock, &mut stop).await;
+        wait_for_both_doors(&turns, &clock, &mut stop).await;
         clock.advance(Duration::from_secs(10)).unwrap();
         assert!(futures_util::poll!(&mut stop).is_pending());
         assert_backlogs(&mut lines, WAITING, &turns, 10_000);
@@ -417,53 +430,106 @@ async fn second_stop(already_requested: bool) {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn supervisor_stop_when_the_writer_ends_reports_the_lost_turn_end() {
+    within_steps(
+        2_000_000,
+        "writer task ended during the stop",
+        stop_with_lost_end(false),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn supervisor_stop_refused_turn_end_is_reported_as_lost_and_never_saved() {
-    within_steps(2_000_000, "history lock refuses a waiting turn end", async {
-        let (sender, mut lines) = mpsc::unbounded_channel();
-        let _subscriber = tracing::subscriber::set_default(
-            tracing_subscriber::registry().with(RecordEvents(sender)),
-        );
-        let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-        let fixture = StoreFixture::new(clock.clone()).await;
-        let (log, gate) = writer_gate::open_gated_writer(&fixture).await;
-        let (turn, terminal) = RecordedTurn::start(fixture, &log, 0).await;
-        let board = ProviderIdentity::session_to_board(&turn.session.target).unwrap();
-        let key = switchboard_session_events::session_log_key(&board);
-        let history = held_by_test(turn.session.hub.hold_history_for_test(board).await);
-        let checkpoint = clock.wait_checkpoint();
-        turn.queue_answer(terminal).await;
-        // Both the owner and staging must have armed their deadlines.
-        let due = router_clock::ClockInstant::ZERO.after(Duration::from_secs(10));
-        while clock.active_waits().iter().filter(|wait| {
-            wait.id >= checkpoint && wait.deadline == due && wait.first_polled_at.is_some()
-        }).count() < 2 {
-            tokio::task::yield_now().await;
-        }
-        turn.session.door.finish_agent_work().await;
-        let stop_now = CancellationToken::new();
-        let mut wait = Box::pin(turn.session.door.finish_saves(&stop_now));
-        assert!(futures_util::poll!(&mut wait).is_pending());
-        clock.advance(Duration::from_secs(10)).unwrap();
-        assert!(futures_util::poll!(&mut wait).is_pending());
-        let waiting = stop_lines(&mut lines);
-        assert_eq!(waiting.len(), 1, "{waiting:?}");
-        assert!(waiting[0].1.contains(WAITING));
-        wait_for_settled_publications(&turn.session.owner()).await;
-        drop(history);
+    within_steps(
+        2_000_000,
+        "log refused a duplicate turn end",
+        stop_with_lost_end(true),
+    )
+    .await;
+}
+
+async fn stop_with_lost_end(duplicate: bool) {
+    let (sender, mut lines) = mpsc::unbounded_channel();
+    let _subscriber =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(RecordEvents(sender)));
+    let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let fixture = StoreFixture::new(clock.clone()).await;
+    let (log, gate) = writer_gate::open_gated_writer(&fixture).await;
+    let (turn, terminal) = RecordedTurn::start(fixture, &log, 0).await;
+    let board = ProviderIdentity::session_to_board(&turn.session.target).unwrap();
+    let key = switchboard_session_events::session_log_key(&board);
+    if duplicate {
+        // Seed a genuine TurnNotOpen refusal for the subsequent owner batch.
+        log.commit_events(
+            key.clone(),
+            None,
+            vec![log.new_event(SessionLogEventPayload::TurnEnded {
+                turn_id: turn.input.turn.0.to_string().parse().unwrap(),
+                outcome: switchboard_session_log::TurnEndOutcome::Ended,
+            })],
+        )
+        .await
+        .unwrap();
+    }
+    let held = gate.hold();
+    turn.queue_answer(terminal).await;
+    while log.queued_requests_for_test() == 0 {
+        tokio::task::yield_now().await;
+    }
+    let owner = turn.session.owner();
+    assert_eq!(owner.save_status_for_test().unsaved, 1);
+    turn.session.door.finish_agent_work().await;
+    let stop_now = CancellationToken::new();
+    let mut wait = Box::pin(turn.session.door.finish_saves(&stop_now));
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    clock.advance(Duration::from_secs(10)).unwrap();
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    let waiting = stop_lines(&mut lines);
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert!(waiting[0].1.contains(WAITING));
+    if duplicate {
+        drop(held);
         wait.await;
         gate.finish().await;
-        let cut = log.durable_cut(&key, 0).await.unwrap().unwrap();
+    } else {
+        gate.end_without_saving().await;
+        wait.await;
+        drop(held);
+    }
+    let status = owner.save_status_for_test();
+    assert_eq!((status.unsaved, status.lost), (0, 1));
+    let cut = log.durable_cut(&key, 0).await.unwrap().unwrap();
+    if duplicate {
+        assert_saved_turn(&cut, &turn.input, 0);
+    } else {
         assert_eq!(cut.events.len(), 1);
-        assert!(matches!(&cut.events[0].record.payload, SessionLogEventPayload::TurnStarted { turn_id } if turn_id.as_str() == turn.input.turn.0.to_string()));
-        let result = stop_lines(&mut lines);
-        assert_eq!(result.len(), 1, "{result:?}");
-        let (level, line) = &result[0];
-        assert_eq!(*level, tracing::Level::WARN);
-        assert!(line.contains(LOST)
+        assert_saved_items(&cut, &turn.input, 0);
+    }
+    let result = stop_lines(&mut lines);
+    let [(batch_level, batch), (level, line)] = result.as_slice() else {
+        panic!("expected one batch warning and one stop summary: {result:?}");
+    };
+    let (message, reason) = if duplicate {
+        ("session record batch refused", "turnNotOpen")
+    } else {
+        ("session record batch given up", "writerEnded")
+    };
+    assert_eq!(*batch_level, tracing::Level::WARN);
+    assert!(
+        batch.contains(message)
+            && batch.contains(&format!("session_id={SCRIPTED_SESSION:?} "))
+            && batch.contains(&format!("reason={reason:?} ")),
+        "{batch}"
+    );
+    assert_eq!(*level, tracing::Level::WARN);
+    assert!(
+        line.contains(LOST)
             && line.contains(&format!("session_id={SCRIPTED_SESSION:?} "))
             && line.contains("waiting_publications=0 ")
-            && line.contains("refused_publications=1 "), "{line}");
-    }).await;
+            && line.contains("refused_publications=1 "),
+        "{line}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -486,7 +552,7 @@ async fn supervisor_stop_saves_both_complete_turns_when_the_writer_resumes_after
             } = two_endpoints().await;
             turns[0].release_connection.cancel();
             let mut stop = Box::pin(supervisor.shutdown());
-            wait_for_both_doors(&clock, &mut stop).await;
+            wait_for_both_doors(&turns, &clock, &mut stop).await;
             clock.advance(Duration::from_secs(4)).unwrap();
             assert!(futures_util::poll!(&mut stop).is_pending());
             drop(held);

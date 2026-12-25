@@ -157,10 +157,24 @@ impl SessionOwnerExecution {
             AuthorizedWork::Prompt(input) => {
                 // The session log decides whether a new turn may start (R48, D41); a refused
                 // Prompt never reaches the harness. Steers, settings and stops are not asked.
-                if let switchboard_session_events::NewTurnAdmission::RefusedWhileBehind(_) =
+                use provider_session_machines::session_owner::PromptRecordingHold;
+                use switchboard_session_events::{NewTurnAdmission, RecordingBehindReason};
+                if let NewTurnAdmission::RefusedWhileBehind(reason) =
                     self.publisher.new_turn_admission()
                 {
-                    return Ok(Some(definitely_unsent(authorization)));
+                    let reason = match reason {
+                        RecordingBehindReason::Recovering => PromptRecordingHold::StartupRecovery,
+                        RecordingBehindReason::Overdue => PromptRecordingHold::OverdueRecords,
+                        RecordingBehindReason::Busy => PromptRecordingHold::FileBusy,
+                        RecordingBehindReason::Stalled => PromptRecordingHold::SaveStalled,
+                        RecordingBehindReason::Full => PromptRecordingHold::StorageFull,
+                        RecordingBehindReason::Damaged => PromptRecordingHold::FileDamaged,
+                        RecordingBehindReason::Unavailable => PromptRecordingHold::FileUnavailable,
+                    };
+                    return Ok(Some(OwnerEvent::PromptRecordingBlocked {
+                        authorization,
+                        reason,
+                    }));
                 }
                 let Some(content) = self.calls.content(&input.input) else {
                     return Ok(Some(definitely_unsent(authorization)));

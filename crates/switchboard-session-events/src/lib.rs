@@ -6,14 +6,24 @@ mod durable_publication;
 mod provider_session_event_hub;
 mod recording_health;
 mod registration_lookup;
+mod retry_adopted_items;
+mod save_book;
+mod save_machine;
+mod session_saves;
+pub use save_book::SaveStatus;
+pub use session_saves::SessionSaves;
+#[cfg(test)]
+mod save_book_file_test;
+#[cfg(test)]
+mod save_retry_test;
 mod session_log_writer;
 
 pub use draft_journal_writer::{
     DRAFT_SAVE_TICK, DraftJournalWriter, DraftLayoutRollout, DraftPartKey, DraftTickReport,
 };
 pub use durable_publication::{
-    DurablePublicationOutcome, DurablePublisher, PublicationSave, hub_session_for_log_key,
-    session_log_input, session_log_key,
+    DurablePublicationOutcome, DurablePublisher, hub_session_for_log_key, session_log_input,
+    session_log_key,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_session_event_hub::HeldSessionHistory;

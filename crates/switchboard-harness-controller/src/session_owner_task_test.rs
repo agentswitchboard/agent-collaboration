@@ -2,7 +2,7 @@ use super::*;
 use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use provider_session_machines::session_owner::{
     ConnectionEpoch, CreateOutcome, CreateProgress, CreatedSessionFacts, OwnerIncarnation,
-    PublicationBatch, PublicationResult, PublicationStatus, RemoteEffect, SessionWireRequest,
+    PublicationBatch, PublicationResult, RemoteEffect, SessionWireRequest,
 };
 
 #[path = "session_owner_task_model_fence_test.rs"]
@@ -112,8 +112,7 @@ fn successful_create_replies_with_live_snapshot_visible() {
         connection_epoch: ConnectionEpoch(Uuid::now_v7()),
     };
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let (mut task, caller) =
-        SessionOwnerTask::new(address, clock, NonZeroUsize::MIN, NonZeroUsize::MIN);
+    let (mut task, caller) = SessionOwnerTask::new(address, clock);
     let (reply, mut received) = oneshot::channel();
     let mut ports = CreateReplySnapshotProbe {
         snapshot: caller.snapshots(),
@@ -154,8 +153,7 @@ fn unpublished_live_owner_created_with(
         connection_epoch: ConnectionEpoch(Uuid::now_v7()),
     };
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let (mut task, caller) =
-        SessionOwnerTask::new(address, clock, NonZeroUsize::MIN, NonZeroUsize::MIN);
+    let (mut task, caller) = SessionOwnerTask::new(address, clock);
     let operation = Uuid::now_v7();
     for event in [
         OwnerEvent::Command(SessionOwnerCommand::Create { operation }),
@@ -296,7 +294,6 @@ fn assert_outbox_wake_order(
         },
         Some(accepted),
         &mut ports,
-        0,
         |event| {
             order.lock().expect("order").push(match event.event {
                 OwnerEvent::Create(_) => "first immediate event",
@@ -437,7 +434,6 @@ fn failed_effect_returns_prepared_caller_to_recovery_without_publishing() {
             },
             Some(acknowledge),
             &mut ports,
-            0,
             |_| panic!("no immediate events"),
         ),
         Err(OwnerTaskError::ExecutorStopped)

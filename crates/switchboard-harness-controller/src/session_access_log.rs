@@ -1,9 +1,8 @@
 //! Session loss and recovery. Only the session identity and bounded reasons cross this boundary.
 
 use collaboration_protocol::SessionId;
-use provider_session_machines::session_owner::{
-    PublicationGap, PublicationStatus, RouteRetirement,
-};
+use provider_session_machines::session_owner::RouteRetirement;
+use switchboard_session_events::SaveStatus;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy, Debug)]
@@ -13,17 +12,10 @@ pub(crate) enum TaskFailure {
     Cancelled,
 }
 
-#[derive(Clone, Copy, Default)]
-pub(crate) struct PublicationBacklog {
-    pub(crate) waiting_publications: usize,
-    pub(crate) oldest_unsaved_ms: u64,
-    pub(crate) refused_publications: usize,
-}
-
-pub(crate) fn waiting_for_records(session: &SessionId, backlog: PublicationBacklog) {
+pub(crate) fn waiting_for_records(session: &SessionId, backlog: SaveStatus) {
     let session_id = String::from(session.clone());
     tracing::warn!(target: "session_access", session_id,
-        waiting_publications = backlog.waiting_publications,
+        waiting_publications = backlog.unsaved,
         oldest_unsaved_ms = backlog.oldest_unsaved_ms,
         "session stop waits for unsaved records");
 }
@@ -33,13 +25,15 @@ pub(crate) fn saved_waiting_records(session: SessionId) {
     tracing::info!(target: "session_access", session_id, "session saved its waiting records");
 }
 
+/// At most this many batches remain at risk. An in-flight write can still
+/// be confirmed after a second stop request ends the wait.
 pub(crate) fn stopped_with_unsaved_records(
     session: SessionId,
-    PublicationBacklog {
-        waiting_publications,
+    SaveStatus {
+        unsaved: waiting_publications,
         oldest_unsaved_ms,
-        refused_publications,
-    }: PublicationBacklog,
+        lost: refused_publications,
+    }: SaveStatus,
 ) {
     let session_id = String::from(session);
     tracing::warn!(target: "session_access", session_id, waiting_publications, refused_publications, oldest_unsaved_ms, "session stopped with unsaved records");
@@ -49,11 +43,11 @@ pub(crate) fn task_replaced(
     session: &SessionId,
     failure: TaskFailure,
     turn_running: bool,
-    PublicationBacklog {
-        waiting_publications,
+    SaveStatus {
+        unsaved: waiting_publications,
         oldest_unsaved_ms,
         ..
-    }: PublicationBacklog,
+    }: SaveStatus,
 ) {
     let session_id = String::from(session.clone());
     let reason = match failure {
@@ -110,48 +104,6 @@ pub(crate) fn access_revoked(
             tracing::info!(target: "session_access", session_id, cause, "session access revoked");
         }
         _ => tracing::warn!(target: "session_access", session_id, cause, "session access revoked"),
-    }
-}
-
-pub(crate) enum RecordChange {
-    FellBehind {
-        reason: PublicationGap,
-        waiting: usize,
-    },
-    CaughtUp,
-}
-
-impl RecordChange {
-    pub(crate) fn between(
-        previous: PublicationStatus,
-        current: PublicationStatus,
-        waiting: usize,
-    ) -> Option<Self> {
-        match (previous, current) {
-            (PublicationStatus::Current, PublicationStatus::Degraded { reason, .. }) => {
-                Some(Self::FellBehind { reason, waiting })
-            }
-            (PublicationStatus::Degraded { .. }, PublicationStatus::Current) => {
-                Some(Self::CaughtUp)
-            }
-            _ => None,
-        }
-    }
-
-    pub(crate) fn log(self, session: &SessionId) {
-        let session_id = String::from(session.clone());
-        match self {
-            Self::FellBehind { reason, waiting } => {
-                let cause = match reason {
-                    PublicationGap::Refused => "saveRefused",
-                    PublicationGap::Expired => "saveTimedOut",
-                };
-                tracing::warn!(target: "session_access", session_id, cause, waiting, "session record fell behind");
-            }
-            Self::CaughtUp => {
-                tracing::info!(target: "session_access", session_id, "session record caught up")
-            }
-        }
     }
 }
 

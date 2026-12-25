@@ -357,7 +357,7 @@ async fn startup_binds_the_registered_scope_to_the_first_durable_header() {
         };
         assert_eq!(
             publisher.publish_rebase(stamp(1), baseline).await,
-            DurablePublicationOutcome::Applied
+            DurablePublicationOutcome::Shown
         );
         let started = HubPublicationFact::Event(session_event_model::SessionEvent::TurnStarted {
             turn_id: "first".into(),
@@ -365,7 +365,7 @@ async fn startup_binds_the_registered_scope_to_the_first_durable_header() {
         });
         assert_eq!(
             publisher.publish_commit(stamp(2), vec![started], 0).await,
-            DurablePublicationOutcome::Applied
+            DurablePublicationOutcome::Shown
         );
         let header = hub
             .session_log()

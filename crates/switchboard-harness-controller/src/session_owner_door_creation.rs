@@ -188,7 +188,7 @@ impl SessionOwnerDoor {
             if let Some(door) = door.upgrade() {
                 if let Ok((target, owner, mut guard)) = adopted.try_recv() {
                     let Err(failure) = outcome else { return };
-                    let backlog = owner.pending.at_stop(door.clock.as_ref());
+                    let backlog = owner.saves.status();
                     if let Some((task, ports, replacement)) =
                         door.recover_session_inner(&target, &owner, recover_roots.clone())
                     {

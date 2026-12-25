@@ -63,8 +63,8 @@ async fn start_turn(setup: &mut ScriptedSession, schedule: Schedule) -> Turn {
     }
 }
 
-// A command decision drains preceding events. An owner lost on the old
-// carrier is a measured result, not a reason to abort the entire workload.
+// Check that the owner still accepts commands, then pace the event FIFO
+// independently. A priority cancel can overtake already accepted events.
 async fn owner_responds(turn: &Turn) -> bool {
     match turn
         .owner
@@ -74,7 +74,10 @@ async fn owner_responds(turn: &Turn) -> bool {
         })
         .await
     {
-        Err(OwnerDoorError::Refused { .. }) => true,
+        Err(OwnerDoorError::Refused { .. }) => {
+            turn.owner.drain_events_for_test().await;
+            true
+        }
         Err(
             OwnerDoorError::OwnerStopped
             | OwnerDoorError::Mailbox(

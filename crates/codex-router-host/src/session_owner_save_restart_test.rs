@@ -72,32 +72,17 @@ async fn stop_with_backlog(root: PathBuf) -> ! {
     wait_for_settled_publications(&owner).await;
     let held = gate.hold();
     let (inbox, _) = setup.hub.owner_inbox(board.clone(), NonZeroUsize::MIN);
-    // Queue one item at the writer before the rest can coalesce with it.
-    // The staging lock is released only after submission to the writer.
-    let staging = setup.hub.hold_history_for_test(board.clone()).await;
-    let checkpoint = setup.fixture.clock.wait_checkpoint();
+    // The paused writer cannot dequeue this item. Observe actual submission
+    // before later items can coalesce with it.
     events.send(answer_item(&input, SAVED)).await.unwrap();
     mailbox_barrier(&owner, &input).await;
-    let due = router_clock::ClockInstant::ZERO.after(Duration::from_secs(10));
-    within_steps(250_000, "first held publication reached staging", async {
-        while setup
-            .fixture
-            .clock
-            .active_waits()
-            .iter()
-            .filter(|wait| {
-                wait.id >= checkpoint && wait.deadline == due && wait.first_polled_at.is_some()
-            })
-            .count()
-            < 2
-        {
+    within_steps(250_000, "first save submitted to the writer", async {
+        while log.queued_requests_for_test() == 0 {
             tokio::task::yield_now().await;
         }
     })
     .await;
-    drop(staging);
-    drop(setup.hub.hold_history_for_test(board).await);
-    wait_for_writer_backlog(&log).await;
+    assert_eq!(log.queued_requests_for_test(), 1);
     for index in SAVED + 1..OFFERED {
         events.send(answer_item(&input, index)).await.unwrap();
     }
@@ -132,7 +117,8 @@ async fn stop_with_backlog(root: PathBuf) -> ! {
     assert!(!setup.door.shutdown_token_for_test().is_cancelled());
     assert!(inbox.is_incarnation_current(incarnation.0));
     assert!(
-        lines.try_recv().is_err(),
+        std::iter::from_fn(|| lines.try_recv().ok())
+            .all(|(_, line)| line.contains("session record fell behind")),
         "ending intake must not report lost saves"
     );
     stop_now.cancel();

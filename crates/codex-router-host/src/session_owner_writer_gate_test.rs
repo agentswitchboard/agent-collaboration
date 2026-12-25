@@ -15,6 +15,11 @@ impl WriterGate {
         held_by_test(release)
     }
 
+    pub(super) async fn end_without_saving(self) {
+        self.worker.abort();
+        assert!(self.worker.await.unwrap_err().is_cancelled());
+    }
+
     pub(super) async fn finish(self) {
         drop(self.holds);
         self.worker.await.expect("writer exited cleanly");
@@ -167,7 +172,9 @@ async fn observe_load_replay() {
     let after = owner.snapshots().borrow().clone();
     eprintln!(
         "early reader epoch={}, first={first:?}, second={second:?}, publication={:?}, lifecycle={:?}",
-        early.epoch, after.publication, after.lifecycle
+        early.epoch,
+        owner.save_status_for_test(),
+        after.lifecycle
     );
     assert_eq!(
         first.unwrap().event,
@@ -178,7 +185,7 @@ async fn observe_load_replay() {
     assert!(matches!(second, Err(RecvError::Closed)));
     assert_eq!(after.owner, before.owner);
     assert_eq!(after.lifecycle, before.lifecycle);
-    assert_eq!(after.publication, PublicationStatus::Current);
+    assert_eq!(owner.save_status_for_test().lost, 0);
 
     // Inspect the replacement epoch separately. Both replayed items must
     // have been applied, which a rejected projection cannot establish.
@@ -196,13 +203,11 @@ async fn observe_load_replay() {
     eprintln!(
         "new epoch={}, items={texts:?}, publication={:?}",
         applied.epoch,
-        owner.snapshots().borrow().publication
+        owner.save_status_for_test()
     );
     assert_eq!(texts, [REPLAY_TEXTS[0], REPLAY_TEXTS[1], LIVE_TEXT]);
-    assert_eq!(
-        owner.snapshots().borrow().publication,
-        PublicationStatus::Current
-    );
+    assert_eq!(owner.save_status_for_test().unsaved, 0);
+    assert_eq!(owner.save_status_for_test().lost, 0);
     setup.door.shutdown().await;
     gate.finish().await;
 }

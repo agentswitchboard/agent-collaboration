@@ -11,9 +11,8 @@ use provider_session_machines::{
     },
     session_lifecycle_machine::{CloseAttempt, RestoreVia, SessionLifecycle},
     session_owner::{
-        CloseOutcome, DeliveryInput, OwnerInput, OwnerInputEvidence, PromptAdmission,
-        PublicationStatus, RemoteEffect, RestoreDisposition, RunAttempt, SessionOwnerCommand,
-        SessionOwnerReply, SteerOrigin,
+        CloseOutcome, DeliveryInput, OwnerInput, OwnerInputEvidence, PromptAdmission, RemoteEffect,
+        RestoreDisposition, RunAttempt, SessionOwnerCommand, SessionOwnerReply, SteerOrigin,
     },
     session_turn_machine::{SessionTurn, TurnId},
 };
@@ -43,6 +42,16 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 mod session_owner_scripted_truthfulness_test;
+
+async fn wait_for_publications(owner: &SessionOwnerAddress) {
+    owner.drain_events_for_test().await;
+    while !owner.publications_settled_for_test() {
+        tokio::task::yield_now().await;
+    }
+    let status = owner.save_status_for_test();
+    assert_eq!(status.unsaved, 0);
+    assert_eq!(status.lost, 0);
+}
 
 struct NoCentralRegistration;
 impl SessionRegistrationScopeLookup for NoCentralRegistration {

@@ -11,20 +11,17 @@
 
 use std::{
     future::Future,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use switchboard_session_log::{
-    PLAIN_JSON_ENCODING, SESSION_LOG_FORMAT_VERSION, SessionLogEventRecord, SessionLogEventRefusal,
-    SessionLogKey, SessionLogSessionInput, StoredSessionLogEvent,
+    PLAIN_JSON_ENCODING, SESSION_LOG_FORMAT_VERSION, SessionLogEventRecord, SessionLogKey,
+    SessionLogSessionInput, StoredSessionLogEvent,
 };
 use tokio::sync::oneshot;
 
 use crate::{
-    RegistrationLookup, SessionLogCommitFailure, SessionLogCommitted, SessionLogWriter,
+    RegistrationLookup, SessionLogCommitted, SessionLogWriter,
     owner_inbox::{
         HubPublication, HubPublicationBaseline, HubPublicationFact, HubPublicationStamp,
         HubSessionInbox,
@@ -42,44 +39,8 @@ use staging_queue::{QueuedCommitInput, StageQueue};
 /// What the owner is told about one batch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DurablePublicationOutcome {
-    /// The inbox applied the batch's stamp and covers every durable event it saved.
-    Applied,
-    /// The batch did not reach readers as a whole. Its records were saved, or it had none.
-    Refused,
-    /// Staging or writing failed before the log confirmed this batch's lasting facts.
-    NotSaved,
-    /// The log's own rules refused the batch's lasting facts (such as the end of a turn the
-    /// log never saw open), so nothing of it was saved and nothing of it reached readers
-    /// (R47). The owner's rebase restores its projection from what the log holds.
-    LogRefused(SessionLogEventRefusal),
-}
-
-/// A stop can arrive while an already saved batch is still waiting for readers.
-/// Only the staging and commit code can change whether the batch still needs a save.
-#[derive(Clone, Default)]
-pub struct PublicationSave(Option<Arc<AtomicBool>>);
-
-impl PublicationSave {
-    #[must_use]
-    pub fn is_pending(&self) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|pending| pending.load(Ordering::Acquire))
-    }
-
-    fn set_pending(&self, pending: bool) {
-        if let Some(state) = &self.0 {
-            state.store(pending, Ordering::Release);
-        }
-    }
-}
-
-/// Why a batch's save did not give it durable events to publish.
-enum BatchNotSaved {
-    /// The log refused the facts by its own rules; nothing was saved.
-    LogRefused(SessionLogEventRefusal),
-    /// The log could not save; nothing was confirmed.
-    Unsaved(String),
+    Shown,
+    NotShown,
 }
 
 /// Publishes one session owner incarnation's batches through the log to its hub inbox.
@@ -95,44 +56,6 @@ pub struct DurablePublisher {
     /// Single-flight coalesced staging and save queue: at most one save is in flight per
     /// session (`B1`), while waiting normal commits coalesce into one SQLite save.
     stage_queue: Arc<StageQueue>,
-}
-
-type SaveReceipt = Result<
-    oneshot::Receiver<Result<SessionLogCommitted, SessionLogCommitFailure>>,
-    SessionLogCommitFailure,
->;
-
-/// A batch's lasting events, submitted to the log in the owner's order.
-struct LastingSave {
-    receipt: SaveReceipt,
-    carries_registration: bool,
-}
-
-impl LastingSave {
-    /// Waits for the commit.
-    async fn committed(
-        self,
-        registration: &RegistrationLookup,
-    ) -> Result<SessionLogCommitted, BatchNotSaved> {
-        let receipt = self
-            .receipt
-            .map_err(|failure| BatchNotSaved::Unsaved(failure.to_string()))?;
-        match receipt.await {
-            Ok(Ok(committed)) => {
-                if self.carries_registration {
-                    registration.bound_by_save();
-                }
-                Ok(committed)
-            }
-            Ok(Err(SessionLogCommitFailure::Refused(refusal))) => {
-                Err(BatchNotSaved::LogRefused(refusal))
-            }
-            Ok(Err(failure)) => Err(BatchNotSaved::Unsaved(failure.to_string())),
-            Err(_) => Err(BatchNotSaved::Unsaved(
-                "the session log's writer stopped".to_owned(),
-            )),
-        }
-    }
 }
 
 /// A hub session as the session log first meets it: its key, its agent and the agent's id.
@@ -241,11 +164,15 @@ impl DurablePublisher {
 
     fn context(&self) -> PublishContext {
         PublishContext {
-            save: PublicationSave::default(),
             inbox: self.inbox.clone(),
             writer: self.writer.clone(),
             session: self.session.session_key.clone(),
         }
+    }
+
+    #[must_use]
+    pub fn saves(&self) -> Arc<crate::SessionSaves> {
+        self.inbox.saves()
     }
 
     #[must_use]
@@ -274,24 +201,9 @@ impl DurablePublisher {
         facts: Vec<HubPublicationFact>,
         observed_at_seconds: i64,
     ) -> impl Future<Output = DurablePublicationOutcome> + Send + 'static {
-        self.publish_tracked_commit(stamp, facts, observed_at_seconds)
-            .1
-    }
-
-    /// Exposes the save separately from completion of the hub offer.
-    pub fn publish_tracked_commit(
-        &self,
-        stamp: HubPublicationStamp,
-        facts: Vec<HubPublicationFact>,
-        observed_at_seconds: i64,
-    ) -> (
-        PublicationSave,
-        impl Future<Output = DurablePublicationOutcome> + Send + 'static,
-    ) {
         let turn = OrderedTurn::take(&self.previous_offer);
-        let mut context = self.context();
+        let context = self.context();
         let registration = Arc::clone(&self.registration);
-        let stage_queue = Arc::clone(&self.stage_queue);
         // Only a publisher with the log stages, and only a batch with something to stage or
         // save: without the log the inbox places the batch's items when it applies them, and
         // any other batch goes straight to its offer, as it always did.
@@ -301,10 +213,17 @@ impl DurablePublisher {
             // publication, through its staging and any registration lookup (R48).
             let reserved = may_save(&facts)
                 .then(|| writer.reserve_pending_work(self.session.session_key.clone()));
-            if reserved.is_some() {
-                context.save = PublicationSave(Some(Arc::new(AtomicBool::new(true))));
-            }
+            let key = reserved.as_ref().map(|_| {
+                self.saves().take(
+                    facts
+                        .iter()
+                        .any(|fact| crate::owner_inbox::lasting_log_fact(fact).is_some()),
+                )
+            });
+            let current = self.inbox.is_incarnation_current(stamp.incarnation);
             let ticket = self.stage_queue.enqueue_commit(QueuedCommitInput {
+                key,
+                current,
                 stamp,
                 observed_at_seconds,
                 facts,
@@ -319,13 +238,9 @@ impl DurablePublisher {
         } else {
             Err((turn, facts))
         };
-        let save = context.save.clone();
-        let publication = async move {
-            let outcome = match dispatch {
-                Ok(ticket) => stage_queue
-                    .drive_until_answered(ticket)
-                    .await
-                    .unwrap_or(DurablePublicationOutcome::Refused),
+        async move {
+            match dispatch {
+                Ok(ticket) => ticket.await.unwrap_or(DurablePublicationOutcome::NotShown),
                 Err((mut turn, facts)) => {
                     turn.wait().await;
                     let publication = HubPublication::Commit {
@@ -341,15 +256,8 @@ impl DurablePublisher {
                     }
                     outcome
                 }
-            };
-            match outcome {
-                DurablePublicationOutcome::Refused if context.save.is_pending() => {
-                    DurablePublicationOutcome::NotSaved
-                }
-                other => other,
             }
-        };
-        (save, publication)
+        }
     }
 
     /// Offers the owner's rebase with the log's committed durable cut, so a deadline rebase
@@ -370,11 +278,10 @@ impl DurablePublisher {
                 Arc::clone(&self.registration),
             )
         });
-        let stage_queue = Arc::clone(&self.stage_queue);
         let context = self.context();
         async move {
             let staged = match rebase_rx {
-                Some(rx) => match stage_queue.drive_until_answered(rx).await {
+                Some(rx) => match rx.await.ok() {
                     Some(result) => result,
                     None => Err(crate::owner_inbox::StagingRefused),
                 },
@@ -383,7 +290,7 @@ impl DurablePublisher {
             turn.wait().await;
             if staged.is_err() {
                 turn.finish();
-                return DurablePublicationOutcome::Refused;
+                return DurablePublicationOutcome::NotShown;
             }
             let publication = match context.missing_cut(stamp.incarnation).await {
                 Ok(Some(cut)) => HubPublication::DurableCutRebase {
@@ -398,17 +305,17 @@ impl DurablePublisher {
                 },
                 Err(()) => {
                     turn.finish();
-                    return DurablePublicationOutcome::Refused;
+                    return DurablePublicationOutcome::NotShown;
                 }
             };
             let offered = context.offer(publication).await;
             turn.finish();
             match offered {
                 Ok(receipt) => match receipt.await {
-                    Ok(Ok(applied)) if applied == stamp => DurablePublicationOutcome::Applied,
-                    _ => DurablePublicationOutcome::Refused,
+                    Ok(Ok(applied)) if applied == stamp => DurablePublicationOutcome::Shown,
+                    _ => DurablePublicationOutcome::NotShown,
                 },
-                Err(_) => DurablePublicationOutcome::Refused,
+                Err(_) => DurablePublicationOutcome::NotShown,
             }
         }
     }

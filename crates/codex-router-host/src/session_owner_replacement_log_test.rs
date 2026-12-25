@@ -105,5 +105,20 @@ async fn observe_stop(stop: Stop, hold: bool) {
     let _settlement = caller.terminal.await.unwrap();
     setup.door.shutdown().await;
     gate.finish().await;
+    let board = ProviderIdentity::session_to_board(&setup.target).unwrap();
+    let key = switchboard_session_events::session_log_key(&board);
+    let cut = log.durable_cut(&key, 0).await.unwrap().unwrap();
+    assert_saved_items(&cut, &input, waiting);
+    assert_eq!(
+        cut.events
+            .iter()
+            .filter(|event| matches!(
+                event.record.payload,
+                SessionLogEventPayload::ItemFinished { .. }
+            ))
+            .count(),
+        waiting
+    );
+    assert_eq!(setup.owner().save_status_for_test().lost, 0);
     assert!(lines.try_recv().is_err());
 }

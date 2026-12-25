@@ -730,11 +730,6 @@ impl SessionOwnerMachine {
     }
 
     #[must_use]
-    pub fn unsettled_publications(&self) -> usize {
-        self.state.ports.awaiting_apply.len()
-    }
-
-    #[must_use]
     pub fn has_pending_deadline(&self, deadline: &OwnerDeadline) -> bool {
         self.state.has_pending_deadline(deadline)
     }

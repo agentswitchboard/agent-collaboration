@@ -1,6 +1,5 @@
 //! Run one pure provider session owner and execute its committed outbox.
 
-use crate::session_access_log::RecordChange;
 use provider_session_machines::{
     SessionGeneration,
     session_owner::{
@@ -13,14 +12,15 @@ use provider_session_machines::{
 use router_clock::{ClockInstant, RuntimeClock};
 use std::{
     collections::{BTreeMap, VecDeque},
-    num::NonZeroUsize,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError, Weak},
 };
 use switchboard_harness_contracts::{ReplyAdmission, WorkReply};
 use switchboard_harness_shared_mechanics::{
     CarrierReceiver, CarrierReply, CarrierSender, reply_carrier,
 };
-use tokio::sync::{mpsc, oneshot, watch};
+#[cfg(test)]
+use tokio::sync::mpsc;
+use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -61,9 +61,38 @@ struct Submission {
     fence: Option<SubmissionFence>,
 }
 
+// The FIFO owns every submission. The weak link lets the task take a known
+// cancellation early without keeping its caller alive after the FIFO closes.
+#[derive(Default)]
+struct CommandOrder {
+    queued: usize,
+    priority: Weak<Mutex<Option<Submission>>>,
+}
+
+fn cancels_known_input(snapshot: &SessionSnapshot, command: &SessionOwnerCommand) -> bool {
+    let mut known = snapshot
+        .queue
+        .iter()
+        .map(|entry| &entry.input)
+        .chain(snapshot.foreground.iter())
+        .chain(snapshot.provider_started_turn.iter());
+    match command {
+        SessionOwnerCommand::CancelTurn { generation, turn } => {
+            known.any(|input| input.generation == *generation && input.turn == *turn)
+        }
+        SessionOwnerCommand::CancelOperation { target } => {
+            known.any(|input| input.operation == *target)
+        }
+        SessionOwnerCommand::CancelQueued { generation, input } => {
+            known.any(|entry| entry.generation == *generation && entry.input == *input)
+        }
+        _ => false,
+    }
+}
+
 #[derive(Clone)]
 pub struct SessionOwnerHandle {
-    commands: mpsc::Sender<Submission>,
+    commands: Arc<Mutex<CommandOrder>>,
     completions: OwnerCompletionPort,
     snapshots: watch::Receiver<SessionSnapshot>,
 }
@@ -93,18 +122,48 @@ impl SessionOwnerHandle {
         fence: Option<SubmissionFence>,
     ) -> Result<oneshot::Receiver<Result<(), OwnerCommandRefusal>>, OwnerMailboxUnavailable> {
         let (accepted, decision) = oneshot::channel();
-        self.commands
-            .try_send(Submission {
-                address,
-                command,
-                accepted,
-                fence,
-            })
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => OwnerMailboxUnavailable::Busy,
-                mpsc::error::TrySendError::Closed(_) => OwnerMailboxUnavailable::Stopped,
-            })?;
+        let receipt = self
+            .completions
+            .carrier
+            .reserve_inline(address)
+            .ok_or(OwnerMailboxUnavailable::Stopped)?;
+        let submission = Submission {
+            address,
+            command,
+            accepted,
+            fence,
+        };
+        let known_cancel = {
+            let snapshot = self.snapshots.borrow();
+            snapshot.owner == address && cancels_known_input(&snapshot, &submission.command)
+        };
+        let mut order = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
+        let ingress = if order.queued == 0 && known_cancel {
+            let cancel = Arc::new(Mutex::new(Some(submission)));
+            order.priority = Arc::downgrade(&cancel);
+            OwnerIngress::PriorityCancel(cancel)
+        } else {
+            OwnerIngress::Command(submission)
+        };
+        order.queued += 1;
+        receipt.send(ingress);
         Ok(decision)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[expect(
+        clippy::expect_used,
+        reason = "A closed carrier cannot confirm a fixture barrier"
+    )]
+    pub async fn drain_events_for_test(&self) {
+        let owner = self.snapshots.borrow().owner;
+        let (marker, reached) = oneshot::channel();
+        self.completions
+            .carrier
+            .reserve_inline(owner)
+            .expect("owner is running")
+            .send(OwnerIngress::Marker(marker));
+        reached.await.expect("owner reached event marker");
     }
 
     #[must_use]
@@ -118,9 +177,17 @@ impl SessionOwnerHandle {
     }
 }
 
+enum OwnerIngress {
+    Event(OwnerEvent),
+    Command(Submission),
+    PriorityCancel(Arc<Mutex<Option<Submission>>>),
+    #[cfg(any(test, feature = "test-support"))]
+    Marker(oneshot::Sender<()>),
+}
+
 #[derive(Clone)]
 pub struct OwnerCompletionPort {
-    carrier: CarrierSender<OwnerAddress, OwnerEvent>,
+    carrier: CarrierSender<OwnerAddress, OwnerIngress>,
     // Set only on the task's own port after it closes external intake.
     draining: bool,
     #[cfg(any(test, feature = "test-support"))]
@@ -128,7 +195,7 @@ pub struct OwnerCompletionPort {
 }
 
 pub struct OwnerCompletion {
-    reply: Option<CarrierReply<OwnerAddress, OwnerEvent>>,
+    reply: Option<CarrierReply<OwnerAddress, OwnerIngress>>,
 }
 
 const _: fn() = {
@@ -137,8 +204,7 @@ const _: fn() = {
 };
 
 impl OwnerCompletionPort {
-    /// Reserve before offering external work. Completion then needs neither
-    /// spare mailbox space nor an await, even if the business mailbox is full.
+    /// Bind a reply to this owner before offering external work.
     pub fn reserve(&self, address: OwnerAddress) -> Result<OwnerCompletion, OwnerTaskError> {
         #[cfg(any(test, feature = "test-support"))]
         if self.take_effect_failure() {
@@ -186,8 +252,7 @@ impl OwnerCompletionPort {
         }
     }
 
-    /// A run's SDK reader can yield for its own completion channel and stop
-    /// if that run is retired.
+    /// Retired runs cannot enqueue new observations.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn send_stream(
         &self,
@@ -207,7 +272,7 @@ impl OwnerCompletionPort {
         retired: &CancellationToken,
     ) -> Result<(), switchboard_harness_contracts::EventRefusal> {
         self.carrier
-            .send_stream(address, event, retired, std::convert::identity)
+            .send_stream(address, event, retired, OwnerIngress::Event)
             .await
     }
 }
@@ -215,7 +280,7 @@ impl OwnerCompletionPort {
 impl OwnerCompletion {
     pub fn send(self, event: OwnerEvent) {
         if let Some(reply) = self.reply {
-            reply.send(event);
+            reply.send(OwnerIngress::Event(event));
         }
     }
 
@@ -351,6 +416,11 @@ impl Drop for OwnerCallerWakes {
     }
 }
 
+struct DueDeadline {
+    alarm: ArmedDeadline,
+    messages: usize,
+}
+
 struct ArmedDeadline {
     address: OwnerAddress,
     deadline: OwnerDeadline,
@@ -375,27 +445,21 @@ type LifecycleObserverFn = Arc<dyn Fn(OwnerApprovalLifecycleEvent) + Send + Sync
 /// A caller is never told an outcome before a reader can see the state that produced it.
 pub struct SessionOwnerTask {
     machine: SessionOwnerMachine,
-    commands: mpsc::Receiver<Submission>,
+    commands: Arc<Mutex<CommandOrder>>,
     completion_port: OwnerCompletionPort,
-    completions: CarrierReceiver<OwnerAddress, OwnerEvent>,
+    completions: CarrierReceiver<OwnerAddress, OwnerIngress>,
     snapshots: watch::Sender<SessionSnapshot>,
     deadlines: BTreeMap<ClockInstant, VecDeque<ArmedDeadline>>,
     clock: Arc<dyn RuntimeClock>,
     lifecycle_observer: Option<LifecycleObserverFn>,
-    record_observer: Option<Box<dyn Fn(RecordChange) + Send + Sync>>,
     last_active_generation: Option<SessionGeneration>,
 }
 
 impl SessionOwnerTask {
-    pub fn new(
-        address: OwnerAddress,
-        clock: Arc<dyn RuntimeClock>,
-        command_limit: NonZeroUsize,
-        event_limit: NonZeroUsize,
-    ) -> (Self, SessionOwnerHandle) {
+    pub fn new(address: OwnerAddress, clock: Arc<dyn RuntimeClock>) -> (Self, SessionOwnerHandle) {
         let machine = SessionOwnerMachine::new(address);
-        let (commands, command_rx) = mpsc::channel(command_limit.get());
-        let (carrier, completions) = reply_carrier(event_limit);
+        let commands = Arc::new(Mutex::new(CommandOrder::default()));
+        let (carrier, completions) = reply_carrier();
         let completion_port = OwnerCompletionPort {
             carrier,
             draining: false,
@@ -405,14 +469,13 @@ impl SessionOwnerTask {
         let (snapshots, snapshot_rx) = watch::channel(machine.snapshot());
         let task = Self {
             machine,
-            commands: command_rx,
+            commands: commands.clone(),
             completion_port: completion_port.clone(),
             completions,
             snapshots,
             deadlines: BTreeMap::new(),
             clock,
             lifecycle_observer: None,
-            record_observer: None,
             last_active_generation: None,
         };
         let handle = SessionOwnerHandle {
@@ -432,15 +495,6 @@ impl SessionOwnerTask {
         self
     }
 
-    #[must_use]
-    pub(crate) fn with_record_observer(
-        mut self,
-        observer: impl Fn(RecordChange) + Send + Sync + 'static,
-    ) -> Self {
-        self.record_observer = Some(Box::new(observer));
-        self
-    }
-
     pub async fn run(
         self,
         ports: impl SessionOwnerPorts,
@@ -456,7 +510,7 @@ impl SessionOwnerTask {
         shutdown: CancellationToken,
         intake_ended: CancellationToken,
     ) -> Result<(), OwnerTaskError> {
-        let mut accepting_commands = true;
+        let mut due: Option<DueDeadline> = None;
         loop {
             let next_due = self.deadlines.first_key_value().map(|(time, _)| *time);
             let clock = Arc::clone(&self.clock);
@@ -464,43 +518,112 @@ impl SessionOwnerTask {
                 biased;
                 () = shutdown.cancelled() => return Ok(()),
                 () = intake_ended.cancelled() => {
-                    self.commands.close();
                     self.completions.close();
                     self.completion_port.draining = true;
                     while let Some(message) = self.completions.recv().await {
-                        message.process(|owner, event| {
-                            self.process(OwnerMailboxEvent { owner, event }, None, &mut ports)
-                        })?;
+                        message.process(|owner, ingress| self.process_ingress(owner, ingress, &mut ports))?;
                     }
                     return Ok(());
                 }
-                () = wait_for_deadline(clock.as_ref(), next_due) => {
-                    if let Some(alarm) = self.pop_deadline() {
-                        self.process(OwnerMailboxEvent {
-                            owner: alarm.address,
-                            event: OwnerEvent::Deadline(alarm.deadline),
-                        }, None, &mut ports)?;
+                () = wait_for_deadline(clock.as_ref(), next_due), if due.is_none() => {
+                    // Capture the prefix before processing its priority cancel:
+                    // new arrivals cannot postpone the alarm.
+                    let priority = self.take_priority_cancel();
+                    due = self.pop_deadline().map(|alarm| DueDeadline {
+                        alarm,
+                        messages: self.completions.queued_messages(),
+                    });
+                    if let Some(submission) = priority {
+                        self.process_command(submission, &mut ports)?;
                     }
                 }
                 Some(message) = self.completions.recv() => {
-                    message.process(|owner, event| {
-                        self.process(OwnerMailboxEvent { owner, event }, None, &mut ports)
-                    })?;
-                }
-                submission = self.commands.recv(), if accepting_commands => {
-                    if let Some(Submission { address, command, accepted, fence }) = submission {
-                        if let Some(refusal) = fence.and_then(|fence| self.fence_refusal(&fence)) {
-                            let _reader_gone = accepted.send(Err(refusal));
-                            continue;
-                        }
-                        self.process(OwnerMailboxEvent {
-                            owner: address,
-                            event: OwnerEvent::Command(command),
-                        }, Some(accepted), &mut ports)?;
-                    } else {
-                        accepting_commands = false;
+                    if let Some(cut) = &mut due {
+                        cut.messages -= 1;
+                    } else if let Some(submission) = self.take_priority_cancel() {
+                        self.process_command(submission, &mut ports)?;
                     }
+                    message.process(|owner, ingress| self.process_ingress(owner, ingress, &mut ports))?;
                 }
+            }
+            if let Some(cut) = due.take_if(|cut| cut.messages == 0)
+                && self.machine.has_pending_deadline(&cut.alarm.deadline)
+            {
+                self.process(
+                    OwnerMailboxEvent {
+                        owner: cut.alarm.address,
+                        event: OwnerEvent::Deadline(cut.alarm.deadline),
+                    },
+                    None,
+                    &mut ports,
+                )?;
+            }
+        }
+    }
+
+    fn take_priority_cancel(&self) -> Option<Submission> {
+        let cancel = {
+            let mut commands = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut commands.priority).upgrade()?
+        };
+        cancel.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    fn process_command(
+        &mut self,
+        submission: Submission,
+        ports: &mut impl SessionOwnerPorts,
+    ) -> Result<(), OwnerTaskError> {
+        self.commands
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .queued -= 1;
+        // Dropping the unaccepted decision reports OwnerStopped to the caller.
+        if self.completion_port.draining {
+            return Ok(());
+        }
+        let Submission {
+            address,
+            command,
+            accepted,
+            fence,
+        } = submission;
+        if let Some(refusal) = fence.and_then(|fence| self.fence_refusal(&fence)) {
+            let _reader_gone = accepted.send(Err(refusal));
+            return Ok(());
+        }
+        self.process(
+            OwnerMailboxEvent {
+                owner: address,
+                event: OwnerEvent::Command(command),
+            },
+            Some(accepted),
+            ports,
+        )
+    }
+
+    fn process_ingress(
+        &mut self,
+        owner: OwnerAddress,
+        ingress: OwnerIngress,
+        ports: &mut impl SessionOwnerPorts,
+    ) -> Result<(), OwnerTaskError> {
+        match ingress {
+            OwnerIngress::Command(submission) => self.process_command(submission, ports),
+            OwnerIngress::PriorityCancel(cancel) => {
+                let pending = cancel.lock().unwrap_or_else(PoisonError::into_inner).take();
+                match pending {
+                    Some(submission) => self.process_command(submission, ports),
+                    None => Ok(()),
+                }
+            }
+            OwnerIngress::Event(event) => {
+                self.process(OwnerMailboxEvent { owner, event }, None, ports)
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            OwnerIngress::Marker(marker) => {
+                let _caller_gone = marker.send(());
+                Ok(())
             }
         }
     }
@@ -536,8 +659,6 @@ impl SessionOwnerTask {
         let mut ready = VecDeque::from([(event, accepted)]);
         while let Some((event, accepted)) = ready.pop_front() {
             let observed_at_ms = self.clock.utc_now().timestamp_millis();
-            // The failed batch still counts among those waiting when the gap opens.
-            let waiting = self.machine.unsettled_publications();
             let outbox = match self.machine.handle(event, observed_at_ms) {
                 Ok(outbox) => outbox,
                 Err(reason) => {
@@ -551,7 +672,7 @@ impl SessionOwnerTask {
                     continue;
                 }
             };
-            self.execute_outbox(outbox, accepted, ports, waiting, |event| {
+            self.execute_outbox(outbox, accepted, ports, |event| {
                 ready.push_back((event, None));
             })?;
         }
@@ -563,7 +684,6 @@ impl SessionOwnerTask {
         outbox: OwnerOutbox,
         accepted: Option<oneshot::Sender<Result<(), OwnerCommandRefusal>>>,
         ports: &mut impl SessionOwnerPorts,
-        waiting: usize,
         mut enqueue: impl FnMut(OwnerMailboxEvent),
     ) -> Result<(), OwnerTaskError> {
         let committed_at = self.clock.monotonic_now();
@@ -633,11 +753,6 @@ impl SessionOwnerTask {
             alarms.retain(|alarm| self.machine.has_pending_deadline(&alarm.deadline));
             !alarms.is_empty()
         });
-        let change = RecordChange::between(
-            self.snapshots.borrow().publication,
-            snapshot.publication,
-            waiting,
-        );
         self.snapshots.send_if_modified(|published| {
             if *published == snapshot {
                 return false;
@@ -645,9 +760,6 @@ impl SessionOwnerTask {
             *published = snapshot;
             true
         });
-        if let (Some(change), Some(observer)) = (change, &self.record_observer) {
-            observer(change);
-        }
         caller_wakes.publish();
         if let Some(accepted) = accepted {
             let _reader_gone = accepted.send(Ok(()));

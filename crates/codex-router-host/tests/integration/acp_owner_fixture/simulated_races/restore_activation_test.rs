@@ -250,16 +250,12 @@ async fn load_replay_live_events_and_requests_across_all_three_windows_never_gra
 }
 
 #[tokio::test]
-async fn bounded_live_event_port_overflow_during_load_never_blocks_controller() {
+async fn live_event_burst_during_load_never_blocks_route_readiness() {
     let address = OwnerAddress {
         incarnation: OwnerIncarnation(Uuid::now_v7()),
         connection_epoch: ConnectionEpoch(Uuid::now_v7()),
     };
-    // Only stream events are limited. Two events fill the stream; exact replies need no slot.
-    let command_limit = NonZeroUsize::new(4).expect("command limit");
-    let event_limit = NonZeroUsize::new(2).expect("event limit");
-    let (task, handle) =
-        SessionOwnerTask::new(address, restore_clock(), command_limit, event_limit);
+    let (task, handle) = SessionOwnerTask::new(address, restore_clock());
     let retired = CancellationToken::new();
     let stop = CancellationToken::new();
     let (route_preparing, preparing) = oneshot::channel();
@@ -308,22 +304,15 @@ async fn bounded_live_event_port_overflow_during_load_never_blocks_controller() 
             capabilities: Default::default(),
         },
     };
-    for _ in 0..2 {
+    for _ in 0..64 {
         assert_eq!(
             port.send_lifecycle_observation(address, observation(), &retired)
                 .now_or_never(),
             Some(Ok(()))
         );
     }
-    let overflow = port.send_lifecycle_observation(address, observation(), &retired);
-    tokio::pin!(overflow);
-    assert_eq!(
-        overflow.as_mut().now_or_never(),
-        None,
-        "the actual stream credit is exhausted"
-    );
     port.reserve(address)
-        .expect("the saturated stream must leave room for route readiness")
+        .expect("route readiness follows the stream burst")
         .send(OwnerEvent::Prepare(RestorePreparation::RouteReady(run)));
 
     assert_eq!(
@@ -333,7 +322,7 @@ async fn bounded_live_event_port_overflow_during_load_never_blocks_controller() 
     );
     let result = restored
         .now_or_never()
-        .expect("load settles while a backed-up stream producer yields")
+        .expect("load settles after draining the burst")
         .expect("restore caller receives the outcome");
     assert_eq!(result.attempt, run);
     assert!(matches!(
@@ -344,7 +333,11 @@ async fn bounded_live_event_port_overflow_during_load_never_blocks_controller() 
         matches!(handle.snapshots().borrow().lifecycle, SessionLifecycle::Live { generation } if generation == run.generation)
     );
     retired.cancel();
-    assert_eq!(overflow.now_or_never(), Some(Err(EventRefusal::Retired)));
+    assert_eq!(
+        port.send_lifecycle_observation(address, observation(), &retired)
+            .now_or_never(),
+        Some(Err(EventRefusal::Retired))
+    );
     stop.cancel();
     assert_eq!(owner.now_or_never(), Some(Ok(())));
 }

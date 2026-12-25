@@ -88,7 +88,7 @@ impl SessionLogStore {
              WHERE headers.session_key = ?",
         )
         .bind(session_key.as_str())
-        .fetch_optional(&mut self.connection)
+        .fetch_optional(self.connection.get().await?)
         .await
         .map_err(SessionLogStoreError::from_sqlx)?
         .as_ref()
@@ -99,7 +99,7 @@ impl SessionLogStore {
     /// Every title Central's list does not yet match, for the retried publish (R75).
     pub async fn unpublished_titles(&mut self) -> Result<Vec<StoredTitle>, SessionLogStoreError> {
         sqlx::query(UNPUBLISHED_TITLES)
-            .fetch_all(&mut self.connection)
+            .fetch_all(self.connection.get().await?)
             .await
             .map_err(SessionLogStoreError::from_sqlx)?
             .iter()
@@ -123,7 +123,7 @@ impl SessionLogStore {
         .bind(at_ms)
         .bind(session_key.as_str())
         .bind(i64::try_from(title_event_number).unwrap_or(i64::MAX))
-        .execute(&mut self.connection)
+        .execute(self.connection.get().await?)
         .await
         .map(|_| ())
         .map_err(SessionLogStoreError::from_sqlx)

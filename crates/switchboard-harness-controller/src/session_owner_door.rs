@@ -105,7 +105,9 @@ pub trait SessionOwnerSnapshotObserver: Send + Sync + 'static {
 pub type HoldProviderWriterCapacity = dyn Fn() -> Box<dyn Send> + Send + Sync;
 
 pub struct SessionOwnerAddress {
-    pending: Arc<crate::session_owner_publication::PendingPublications>,
+    saves: Arc<switchboard_session_events::SessionSaves>,
+    #[cfg(any(test, feature = "test-support"))]
+    deliveries: TaskTracker,
     #[cfg(any(test, feature = "test-support"))]
     task_abort: std::sync::OnceLock<tokio::task::AbortHandle>,
     pub(crate) owner: RegisteredOwner,
@@ -140,8 +142,6 @@ impl SessionOwnerDoor {
                 crate::session_owner_preparation_fixture::PreparationFixture,
             >,
         ) -> Self {
-            let command_limit = NonZeroUsize::new(32).unwrap_or(NonZeroUsize::MIN);
-            let event_limit = NonZeroUsize::new(16).unwrap_or(NonZeroUsize::MIN);
             let tasks = TaskTracker::new();
             let provider = build_provider(tasks.clone());
             Self {
@@ -149,8 +149,6 @@ impl SessionOwnerDoor {
                 registry: Arc::new(SessionOwnerRegistry::new(
                     store,
                     clock.clone(),
-                    command_limit,
-                    event_limit,
                 )),
                 clock,
                 hub,
@@ -327,10 +325,9 @@ impl SessionOwnerDoor {
             self.tasks.clone(),
             self.publications.clone(),
         );
-        let pending = publisher.pending.clone();
-        if self.retired.is_cancelled() {
-            pending.begin_stop();
-        }
+        let saves = publisher.saves.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let deliveries = publisher.deliveries.clone();
         let ports = SessionOwnerExecution::new(
             target,
             bound.binding,
@@ -357,7 +354,9 @@ impl SessionOwnerDoor {
             registered.owner_stopped,
         ));
         let session = Arc::new(SessionOwnerAddress {
-            pending,
+            saves,
+            #[cfg(any(test, feature = "test-support"))]
+            deliveries,
             #[cfg(any(test, feature = "test-support"))]
             task_abort: std::sync::OnceLock::new(),
             owner: registered_owner,

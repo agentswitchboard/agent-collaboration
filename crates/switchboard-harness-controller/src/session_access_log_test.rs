@@ -66,7 +66,7 @@ fn session_access_events_have_only_the_contract_fields_and_levels() {
         (TaskFailure::Panicked, "panicked"),
         (TaskFailure::Cancelled, "cancelled"),
     ] {
-        task_replaced(&session, failure, true, PublicationBacklog::default());
+        task_replaced(&session, failure, true, SaveStatus::default());
         capture.assert_line(
             Level::WARN,
             "session task replaced",
@@ -113,21 +113,30 @@ fn session_access_events_have_only_the_contract_fields_and_levels() {
     access_revoked(&session, AccessEnd::TaskEnded, true, &shutdown);
     assert!(capture.0.lock().unwrap().is_empty());
 
-    for (reason, cause) in [
-        (PublicationGap::Refused, "saveRefused"),
-        (PublicationGap::Expired, "saveTimedOut"),
-    ] {
-        RecordChange::FellBehind {
-            reason,
-            waiting: 97,
-        }
-        .log(&session);
-        capture.assert_line(
-            Level::WARN,
-            "session record fell behind",
-            &[("cause", &format!("{cause:?}")), ("waiting", "97")],
-        );
-        RecordChange::CaughtUp.log(&session);
-        capture.assert_line(Level::INFO, "session record caught up", &[]);
-    }
+    let backlog = SaveStatus {
+        unsaved: 2,
+        lost: 1,
+        oldest_unsaved_ms: 10_000,
+    };
+    waiting_for_records(&session, backlog);
+    capture.assert_line(
+        Level::WARN,
+        "session stop waits for unsaved records",
+        &[
+            ("waiting_publications", "2"),
+            ("oldest_unsaved_ms", "10000"),
+        ],
+    );
+    stopped_with_unsaved_records(session.clone(), backlog);
+    capture.assert_line(
+        Level::WARN,
+        "session stopped with unsaved records",
+        &[
+            ("waiting_publications", "2"),
+            ("refused_publications", "1"),
+            ("oldest_unsaved_ms", "10000"),
+        ],
+    );
+    saved_waiting_records(session);
+    capture.assert_line(Level::INFO, "session saved its waiting records", &[]);
 }

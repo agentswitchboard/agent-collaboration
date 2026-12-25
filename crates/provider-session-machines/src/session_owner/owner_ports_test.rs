@@ -530,7 +530,7 @@ fn t6_refused_terminal_batch_rebases_without_a_later_business_event() {
         &mut state,
         OwnerEvent::Publication(PublicationResult::Applied(rebase)),
     );
-    assert_eq!(state.snapshot().publication, PublicationStatus::Current);
+    assert!(!state.has_pending_deadline(&OwnerDeadline::Rebase(rebase)));
 }
 
 #[test]

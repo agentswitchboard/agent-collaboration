@@ -700,7 +700,7 @@ fn close_winning_before_restore_commit_releases_no_idle_publication() {
 }
 
 #[test]
-fn stalled_host_work_expires_and_unapplied_committed_history_rebases_without_retirement() {
+fn stalled_host_work_expires_but_only_refused_history_rebases_without_retirement() {
     let mut state = fresh();
     let first = open_wire(&mut state, 1);
     apply(&mut state, restore_reply(first));
@@ -713,16 +713,116 @@ fn stalled_host_work_expires_and_unapplied_committed_history_rebases_without_ret
     apply(&mut state, restore_reply(newer));
     let commit = finish_preparation(&mut state, newer);
     let batch = publication_for(newer.generation, &commit).expect("commit batch");
-    let expired = deadline(&mut state, OwnerDeadline::Publication(batch));
+    assert!(!state.has_pending_deadline(&OwnerDeadline::Rebase(batch)));
+    let refused = apply(
+        &mut state,
+        OwnerEvent::Publication(PublicationResult::Refused(batch)),
+    );
     assert_eq!(
         state.snapshot().lifecycle,
         SessionLifecycle::Live {
             generation: newer.generation
         }
     );
-    assert!(expired.iter().any(|effect| matches!(effect, OwnerEffect::Arm { deadline: OwnerDeadline::Rebase(id), .. } if *id == batch)));
+    assert!(refused.iter().any(|effect| matches!(effect, OwnerEffect::Arm { deadline: OwnerDeadline::Rebase(id), .. } if *id == batch)));
     let rebase = deadline(&mut state, OwnerDeadline::Rebase(batch));
     assert!(rebase.iter().any(|effect| matches!(effect, OwnerEffect::Publish(PublicationBatch::Rebase { baseline, .. }) if baseline.lifecycle == state.snapshot().lifecycle)));
+}
+
+#[test]
+fn newer_receipts_never_erase_an_earlier_reader_gap() {
+    for newer_first in [false, true] {
+        let mut state = fresh();
+        let run = restore_live(&mut state, 1);
+        let publish = |state: &mut SessionOwnerState| {
+            let effects = apply(
+                state,
+                OwnerEvent::Stream {
+                    run: run.generation,
+                    expected_turn: None,
+                    event: session_event_model::SessionEvent::CapabilitiesChanged {
+                        capabilities: session_event_model::CapabilityReport::default(),
+                    },
+                },
+            );
+            let [OwnerEffect::Publish(PublicationBatch::Commit { id, .. })] = effects.as_slice()
+            else {
+                panic!("expected just the live update, without an expiry: {effects:?}");
+            };
+            *id
+        };
+        let first = publish(&mut state);
+        let second = publish(&mut state);
+        let applied = OwnerEvent::Publication(PublicationResult::Applied(second));
+        if newer_first {
+            apply(&mut state, applied.clone());
+        }
+        let refused = apply(
+            &mut state,
+            OwnerEvent::Publication(PublicationResult::Refused(first)),
+        );
+        let retry = OwnerDeadline::Rebase(first);
+        assert_eq!(
+            refused,
+            [OwnerEffect::Arm {
+                deadline: retry.clone(),
+                budget: std::time::Duration::from_secs(10),
+            }]
+        );
+        if !newer_first {
+            apply(&mut state, applied);
+        }
+        assert!(
+            state.has_pending_deadline(&retry),
+            "a newer successful offer cannot repair the gap"
+        );
+        let third = publish(&mut state);
+        assert!(
+            apply(
+                &mut state,
+                OwnerEvent::Publication(PublicationResult::Refused(third))
+            )
+            .is_empty(),
+            "a second refusal must not restart or duplicate the timer"
+        );
+        let effects = deadline(&mut state, retry.clone());
+        assert!(!state.has_pending_deadline(&retry));
+        assert_late(&state, OwnerEvent::Deadline(retry));
+        let [OwnerEffect::Publish(PublicationBatch::Rebase { id, .. })] = effects.as_slice() else {
+            panic!("expected just the next reader baseline, without an expiry: {effects:?}");
+        };
+        let rebase = *id;
+        assert_late(
+            &state,
+            OwnerEvent::Publication(PublicationResult::Refused(second)),
+        );
+        for stale in [
+            BatchId {
+                incarnation: OwnerIncarnation(uuid(777)),
+                ..rebase
+            },
+            BatchId {
+                sequence: rebase.sequence + 1,
+                ..rebase
+            },
+        ] {
+            assert_late(
+                &state,
+                OwnerEvent::Publication(PublicationResult::Refused(stale)),
+            );
+        }
+        let again = apply(
+            &mut state,
+            OwnerEvent::Publication(PublicationResult::Refused(rebase)),
+        );
+        assert_eq!(
+            again,
+            [OwnerEffect::Arm {
+                deadline: OwnerDeadline::Rebase(rebase),
+                budget: std::time::Duration::from_secs(10),
+            }]
+        );
+    }
 }
 
 #[test]

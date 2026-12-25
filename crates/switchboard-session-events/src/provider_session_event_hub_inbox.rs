@@ -155,6 +155,7 @@ pub struct HubSessionInbox {
 }
 
 struct InboxInner {
+    saves: Arc<crate::SessionSaves>,
     state: Mutex<InboxState>,
     ready: Notify,
     capacity: usize,
@@ -193,6 +194,16 @@ pub struct HubInboxTask {
 }
 
 impl ProviderSessionEventHub {
+    #[must_use]
+    pub fn save_status(&self, session: &SessionRef) -> crate::SaveStatus {
+        self.owner_inboxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session)
+            .map(|inbox| inbox.saves().status())
+            .unwrap_or_default()
+    }
+
     /// The first lookup returns the one worker for this inbox. Its lifetime is
     /// the hub's, even when the session owner that publishes to it is replaced.
     pub fn owner_inbox(
@@ -208,17 +219,25 @@ impl ProviderSessionEventHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // A closed inbox lost its worker; a session reopened on a live hub gets a fresh one,
         // whose owner then restores the committed durable cut.
-        if inboxes
+        let previous = if inboxes
             .get(&session)
             .is_some_and(|existing| existing.state().closed)
         {
-            inboxes.remove(&session);
-        }
+            inboxes.remove(&session)
+        } else {
+            None
+        };
         match inboxes.entry(session.clone()) {
             Entry::Occupied(entry) => (entry.get().clone(), None),
             Entry::Vacant(entry) => {
                 let inbox = HubSessionInbox {
                     inner: Arc::new(InboxInner {
+                        saves: previous.map(|inbox| inbox.saves()).unwrap_or_else(|| {
+                            crate::SessionSaves::new(
+                                self.clock.clone(),
+                                session.session_id.as_str().to_owned(),
+                            )
+                        }),
                         state: Mutex::default(),
                         ready: Notify::new(),
                         capacity: capacity.get(),
@@ -243,6 +262,10 @@ impl ProviderSessionEventHub {
 }
 
 impl HubSessionInbox {
+    pub(crate) fn saves(&self) -> Arc<crate::SessionSaves> {
+        self.inner.saves.clone()
+    }
+
     fn state(&self) -> MutexGuard<'_, InboxState> {
         self.inner
             .state
@@ -295,11 +318,10 @@ impl HubSessionInbox {
         state.incarnation = Some(new);
         state.last_applied = None;
         state.displaced_projection = expected.is_some();
-        let was_full = state.pending.len() == self.inner.capacity;
         for entry in state.pending.drain(..) {
             let _reader_gone = entry.reply.send(Err(HubPublicationRefusal::Superseded));
         }
-        if was_full {
+        if expected.is_some() {
             self.inner.capacity_returned.send_replace(());
         }
         Ok(())
@@ -355,7 +377,7 @@ impl HubSessionInbox {
         Ok(result)
     }
 
-    /// A publisher may use this edge to rebase ahead of its armed deadline.
+    /// Wakes a publisher when capacity returns, the worker closes or the owner changes.
     #[must_use]
     pub fn capacity_returned(&self) -> watch::Receiver<()> {
         self.inner.capacity_returned.subscribe()
