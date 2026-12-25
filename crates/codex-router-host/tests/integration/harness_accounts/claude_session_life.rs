@@ -253,7 +253,13 @@ async fn an_ordinary_load_restores_a_session_its_crashed_worker_lost() {
 /// the session loads where it was pinned.
 #[tokio::test]
 async fn a_closed_profile_serves_its_pinned_session_neither_live_nor_after_a_restart() {
-    for closed in [ProfileAdminStatus::Disabled, ProfileAdminStatus::Retired] {
+    for (closed, reason) in [
+        (
+            ProfileAdminStatus::Disabled,
+            "was switched off by its owner",
+        ),
+        (ProfileAdminStatus::Retired, "was removed by its owner"),
+    ] {
         let (first, second) = pair();
         let both = [first.clone(), second.clone()];
         let live = boot(true, &both, Some(owner()), Agent::RejectsUsage).await;
@@ -270,7 +276,8 @@ async fn a_closed_profile_serves_its_pinned_session_neither_live_nor_after_a_res
         assert_eq!(starts(&cold, &second).len(), 1);
         assert!(!try_prompt(&cold, &target).await, "{closed:?}");
         let refused = load(&cold, &target).await.unwrap_err();
-        assert!(refused.contains(&format!("{closed:?}")), "{refused}");
+        assert!(refused.contains(reason), "{refused}");
+        assert!(refused.contains("The session stays with it."), "{refused}");
         assert_eq!(starts(&cold, &first).len(), 1, "{closed:?}");
         assert_eq!(active(&cold, &first), 0);
         assert!(turns_under(&cold, &first).is_empty());

@@ -222,10 +222,10 @@ process.execve(binary, [binary, "--exact", "{}"], {{...process.env, MOCK_LOGIN_S
         );
         let profile_lock =
             fs::File::open(root.join("harness-profiles").join(id).join("profile.lock")).unwrap();
-        assert!(matches!(
-            profile_lock.try_lock(),
-            Err(std::fs::TryLockError::WouldBlock)
-        ));
+        profile_lock
+            .try_lock()
+            .expect("profile free during device login");
+        profile_lock.unlock().unwrap();
         let _release = UnixStream::connect(ready).unwrap();
         let output = child.wait_with_output().unwrap();
         profile_lock.try_lock().unwrap();

@@ -33,7 +33,8 @@ async fn two_profiles_never_touch_the_default_home_or_each_other() {
     .unwrap();
     std::fs::write(fixture.default_home.join("settings.json"), b"{}").unwrap();
     let before = snapshot(&fixture.default_home);
-    let adapter = fixture.adapter(fixture.custody(), manual_clock(), Vec::new());
+    let clock = manual_clock();
+    let adapter = fixture.adapter(fixture.custody(), clock.clone(), Vec::new());
     let homes = fixture.homes();
     let (first, second) = (
         AccountProfile {
@@ -48,11 +49,21 @@ async fn two_profiles_never_touch_the_default_home_or_each_other() {
     let mut dirs = Vec::new();
     for profile in [&first, &second] {
         let guard = homes.lock_directory(profile).await.unwrap();
-        assert!(matches!(
-            adapter.prepare_door(profile).await,
-            Err(claude_account_adapter::ClaudeAdapterError::DirectoryLockBusy)
-        ));
+        let waiting = Arc::new(tokio::sync::Notify::new());
+        let prepare = switchboard_account_profile_lock::ProfileLocks::observe_contention(
+            waiting.clone(),
+            switchboard_account_contracts::WaitEnd::UntilFree,
+            adapter.prepare_door(profile),
+        );
+        tokio::pin!(prepare);
+        tokio::select! {
+            biased;
+            _ = &mut prepare => panic!("door preparation finished while the directory was locked"),
+            () = waiting.notified() => {}
+        }
         drop(guard);
+        clock.advance(Duration::from_millis(100)).unwrap();
+        assert_eq!(prepare.await.unwrap().profile_id, profile.profile_id);
         adapter.probe_auth(profile).await.unwrap();
         let spec = adapter
             .launch_spec(profile, &person(1), epoch, LaunchMode::Create)

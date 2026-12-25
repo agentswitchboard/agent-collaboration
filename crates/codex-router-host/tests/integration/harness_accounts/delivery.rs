@@ -285,7 +285,9 @@ async fn persisted_weekly_floor_changes_new_session_selection() {
     else {
         panic!("floor was ignored")
     };
-    assert!(error.to_string().contains("BelowWeeklyQuotaFloor"));
+    let refusal = error.to_string();
+    assert!(refusal.contains("weekly quota floor"), "{refusal}");
+    assert!(refusal.contains("has no allowance left"), "{refusal}");
     ctrl.set_weekly_floor(first.profile_id, None).await.unwrap();
     let (selected, _spec, _guard) = runtime
         .select_and_pin_codex_session(&request, &other, None)
