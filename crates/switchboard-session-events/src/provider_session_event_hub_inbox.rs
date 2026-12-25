@@ -280,6 +280,34 @@ impl HubSessionInbox {
         !state.closed && state.incarnation == Some(incarnation)
     }
 
+    /// Losing the reader worker does not retire the owner that submits saves.
+    pub(crate) fn accepts_save_from(
+        &self,
+        incarnation: Uuid,
+        session: &SessionRef,
+        hub: Option<&ProviderSessionEventHub>,
+    ) -> bool {
+        let state = self.state();
+        if state.incarnation != Some(incarnation) {
+            return false;
+        }
+        if !state.closed {
+            return true;
+        }
+        // Reopening can install another owner on a fresh inbox. Release the old
+        // state first to keep the registry-before-inbox lock order of owner_inbox.
+        drop(state);
+        let Some(hub) = hub else {
+            return true;
+        };
+        hub.owner_inboxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session)
+            .and_then(|current| current.state().incarnation)
+            .is_none_or(|installed| installed == incarnation)
+    }
+
     /// Returns the per-session staging queue shared by every publisher bound to this inbox (F5).
     pub(crate) fn stage_queue_or_init<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
         let mut slot = self

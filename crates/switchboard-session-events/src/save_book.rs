@@ -15,6 +15,8 @@ pub struct SaveStatus {
     pub unsaved: usize,
     pub lost: usize,
     pub oldest_unsaved_ms: u64,
+    /// The oldest batch waiting to retry supplies the cause, even if an earlier batch is untried.
+    pub trouble: Option<RecordingBehindReason>,
 }
 
 /// An in-memory position, ordered by intake time. The ordinal distinguishes
@@ -166,7 +168,18 @@ impl SaveBook {
             unsaved: self.unsaved.len(),
             lost: self.lost,
             oldest_unsaved_ms,
+            trouble: self.unsaved.values().find_map(|entry| {
+                if let Unconfirmed::Batch(SaveState::Waiting { trouble, .. }) = entry {
+                    *trouble
+                } else {
+                    None
+                }
+            }),
         }
+    }
+
+    pub(crate) fn has_unsaved(&self) -> bool {
+        !self.unsaved.is_empty()
     }
 
     pub(crate) fn oldest(&self) -> Option<ClockInstant> {

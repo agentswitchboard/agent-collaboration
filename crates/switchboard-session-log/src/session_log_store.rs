@@ -541,17 +541,7 @@ impl SessionLogStore {
             .save_scope()
             .await
             .map_err(SessionLogGroupError::NotSaved)?;
-        let result = session_log_commit::commit_group(scope, members, at_ms).await;
-        if let Err(error) = &result
-            && error.store_error().trouble() == crate::SessionLogTrouble::Full
-            && let Err(reconnect) = self.connection.after_full().await
-        {
-            return Err(match error {
-                SessionLogGroupError::NotSaved(_) => SessionLogGroupError::NotSaved(reconnect),
-                SessionLogGroupError::Uncertain(_) => SessionLogGroupError::Uncertain(reconnect),
-            });
-        }
-        result
+        session_log_commit::commit_group(scope, members, at_ms).await
     }
 
     /// Closes every open turn, item and approval wait, one history per forced save.

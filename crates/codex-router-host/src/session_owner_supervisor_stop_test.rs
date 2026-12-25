@@ -55,11 +55,19 @@ impl RecordedTurn {
     }
 
     async fn queue_answer(&self, terminal: oneshot::Receiver<OwnedSettlement>) {
+        self.queue_answer_with(terminal, answer_item).await;
+    }
+
+    async fn queue_answer_with(
+        &self,
+        terminal: oneshot::Receiver<OwnedSettlement>,
+        answer: impl Fn(&OwnerInput, usize) -> SessionLifecycleFact,
+    ) {
         let owner = self.session.owner();
         let incarnation = owner.snapshots().borrow().owner.incarnation;
         let events = self.session.script.run_events(incarnation).unwrap();
         for index in 0..self.items {
-            events.send(answer_item(&self.input, index)).await.unwrap();
+            events.send(answer(&self.input, index)).await.unwrap();
         }
         mailbox_barrier(&owner, &self.input).await;
         self.session.script.finish_prompt(incarnation).unwrap();

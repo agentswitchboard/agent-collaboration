@@ -217,6 +217,7 @@ async fn exercise(episodes: &[Episode]) {
             SaveStatus {
                 unsaved: 0,
                 oldest_unsaved_ms: 0,
+                trouble: None,
                 lost
             }
         );
@@ -339,6 +340,7 @@ async fn exercise(episodes: &[Episode]) {
             SaveStatus {
                 unsaved: 0,
                 oldest_unsaved_ms: 0,
+                trouble: None,
                 lost
             }
         );

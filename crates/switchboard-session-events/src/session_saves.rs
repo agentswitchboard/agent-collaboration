@@ -129,11 +129,11 @@ impl SessionSaves {
     pub(crate) fn update<T>(&self, change: impl FnOnce(&mut SaveBook) -> T) -> T {
         let mut state = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
         self.report_age(&mut state);
-        let now = self.clock.monotonic_now();
-        let previous = state.book.status(now);
+        // Only a report needs to search the backlog for the oldest retry.
+        let had_unsaved = state.book.has_unsaved();
         let result = change(&mut state.book);
-        let after = state.book.status(now);
-        if previous.unsaved != 0 && after.unsaved == 0 {
+        if had_unsaved && !state.book.has_unsaved() {
+            let after = state.book.status(self.clock.monotonic_now());
             if after.lost != 0 && (state.reported || state.reported_losses != after.lost) {
                 state.reported_losses = after.lost;
                 tracing::warn!(target: "session_access",

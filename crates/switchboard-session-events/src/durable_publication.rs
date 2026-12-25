@@ -220,7 +220,11 @@ impl DurablePublisher {
                         .any(|fact| crate::owner_inbox::lasting_log_fact(fact).is_some()),
                 )
             });
-            let current = self.inbox.is_incarnation_current(stamp.incarnation);
+            let current = self.inbox.accepts_save_from(
+                stamp.incarnation,
+                registration.session(),
+                registration.hub().as_deref(),
+            );
             let ticket = self.stage_queue.enqueue_commit(QueuedCommitInput {
                 key,
                 current,

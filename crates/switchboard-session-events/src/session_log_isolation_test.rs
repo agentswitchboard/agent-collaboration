@@ -177,7 +177,8 @@ async fn writer_backlog_only_good_sessions_report_caught_up_and_their_records_ar
             SaveStatus {
                 unsaved: 1,
                 lost: 0,
-                oldest_unsaved_ms: 10_000
+                oldest_unsaved_ms: 10_000,
+                trouble: None,
             }
         );
     }
@@ -320,6 +321,7 @@ async fn ten_minutes_of_one_bad_row_only_blocks_its_session_until_the_retry_save
                 unsaved: 1,
                 lost: 0,
                 oldest_unsaved_ms: step * 5_000,
+                trouble: Some(RecordingBehindReason::Damaged),
             }
         );
         assert_eq!(publisher.admit_new_turn(), refusal);

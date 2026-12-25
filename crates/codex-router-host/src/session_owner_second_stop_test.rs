@@ -2,6 +2,120 @@
 use super::*;
 use router_clock::{ClockInstant, ManualClock, RuntimeClock};
 
+#[tokio::test(flavor = "current_thread")]
+async fn full_disk_stop_reports_the_cause_and_count_again_at_the_second_request() {
+    within_steps(
+        2_000_000,
+        "second stop on full disk",
+        stop_on_full_disk(false),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn full_disk_stop_saves_the_finished_answer_when_space_returns() {
+    within_steps(
+        2_000_000,
+        "space returns during stop",
+        stop_on_full_disk(true),
+    )
+    .await;
+}
+
+fn assert_full_backlog(lines: &mut StopLines, message: &str) {
+    let reports = stop_lines(lines);
+    let [(level, fields)] = reports.as_slice() else {
+        panic!("expected one full-disk report: {reports:?}");
+    };
+    assert_eq!(*level, tracing::Level::WARN);
+    assert!(
+        fields.contains(message)
+            && fields.contains(&format!("session_id={SCRIPTED_SESSION:?} "))
+            && fields.contains("waiting_publications=2 ")
+            && fields.contains("oldest_unsaved_ms=10000 ")
+            && fields.contains("reason=\"full\" "),
+        "{fields}"
+    );
+}
+
+async fn stop_on_full_disk(free_space: bool) {
+    use super::super::record_gap::full_probe::{large_answer, wait_for_pause};
+    use switchboard_session_payloads::{AssistantBody, ItemBody};
+
+    let (sender, mut lines) = mpsc::unbounded_channel();
+    let _subscriber =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(RecordEvents(sender)));
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let fixture = StoreFixture::new(clock.clone()).await;
+    let (log, gate) = writer_gate::open_gated_writer(&fixture).await;
+    let (turn, terminal) = RecordedTurn::start(fixture, &log, 1).await;
+    let owner = turn.session.owner();
+    let board = ProviderIdentity::session_to_board(&turn.session.target).unwrap();
+    let key = switchboard_session_events::session_log_key(&board);
+    let text = "x".repeat(64 * 1024);
+    let _page_limit = held_by_test(());
+    log.cap_file_pages_for_test(1).await.unwrap();
+    turn.queue_answer_with(terminal, |input, _| large_answer(input, &text))
+        .await;
+    wait_for_pause(&clock, &log, &key, Some(50)).await;
+    assert_eq!(
+        log.recording_health(&key),
+        RecordingHealth::Behind(RecordingBehindReason::Full)
+    );
+    assert_eq!(owner.save_status_for_test().unsaved, 2);
+
+    let door = &turn.session.door;
+    door.finish_agent_work().await;
+    let stop_now = CancellationToken::new();
+    let mut stop = Box::pin(door.finish_saves(&stop_now));
+    assert!(futures_util::poll!(&mut stop).is_pending());
+    clock.advance(Duration::from_secs(10)).unwrap();
+    wait_for_pause(&clock, &log, &key, Some(100)).await;
+    assert!(futures_util::poll!(&mut stop).is_pending());
+    assert_full_backlog(&mut lines, WAITING);
+    let before = log.durable_cut(&key, 0).await.unwrap().unwrap();
+    assert_eq!(before.events.len(), 1);
+    assert_saved_items(&before, &turn.input, 0);
+
+    if free_space {
+        log.cap_file_pages_for_test(u32::MAX).await.unwrap();
+        clock.advance(Duration::from_millis(100)).unwrap();
+    } else {
+        stop_now.cancel();
+    }
+    stop.await;
+    gate.finish().await;
+    let cut = log.durable_cut(&key, 0).await.unwrap().unwrap();
+    let status = owner.save_status_for_test();
+    if !free_space {
+        assert_full_backlog(&mut lines, LOST);
+        assert_eq!((status.unsaved, status.lost), (0, 2));
+        assert_eq!(cut.events, before.events);
+        return;
+    }
+    assert_eq!(status, Default::default());
+    let reports = stop_lines(&mut lines);
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].0, tracing::Level::INFO);
+    assert!(reports[0].1.contains(SAVED));
+    let [start, answer, end] = cut.events.as_slice() else {
+        panic!("the full turn must be saved exactly once");
+    };
+    assert_eq!(start, &before.events[0]);
+    let id = turn.input.turn.0.to_string();
+    assert!(
+        matches!(&answer.record.payload, SessionLogEventPayload::ItemFinished { item }
+        if item.turn.as_ref().is_some_and(|turn_id| turn_id.as_str() == id)
+            && matches!(&item.body, ItemBody::Assistant { body: AssistantBody::Message { text: saved }, .. }
+                if saved.text() == text))
+    );
+    assert!(
+        matches!(&end.record.payload, SessionLogEventPayload::TurnEnded {
+        turn_id, outcome: switchboard_session_log::TurnEndOutcome::Ended
+    } if turn_id.as_str() == id)
+    );
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Block {
     History,

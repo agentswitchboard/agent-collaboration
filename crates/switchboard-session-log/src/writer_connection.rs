@@ -1,4 +1,4 @@
-//! UW-22. Keep the writer exclusive even if SQLite has rolled a group back
+//! UW-22. Keep the writer exclusive even if SQLite has rolled a transaction back
 //! automatically and SQLx still reports an open transaction.
 use crate::{SessionLogStoreError, schema};
 use sqlx::{Connection, SqliteConnection};
@@ -21,9 +21,26 @@ impl WriterConnection {
         })
     }
 
-    /// Only an automatic rollback on a full disk can put the store into
-    /// reconnect mode. Never create a missing file or run migrations here.
+    /// Callers borrow the writer only between transactions. A dropped transaction
+    /// can still have a rollback queued on SQLx's worker.
     pub(crate) async fn get(&mut self) -> Result<&mut SqliteConnection, SessionLogStoreError> {
+        if let Some(connection) = self.open.as_mut()
+            && connection.is_in_transaction()
+        {
+            connection
+                .ping()
+                .await
+                .map_err(SessionLogStoreError::from_sqlx)?;
+            // If SQLite rolled back first, SQLx's queued rollback cannot clear its depth.
+            if connection.is_in_transaction()
+                && let Some(stale) = self.open.take()
+            {
+                stale
+                    .close()
+                    .await
+                    .map_err(SessionLogStoreError::from_sqlx)?;
+            }
+        }
         if let Some(ref mut connection) = self.open {
             return Ok(connection);
         }
@@ -37,28 +54,6 @@ impl WriterConnection {
             connection
         };
         Ok(self.open.insert(connection))
-    }
-
-    /// Synchronize with the rollback queued by Transaction::drop. A normal
-    /// rollback has cleared SQLx's depth by the time the ping returns.
-    pub(crate) async fn after_full(&mut self) -> Result<(), SessionLogStoreError> {
-        let Some(connection) = self.open.as_mut() else {
-            return Ok(());
-        };
-        connection
-            .ping()
-            .await
-            .map_err(SessionLogStoreError::from_sqlx)?;
-        if connection.is_in_transaction()
-            && let Some(stale) = self.open.take()
-        {
-            stale
-                .close()
-                .await
-                .map_err(SessionLogStoreError::from_sqlx)?;
-            self.get().await?;
-        }
-        Ok(())
     }
 
     #[cfg(feature = "test-support")]

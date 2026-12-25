@@ -117,6 +117,7 @@ fn session_access_events_have_only_the_contract_fields_and_levels() {
         unsaved: 2,
         lost: 1,
         oldest_unsaved_ms: 10_000,
+        trouble: None,
     };
     waiting_for_records(&session, backlog);
     capture.assert_line(
@@ -125,6 +126,7 @@ fn session_access_events_have_only_the_contract_fields_and_levels() {
         &[
             ("waiting_publications", "2"),
             ("oldest_unsaved_ms", "10000"),
+            ("reason", "\"notSavedYet\""),
         ],
     );
     stopped_with_unsaved_records(session.clone(), backlog);
@@ -135,6 +137,7 @@ fn session_access_events_have_only_the_contract_fields_and_levels() {
             ("waiting_publications", "2"),
             ("refused_publications", "1"),
             ("oldest_unsaved_ms", "10000"),
+            ("reason", "\"notSavedYet\""),
         ],
     );
     saved_waiting_records(session);

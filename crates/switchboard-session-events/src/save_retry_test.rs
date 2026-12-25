@@ -248,7 +248,8 @@ async fn assert_retrying(
             SaveStatus {
                 unsaved: 3,
                 lost: 0,
-                oldest_unsaved_ms: age_ms
+                oldest_unsaved_ms: age_ms,
+                trouble: Some(reason),
             }
         );
         let cut = writer.durable_cut(key, 0).await.unwrap().unwrap();
@@ -357,6 +358,7 @@ async fn retry_after_trouble(after: AfterTrouble) {
                     unsaved: 0,
                     lost: 3,
                     oldest_unsaved_ms: 0,
+                    trouble: None,
                 }
             );
             let cut = writer

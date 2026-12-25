@@ -23,6 +23,7 @@ struct Fixture {
     inbox: HubSessionInbox,
     session: SessionRef,
     incarnation: Uuid,
+    inbox_task: tokio::task::JoinHandle<()>,
     writer_task: tokio::task::JoinHandle<()>,
     writer_stop: CancellationToken,
     _stop: tokio_util::sync::DropGuard,
@@ -72,7 +73,7 @@ async fn fixture(capacity: usize) -> Fixture {
     inbox
         .install_incarnation(None, incarnation)
         .expect("install owner");
-    tokio::spawn(task.expect("inbox worker").run(stop.clone()));
+    let inbox_task = tokio::spawn(task.expect("inbox worker").run(stop.clone()));
     Fixture {
         _root: root,
         hub,
@@ -80,6 +81,7 @@ async fn fixture(capacity: usize) -> Fixture {
         inbox,
         session,
         incarnation,
+        inbox_task,
         writer_task,
         writer_stop,
         _stop: stop.drop_guard(),
@@ -196,6 +198,126 @@ async fn save_without_offer(
 
 fn turn(id: &str) -> switchboard_session_payloads::TurnId {
     id.parse().expect("turn id")
+}
+
+async fn end_inbox_worker(fixture: &mut Fixture) {
+    fixture.inbox_task.abort();
+    assert!((&mut fixture.inbox_task).await.unwrap_err().is_cancelled());
+    assert_eq!(
+        fixture.inbox.applied_state(fixture.incarnation),
+        InboxAppliedState::Closed
+    );
+    assert!(!fixture.writer_task.is_finished());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn save_intake_keeps_the_current_owners_record_after_the_inbox_worker_ends() {
+    let mut fixture = fixture(8).await;
+    let publisher = publisher(&fixture);
+    assert_eq!(
+        publisher
+            .publish_rebase(stamp(&fixture, 1), baseline())
+            .await,
+        DurablePublicationOutcome::Shown
+    );
+    end_inbox_worker(&mut fixture).await;
+
+    let outcome = publisher
+        .publish_commit(stamp(&fixture, 2), vec![started("turn-1")], 0)
+        .await;
+    assert_eq!(outcome, DurablePublicationOutcome::NotShown);
+    assert!(durable_numbers(&fixture).await.is_empty());
+    assert_eq!(
+        saved_numbers(&fixture).await,
+        1,
+        "a closed inbox lost the save"
+    );
+    let cut = fixture
+        .writer
+        .durable_cut(&log_key(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cut.events.len(), 1);
+    assert_eq!(
+        cut.events[0].record.payload,
+        SessionLogEventPayload::TurnStarted {
+            turn_id: turn("turn-1")
+        }
+    );
+    assert_eq!(publisher.saves().status(), Default::default());
+    within_steps("saved without a reader", publisher.saves().settled()).await;
+}
+
+struct RefusalWarnings(tokio::sync::mpsc::UnboundedSender<(String, String)>);
+
+impl tracing::Subscriber for RefusalWarnings {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == "session_access" && *metadata.level() == tracing::Level::WARN
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut message = String::new();
+        let mut session = String::new();
+        let mut reason = String::new();
+        event.record(
+            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| match field.name() {
+                "message" => message = format!("{value:?}"),
+                "session_id" => session = format!("{value:?}"),
+                "reason" => reason = format!("{value:?}"),
+                _ => {}
+            },
+        );
+        if message == "session record batch refused" {
+            self.0.send((session, reason)).unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn save_intake_rejects_a_replaced_owners_first_offer_on_the_same_or_reopened_inbox() {
+    for reopen in [false, true] {
+        let mut fixture = fixture(8).await;
+        let publisher = publisher(&fixture);
+        let next = fixed_v7(4);
+        let _replacement_worker = if reopen {
+            end_inbox_worker(&mut fixture).await;
+            let (replacement, worker) = fixture
+                .hub
+                .owner_inbox(fixture.session.clone(), NonZeroUsize::MIN);
+            replacement.install_incarnation(None, next).unwrap();
+            Some(worker.expect("fresh inbox worker"))
+        } else {
+            fixture
+                .inbox
+                .install_incarnation(Some(fixture.incarnation), next)
+                .unwrap();
+            None
+        };
+        let (sender, mut warnings) = tokio::sync::mpsc::unbounded_channel();
+        let _capture = tracing::subscriber::set_default(RefusalWarnings(sender));
+        let outcome = publisher
+            .publish_commit(stamp(&fixture, 1), vec![started("stale")], 0)
+            .await;
+        assert_eq!(outcome, DurablePublicationOutcome::NotShown);
+        assert_eq!(saved_numbers(&fixture).await, 0);
+        let status = publisher.saves().status();
+        assert_eq!((status.unsaved, status.lost), (0, 1));
+        assert_eq!(
+            warnings.try_recv().unwrap(),
+            (
+                format!("{:?}", fixture.session.session_id.as_str()),
+                "\"supersededBeforeIntake\"".to_owned(),
+            )
+        );
+        assert!(warnings.try_recv().is_err());
+    }
 }
 
 #[tokio::test]

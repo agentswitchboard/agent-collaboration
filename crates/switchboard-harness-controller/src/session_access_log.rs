@@ -2,7 +2,7 @@
 
 use collaboration_protocol::SessionId;
 use provider_session_machines::session_owner::RouteRetirement;
-use switchboard_session_events::SaveStatus;
+use switchboard_session_events::{RecordingBehindReason, SaveStatus};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy, Debug)]
@@ -12,11 +12,25 @@ pub(crate) enum TaskFailure {
     Cancelled,
 }
 
+fn save_wait_reason(trouble: Option<RecordingBehindReason>) -> &'static str {
+    match trouble {
+        None => "notSavedYet",
+        Some(RecordingBehindReason::Recovering) => "recovering",
+        Some(RecordingBehindReason::Overdue) => "overdue",
+        Some(RecordingBehindReason::Busy) => "busy",
+        Some(RecordingBehindReason::Stalled) => "stalled",
+        Some(RecordingBehindReason::Full) => "full",
+        Some(RecordingBehindReason::Damaged) => "damaged",
+        Some(RecordingBehindReason::Unavailable) => "unavailable",
+    }
+}
+
 pub(crate) fn waiting_for_records(session: &SessionId, backlog: SaveStatus) {
     let session_id = String::from(session.clone());
     tracing::warn!(target: "session_access", session_id,
         waiting_publications = backlog.unsaved,
         oldest_unsaved_ms = backlog.oldest_unsaved_ms,
+        reason = save_wait_reason(backlog.trouble),
         "session stop waits for unsaved records");
 }
 
@@ -33,10 +47,12 @@ pub(crate) fn stopped_with_unsaved_records(
         unsaved: waiting_publications,
         oldest_unsaved_ms,
         lost: refused_publications,
+        trouble,
     }: SaveStatus,
 ) {
     let session_id = String::from(session);
-    tracing::warn!(target: "session_access", session_id, waiting_publications, refused_publications, oldest_unsaved_ms, "session stopped with unsaved records");
+    tracing::warn!(target: "session_access", session_id, waiting_publications, refused_publications,
+        oldest_unsaved_ms, reason = save_wait_reason(trouble), "session stopped with unsaved records");
 }
 
 pub(crate) fn task_replaced(

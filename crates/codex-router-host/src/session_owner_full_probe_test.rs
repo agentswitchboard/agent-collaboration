@@ -58,7 +58,7 @@ async fn full_receipt(log: &SessionLogWriter, key: &SessionLogKey, request: &str
 }
 
 // Keep the ordinary one-flush draft/finish pair, but force the page limit.
-fn large_answer(input: &OwnerInput, text: &str) -> SessionLifecycleFact {
+pub(in super::super) fn large_answer(input: &OwnerInput, text: &str) -> SessionLifecycleFact {
     use provider_session_machines::harness_lifecycle::SessionObservation;
     use session_event_model::{DraftItemBody, TypedItemFact};
     let mut answer = answer_item(input, 0);
@@ -74,7 +74,7 @@ fn large_answer(input: &OwnerInput, text: &str) -> SessionLifecycleFact {
     answer
 }
 
-async fn wait_for_pause(
+pub(in super::super) async fn wait_for_pause(
     clock: &ManualClock,
     log: &SessionLogWriter,
     key: &SessionLogKey,
