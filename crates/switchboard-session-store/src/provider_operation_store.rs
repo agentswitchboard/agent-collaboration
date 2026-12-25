@@ -9,13 +9,13 @@ use collaboration_protocol::{
     ProviderOperationKind, ProviderOperationStage, ProviderReconciliationState, SessionRef,
 };
 use serde::{Serialize, de::DeserializeOwned};
-use sqlx::{
-    Connection, Row, SqliteConnection,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
-};
+use sqlx::{Connection, SqliteConnection};
 use std::{
     path::{Path, PathBuf},
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use switchboard_session_store_contracts::{
     ProviderOperationAdmission, ProviderOperationAdmissionResult, ProviderOperationRecord,
@@ -23,34 +23,18 @@ use switchboard_session_store_contracts::{
 };
 
 use sqlite_storage_maintenance::{
-    CommitSignal, SignaledTransaction, TransactionStart, configure_new_database_options,
-    incremental_vacuum_step, prepare_existing_database, sqlite_total_changes,
+    CommitSignal, SignaledTransaction, TransactionStart, incremental_vacuum_step,
+    sqlite_total_changes,
 };
 
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 const RETENTION_BATCH_LIMIT: i64 = 1_000;
 
 #[path = "provider_retention_cutoff.rs"]
 mod cutoff;
 use cutoff::first_retention_ms;
 pub use cutoff::{PROVIDER_OPERATION_RETENTION_MONTHS, provider_operation_retention_cutoff_ms};
-const EXPECTED_COLUMNS: [&str; 15] = [
-    "operation_id",
-    "operation_kind",
-    "binding_json",
-    "target_service_id",
-    "target_endpoint_id",
-    "target_session_id",
-    "stage",
-    "effect",
-    "reconciliation_state",
-    "admitted_at_ms",
-    "dispatched_at_ms",
-    "terminal_at_ms",
-    "updated_at_ms",
-    "terminal_stop_reason",
-    "antigravity_account_id",
-];
+#[path = "provider_store_schema.rs"]
+mod schema;
 
 #[path = "provider_uncertain_operations.rs"]
 mod uncertain_operations;
@@ -59,6 +43,9 @@ pub struct ProviderOperationStore {
     pub(crate) connection: SqliteConnection,
     pub(crate) database_path: PathBuf,
     commits: CommitSignal,
+    session_row_writes: Arc<AtomicU64>,
+    #[cfg(feature = "test-support")]
+    refuse_next_statement: bool,
     pub(crate) read_scope_changes: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
     pub(crate) registration_read_scope:
         Option<crate::provider_session_registration::RegistrationReadScope>,
@@ -97,8 +84,15 @@ where
         self,
         store: &mut ProviderOperationStore,
     ) -> Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error> {
+        #[cfg(feature = "test-support")]
+        let refuse = std::mem::take(&mut store.refuse_next_statement);
         let mut transaction = store.transaction(TransactionStart::Immediate).await?;
         let result = self.execute(&mut *transaction).await?;
+        #[cfg(feature = "test-support")]
+        if refuse {
+            transaction.commit_if(|| false).await?;
+            return Err(sqlx::Error::Protocol("fixture refused commit".to_owned()));
+        }
         transaction.commit().await?;
         Ok(result)
     }
@@ -124,51 +118,27 @@ struct StoredProviderOperationRow {
 
 impl ProviderOperationStore {
     pub async fn open(path: &Path) -> Result<Self, ProviderOperationStoreError> {
-        let options = configure_new_database_options(
-            SqliteConnectOptions::new()
-                .filename(path)
-                .create_if_missing(true)
-                .foreign_keys(true)
-                .journal_mode(SqliteJournalMode::Wal)
-                .synchronous(SqliteSynchronous::Full)
-                .busy_timeout(Duration::from_secs(1)),
-            path,
-        )?;
-        let mut connection = SqliteConnection::connect_with(&options).await?;
-        prepare_existing_database(&mut connection, path).await?;
-        let had_legacy_secret_column = sqlx::query_scalar::<_, i64>(
-            "SELECT 1 FROM pragma_table_info('provider_session_records')
-             WHERE name = 'central_secret_sealed'
-             LIMIT 1",
-        )
-        .fetch_optional(&mut connection)
-        .await?
-        .is_some();
-        let scrub_pending_before: i64 = sqlx::query_scalar("PRAGMA user_version")
-            .fetch_one(&mut connection)
-            .await?;
-        if had_legacy_secret_column {
-            sqlx::query("PRAGMA secure_delete = ON")
-                .execute(&mut connection)
-                .await?;
-            switchboard_credentials_store::rescue_legacy_provider_secrets_from_path(path).await?;
-        }
-        let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-        MIGRATOR.run_direct(None, &mut *transaction, false).await?;
-        if had_legacy_secret_column {
-            sqlx::query("PRAGMA user_version = 1")
-                .execute(&mut *transaction)
-                .await?;
-        }
-        transaction.commit().await?;
-        if had_legacy_secret_column || scrub_pending_before == 1 {
-            scrub_dropped_credential_pages(&mut connection).await?;
-        }
-        validate_schema(&mut connection).await?;
+        let mut connection = schema::open_migrated_connection(path).await?;
+
+        // Only a filter for commit notifications. Rolled-back writes can cost one
+        // extra read. Every new session writer connection must hook this same counter.
+        let session_row_writes = Arc::new(AtomicU64::new(0));
+        let writes = Arc::clone(&session_row_writes);
+        connection
+            .lock_handle()
+            .await?
+            .set_update_hook(move |update| {
+                if update.table == "provider_session_records" {
+                    writes.fetch_add(1, Ordering::Relaxed);
+                }
+            });
         Ok(Self {
             connection,
             database_path: path.to_owned(),
             commits: CommitSignal::new(),
+            session_row_writes,
+            #[cfg(feature = "test-support")]
+            refuse_next_statement: false,
             read_scope_changes: std::sync::Arc::new(tokio::sync::watch::channel(0).0),
             registration_read_scope: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -202,6 +172,16 @@ impl ProviderOperationStore {
     #[must_use]
     pub fn subscribe_commits(&self) -> tokio::sync::watch::Receiver<u64> {
         self.commits.subscribe()
+    }
+
+    #[must_use]
+    pub fn session_row_writes(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.session_row_writes)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn refuse_next_statement_commit_for_test(&mut self) {
+        self.refuse_next_statement = true;
     }
 
     /// Releases one bounded batch of free pages after provider-operation retention.
@@ -501,33 +481,6 @@ pub(crate) fn encode_enum<T: Serialize>(value: T) -> Result<String, ProviderOper
         .ok_or(ProviderOperationStoreError::InvalidRecord)
 }
 
-async fn scrub_dropped_credential_pages(
-    connection: &mut SqliteConnection,
-) -> Result<(), sqlx::Error> {
-    verify_wal_checkpoint_truncate(connection).await?;
-    sqlx::query("VACUUM").execute(&mut *connection).await?;
-    verify_wal_checkpoint_truncate(connection).await?;
-    sqlx::query("PRAGMA user_version = 0")
-        .execute(&mut *connection)
-        .await?;
-    Ok(())
-}
-
-async fn verify_wal_checkpoint_truncate(
-    connection: &mut SqliteConnection,
-) -> Result<(), sqlx::Error> {
-    let (busy, log, checkpointed): (i64, i64, i64) =
-        sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
-            .fetch_one(&mut *connection)
-            .await?;
-    if busy != 0 || log != checkpointed {
-        return Err(sqlx::Error::Protocol(format!(
-            "legacy credential WAL checkpoint did not complete (busy={busy}, log={log}, checkpointed={checkpointed})"
-        )));
-    }
-    Ok(())
-}
-
 fn decode_enum<T: DeserializeOwned>(value: String) -> Result<T, ProviderOperationStoreError> {
     serde_json::from_value(serde_json::Value::String(value))
         .map_err(|_| ProviderOperationStoreError::InvalidRecord)
@@ -581,24 +534,6 @@ fn validate_record(record: &ProviderOperationRecord) -> Result<(), ProviderOpera
             && record.effect == ProviderOperationEffect::Applied
     });
     if timestamps_valid && state_valid && outcome_valid {
-        Ok(())
-    } else {
-        Err(ProviderOperationStoreError::InvalidRecord)
-    }
-}
-
-async fn validate_schema(
-    connection: &mut SqliteConnection,
-) -> Result<(), ProviderOperationStoreError> {
-    // SQLite PRAGMA metadata has no stable SQLx compile-time column mapping;
-    // every state-changing and state-reading provider query is checked above.
-    let columns = sqlx::query("PRAGMA table_info(provider_operations)")
-        .fetch_all(connection)
-        .await?
-        .into_iter()
-        .map(|row| row.try_get::<String, _>("name"))
-        .collect::<Result<Vec<_>, _>>()?;
-    if columns.iter().map(String::as_str).eq(EXPECTED_COLUMNS) {
         Ok(())
     } else {
         Err(ProviderOperationStoreError::InvalidRecord)

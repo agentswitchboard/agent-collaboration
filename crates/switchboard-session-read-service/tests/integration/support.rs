@@ -138,11 +138,12 @@ impl ReadSessionDirectory for MapDirectory {
     ) -> DirectoryLookup<'_, switchboard_session_read_service::BindingChanges> {
         Box::pin(async {
             let signals = self.signals.get()?;
-            Some(switchboard_session_read_service::BindingChanges {
-                sessions: signals.sessions.subscribe(),
-                credentials: signals.credentials.subscribe(),
-                read_scope: signals.read_scope.subscribe(),
-            })
+            Some(switchboard_session_read_service::BindingChanges::new(
+                signals.sessions.subscribe(),
+                signals.credentials.subscribe(),
+                signals.read_scope.subscribe(),
+                Arc::default(),
+            ))
         })
     }
 
