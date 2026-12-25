@@ -34,6 +34,27 @@ impl NoticeHost for Fixture {
         };
         position.get()
     }
+    async fn post_observing_first_page(
+        &self,
+        thread: &m::ThreadId,
+        request: u32,
+        check: impl AsyncFnOnce(),
+    ) -> u64 {
+        let runtime = engine::runtime(self).await;
+        let mut held = runtime
+            .runtime()
+            .pause_points()
+            .hold(&self.workspace, PausePoint::AfterDrainCommit);
+        let posting = self.post(thread, request);
+        tokio::pin!(posting);
+        tokio::select! {
+            _ = &mut posting => panic!("post returned without committing the first page"),
+            () = held.until_held() => {}
+        }
+        check().await;
+        held.release();
+        posting.await
+    }
     async fn rows(&self, sql: &'static str, args: Vec<SqlValue>) -> Vec<Vec<SqlValue>> {
         engine::rows(&engine::runtime(self).await, sql, args).await
     }
@@ -87,6 +108,15 @@ impl NoticeHost for Fixture {
     }
     async fn alarm(&self) -> Option<i64> {
         engine::alarm_ms(&engine::runtime(self).await)
+    }
+    async fn advance_idle_to(&self, at: m::Timestamp) {
+        let runtime = engine::runtime(self).await;
+        let before = runtime.runtime().alarm_completion_count();
+        self.advance_to(runtime_primitives::SyncTime::from_unix_millis(
+            at.timestamp_millis(),
+        ))
+        .await;
+        assert_eq!(runtime.runtime().alarm_completion_count(), before);
     }
     async fn dispatch(&self, at: m::Timestamp) {
         let runtime = engine::runtime(self).await;
@@ -174,6 +204,28 @@ async fn same_backlog_with_epoch_cutoff() {
     runtime.runtime().test_faults().set_notice_cutoff(epoch);
     scenario::idle_hour(&f, true).await.unwrap();
     f.host.close().await;
+}
+
+#[tokio::test]
+async fn an_ordinary_post_restarts_a_waiting_workspace_without_a_timer_entry() {
+    let capture = engine::EngineObservations::default();
+    let _guard = capture.install();
+    let f = Fixture::new().await;
+    scenario::waiting_without_timer(&f).await.unwrap();
+    f.host.close().await;
+
+    let warnings = capture.notice_warnings();
+    assert_eq!(warnings.len(), scenario::WAITING_PAGE_SKIPS.len());
+    for (warning, (expired, unresolved)) in warnings.iter().zip(scenario::WAITING_PAGE_SKIPS) {
+        assert_eq!(warning["level"], "WARN");
+        assert_eq!(
+            warning["fields"],
+            serde_json::json!({
+                "message": "workspace notice skips", "workspace": f.workspace.to_string(),
+                "unresolved": unresolved, "unreadable": 0, "expired": expired
+            })
+        );
+    }
 }
 
 #[tokio::test]

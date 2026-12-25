@@ -5,7 +5,7 @@ use chrono::Duration;
 use workspace_model::{ActorIdentityId, ThreadId, Timestamp, WorkspaceId};
 
 mod backlog;
-pub use backlog::{idle_hour, retired_workspace};
+pub use backlog::{WAITING_PAGE_SKIPS, idle_hour, retired_workspace, waiting_without_timer};
 
 #[expect(
     async_fn_in_trait,
@@ -17,6 +17,12 @@ pub trait NoticeHost {
     async fn thread_pair(&self) -> (ThreadId, ThreadId);
     async fn bind(&self, name: &str) -> ActorIdentityId;
     async fn post(&self, thread: &ThreadId, request: u32) -> u64;
+    async fn post_observing_first_page(
+        &self,
+        thread: &ThreadId,
+        request: u32,
+        check: impl AsyncFnOnce(),
+    ) -> u64;
     async fn rows(&self, sql: &'static str, args: Vec<SqlValue>) -> Vec<Vec<SqlValue>>;
     async fn central(&self, sql: &'static str, args: Vec<SqlValue>);
     async fn workspace_write(&self, sql: &'static str, args: Vec<SqlValue>, expected: u64);
@@ -25,6 +31,7 @@ pub trait NoticeHost {
     async fn fire(&self, at: Timestamp);
     async fn rearm(&self, at: Timestamp);
     async fn alarm(&self) -> Option<i64>;
+    async fn advance_idle_to(&self, at: Timestamp);
     async fn dispatch(&self, at: Timestamp);
     async fn counters(&self) -> (u64, u64, u64);
 }
