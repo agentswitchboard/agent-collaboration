@@ -331,6 +331,15 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 filter = "package(=codex-router-host) & binary(=integration) & test(/^joined_remote_create_stack::interactive_admission_cases::reconciliation::/)"
 slow-timeout = { period = "30s", terminate-after = 2 }
 
+# Bound waits for committed handoffs without shortening unrelated custody tests.
+[[profile.default.overrides]]
+filter = "package(=switchboard-message-custody) & binary(=integration) & test(/^(board_notice_|direct_message_)/)"
+slow-timeout = { period = "30s", terminate-after = 2 }
+
+[[profile.ci.overrides]]
+filter = "package(=switchboard-message-custody) & binary(=integration) & test(/^(board_notice_|direct_message_)/)"
+slow-timeout = { period = "30s", terminate-after = 2 }
+
 # Only the Worker CI step relaxes the broad Worker serial reservation, using
 # reviewed isolation: per-child mkdtemp state and port 0 (workerd-storage.ts:199),
 # per-fixture plans/JWKS listeners, and read-only bundles built before the suite.
