@@ -21,17 +21,16 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         // Only timers use look-ahead. A future window or drain cannot by itself
         // cause a pass. Approval deadlines also observe the durable time floor.
         if earliest <= horizon.timestamp_millis() {
-            let timers = [
-                DueListKind::Wakes,
-                DueListKind::Schedules,
-                #[cfg(feature = "test-support")]
-                DueListKind::Probes,
-            ]
-            .map(|kind| MachineKind(kind.machine_kind()));
+            let timers = [DueListKind::Wakes, DueListKind::Schedules]
+                .map(|kind| MachineKind(kind.machine_kind()));
             if FleetEngine::new(self)
                 .look_ahead_timer_is_runnable(&timers, now, horizon)
                 .await?
             {
+                return Ok(true);
+            }
+            #[cfg(feature = "test-support")]
+            if look_ahead_probe_is_runnable(store, now, horizon).await? {
                 return Ok(true);
             }
         }
@@ -43,6 +42,28 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             .map_err(|_| central_storage::StoreFailure::Unavailable)?;
         Ok(!store.read_timed_due_entries(query).await?.is_empty())
     }
+}
+
+/// The same question for the test fixture's own timers.
+#[cfg(feature = "test-support")]
+async fn look_ahead_probe_is_runnable(
+    store: &impl CentralStore,
+    now: EngineTime,
+    horizon: EngineTime,
+) -> Result<bool, central_storage::StoreFailure> {
+    use central_storage::{SafeInteger, SqlValue, Statement, StoreFailure};
+    let millis = |at: EngineTime| {
+        SafeInteger::new(at.timestamp_millis())
+            .map(SqlValue::Integer)
+            .map_err(|_| StoreFailure::Unavailable)
+    };
+    let found = store
+        .read(Statement {
+            sql: include_str!("../engine/queries/read_look_ahead_probe.sql"),
+            args: vec![millis(now)?, millis(horizon)?],
+        })
+        .await?;
+    Ok(!found.rows.is_empty())
 }
 
 pub(super) async fn approval_due_cutoff(

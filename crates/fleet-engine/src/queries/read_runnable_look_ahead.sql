@@ -13,12 +13,12 @@ AND EXISTS (
         SELECT d.work_kind, d.subject_key
         FROM engine_due_entries d INDEXED BY engine_due_entries_seek
         WHERE d.work_kind = k.value AND d.entry_role = 'item' AND d.effective_due_ms <= ?3
+            AND typeof(d.subject_key) = 'text'
         ORDER BY d.effective_due_ms, d.subject_key
         LIMIT ?4
     ) soon
     LEFT JOIN engine_due_attempt_controls a
         ON a.machine_kind = soon.work_kind AND a.subject_key = soon.subject_key
-    WHERE typeof(soon.subject_key) = 'text'
-        AND COALESCE(a.retired, 0) = 0 AND COALESCE(a.due_at_ms, 0) <= ?2
+    WHERE COALESCE(a.retired, 0) = 0 AND (a.due_at_ms IS NULL OR a.due_at_ms <= ?2)
 )
 LIMIT 1
