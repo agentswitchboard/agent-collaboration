@@ -28,7 +28,7 @@ fn reply(seconds: u64, outcome: Poll) -> Event {
     }
 }
 
-fn events() -> [Event; 9] {
+fn events() -> [Event; 10] {
     [
         start(1, 5, 60),
         start(60, 5, 60),
@@ -37,6 +37,7 @@ fn events() -> [Event; 9] {
         Event::Woke(at(60)),
         reply(7, Poll::Pending),
         reply(7, Poll::Approved),
+        reply(7, Poll::Denied),
         Event::SaveSettled(Ok(())),
         Event::SaveSettled(Err(FleetCredentialError::Changed)),
     ]
