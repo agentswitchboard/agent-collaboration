@@ -39,10 +39,14 @@ impl WriterGate {
     }
 }
 
+pub(super) type OnWritten = Box<dyn FnMut(&[u8]) + Send>;
+
 pub(super) struct HeldWriter<Writer> {
     pub(super) raw: Writer,
     pub(super) gate: WriterGate,
     pub(super) registration_preface: Option<RegistrationPreface>,
+    /// Told of the bytes each write put on the wire, at that write.
+    pub(super) on_written: OnWritten,
     pub(super) observer: Option<SocketObserver>,
 }
 
@@ -65,6 +69,7 @@ impl<Writer: AsyncWrite + Unpin> AsyncWrite for HeldWriter<Writer> {
         let Self {
             raw,
             registration_preface,
+            on_written,
             observer,
             ..
         } = self.as_mut().get_mut();
@@ -74,10 +79,12 @@ impl<Writer: AsyncWrite + Unpin> AsyncWrite for HeldWriter<Writer> {
             *registration_preface = None;
         }
         let result = Pin::new(raw).poll_write(context, bytes);
-        if let Poll::Ready(Ok(written)) = result
-            && let Some(observer) = observer
-        {
-            observer.observe(bytes.get(..written).unwrap());
+        if let Poll::Ready(Ok(written)) = result {
+            let written = bytes.get(..written).unwrap();
+            on_written(written);
+            if let Some(observer) = observer {
+                observer.observe(written);
+            }
         }
         result
     }
