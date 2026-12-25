@@ -1,8 +1,6 @@
 # Rule proposals
 
-Ideas of agents for the rules of this repository. **Nothing here is a rule.** The owner accepts, changes or rejects each one; only then it moves into its file, in a pull request that names his answer. An agent never writes its own reading as the owner's words.
-
-**How to add one:** what the rule would say, the owner's words it comes from (or "none"), what the agent adds, why, and who proposes it. One row, plain words.
+Ideas of agents. **Nothing here is a rule.** Only the owner decides on them. Kept by the Initiative Lead.
 
 **State:** open, accepted, changed, rejected.
 

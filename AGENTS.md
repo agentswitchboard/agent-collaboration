@@ -237,13 +237,8 @@ live, on the Mac and in Central.
   When signing cannot happen (no certificate in the login keychain, a locked
   keychain) the runner refuses to run the executable on a developer Mac;
   only GitHub Actions runs it linker-signed.
-- **"Deploy" means the whole process.** The owner, 25 December 2026: "when I say
-  deploy it means do the whole process". It covers every step of
-  [RELEASE.md](RELEASE.md), the restart of the production Router included.
-- **Rules come from the owner.** An agent's idea for a rule goes into
-  [docs/wip/rule-proposals.md](docs/wip/rule-proposals.md) and is not a rule
-  before the owner accepts it. The owner, 25 December 2026: "so you aren't
-  randomly doing extrapolated rash stuff".
+- The owner, 25 December 2026: "you can restart it. when I say deploy it means do
+  the whole process".
 
 ## Local Debug Boundaries
 

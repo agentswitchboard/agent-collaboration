@@ -23,7 +23,7 @@ Private cloud Workers follow their owning private repository's deployment proced
 
 ## 0. Authorization & Safety Boundaries
 
-1. **"Deploy" means the whole process.** The owner, 25 December 2026: "when I say deploy it means do the whole process", and of the production Router: "you can restart it". An owner order to deploy covers every step of this document, the restart of the production Router included. The gates of this document are unchanged.
+1. **Deploy.** The owner, 25 December 2026, of the production Router: "you can restart it. when I say deploy it means do the whole process".
 2. **Account isolation guard:** Before every Cloudflare API read or Wrangler command, verify the active token resolves to **exactly one** expected account (`accounts.length === 1 && accounts[0].name === "<expected-account>"` — staging vs production). Abort immediately on mismatch.
 3. **Secrets & private ops hygiene:** Real account IDs, Cloudflare tokens, private Wrangler configs, D1 IDs, and deployment receipts live strictly outside Git in owner-private `0700`/`0600` ops directories. Never commit credentials, vault paths, or personal runtime logs.
 4. **Write-only secret verification and eventual-consistency readback.**
@@ -296,7 +296,7 @@ satisfies a `draft` surface only where §3.4–§3.6 explicitly permit it.
 
 ## 4. Production Cloudflare Cutover (Covered By An Owner Order To Deploy, §0.1)
 
-Execute ONLY after a 100% PASS staging receipt (with any `draft` surface such as §3.5.3 explicitly reconciled via a written §3.7 Owner Waiver) and an owner order to deploy that covers the work ([§0.1](#0-authorization--safety-boundaries)). Record the exact target Workers and commit SHAs before starting.
+Execute ONLY after a 100% PASS staging receipt (with any `draft` surface such as §3.5.3 explicitly reconciled via a written §3.7 Owner Waiver) and an owner order to deploy ([§0.1](#0-authorization--safety-boundaries)).
 
 ### 4.1 Preflight & `before-full.json` (`0600`)
 
