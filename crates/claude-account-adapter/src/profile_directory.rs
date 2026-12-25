@@ -33,7 +33,7 @@ pub struct ClaudeProfileHome {
 
 #[derive(Debug, Clone)]
 pub struct ClaudeHomeManager {
-    pub(crate) locks: switchboard_credential_custody::ProfileLocks,
+    pub(crate) locks: switchboard_account_profile_lock::ProfileLocks,
     router_root: PathBuf,
     default_claude_home: PathBuf,
 }
@@ -46,8 +46,8 @@ impl ClaudeDirectoryLockGuard {
     pub(crate) fn into_save_guard(
         self,
         queue: tokio::sync::OwnedMutexGuard<()>,
-    ) -> switchboard_credential_custody::ProfileSaveGuard {
-        switchboard_credential_custody::ProfileSaveGuard::new(self._file, queue)
+    ) -> switchboard_account_profile_lock::ProfileSaveGuard {
+        switchboard_account_profile_lock::ProfileSaveGuard::new(self._file, queue)
     }
 }
 

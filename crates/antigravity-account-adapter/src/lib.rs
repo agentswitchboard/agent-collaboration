@@ -58,3 +58,20 @@ pub fn prepare_profile_home(
     AntigravityHomeManager::for_router_root(router_root, default_home)?
         .prepare_profile_home(profile)
 }
+
+/// Sync a managed Gemini home under its profile lock and return each workspace's result.
+pub async fn sync_profile_home(
+    router_root: &std::path::Path,
+    default_gemini_dir: std::path::PathBuf,
+    profile: &switchboard_account_contracts::AccountProfile,
+    end: switchboard_account_contracts::WaitEnd,
+    clock: &dyn AntigravityClock,
+) -> Result<
+    switchboard_credential_custody::skill_projection::WorkspaceResults,
+    AntigravityAdapterError,
+> {
+    let sync = AntigravityHomeManager::for_router_root(router_root, default_gemini_dir)?
+        .sync_profile_with_retry(profile, end, clock)
+        .await?;
+    Ok(sync.workspaces)
+}

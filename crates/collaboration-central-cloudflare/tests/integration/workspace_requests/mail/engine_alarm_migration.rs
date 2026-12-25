@@ -134,7 +134,7 @@ async fn open_notice_upgrade_preserves_the_window_and_its_retry() {
 
     let after = snapshot("upgradeOpenNoticeIndexes").await;
     let upgraded = after["ledger"]["rows"].as_array().unwrap();
-    assert_eq!(upgraded.len(), 39);
+    assert_eq!(upgraded.len(), 40);
     assert_eq!(&upgraded[..38], history);
     assert_eq!(after["open_notices"], before["open_notices"]);
     assert_eq!(after["alarm"], before["alarm"]);

@@ -24,7 +24,7 @@ impl HarnessDefaultHomes {
         report: impl Fn(&str) + Send + Sync + 'static,
         work: F,
     ) -> F::Output {
-        switchboard_credential_custody::ProfileLocks::with_wait_reporter(report, work).await
+        switchboard_account_profile_lock::ProfileLocks::with_wait_reporter(report, work).await
     }
 
     /// `~/.codex` pairs with `~/.claude` and `~/.gemini`.
@@ -71,27 +71,24 @@ impl HarnessDefaultHomes {
                     .workspaces
             }
             AccountHarnessKind::Claude => {
-                claude_account_adapter::ClaudeHomeManager::for_router_root(&root, self.claude)?
-                    .sync_profile_with_retry(
-                        profile,
-                        switchboard_account_contracts::WaitEnd::UntilFree,
-                        clock.as_ref(),
-                    )
-                    .await?
-                    .workspaces
+                claude_account_adapter::sync_profile_home(
+                    &root,
+                    self.claude,
+                    profile,
+                    switchboard_account_contracts::WaitEnd::UntilFree,
+                    clock.as_ref(),
+                )
+                .await?
             }
             AccountHarnessKind::Antigravity => {
-                antigravity_account_adapter::AntigravityHomeManager::for_router_root(
+                antigravity_account_adapter::sync_profile_home(
                     &root,
                     self.gemini,
-                )?
-                .sync_profile_with_retry(
                     profile,
                     switchboard_account_contracts::WaitEnd::UntilFree,
                     &crate::harness_accounts_antigravity_compose::RuntimeClockPort(clock),
                 )
                 .await?
-                .workspaces
             }
             AccountHarnessKind::Cursor | AccountHarnessKind::GrokBuild => {
                 return Err(AdapterPortError::NotSupported.into());

@@ -1,44 +1,10 @@
 use crate::{
     AccountStore, ProfileProjection,
+    records::ProjectionRow,
     rows::{changed, harness_tag},
 };
 use Error::Unavailable;
-use switchboard_account_contracts::{
-    AccountHarnessKind, AdapterPortError as Error, ProjectionReport, ProjectionState,
-};
-
-const STATES: [(ProjectionState, &str); 5] = [
-    (ProjectionState::Unprojected, "unprojected"),
-    (ProjectionState::Syncing, "syncing"),
-    (ProjectionState::Projected, "projected"),
-    (ProjectionState::DriftDetected, "drift_detected"),
-    (ProjectionState::Failed, "failed"),
-];
-
-impl ProfileProjection {
-    fn validate(&self) -> Result<(), Error> {
-        if self.updated_at_ms < 0
-            || self.report.revision == 0
-            || self.report.observed_digest.as_deref().is_some_and(|d| {
-                d.len() != 128
-                    || !d
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            })
-            || (self.report.state == ProjectionState::Projected
-                && self.report.observed_digest.is_none())
-            || self.error_code.as_deref().is_some_and(|code| {
-                !(1..=64).contains(&code.len())
-                    || !code
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-            })
-        {
-            return Err(Unavailable);
-        }
-        Ok(())
-    }
-}
+use switchboard_account_contracts::{AccountHarnessKind, AdapterPortError as Error};
 
 impl AccountStore {
     pub async fn upsert_projection(&self, row: &ProfileProjection) -> Result<(), Error> {
@@ -47,11 +13,7 @@ impl AccountStore {
         let profile = String::from(row.profile_id);
         let workspace = row.workspace_id.as_str();
         let revision = i64::try_from(row.report.revision).map_err(|_| Unavailable)?;
-        let state = STATES
-            .iter()
-            .find(|(s, _)| *s == row.report.state)
-            .map(|(_, s)| *s)
-            .ok_or(Unavailable)?;
+        let state = row.state_tag()?;
         let digest = row.report.observed_digest.as_deref();
         let code = row.error_code.as_deref();
         let now = row.updated_at_ms;
@@ -113,46 +75,5 @@ impl AccountStore {
             |row| &row.id,
             unreadable_ids,
         ))
-    }
-}
-
-struct ProjectionRow {
-    id: String,
-    profile_id: String,
-    workspace_id: String,
-    bundle_revision: i64,
-    state: String,
-    applied_digest: Option<String>,
-    error_code: Option<String>,
-    created_at: i64,
-    updated_at: i64,
-}
-
-impl TryFrom<ProjectionRow> for ProfileProjection {
-    type Error = Error;
-
-    fn try_from(r: ProjectionRow) -> Result<Self, Error> {
-        if r.created_at < 0 || r.updated_at < r.created_at {
-            return Err(Unavailable);
-        }
-        let state = STATES
-            .iter()
-            .find(|(_, s)| *s == r.state)
-            .map(|(s, _)| *s)
-            .ok_or(Unavailable)?;
-        let row = ProfileProjection {
-            id: r.id.try_into().map_err(|_| Unavailable)?,
-            profile_id: r.profile_id.try_into().map_err(|_| Unavailable)?,
-            workspace_id: r.workspace_id.parse().map_err(|_| Unavailable)?,
-            report: ProjectionReport {
-                state,
-                revision: r.bundle_revision.try_into().map_err(|_| Unavailable)?,
-                observed_digest: r.applied_digest,
-            },
-            error_code: r.error_code,
-            updated_at_ms: r.updated_at,
-        };
-        row.validate()?;
-        Ok(row)
     }
 }

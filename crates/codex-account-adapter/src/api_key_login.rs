@@ -71,7 +71,7 @@ impl CodexHomeManager {
         key: &str,
         clock: &dyn RuntimeClock,
         stop: impl Future<Output = ()>,
-    ) -> Result<switchboard_credential_custody::ProfileSaveGuard, Error> {
+    ) -> Result<switchboard_account_profile_lock::ProfileSaveGuard, Error> {
         if profile.auth_method != HarnessAuthMethod::ApiKey {
             return Err(Error::UnsupportedAuthMethod);
         }

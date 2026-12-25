@@ -24,6 +24,7 @@ members = [
     "crates/state-machine-core",
     "crates/switchboard-account-contracts",
     "crates/switchboard-account-machines",
+    "crates/switchboard-account-profile-lock",
     "crates/switchboard-credential-custody",
     "crates/switchboard-account-store",
     "crates/switchboard-account-controller",
@@ -153,6 +154,7 @@ claude-account-adapter = { path = "crates/claude-account-adapter", version = "0.
 antigravity-account-adapter = { path = "crates/antigravity-account-adapter", version = "0.1.254" }
 switchboard-account-contracts = { path = "crates/switchboard-account-contracts", version = "0.1.254" }
 switchboard-account-machines = { path = "crates/switchboard-account-machines", version = "0.1.254" }
+switchboard-account-profile-lock = { path = "crates/switchboard-account-profile-lock", version = "0.1.254" }
 switchboard-credential-custody = { path = "crates/switchboard-credential-custody", version = "0.1.254" }
 switchboard-account-store = { path = "crates/switchboard-account-store", version = "0.1.254" }
 switchboard-harness-account-link = { path = "crates/switchboard-harness-account-link", version = "0.1.254" }

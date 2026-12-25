@@ -80,7 +80,7 @@ impl AntigravityAccountAdapter<crate::NativeAntigravityCli> {
     pub async fn lock_verified_profile(
         &self,
         profile: &AccountProfile,
-    ) -> Result<switchboard_credential_custody::ProfileSaveGuard, Error> {
+    ) -> Result<switchboard_account_profile_lock::ProfileSaveGuard, Error> {
         let (file, queue) = self.lock_profile(profile).await?;
         Ok(file.into_save_guard(queue))
     }
@@ -201,7 +201,7 @@ where
             .homes
             .sync_profile_with_retry(
                 profile,
-                switchboard_credential_custody::ProfileLocks::probe_wait_end(),
+                switchboard_account_profile_lock::ProfileLocks::probe_wait_end(),
                 self.clock.as_ref(),
             )
             .await?

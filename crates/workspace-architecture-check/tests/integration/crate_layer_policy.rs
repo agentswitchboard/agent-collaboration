@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{controller_boundary_policy, session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 82] = [
+const LAYER_POLICY: [(&str, &[&str]); 83] = [
     (
         controller_boundary_policy::CONTROLLER,
         controller_boundary_policy::NORMAL,
@@ -14,6 +14,7 @@ const LAYER_POLICY: [(&str, &[&str]); 82] = [
     workspace_boundaries::ANTIGRAVITY_ACCOUNT_ADAPTER,
     workspace_boundaries::ACCOUNT_CONTRACTS,
     workspace_boundaries::ACCOUNT_MACHINES,
+    workspace_boundaries::ACCOUNT_PROFILE_LOCK,
     workspace_boundaries::ACCOUNT_STORE,
     workspace_boundaries::ACCOUNT_CONTROLLER,
     ("switchboard-local-peer-auth", &[]),
@@ -560,6 +561,7 @@ const LAYER_POLICY: [(&str, &[&str]); 82] = [
             "switchboard-account-contracts",
             "switchboard-account-controller",
             "switchboard-account-machines",
+            workspace_boundaries::ACCOUNT_PROFILE_LOCK.0,
             "switchboard-account-store",
             "switchboard-credential-custody",
             "switchboard-message-system",
@@ -576,6 +578,7 @@ const LAYER_POLICY: [(&str, &[&str]); 82] = [
             "switchboard-account-contracts",
             "switchboard-account-store",
             "switchboard-account-controller",
+            workspace_boundaries::ACCOUNT_PROFILE_LOCK.0,
             "codex-account-adapter",
             // The Host wires the Claude, Grok and Cursor adapters and composes their custody.
             "claude-account-adapter",

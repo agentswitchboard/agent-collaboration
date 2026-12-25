@@ -46,7 +46,7 @@ impl ProfileHomeSpec {
 
 #[derive(Clone)]
 pub struct CodexHomeManager {
-    pub(crate) locks: switchboard_credential_custody::ProfileLocks,
+    pub(crate) locks: switchboard_account_profile_lock::ProfileLocks,
     state_root: PathBuf,
     default_codex_home: PathBuf,
 }
@@ -241,7 +241,7 @@ impl CodexHomeManager {
         &self,
         profile: &AccountProfile,
         clock: &dyn router_clock::RuntimeClock,
-    ) -> Result<switchboard_credential_custody::ProfileSaveGuard, Error> {
+    ) -> Result<switchboard_account_profile_lock::ProfileSaveGuard, Error> {
         let spec = self.paths(profile)?;
         let (guard, queue) = self
             .locks
@@ -256,7 +256,7 @@ impl CodexHomeManager {
                 |delay| clock.sleep_for(delay),
             )
             .await?;
-        Ok(switchboard_credential_custody::ProfileSaveGuard::new(
+        Ok(switchboard_account_profile_lock::ProfileSaveGuard::new(
             guard._file,
             queue,
         ))

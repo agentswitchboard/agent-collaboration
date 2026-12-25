@@ -119,7 +119,7 @@ impl AccountAdapterRegistry for HostAccountAdapterRegistry {
         end: switchboard_account_contracts::WaitEnd,
         probe: F,
     ) -> impl Future<Output = F::Output> + Send {
-        switchboard_credential_custody::ProfileLocks::observe_contention(waiting, end, probe)
+        switchboard_account_profile_lock::ProfileLocks::observe_contention(waiting, end, probe)
     }
 
     async fn check_cached_dispatch(

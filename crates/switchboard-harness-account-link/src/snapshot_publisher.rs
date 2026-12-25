@@ -124,11 +124,11 @@ impl Service {
         sample: Result<MachineHarnessSnapshotWire, Failure>,
     ) -> Option<bool> {
         use PublishMachineHarnessSnapshotReply as Reply;
-        if let Some(retry) = publisher.pending.get(&kind) {
-            if retry.parked.is_some() || retry.at.is_some_and(|at| at > self.clock.monotonic_now())
-            {
-                return Some(false);
-            }
+        if let Some(retry) = publisher.pending.get(&kind)
+            && (retry.parked.is_some()
+                || retry.at.is_some_and(|at| at > self.clock.monotonic_now()))
+        {
+            return Some(false);
         }
         let Ok(mut snapshot) = sample else {
             self.retry_snapshot(link, publisher, kind)?;

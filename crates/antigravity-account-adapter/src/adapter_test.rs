@@ -220,7 +220,7 @@ async fn check_create_load_and_sync_resume_before_one_minute() {
                 epoch,
                 LaunchMode::RestorePinned { session }
             ),
-            switchboard_credential_custody::ProfileLocks::observe_contention(
+            switchboard_account_profile_lock::ProfileLocks::observe_contention(
                 std::sync::Arc::new(tokio::sync::Notify::new()),
                 switchboard_account_contracts::WaitEnd::OneMinute,
                 adapter.probe_auth(&account)

@@ -44,6 +44,7 @@ antigravity-account-adapter.workspace = true
 grok-account-adapter.workspace = true
 cursor-account-adapter.workspace = true
 switchboard-account-contracts.workspace = true
+switchboard-account-profile-lock.workspace = true
 switchboard-account-controller.workspace = true
 switchboard-harness-account-link.workspace = true
 switchboard-account-store.workspace = true

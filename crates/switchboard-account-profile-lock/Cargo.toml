@@ -1,0 +1,15 @@
+[package]
+name = "switchboard-account-profile-lock"
+autotests = false
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+switchboard-account-contracts.workspace = true
+tokio.workspace = true
+tracing.workspace = true

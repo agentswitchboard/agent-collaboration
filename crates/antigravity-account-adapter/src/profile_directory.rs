@@ -57,7 +57,7 @@ fn ensure_probe_link(link: &Path, target: &Path) -> Result<(), Error> {
 
 #[derive(Debug, Clone)]
 pub struct AntigravityHomeManager {
-    pub(crate) locks: switchboard_credential_custody::ProfileLocks,
+    pub(crate) locks: switchboard_account_profile_lock::ProfileLocks,
     pub(crate) router_root: PathBuf,
     pub(crate) default_gemini_dir: PathBuf,
 }
@@ -70,8 +70,8 @@ impl AntigravityDirectoryLockGuard {
     pub(crate) fn into_save_guard(
         self,
         queue: tokio::sync::OwnedMutexGuard<()>,
-    ) -> switchboard_credential_custody::ProfileSaveGuard {
-        switchboard_credential_custody::ProfileSaveGuard::new(self._file, queue)
+    ) -> switchboard_account_profile_lock::ProfileSaveGuard {
+        switchboard_account_profile_lock::ProfileSaveGuard::new(self._file, queue)
     }
 }
 

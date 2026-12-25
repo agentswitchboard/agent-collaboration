@@ -62,7 +62,7 @@ pub struct SignInResult {
     /// cancel it while another updater owns the profile.
     pub save_guard: BoxFuture<
         'static,
-        Result<Option<switchboard_credential_custody::ProfileSaveGuard>, Failure>,
+        Result<Option<switchboard_account_profile_lock::ProfileSaveGuard>, Failure>,
     >,
 }
 pub trait SignInSession: Send {

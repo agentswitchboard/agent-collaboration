@@ -64,7 +64,7 @@ impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
             .homes
             .sync_profile_with_retry(
                 profile,
-                switchboard_credential_custody::ProfileLocks::probe_wait_end(),
+                switchboard_account_profile_lock::ProfileLocks::probe_wait_end(),
                 self.clock.as_ref(),
             )
             .await?

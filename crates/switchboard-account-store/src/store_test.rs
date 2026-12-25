@@ -82,12 +82,17 @@ async fn reads_see_committed_state_while_the_writer_holds_an_uncommitted_change(
             .await
             .unwrap();
         assert_eq!(
-            store.list_profiles(row.harness).await.unwrap(),
-            [row.clone()]
+            store.list_profiles(row.harness).await.unwrap().as_slice(),
+            std::slice::from_ref(&row)
         );
         assert_eq!(
-            store.account_inventory(None).await.unwrap().profiles,
-            [row.clone()]
+            store
+                .account_inventory(None)
+                .await
+                .unwrap()
+                .profiles
+                .as_slice(),
+            std::slice::from_ref(&row)
         );
         assert_eq!(store.count_organization_accounts(None).await.unwrap(), 0);
         assert_eq!(store.load_profile(id).await.unwrap().as_ref(), Some(&row));

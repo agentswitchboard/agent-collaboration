@@ -19,6 +19,7 @@ serde_json.workspace = true
 sha2.workspace = true
 state-machine-core.workspace = true
 switchboard-account-contracts.workspace = true
+switchboard-account-profile-lock.workspace = true
 switchboard-account-machines.workspace = true
 switchboard-credential-custody.workspace = true
 thiserror.workspace = true

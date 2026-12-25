@@ -285,7 +285,7 @@ async fn check_wait_notice(label: &str, expected: &str) {
     let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let capture = lines.clone();
     let mut sync = Box::pin(
-        switchboard_credential_custody::ProfileLocks::with_wait_reporter(
+        switchboard_account_profile_lock::ProfileLocks::with_wait_reporter(
             move |line| capture.lock().unwrap().push(line.to_owned()),
             homes.sync_profile_with_retry(
                 &account,
