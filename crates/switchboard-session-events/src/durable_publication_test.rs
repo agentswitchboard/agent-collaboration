@@ -253,6 +253,95 @@ async fn an_applied_batch_whose_receipt_was_lost_settles_without_a_rewrite_or_a_
     assert_eq!(last_applied(&fixture), Some(2));
 }
 
+async fn within_steps<T>(stage: &str, work: impl std::future::Future<Output = T>) -> T {
+    tokio::select! {
+        biased;
+        result = work => result,
+        () = async {
+            for _ in 0..250_000 {
+                tokio::task::yield_now().await;
+            }
+        } => panic!("no result within 250000 scheduler steps: {stage}"),
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dropping_a_full_inbox_wakes_both_waiting_publishers_without_clock_advance() {
+    within_steps("full inbox drop", async {
+        let root = tempfile::tempdir().unwrap();
+        let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let writer = SessionLogWriter::open_running_for_test(
+            &root
+                .path()
+                .join(switchboard_session_log::SESSION_LOG_FILE_NAME),
+            clock.clone(),
+        )
+        .await
+        .unwrap();
+        let hub = Arc::new(
+            ProviderSessionEventHub::new(
+                clock.clone(),
+                Arc::new(crate::registration_scope_test::StubRegistrationScopeLookup),
+            )
+            .with_session_log(writer),
+        );
+        let session: SessionRef = serde_json::from_value(serde_json::json!({
+            "endpoint": {"serviceId": fixed_v7(1), "endpointId": "claude-local"},
+            "sessionId": fixed_v7(2),
+        }))
+        .unwrap();
+        let (inbox, worker) = hub.owner_inbox(session.clone(), NonZeroUsize::MIN);
+        let worker = worker.expect("new inbox worker");
+        let incarnation = fixed_v7(3);
+        inbox.install_incarnation(None, incarnation).unwrap();
+        let stamp = |sequence| HubPublicationStamp {
+            incarnation,
+            sequence,
+        };
+        let first = inbox
+            .try_offer(HubPublication::Commit {
+                stamp: stamp(1),
+                facts: vec![],
+                observed_at_seconds: 0,
+            })
+            .unwrap();
+
+        // Distinct publishers have independent offer chains. Spawn them so only
+        // their own wakes can resume a blocked offer.
+        let mut publishers = tokio::task::JoinSet::new();
+        for sequence in [2, 3] {
+            let publisher = DurablePublisher::for_hub_session(&hub, &session, inbox.clone());
+            publishers.spawn(publisher.publish_commit(stamp(sequence), vec![], 0));
+        }
+        let deadline =
+            router_clock::ClockInstant::ZERO.after(super::publish_context::FULL_INBOX_WAIT);
+        within_steps("two publishers waiting for inbox room", async {
+            while clock
+                .active_waits()
+                .iter()
+                .filter(|wait| wait.deadline == deadline && wait.first_polled_at.is_some())
+                .count()
+                != 2
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(publishers.try_join_next().is_none());
+        drop(worker);
+        assert!(matches!(
+            first.await,
+            Ok(Err(crate::owner_inbox::HubPublicationRefusal::Closed))
+        ));
+        for _ in 0..2 {
+            let outcome = publishers.join_next().await.unwrap().unwrap();
+            assert_eq!(outcome, DurablePublicationOutcome::Refused);
+        }
+        assert_eq!(clock.monotonic_now(), router_clock::ClockInstant::ZERO);
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batch_refused_by_a_full_inbox_waits_for_room_and_offers_the_same_batch_again() {
     let fixture = fixture(1).await;

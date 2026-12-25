@@ -304,6 +304,7 @@ impl ScriptedRestore {
                 switchboard_session_events::DurablePublisher::for_hub_session(&hub, &board, inbox),
                 fixture.clock.clone(),
                 tasks.clone(),
+                TaskTracker::new(),
             ),
             calls.clone(),
             Default::default(),

@@ -27,7 +27,7 @@ use switchboard_session_events::{
 use tokio_util::task::TaskTracker;
 
 /// Tracks actual outstanding work even after an owner deadline has expired.
-/// Only replacement diagnostics consume the count and age.
+/// Only replacement and shutdown diagnostics consume the count and age.
 #[derive(Clone, Default)]
 pub(crate) struct PendingPublications(Arc<Mutex<BTreeMap<BatchId, ClockInstant>>>);
 
@@ -64,6 +64,7 @@ pub struct SessionOwnerPublisher {
     publisher: DurablePublisher,
     clock: Arc<dyn RuntimeClock>,
     tasks: TaskTracker,
+    publications: TaskTracker,
 }
 
 impl SessionOwnerPublisher {
@@ -71,12 +72,14 @@ impl SessionOwnerPublisher {
         publisher: DurablePublisher,
         clock: Arc<dyn RuntimeClock>,
         tasks: TaskTracker,
+        publications: TaskTracker,
     ) -> Self {
         Self {
             pending: PendingPublications::default(),
             publisher,
             clock,
             tasks,
+            publications,
         }
     }
 
@@ -115,7 +118,7 @@ impl SessionOwnerPublisher {
         };
         let pending = self.pending.clone();
         pending.batches().insert(id, started);
-        self.tasks.spawn(async move {
+        self.tasks.spawn(self.publications.track_future(async move {
             let outcome = published.await;
             pending.batches().remove(&id);
             let result = match outcome {
@@ -127,7 +130,7 @@ impl SessionOwnerPublisher {
                 }
             };
             completion.send(OwnerEvent::Publication(result));
-        });
+        }));
         Ok(None)
     }
 }

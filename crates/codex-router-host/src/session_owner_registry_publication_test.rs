@@ -104,6 +104,7 @@ async fn a_refused_closed_batch_rebases_the_real_hub_without_another_owner_comma
             ),
             fixture.clock.clone(),
             publications.clone(),
+            TaskTracker::new(),
         ),
     };
     let task = tokio::spawn(launch.task.run(ports, shutdown.clone()));

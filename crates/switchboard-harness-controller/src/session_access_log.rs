@@ -19,6 +19,17 @@ pub(crate) struct PublicationBacklog {
     pub(crate) oldest_unsaved_ms: u64,
 }
 
+pub(crate) fn stopped_with_unsaved_records(
+    session: SessionId,
+    PublicationBacklog {
+        waiting_publications,
+        oldest_unsaved_ms,
+    }: PublicationBacklog,
+) {
+    let session_id = String::from(session);
+    tracing::warn!(target: "session_access", session_id, waiting_publications, oldest_unsaved_ms, "session stopped with unsaved records");
+}
+
 pub(crate) fn task_replaced(
     session: &SessionId,
     failure: TaskFailure,

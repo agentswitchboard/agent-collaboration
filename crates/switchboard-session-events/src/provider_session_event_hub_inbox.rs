@@ -459,6 +459,9 @@ impl Drop for HubInboxTask {
         for entry in state.pending.drain(..) {
             let _reader_gone = entry.reply.send(Err(HubPublicationRefusal::Closed));
         }
+        drop(state);
+        // Publishers waiting for room have no receipt to wake them on closure.
+        self.inbox.inner.capacity_returned.send_replace(());
     }
 }
 

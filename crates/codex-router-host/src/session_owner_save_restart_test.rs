@@ -1,4 +1,4 @@
-//! Stop the process owning the session without dropping its hold or draining work.
+//! Exercise the stop deadline with one submitted save and more waiting behind it.
 use super::*;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -27,6 +27,10 @@ fn event_identity(event: &StoredSessionLogEvent) -> (u64, String, SessionLogEven
 }
 
 async fn stop_with_backlog(root: PathBuf) -> ! {
+    use tracing_subscriber::layer::SubscriberExt;
+    let (sender, mut lines) = mpsc::unbounded_channel();
+    let _subscriber =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(RecordEvents(sender)));
     let (mut setup, log, gate) = load_with_writer_gate(ScriptControls {
         work: ScriptedWork::HoldPromptReply,
         ..Default::default()
@@ -63,40 +67,130 @@ async fn stop_with_backlog(root: PathBuf) -> ! {
         } if text.text() == format!("answer-{index}"))
         );
     }
-    let _held = gate.hold();
-    for index in SAVED..OFFERED {
+    // Establish that the prefix has settled before blocking the writer.
+    mailbox_barrier(&owner, &input).await;
+    wait_for_settled_publications(&owner).await;
+    let held = gate.hold();
+    let (inbox, _) = setup.hub.owner_inbox(board.clone(), NonZeroUsize::MIN);
+    // Queue one item at the writer before the rest can coalesce with it.
+    // The staging lock is released only after submission to the writer.
+    let staging = setup.hub.hold_history_for_test(board.clone()).await;
+    let checkpoint = setup.fixture.clock.wait_checkpoint();
+    events.send(answer_item(&input, SAVED)).await.unwrap();
+    mailbox_barrier(&owner, &input).await;
+    let due = router_clock::ClockInstant::ZERO.after(Duration::from_secs(10));
+    within_steps(250_000, "first held publication reached staging", async {
+        while setup
+            .fixture
+            .clock
+            .active_waits()
+            .iter()
+            .filter(|wait| {
+                wait.id >= checkpoint && wait.deadline == due && wait.first_polled_at.is_some()
+            })
+            .count()
+            < 2
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    drop(staging);
+    drop(setup.hub.hold_history_for_test(board).await);
+    wait_for_writer_backlog(&log).await;
+    for index in SAVED + 1..OFFERED {
         events.send(answer_item(&input, index)).await.unwrap();
     }
     mailbox_barrier(&owner, &input).await;
     wait_for_writer_backlog(&log).await;
+    let mut shutdown = Box::pin(setup.door.shutdown());
+    assert!(futures_util::poll!(&mut shutdown).is_pending());
     setup
         .fixture
         .clock
-        .advance(Duration::from_secs(11))
+        .advance(Duration::from_millis(9_999))
         .unwrap();
-    mailbox_barrier(&owner, &input).await;
-    assert!(matches!(
-        owner.snapshots().borrow().publication,
-        PublicationStatus::Degraded { .. }
-    ));
+    assert!(futures_util::poll!(&mut shutdown).is_pending());
+    assert!(!setup.door.shutdown_token_for_test().is_cancelled());
+    assert!(
+        lines.try_recv().is_err(),
+        "no warning before the stop budget expires"
+    );
+    script::assert_pending(&mut caller.terminal);
+    setup
+        .fixture
+        .clock
+        .advance(Duration::from_millis(1))
+        .unwrap();
+    assert!(
+        futures_util::poll!(&mut shutdown).is_pending(),
+        "the submitted save must still be joined"
+    );
+    assert!(setup.door.shutdown_token_for_test().is_cancelled());
+    let warnings = std::iter::from_fn(|| lines.try_recv().ok())
+        .filter(|(_, fields)| fields.contains("session stopped with unsaved records"))
+        .collect::<Vec<_>>();
+    let [(level, fields)] = warnings.as_slice() else {
+        panic!("expected one stop warning, got {warnings:?}");
+    };
+    assert_eq!(*level, tracing::Level::WARN);
+    assert!(
+        fields.contains(&format!("session_id={SCRIPTED_SESSION:?} ")),
+        "{fields}"
+    );
+    assert!(
+        fields.contains(&format!("waiting_publications={} ", OFFERED - SAVED)),
+        "{fields}"
+    );
+    assert!(fields.contains("oldest_unsaved_ms=10000 "), "{fields}");
     assert_eq!(
         log.durable_cut(&key, 0).await.unwrap().unwrap().events,
         prefix
     );
-    script::assert_pending(&mut caller.terminal);
+    within_steps(
+        250_000,
+        "shutdown closes the inbox while the writer is paused",
+        async {
+            while inbox.is_incarnation_current(incarnation.0) {
+                tokio::task::yield_now().await;
+            }
+        },
+    )
+    .await;
+    drop(held);
+    within_steps(
+        250_000,
+        "stop after writer release at the same instant",
+        shutdown,
+    )
+    .await;
+    gate.finish().await;
+    assert!(
+        std::iter::from_fn(|| lines.try_recv().ok())
+            .all(|(_, fields)| !fields.contains("session stopped with unsaved records"))
+    );
+    let after = log.durable_cut(&key, 0).await.unwrap().unwrap().events;
+    let (submitted, retained) = after.split_last().unwrap();
+    assert_eq!(retained, prefix.as_slice());
+    assert!(matches!(&submitted.record.payload,
+        SessionLogEventPayload::ItemFinished { item }
+        if matches!(&item.body, switchboard_session_payloads::ItemBody::Assistant {
+            body: switchboard_session_payloads::AssistantBody::Message { text }, ..
+        } if text.text() == format!("answer-{SAVED}"))
+    ));
     let witness = BeforeStop {
         path: setup.fixture.path.clone(),
         target: setup.target.clone(),
         operation: input.operation.to_string(),
         turn: input.turn.0.to_string(),
-        prefix: prefix.iter().map(event_identity).collect(),
+        prefix: after.iter().map(event_identity).collect(),
     };
     std::fs::write(
         root.join("before-stop.json"),
         serde_json::to_vec(&witness).unwrap(),
     )
     .unwrap();
-    // No destructors run. The parent owns TMPDIR and reopens both real files.
+    // The door has stopped. The parent owns TMPDIR and reopens both real files.
     std::process::exit(STOPPED_WITH_BACKLOG);
 }
 
@@ -186,7 +280,7 @@ async fn restart_during_hold() {
         prefix.iter().map(event_identity).collect::<Vec<_>>(),
         before.prefix
     );
-    assert_eq!(prefix.len(), 1 + SAVED);
+    assert_eq!(prefix.len(), 1 + SAVED + 1);
     for (index, event) in cut.events.iter().enumerate() {
         assert_eq!(event.event_number, u64::try_from(index).unwrap() + 1);
     }
@@ -194,7 +288,26 @@ async fn restart_during_hold() {
         matches!(&interrupted.record.payload, SessionLogEventPayload::TurnInterrupted { turn_id } if turn_id.as_str() == before.turn)
     );
     eprintln!(
-        "restart: saved turn start and answer-0..3, lost only unsaved answer-4..99 (96 complete items), startup recorded one interruption, prompt unknown"
+        "restart: saved turn start and answer-0..4, lost only queued answer-5..99 (95 complete items), startup recorded one interruption, prompt unknown"
     );
     restarted.door.shutdown().await;
+}
+
+#[tokio::test]
+async fn stopping_an_idle_session_needs_no_clock_step_or_unsaved_warning() {
+    use tracing_subscriber::layer::SubscriberExt;
+    within_steps(500_000, "idle stop without advancing the clock", async {
+        let (sender, mut lines) = mpsc::unbounded_channel();
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(RecordEvents(sender)),
+        );
+        let (setup, _log, _) = load_with_session_log(ScriptControls::default()).await;
+        let _reader = attach_after_load(&setup).await;
+        setup.door.shutdown().await;
+        assert!(
+            std::iter::from_fn(|| lines.try_recv().ok())
+                .all(|(_, fields)| !fields.contains("session stopped with unsaved records"))
+        );
+    })
+    .await;
 }

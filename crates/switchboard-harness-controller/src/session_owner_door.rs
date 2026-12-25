@@ -66,6 +66,7 @@ pub struct SessionOwnerDoor {
     retired: CancellationToken,
     shutdown: CancellationToken,
     tasks: TaskTracker,
+    publications: TaskTracker,
     sessions: Mutex<BTreeMap<SessionRef, Arc<SessionOwnerAddress>>>,
     snapshot_observers: SnapshotObservers,
     observer_installed: watch::Sender<u64>,
@@ -160,6 +161,7 @@ impl SessionOwnerDoor {
                 retired,
                 shutdown: CancellationToken::new(),
                 tasks,
+                publications: TaskTracker::new(),
                 sessions: Mutex::default(),
                 snapshot_observers: Arc::default(),
                 observer_installed: watch::channel(0).0,
@@ -319,6 +321,7 @@ impl SessionOwnerDoor {
             switchboard_session_events::DurablePublisher::for_hub_session(&self.hub, &board, inbox),
             self.clock.clone(),
             self.tasks.clone(),
+            self.publications.clone(),
         );
         let pending = publisher.pending.clone();
         let ports = SessionOwnerExecution::new(
@@ -376,9 +379,31 @@ impl SessionOwnerDoor {
             let _drained = router_clock::timeout(
                 self.clock.as_ref(),
                 std::time::Duration::from_secs(10),
-                replies,
+                async {
+                    replies.await;
+                    // An answer can leave its final publication waiting for the writer.
+                    self.publications.close();
+                    self.publications.wait().await;
+                },
             )
             .await;
+            let unsaved: Vec<_> = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter_map(|(target, session)| {
+                    let backlog = session.pending.at_stop(self.clock.as_ref());
+                    if backlog.waiting_publications == 0 {
+                        None
+                    } else {
+                        Some((target.session_id.clone(), backlog))
+                    }
+                })
+                .collect();
+            for (session_id, backlog) in unsaved {
+                crate::session_access_log::stopped_with_unsaved_records(session_id, backlog);
+            }
         }
         self.shutdown.cancel();
         self.tasks.close();
