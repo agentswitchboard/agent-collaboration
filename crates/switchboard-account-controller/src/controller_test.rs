@@ -29,6 +29,7 @@ struct Fixture {
     samples: Mutex<Vec<(Id, Observation)>>,
     events: Mutex<Vec<Event>>,
     probe_errors: Mutex<BTreeMap<Id, Error>>,
+    held: Mutex<BTreeMap<Id, Arc<tokio::sync::Notify>>>,
     runtime_override: Mutex<BTreeMap<Id, RuntimeOverride>>,
     probes: AtomicU64,
     entropy_failure: AtomicBool,
@@ -183,6 +184,19 @@ struct SixthHarness {
     fixture: Arc<Fixture>,
 }
 impl AccountAdapterRegistry for SixthHarness {
+    async fn observe_profile_wait<F: Future + Send>(
+        &self,
+        id: Id,
+        waiting: Arc<tokio::sync::Notify>,
+        probe: F,
+    ) -> F::Output {
+        let held = self.fixture.held.lock().unwrap().get(&id).cloned();
+        if let Some(release) = held {
+            waiting.notify_one();
+            release.notified().await;
+        }
+        probe.await
+    }
     async fn runtime_status(&self, profile: &AccountProfile) -> Result<RuntimeStatus, Error> {
         self.fixture.probes.fetch_add(1, Ordering::Relaxed);
         if matches!(profile.admin_status, Admin::Disabled | Admin::Retired) {

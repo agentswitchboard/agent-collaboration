@@ -76,6 +76,10 @@ impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
                 profile_id: profile.profile_id,
             });
         }
+        let _guard = self
+            .homes
+            .lock_for_save(profile, self.clock.as_ref())
+            .await?;
         verify_api_key_file(home.root_dir.join("auth.json"), Some(api_key)).await?;
         Ok(())
     }

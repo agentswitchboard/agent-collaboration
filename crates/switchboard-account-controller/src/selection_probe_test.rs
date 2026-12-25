@@ -111,27 +111,62 @@ async fn unsupported_probe_allows_a_session_until_an_explicit_429() {
 }
 
 #[tokio::test]
-async fn a_busy_profile_does_not_open_an_exhaustion_episode() {
+async fn a_free_sibling_serves_and_a_sole_locked_account_waits_without_exhaustion() {
     let ports = Ports::default();
     let (person, own) = scope(1);
     let req = personal_pool(&person, &own);
     let id = add(&ports, &own, 1).await;
-    ports.0.probe_errors.lock().unwrap().insert(id, Error::Busy);
-    let ctrl = controller(&ports, 0);
-    let target = session(&own, "busy");
-    assert!(matches!(
-        ctrl.select_and_pin_new_session(&req, &target, None, true)
-            .await,
-        Err(ControllerError::Selection(SelectionError::Busy))
-    ));
-    assert!(ports.0.events.lock().unwrap().is_empty());
+    let release = Arc::new(tokio::sync::Notify::new());
+    ports.0.held.lock().unwrap().insert(id, release.clone());
+    let clock = clock();
+    let ctrl = controller_at(&ports, 0, clock.clone());
+    let target = session(&own, "waiting");
+    let mut create = std::pin::pin!(ctrl.select_and_pin_new_session(&req, &target, None, true));
+    tokio::select! { biased; _ = &mut create => panic!("locked create settled"), () = std::future::ready(()) => {} }
+    clock.advance(std::time::Duration::from_secs(3600)).unwrap();
+    tokio::select! { biased; _ = &mut create => panic!("locked create timed out"), () = std::future::ready(()) => {} }
     assert_eq!(ports.pinned_profile(&target).await.unwrap(), None);
-
     let sibling = add(&ports, &own, 2).await;
+    let other = session(&own, "sibling");
     let (selected, _guard) = ctrl
-        .select_and_pin_new_session(&req, &target, None, true)
+        .select_and_pin_new_session(&req, &other, None, true)
         .await
         .unwrap();
     assert_eq!(selected, sibling);
+    let (_, _load) = ctrl
+        .acquire_pinned_session(&req, &other, true)
+        .await
+        .unwrap();
+    ctrl.set_admin_status(sibling, Admin::Disabled)
+        .await
+        .unwrap();
+    ports.0.held.lock().unwrap().remove(&id);
+    release.notify_one();
+    let (selected, _guard) = create.await.unwrap();
+    assert_eq!(selected, id);
     assert!(ports.0.events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_refresh_checks_free_profiles_before_a_waiting_sibling_returns() {
+    let ports = Ports::default();
+    let (person, own) = scope(1);
+    let req = personal_pool(&person, &own);
+    let held = add(&ports, &own, 1).await;
+    let free = add(&ports, &own, 2).await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    ports.0.held.lock().unwrap().insert(held, release.clone());
+    let ctrl = controller(&ports, 0);
+    let mut refresh = std::pin::pin!(ctrl.refresh_pool(&req));
+    tokio::select! {
+        biased;
+        _ = &mut refresh => panic!("check finished with a profile locked"),
+        () = std::future::ready(()) => {}
+    }
+    assert!(ctrl.quota_health(free).unwrap().is_some());
+    assert!(ctrl.quota_health(held).unwrap().is_none());
+    ports.0.held.lock().unwrap().remove(&held);
+    release.notify_one();
+    refresh.await.unwrap();
+    assert!(ctrl.quota_health(held).unwrap().is_some());
 }

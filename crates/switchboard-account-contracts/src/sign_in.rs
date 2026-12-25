@@ -1,26 +1,20 @@
 use crate::{OnboardingMethod, valid_handoff_authorization_uri};
 use std::time::Duration;
 
-/// Retry only contention. The caller supplies both time samples and sleeps.
+/// Only file contention is retried. The caller owns cancellation and time.
 pub async fn retry_profile_lock<T, E, F: Future<Output = Result<T, E>>, S: Future<Output = ()>>(
-    started_at_ms: i64,
     mut attempt: impl FnMut() -> F,
     busy: impl Fn(&E) -> bool,
-    now: impl Fn() -> i64,
+    waiting: impl Fn(),
     sleep: impl Fn(Duration) -> S,
 ) -> Result<T, E> {
-    let deadline = started_at_ms.saturating_add(10_000);
+    let mut delay = Duration::from_millis(100);
     loop {
         match attempt().await {
             Err(error) if busy(&error) => {
-                let remaining = deadline.saturating_sub(now());
-                if remaining <= 0 {
-                    return Err(error);
-                }
-                sleep(Duration::from_millis(remaining.unsigned_abs().min(100))).await;
-                if now() >= deadline {
-                    return Err(error);
-                }
+                waiting();
+                sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(1));
             }
             result => return result,
         }

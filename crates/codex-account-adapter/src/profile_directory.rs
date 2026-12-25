@@ -237,6 +237,30 @@ impl CodexHomeManager {
         Ok((sync.home, guard))
     }
 
+    pub(crate) async fn lock_for_save(
+        &self,
+        profile: &AccountProfile,
+        clock: &dyn router_clock::RuntimeClock,
+    ) -> Result<switchboard_credential_custody::ProfileSaveGuard, Error> {
+        let spec = self.paths(profile)?;
+        let (guard, queue) = self
+            .locks
+            .acquire(
+                profile,
+                || async {
+                    self.verify_managed_paths(&spec, false)?;
+                    Self::acquire_lock(&spec)
+                },
+                |error| matches!(error, Error::DirectoryLockBusy),
+                |delay| clock.sleep_for(delay),
+            )
+            .await?;
+        Ok(switchboard_credential_custody::ProfileSaveGuard::new(
+            guard._file,
+            queue,
+        ))
+    }
+
     pub(crate) async fn lock_for_login(
         &self,
         profile: &AccountProfile,
@@ -250,7 +274,7 @@ impl CodexHomeManager {
     > {
         self.locks
             .acquire(
-                profile.profile_id,
+                profile,
                 || async {
                     let homes = self.clone();
                     let profile = profile.clone();
@@ -259,8 +283,6 @@ impl CodexHomeManager {
                         .map_err(|_| Error::TransportUnavailable)?
                 },
                 |error| matches!(error, Error::DirectoryLockBusy),
-                Error::DirectoryLockBusy,
-                || clock.utc_now().timestamp_millis(),
                 |delay| clock.sleep_for(delay),
             )
             .await
@@ -331,20 +353,7 @@ impl CodexHomeManager {
         backend: &dyn switchboard_credential_custody::SecretCustodyBackend,
     ) -> Result<(), Error> {
         let spec = self.paths(profile)?;
-        let _guard = self
-            .locks
-            .acquire(
-                profile.profile_id,
-                || async {
-                    self.verify_managed_paths(&spec, false)?;
-                    Self::acquire_lock(&spec)
-                },
-                |error| matches!(error, Error::DirectoryLockBusy),
-                Error::DirectoryLockBusy,
-                || clock.utc_now().timestamp_millis(),
-                |delay| clock.sleep_for(delay),
-            )
-            .await?;
+        let _guard = self.lock_for_save(profile, clock).await?;
         if store
             .load_profile(profile.profile_id)
             .await
@@ -374,7 +383,7 @@ impl CodexHomeManager {
     {
         self.locks
             .acquire(
-                profile.profile_id,
+                profile,
                 || async {
                     let homes = self.clone();
                     let request = profile.clone();
@@ -383,8 +392,6 @@ impl CodexHomeManager {
                         .map_err(|_| Error::TransportUnavailable)?
                 },
                 |error| matches!(error, Error::DirectoryLockBusy),
-                Error::DirectoryLockBusy,
-                || clock.utc_now().timestamp_millis(),
                 |delay| clock.sleep_for(delay),
             )
             .await

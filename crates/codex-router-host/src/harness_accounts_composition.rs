@@ -112,6 +112,15 @@ fn principal_health(probe: AuthProbeResult) -> PrincipalHealth {
 }
 
 impl AccountAdapterRegistry for HostAccountAdapterRegistry {
+    fn observe_profile_wait<F: Future + Send>(
+        &self,
+        _id: AccountProfileId,
+        waiting: Arc<tokio::sync::Notify>,
+        probe: F,
+    ) -> impl Future<Output = F::Output> + Send {
+        switchboard_credential_custody::ProfileLocks::observe_contention(waiting, probe)
+    }
+
     async fn runtime_status(&self, p: &AccountProfile) -> Result<RuntimeStatus, AdapterPortError> {
         // Liveness and cooldown come from the profile's own door lifecycle.
         let (probe, (runtime_alive, cooldown_until_ms)) = match p.harness {

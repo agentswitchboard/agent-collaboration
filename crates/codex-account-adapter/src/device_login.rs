@@ -1,11 +1,10 @@
 use crate::{
     CodexAccountAdapter, CodexAdapterError as Error, CodexHomeManager, CodexRpcTransport,
-    CodexTransportConnector, DirectoryLockGuard, UnixSocketCodexConnector,
-    UnixSocketCodexTransport, build_launch_spec,
+    CodexTransportConnector, UnixSocketCodexConnector, UnixSocketCodexTransport, build_launch_spec,
     transport::request_typed,
     wire::{self, CodexWireNotification},
 };
-use router_clock::{RuntimeClock, timeout};
+use router_clock::RuntimeClock;
 use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 use switchboard_account_contracts::{
     AccountProfile, AuthProbeResult, CeremonyId, DoorEpoch, HarnessAuthMethod, LaunchMode,
@@ -18,10 +17,8 @@ pub struct CodexDeviceLogin {
     connection: UnixSocketCodexTransport,
     login_id: String,
     profile: AccountProfile,
-    _guard: DirectoryLockGuard,
-    _local: tokio::sync::OwnedMutexGuard<()>,
+    homes: CodexHomeManager,
     clock: Arc<dyn RuntimeClock>,
-    lifetime: Duration,
 }
 
 fn apply_login_environment(command: &mut Command, spec: &crate::CodexLaunchSpec) {
@@ -42,11 +39,14 @@ impl CodexDeviceLogin {
         if profile.auth_method != HarnessAuthMethod::OAuth {
             return Err(Error::UnsupportedAuthMethod);
         }
-        let ((home, guard), local) = homes.lock_for_login(&profile, clock.as_ref()).await?;
-        let connector = UnixSocketCodexConnector::new(clock.clone(), lifetime);
+        let home = homes
+            .sync_profile_with_retry(&profile, clock.as_ref())
+            .await?
+            .home;
+        let connector = UnixSocketCodexConnector::for_login(clock.clone());
         let adapter = CodexAccountAdapter::new(
-            homes,
-            UnixSocketCodexConnector::new(clock.clone(), lifetime),
+            homes.clone(),
+            UnixSocketCodexConnector::for_login(clock.clone()),
             clock.clone(),
             executable.clone(),
             false,
@@ -72,10 +72,13 @@ impl CodexDeviceLogin {
             .spawn()?;
         let startup = async {
             let mut connection = loop {
-                if let Ok(transport) = connector.connect(&home).await {
-                    break transport;
+                match connector.connect(&home).await {
+                    Ok(transport) => break transport,
+                    Err(Error::TransportUnavailable) => {
+                        clock.sleep_for(Duration::from_millis(50)).await
+                    }
+                    Err(error) => return Err(error),
                 }
-                clock.sleep_for(Duration::from_millis(50)).await;
             };
             let (id, challenge) = adapter
                 .start_connected_device_login(&mut connection, ceremony)
@@ -83,7 +86,7 @@ impl CodexDeviceLogin {
             Ok::<_, Error>((connection, id, challenge))
         };
         let started = tokio::select! {
-            result=timeout(clock.as_ref(),Duration::from_secs(20),startup)=>result.unwrap_or(Err(Error::RequestTimedOut)),
+            result=startup=>result,
             _=child.wait()=>Err(Error::TransportUnavailable),
         };
         match started {
@@ -93,10 +96,8 @@ impl CodexDeviceLogin {
                     connection,
                     login_id,
                     profile,
-                    _guard: guard,
-                    _local: local,
+                    homes,
                     clock,
-                    lifetime,
                 },
                 challenge,
             )),
@@ -115,13 +116,22 @@ impl CodexDeviceLogin {
     }
 
     pub async fn finish(self) -> Result<AuthProbeResult, Error> {
-        self.finish_until(std::future::pending()).await
+        self.finish_until(std::future::pending())
+            .await
+            .map(|(probe, _guard)| probe)
     }
 
     pub async fn finish_until(
         mut self,
         stop: impl Future<Output = ()>,
-    ) -> Result<AuthProbeResult, Error> {
+    ) -> Result<
+        (
+            AuthProbeResult,
+            switchboard_credential_custody::ProfileSaveGuard,
+        ),
+        Error,
+    > {
+        tokio::pin!(stop);
         let work = async {
             while let Some(event) = self.connection.next_notification().await? {
                 if let CodexWireNotification::LoginCompleted(done) = event {
@@ -136,24 +146,33 @@ impl CodexDeviceLogin {
                         wire::encode_account_read_params(false),
                     )
                     .await?;
-                    return wire::map_account_read(
-                        response,
-                        self.profile.local_principal_digest.as_ref(),
-                        self.profile
-                            .principal_slot_id
-                            .ok_or(Error::TransportUnavailable)?,
-                    );
+                    return Ok(response);
                 }
             }
             Err(Error::TransportUnavailable)
         };
         let outcome = tokio::select! {
-            ()=stop=>Err(Error::TransportUnavailable),
-            result=timeout(self.clock.as_ref(),self.lifetime,work)=>result.unwrap_or(Err(Error::RequestTimedOut)),
+            ()=&mut stop=>Err(Error::TransportUnavailable),
+            result=work=>result,
             _=self.child.wait()=>Err(Error::TransportUnavailable),
         };
+        let homes = self.homes.clone();
+        let clock = self.clock.clone();
+        let profile = self.profile.clone();
         self.cancel().await?;
-        outcome
+        let response = outcome?;
+        let guard = tokio::select! {
+            () = &mut stop => return Err(Error::TransportUnavailable),
+            guard = homes.lock_for_save(&profile,clock.as_ref()) => guard?,
+        };
+        let probe = wire::map_account_read(
+            response,
+            profile.local_principal_digest.as_ref(),
+            profile
+                .principal_slot_id
+                .ok_or(Error::TransportUnavailable)?,
+        )?;
+        Ok((probe, guard))
     }
 }
 

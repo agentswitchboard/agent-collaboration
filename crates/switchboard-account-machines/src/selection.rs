@@ -43,8 +43,6 @@ pub enum SelectionError {
     Exhausted(ExhaustedPool),
     #[error("No account can be used now")]
     NoneAvailable(SelectionDetails),
-    #[error("This account is being updated. Try again in a moment.")]
-    Busy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -497,11 +495,10 @@ impl SelectionError {
         }
     }
 
-    pub fn details(&self) -> Option<&SelectionDetails> {
+    pub fn details(&self) -> &SelectionDetails {
         match self {
-            Self::Exhausted(pool) => Some(pool.details()),
-            Self::NoneAvailable(details) => Some(details),
-            Self::Busy => None,
+            Self::Exhausted(pool) => pool.details(),
+            Self::NoneAvailable(details) => details,
         }
     }
 }

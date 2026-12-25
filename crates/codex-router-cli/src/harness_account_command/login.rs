@@ -8,7 +8,6 @@ use switchboard_account_contracts::{
 };
 
 const DEVICE_CODE_LIFETIME: Duration = Duration::from_secs(900);
-const STARTUP_BUDGET: Duration = Duration::from_secs(20);
 
 impl Accounts {
     fn codex_executable(&self, executable: Option<PathBuf>) -> PathBuf {
@@ -44,7 +43,6 @@ impl Accounts {
                 &executable,
                 key.expose_secret(),
                 self.clock.as_ref(),
-                STARTUP_BUDGET,
             )
             .await?;
         Ok(profile)

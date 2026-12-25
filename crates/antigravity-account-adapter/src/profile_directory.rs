@@ -66,6 +66,15 @@ pub struct AntigravityDirectoryLockGuard {
     _file: File,
 }
 
+impl AntigravityDirectoryLockGuard {
+    pub(crate) fn into_save_guard(
+        self,
+        queue: tokio::sync::OwnedMutexGuard<()>,
+    ) -> switchboard_credential_custody::ProfileSaveGuard {
+        switchboard_credential_custody::ProfileSaveGuard::new(self._file, queue)
+    }
+}
+
 fn invalid(reason: &'static str) -> Error {
     Error::InvalidProfileDirectory { reason }
 }
@@ -293,7 +302,7 @@ impl AntigravityHomeManager {
     > {
         self.locks
             .acquire(
-                profile.profile_id,
+                profile,
                 || async {
                     let homes = self.clone();
                     let request = profile.clone();
@@ -302,8 +311,6 @@ impl AntigravityHomeManager {
                         .map_err(|_| Error::DoorUnavailable)?
                 },
                 |error| matches!(error, Error::DirectoryLockBusy),
-                Error::DirectoryLockBusy,
-                || clock.now_ms(),
                 |delay| clock.sleep_for(delay),
             )
             .await

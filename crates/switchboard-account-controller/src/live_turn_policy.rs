@@ -67,6 +67,7 @@ impl<
         }
         // Reuse fresh observations for headroom without probing the pin twice.
         let mut pool = vec![candidate.clone()];
+        let mut complete = true;
         for sibling in self
             .store
             .list_profiles(request.scope.harness)
@@ -84,7 +85,14 @@ impl<
                 .map(|entry| entry.candidate(sibling.clone(), quota));
             pool.push(match cached {
                 Some(value) => value,
-                None => self.candidate(sibling, now).await?,
+                None => {
+                    let waiting = std::sync::Arc::new(tokio::sync::Notify::new());
+                    let probe = self.probe_candidate(sibling, now, waiting.clone());
+                    tokio::select! {
+                        result = probe => result?,
+                        () = waiting.notified() => { complete = false; continue; }
+                    }
+                }
             });
         }
         {
@@ -92,7 +100,7 @@ impl<
             Self::sample_load(&balancer, &mut pool, now);
         }
         let reason = Reason::CreditsBlockedByPolicy;
-        self.report_pinned_exhaustion(request, session, &candidate, &pool, reason, now)
+        self.report_pinned_exhaustion(request, session, &candidate, (&pool, complete), reason, now)
             .await?;
         Err(PinnedProfileError {
             profile_id: pin,
@@ -106,7 +114,7 @@ impl<
         request: &PoolRequest<'_>,
         session: &SessionRef,
         candidate: &SelectionCandidate,
-        pool: &[SelectionCandidate],
+        (pool, complete): (&[SelectionCandidate], bool),
         event_reason: Reason,
         now: i64,
     ) -> Result<(), ControllerError> {
@@ -122,7 +130,7 @@ impl<
         let headroom = pool
             .iter()
             .any(|c| c.profile_id != id && request.health(c, now).is_ok());
-        if !headroom {
+        if complete && !headroom {
             let _ = self.report_if_empty(request, pool, now).await;
         }
         let _ = self

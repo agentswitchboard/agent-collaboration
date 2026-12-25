@@ -1,22 +1,44 @@
 //! Hold the real profile file locks in another process, as a concurrent CLI would.
 use super::{Clock, Harness, profile};
 use antigravity_account_adapter::{
-    AntigravityAccountAdapter, AntigravityHomeManager, NativeAntigravityCli,
+    AntigravityAccountAdapter, AntigravityCliFuture, AntigravityCliPort, AntigravityHomeManager,
 };
 use claude_account_adapter::{ClaudeAccountAdapter, ClaudeHomeManager, NativeClaudeCli};
 use codex_account_adapter::{CodexAccountAdapter, CodexHomeManager, UnixSocketCodexConnector};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::RuntimeClock;
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
     time::Duration,
 };
 use switchboard_account_contracts::{
-    AccountDirectoryLockPort, AdapterPortError, DoorEpoch, HarnessAccountAdapter, LaunchMode,
+    AccountDirectoryLockPort, DoorEpoch, HarnessAccountAdapter, LaunchMode, ProfileQuotaHealth,
 };
-use switchboard_credential_custody::SealedFileCustodyBackend;
+use switchboard_credential_custody::{HarnessToken, SealedFileCustodyBackend};
+
+struct QuotaCli;
+impl AntigravityCliPort for QuotaCli {
+    fn probe_auth_status<'a>(
+        &'a self,
+        _: &'a Path,
+        _: Option<&'a HarnessToken>,
+    ) -> AntigravityCliFuture<'a, Option<String>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+    fn probe_quota<'a>(
+        &'a self,
+        _: &'a Path,
+        _: Option<&'a HarnessToken>,
+        observed_at_ms: i64,
+    ) -> AntigravityCliFuture<'a, ProfileQuotaHealth> {
+        Box::pin(std::future::ready(Ok(ProfileQuotaHealth {
+            observed_at_ms,
+            ..Default::default()
+        })))
+    }
+}
 
 const CHILD_ROOT: &str = "TEST_PROFILE_LOCK_ROOT";
 
@@ -42,27 +64,25 @@ async fn hold_profile_files() {
     println!("PROFILE-LOCKS-RELEASED");
 }
 
-async fn expect_busy(adapter: &impl HarnessAccountAdapter, clock: &ManualClock) {
+async fn create_and_load(adapter: &impl HarnessAccountAdapter) {
     let mut account = profile(1);
     account.harness = adapter.harness_kind();
     let epoch = DoorEpoch::initial().next().unwrap();
-    let mut create = std::pin::pin!(adapter.launch_spec(
-        &account,
-        &account.owner_person_id,
-        epoch,
-        LaunchMode::Create
-    ));
-    let retry = clock.monotonic_now() + Duration::from_millis(100);
-    tokio::select! {
-        _ = &mut create => panic!("create bypassed the external profile lock"),
-        () = clock.not_due_check_now(retry) => {}
-    }
-    clock.advance(Duration::from_secs(10)).unwrap();
-    assert!(matches!(create.await, Err(AdapterPortError::Busy)));
+    let session = workspace_ids::SessionRef {
+        machine_id: String::from(account.profile_id).parse().unwrap(),
+        session_id: "restore".parse().unwrap(),
+    };
+    let launch = |mode| adapter.launch_spec(&account, &account.owner_person_id, epoch, mode);
+    let (create, load) = tokio::join!(
+        launch(LaunchMode::Create),
+        launch(LaunchMode::RestorePinned { session })
+    );
+    create.unwrap();
+    load.unwrap();
 }
 
 #[tokio::test]
-async fn external_profile_locks_refuse_all_three_creates_at_the_deadline() {
+async fn external_profile_locks_allow_create_load_check_and_sync_after_an_hour() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -72,8 +92,9 @@ async fn external_profile_locks_refuse_all_three_creates_at_the_deadline() {
     let timeout = Duration::from_secs(5);
     let backend = Arc::new(SealedFileCustodyBackend::open(root.join("custody"), 100).unwrap());
     let store = backend.store_id();
+    let homes = CodexHomeManager::for_router_root(&root, root.join(".codex")).unwrap();
     let codex = CodexAccountAdapter::new(
-        CodexHomeManager::for_router_root(&root, root.join(".codex")).unwrap(),
+        homes.clone(),
         UnixSocketCodexConnector::new(clock.clone(), timeout),
         clock.clone(),
         "/usr/bin/false".into(),
@@ -89,10 +110,10 @@ async fn external_profile_locks_refuse_all_three_creates_at_the_deadline() {
     );
     let agy = AntigravityAccountAdapter::new(
         AntigravityHomeManager::for_router_root(&root, root.join(".gemini")).unwrap(),
-        NativeAntigravityCli::new("/usr/bin/false".into(), agy_clock.clone(), timeout, vec![]),
+        QuotaCli,
         backend,
         store,
-        agy_clock,
+        agy_clock.clone(),
     );
 
     let (_, module) = module_path!().split_once("::").unwrap();
@@ -118,13 +139,64 @@ async fn external_profile_locks_refuse_all_three_creates_at_the_deadline() {
             "child never acquired locks"
         );
     }
-    expect_busy(&codex, &clock).await;
-    expect_busy(&claude, &clock).await;
-    expect_busy(&agy, &clock).await;
+    let codex_profile = profile(1);
+    let mut claude_profile = profile(1);
+    claude_profile.harness = Harness::Claude;
+    let mut agy_profile = profile(1);
+    agy_profile.harness = Harness::Antigravity;
+    let socket = codex_account_adapter::socket_path_for(&root, codex_profile.profile_id).unwrap();
+    let listener = tokio::net::UnixListener::bind(socket).unwrap();
+    let server = async {
+        use super::super::native_door::{initialized, read, send};
+        use serde_json::json;
+        let mut peer = initialized(&listener).await;
+        let request = read(&mut peer).await;
+        assert_eq!(request.get("method"), Some(&json!("account/read")));
+        send(&mut peer, json!({"id":request.get("id").unwrap(),"result":{"requiresOpenaiAuth":true,"account":null}})).await;
+    };
+    let mut pending = std::pin::pin!(async {
+        let ((), (), (), (), auth, claude_check, agy_check, codex_sync, claude_sync, agy_sync) = tokio::join!(
+            create_and_load(&codex),
+            create_and_load(&claude),
+            create_and_load(&agy),
+            server,
+            codex.probe_auth(&codex_profile),
+            claude.probe_quota(&claude_profile),
+            agy.probe_quota(&agy_profile),
+            homes.sync_profile_with_retry(&codex_profile, clock.as_ref()),
+            claude
+                .homes()
+                .sync_profile_with_retry(&claude_profile, clock.as_ref()),
+            agy.homes()
+                .sync_profile_with_retry(&agy_profile, agy_clock.as_ref())
+        );
+        auth.unwrap();
+        claude_check.unwrap();
+        agy_check.unwrap();
+        codex_sync.unwrap();
+        claude_sync.unwrap();
+        agy_sync.unwrap();
+    });
+    for delay in [100, 200] {
+        let retry = clock.monotonic_now() + Duration::from_millis(delay);
+        tokio::select! {
+            _ = &mut pending => panic!("creates escaped the child process locks"),
+            () = async {
+                while clock.active_waits().iter().filter(|wait|wait.deadline == retry).count() != 3 {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+        if delay == 100 {
+            clock.advance(Duration::from_secs(3600)).unwrap();
+        }
+    }
     child.stdin.take().unwrap().write_all(&[1]).unwrap();
     let mut receipt = String::new();
     output.read_to_string(&mut receipt).unwrap();
     assert!(child.wait().unwrap().success());
     assert!(receipt.contains("PROFILE-LOCKS-RELEASED"));
     assert!(receipt.contains("test result: ok. 1 passed;"));
+    clock.advance(Duration::from_millis(200)).unwrap();
+    pending.await;
 }

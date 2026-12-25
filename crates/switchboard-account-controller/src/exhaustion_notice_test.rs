@@ -254,8 +254,4 @@ fn only_nonempty_allowance_failures_describe_an_exhausted_pool() {
         SelectionError::from_breakdowns(vec![], None, 0),
         SelectionError::NoneAvailable(_)
     ));
-    assert_eq!(
-        format_human_exhaustion_refusal(&scope, &SelectionError::Busy),
-        "This account is being updated. Try again in a moment."
-    );
 }

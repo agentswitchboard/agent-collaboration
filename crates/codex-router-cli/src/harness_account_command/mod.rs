@@ -237,8 +237,10 @@ pub(crate) async fn run_harness_account_command(
         clock,
         store,
     };
-    accounts
-        .execute(args.action, stdout, args.json)
-        .await?
-        .write(stdout, args.json)
+    codex_router_host::HarnessDefaultHomes::with_wait_reporter(
+        |message| eprintln!("{message}"),
+        accounts.execute(args.action, stdout, args.json),
+    )
+    .await?
+    .write(stdout, args.json)
 }

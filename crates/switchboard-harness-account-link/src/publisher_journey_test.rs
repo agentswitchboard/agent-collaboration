@@ -288,10 +288,11 @@ async fn a_policy_event_is_published_while_a_quota_read_is_stalled() {
     f.advance(298);
     f.drive_until(|f| !f.controls.snapshots.hold_refresh.load(Ordering::SeqCst))
         .await;
+    f.drive_until(|f| f.refreshes() == 9).await;
     f.readings().floor = Some(600);
     f.event().await;
     codex_only(&f, 1);
-    assert_eq!(f.refreshes(), 5);
+    assert_eq!(f.refreshes(), 9);
     assert_eq!(
         f.traffic
             .snapshots

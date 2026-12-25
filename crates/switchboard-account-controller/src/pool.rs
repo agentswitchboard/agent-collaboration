@@ -39,6 +39,17 @@ pub struct RuntimeStatus {
 /// Registered adapters own the local principal check and epoch-bound liveness.
 /// A full read bootstraps health before the first observation after restart.
 pub trait AccountAdapterRegistry: Send + Sync {
+    /// A registry with profile file locks signals contention without ending
+    /// the probe. Ordinary provider latency must not change the selection.
+    fn observe_profile_wait<F: Future + Send>(
+        &self,
+        _id: AccountProfileId,
+        _waiting: std::sync::Arc<tokio::sync::Notify>,
+        probe: F,
+    ) -> impl Future<Output = F::Output> + Send {
+        probe
+    }
+
     fn runtime_status(
         &self,
         profile: &AccountProfile,

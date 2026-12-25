@@ -123,26 +123,18 @@ struct Session {
     profile: AccountProfile,
     login: Login,
 }
-fn codex(error: CodexAdapterError) -> Failure {
-    if matches!(error, CodexAdapterError::DirectoryLockBusy) {
-        Failure::Busy
-    } else {
-        Failure::Start
-    }
+fn codex(_: CodexAdapterError) -> Failure {
+    Failure::Start
 }
 fn claude(error: ClaudeAdapterError) -> Failure {
-    if matches!(error, ClaudeAdapterError::DirectoryLockBusy) {
-        Failure::Busy
-    } else if matches!(error, ClaudeAdapterError::Custody(_)) {
+    if matches!(error, ClaudeAdapterError::Custody(_)) {
         Failure::Custody
     } else {
         Failure::Start
     }
 }
 fn agy(error: AntigravityAdapterError) -> Failure {
-    if matches!(error, AntigravityAdapterError::DirectoryLockBusy) {
-        Failure::Busy
-    } else if matches!(error, AntigravityAdapterError::Custody(_)) {
+    if matches!(error, AntigravityAdapterError::Custody(_)) {
         Failure::Custody
     } else {
         Failure::Start
@@ -357,10 +349,11 @@ impl SignInSession for Session {
             let work = async {
                 match login {
                     Login::Device(child) => {
-                        return child
+                        let (probe, guard) = child
                             .finish_until(stop.cancelled())
                             .await
-                            .map_err(|_| Failure::Rejected);
+                            .map_err(|_| Failure::Rejected)?;
+                        return Ok((probe, guard));
                     }
                     Login::Claude(child) => child
                         .finish_until(code()?, remaining, stop.cancelled())
@@ -372,36 +365,43 @@ impl SignInSession for Session {
                         .map_err(|_| Failure::Rejected)?,
                     Login::Credential => {
                         if profile.harness == Kind::Codex {
-                            runtime
+                            let guard = runtime
                                 .homes
                                 .login_with_api_key_until(
                                     profile,
                                     &runtime.codex_login_executable,
                                     code()?,
                                     ports.clock.as_ref(),
-                                    remaining.min(Duration::from_secs(20)),
                                     stop.cancelled(),
                                 )
                                 .await
                                 .map_err(codex)?;
                             return CodexHomeManager::confirm_api_key_sign_in(profile)
+                                .map(|probe| (probe, guard))
                                 .map_err(|_| Failure::Unconfirmed);
                         }
                         let token = HarnessToken::copy_from(code()?).ok_or(Failure::Rejected)?;
-                        restore = Some(if profile.harness == Kind::Claude {
-                            runtime
-                                .claude
-                                .adapter()
-                                .sign_in_with_credential(profile, &token)
-                                .await
-                                .map_err(claude)?
-                        } else {
-                            runtime
-                                .antigravity
-                                .adapter()
-                                .sign_in_with_credential(profile, &token)
-                                .await
-                                .map_err(agy)?
+                        let seal = async {
+                            if profile.harness == Kind::Claude {
+                                runtime
+                                    .claude
+                                    .adapter()
+                                    .sign_in_with_credential(profile, &token)
+                                    .await
+                                    .map_err(claude)
+                            } else {
+                                runtime
+                                    .antigravity
+                                    .adapter()
+                                    .sign_in_with_credential(profile, &token)
+                                    .await
+                                    .map_err(agy)
+                            }
+                        };
+                        restore = Some(tokio::select! {
+                            biased;
+                            () = stop.cancelled() => return Err(Failure::Rejected),
+                            result = seal => result?,
                         });
                     }
                 }
@@ -424,11 +424,12 @@ impl SignInSession for Session {
                 };
                 tokio::select! {biased; ()=stop.cancelled()=>Err(Failure::Rejected),result=confirm=>result}
             };
-            let probe = work.await?;
+            let (probe, guard) = work.await?;
             match probe {
                 AuthProbeResult::Authenticated { local_digest, .. } => Ok(SignInResult {
                     principal: local_digest,
                     restore,
+                    save_guard: Some(guard),
                 }),
                 AuthProbeResult::PrincipalMismatch { .. } => Err(Failure::Mismatch),
                 _ => Err(Failure::Unconfirmed),

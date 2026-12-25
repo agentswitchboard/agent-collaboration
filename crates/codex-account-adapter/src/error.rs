@@ -19,7 +19,7 @@ pub enum CodexAdapterError {
     InvalidConfig,
     #[error("workspace skill sync failed")]
     WorkspaceSyncFailed,
-    #[error("This account is being updated. Try again in a moment.")]
+    #[error("profile directory is locked")]
     DirectoryLockBusy,
     #[error("authentication token injection refused")]
     ForbiddenAuthTokenInjection,
@@ -49,7 +49,7 @@ impl From<CodexAdapterError> for AdapterPortError {
     fn from(error: CodexAdapterError) -> Self {
         use CodexAdapterError as E;
         match error {
-            E::DirectoryLockBusy => Self::Busy,
+            E::DirectoryLockBusy => Self::Unavailable,
             E::OwnerMismatch | E::UnsupportedAuthMethod | E::ForbiddenAuthTokenInjection => {
                 Self::NotSupported
             }

@@ -97,41 +97,46 @@ impl<
         if !request.authorized() {
             return Err(ControllerError::OutsideScope);
         }
-        for profile in self
-            .store
-            .list_profiles(request.scope.harness)
-            .await?
-            .into_iter()
-            .filter(|p| request.allows(p))
-        {
-            let id = profile.profile_id;
-            let candidate = self.candidate(profile.clone(), self.now()).await?;
-            if candidate.principal != switchboard_account_machines::PrincipalHealth::Authenticated {
-                continue;
-            }
-            let claim = {
-                let states = self
-                    .health
-                    .lock()
-                    .map_err(|_| AdapterPortError::Unavailable)?;
-                let Some(entry) = states.0.get(&id) else {
-                    continue;
-                };
-                if !self
-                    .refreshing
-                    .lock()
-                    .map_err(|_| AdapterPortError::Unavailable)?
-                    .insert(id)
-                {
-                    continue;
-                }
-                RefreshClaim {
-                    refreshing: &self.refreshing,
-                    id,
-                    generation: entry.generation,
-                }
-            };
-            self.refresh_quota(&profile, claim).await?;
+        let profiles = self.store.list_profiles(request.scope.harness).await?;
+        let refreshes =
+            profiles
+                .into_iter()
+                .filter(|p| request.allows(p))
+                .map(|profile| async move {
+                    let id = profile.profile_id;
+                    let candidate = self.candidate(profile.clone(), self.now()).await?;
+                    if candidate.principal
+                        != switchboard_account_machines::PrincipalHealth::Authenticated
+                    {
+                        return Ok::<_, ControllerError>(());
+                    }
+                    let claim = {
+                        let states = self
+                            .health
+                            .lock()
+                            .map_err(|_| AdapterPortError::Unavailable)?;
+                        let Some(entry) = states.0.get(&id) else {
+                            return Ok::<_, ControllerError>(());
+                        };
+                        if !self
+                            .refreshing
+                            .lock()
+                            .map_err(|_| AdapterPortError::Unavailable)?
+                            .insert(id)
+                        {
+                            return Ok::<_, ControllerError>(());
+                        }
+                        RefreshClaim {
+                            refreshing: &self.refreshing,
+                            id,
+                            generation: entry.generation,
+                        }
+                    };
+                    self.refresh_quota(&profile, claim).await?;
+                    Ok(())
+                });
+        for result in futures_util::future::join_all(refreshes).await {
+            result?;
         }
         Ok(())
     }
@@ -197,7 +202,10 @@ impl<
             }
         }
         let now = self.now();
-        let mut pool = self.pool(request, now).await?;
+        let (mut pool, complete) = self.pool(request, super::ProbePurpose::Observation).await?;
+        if !complete {
+            return Ok(effects);
+        }
         {
             let balancer = self.lock()?;
             Self::sample_load(&balancer, &mut pool, now);

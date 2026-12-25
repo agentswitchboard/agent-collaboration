@@ -119,10 +119,7 @@ impl NativeClaudeCli {
             clock: self.clock.clone(),
             authorization_uri: String::new(),
         };
-        let result = tokio::select! {
-            result=session.read_address()=>result,
-            ()=self.clock.sleep_for(Duration::from_secs(20))=>Err(Error::CliTimedOut)
-        };
+        let result = session.read_address().await;
         match result {
             Ok(uri) => {
                 session.authorization_uri = uri;
@@ -285,7 +282,7 @@ impl ClaudeBrowserLogin {
             tokio::select! {
                 ()=stop=>Err(Error::CliUnavailable),
                 result=work=>result,
-                ()=self.clock.sleep_for(remaining.min(Duration::from_secs(60)))=>Err(Error::CliTimedOut)
+                ()=self.clock.sleep_for(remaining)=>Err(Error::CliTimedOut)
             }
         };
         self.cancel().await?;

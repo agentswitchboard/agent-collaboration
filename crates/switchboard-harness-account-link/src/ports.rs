@@ -58,6 +58,7 @@ pub enum SignInPrompt {
 pub struct SignInResult {
     pub principal: LocalPrincipalDigest,
     pub restore: Option<SealedTokenRestore>,
+    pub save_guard: Option<switchboard_credential_custody::ProfileSaveGuard>,
 }
 pub trait SignInSession: Send {
     fn finish(

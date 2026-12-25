@@ -283,11 +283,9 @@ impl ClaudeAccountAdapter<crate::NativeClaudeCli> {
         self.homes
             .locks
             .acquire(
-                profile.profile_id,
+                profile,
                 || async { self.homes.acquire_lock(profile) },
                 |error| matches!(error, Error::DirectoryLockBusy),
-                Error::DirectoryLockBusy,
-                || self.now_ms(),
                 |delay| self.clock.sleep_for(delay),
             )
             .await
@@ -309,8 +307,16 @@ impl ClaudeAccountAdapter<crate::NativeClaudeCli> {
     pub async fn confirm_sign_in(
         &self,
         profile: &AccountProfile,
-    ) -> Result<AuthProbeResult, Error> {
-        self.probe_auth_status(profile).await
+    ) -> Result<
+        (
+            AuthProbeResult,
+            switchboard_credential_custody::ProfileSaveGuard,
+        ),
+        Error,
+    > {
+        let probe = self.probe_auth_status(profile).await?;
+        let (file, queue) = self.lock_profile(profile).await?;
+        Ok((probe, file.into_save_guard(queue)))
     }
 
     pub async fn discard_new_profile(
@@ -319,7 +325,6 @@ impl ClaudeAccountAdapter<crate::NativeClaudeCli> {
         store: &impl switchboard_account_contracts::AccountProfileStorePort,
     ) -> Result<(), Error> {
         check_profile(profile)?;
-        let (guard, _local) = self.lock_profile(profile).await?;
         if store
             .load_profile(profile.profile_id)
             .await
@@ -332,6 +337,17 @@ impl ClaudeAccountAdapter<crate::NativeClaudeCli> {
         }
         if profile.auth_method == HarnessAuthMethod::OAuth {
             self.cli.logout(&self.homes.home_paths(profile)?).await?;
+        }
+        let (guard, _local) = self.lock_profile(profile).await?;
+        if store
+            .load_profile(profile.profile_id)
+            .await
+            .map_err(|_| Error::DoorUnavailable)?
+            .is_some()
+        {
+            return Err(Error::InvalidProfileDirectory {
+                reason: "profile already saved",
+            });
         }
         let id = profile.profile_id;
         self.custody(move |backend, _| {

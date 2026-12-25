@@ -96,9 +96,156 @@ async fn device_server() {
         .await
         .expect("answer");
         if method == "account/login/start" {
+            if root.join("expect-turn").exists() {
+                // Keep the device request unanswered until the other session sends its turn.
+                let mut session =
+                    accept_async(listener.accept().await.expect("session connection").0)
+                        .await
+                        .expect("session handshake");
+                for method in ["initialize", "initialized", "turn/start"] {
+                    let frame = session
+                        .next()
+                        .await
+                        .expect("session request")
+                        .expect("session frame");
+                    let request: serde_json::Value =
+                        serde_json::from_slice(&frame.into_data()).expect("session JSON");
+                    assert_eq!(request.get("method"), Some(&json!(method)));
+                    if method == "initialized" {
+                        continue;
+                    }
+                    let answer = if method == "turn/start" {
+                        assert_eq!(
+                            request.pointer("/params/threadId"),
+                            Some(&json!("existing"))
+                        );
+                        assert_eq!(
+                            request.pointer("/params/input/0/text"),
+                            Some(&json!("still here"))
+                        );
+                        json!({"turn":{"id":"accepted"}})
+                    } else {
+                        json!({})
+                    };
+                    session
+                        .send(Message::text(
+                            json!({"id":request.get("id").expect("id"),"result":answer})
+                                .to_string(),
+                        ))
+                        .await
+                        .expect("session response");
+                }
+            }
             gate.accept().await.expect("device accepted");
             peer.send(Message::text(json!({"method":"account/login/completed","params":{"loginId":"fixture","success":true}}).to_string())).await.expect("completed");
         }
     }
     std::future::pending::<()>().await;
+}
+
+#[tokio::test]
+async fn device_login_waiting_for_the_person_allows_a_turn_on_the_same_profile() {
+    use codex_account_adapter::{
+        CodexAccountAdapter, CodexDeviceLogin, CodexHomeManager, CodexRpcTransport,
+        CodexTransportConnector, UnixSocketCodexConnector,
+    };
+    use switchboard_account_contracts::{
+        AccountHarnessKind, AccountProfile, AccountProfileId, AuthProbeResult, CeremonyId,
+        CreditUsagePolicy, DoorEpoch, HarnessAccountAdapter, HarnessAuthMethod, LaunchMode,
+        PrincipalSlotId, ProfileAdminStatus,
+    };
+    let dir = tempfile::tempdir_in("/tmp").expect("short root");
+    let root = dir.path().canonicalize().expect("fixture root");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("private root");
+    install(&root);
+    fs::write(root.join("expect-turn"), "").expect("turn gate");
+    let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("clock")));
+    let homes = CodexHomeManager::for_router_root(&root, root.join("codex")).expect("manager");
+    let profile = AccountProfile {
+        profile_id: AccountProfileId::new_v7(1, [7; 10]),
+        harness: AccountHarnessKind::Codex,
+        label: "device".to_owned().try_into().expect("label"),
+        owner_person_id: OWNER.parse().expect("owner"),
+        auth_method: HarnessAuthMethod::OAuth,
+        admin_status: ProfileAdminStatus::Enabled,
+        credit_usage_policy: CreditUsagePolicy::Disallow,
+        weekly_quota_floor_bps: None,
+        local_principal_digest: None,
+        principal_slot_id: Some(PrincipalSlotId::new_v7(1, [8; 10])),
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+    let executable = root.join("codex/packages/standalone/current/codex");
+    let lifetime = Duration::from_secs(900);
+    let mut start = std::pin::pin!(CodexDeviceLogin::start(
+        homes.clone(),
+        profile.clone(),
+        executable.clone(),
+        clock.clone(),
+        CeremonyId::new_v7(1, [9; 10]),
+        lifetime
+    ));
+    let (login, _) = loop {
+        tokio::select! {
+            result = &mut start => break result.expect("device challenge"),
+            () = tokio::task::yield_now() => {
+                if !clock.active_waits().is_empty() { clock.advance(Duration::from_millis(50)).expect("connector"); }
+            }
+        }
+    };
+    let mut finish = std::pin::pin!(login.finish());
+    tokio::select! { biased; _ = &mut finish => panic!("device flow settled before approval"), () = std::future::ready(()) => {} }
+    clock.advance(Duration::from_secs(3600)).expect("one hour");
+    let connector = || UnixSocketCodexConnector::new(clock.clone(), Duration::from_secs(5));
+    let adapter = CodexAccountAdapter::new(
+        homes,
+        connector(),
+        clock.clone(),
+        executable,
+        false,
+        lifetime,
+    );
+    let session = workspace_ids::SessionRef {
+        machine_id: String::from(profile.profile_id).parse().expect("machine"),
+        session_id: "existing".parse().expect("session"),
+    };
+    let turn = async {
+        let spec = adapter
+            .launch_spec(
+                &profile,
+                &profile.owner_person_id,
+                DoorEpoch::initial().next().expect("epoch"),
+                LaunchMode::RestorePinned { session },
+            )
+            .await
+            .expect("restore");
+        let home = adapter
+            .prepare(&profile)
+            .await
+            .expect("prepare same account");
+        assert_eq!(spec.socket_path, home.socket_path);
+        let mut peer = connector()
+            .connect(&home)
+            .await
+            .expect("same account socket");
+        let answer = peer
+            .request(
+                "turn/start",
+                json!({"threadId":"existing","input":[{"type":"text","text":"still here"}]}),
+            )
+            .await
+            .expect("turn reply");
+        assert_eq!(answer.pointer("/turn/id"), Some(&json!("accepted")));
+    };
+    tokio::select! {
+        _ = &mut finish => panic!("login ended while the person was still deciding"),
+        () = turn => {}
+    }
+    tokio::net::UnixStream::connect(root.join("device-release"))
+        .await
+        .expect("person approves");
+    assert!(matches!(
+        finish.await.expect("finish"),
+        AuthProbeResult::Authenticated { .. }
+    ));
 }

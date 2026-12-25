@@ -277,7 +277,7 @@ fn all_candidates_receive_reasons_and_pins_enforce_their_own_fences() {
                 per_profile_breakdowns,
                 earliest_reset_at_ms,
                 time_until_earliest_reset_ms,
-            } = select(&pool, now).unwrap_err().details().unwrap().clone();
+            } = select(&pool, now).unwrap_err().details().clone();
             assert_eq!(per_profile_reasons, expected);
             assert_eq!(per_profile_breakdowns.len(), pool.len());
             assert_eq!(earliest_reset_at_ms, Some(now + 1));
@@ -288,7 +288,7 @@ fn all_candidates_receive_reasons_and_pins_enforce_their_own_fences() {
                 earliest_reset_at_ms,
                 time_until_earliest_reset_ms,
                 ..
-            } = select(&pool, now).unwrap_err().details().unwrap().clone();
+            } = select(&pool, now).unwrap_err().details().clone();
             assert_eq!(earliest_reset_at_ms, Some(now + 25));
             assert_eq!(time_until_earliest_reset_ms, Some(25));
             for label in labels {
@@ -409,7 +409,6 @@ fn reset_time_excludes_foreign_and_closed_profiles_but_keeps_their_reasons() {
         )
         .unwrap_err()
         .details()
-        .unwrap()
         .clone();
         assert_eq!(per_profile_reasons.len(), count);
         for (profile, reason) in pool[..count].iter().zip([
@@ -579,7 +578,6 @@ fn pool_recovers_at_500_even_when_second_profile_waits_until_900() {
     )
     .unwrap_err()
     .details()
-    .unwrap()
     .clone();
     assert_eq!(
         (earliest_reset_at_ms, time_until_earliest_reset_ms),

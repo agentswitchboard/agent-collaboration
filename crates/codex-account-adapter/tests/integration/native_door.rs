@@ -15,14 +15,14 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
 use workspace_ids::SessionRef;
 
-async fn read(socket: &mut WebSocketStream<UnixStream>) -> Value {
+pub(super) async fn read(socket: &mut WebSocketStream<UnixStream>) -> Value {
     let message = socket.next().await.unwrap().unwrap();
     serde_json::from_slice(&message.into_data()).unwrap()
 }
-async fn send(socket: &mut WebSocketStream<UnixStream>, body: Value) {
+pub(super) async fn send(socket: &mut WebSocketStream<UnixStream>, body: Value) {
     socket.send(Message::text(body.to_string())).await.unwrap();
 }
-async fn initialized(listener: &UnixListener) -> WebSocketStream<UnixStream> {
+pub(super) async fn initialized(listener: &UnixListener) -> WebSocketStream<UnixStream> {
     let mut socket = accept_async(listener.accept().await.unwrap().0)
         .await
         .unwrap();
@@ -582,7 +582,7 @@ async fn api_key_login_requires_native_ack_and_matching_private_auth_file() {
 }
 
 #[tokio::test]
-async fn checks_and_creates_queue_behind_sync_but_external_contention_expires() {
+async fn check_create_load_and_sync_wait_an_hour_then_resume() {
     use router_clock::RuntimeClock as _;
     use std::time::Duration;
     use switchboard_account_contracts::AccountDirectoryLockPort;
@@ -624,9 +624,20 @@ async fn checks_and_creates_queue_behind_sync_but_external_contention_expires() 
     }
     let mut check = std::pin::pin!(adapter.probe_auth(&account));
     let mut launch = std::pin::pin!(create());
+    let session = workspace_ids::SessionRef {
+        machine_id: String::from(account.profile_id).parse().unwrap(),
+        session_id: "restore".parse().unwrap(),
+    };
+    let mut load = std::pin::pin!(adapter.launch_spec(
+        &account,
+        &account.owner_person_id,
+        epoch,
+        LaunchMode::RestorePinned { session }
+    ));
     let deadline = clock.monotonic_now() + Duration::from_secs(10);
     tokio::select! {
         biased;
+        _ = &mut load => panic!("load bypassed sync"),
         _ = &mut check => panic!("probe bypassed sync"),
         _ = &mut launch => panic!("launch bypassed sync"),
         () = std::future::ready(()) => {}
@@ -637,22 +648,24 @@ async fn checks_and_creates_queue_behind_sync_but_external_contention_expires() 
             .iter()
             .filter(|w| w.deadline == deadline)
             .count(),
-        2
+        4
     );
+    clock.advance(Duration::from_secs(3600)).unwrap();
+    let next_retry = clock.monotonic_now() + Duration::from_millis(200);
+    tokio::select! {
+        biased;
+        _ = &mut load => panic!("load ended while waiting"),
+        _ = &mut check => panic!("check ended while waiting"),
+        _ = &mut launch => panic!("create ended while waiting"),
+        _ = &mut sync => panic!("sync ended while waiting"),
+        () = clock.not_due_check_now(next_retry) => {}
+    }
     drop(held);
-    clock.advance(Duration::from_millis(100)).unwrap();
+    clock.advance(Duration::from_millis(200)).unwrap();
     sync.await.unwrap();
-    let ((), checked, launched) = tokio::join!(server, check, launch);
+    let ((), checked, launched, loaded) = tokio::join!(server, check, launch, load);
     checked.unwrap();
     launched.unwrap();
 
-    let _external = homes.lock_directory(&account).await.unwrap();
-    let mut blocked = std::pin::pin!(create());
-    let retry = clock.monotonic_now() + Duration::from_millis(100);
-    tokio::select! {
-        _ = &mut blocked => panic!("launch did not retry the file lock"),
-        () = clock.not_due_check_now(retry) => {}
-    }
-    clock.advance(Duration::from_secs(10)).unwrap();
-    assert!(matches!(blocked.await, Err(AdapterPortError::Busy)));
+    loaded.unwrap();
 }

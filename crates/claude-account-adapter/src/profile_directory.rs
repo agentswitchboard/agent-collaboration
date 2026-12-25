@@ -42,6 +42,15 @@ pub struct ClaudeDirectoryLockGuard {
     _file: File,
 }
 
+impl ClaudeDirectoryLockGuard {
+    pub(crate) fn into_save_guard(
+        self,
+        queue: tokio::sync::OwnedMutexGuard<()>,
+    ) -> switchboard_credential_custody::ProfileSaveGuard {
+        switchboard_credential_custody::ProfileSaveGuard::new(self._file, queue)
+    }
+}
+
 fn invalid(reason: &'static str) -> Error {
     Error::InvalidProfileDirectory { reason }
 }
@@ -310,7 +319,7 @@ impl ClaudeHomeManager {
     > {
         self.locks
             .acquire(
-                profile.profile_id,
+                profile,
                 || async {
                     let homes = self.clone();
                     let request = profile.clone();
@@ -319,8 +328,6 @@ impl ClaudeHomeManager {
                         .map_err(|_| Error::DoorUnavailable)?
                 },
                 |error| matches!(error, Error::DirectoryLockBusy),
-                Error::DirectoryLockBusy,
-                || clock.utc_now().timestamp_millis(),
                 |delay| clock.sleep_for(delay),
             )
             .await

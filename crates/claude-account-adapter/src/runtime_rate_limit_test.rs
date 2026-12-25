@@ -303,7 +303,7 @@ mod selection {
         let Err(error) = result else {
             panic!("expected a refusal, got {result:?}")
         };
-        error.details().unwrap().per_profile_reasons[&id]
+        error.details().per_profile_reasons[&id]
     }
 
     #[test]

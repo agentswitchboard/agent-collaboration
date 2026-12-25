@@ -250,7 +250,11 @@ impl Service {
                 if service.shutdown.is_cancelled() {
                     break;
                 }
-                service.project(kind, &batch).await;
+                tokio::select! {
+                    biased;
+                    () = service.shutdown.cancelled() => return,
+                    () = service.project(kind, &batch) => {}
+                }
                 let Ok(mut pending) = service.sync_queue.pending.lock() else {
                     break;
                 };
@@ -274,14 +278,16 @@ impl Service {
                 faults.insert(id.clone(), Failure::UnsupportedHarness);
             }
         } else if let Ok(profiles) = store.list_profiles(kind).await {
+            use futures_util::{StreamExt, stream::FuturesUnordered};
+            let mut pending = FuturesUnordered::new();
             for profile in profiles.into_iter().filter(|p| {
                 p.admin_status != ProfileAdminStatus::Retired && p.owner_person_id == self.owner
             }) {
-                if self.shutdown.is_cancelled() {
-                    return;
-                }
                 let profile_id = profile.profile_id;
-                let result = self.accounts.sync(profile).await;
+                pending.push(async move { (profile_id, self.accounts.sync(profile).await) });
+            }
+            // Central keeps the aggregate row syncing until every profile has answered.
+            while let Some((profile_id, result)) = pending.next().await {
                 for (id, rev) in batch {
                     let success = result
                         .as_ref()
@@ -293,22 +299,9 @@ impl Service {
                                 && r.revision == u64::from(rev.number)
                                 && r.observed_digest.as_ref() == Some(&rev.digest)
                         });
-                    let failure = if success.is_some() {
-                        None
-                    } else if matches!(&result, Err(Failure::Busy)) {
-                        Some(Failure::Busy)
-                    } else {
-                        Some(Failure::Sync)
-                    };
+                    let failure = success.is_none().then_some(Failure::Sync);
                     if let Some(error) = failure {
-                        faults
-                            .entry(id.clone())
-                            .and_modify(|old| {
-                                if error != Failure::Busy {
-                                    *old = error
-                                }
-                            })
-                            .or_insert(error);
+                        faults.insert(id.clone(), error);
                     }
                     let Ok(random) = self.random() else {
                         faults.insert(id.clone(), Failure::Sync);

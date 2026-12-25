@@ -29,19 +29,39 @@ pub trait CodexTransportConnector: Send + Sync {
 
 pub struct UnixSocketCodexConnector {
     clock: Arc<dyn RuntimeClock>,
-    wait: Duration,
+    wait: Option<Duration>,
 }
 
 impl UnixSocketCodexConnector {
     pub fn new(clock: Arc<dyn RuntimeClock>, wait: Duration) -> Self {
-        Self { clock, wait }
+        Self {
+            clock,
+            wait: Some(wait),
+        }
+    }
+    pub(crate) fn for_login(clock: Arc<dyn RuntimeClock>) -> Self {
+        Self { clock, wait: None }
     }
 }
 pub struct UnixSocketCodexTransport {
     auth_method: HarnessAuthMethod,
     connection: NativeProtocolConnection,
     clock: Arc<dyn RuntimeClock>,
-    wait: Duration,
+    wait: Option<Duration>,
+}
+
+async fn await_transport<T>(
+    clock: &dyn RuntimeClock,
+    wait: Option<Duration>,
+    work: impl Future<Output = Result<T, NativeConnectionError>>,
+) -> Result<T, Error> {
+    match wait {
+        Some(limit) => timeout(clock, limit, work)
+            .await
+            .map_err(|_| Error::RequestTimedOut)?,
+        None => work.await,
+    }
+    .map_err(native_error)
 }
 
 fn native_error(error: NativeConnectionError) -> Error {
@@ -59,14 +79,12 @@ fn native_error(error: NativeConnectionError) -> Error {
 impl CodexTransportConnector for UnixSocketCodexConnector {
     type Transport = UnixSocketCodexTransport;
     async fn connect(&self, spec: &ProfileHomeSpec) -> Result<Self::Transport, Error> {
-        let connection = timeout(
+        let connection = await_transport(
             &*self.clock,
             self.wait,
             NativeProtocolConnection::connect(&spec.socket_path),
         )
-        .await
-        .map_err(|_| Error::RequestTimedOut)?
-        .map_err(native_error)?;
+        .await?;
         Ok(UnixSocketCodexTransport {
             auth_method: spec.auth_method,
             connection,
@@ -101,14 +119,12 @@ impl CodexRpcTransport for UnixSocketCodexTransport {
                 return Err(Error::UnsupportedAuthMethod);
             }
         }
-        let mut result = timeout(
+        let mut result = await_transport(
             &*self.clock,
             self.wait,
             self.connection.request(method, params),
         )
-        .await
-        .map_err(|_| Error::RequestTimedOut)?
-        .map_err(native_error)?;
+        .await?;
         // Count bytes without creating another plaintext copy of a status response.
         let mut size = SizeLimit(wire::MAX_FRAME);
         if serde_json::to_writer(&mut size, &result).is_err() {
@@ -120,10 +136,8 @@ impl CodexRpcTransport for UnixSocketCodexTransport {
         Ok(result)
     }
     async fn next_notification(&mut self) -> Result<Option<CodexWireNotification>, Error> {
-        let message = timeout(&*self.clock, self.wait, self.connection.next_message())
-            .await
-            .map_err(|_| Error::RequestTimedOut)?
-            .map_err(native_error)?;
+        let message =
+            await_transport(&*self.clock, self.wait, self.connection.next_message()).await?;
         let frame = serde_json::to_vec(&message).map_err(|_| invalid("notification"))?;
         let JsonRpcFrame::Notification(notification) = wire::decode_json_rpc_response(&frame)?
         else {

@@ -29,7 +29,7 @@ async fn managed_removal_respects_lock_and_preserves_sibling() {
     ));
     assert!(matches!(
         homes.lock_directory(&first).await,
-        Err(AdapterPortError::Busy)
+        Err(AdapterPortError::Unavailable)
     ));
     assert!(matches!(
         homes.remove_profile_home(&first),
@@ -258,33 +258,49 @@ fn preparing_again_leaves_codex_socket_entries_and_targets_untouched() {
 }
 
 #[tokio::test]
-async fn profile_sync_retries_contention_only_until_the_injected_deadline() {
+async fn profile_sync_survives_an_hour_and_cancellation_releases_the_queue() {
     let (_guard, root) = super::fixture_root();
     let homes = CodexHomeManager::new(root.clone(), root.join("default"));
     let account = profile(1);
     let clock = super::manual_clock();
-    for release in [true, false] {
-        let (_, guard) = homes.prepare_locked_profile_home(&account).unwrap();
-        use router_clock::RuntimeClock;
-        use std::time::Duration;
-        let mut held = Some(guard);
-        let mut sync = std::pin::pin!(homes.sync_profile_with_retry(&account, clock.as_ref()));
-        let retry = clock.monotonic_now() + Duration::from_millis(100);
+    use router_clock::RuntimeClock;
+    use std::time::Duration;
+    let (_, guard) = homes.prepare_locked_profile_home(&account).unwrap();
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let capture = lines.clone();
+    let mut sync = Box::pin(
+        switchboard_credential_custody::ProfileLocks::with_wait_reporter(
+            move |line| capture.lock().unwrap().push(line.to_owned()),
+            homes.sync_profile_with_retry(&account, clock.as_ref()),
+        ),
+    );
+    for pause in [100, 200, 400, 800, 1000, 1000] {
+        let retry = clock.monotonic_now() + Duration::from_millis(pause);
         tokio::select! {
-            result=&mut sync=>panic!("sync did not wait for the lock: {result:?}"),
-            ()=clock.not_due_check_now(retry)=>{}
+            _ = &mut sync => panic!("sync ended before release"),
+            () = clock.not_due_check_now(retry) => {}
         }
-        if release {
-            held.take();
-        }
-        clock
-            .advance(Duration::from_millis(if release { 100 } else { 10_001 }))
-            .unwrap();
-        let result = sync.await;
-        if release {
-            assert!(result.is_ok())
-        } else {
-            assert!(matches!(result, Err(Error::DirectoryLockBusy)))
-        }
+        assert!(lines.lock().unwrap().is_empty());
+        clock.advance(Duration::from_millis(pause)).unwrap();
     }
+    clock.advance(Duration::from_millis(6500)).unwrap();
+    for _ in 0..2 {
+        let retry = clock.monotonic_now() + Duration::from_secs(1);
+        tokio::select! {
+            _ = &mut sync => panic!("sync ended before release"),
+            () = clock.not_due_check_now(retry) => {}
+        }
+        assert_eq!(
+            lines.lock().unwrap().as_slice(),
+            ["Waiting: this account is being updated. Codex fixture"]
+        );
+        clock.advance(Duration::from_secs(3600)).unwrap();
+    }
+    drop(sync);
+    assert!(clock.active_waits().is_empty());
+    drop(guard);
+    homes
+        .sync_profile_with_retry(&account, clock.as_ref())
+        .await
+        .unwrap();
 }

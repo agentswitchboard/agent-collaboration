@@ -193,22 +193,23 @@ impl Service {
         publisher: &mut Publisher,
         key: Option<&MachineHandoffPublicKeyWire>,
     ) -> Option<()> {
+        use futures_util::{StreamExt, stream::FuturesUnordered};
         let mut sent = false;
-        for kind in ALL {
-            let refresh = self.snapshot(link, kind, true, key.cloned());
-            tokio::pin!(refresh);
-            let mut interrupted = false;
-            let mut sample = loop {
-                tokio::select! {
-                    sample = &mut refresh => break sample,
-                    trigger = publisher.next(self.clock.as_ref(), &self.wake) => {
-                        self.publish_cached(link, publisher, trigger, key).await?;
-                        interrupted = true;
-                    }
+        let mut refreshes = ALL
+            .into_iter()
+            .map(|kind| async move { (kind, self.snapshot(link, kind, true, key.cloned()).await) })
+            .collect::<FuturesUnordered<_>>();
+        let mut interrupted = false;
+        while !refreshes.is_empty() {
+            let (kind, mut sample) = tokio::select! {
+                Some(result) = refreshes.next() => result,
+                trigger = publisher.next(self.clock.as_ref(), &self.wake) => {
+                    self.publish_cached(link, publisher, trigger, key).await?;
+                    interrupted = true;
+                    continue;
                 }
             };
-            // The read might have sampled an older revision before the
-            // intervening event. Read the refreshed cache in publication order.
+            // A cached pass may already have published a newer revision.
             if interrupted {
                 sample = self.snapshot(link, kind, false, key.cloned()).await;
             }

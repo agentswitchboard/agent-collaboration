@@ -235,8 +235,14 @@ impl Service {
                 c.input = None;
                 c.advance(Action::Fail, self.now())
             });
-            if job.target.is_none() && self.accounts.discard(profile).await.is_err() {
-                tracing::error!("unsaved profile cleanup failed; retained for recovery");
+            if job.target.is_none() {
+                tokio::select! {
+                    biased;
+                    result = self.accounts.discard(profile) => if result.is_err() {
+                        tracing::error!("unsaved profile cleanup failed; retained for recovery");
+                    },
+                    () = self.shutdown.cancelled() => tracing::warn!("unsaved profile cleanup interrupted at shutdown"),
+                }
             }
         }
         result
@@ -280,6 +286,7 @@ impl Service {
         if let Some(restore) = confirmed.restore {
             restore.commit();
         }
+        drop(confirmed.save_guard);
         let _ = self
             .ceremonies
             .with_active(job.id, |c| c.advance(Action::Saved, self.now()));

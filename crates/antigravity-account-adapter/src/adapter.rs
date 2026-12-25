@@ -59,11 +59,9 @@ impl AntigravityAccountAdapter<crate::NativeAntigravityCli> {
         self.homes
             .locks
             .acquire(
-                profile.profile_id,
+                profile,
                 || async { self.homes.acquire_lock(profile) },
                 |error| matches!(error, Error::DirectoryLockBusy),
-                Error::DirectoryLockBusy,
-                || self.clock.now_ms(),
                 |delay| self.clock.sleep_for(delay),
             )
             .await
@@ -81,8 +79,16 @@ impl AntigravityAccountAdapter<crate::NativeAntigravityCli> {
     pub async fn confirm_sign_in(
         &self,
         profile: &AccountProfile,
-    ) -> Result<AuthProbeResult, Error> {
-        self.probe_auth_status(profile).await
+    ) -> Result<
+        (
+            AuthProbeResult,
+            switchboard_credential_custody::ProfileSaveGuard,
+        ),
+        Error,
+    > {
+        let probe = self.probe_auth_status(profile).await?;
+        let (file, queue) = self.lock_profile(profile).await?;
+        Ok((probe, file.into_save_guard(queue)))
     }
 
     pub async fn discard_new_profile(

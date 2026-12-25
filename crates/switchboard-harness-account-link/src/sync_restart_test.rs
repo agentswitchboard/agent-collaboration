@@ -206,3 +206,83 @@ async fn boot_replays_current_results_and_reprojects_old_failed_or_missing_rows(
         f.stop().await;
     }
 }
+
+#[tokio::test]
+async fn free_profiles_and_harnesses_progress_while_sync_waits_for_the_last_profile() {
+    let root = Arc::new(tempfile::tempdir().expect("root"));
+    let store = AccountStore::open(&root.path().join("store.sqlite"))
+        .await
+        .expect("store");
+    let held = AccountProfileId::new_v7(1, [1; 10]);
+    let free = AccountProfileId::new_v7(1, [2; 10]);
+    for (profile_id, label) in [(held, "held"), (free, "free")] {
+        store
+            .save_profile(&AccountProfile {
+                profile_id,
+                label: label.to_owned().try_into().expect("label"),
+                owner_person_id: ID.parse().expect("owner"),
+                harness: AccountHarnessKind::Codex,
+                auth_method: HarnessAuthMethod::OAuth,
+                admin_status: ProfileAdminStatus::Enabled,
+                credit_usage_policy: CreditUsagePolicy::Disallow,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+                weekly_quota_floor_bps: None,
+                local_principal_digest: None,
+                principal_slot_id: None,
+            })
+            .await
+            .expect("account");
+    }
+    store.close().await.expect("seed");
+    sync_workspace_bundle(root.path(), &ID.parse().expect("workspace"), &bundle(1)).expect("copy");
+    let controls = Arc::new(Controls::default());
+    *controls.snapshots.hold_sync.lock().expect("hold") = Some(held);
+    *controls.snapshots.projection_root.lock().expect("root") = Some(root.path().to_owned());
+    let mut f = Fixture::open(root, controls).await;
+    f.drive_until(|f| {
+        f.traffic.reports.len() == 4 && f.controls.snapshots.syncs.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    f.advance(3600);
+    let rows = f
+        .account
+        .0
+        .accounts
+        .store()
+        .list_projections(AccountHarnessKind::Codex)
+        .await
+        .expect("free profile");
+    assert_eq!(
+        rows.iter().map(|row| row.profile_id).collect::<Vec<_>>(),
+        [free]
+    );
+    assert!(
+        f.traffic
+            .reports
+            .iter()
+            .all(|r| r.harness != HarnessAccountKindWire::Codex)
+    );
+    f.controls.snapshots.release_sync.notify_one();
+    f.drive_until(|f| f.traffic.reports.len() == 5).await;
+    let reports = f
+        .traffic
+        .reports
+        .iter()
+        .filter(|r| r.harness == HarnessAccountKindWire::Codex)
+        .collect::<Vec<_>>();
+    let [report] = reports.as_slice() else {
+        panic!("one aggregate report")
+    };
+    assert_eq!(report.state, ExtensionProjectionStateWire::Projected);
+    let rows = f
+        .account
+        .0
+        .accounts
+        .store()
+        .list_projections(AccountHarnessKind::Codex)
+        .await
+        .expect("both");
+    assert_eq!(rows.len(), 2);
+    f.stop().await;
+}

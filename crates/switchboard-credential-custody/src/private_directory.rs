@@ -14,9 +14,23 @@ use std::{
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
-use switchboard_account_contracts::{AccountProfileId, retry_profile_lock};
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+use switchboard_account_contracts::{AccountProfile, AccountProfileId, retry_profile_lock};
+use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard};
 use zeroize::Zeroizing;
+
+/// Keeps the file and local queue locked until the verified identity is saved.
+pub struct ProfileSaveGuard {
+    _file: File,
+    _queue: OwnedMutexGuard<()>,
+}
+impl ProfileSaveGuard {
+    pub fn new(file: File, queue: OwnedMutexGuard<()>) -> Self {
+        Self {
+            _file: file,
+            _queue: queue,
+        }
+    }
+}
 
 type ProfileQueues = BTreeMap<AccountProfileId, Weak<AsyncMutex<()>>>;
 
@@ -27,14 +41,29 @@ pub struct ProfileLocks {
     queues: Arc<Mutex<ProfileQueues>>,
 }
 
+tokio::task_local! {
+    static CONTENTION: Arc<Notify>;
+    static WAIT_REPORT: Box<dyn Fn(&str) + Send + Sync>;
+}
+
 impl ProfileLocks {
+    /// Scope contention to this probe, even when several probes share one task.
+    pub async fn observe_contention<F: Future>(waiting: Arc<Notify>, work: F) -> F::Output {
+        CONTENTION.scope(waiting, work).await
+    }
+
+    pub async fn with_wait_reporter<F: Future>(
+        report: impl Fn(&str) + Send + Sync + 'static,
+        work: F,
+    ) -> F::Output {
+        WAIT_REPORT.scope(Box::new(report), work).await
+    }
+
     pub async fn acquire<T, E, F, S>(
         &self,
-        profile: AccountProfileId,
+        profile: &AccountProfile,
         attempt: impl FnMut() -> F,
         busy: impl Fn(&E) -> bool,
-        timeout: E,
-        now: impl Fn() -> i64,
         sleep: impl Fn(Duration) -> S,
     ) -> Result<(T, OwnedMutexGuard<()>), E>
     where
@@ -42,28 +71,49 @@ impl ProfileLocks {
         S: Future<Output = ()>,
     {
         let queue = {
-            let Ok(mut queues) = self.queues.lock() else {
-                return Err(timeout);
-            };
+            let mut queues = self
+                .queues
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             queues.retain(|_, queue| queue.strong_count() > 0);
-            let entry = queues.entry(profile).or_default();
+            let entry = queues.entry(profile.profile_id).or_default();
             entry.upgrade().unwrap_or_else(|| {
                 let queue = Arc::new(AsyncMutex::new(()));
                 *entry = Arc::downgrade(&queue);
                 queue
             })
         };
-        let started = now();
-        let guard = tokio::select! {
-            biased;
-            guard = queue.lock_owned() => guard,
-            () = sleep(Duration::from_secs(10)) => return Err(timeout),
+        let first_wait = Notify::new();
+        let waiting = || {
+            first_wait.notify_one();
+            let _ = CONTENTION.try_with(|signal| signal.notify_one());
         };
-        if now().saturating_sub(started) >= 10_000 {
-            return Err(timeout);
+        let work = async {
+            let guard = match queue.clone().try_lock_owned() {
+                Ok(guard) => guard,
+                Err(_) => {
+                    waiting();
+                    queue.lock_owned().await
+                }
+            };
+            let result = retry_profile_lock(attempt, busy, waiting, &sleep).await?;
+            Ok((result, guard))
+        };
+        tokio::pin!(work);
+        tokio::select! {
+            biased;
+            result = &mut work => result,
+            () = async {
+                first_wait.notified().await;
+                sleep(Duration::from_secs(10)).await;
+            } => {
+                let message = format!("Waiting: this account is being updated. {:?} {}", profile.harness, profile.label.as_str());
+                if WAIT_REPORT.try_with(|report| report(&message)).is_err() {
+                    tracing::info!("{message}");
+                }
+                work.await
+            }
         }
-        let result = retry_profile_lock(started, attempt, busy, now, sleep).await?;
-        Ok((result, guard))
     }
 }
 

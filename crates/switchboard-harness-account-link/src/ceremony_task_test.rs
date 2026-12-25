@@ -85,7 +85,7 @@ impl SignInSession for Child {
             }
             tokio::select! {
                 ()=stop.cancelled()=>Err(Failure::Rejected),
-                ()=self.0.release.notified()=>Ok(SignInResult{principal:LocalPrincipalDigest::try_from("local".to_owned()).expect("digest"),restore:Some(restore)}),
+                ()=self.0.release.notified()=>Ok(SignInResult{principal:LocalPrincipalDigest::try_from("local".to_owned()).expect("digest"),restore:Some(restore),save_guard:None}),
             }
         })
     }
@@ -133,7 +133,17 @@ impl ProfileSignIn for Ports {
         profile: AccountProfile,
     ) -> BoxFuture<'static, Result<WorkspaceResults, Failure>> {
         let controls = self.controls.clone();
-        Box::pin(async move { controls.snapshots.project(profile) })
+        Box::pin(async move {
+            let held = *controls
+                .snapshots
+                .hold_sync
+                .lock()
+                .map_err(|_| Failure::Sync)?;
+            if held == Some(profile.profile_id) {
+                controls.snapshots.release_sync.notified().await;
+            }
+            controls.snapshots.project(profile)
+        })
     }
     fn snapshot<'a>(
         &'a self,

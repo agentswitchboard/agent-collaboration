@@ -20,6 +20,13 @@ pub struct HarnessDefaultHomes {
 }
 
 impl HarnessDefaultHomes {
+    pub async fn with_wait_reporter<F: Future>(
+        report: impl Fn(&str) + Send + Sync + 'static,
+        work: F,
+    ) -> F::Output {
+        switchboard_credential_custody::ProfileLocks::with_wait_reporter(report, work).await
+    }
+
     /// `~/.codex` pairs with `~/.claude` and `~/.gemini`.
     pub fn beside_codex_home(codex_home: &Path) -> std::io::Result<Self> {
         let home = codex_home

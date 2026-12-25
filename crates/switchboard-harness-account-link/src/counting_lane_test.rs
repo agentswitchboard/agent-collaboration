@@ -18,6 +18,8 @@ pub(super) struct Probe {
     pub(super) refreshes: AtomicUsize,
     pub(super) reads: AtomicU64,
     pub(super) syncs: AtomicUsize,
+    pub(super) hold_sync: Mutex<Option<AccountProfileId>>,
+    pub(super) release_sync: Notify,
     pub(super) input: Mutex<Input>,
     pub(super) projection_root: Mutex<Option<std::path::PathBuf>>,
 }
