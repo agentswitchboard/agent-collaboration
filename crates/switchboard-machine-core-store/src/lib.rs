@@ -5,6 +5,8 @@ mod daemon_peer_generation_store;
 pub use daemon_peer_generation_store::{DaemonPeerGenerationStore, GenerationError};
 #[cfg(all(feature = "test-support", debug_assertions))]
 mod inbox_commit_pause;
+mod inbox_receipt_row;
+pub use inbox_receipt_row::InboxReceiptRow;
 mod inbox_store;
 mod machine_local_store;
 mod outbox_deadline;
@@ -18,6 +20,8 @@ mod outbox_store;
 mod outbox_views;
 pub mod pending_session_admission_store;
 mod schedule_attempt_store;
+#[cfg(feature = "test-support")]
+pub mod sqlite_steps;
 pub use schedule_attempt_store::{
     PendingScheduleAttempt, PendingScheduleCursor, PendingSchedulePage, ScheduleAttemptClaim,
     ScheduleAttemptStore, ScheduleAttemptStoreError, ScheduleOutcomeWrite,

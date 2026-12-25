@@ -11,7 +11,8 @@ use super::{
     DeliveryHeader, DirectHandoff, HandoffState, InboxReceipt, InboxRow, InboxStore,
     InboxStoreError, ReceiptConfirmation, StoredDelivery, validate_write_timestamp,
 };
-use crate::StoreScan;
+use crate::{InboxReceiptRow, StoreScan};
+use workspace_ids::MessageId;
 
 const INBOX_RETENTION_MILLIS: i64 = 60 * 24 * 60 * 60 * 1_000;
 
@@ -62,6 +63,21 @@ macro_rules! indexed_inbox_rows {
                ORDER BY created_at, message_id"#,
         )
     };
+    (all_wake_handoffs) => {
+        select_inbox_rows!(
+            "message_json",
+            r#"WHERE (CASE WHEN json_valid(delivery_state_json) THEN
+                   json_extract(delivery_state_json, '$.handoff.kind') = 'wake'
+                   OR (
+                       json_extract(delivery_state_json, '$.handoff.kind') = 'pending'
+                       AND CASE WHEN json_valid(message_json)
+                           THEN COALESCE(json_extract(message_json, '$.body.kind') = 'wake', 1)
+                           ELSE 1 END
+                   )
+               ELSE 1 END) = 1
+               ORDER BY created_at, message_id"#,
+        )
+    };
     (wake_handoffs) => {
         select_inbox_rows!(
             "message_json",
@@ -74,6 +90,11 @@ macro_rules! indexed_inbox_rows {
                            ELSE 1 END
                    )
                ELSE 1 END) = 1
+               AND CASE WHEN json_valid(delivery_state_json) THEN
+                   json_extract(delivery_state_json, '$.handoff.kind') IS NOT 'wake'
+                   OR COALESCE(json_extract(delivery_state_json, '$.handoff.state.kind')
+                       NOT IN ('seen', 'refused', 'notKnown'), 1)
+               ELSE 1 END
                ORDER BY created_at, message_id"#,
         )
     };
@@ -111,6 +132,43 @@ macro_rules! indexed_inbox_rows {
         )
     };
     (owed_handoff_receipts) => {
+        select_inbox_rows!(
+            "message_json",
+            r#"WHERE json_valid(delivery_state_json) = 1
+                 AND json_extract(delivery_state_json, '$.handoff.state.receipt.kind') = 'owed'
+               ORDER BY created_at, message_id"#,
+        )
+    };
+    (receipt_answer, $ids:expr) => {
+        select_inbox_rows!(
+            "message_json",
+            "WHERE message_id IN (SELECT value FROM json_each(?))",
+            $ids,
+        )
+    };
+    (direct_recovery) => {
+        select_inbox_rows!(
+            "message_json",
+            r#"WHERE (message_json IS NOT NULL AND NOT json_valid(message_json))
+                  OR CASE WHEN json_valid(delivery_state_json) THEN
+                     CASE json_extract(delivery_state_json, '$.handoff.kind')
+                         WHEN 'direct' THEN COALESCE(
+                             json_extract(delivery_state_json, '$.handoff.state.kind')
+                                 NOT IN ('waiting', 'notKnown', 'notSeen', 'noticeRefused', 'seen'), 1)
+                         WHEN 'wake' THEN COALESCE(
+                             json_extract(delivery_state_json, '$.handoff.state.kind')
+                                 NOT IN ('waiting', 'writing', 'notKnown', 'refused', 'seen'), 1)
+                         WHEN 'boardNotice' THEN COALESCE(
+                             json_extract(delivery_state_json, '$.handoff.state.kind')
+                                 NOT IN ('writing', 'notKnown'), 1)
+                         WHEN 'pending' THEN 0
+                         WHEN 'completed' THEN 0
+                         WHEN 'notRequired' THEN 0
+                         ELSE 1 END
+                     ELSE 1 END"#,
+        )
+    };
+    (any_owed_handoff_receipts) => {
         sqlx::query_scalar::<sqlx::Sqlite, bool>(
             "SELECT EXISTS(SELECT 1 FROM inbox_messages
              WHERE json_valid(delivery_state_json) = 1
@@ -151,7 +209,84 @@ macro_rules! indexed_inbox_rows {
 }
 pub(super) use indexed_inbox_rows;
 
+impl StoredDelivery {
+    fn into_receipt_row(self) -> InboxReceiptRow {
+        let decision = InboxReceiptRow::Decision {
+            message_id: self.message_id.clone(),
+            target_generation: self.state.target_generation,
+            delivery_receipt_confirmed: self.state.receipt == ReceiptConfirmation::Confirmed,
+        };
+        if self.state.family == super::InboxOfferFamily::Direct {
+            self.into_direct_handoff()
+                .map_or(decision, InboxReceiptRow::Direct)
+        } else {
+            self.into_wake_handoff()
+                .map_or(decision, InboxReceiptRow::Wake)
+        }
+    }
+}
+
+fn receipt_rows(rows: Vec<InboxRow>) -> StoreScan<Vec<InboxReceiptRow>> {
+    rows.into_iter()
+        .map(|row| row.decode().map(StoredDelivery::into_receipt_row))
+        .collect()
+}
+
 impl InboxStore {
+    #[cfg(feature = "test-support")]
+    pub fn test_connection(&mut self) -> &mut SqliteConnection {
+        &mut self.store.connection
+    }
+
+    /// Final receipt candidates in arrival order across both handover kinds.
+    pub async fn owed_handoff_receipts(
+        &mut self,
+    ) -> Result<StoreScan<Vec<InboxReceiptRow>>, InboxStoreError> {
+        let rows = indexed_inbox_rows!(owed_handoff_receipts)
+            .fetch_all(&mut self.store.connection)
+            .await?;
+        Ok(receipt_rows(rows))
+    }
+
+    /// A frame can name a direct message twice. Read each stored row just once.
+    pub async fn receipt_answer_rows(
+        &mut self,
+        ids: &[&MessageId],
+    ) -> Result<StoreScan<Vec<InboxReceiptRow>>, InboxStoreError> {
+        let ids = serde_json::to_string(ids)?;
+        let rows = indexed_inbox_rows!(receipt_answer, ids)
+            .fetch_all(&mut self.store.connection)
+            .await?;
+        Ok(receipt_rows(rows))
+    }
+
+    /// Once per start, walk the table. No existing index covers writing and
+    /// damaged rows together, and adding one would prevent rollback.
+    pub async fn scan_writing_direct_handoffs(
+        &mut self,
+    ) -> Result<StoreScan<Vec<super::DirectHandoffRow>>, InboxStoreError> {
+        let rows = indexed_inbox_rows!(direct_recovery)
+            .fetch_all(&mut self.store.connection)
+            .await?;
+        let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
+        Ok(scan.map_healthy(|rows| {
+            rows.into_iter()
+                .filter_map(StoredDelivery::into_direct_handoff)
+                .filter(|row| matches!(row.handoff, DirectHandoff::Writing { .. }))
+                .collect()
+        }))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) async fn all_wake_rows(
+        &mut self,
+    ) -> Result<StoreScan<Vec<StoredDelivery>>, InboxStoreError> {
+        let rows = indexed_inbox_rows!(all_wake_handoffs)
+            .fetch_all(&mut self.store.connection)
+            .await?;
+        Ok(rows.into_iter().map(InboxRow::decode).collect())
+    }
+
     pub async fn pending_handoffs(
         &mut self,
     ) -> Result<StoreScan<Vec<MessageRecord>>, InboxStoreError> {
@@ -175,7 +310,7 @@ impl InboxStore {
         }))
     }
 
-    /// Wake candidates in arrival order, including rows with unreadable state.
+    /// Unfinished wake candidates in arrival order, including rows with unreadable state.
     pub(super) async fn unfinished_handoff_rows(
         &mut self,
     ) -> Result<StoreScan<Vec<StoredDelivery>>, InboxStoreError> {

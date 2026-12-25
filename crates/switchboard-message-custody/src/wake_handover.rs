@@ -267,7 +267,7 @@ impl WakeHandoverRunner {
 
     async fn scan(&self, report: ReportFailure<'_>) -> Result<Vec<WakeHandoffRow>, ()> {
         let mut inbox = self.inbox.lock().await;
-        match inbox.store.scan_wake_handoffs().await {
+        match inbox.store.scan_unfinished_wake_handoffs().await {
             Ok(scan) => Ok(inbox_scan(scan, &mut inbox.operator_events)),
             Err(error) => {
                 report(error.into());

@@ -187,7 +187,7 @@ impl StoredDelivery {
         }
     }
 
-    fn into_direct_handoff(self) -> Option<DirectHandoffRow> {
+    pub(super) fn into_direct_handoff(self) -> Option<DirectHandoffRow> {
         let handoff = self.direct_handoff()?;
         let message = self.message?;
         let MessageBody::Direct { delivery, .. } = message.body else {
@@ -291,13 +291,15 @@ impl InboxStore {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn has_handoff_receipt_owed(&mut self) -> Result<bool, InboxStoreError> {
-        let owed = indexed_inbox_rows!(owed_handoff_receipts)
+        let owed = indexed_inbox_rows!(any_owed_handoff_receipts)
             .fetch_one(&mut self.store.connection)
             .await?;
         Ok(owed)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn scan_direct_handoffs(
         &mut self,
     ) -> Result<StoreScan<Vec<DirectHandoffRow>>, InboxStoreError> {
@@ -323,6 +325,7 @@ impl InboxStore {
         }))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     async fn scan_direct_rows(
         &mut self,
     ) -> Result<StoreScan<Vec<StoredDelivery>>, InboxStoreError> {

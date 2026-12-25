@@ -6810,6 +6810,8 @@ dependencies = [
  "hegeltest",
  "router-clock",
  "runtime-primitives",
+ "serde_json",
+ "sqlx",
  "state-machine-core",
  "switchboard-machine-core-store",
  "tempfile",

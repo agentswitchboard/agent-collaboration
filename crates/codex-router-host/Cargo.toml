@@ -111,6 +111,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+switchboard-machine-core-store = { workspace = true, features = ["test-support"] }
 switchboard-harness-controller = { workspace = true, features = ["test-support"] }
 turmoil = { version = "=0.7.2", features = ["unstable-barriers"] }
 switchboard-harness-contracts = { workspace = true, features = ["test-support"] }
