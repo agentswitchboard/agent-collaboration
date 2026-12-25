@@ -27,8 +27,8 @@ use switchboard_session_payloads::TurnId;
 use switchboard_session_ports::{
     SessionCommandPort, TicketAuthorityFloors, VerifiedReadPrincipal,
     test_support::{
-        drive_grant, drive_only_grant, fixture_feed_epoch, local_owner_reader, read_grant,
-        workspace_ticket_reader,
+        bound_workspace_ticket_reader, drive_grant, drive_only_grant, fixture_feed_epoch,
+        fixture_ticket_binding, local_owner_reader, read_grant, workspace_ticket_reader,
     },
 };
 use switchboard_session_read_service::{
@@ -81,6 +81,25 @@ pub fn driver(person_id: PersonId, workspace_id: &WorkspaceId) -> VerifiedReadPr
         vec![drive_grant(workspace_id.clone(), 1, 1)],
     )
     .expect("driver")
+}
+
+/// [`driver`] with a ticket from another feed session, as after a reconnect to Central.
+pub fn driver_in(
+    feed_epoch: workspace_ids::TicketAuthoritySyncId,
+    person_id: PersonId,
+    workspace_id: &WorkspaceId,
+) -> VerifiedReadPrincipal {
+    let binding = switchboard_session_ports::AdmittedTicketBinding {
+        feed_epoch,
+        ..fixture_ticket_binding()
+    };
+    bound_workspace_ticket_reader(
+        person_id,
+        FLOORS,
+        binding,
+        vec![drive_grant(workspace_id.clone(), 1, 1)],
+    )
+    .expect("driver after a reconnect")
 }
 
 /// A person who may read `workspace` and not drive it.
@@ -167,6 +186,7 @@ pub struct Rig {
     pub writer: Arc<SessionLogWriter>,
     pub clock: Arc<ManualClock>,
     pub gate: Arc<RevocationGate>,
+    pub feed: Arc<switchboard_ticket_authority::TicketAuthorityGate>,
     pub directory: Arc<MapDirectory>,
     pub agent: Arc<MadeUpAgent>,
     pub central: Arc<StandInCentral>,
@@ -255,7 +275,11 @@ impl Rig {
         let gate = Arc::new(RevocationGate::new(
             Arc::clone(&parts.clock) as Arc<dyn RuntimeClock>
         ));
-        gate.authority_ready(fixture_feed_epoch());
+        let feed = Arc::new(switchboard_ticket_authority::TicketAuthorityGate::new(
+            gate.clone(),
+            parts.clock.clone(),
+        ));
+        super::authority_feed::sync(&feed, super::authority_feed::snapshot(fixture_feed_epoch()));
         let run_id: RouterRunId = run.parse().expect("run");
         let service = SessionCommandService::new(CommandServiceParts {
             writer: Arc::clone(&writer),
@@ -273,6 +297,7 @@ impl Rig {
             writer,
             clock: parts.clock,
             gate,
+            feed,
             directory: parts.directory,
             agent: parts.agent,
             central: parts.central,
@@ -475,6 +500,7 @@ impl Rig {
             .waiting_prompts(&session.key)
             .await
             .expect("waiting")
+            .entries
     }
 
     pub async fn rebuilt(&self, session: &TestSession) -> Vec<WaitingEntry> {

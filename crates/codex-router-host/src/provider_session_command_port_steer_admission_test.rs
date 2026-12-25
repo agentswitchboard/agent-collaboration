@@ -510,3 +510,37 @@ async fn acp_busy_prompt_rereads_after_exact_steer_admission_and_prompts_once() 
         "the busy-prompt helper uses one prompt"
     );
 }
+
+#[tokio::test]
+async fn interrupt_for_the_previous_turn_leaves_its_successor_running() {
+    let change = AdmissionTurnChange::Successor;
+    let rig = command_port_rig(AgentFixture::LiteralSteering(
+        PeerSteerBehavior::AdmissionFence(change),
+    ))
+    .await;
+    let gate =
+        UnixListener::bind(rig.receipt.with_extension("foreground.sock")).expect("foreground gate");
+    let previous = start_foreground(&rig).await;
+    let (mut client, server, thread) = connect_native(&rig).await;
+    let successor = change_turn_after_sample(&rig, &gate, change, live_run(&rig)).await;
+    let actual = &successor.as_ref().expect("active successor").0;
+    assert_ne!(previous.turn_id, *actual);
+    native_send(
+        &mut client,
+        2,
+        "turn/interrupt",
+        json!({"threadId":thread,"turnId":previous.turn_id}),
+    )
+    .await;
+    let (reply, _) = native_reply(&mut client, 2).await;
+    assert_eq!(
+        reply.get("error"),
+        Some(&json!({
+            "code": -32600,
+            "message": format!("expected active turn id `{}` but found `{actual}`", previous.turn_id)
+        }))
+    );
+    client.close(None).await.expect("close native client");
+    server.await.expect("join native connection");
+    check_peer_receipt(&rig, successor).await;
+}

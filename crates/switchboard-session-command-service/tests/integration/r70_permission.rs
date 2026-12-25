@@ -1,16 +1,15 @@
 //! R70: who may drive is checked at admission and again at effect. A queued prompt whose sender
-//! may no longer drive is refused and never delivered, the next one runs; a queued prompt when
+//! may no longer drive stays paused with the entries behind it; a queued prompt when
 //! Central's authority cannot be asked pauses; a withdrawn sender's new command gets the one
 //! generic refusal and nothing is written.
 
 use switchboard_session_calls::{CommandResponse, RequestStanding, RequestStatusOutcome};
 use switchboard_session_log::WaitingState;
-use switchboard_session_payloads::CommandRefusalCode;
 
 use crate::support::command_rig::{Rig, driver, person, queue, turn, workspace};
 
 #[tokio::test]
-async fn a_queued_prompt_whose_sender_was_withdrawn_is_refused_and_the_next_one_runs() {
+async fn a_queued_prompt_whose_sender_was_withdrawn_and_its_neighbours_stay_paused() {
     let rig = Rig::open().await;
     let shared = workspace(1);
     let session = rig.add_session("withdrawn", Some(&shared)).await;
@@ -41,13 +40,13 @@ async fn a_queued_prompt_whose_sender_was_withdrawn_is_refused_and_the_next_one_
     );
     assert_eq!(
         rig.agent.prompt_calls_for(&kept_id),
-        1,
-        "the next waiting prompt runs"
+        0,
+        "the next waiting prompt waits too"
     );
     assert!(matches!(
         rig.outcome(&staying, &session, &kept_id).await,
         RequestStatusOutcome::OnRecord {
-            standing: RequestStanding::Placed,
+            standing: RequestStanding::Paused,
             ..
         }
     ));
@@ -57,11 +56,10 @@ async fn a_queued_prompt_whose_sender_was_withdrawn_is_refused_and_the_next_one_
         .await
         .expect("receipt")
         .expect("on record");
-    assert_eq!(
-        refusal.refusal,
-        Some(CommandRefusalCode::PermissionWithdrawn)
-    );
-    assert!(rig.waiting(&session).await.is_empty());
+    assert_eq!(refusal.refusal, None);
+    let waiting = rig.waiting(&session).await;
+    assert_eq!(waiting.len(), 2);
+    assert!(waiting.iter().all(|e| e.state == WaitingState::Paused));
     assert_eq!(rig.waiting(&session).await, rig.rebuilt(&session).await);
 }
 

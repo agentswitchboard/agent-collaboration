@@ -40,6 +40,10 @@ tracing.workspace = true
 workspace-ids.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
+central-link-protocol.workspace = true
+switchboard-central-link.workspace = true
+switchboard-ticket-authority.workspace = true
 chrono.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 router-clock = { workspace = true, features = ["test-support"] }

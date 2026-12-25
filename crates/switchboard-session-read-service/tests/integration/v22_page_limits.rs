@@ -359,7 +359,8 @@ async fn oversized_waiting_aliases_leave_newest_and_around_pages_readable() {
         .writer
         .waiting_prompts(&session.key)
         .await
-        .expect("saved prompts");
+        .expect("saved prompts")
+        .entries;
     assert_eq!(stored.len(), 2);
     for (entry, original) in stored.iter().zip(&aliases) {
         assert_eq!(entry.prompt.display_alias.as_ref(), Some(original));

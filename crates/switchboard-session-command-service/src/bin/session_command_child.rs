@@ -11,7 +11,7 @@
 //! effects file), `COMMAND_CHILD_MARKER` (the kill marker), `COMMAND_CHILD_DURABILITY` (the
 //! writer's settings when opened), `COMMAND_CHILD_POST_COMMIT` (the writer connection's
 //! settings read right after a confirmed save, for `durable`), `COMMAND_CHILD_SCENARIO`
-//! (`auto`, `queue`, `rename`, `stage`, `fork`, `delete`, `pullback`, `repair`, `ask`,
+//! (`auto`, `queue`, `handback`, `rename`, `stage`, `fork`, `delete`, `pullback`, `repair`, `ask`,
 //! `pending` or `durable`), `COMMAND_CHILD_KILL_AT` (a `CommandStep` name; one of the child's
 //! own cuts: `BeforeSubmit`, `AfterRestartRepair`, `BeforeChange`, `AfterQuestions`,
 //! `PendingSave`, `AfterCommittedSave`; or a cut inside a save, `<save>:<fault point>`, see
@@ -42,10 +42,10 @@ use switchboard_session_calls::{
     RequestStatusOutcome, RequestStatusRequest, RequestStatusResponse, StageResponse, StagedVerb,
 };
 use switchboard_session_command_service::{
-    AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
-    CommandAgentPort, CommandLimits, CommandServiceParts, CommandStep, CommandStepProbe,
-    ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome, PortCall, RestoreOutcome,
-    SessionCommandService, StopOutcome, sha256_hex,
+    AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, CentralRefused,
+    CentralSessionCommandPort, CommandAgentPort, CommandLimits, CommandServiceParts, CommandStep,
+    CommandStepProbe, ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome, PortCall,
+    RestoreOutcome, SessionCommandService, StopOutcome, sha256_hex,
 };
 use switchboard_session_events::{RecordingBudget, SessionLogWriter};
 use switchboard_session_log::{
@@ -136,6 +136,7 @@ impl CommandStepProbe for KillAt {
 }
 
 struct EffectAgent {
+    hand_back: bool,
     running: Mutex<Option<TurnId>>,
     next_place: Mutex<u64>,
 }
@@ -148,8 +149,9 @@ impl CommandAgentPort for EffectAgent {
         let running = self.running.lock().expect("agent").clone();
         Box::pin(async move {
             Some(AgentLiveState {
+                last_ended: None,
                 loaded: true,
-                running_turn: running,
+                turn: running.map_or(AgentTurn::Idle, AgentTurn::Running),
                 capabilities: AgentCapabilities {
                     steer: true,
                     fork: true,
@@ -164,6 +166,13 @@ impl CommandAgentPort for EffectAgent {
         turn_id: &'call TurnId,
         prompt: &'call AgentPrompt,
     ) -> PortCall<'call, PlacementOutcome> {
+        if self.hand_back {
+            return Box::pin(async {
+                PlacementOutcome::NotNow(
+                    switchboard_session_payloads::CommandRefusalCode::TurnRunning,
+                )
+            });
+        }
         effect(&format!("start {}", prompt.request_id));
         *self.running.lock().expect("agent") = Some(turn_id.clone());
         let mut next = self.next_place.lock().expect("agent");
@@ -348,7 +357,7 @@ async fn run(folder: PathBuf, scenario: &str, kill_at: String, unforced_control:
         session_id.clone(),
         SessionDirectoryEntry {
             workspace_id: Some(shared.clone()),
-            log_key: key,
+            log_key: key.clone(),
             attachment_generation: AttachmentGeneration::INITIAL,
             running: true,
         },
@@ -356,20 +365,31 @@ async fn run(folder: PathBuf, scenario: &str, kill_at: String, unforced_control:
     let gate = Arc::new(RevocationGate::new(
         Arc::clone(&clock) as Arc<dyn RuntimeClock>
     ));
+    let driver = PERSON.parse().expect("person");
+    gate.record_organization(1, Some(true));
+    gate.record_person(&driver, 1, Some(true));
+    gate.record_membership(&driver, &shared, 1, Some(true));
+    gate.record_allowance(&shared, 1, Some(true));
+    gate.ticket_key_published(
+        switchboard_session_ports::test_support::FIXTURE_TICKET_KID
+            .parse()
+            .expect("kid"),
+    );
     gate.authority_ready(fixture_feed_epoch());
     let queues_behind_a_turn = matches!(
         scenario,
-        "queue" | "delete" | "pullback" | "pending" | "durable"
+        "queue" | "handback" | "delete" | "pullback" | "pending" | "durable"
     );
-    let agent = EffectAgent {
+    let agent = Arc::new(EffectAgent {
+        hand_back: scenario == "handback",
         running: Mutex::new(queues_behind_a_turn.then(|| "turn-running".parse().expect("turn"))),
         next_place: Mutex::new(1),
-    };
+    });
     let service = SessionCommandService::new(CommandServiceParts {
         writer: Arc::clone(&writer),
         directory: Arc::new(directory),
         gate,
-        agent: Arc::new(agent),
+        agent: agent.clone(),
         central: Arc::new(EffectCentral),
         clock: Arc::clone(&clock) as Arc<dyn RuntimeClock>,
         machine_id: MACHINE.parse().expect("machine"),
@@ -401,7 +421,13 @@ async fn run(folder: PathBuf, scenario: &str, kill_at: String, unforced_control:
         address: &address,
         kill_at: &kill_at,
     };
-    child.play(scenario).await;
+    if scenario == "handback" {
+        queue_waits(&service, &sender, &address).await;
+        let turn = agent.running.lock().expect("agent").take().expect("busy");
+        service.turn_ended(&key, &turn).await;
+    } else {
+        child.play(scenario).await;
+    }
 }
 
 /// What a scenario drives: the writer, the command owner over it and the sender's address.

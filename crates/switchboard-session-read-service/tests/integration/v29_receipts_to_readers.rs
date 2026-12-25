@@ -11,8 +11,10 @@ use switchboard_session_log::{
     AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb, QueuedAuthority,
     ReceiptAction, SessionLogEventPayload, WaitingState,
 };
-use switchboard_session_payloads::{CommandReceiptState, SessionEventPayload};
+use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, SessionEventPayload};
 use switchboard_session_ports::{FollowFrames, SessionReadPort, VerifiedReadPrincipal};
+
+use crate::v22_pages_against_live_writer::follow_from;
 
 use crate::support::{
     Rig, TestSession, limit, newest_page, person, ticket_driver, ticket_reader, workspace,
@@ -252,4 +254,135 @@ async fn a_receipt_is_a_status_for_a_driver_and_an_empty_step_for_a_reader() {
         [1, 2],
         "the numbers stay continuous"
     );
+}
+
+const NEXT: &str = "019f0000-0000-7000-8000-000000000102";
+
+/// Request, place, version and state of each waiting prompt a fresh page shows, and the page's
+/// follow start.
+async fn queue_shown(
+    rig: &Rig,
+    principal: &VerifiedReadPrincipal,
+    session: &TestSession,
+) -> (Vec<(String, u32, u32, WaitingPromptState)>, FollowStart) {
+    let response = newest_page(&rig.connect(), principal, session, 10).await;
+    let SessionCallResponse::Ok {
+        body,
+        waiting_prompts,
+        ..
+    } = response
+    else {
+        panic!("page answered {response:?}");
+    };
+    let shown = waiting_prompts
+        .into_iter()
+        .map(|entry| {
+            (
+                entry.request_id.to_string(),
+                entry.order.get(),
+                entry.version.get(),
+                entry.state,
+            )
+        })
+        .collect();
+    let start = FollowStart::AfterPage {
+        history_id: body.history_id,
+        as_of: body.as_of,
+    };
+    (shown, start)
+}
+
+/// Oracle: D47. A prompt the agent surely never got waits again in its place, and every
+/// reader is told so: one that opened before the handover, one that opened between the
+/// handover and the hand-back, and one that opens after it.
+#[tokio::test]
+async fn a_handed_back_prompt_waits_again_for_every_reader() {
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("handed-back", Some(&shared), true).await;
+    let driver = ticket_driver(person(2), &[&shared]);
+    let reader = ticket_reader(person(3), &[&shared]);
+    rig.save_command(&session, QUEUED, vec![queued_prompt()])
+        .await;
+    let next = queued_prompt_at(2, "then this", "row-4", WaitingState::Queued);
+    rig.save_command(&session, NEXT, vec![next]).await;
+    let queued = WaitingPromptState::Queued;
+    let second = (NEXT.to_owned(), 2, 1, queued);
+    let (before, start) = queue_shown(&rig, &driver, &session).await;
+    assert_eq!(before, [(QUEUED.to_owned(), 1, 1, queued), second.clone()]);
+    let connection = rig.connect();
+    let mut driving = follow_from(&connection, &driver, &session, start.clone(), 1 << 20).await;
+    let mut reading = follow_from(&connection, &reader, &session, start, 1 << 20).await;
+
+    let claim = CommandEvent::Claimed {
+        turn_id: Some("turn-1".parse().expect("turn")),
+        admission_id: "not sent".into(),
+    };
+    let claimed = rig
+        .save_command(
+            &session,
+            QUEUED,
+            vec![SessionLogEventPayload::Command { command: claim }],
+        )
+        .await;
+    let (between, late_start) = queue_shown(&rig, &driver, &session).await;
+    assert_eq!(between, std::slice::from_ref(&second));
+    let mut late = follow_from(&connection, &driver, &session, late_start, 1 << 20).await;
+    let hand_back = CommandEvent::HandedBack {
+        queue_order: 1,
+        entry_version: 2,
+        reason: CommandRefusalCode::TurnRunning,
+    };
+    let returned = rig
+        .save_command(
+            &session,
+            QUEUED,
+            vec![SessionLogEventPayload::Command { command: hand_back }],
+        )
+        .await;
+
+    for (follow, expected) in [
+        (
+            &mut driving,
+            vec![
+                (claimed, CommandReceiptState::Claimed),
+                (returned, CommandReceiptState::Queued),
+            ],
+        ),
+        (&mut late, vec![(returned, CommandReceiptState::Queued)]),
+    ] {
+        for (number, state) in expected {
+            let frame = follow.next_frame().await;
+            assert!(
+                matches!(&frame, Some(FollowFrame::Event {
+                    position: SessionPosition::SavedHistory { event, .. },
+                    record,
+                    ..
+                }) if event.get() == number && record.request_id == QUEUED
+                    && matches!(&record.payload, SessionEventPayload::ReceiptStatus { status }
+                        if status.state == state && status.refusal.is_none())),
+                "{frame:?}"
+            );
+        }
+    }
+    for number in [claimed, returned] {
+        let frame = reading.next_frame().await;
+        assert!(
+            matches!(&frame, Some(FollowFrame::Event {
+                position: SessionPosition::SavedHistory { event, .. },
+                record,
+                ..
+            }) if event.get() == number && record.request_id.is_empty()
+                && record.payload == SessionEventPayload::ReceiptStep),
+            "{frame:?}"
+        );
+    }
+    for principal in [&driver, &reader] {
+        let (after, _) = queue_shown(&rig, principal, &session).await;
+        assert_eq!(
+            after,
+            [(QUEUED.to_owned(), 1, 2, queued), second.clone()],
+            "in its old place, with the new version"
+        );
+    }
 }
