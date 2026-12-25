@@ -115,20 +115,12 @@ impl ClaudePeerTerminals {
 
 /// The Claude Code peer tier of notice handover.
 pub(crate) struct ClaudePeerNoticeAdapter {
-    rex_enabled: bool,
     terminals: ClaudePeerTerminals,
 }
 
 impl ClaudePeerNoticeAdapter {
-    pub(crate) fn with_rex(mut self, enabled: bool) -> Self {
-        self.rex_enabled = enabled;
-        self
-    }
     pub(crate) fn new(terminals: ClaudePeerTerminals) -> Self {
-        Self {
-            terminals,
-            rex_enabled: false,
-        }
+        Self { terminals }
     }
 }
 
@@ -146,17 +138,10 @@ impl ManagedNoticePort for ClaudePeerNoticeAdapter {
                 })
                     as Box<dyn ManagedNoticeRun>),
                 Some(Ok(PeerSessionLookup::Absent)) => Err(NoticeDeferred::NotOpen),
-                Some(Ok(PeerSessionLookup::LiveUnsupported { .. })) if self.rex_enabled => {
-                    Err(NoticeDeferred::NotOpen)
+                Some(Ok(PeerSessionLookup::LiveUnsupported { .. })) => Err(NoticeDeferred::NoWayIn),
+                None | Some(Ok(PeerSessionLookup::Ambiguous { .. }) | Err(_)) => {
+                    Err(NoticeDeferred::UnprovedRecipient)
                 }
-                None
-                | Some(
-                    Ok(
-                        PeerSessionLookup::Ambiguous { .. }
-                        | PeerSessionLookup::LiveUnsupported { .. },
-                    )
-                    | Err(_),
-                ) => Err(NoticeDeferred::UnprovedRecipient),
             }
         })
     }

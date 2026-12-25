@@ -137,6 +137,7 @@ pub enum MessageWriteStatus {
 )]
 pub enum MessageDeliveryObservation {
     Checked(MessageStatus),
+    Detailed(workspace_model::message_wait::MessageStatusDetail),
     Unknown,
 }
 

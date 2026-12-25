@@ -67,7 +67,12 @@ async fn a_terminal_that_is_not_open_or_not_provable_never_gets_a_run() {
         deferral(ready_result(&PeerRegistry::empty(), writer.clone(), MACHINE).await),
         NoticeDeferred::NotOpen
     );
-    for registry in [PeerRegistry::ambiguous(), PeerRegistry::live_unsupported()] {
+    assert_eq!(
+        deferral(ready_result(&PeerRegistry::live_unsupported(), writer.clone(), MACHINE).await),
+        NoticeDeferred::NoWayIn
+    );
+    {
+        let registry = PeerRegistry::ambiguous();
         assert_eq!(
             deferral(ready_result(&registry, writer.clone(), MACHINE).await),
             NoticeDeferred::UnprovedRecipient
@@ -211,7 +216,8 @@ async fn registry_answers_decide_whether_the_terminal_owns_the_wake() {
 }
 
 #[tokio::test]
-async fn rex_live_unsupported_falls_through_all_three_lanes_only_when_enabled() {
+async fn rex_changes_approval_and_wake_routing_but_an_open_unsupported_terminal_has_no_notice_route()
+ {
     use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
     let registry = PeerRegistry::live_unsupported();
     let terminals = registry.terminals(RecordingPeerWriter::written(), manual_clock());
@@ -227,11 +233,10 @@ async fn rex_live_unsupported_falls_through_all_three_lanes_only_when_enabled() 
     assert_eq!(
         deferral(
             ClaudePeerNoticeAdapter::new(terminals.clone())
-                .with_rex(true)
                 .ready(&target)
                 .await
         ),
-        NoticeDeferred::NotOpen
+        NoticeDeferred::NoWayIn
     );
     let wake = ClaudePeerWakeAdapter::new(terminals, "Build Mac".to_owned().try_into().unwrap())
         .with_rex(true);

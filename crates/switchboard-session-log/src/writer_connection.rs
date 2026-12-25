@@ -12,10 +12,13 @@ pub(crate) struct WriterConnection {
 }
 
 impl WriterConnection {
-    pub(crate) async fn open(path: &Path) -> Result<Self, SessionLogStoreError> {
+    pub(crate) async fn open(
+        path: &Path,
+        migrator: &sqlx::migrate::Migrator,
+    ) -> Result<Self, SessionLogStoreError> {
         Ok(Self {
             path: path.to_owned(),
-            open: Some(schema::open_writer_connection(path).await?),
+            open: Some(schema::open_writer_connection(path, migrator).await?),
             #[cfg(feature = "test-support")]
             page_limit: None,
         })

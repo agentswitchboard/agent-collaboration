@@ -1,6 +1,8 @@
 //! Custody's command queue and its synchronous admission boundary.
 
+use crate::message_waits::{DetailFailure, DetailResult};
 use central_link_protocol::RequestStatusQuery;
+use router_clock::{ClockInstant, RuntimeClock};
 use switchboard_machine_core_store::PendingWrite;
 use tokio::sync::{mpsc, oneshot};
 use workspace_ids::{MessageId, SessionRef};
@@ -32,6 +34,8 @@ pub enum CustodyQueueClosed {
 /// Tool access to the running custody worker.
 #[derive(Clone)]
 pub struct CustodyTaskHandle {
+    clock: std::sync::Arc<dyn RuntimeClock>,
+    pub(super) waits: Option<std::sync::Arc<dyn crate::message_waits::MessageWaitPort>>,
     commands: mpsc::Sender<CustodyCommand>,
     stop: CustodyStop,
 }
@@ -64,6 +68,7 @@ impl<T> PendingCustodyReply<T> {
 
 pub(super) enum CustodyCommand {
     Submit {
+        send_before: Option<ClockInstant>,
         caller: Caller,
         payload: SubmissionPayload,
         unavailable: SubmissionUnavailable,
@@ -137,11 +142,14 @@ pub(super) fn refuse_queued_commands(receiver: &mut mpsc::Receiver<CustodyComman
 
 pub(super) fn command_queue(
     capacity: usize,
+    clock: std::sync::Arc<dyn RuntimeClock>,
     exit: StopOnExit,
 ) -> (CustodyTaskHandle, CustodyCommandReceiver) {
     let (commands, receiver) = mpsc::channel(capacity);
     (
         CustodyTaskHandle {
+            clock,
+            waits: None,
             commands,
             stop: exit.stop.clone(),
         },
@@ -196,7 +204,12 @@ impl CustodyTaskHandle {
             Err(refusal) => return Submission::Refused(refusal),
         };
         match self.reserve().await {
-            Ok(admission) => admission.submit_prepared(caller, prepared).resolve().await,
+            Ok(admission) => {
+                admission
+                    .submit_prepared(caller, prepared, None)
+                    .resolve()
+                    .await
+            }
             Err(CustodyQueueClosed::Closed) => prepared.unavailable.reply(),
         }
     }
@@ -210,6 +223,45 @@ impl CustodyTaskHandle {
             Ok(admission) => admission.request_status(caller, query).resolve().await,
             Err(CustodyQueueClosed::Closed) => CustodyRequestStatus::StatusUnavailable,
         }
+    }
+
+    pub fn status_clock(&self) -> &dyn RuntimeClock {
+        self.clock.as_ref()
+    }
+
+    pub async fn message_status_detail(
+        &self,
+        sender: &SessionRef,
+        message: MessageId,
+        deadline: ClockInstant,
+    ) -> DetailResult {
+        if self.stop.0.borrow().stopped || self.commands.is_closed() {
+            return Err(DetailFailure::Unavailable);
+        }
+        self.waits
+            .as_ref()
+            .ok_or(DetailFailure::Unsupported)?
+            .detail(sender, message, deadline)
+            .await
+    }
+
+    pub async fn message_status_before(
+        &self,
+        caller: Caller,
+        message: MessageId,
+        deadline: ClockInstant,
+    ) -> Result<Option<MessageStatus>, MessageStatusError> {
+        let prepared = QueuedSubmission::new(message_query(message)?)
+            .map_err(|_| MessageStatusError::StatusUnavailable)?;
+        let admission = self
+            .reserve()
+            .await
+            .map_err(|_| MessageStatusError::StatusUnavailable)?;
+        let submission = admission
+            .submit_prepared(caller, prepared, Some(deadline))
+            .resolve()
+            .await;
+        message_status_reply(submission)
     }
 
     pub async fn message_status(
@@ -323,7 +375,7 @@ impl CustodyAdmission {
         payload: SubmissionPayload,
     ) -> PendingCustodyReply<Submission> {
         match QueuedSubmission::new(payload) {
-            Ok(prepared) => self.submit_prepared(caller, prepared),
+            Ok(prepared) => self.submit_prepared(caller, prepared, None),
             Err(refusal) => PendingCustodyReply(CustodyReply::Ready(Submission::Refused(refusal))),
         }
     }
@@ -332,11 +384,13 @@ impl CustodyAdmission {
         self,
         caller: Caller,
         prepared: QueuedSubmission,
+        send_before: Option<ClockInstant>,
     ) -> PendingCustodyReply<Submission> {
         let unavailable = prepared.unavailable;
         let closed = unavailable.reply();
         self.commit(
             move |reply| CustodyCommand::Submit {
+                send_before,
                 caller,
                 payload: prepared.payload,
                 unavailable,

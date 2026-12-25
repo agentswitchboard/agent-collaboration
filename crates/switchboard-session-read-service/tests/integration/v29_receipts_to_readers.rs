@@ -18,9 +18,18 @@ use crate::support::{
     Rig, TestSession, limit, newest_page, person, ticket_driver, ticket_reader, workspace,
 };
 
-const QUEUED: &str = "019f0000-0000-7000-8000-000000000101";
+pub(crate) const QUEUED: &str = "019f0000-0000-7000-8000-000000000101";
 
-fn queued_prompt() -> SessionLogEventPayload {
+pub(crate) fn queued_prompt() -> SessionLogEventPayload {
+    queued_prompt_at(1, "run the tests next", "row-3", WaitingState::Queued)
+}
+
+pub(crate) fn queued_prompt_at(
+    queue_order: u32,
+    text: &str,
+    alias: &str,
+    state: WaitingState,
+) -> SessionLogEventPayload {
     SessionLogEventPayload::Command {
         command: CommandEvent::Queued {
             receipt: CommandReceipt {
@@ -31,17 +40,15 @@ fn queued_prompt() -> SessionLogEventPayload {
                         verb: PromptVerb::Queue,
                         model: None,
                         mode: None,
-                        parts: vec![AdmittedPart::Text {
-                            text: "run the tests next".into(),
-                        }],
-                        display_alias: Some("row-3".into()),
+                        parts: vec![AdmittedPart::Text { text: text.into() }],
+                        display_alias: Some(alias.into()),
                         sender_sequence: None,
                         expires_at_ms: u64::MAX,
                     },
                 },
             },
-            queue_order: 1,
-            state: WaitingState::Queued,
+            queue_order,
+            state,
             authority: QueuedAuthority {
                 person_id: person(2).to_string().parse().expect("sender"),
                 ticket: None,

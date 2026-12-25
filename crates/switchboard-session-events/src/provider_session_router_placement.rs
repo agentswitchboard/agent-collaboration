@@ -73,6 +73,7 @@ impl TypedItemView {
         let placed = PlacedRouterUserMessage {
             id: item.id.clone(),
             order: item.order,
+            live_order: item.order,
             first_seen_at_ms: item.first_seen_at_ms,
         };
         self.emit(TypedItemChange::Placed(item), StagedItemOwner::Router);
@@ -138,10 +139,12 @@ impl TypedItemView {
         let newly_completed = !placed.completed;
         placed.completed = true;
         let item = placed.item.clone();
+        let original = self.log_record.saved_item(&item.id).unwrap_or(&item);
         let adopted = PlacedRouterUserMessage {
             id: item.id.clone(),
-            order: item.order,
-            first_seen_at_ms: item.first_seen_at_ms,
+            order: original.order,
+            live_order: item.order,
+            first_seen_at_ms: original.first_seen_at_ms,
         };
         // Transfer ownership in the session log record explicitly so a subsequent turn end
         // (or projection replacement) leaves finishing this item to the command owner (B3).

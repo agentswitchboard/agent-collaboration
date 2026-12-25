@@ -11,10 +11,17 @@ use std::{
 };
 
 use switchboard_machine_core_store::{OutboxCancellation, OutboxCentralRefusal};
-use workspace_ids::RequestId;
-use workspace_model::central_mail::{
-    CentralMailRefusal, MessageOutcome, MessageRefusal, TimingRequirement,
+use workspace_ids::{MessageId, RequestId};
+use workspace_model::{
+    central_mail::{CentralMailRefusal, MessageOutcome, MessageRefusal, TimingRequirement},
+    message_wait::MessageWaitReason,
 };
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DeliveryExplanation {
+    Pending(MessageId),
+    Checked(Option<MessageWaitReason>),
+}
 
 /// One settled outcome the sender is told about besides its accepted count.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,6 +40,7 @@ pub enum WriteOutcomeEntry {
     DeliveryNotice {
         request_id: RequestId,
         outcome: MessageOutcome,
+        explanation: DeliveryExplanation,
     },
 }
 
@@ -84,15 +92,24 @@ impl WriteOutcomeEntry {
             Self::DeliveryNotice {
                 request_id,
                 outcome,
+                explanation,
             } => {
                 let words = match outcome {
                     MessageOutcome::Refused { reason } => {
                         format!("refused ({})", message_refusal_words(*reason))
                     }
                     MessageOutcome::DeliveryNotConfirmed => "not delivered, cancelled".to_owned(),
-                    MessageOutcome::DeliveredSeenNotConfirmed { .. } => {
-                        "delivered, not confirmed seen".to_owned()
-                    }
+                    MessageOutcome::DeliveredSeenNotConfirmed { .. } => match explanation {
+                        DeliveryExplanation::Checked(Some(reason)) => {
+                            format!(
+                                "delivered, not shown within 15 minutes: {}",
+                                reason.explanation()
+                            )
+                        }
+                        DeliveryExplanation::Pending(_) | DeliveryExplanation::Checked(None) => {
+                            "delivered, not confirmed seen".to_owned()
+                        }
+                    },
                 };
                 write!(text, "delivery {request_id}: {words}")
             }
@@ -145,6 +162,18 @@ impl WriteOutcomeSummary {
         for (key, entry) in other.entries {
             self.entries.entry(key).or_insert(entry);
         }
+    }
+
+    pub(crate) fn pending_explanations(
+        &mut self,
+    ) -> impl Iterator<Item = &mut DeliveryExplanation> {
+        self.entries.values_mut().filter_map(|entry| match entry {
+            WriteOutcomeEntry::DeliveryNotice {
+                explanation: pending @ DeliveryExplanation::Pending(_),
+                ..
+            } => Some(pending),
+            _ => None,
+        })
     }
 
     /// The one short entry the session reads: the accepted count, then each other outcome

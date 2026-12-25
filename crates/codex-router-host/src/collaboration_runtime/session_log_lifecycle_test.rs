@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use sqlx::Connection as _;
 use switchboard_approval_custody::{ApprovalWaitForceCallbacks, WaitLogClose, WaitLogLink};
 use switchboard_session_events::{
-    ApprovalWaitRecord, RecordingBudget, SessionLogWriter, session_log_input,
+    ApprovalWaitRecord, DraftLayoutRollout, RecordingBudget, SessionLogWriter, session_log_input,
 };
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -52,7 +52,10 @@ impl LogWithOneOpenWait {
                 .await
                 .expect("session log");
         writer.run_startup_recovery().await.expect("startup repair");
-        let lifecycle = SessionLogLifecycle::start(writer_task);
+        let lifecycle = SessionLogLifecycle::start(
+            writer_task,
+            writer.attach_draft_journal(DraftLayoutRollout::ReplaceThenAppend),
+        );
         let session: message_board::SessionRef = serde_json::from_value(serde_json::json!({
             "endpoint": {"serviceId": fixed_v7(1), "endpointId": "claude-local"},
             "sessionId": fixed_v7(2),
@@ -169,6 +172,11 @@ async fn a_second_interrupt_ends_only_the_approval_wait_while_hangups_keep_it_ru
     let (release_effect, wait_effect) = oneshot::channel::<()>();
     let effects = log.lifecycle.approval_log_effects();
     effects.spawn(async move { wait_effect.await.unwrap() });
+    let draft_stop = log.lifecycle.draft_stop.clone();
+    let (release_draft, wait_draft) = oneshot::channel::<()>();
+    log.lifecycle
+        .drafts
+        .spawn(async move { wait_draft.await.unwrap() });
     // Keep the writer join open so that cancelling the entire shutdown is detectable.
     let writer_stop = log.lifecycle.writer_stop.clone();
     let (release_writer, wait_writer) = oneshot::channel::<()>();
@@ -199,6 +207,13 @@ async fn a_second_interrupt_ends_only_the_approval_wait_while_hangups_keep_it_ru
     send.send(SignalKind::interrupt()).unwrap();
     assert!(poll!(&mut listener).is_ready());
     assert!(poll!(&mut stop).is_pending());
+    assert!(draft_stop.is_cancelled());
+    assert!(!writer_stop.is_cancelled());
+    release_draft.send(()).unwrap();
+    tokio::select! {
+        () = writer_stop.cancelled() => {}
+        result = &mut stop => panic!("stop skipped the held writer: {result:?}"),
+    }
     assert!(writer_stop.is_cancelled());
     release_writer.send(()).unwrap();
     stop.await.unwrap();
@@ -346,7 +361,10 @@ async fn an_approval_log_effect_in_flight_at_shutdown_is_saved_before_the_writer
         .await
         .expect("session log");
     writer.run_startup_recovery().await.expect("startup repair");
-    let mut lifecycle = SessionLogLifecycle::start(writer_task);
+    let mut lifecycle = SessionLogLifecycle::start(
+        writer_task,
+        writer.attach_draft_journal(DraftLayoutRollout::ReplaceThenAppend),
+    );
     let session: message_board::SessionRef = serde_json::from_value(serde_json::json!({
         "endpoint": {"serviceId": fixed_v7(1), "endpointId": "claude-local"},
         "sessionId": fixed_v7(2),
@@ -389,4 +407,208 @@ async fn an_approval_log_effect_in_flight_at_shutdown_is_saved_before_the_writer
         stored.is_some(),
         "an independent reader finds the wait's record"
     );
+}
+
+async fn stream_open_reply(
+    writer: &SessionLogWriter,
+) -> (
+    switchboard_session_log::SessionLogKey,
+    switchboard_session_payloads::ItemId,
+) {
+    use switchboard_session_events::{LivePartKind, LiveTextAddition};
+    use switchboard_session_log::{SessionLogEventPayload, SessionLogKey, SessionLogSessionInput};
+    use switchboard_session_payloads::{
+        AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody,
+    };
+    let key = SessionLogKey::new("lifecycle");
+    let item = Item {
+        id: "reply".parse().expect("item"),
+        turn: None,
+        order: 1.into(),
+        first_seen_at_ms: FirstSeenAtMs::try_from(0).expect("time"),
+        body: ItemBody::Assistant {
+            group: GroupPlace {
+                id: "group".parse().expect("group"),
+                order: 1.into(),
+            },
+            body: AssistantBody::Message {
+                text: BoundedText::whole(""),
+            },
+        },
+    };
+    let id = item.id.clone();
+    writer
+        .commit_events(
+            key.clone(),
+            Some(SessionLogSessionInput {
+                session_key: key.clone(),
+                agent_kind: None,
+                agent_session_id: None,
+            }),
+            vec![writer.new_event(SessionLogEventPayload::ItemOpened { item })],
+        )
+        .await
+        .expect("opened");
+    let part = "part".parse().expect("part");
+    writer
+        .begin_live_part(&key, &id, &part, LivePartKind::Text, 1)
+        .expect("begin");
+    writer
+        .append_live_text(
+            &key,
+            LiveTextAddition {
+                item_id: id.clone(),
+                part_id: part,
+                part_revision: 1,
+                from_byte: 0,
+                text: "in progress".into(),
+            },
+        )
+        .expect("append");
+    (key, id)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_during_a_draft_commit_keeps_the_writer_alive_until_the_row_lands() {
+    use router_clock::{ManualClock, RuntimeClock as _};
+    use switchboard_session_events::DRAFT_SAVE_TICK;
+    use switchboard_session_log::{SessionLogFaultPoint, SessionLogStore};
+
+    let root = tempfile::tempdir().expect("private root");
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (entered, mut pending) = tokio::sync::mpsc::unbounded_channel();
+    let (committed, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    let draft_commit = Mutex::new(None);
+    let store = SessionLogStore::open(&root.path().join("log.sqlite"))
+        .await
+        .expect("writer")
+        .with_probe(Box::new(move |point| match point {
+            SessionLogFaultPoint::DraftSaved => {
+                // SQLite has inserted the draft, but the transaction is still open.
+                let (release, held) = std::sync::mpsc::channel::<CancellationToken>();
+                entered.send(release).expect("announce held draft");
+                let stop = tokio::task::block_in_place(|| held.recv()).expect("release draft");
+                *draft_commit.lock().expect("draft commit") = Some(stop);
+            }
+            SessionLogFaultPoint::AfterCommit => {
+                if let Some(stop) = draft_commit.lock().expect("draft commit").take() {
+                    committed
+                        .send(stop.is_cancelled())
+                        .expect("report writer state");
+                }
+            }
+            _ => {}
+        }));
+    let (writer, task) =
+        SessionLogWriter::with_store(store, clock.clone(), RecordingBudget::default());
+    writer.run_startup_recovery().await.expect("repair");
+    let journal = writer.attach_draft_journal(DraftLayoutRollout::ReplaceThenAppend);
+    let mut lifecycle = SessionLogLifecycle::start(task, journal);
+    let (key, id) = stream_open_reply(&writer).await;
+    clock
+        .not_due_check_now(clock.monotonic_now().after(DRAFT_SAVE_TICK))
+        .await;
+    clock.advance(DRAFT_SAVE_TICK).expect("start save");
+    let release = pending.recv().await.expect("draft transaction held");
+
+    let draft_stop = lifecycle.draft_stop.clone();
+    let writer_stop = lifecycle.writer_stop.clone();
+    let stopping =
+        tokio::spawn(async move { lifecycle.drain_then_stop(&CancellationToken::new()).await });
+    draft_stop.cancelled().await;
+    assert!(!writer_stop.is_cancelled());
+    release.send(writer_stop.clone()).expect("still saving");
+
+    let stopped_at_commit = observed.recv().await.expect("draft committed");
+    stopping.await.expect("joined").expect("drained");
+    assert!(!stopped_at_commit);
+    assert!(writer_stop.is_cancelled());
+    let rows = writer
+        .draft_texts(&key, &id)
+        .await
+        .expect("read committed draft");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.first().expect("draft").text, "in progress");
+    writer.close_when_last().await.expect("close");
+}
+
+#[tokio::test]
+async fn the_journal_ticks_and_drains_before_the_writer_is_released() {
+    use router_clock::{ManualClock, RuntimeClock as _};
+    use switchboard_session_events::DRAFT_SAVE_TICK;
+    use switchboard_session_log::{SessionLogFaultPoint, SessionLogStore};
+    let root = tempfile::tempdir().expect("private root");
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (committed, mut commits) = tokio::sync::watch::channel(());
+    let store = SessionLogStore::open(&root.path().join("log.sqlite"))
+        .await
+        .expect("writer")
+        .with_probe(Box::new(move |point| {
+            if point == SessionLogFaultPoint::AfterCommit {
+                committed.send_replace(());
+            }
+        }));
+    let (writer, task) =
+        SessionLogWriter::with_store(store, clock.clone(), RecordingBudget::default());
+    writer.run_startup_recovery().await.expect("repair");
+    let journal = writer.attach_draft_journal(DraftLayoutRollout::ReplaceThenAppend);
+    let released = Arc::downgrade(&journal);
+    let mut lifecycle = SessionLogLifecycle::start(task, journal);
+    let (key, id) = stream_open_reply(&writer).await;
+    clock
+        .not_due_check_now(clock.monotonic_now().after(DRAFT_SAVE_TICK))
+        .await;
+    assert!(
+        writer
+            .draft_texts(&key, &id)
+            .await
+            .expect("before tick")
+            .is_empty()
+    );
+    commits.mark_unchanged();
+    clock.advance(DRAFT_SAVE_TICK).expect("tick");
+    commits.changed().await.expect("draft commit");
+    let rows = writer.draft_texts(&key, &id).await.expect("saved");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.first().expect("draft").text, "in progress");
+
+    // Hold the journal join open. The writer must still be available at this boundary.
+    let draft_stop = lifecycle.draft_stop.clone();
+    let writer_stop = lifecycle.writer_stop.clone();
+    let (release, held) = oneshot::channel();
+    lifecycle.drafts.spawn(async move {
+        held.await.expect("release journal");
+    });
+    let stopping =
+        tokio::spawn(async move { lifecycle.drain_then_stop(&CancellationToken::new()).await });
+    draft_stop.cancelled().await;
+    assert!(!writer_stop.is_cancelled());
+    release.send(()).expect("join still held");
+    stopping.await.expect("joined").expect("drained");
+    assert!(writer_stop.is_cancelled());
+    assert!(released.upgrade().is_none());
+    assert_eq!(Arc::strong_count(&writer), 1);
+    writer.close_when_last().await.expect("close");
+}
+
+#[tokio::test]
+async fn the_host_observes_either_log_task_stopping_while_the_other_is_live() {
+    for (drafts, expected) in [
+        (true, "the draft journal stopped unexpectedly"),
+        (false, "the session log writer stopped unexpectedly"),
+    ] {
+        let mut log = LogWithOneOpenWait::open().await;
+        if drafts {
+            log.lifecycle.draft_stop.cancel();
+        } else {
+            log.lifecycle.writer_stop.cancel();
+        }
+        let failure = log.lifecycle.writer_stopped().await;
+        assert_eq!(failure.to_string(), expected);
+        log.lifecycle
+            .drain_then_stop(&CancellationToken::new())
+            .await
+            .expect("drain the survivor");
+        assert_eq!(Arc::strong_count(&log.writer), 1);
+    }
 }

@@ -335,8 +335,13 @@ impl CollaborationRuntime {
             .await
             .map_err(io::Error::other)?;
         // The writer outlives every listener and provider session: it stops last (lifecycle).
-        let session_log_lifecycle =
-            super::session_log_lifecycle::SessionLogLifecycle::start(session_log_task);
+        let draft_journal = session_log.attach_draft_journal(
+            switchboard_session_events::DraftLayoutRollout::ReplaceThenAppend,
+        );
+        let session_log_lifecycle = super::session_log_lifecycle::SessionLogLifecycle::start(
+            session_log_task,
+            draft_journal,
+        );
         #[cfg(test)]
         operator_stop::hold_save_if_requested(&session_log_lifecycle, &session_log, &shutdown);
         // Accounts compose before the providers so a managed harness can start under one.

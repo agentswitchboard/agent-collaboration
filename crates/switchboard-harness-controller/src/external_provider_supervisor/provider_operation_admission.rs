@@ -28,6 +28,7 @@ struct ReservationContext {
     unconfirmed_cancel: Option<String>,
 }
 
+/// Covers the Router's own reservation and write of an operation, never the agent's start.
 const HOST_ADMISSION_BUDGET: Duration = Duration::from_secs(10);
 
 struct AdmissionWrite {

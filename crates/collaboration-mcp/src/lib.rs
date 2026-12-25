@@ -11,6 +11,7 @@ mod request_origin_guard;
 mod router_executable_check;
 mod session_read_admission;
 mod tool_call_registry;
+mod tool_hints;
 
 pub use mcp_server::{
     ReadConnectionPool, ReaderPoolLimits, SavedLoad, SavedSessionLoads, SessionReadServing,

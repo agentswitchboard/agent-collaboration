@@ -12,8 +12,8 @@ use crate::{
     TokenExchangeError, clock_uuid,
     dpop_proof::{DpopKey, ProofRequest},
     fleet_credential::{
-        CachedFleetAccess, FleetAccessGrant, StoredFleetCredential, TokenGrant, decode_item,
-        encode_item, exchange_token, load_item, save_item, save_login,
+        CachedFleetAccess, FleetAccessGrant, StoredFleetCredential, decode_item, encode_item,
+        encode_login, exchange_token, load_item, save_item,
     },
     refresh_lock::acquire_refresh_lock,
 };
@@ -147,13 +147,7 @@ async fn refresh_while_locked(
     let exchanged = timeout_at(
         clock,
         deadline,
-        exchange_token(
-            http,
-            target,
-            TokenGrant::Refresh(&refresh_token),
-            proof,
-            &thumbprint,
-        ),
+        exchange_token(http, target, &refresh_token, proof, &thumbprint),
     )
     .await;
     let tokens = match exchanged {
@@ -182,7 +176,9 @@ async fn refresh_while_locked(
         },
         key,
     );
-    save_login(store, Some(marker), private_key, tokens)
+    let replacement = encode_login(private_key, tokens)
+        .map_err(|_| FleetCredentialError::SignInAgain(RefreshUncertainty::Save))?;
+    save_item(store, Some(marker), replacement)
         .await
         .map_err(|error| match error {
             FleetCredentialError::Changed => error,
