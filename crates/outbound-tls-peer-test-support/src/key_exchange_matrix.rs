@@ -73,10 +73,10 @@ impl KeyExchangeMatrix {
     /// A successful dial must produce at least one connection and one answered
     /// request. Every connection must pass
     /// [`ConnectionObservation::expect_production_handshake`] with one exception.
-    /// The P-256-only peer must see a retry to `secp256r1` on the first connection.
-    /// On later connections it may see that retry again or select `secp256r1`
-    /// from the first `ClientHello` without a retry, because rustls remembers
-    /// the group the server selected.
+    /// At the P-256-only peer, the first handshake to finish must include a
+    /// retry to `secp256r1`. Handshakes that finish later may retry or select
+    /// `secp256r1` from the first `ClientHello` because rustls remembers the
+    /// group the server selected.
     ///
     /// # Errors
     ///
@@ -205,7 +205,7 @@ pub enum MatrixCaseError {
     Handshake {
         /// Peer mode.
         mode: PeerKeyExchange,
-        /// Zero-based accepted-connection position.
+        /// Zero-based position in handshake completion order.
         index: usize,
         /// How it differed.
         source: HandshakeExpectationError,
@@ -213,7 +213,7 @@ pub enum MatrixCaseError {
     /// A later P-256 connection matched neither permitted handshake.
     #[error("Secp256r1Only: connection {index}: with retry: {retry}; without retry: {direct}")]
     LaterP256Handshake {
-        /// Zero-based accepted-connection position.
+        /// Zero-based position in handshake completion order.
         index: usize,
         /// Why the retry check failed.
         retry: HandshakeExpectationError,
