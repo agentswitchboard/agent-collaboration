@@ -28,7 +28,9 @@ impl HostStopOutcome {
 
 #[derive(Debug, Error)]
 pub enum HostStopError {
-    #[error("The Host is still saving and will stop on its own. No forced termination was sent.")]
+    #[error(
+        "The Host did not exit in time. It may still be saving session records; then it stops on its own. No forced termination was sent."
+    )]
     Deadline,
     #[error(
         "The stop request timed out before delivery was confirmed. No forced termination was sent."
