@@ -20,6 +20,14 @@ pub(crate) fn observe(observation: CentralObservation) {
         CentralObservation::EngineStoreDown { kind, key, failure } => {
             tracing::warn!(target:"collaboration_central::engine",kind=kind.0,key=%key.0,?failure,"central engine store down")
         }
+        CentralObservation::WorkspaceNoticeSkips {
+            workspace,
+            unresolved,
+            unreadable,
+            expired,
+        } => {
+            tracing::warn!(target: "collaboration_central::engine", %workspace, unresolved, unreadable, expired, "workspace notice skips");
+        }
         CentralObservation::EngineItemFailed {
             kind,
             key,

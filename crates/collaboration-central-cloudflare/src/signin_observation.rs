@@ -30,6 +30,16 @@ pub(crate) fn observe_signin(observation: CentralObservation) {
                 log_safe(&key.0)
             );
         }
+        CentralObservation::WorkspaceNoticeSkips {
+            workspace,
+            unresolved,
+            unreadable,
+            expired,
+        } => {
+            worker::console_warn!(
+                "workspace notice skips workspace={workspace} unresolved={unresolved} unreadable={unreadable} expired={expired}"
+            );
+        }
         CentralObservation::EngineItemFailed {
             kind,
             key,
