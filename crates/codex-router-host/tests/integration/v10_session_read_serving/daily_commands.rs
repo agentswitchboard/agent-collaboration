@@ -166,7 +166,7 @@ async fn claude_without_a_skill_source_refuses_compact() {
 }
 
 #[tokio::test]
-async fn a_stalled_fork_releases_the_parent_and_never_publishes_an_orphan() {
+async fn a_stalled_fork_releases_the_parent_then_registers_and_replays_once() {
     let (mut stack, ticket, parent) = Box::pin(live()).await;
     let before = count(&stack).await;
     let running = submit(
@@ -225,26 +225,38 @@ async fn a_stalled_fork_releases_the_parent_and_never_publishes_an_orphan() {
         assert_eq!(renamed["kind"], "renamed", "{renamed}");
         stack
             .clock
-            .advance(std::time::Duration::from_secs(10))
+            .advance(std::time::Duration::from_secs(60))
             .expect("deadline");
     });
     assert_eq!(answer["kind"], "mayHaveHappened", "{answer}");
     release.send(()).expect("registered task is still owned");
-    for _ in 0..100_000 {
-        if agent_methods(&stack)
-            .iter()
-            .any(|f| f["method"] == "session/close" && f["sessionId"] == "session-2")
-        {
+    let ticket = ticket_credential(&stack.owner_ticket().await);
+    let fork = Action::ForkSession { cut_item_id: None };
+    let mut saved = answer;
+    for _ in 0..1000 {
+        saved = submit(&stack, &ticket, &parent, 8, fork.clone()).await;
+        if saved["kind"] == "forked" {
             break;
         }
-        tokio::task::yield_now().await;
+        assert_eq!(saved["kind"], "mayHaveHappened");
     }
-    assert!(
-        agent_methods(&stack)
+    assert_eq!(saved["kind"], "forked", "{saved}");
+    assert_eq!(submit(&stack, &ticket, &parent, 8, fork).await, saved);
+    let child = saved["child"]["sessionId"].as_str().expect("child");
+    let methods = agent_methods(&stack);
+    assert_eq!(
+        methods
             .iter()
-            .any(|f| f["method"] == "session/close" && f["sessionId"] == "session-2")
+            .filter(|f| f["method"] == "session/fork")
+            .count(),
+        1
     );
-    assert_eq!(count(&stack).await, before);
+    assert!(
+        !methods
+            .iter()
+            .any(|f| f["method"] == "session/close" && f["sessionId"] == child)
+    );
+    assert_eq!(count(&stack).await, before + 1);
     stack.stop().await;
 }
 

@@ -55,13 +55,15 @@ mod compaction;
 mod daily_driver_fixture;
 #[path = "daily_fault_cases.rs"]
 mod faults;
+#[path = "daily_fork_waits.rs"]
+mod fork_waits;
 #[path = "daily_managed_restart.rs"]
 mod managed;
 #[path = "daily_settlement_cases.rs"]
 mod settlement;
 use daily_driver_fixture::{reattach_at_seven, script};
 #[tokio::test]
-async fn timed_out_saved_fork_is_given_up_before_agent_discard() {
+async fn register_answer_after_the_caller_deadline_keeps_the_child() {
     Box::pin(run(Scenario::LateFork)).await
 }
 #[tokio::test]
@@ -517,7 +519,6 @@ async fn run_driver(scenario: DriverScenario) {
                 mac: &mac,
                 clock: &clock,
                 store: &store,
-                credentials: &credentials,
                 parent: &parent_session,
                 directory: &directory,
                 path: &capture_path,
@@ -531,6 +532,7 @@ async fn run_driver(scenario: DriverScenario) {
             Box::pin(case.check(scenario)).await;
         }
     }
+    service.stop_forks().await;
     assert!(!capture_path.with_extension("error").exists());
     supervisor.shutdown().await.unwrap();
     let _ = mac.system.close().await;

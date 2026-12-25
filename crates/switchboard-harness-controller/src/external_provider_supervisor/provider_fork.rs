@@ -1,9 +1,8 @@
-//! A fork runs on the parent's pinned harness. The caller's wait is bounded
-//! independently of the lifetime of the registration and cleanup tasks.
+//! The command task waits for the pinned harness, then runs ordinary session registration.
 use super::ExternalProviderSupervisor;
 use crate::session_authority::ProviderLaunchRegistration;
 use collaboration_protocol::{OperationId, SessionRef};
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
 use switchboard_harness_contracts::{ForkOpening, ForkReply, HarnessSessionId};
 use switchboard_session_store_contracts::ProviderSessionRecord;
 
@@ -24,8 +23,6 @@ impl ExternalProviderSupervisor {
         &self,
         record: ProviderSessionRecord,
         registration: ProviderLaunchRegistration,
-        abandoned: tokio_util::sync::CancellationToken,
-        accepted: tokio::sync::oneshot::Receiver<()>,
     ) -> ForkReply {
         let parent = record.target;
         let Some(runtime) = self.inner.for_session(&parent) else {
@@ -57,16 +54,7 @@ impl ExternalProviderSupervisor {
             return ForkReply::Lost;
         }
         let connection = runtime.connection.clone();
-        // ACP owns disposal if the fork or its mode change answers after this wait.
-        let Ok(reply) = router_clock::timeout(
-            self.inner.clock.as_ref(),
-            Duration::from_secs(50),
-            connection.fork_session(opening),
-        )
-        .await
-        else {
-            return ForkReply::Lost;
-        };
+        let reply = connection.fork_session(opening).await;
         let ForkReply::Created(child) = reply else {
             return reply;
         };
@@ -78,31 +66,18 @@ impl ExternalProviderSupervisor {
             endpoint: parent.endpoint,
             session_id,
         };
-        let stop = self.inner.central_registration_stop.child_token();
-        let _cancel_on_drop = abandoned.drop_guard();
-        let (offer, receive) = tokio::sync::oneshot::channel();
-        self.inner.operation_tasks.spawn(async move {
-            let Ok(give_up) = registration.register_fork(target.clone(), &stop).await else {
-                drop(offer);
-                connection.discard_fork(child.0).await;
-                return;
-            };
-            // The command keeps the sender through child binding and the final save.
-            if !stop.is_cancelled() && !offer.is_closed() && pending(target, 1).is_some() {
-                if offer.send(child.clone()).is_ok() && accepted.await.is_ok() {
-                    return;
-                }
-            } else {
-                drop(offer);
-            }
-            give_up.await;
-            connection.discard_fork(child.0).await;
-        });
-        match router_clock::timeout(self.inner.clock.as_ref(), Duration::from_secs(10), receive)
+        let stop = &self.inner.central_registration_stop;
+        if registration
+            .register_opening(target.clone(), stop)
             .await
+            .is_err()
         {
-            Ok(Ok(child)) => ForkReply::Created(child),
-            _ => ForkReply::Lost,
+            connection.discard_fork(child.0).await;
+            return ForkReply::Lost;
         }
+        if pending(target, 1).is_none() {
+            tracing::warn!("registered fork has no live MCP binding");
+        }
+        ForkReply::Created(child)
     }
 }

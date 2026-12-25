@@ -61,6 +61,7 @@ impl SessionCommandRuntime {
     /// and lets the command owner and its adapter go.
     pub async fn stop(self) {
         self.stop.cancel();
+        self.service.stop_forks().await;
         self.tasks.close();
         self.tasks.wait().await;
     }
@@ -100,19 +101,22 @@ pub(super) fn compose_for_owner(
         local_owner: inputs.local_owner,
         turn_ends,
     });
-    let service = SessionCommandService::new(CommandServiceParts {
-        writer: Arc::clone(&inputs.writer),
-        directory: inputs.directory,
-        gate: inputs.gate,
-        agent: Arc::clone(&adapter) as _,
-        central: adapter as _,
-        clock: inputs.clock,
-        machine_id: inputs.machine_id,
-        router_run_id: inputs.router_run_id,
-        limits: CommandLimits::default(),
-        steps: Arc::new(NoCommandSteps),
-    });
     let stop = inputs.shutdown.child_token();
+    let service = SessionCommandService::with_shutdown(
+        CommandServiceParts {
+            writer: Arc::clone(&inputs.writer),
+            directory: inputs.directory,
+            gate: inputs.gate,
+            agent: Arc::clone(&adapter) as _,
+            central: adapter as _,
+            clock: inputs.clock,
+            machine_id: inputs.machine_id,
+            router_run_id: inputs.router_run_id,
+            limits: CommandLimits::default(),
+            steps: Arc::new(NoCommandSteps),
+        },
+        stop.clone(),
+    );
     let tasks = TaskTracker::new();
     tasks.spawn(service.clone().run_title_publisher(stop.clone()));
     tasks.spawn(service.clone().run_stage_sweeper(stop.clone()));

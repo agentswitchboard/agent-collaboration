@@ -29,7 +29,6 @@ impl ProviderSessionRegistration {
     pub async fn prepare_owner_fork(
         &self,
         record: &switchboard_session_store_contracts::ProviderSessionRecord,
-        abandoned: tokio_util::sync::CancellationToken,
     ) -> Result<super::ProviderLaunchRegistration, RegistrationFailure> {
         let Some(ProviderRegistrationState::Registered { attachment, .. }) = self
             .store
@@ -86,7 +85,6 @@ impl ProviderSessionRegistration {
             .account_profile_pin(&record.target)
             .await
             .map_err(|_| RegistrationFailure::Store)?;
-        opening.abandoned = Some(abandoned);
         Ok(opening)
     }
 

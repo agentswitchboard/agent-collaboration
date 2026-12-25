@@ -54,26 +54,34 @@ impl CentralSessionCommandPort for HostSessionCommandAdapter {
         })
     }
 
-    fn register_forked_session<'call>(
+    fn fork_binding<'call>(
         &'call self,
         child: &'call ForkedChild,
-    ) -> PortCall<'call, Result<CentralSessionId, CentralRefused>> {
+    ) -> PortCall<'call, Result<Option<CentralSessionId>, CentralRefused>> {
         Box::pin(async move {
-            let Some((target, attachment, id)) = self
-                .store
-                .lookup_registered_scope(&child.child_session_id)
-                .await
-                .ok()
-                .flatten()
-            else {
-                return Err(CentralRefused("child registration unavailable".into()));
+            let Some(target) = provider_session(&child.child) else {
+                return Ok(None);
             };
-            if Some(target) != provider_session(&child.child)
-                || Some(&attachment.workspace_id) != child.workspace_id.as_ref()
-            {
-                return Err(CentralRefused("child binding changed".into()));
+            // Read the durable binding directly. A link outage can temporarily
+            // exclude a registered child from the live read directory.
+            let state = self
+                .restore_store
+                .lock()
+                .await
+                .provider_registration_state(&target)
+                .await
+                .map_err(|_| CentralRefused("child binding unreadable".into()))?;
+            match state {
+                Some(
+                    switchboard_session_store_contracts::ProviderRegistrationState::Registered {
+                        attachment,
+                        binding,
+                    },
+                ) if child.workspace_id.as_ref() == Some(&attachment.workspace_id) => {
+                    Ok(Some(binding.central_session_id))
+                }
+                _ => Ok(None),
             }
-            Ok(id)
         })
     }
 }

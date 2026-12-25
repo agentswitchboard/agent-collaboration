@@ -483,14 +483,9 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             let Some(registrar) = slot.get() else {
                 return ForkOutcome::Lost;
             };
-            let abandoned = tokio_util::sync::CancellationToken::new();
-            let Ok(registration) = registrar
-                .prepare_owner_fork(&record, abandoned.clone())
-                .await
-            else {
+            let Ok(registration) = registrar.prepare_owner_fork(&record).await else {
                 return ForkOutcome::Lost;
             };
-            let (accept, accepted) = tokio::sync::oneshot::channel();
             match self
                 .supervisor
                 .fork_provider_session(
@@ -498,16 +493,11 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                     Box::new(crate::session_authority_adapters::LaunchRegistration(
                         registration,
                     )),
-                    abandoned,
-                    accepted,
                 )
                 .await
             {
                 ForkReply::Created(child) => match child.0.parse() {
-                    Ok(child_session_id) => ForkOutcome::Forked {
-                        child_session_id,
-                        accept,
-                    },
+                    Ok(child_session_id) => ForkOutcome::Forked { child_session_id },
                     Err(_) => ForkOutcome::Lost,
                 },
                 ForkReply::Unsupported => ForkOutcome::Unsupported,

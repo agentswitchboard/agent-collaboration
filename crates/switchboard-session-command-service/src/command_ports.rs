@@ -118,12 +118,7 @@ pub enum RestoreOutcome {
 /// How a native fork ended (R76).
 #[derive(Debug)]
 pub enum ForkOutcome {
-    Forked {
-        child_session_id: SessionId,
-        /// Send only after the writer confirms the parent receipt. Dropping
-        /// the sender returns the provisional child to its registration owner.
-        accept: tokio::sync::oneshot::Sender<()>,
-    },
+    Forked { child_session_id: SessionId },
     Unsupported,
     Lost,
 }
@@ -205,7 +200,7 @@ pub trait CommandAgentPort: Send + Sync {
 #[error("Central did not take the change: {0}")]
 pub struct CentralRefused(pub String);
 
-/// A session a fork made, to register with Central before it is shown (R76).
+/// The expected local address and workspace of a registered fork.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ForkedChild {
     pub parent: SessionLogKey,
@@ -234,9 +229,9 @@ pub trait CentralSessionCommandPort: Send + Sync {
         title: &'call str,
     ) -> PortCall<'call, Result<(), CentralRefused>>;
 
-    /// Registers a forked session as a new session (R76).
-    fn register_forked_session<'call>(
+    /// Local lookup only. None means the binding ended or changed, an error is retryable.
+    fn fork_binding<'call>(
         &'call self,
         child: &'call ForkedChild,
-    ) -> PortCall<'call, Result<CentralSessionId, CentralRefused>>;
+    ) -> PortCall<'call, Result<Option<CentralSessionId>, CentralRefused>>;
 }

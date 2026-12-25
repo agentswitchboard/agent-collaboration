@@ -3,8 +3,7 @@ use collaboration_protocol::SessionRef;
 use futures_util::future::BoxFuture;
 use switchboard_harness_controller::session_authority::ApprovalRunKey;
 use switchboard_harness_controller::session_authority::{
-    GiveUpFork, RegistrationFailure, ReservationHandle, SessionApprovalHookPort,
-    SessionRegistrationPort,
+    RegistrationFailure, ReservationHandle, SessionApprovalHookPort, SessionRegistrationPort,
 };
 use switchboard_session_registration as registration;
 use tokio_util::sync::CancellationToken;
@@ -39,21 +38,6 @@ impl SessionRegistrationPort for LaunchRegistration {
     }
     fn unsupported_program(&self) -> RegistrationFailure {
         project_failure(registration::RegistrationFailure::UnsupportedProgram)
-    }
-    fn register_fork(
-        self: Box<Self>,
-        target: SessionRef,
-        stopped: &CancellationToken,
-    ) -> BoxFuture<'_, Result<GiveUpFork<'_>, RegistrationFailure>> {
-        Box::pin(async move {
-            let fork = self
-                .0
-                .register_fork(target, stopped)
-                .await
-                .map_err(project_failure)?;
-            let duty: GiveUpFork<'_> = Box::pin(fork.give_up(stopped));
-            Ok(duty)
-        })
     }
     fn register_opening(
         self: Box<Self>,

@@ -271,18 +271,21 @@ impl Rig {
         ));
         gate.authority_ready(fixture_feed_epoch());
         let run_id: RouterRunId = run.parse().expect("run");
-        let service = SessionCommandService::new(CommandServiceParts {
-            writer: Arc::clone(&writer),
-            directory: Arc::clone(&parts.directory) as Arc<dyn ReadSessionDirectory>,
-            gate: Arc::clone(&gate),
-            agent: Arc::clone(&parts.agent) as _,
-            central: Arc::clone(&parts.central) as _,
-            clock: Arc::clone(&parts.clock) as Arc<dyn RuntimeClock>,
-            machine_id: MACHINE.parse().expect("machine"),
-            router_run_id: run_id,
-            limits: parts.limits,
-            steps: Arc::clone(&parts.steps),
-        });
+        let service = SessionCommandService::with_shutdown(
+            CommandServiceParts {
+                writer: Arc::clone(&writer),
+                directory: Arc::clone(&parts.directory) as Arc<dyn ReadSessionDirectory>,
+                gate: Arc::clone(&gate),
+                agent: Arc::clone(&parts.agent) as _,
+                central: Arc::clone(&parts.central) as _,
+                clock: Arc::clone(&parts.clock) as Arc<dyn RuntimeClock>,
+                machine_id: MACHINE.parse().expect("machine"),
+                router_run_id: run_id,
+                limits: parts.limits,
+                steps: Arc::clone(&parts.steps),
+            },
+            stop.clone(),
+        );
         Self {
             writer,
             clock: parts.clock,
@@ -304,6 +307,7 @@ impl Rig {
     /// The same log, directory, agent and Central after a Router restart: the old run ends
     /// first, its log is closed, and a new writer repairs open work before anything is served.
     pub async fn restart(mut self) -> Self {
+        self.service.stop_forks().await;
         self.stop.cancel();
         if let Some(writer_task) = self.writer_task.take() {
             writer_task.await.expect("the old writer task ended");
@@ -331,6 +335,7 @@ impl Rig {
     /// Ends this run as a stopped Router's ends and waits until its log file is released, so
     /// another process may open the file next.
     pub async fn close(mut self) {
+        self.service.stop_forks().await;
         self.stop.cancel();
         if let Some(writer_task) = self.writer_task.take() {
             writer_task.await.expect("the writer task ended");

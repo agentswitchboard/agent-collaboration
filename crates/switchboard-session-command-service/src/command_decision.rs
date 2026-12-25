@@ -6,7 +6,7 @@ use super::{
 impl SessionCommandService {
     pub(super) async fn decide(
         &self,
-        mut guard: tokio::sync::MutexGuard<'_, OwnerState>,
+        mut guard: tokio::sync::OwnedMutexGuard<OwnerState>,
         admitted: &Admitted,
         request: CommandRequest,
     ) -> CommandEnding {

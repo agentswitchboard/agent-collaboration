@@ -80,17 +80,9 @@ pub(super) async fn serve(
         ProviderCommand::List { cwd, reply } => {
             let _ = reply.send(list_provider_sessions(connection, cwd).await);
         }
-        ProviderCommand::Fork(opening, mut reply, accepted) => {
-            let result = fork(&connection, &config, *opening, &mut reply).await;
-            // A ready response can be dropped with the outer clock deadline.
-            if let ForkReply::Created(child) = result {
-                if reply.send(ForkReply::Created(child.clone())).is_err() || accepted.await.is_err()
-                {
-                    discard(&connection, child.0).await;
-                }
-            } else {
-                let _ = reply.send(result);
-            }
+        ProviderCommand::Fork(opening, reply) => {
+            let result = fork(&connection, &config, *opening).await;
+            let _ = reply.send(result);
         }
         ProviderCommand::Discard(id, reply) => {
             discard(&connection, id).await;
@@ -112,7 +104,6 @@ async fn fork(
     connection: &ConnectionTo<Agent>,
     config: &OwnerOpenConfiguration,
     opening: ForkOpening,
-    reply: &mut tokio::sync::oneshot::Sender<ForkReply>,
 ) -> ForkReply {
     let setup = opening.setup;
     let folders = crate::session_start_folders::session_start_folders(
@@ -143,11 +134,12 @@ async fn fork(
             response.session_id,
             opening.mode,
         );
-        let changed = tokio::select! {
-            () = reply.closed() => false,
-            result = connection.send_request_to(Agent, request).block_task() => result.is_ok(),
-        };
-        if !changed {
+        if connection
+            .send_request_to(Agent, request)
+            .block_task()
+            .await
+            .is_err()
+        {
             discard(connection, id).await;
             return ForkReply::Lost;
         }
@@ -160,17 +152,14 @@ async fn request_fork(
     opening: ForkOpening,
 ) -> ForkReply {
     let (reply, receive) = tokio::sync::oneshot::channel();
-    let (accept, accepted) = tokio::sync::oneshot::channel();
     if commands
-        .send(ProviderCommand::Fork(Box::new(opening), reply, accepted))
+        .send(ProviderCommand::Fork(Box::new(opening), reply))
         .await
         .is_err()
     {
         return ForkReply::Lost;
     }
-    let result = receive.await.unwrap_or(ForkReply::Lost);
-    let _ = accept.send(());
-    result
+    receive.await.unwrap_or(ForkReply::Lost)
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ mod command_service;
 mod command_steps;
 mod command_values;
 mod content_digest;
+mod fork_save;
 mod lifecycle_commands;
 mod prompt_commands;
 mod prompt_delivery;

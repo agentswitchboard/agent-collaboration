@@ -135,10 +135,10 @@ impl CentralSessionCommandPort for CentralTitles {
         Box::pin(async { Ok(()) })
     }
 
-    fn register_forked_session<'call>(
+    fn fork_binding<'call>(
         &'call self,
         _child: &'call ForkedChild,
-    ) -> PortCall<'call, Result<CentralSessionId, CentralRefused>> {
+    ) -> PortCall<'call, Result<Option<CentralSessionId>, CentralRefused>> {
         Box::pin(async { Err(CentralRefused("no forks in this fixture".to_owned())) })
     }
 }

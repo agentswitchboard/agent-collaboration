@@ -237,7 +237,6 @@ impl CommandAgentPort for EffectAgent {
         effect("fork");
         Box::pin(async {
             ForkOutcome::Forked {
-                accept: tokio::sync::oneshot::channel().0,
                 child_session_id: FORKED_CHILD.parse().expect("child id"),
             }
         })
@@ -267,15 +266,17 @@ impl CentralSessionCommandPort for EffectCentral {
         Box::pin(async { Ok(()) })
     }
 
-    fn register_forked_session<'call>(
+    fn fork_binding<'call>(
         &'call self,
         _child: &'call ForkedChild,
-    ) -> PortCall<'call, Result<CentralSessionId, CentralRefused>> {
+    ) -> PortCall<'call, Result<Option<CentralSessionId>, CentralRefused>> {
         effect("register");
         Box::pin(async {
-            Ok("01a22cde-9655-7901-9dfd-3bd58f3b3001"
-                .parse()
-                .expect("central id"))
+            Ok(Some(
+                "01a22cde-9655-7901-9dfd-3bd58f3b3001"
+                    .parse()
+                    .expect("central id"),
+            ))
         })
     }
 }

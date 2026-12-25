@@ -86,6 +86,7 @@ struct AgentScript {
 /// The made-up agent of one session.
 pub struct MadeUpAgent {
     pub daily: Arc<DailyCommands>,
+    pub fork_hold: Mutex<Option<Arc<CallHold>>>,
     pub restore_hold: Mutex<Option<Arc<CallHold>>>,
     script: Mutex<AgentScript>,
     /// A hold the next live-state read waits on, so the command making it stays in flight
@@ -129,6 +130,7 @@ impl MadeUpAgent {
                 prompts: Vec::new(),
             }),
             next_live_state_hold: Mutex::new(None),
+            fork_hold: Mutex::default(),
             restore_hold: Mutex::new(None),
         }
     }
@@ -455,7 +457,17 @@ impl CommandAgentPort for MadeUpAgent {
         }
         script.calls.push(AgentCall::Fork { cut: cut.cloned() });
         let answer = script.forks.pop_front().unwrap_or(ForkOutcome::Unsupported);
-        ready(answer)
+        let hold = self
+            .fork_hold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.hold().await;
+            }
+            answer
+        })
     }
 }
 
@@ -541,18 +553,24 @@ impl CentralSessionCommandPort for StandInCentral {
         ready(answer)
     }
 
-    fn register_forked_session<'call>(
+    fn fork_binding<'call>(
         &'call self,
         child: &'call ForkedChild,
-    ) -> PortCall<'call, Result<CentralSessionId, CentralRefused>> {
+    ) -> PortCall<'call, Result<Option<CentralSessionId>, CentralRefused>> {
         let mut state = self.state();
         let answer = if state.refuse_registrations {
-            Err(CentralRefused("registration refused".to_owned()))
+            Ok(None)
         } else {
-            state.registrations.push(child.clone());
-            let number = state.registrations.len();
+            let number =
+                if let Some(index) = state.registrations.iter().position(|saved| saved == child) {
+                    index + 1
+                } else {
+                    state.registrations.push(child.clone());
+                    state.registrations.len()
+                };
             format!("01a22cde-9655-7901-9dfd-3bd58f3b3{number:03x}")
                 .parse()
+                .map(Some)
                 .map_err(|_| CentralRefused("no id".to_owned()))
         };
         let hold = self

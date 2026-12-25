@@ -154,8 +154,7 @@ impl ProviderSessionRegistration {
                 return Err(RegistrationFailure::LinkChanged.into());
             }
         };
-        // The caller timed out while Central was deciding. Keep the launch hidden and
-        // use the registration owner's normal end duty with the Host shutdown token.
+        // Shutdown while Central was deciding can leave an uncommitted binding.
         if matches!(attempt,RegistrationAttempt::Initial(token) if token.is_cancelled()) {
             return Err(RegisterFailure::EndPending(
                 RegistrationEndDuty::UncommittedBinding(central_id),
@@ -418,6 +417,22 @@ impl ProviderSessionRegistration {
         end_target: EndSessionTarget,
         cause: RouterEndCause,
     ) -> Result<ProviderSessionEnding, RegistrationFailure> {
+        let ending = self
+            .request_end(link, target, attachment, end_target, cause)
+            .await?;
+        self.settle_central_ending(target, attachment, &ending)
+            .await?;
+        Ok(ending)
+    }
+
+    pub(super) async fn request_end(
+        &self,
+        link: &RegisteredWorkLink,
+        target: &SessionRef,
+        attachment: &ProviderRegistrationAttachment,
+        end_target: EndSessionTarget,
+        cause: RouterEndCause,
+    ) -> Result<ProviderSessionEnding, RegistrationFailure> {
         if !attachment_uses_link(attachment, link) {
             return Err(RegistrationFailure::LinkChanged);
         }
@@ -475,8 +490,6 @@ impl ProviderSessionRegistration {
             }
             _ => return Err(RegistrationFailure::PossiblySent),
         };
-        self.settle_central_ending(target, attachment, &ending)
-            .await?;
         Ok(ending)
     }
 

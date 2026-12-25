@@ -12,11 +12,11 @@ use switchboard_session_ports::VerifiedReadPrincipal;
 use tokio::net::UnixListener;
 
 #[tokio::test]
-async fn a_fork_with_no_reply_releases_the_parent_at_fifty_seconds() {
+async fn stopping_the_command_owner_cancels_an_unanswered_fork() {
     Box::pin(run(Scenario::HeldFork)).await;
 }
 #[tokio::test]
-async fn a_late_provider_child_is_discarded_without_registering() {
+async fn a_two_minute_agent_reply_registers_and_preserves_the_child() {
     Box::pin(run(Scenario::LateAgent)).await;
 }
 #[tokio::test]
@@ -24,7 +24,7 @@ async fn a_refused_registration_never_exposes_the_child() {
     Box::pin(run(Scenario::RefusedFork)).await;
 }
 #[tokio::test]
-async fn lost_link_after_register_retries_given_up_on_reconnect() {
+async fn offline_before_register_waits_and_registers_once_on_reconnect() {
     Box::pin(run(Scenario::DroppedLink)).await;
 }
 #[tokio::test]
@@ -47,7 +47,6 @@ pub(super) struct Case<'a> {
     pub mac: &'a RunningFixtureMac,
     pub clock: &'a ManualClock,
     pub store: &'a Mutex<ProviderOperationStore>,
-    pub credentials: &'a Mutex<switchboard_credentials_store::CredentialsStore>,
     pub parent: &'a SessionRef,
     pub directory: &'a StoredSessionReadDirectory,
     pub path: &'a Path,
@@ -69,17 +68,22 @@ impl Case<'_> {
             Scenario::ManagedFork | Scenario::ManagedCompact => {
                 self.managed_restart(scenario).await
             }
-            Scenario::HeldFork | Scenario::LateAgent | Scenario::HeldClose => {
-                self.deadline(scenario).await
+            Scenario::HeldClose => self.close_deadline().await,
+            Scenario::RefusedFork => self.refused_registration().await,
+            Scenario::HeldFork | Scenario::LateAgent | Scenario::AgentCallerDropped => {
+                self.wait_for_agent(scenario).await
             }
-            Scenario::LateFork | Scenario::RefusedFork | Scenario::DroppedLink => {
-                self.failed_registration(scenario).await
-            }
+            Scenario::LateFork
+            | Scenario::DroppedLink
+            | Scenario::RegistrationCallerDropped
+            | Scenario::OfflineCallerDropped => self.wait_for_registration(scenario).await,
+            Scenario::ChildBindingDeadline
+            | Scenario::FinalSaveFailed
+            | Scenario::BindingCallerDropped
+            | Scenario::SaveCallerDropped => self.wait_for_local_save(scenario).await,
             Scenario::ArchiveOffline | Scenario::LostEnd => self.archive(scenario).await,
             Scenario::ForkAfterClose
             | Scenario::ForkAfterDisconnect
-            | Scenario::ChildBindingDeadline
-            | Scenario::FinalSaveFailed
             | Scenario::FinalSaveDeadline
             | Scenario::FinalSaveDropped
             | Scenario::LostRegister
@@ -93,51 +97,19 @@ impl Case<'_> {
         }
     }
 
-    async fn deadline(&self, scenario: Scenario) {
+    async fn close_deadline(&self) {
         let socket = UnixListener::bind(self.path.with_extension("sock")).unwrap();
-        let close = matches!(scenario, Scenario::HeldClose);
-        let action = if close {
-            Action::CloseSession
-        } else {
-            Action::ForkSession { cut_item_id: None }
-        };
-        let wait = self.send(action);
+        let wait = self.send(Action::CloseSession);
         tokio::pin!(wait);
         let (peer, _) = tokio::select! {
             result=&mut wait=>panic!("answered before the agent received the request: {result:?}"),
             peer=socket.accept()=>peer.unwrap(),
         };
-        if !close {
-            let renamed = self
-                .send(Action::RenameSession {
-                    title: "during ACP".into(),
-                })
-                .await;
-            assert!(matches!(renamed, Ending::Renamed { .. }));
-        }
-        self.clock
-            .advance(Duration::from_secs(if close { 30 } else { 50 }))
-            .unwrap();
+        self.clock.advance(Duration::from_secs(30)).unwrap();
         assert!(matches!(wait.await, Ending::MayHaveHappened { .. }));
         drop(peer);
-        if matches!(scenario, Scenario::LateAgent) {
-            drop(socket.accept().await.unwrap());
-            assert_eq!(
-                fixture::frames(self.path).last().unwrap()["method"],
-                "session/close"
-            );
-            assert!(
-                self.store
-                    .lock()
-                    .await
-                    .provider_registration_state(&self.child())
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-            assert!(central_rows(self.central, "child-session").await.is_empty());
-        }
     }
+
     pub(super) fn child(&self) -> SessionRef {
         SessionRef {
             endpoint: self.parent.endpoint.clone(),
@@ -145,23 +117,15 @@ impl Case<'_> {
         }
     }
 
-    async fn failed_registration(&mut self, scenario: Scenario) {
+    async fn refused_registration(&self) {
         let slot = self.supervisor.registration_slot();
         let registrar = slot.get().unwrap();
-        let refused = matches!(scenario, Scenario::RefusedFork);
-        let disconnected = matches!(scenario, Scenario::DroppedLink);
-        let (arrived, release) = if refused {
-            registrar.hold_before_initial_register_for_test()
-        } else {
-            registrar.hold_after_fork_save_for_test()
-        };
-        let socket = UnixListener::bind(self.path.with_extension("sock")).unwrap();
+        let (arrived, release) = registrar.hold_before_initial_register_for_test();
         let child = self.child();
-        let request = (self.command)(Action::ForkSession { cut_item_id: None });
-        let fork = submit(self.service, self.driver, request);
-        let (answer, id) = tokio::join!(fork, async {
-            arrived.await.unwrap();
-            if refused {
+        let (answer, ()) = tokio::join!(
+            self.send(Action::ForkSession { cut_item_id: None }),
+            async {
+                arrived.await.unwrap();
                 use central_storage::{
                     AlarmUpdate, GuardedStatement, RowExpectation, StatementBatch,
                 };
@@ -178,96 +142,36 @@ impl Case<'_> {
                     central_storage::BatchOutcome::Applied { .. }
                 ));
                 release.send(()).unwrap();
-                return None;
             }
-            let id = registrar
-                .registered_central_session_id(&child)
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(
-                self.credentials
-                    .lock()
-                    .await
-                    .lookup_session_credential_by_central_id(&id)
-                    .await
-                    .unwrap()
-                    .is_some()
-            );
-            if disconnected {
-                take_down(self.central, self.mac).await;
-            }
-            self.clock.advance(Duration::from_secs(10)).unwrap();
-            Some((id, release))
-        });
-        assert!(
-            matches!(answer, Ending::MayHaveHappened { .. }),
-            "{answer:?}"
         );
-        let id = id.map(|(id, release)| {
-            release.send(()).unwrap();
-            id
-        });
-        if disconnected {
-            let central_id = id.as_ref().unwrap();
-            let mut commits = self.credentials.lock().await.subscribe_commits();
-            while self
-                .credentials
+        assert!(matches!(answer, Ending::MayHaveHappened { .. }));
+        assert!(central_rows(self.central, "child-session").await.is_empty());
+        assert!(matches!(
+            self.store
                 .lock()
                 .await
-                .lookup_session_credential_by_central_id(central_id)
+                .provider_registration_state(&child)
+                .await
+                .unwrap(),
+            Some(ProviderRegistrationState::Ended {
+                ending: switchboard_session_store_contracts::ProviderSessionEnding::Unbound,
+                ..
+            })
+        ));
+        assert_eq!(
+            self.store
+                .lock()
+                .await
+                .list_sessions(&child.endpoint)
                 .await
                 .unwrap()
-                .is_some()
-            {
-                commits.changed().await.unwrap();
-            }
-            self.assert_hidden().await;
-            assert!(
-                self.store
-                    .lock()
-                    .await
-                    .list_sessions(&child.endpoint)
-                    .await
-                    .unwrap()
-                    .iter()
-                    .all(|row| row.target != child)
-            );
-            reconnect(self.central, self.mac, self.clock).await;
-        }
-        let (peer, _) = socket.accept().await.unwrap();
-        if let Some(id) = id {
-            fixture::assert_given_up(self.central, self.store, self.credentials, &child, &id).await;
-        } else {
-            assert!(central_rows(self.central, "child-session").await.is_empty());
-            assert!(matches!(
-                self.store
-                    .lock()
-                    .await
-                    .provider_registration_state(&child)
-                    .await
-                    .unwrap(),
-                Some(ProviderRegistrationState::Ended {
-                    ending: switchboard_session_store_contracts::ProviderSessionEnding::Unbound,
-                    ..
-                })
-            ));
-            assert_eq!(
-                self.store
-                    .lock()
-                    .await
-                    .list_sessions(&child.endpoint)
-                    .await
-                    .unwrap()
-                    .len(),
-                1
-            );
-        }
+                .len(),
+            1
+        );
         self.assert_hidden().await;
-        drop(peer);
         assert!(matches!(
             self.send(Action::RenameSession {
-                title: "after timeout".into()
+                title: "after refusal".into()
             })
             .await,
             Ending::Renamed { .. }
@@ -500,17 +404,13 @@ pub(super) async fn pinned_parent(
         .unwrap();
 
     let stopped = tokio_util::sync::CancellationToken::new();
-    let opening = registrar
-        .prepare_owner_fork(&saved, stopped.clone())
-        .await
-        .unwrap();
+    let opening = registrar.prepare_owner_fork(&saved).await.unwrap();
     let mut child = target;
     child.session_id = "pinned-child".to_owned().try_into().unwrap();
-    let binding = opening.register_fork(child, &stopped).await.unwrap();
+    opening.register_opening(child, &stopped).await.unwrap();
     let loaded = directory
         .saved_session(&"pinned-child".parse().unwrap())
         .await
         .unwrap();
     assert_eq!(loaded.antigravity_account_id, Some(pin));
-    binding.give_up(&stopped).await;
 }

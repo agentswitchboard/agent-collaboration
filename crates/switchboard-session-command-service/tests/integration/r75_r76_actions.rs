@@ -278,7 +278,6 @@ async fn a_fork_registers_the_new_session_in_the_same_workspace_and_a_repeat_for
     let sender = driver(person(1), &shared);
     let session = rig.add_session("fork", Some(&shared)).await;
     rig.agent.script_fork(ForkOutcome::Forked {
-        accept: tokio::sync::oneshot::channel().0,
         child_session_id: "forked-child".parse().expect("child"),
     });
     let request = rig.command(&session, &rig.new_request_id(), fork());
@@ -327,7 +326,7 @@ async fn a_fork_whose_answer_is_lost_is_unknown_and_never_retried() {
 }
 
 #[tokio::test]
-async fn the_fork_deadline_includes_binding_the_child_log_after_the_agent_answers() {
+async fn caller_deadline_does_not_cancel_the_child_binding() {
     use crate::support::made_up_agent::CallHold;
     use std::sync::Arc;
 
@@ -335,7 +334,6 @@ async fn the_fork_deadline_includes_binding_the_child_log_after_the_agent_answer
     let sender = driver(person(1), &workspace(1));
     let session = rig.add_session("deadline", Some(&workspace(1))).await;
     rig.agent.script_fork(ForkOutcome::Forked {
-        accept: tokio::sync::oneshot::channel().0,
         child_session_id: "late-binding".parse().expect("child"),
     });
     let hold = Arc::new(CallHold::default());
@@ -348,8 +346,18 @@ async fn the_fork_deadline_includes_binding_the_child_log_after_the_agent_answer
             .expect("advance");
     });
     assert!(matches!(answer, CommandEnding::MayHaveHappened { .. }));
-    assert_eq!(rig.ending(&sender, request).await, answer);
-    assert_eq!(rig.agent.forks(), 1);
+    assert_eq!(rig.ending(&sender, request.clone()).await, answer);
+    hold.release();
+    for _ in 0..1000 {
+        if matches!(
+            rig.ending(&sender, request.clone()).await,
+            CommandEnding::Forked { .. }
+        ) {
+            assert_eq!(rig.agent.forks(), 1);
+            return;
+        }
+    }
+    panic!("binding never completed");
 }
 
 #[tokio::test]
@@ -451,4 +459,66 @@ async fn archive_replay_survives_a_failed_completed_archive_lookup() {
     );
     assert_eq!(rig.submit(&sender, fresh).await, CommandResponse::Refused);
     assert_eq!(rig.newest(&session).await, before);
+}
+
+#[tokio::test]
+async fn a_parent_takes_a_prompt_stop_and_close_while_its_fork_waits_for_the_agent() {
+    use crate::support::{
+        command_rig::{auto, interrupt},
+        made_up_agent::CallHold,
+    };
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let sender = driver(person(1), &shared);
+    let session = rig.add_session("parent", Some(&shared)).await;
+    let hold = std::sync::Arc::new(CallHold::default());
+    *rig.agent.fork_hold.lock().expect("fork hold") = Some(hold.clone());
+    rig.agent.script_fork(ForkOutcome::Forked {
+        child_session_id: "child".parse().expect("child"),
+    });
+    let command = |action| rig.command(&session, &rig.new_request_id(), action);
+    let (answer, ()) = tokio::join!(rig.ending(&sender, command(fork())), async {
+        hold.arrived().await;
+        let CommandEnding::Started { turn_id, .. } =
+            rig.ending(&sender, command(auto("parent prompt"))).await
+        else {
+            panic!("parent prompt did not start");
+        };
+        assert!(matches!(
+            rig.ending(&sender, command(interrupt(&turn_id))).await,
+            CommandEnding::StopRequested { .. }
+        ));
+        assert_eq!(rig.agent.interrupts(), 1);
+        assert!(matches!(
+            rig.ending(&sender, command(CommandAction::CloseSession))
+                .await,
+            CommandEnding::Closed { .. }
+        ));
+        hold.release();
+    });
+    assert!(matches!(answer, CommandEnding::Forked { .. }));
+}
+
+#[tokio::test]
+async fn shutdown_cancels_a_held_agent_and_restart_never_asks_for_the_fork_again() {
+    use crate::support::made_up_agent::CallHold;
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let sender = driver(person(1), &shared);
+    let session = rig.add_session("stopping", Some(&shared)).await;
+    let hold = std::sync::Arc::new(CallHold::default());
+    *rig.agent.fork_hold.lock().expect("fork hold") = Some(hold.clone());
+    let request = rig.command(&session, &rig.new_request_id(), fork());
+    let (answer, ()) = tokio::join!(rig.ending(&sender, request.clone()), async {
+        hold.arrived().await;
+        rig.service.stop_forks().await;
+    });
+    assert!(matches!(
+        answer,
+        CommandEnding::MayHaveHappened { event_number: 2 }
+    ));
+    let rig = rig.restart().await;
+    assert_eq!(rig.ending(&sender, request).await, answer);
+    assert_eq!(rig.agent.forks(), 1);
+    assert!(rig.central.registrations().is_empty());
 }

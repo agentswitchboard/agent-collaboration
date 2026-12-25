@@ -50,10 +50,8 @@ mod pending_admission_queue;
 pub use pending_admission_claimer::{
     SessionAdmissionPushWake, run_interactive_admission_reconciler,
 };
-mod fork_registration;
 mod provider_settlement;
 mod provider_start_facts;
-pub use fork_registration::RegisteredFork;
 #[path = "provider_registration_recovery.rs"]
 mod recovery;
 #[cfg(test)]
@@ -125,8 +123,6 @@ pub struct ProviderSessionRegistration {
     title_lanes: session_title_lanes::TitleLanes,
     #[cfg(any(test, feature = "test-support"))]
     before_initial: RegistrationPause,
-    #[cfg(any(test, feature = "test-support"))]
-    after_fork_save: RegistrationPause,
     #[cfg(any(test, feature = "test-support"))]
     after_credential_delete: RegistrationPause,
     #[cfg(any(test, feature = "test-support"))]
@@ -218,7 +214,6 @@ pub enum OperatorWorkspaceSelection {
 
 pub struct ProviderLaunchRegistration {
     fork_profile: Option<uuid::Uuid>,
-    abandoned: Option<CancellationToken>,
     registrar: ProviderSessionRegistration,
     link: RegisteredWorkLink,
     attachment: ProviderRegistrationAttachment,
@@ -248,8 +243,6 @@ impl ProviderSessionRegistration {
             title_lanes: session_title_lanes::TitleLanes::default(),
             #[cfg(any(test, feature = "test-support"))]
             before_initial: RegistrationPause::default(),
-            #[cfg(any(test, feature = "test-support"))]
-            after_fork_save: RegistrationPause::default(),
             #[cfg(any(test, feature = "test-support"))]
             after_credential_delete: RegistrationPause::default(),
             #[cfg(any(test, feature = "test-support"))]
@@ -432,7 +425,6 @@ impl PreparedRegistration {
         record: impl FnOnce(SessionRef, i64) -> ProviderSessionRecord + Send + 'static,
     ) -> ProviderLaunchRegistration {
         ProviderLaunchRegistration {
-            abandoned: None,
             fork_profile: None,
             registrar: self.registrar,
             link: self.link,
@@ -458,14 +450,6 @@ impl ProviderLaunchRegistration {
         target: SessionRef,
         stopped: &CancellationToken,
     ) -> Result<(), RegistrationFailure> {
-        self.register_binding(target, stopped).await.map(|_| ())
-    }
-
-    async fn register_binding(
-        self,
-        target: SessionRef,
-        stopped: &CancellationToken,
-    ) -> Result<CentralSessionId, RegistrationFailure> {
         let record = (self.record)(target.clone(), self.registrar.now_ms());
         let mut store = self.registrar.store.lock().await;
         store
@@ -503,12 +487,13 @@ impl ProviderLaunchRegistration {
                 &self.attachment,
                 self.launch,
                 self.creator,
-                RegistrationAttempt::Initial(self.abandoned.as_ref().unwrap_or(stopped)),
+                RegistrationAttempt::Initial(stopped),
             )
             .await;
         self.registrar
             .resolve_live_initial(&target, &self.attachment, registration, stopped)
             .await
+            .map(|_| ())
     }
 }
 

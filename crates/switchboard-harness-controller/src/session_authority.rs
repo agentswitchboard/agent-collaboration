@@ -20,18 +20,10 @@ pub struct RegistrationFailure {
     pub message: &'static str,
 }
 
-/// Await this duty if the caller does not accept a registered fork.
-pub type GiveUpFork<'a> = BoxFuture<'a, ()>;
-
 /// A single-use launch, already admitted for this exact request.
 pub trait SessionRegistrationPort: Send {
     fn validate_launch_link(&self) -> Result<(), RegistrationFailure>;
     fn unsupported_program(&self) -> RegistrationFailure;
-    fn register_fork(
-        self: Box<Self>,
-        target: SessionRef,
-        stopped: &CancellationToken,
-    ) -> BoxFuture<'_, Result<GiveUpFork<'_>, RegistrationFailure>>;
     fn register_opening(
         self: Box<Self>,
         target: SessionRef,

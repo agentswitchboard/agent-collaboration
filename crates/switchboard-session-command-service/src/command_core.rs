@@ -110,6 +110,8 @@ pub(crate) struct UnrecordedStop {
 }
 
 pub(crate) struct CommandCore {
+    pub(crate) fork_tasks: tokio_util::task::TaskTracker,
+    pub(crate) fork_stop: tokio_util::sync::CancellationToken,
     pub(crate) writer: Arc<SessionLogWriter>,
     pub(crate) directory: Arc<dyn ReadSessionDirectory>,
     pub(crate) gate: Arc<RevocationGate>,
@@ -129,6 +131,7 @@ pub(crate) struct CommandCore {
 }
 
 /// A command for a session the caller may act on, admitted in the one order.
+#[derive(Clone)]
 pub(crate) struct Admitted {
     pub(crate) generation: workspace_ids::AttachmentGeneration,
     pub(crate) archived: bool,
@@ -154,8 +157,13 @@ pub(crate) const READ_AND_DRIVE: &[WorkspaceSessionPermission] = &[
 ];
 
 impl CommandCore {
-    pub(crate) fn new(parts: CommandServiceParts) -> Self {
+    pub(crate) fn new(
+        parts: CommandServiceParts,
+        fork_stop: tokio_util::sync::CancellationToken,
+    ) -> Self {
         Self {
+            fork_tasks: tokio_util::task::TaskTracker::new(),
+            fork_stop,
             writer: parts.writer,
             directory: parts.directory,
             gate: parts.gate,

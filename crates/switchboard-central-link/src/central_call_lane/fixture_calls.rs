@@ -43,6 +43,22 @@ impl CentralCallHandle {
         self.registered(attempt, Some(enrollment));
     }
 
+    /// Flush one call without answering it, then run the lane's deadline check.
+    pub fn leave_unanswered_for_test(
+        &self,
+        attempt: &ConnectionAttempt,
+        clock: Arc<dyn RuntimeClock>,
+        advance: impl FnOnce(),
+    ) -> Option<CentralCall> {
+        let fence = WireWriteFence::new(clock.clone());
+        let mut write = self.begin_write(attempt, clock.monotonic_now(), &fence)?;
+        let request = *write.request.take()?;
+        write.flushed();
+        advance();
+        self.0.lock().expire(clock.monotonic_now());
+        Some(request)
+    }
+
     pub fn take_and_answer_next_for_test(
         &self,
         attempt: &ConnectionAttempt,

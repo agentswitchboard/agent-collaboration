@@ -39,11 +39,11 @@ async fn a_busy_owner_refuses_compact_as_running() {
     Box::pin(run(Scenario::CompactRefusal)).await
 }
 #[tokio::test]
-async fn child_binding_timeout_gives_up_the_registration() {
+async fn child_binding_retries_beyond_the_caller_deadline() {
     Box::pin(run(Scenario::ChildBindingDeadline)).await
 }
 #[tokio::test]
-async fn rejected_final_save_gives_up_the_registration() {
+async fn rejected_final_save_retries_without_repeating_the_fork() {
     Box::pin(run(Scenario::FinalSaveFailed)).await
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -69,7 +69,7 @@ async fn native_fork_never_claims_the_request() {
 
 #[derive(Default)]
 pub(super) struct ForkSteps {
-    answered: Notify,
+    pub(super) answered: Notify,
     binding: AtomicBool,
     saving: Notify,
     release: Mutex<Option<std::sync::mpsc::Sender<()>>>,
@@ -171,9 +171,6 @@ impl Case<'_> {
                 let answer = self.send(fork()).await;
                 assert!(matches!(answer, Ending::Forked { .. }), "{answer:?}");
             }
-            Scenario::ChildBindingDeadline | Scenario::FinalSaveFailed => {
-                self.unsaved_child(scenario).await
-            }
             Scenario::FinalSaveDeadline | Scenario::FinalSaveDropped => {
                 self.queued_save(scenario).await
             }
@@ -242,56 +239,6 @@ impl Case<'_> {
         );
     }
 
-    async fn unsaved_child(&self, scenario: Scenario) {
-        use sqlx::Connection;
-        if matches!(scenario, Scenario::FinalSaveFailed) {
-            let path = self.path.with_file_name("history.sqlite");
-            let mut connection =
-                sqlx::SqliteConnection::connect(&format!("sqlite://{}", path.display()))
-                    .await
-                    .unwrap();
-            sqlx::query("CREATE TRIGGER refuse_fork BEFORE INSERT ON session_events WHEN NEW.event_kind='forked' BEGIN SELECT RAISE(ABORT,'fork receipt refused'); END")
-                .execute(&mut connection).await.unwrap();
-            connection.close().await.unwrap();
-        }
-        let socket = UnixListener::bind(self.path.with_extension("sock")).unwrap();
-        let slot = self.supervisor.registration_slot();
-        let registrar = slot.get().unwrap();
-        let (saved, release) = registrar.hold_after_fork_save_for_test();
-        let (reply, id) = tokio::join!(self.send(fork()), async {
-            saved.await.unwrap();
-            let id = registrar
-                .registered_central_session_id(&self.child())
-                .await
-                .unwrap()
-                .unwrap();
-            if matches!(scenario, Scenario::ChildBindingDeadline) {
-                let lock = self.store.lock().await;
-                release.send(()).unwrap();
-                self.steps.answered.notified().await;
-                self.clock.advance(Duration::from_secs(60)).unwrap();
-                // Keep the registration lookup blocked until the caller returns.
-                (id, Some(lock))
-            } else {
-                release.send(()).unwrap();
-                (id, None)
-            }
-        });
-        let (id, lock) = id;
-        drop(lock);
-        assert!(matches!(reply, Ending::MayHaveHappened { .. }), "{reply:?}");
-        drop(socket.accept().await.unwrap());
-        fixture::assert_given_up(
-            self.central,
-            self.store,
-            self.credentials,
-            &self.child(),
-            &id,
-        )
-        .await;
-        self.assert_hidden().await;
-    }
-
     async fn queued_save(&self, scenario: Scenario) {
         let request = (self.command)(fork());
         {
@@ -320,30 +267,7 @@ impl Case<'_> {
             .unwrap()
             .send(())
             .unwrap();
-        while !self.writer.is_idle() {
-            tokio::task::yield_now().await;
-        }
-        let repeat = self.service.submit_command(self.driver, request).await;
-        let CommandResponse::Answered {
-            ending: Ending::Forked { child, .. },
-            ..
-        } = repeat
-        else {
-            panic!("{repeat:?}")
-        };
-        assert!(self.directory.locate(&child.session_id).await.is_some());
-        assert_eq!(
-            central_rows(self.central, "child-session").await[0][0],
-            central_storage::SqlValue::Text("active".into())
-        );
-        assert_eq!(
-            self.supervisor
-                .registration_slot()
-                .get()
-                .unwrap()
-                .end_calls_for_test(),
-            0
-        );
+        self.assert_saved_fork(request).await;
     }
 
     async fn lost_register(&mut self) {
@@ -375,7 +299,7 @@ impl Case<'_> {
                 changes.changed().await.unwrap();
             }
             held.release();
-            self.clock.advance(Duration::from_secs(10)).unwrap();
+            self.clock.advance(Duration::from_secs(60)).unwrap();
         });
         assert!(matches!(
             answer,
@@ -387,6 +311,10 @@ impl Case<'_> {
         self.assert_hidden().await;
         await_reconnect(self.mac, self.clock).await;
         drop(socket.accept().await.unwrap());
+        assert_eq!(
+            fixture::frames(self.path).last().unwrap()["method"],
+            "session/close"
+        );
         self.assert_hidden().await;
         assert!(
             central_rows(self.central, "child-session")

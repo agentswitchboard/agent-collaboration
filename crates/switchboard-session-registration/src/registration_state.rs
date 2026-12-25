@@ -226,17 +226,6 @@ impl StartupReadCustody {
             ReadScope::Loaded { waiting } if !waiting.contains(target))
     }
 
-    pub(super) fn withhold(&self, target: &SessionRef) {
-        let mut inner = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        if let ReadScope::Loaded { waiting } = &mut inner.scope
-            && waiting.insert(target.clone())
-            && let Some(notifier) = inner.notifier.clone()
-        {
-            drop(inner);
-            notifier.notify();
-        }
-    }
-
     pub(super) fn checked(&self, target: &SessionRef) {
         let mut inner = self.0.write().unwrap_or_else(PoisonError::into_inner);
         if let ReadScope::Loaded { waiting } = &mut inner.scope

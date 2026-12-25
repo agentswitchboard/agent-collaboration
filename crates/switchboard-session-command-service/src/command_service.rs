@@ -43,9 +43,25 @@ struct NewRequest<'request> {
 impl SessionCommandService {
     #[must_use]
     pub fn new(parts: CommandServiceParts) -> Self {
+        Self::with_shutdown(parts, tokio_util::sync::CancellationToken::new())
+    }
+
+    /// Cancel forks as soon as the Host starts shutting down, before joining callers.
+    #[must_use]
+    pub fn with_shutdown(
+        parts: CommandServiceParts,
+        shutdown: tokio_util::sync::CancellationToken,
+    ) -> Self {
         Self {
-            core: Arc::new(CommandCore::new(parts)),
+            core: Arc::new(CommandCore::new(parts, shutdown.child_token())),
         }
+    }
+
+    /// Stop and drain outstanding forks before the Host releases its providers and writer.
+    pub async fn stop_forks(&self) {
+        self.core.fork_stop.cancel();
+        self.core.fork_tasks.close();
+        self.core.fork_tasks.wait().await;
     }
 
     async fn admitted(
@@ -225,7 +241,7 @@ impl SessionCommandPort for SessionCommandService {
             Err(response) => return *response,
         };
         let owner = self.core.owner(&admitted.log_key);
-        let mut state = owner.lock().await;
+        let mut state = owner.lock_owned().await;
         let address = request.address.clone();
         let request_id = request.request_id.clone();
         let ending = if admitted.archived || state.archived {

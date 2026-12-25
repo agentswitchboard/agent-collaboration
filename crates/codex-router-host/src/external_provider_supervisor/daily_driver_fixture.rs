@@ -33,21 +33,25 @@ pub(super) fn script(
             .respond("load",json!({"modes":{"currentModeId":"auto","availableModes":[{"id":"auto","name":"Auto"}]}}))
             .expect_recorded_request("prompt","session/prompt",json!({"sessionId":"child-session"}),path)
             .respond("prompt",json!({"stopReason":"end_turn"})),
-        Case(Scenario::HeldFork|Scenario::LateAgent)=>{
-            let waiting=setup.expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
-                .wait_for_socket_signal(&path.with_extension("sock"));
-            if matches!(scenario, Case(Scenario::HeldFork)) { waiting.respond_error("fork",-32602) } else {
-                waiting.respond("fork",json!({"sessionId":"child-session"}))
-                    .expect_recorded_request("discard","session/close",json!({"sessionId":"child-session"}),path)
-                    .wait_for_socket_signal(&path.with_extension("sock"))
-                    .respond_error("discard",-32602)
-            }
-        },
-        Case(Scenario::LateFork|Scenario::RefusedFork|Scenario::DroppedLink|Scenario::LostRegister|Scenario::ChildBindingDeadline|Scenario::FinalSaveFailed)=>setup.expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
+        Case(Scenario::HeldFork|Scenario::LateAgent|Scenario::AgentCallerDropped)=>setup
+            .expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
+            .wait_for_socket_signal(&path.with_extension("sock"))
+            .respond("fork",json!({"sessionId":"child-session"}))
+            .expect_terminal_request("next","session/prompt",json!({})),
+        Case(Scenario::LateFork|Scenario::RegistrationCallerDropped|Scenario::DroppedLink|Scenario::OfflineCallerDropped|Scenario::ChildBindingDeadline|Scenario::BindingCallerDropped|Scenario::FinalSaveFailed|Scenario::SaveCallerDropped)=>setup
+            .expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
+            .respond("fork",json!({"sessionId":"child-session"}))
+            .expect_terminal_request("next","session/prompt",json!({})),
+        Case(Scenario::RefusedFork|Scenario::LostRegister)=>{
+            let discard=setup
+            .expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
             .respond("fork",json!({"sessionId":"child-session"}))
             .expect_recorded_request("discard","session/close",json!({"sessionId":"child-session"}),path)
-            .wait_for_socket_signal(&path.with_extension("sock"))
-            .respond_error("discard",-32602),
+            ;
+            if matches!(scenario,Case(Scenario::LostRegister)) {
+                discard.wait_for_socket_signal(&path.with_extension("sock"))
+            } else { discard }.respond_error("discard",-32602)
+        },
         DriverScenario::Archive|DriverScenario::InterruptedArchive|DriverScenario::RefuseClose|Case(Scenario::HeldClose|Scenario::ArchiveOffline|Scenario::LostEnd)=>{
             let close=setup.expect_recorded_request("close","session/close",json!({"sessionId":"main-session"}),path)
                 .wait_for_socket_signal(&path.with_extension("sock"));
@@ -125,9 +129,7 @@ use collaboration_protocol::{
     ProviderRequestedSettings, ProviderWorkingDirectory, RouterAccess, SessionRef,
 };
 use switchboard_session_store::ProviderOperationStore;
-use switchboard_session_store_contracts::{
-    ProviderRegistrationState, ProviderSessionEnding, StoredEndCause, StoredSessionSettlement,
-};
+use switchboard_session_store_contracts::ProviderRegistrationState;
 use tokio::sync::Mutex;
 
 pub(super) async fn enroll(
@@ -243,50 +245,6 @@ pub(super) async fn create_parent(
         } => target,
         other => panic!("expected parent Created settlement, got {other:?}"),
     }
-}
-
-pub(super) async fn assert_given_up(
-    central: &collaboration_central_tokio::test_support::MachineLinkFixture,
-    store: &Mutex<ProviderOperationStore>,
-    credentials: &Mutex<CredentialsStore>,
-    child: &SessionRef,
-    id: &workspace_ids::CentralSessionId,
-) {
-    let rows = central.host.central(&central.organization_id).await.unwrap().runtime()
-        .statement_host().read(Statement {
-            sql: "SELECT session_state, settled_cause FROM actor_machine_sessions WHERE central_session_id=?",
-            args: vec![SqlValue::Text(id.as_str().to_owned())],
-        }).await.unwrap().rows;
-    assert_eq!(
-        rows,
-        vec![vec![
-            SqlValue::Text("ended".into()),
-            SqlValue::Text("given_up".into())
-        ]]
-    );
-    let mut store = store.lock().await;
-    assert!(
-        matches!(store.provider_registration_state(child).await.unwrap(),
-        Some(ProviderRegistrationState::Ended {
-            ending: ProviderSessionEnding::Settled {
-                central_session_id, settlement: StoredSessionSettlement::Ended {
-                    cause: StoredEndCause::GivenUp {}, ..
-                },
-            }, ..
-        }) if &central_session_id == id)
-    );
-    let sessions = store.list_sessions(&child.endpoint).await.unwrap();
-    assert_eq!(sessions.len(), 1);
-    assert_ne!(sessions[0].target, *child);
-    assert!(
-        credentials
-            .lock()
-            .await
-            .lookup_session_credential_by_central_id(id)
-            .await
-            .unwrap()
-            .is_none()
-    );
 }
 
 pub(super) async fn reopen_after_erasure(

@@ -164,7 +164,6 @@ async fn a_fork_whose_sender_was_withdrawn_while_it_waited_never_reaches_the_age
     let session = rig.add_session("fork-waits", Some(&workspace(1))).await;
     rig.agent.script_fork(ForkOutcome::Unsupported);
     rig.agent.script_fork(ForkOutcome::Forked {
-        accept: tokio::sync::oneshot::channel().0,
         child_session_id: "never-forked".parse().expect("child"),
     });
 
@@ -304,7 +303,6 @@ async fn a_fork_whose_sender_is_withdrawn_once_its_claim_is_saved_never_reaches_
     let shared = workspace(1);
     let session = rig.add_session("fork-after-claim", Some(&shared)).await;
     rig.agent.script_fork(ForkOutcome::Forked {
-        accept: tokio::sync::oneshot::channel().0,
         child_session_id: "never-forked".parse().expect("child"),
     });
     probe.arm(&rig.gate, person(2), shared.clone());
