@@ -69,24 +69,32 @@ pub(super) struct AdmissionFixture {
     messages: MessageSystem,
 }
 
-impl AdmissionFixture {
-    pub(super) async fn start(fixture: &StoreFixture<router_clock::ManualClock>) -> Self {
-        let root = fixture.path.parent().expect("fixture directory");
-        let clock = fixture.clock.clone();
-        let door_slot = Arc::new(std::sync::OnceLock::new());
-        let binding = ExternalProviderBinding::new(
+impl ExternalProviderBinding {
+    pub(crate) fn for_fixture_door(
+        fixture: &StoreFixture<router_clock::ManualClock>,
+        owner_door_slot: crate::external_provider_supervisor::FixtureOwnerDoorSlot,
+    ) -> Self {
+        Self::new(
             fixture.binding.clone(),
             Arc::new(AdmissionConnection),
             CancellationToken::new(),
             Arc::default(),
             HarnessConnectionTestSupport {
-                hold_writer_capacity: None,
-                preparation_fixture: Arc::default(),
-                owner_door_slot: door_slot.clone(),
+                owner_door_slot,
+                ..Default::default()
             },
             #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
             acp_client_runtime::work_call_observation::host_work_observation_sink(),
-        );
+        )
+    }
+}
+
+impl AdmissionFixture {
+    pub(super) async fn start(fixture: &StoreFixture<router_clock::ManualClock>) -> Self {
+        let root = fixture.path.parent().expect("fixture directory");
+        let clock = fixture.clock.clone();
+        let door_slot = Arc::new(std::sync::OnceLock::new());
+        let binding = ExternalProviderBinding::for_fixture_door(fixture, door_slot.clone());
         let supervisor =
             ExternalProviderSupervisor::new(vec![binding], fixture.store.clone(), clock.clone())
                 .expect("registered endpoint");

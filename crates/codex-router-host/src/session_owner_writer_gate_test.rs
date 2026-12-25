@@ -34,7 +34,7 @@ pub(super) async fn load_with_writer_gate(
     (setup, log, gate)
 }
 
-async fn open_gated_writer(
+pub(super) async fn open_gated_writer(
     fixture: &StoreFixture<router_clock::ManualClock>,
 ) -> (Arc<SessionLogWriter>, WriterGate) {
     let path = fixture

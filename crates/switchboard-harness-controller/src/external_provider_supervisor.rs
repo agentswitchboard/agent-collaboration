@@ -121,6 +121,8 @@ test_visible! {
 test_visible! {
     pub(crate) const OPERATION_DRAIN_BUDGET: Duration = Duration::from_secs(10);
 }
+// Give each session door its full 10 seconds for replies and saves so its own limit expires first.
+const ENDPOINT_SHUTDOWN_BUDGET: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
 pub struct ExternalProviderSupervisor {

@@ -693,6 +693,8 @@ mod save_load;
 mod save_order;
 #[path = "session_owner_save_restart_test.rs"]
 mod save_restart;
+#[path = "session_owner_supervisor_stop_test.rs"]
+mod supervisor_stop;
 #[path = "session_owner_text_burst_test.rs"]
 mod text_burst;
 
