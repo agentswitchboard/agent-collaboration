@@ -15,7 +15,7 @@ async fn store_sender_order(store: &mut crate::SessionLogStore, session_log_id: 
     .bind(last)
     .bind(AT_MS)
     .bind(AT_MS)
-    .execute(&mut store.connection)
+    .execute(store.connection.get().await.expect("writer connection"))
     .await
     .expect("stored order");
 }
@@ -23,7 +23,7 @@ async fn store_sender_order(store: &mut crate::SessionLogStore, session_log_id: 
 async fn session_log_id(store: &mut crate::SessionLogStore, key: &crate::SessionLogKey) -> String {
     sqlx::query_scalar("SELECT session_log_id FROM session_headers WHERE session_key = ?")
         .bind(key.as_str())
-        .fetch_one(&mut store.connection)
+        .fetch_one(store.connection.get().await.expect("writer connection"))
         .await
         .expect("session log id")
 }

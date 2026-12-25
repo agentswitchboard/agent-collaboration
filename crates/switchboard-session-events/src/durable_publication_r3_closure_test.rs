@@ -90,7 +90,7 @@ async fn g2_rollback_restores_awaited_router_echoes_in_original_order() {
         .await
         .expect("place car");
 
-    // Stage an echo of "car" together with an invalid turn end -> LogRefused -> rollback.
+    // Stage an echo of "car" together with an invalid turn end -> log refusal -> rollback.
     let refused_corr = named(ItemFamily::UserMessage, "echo-car-refused");
     let refused = fixture
         .publisher
@@ -103,7 +103,8 @@ async fn g2_rollback_restores_awaited_router_echoes_in_original_order() {
             0,
         )
         .await;
-    assert!(matches!(refused, DurablePublicationOutcome::LogRefused(_)));
+    assert_eq!(refused, DurablePublicationOutcome::NotShown);
+    assert_eq!(fixture.publisher.saves().status().lost, 1);
 
     // Now send first chunk "ca" (must bind to "cat", NOT "car") followed by full echo "car".
     let corr_cat = named(ItemFamily::UserMessage, "echo-cat");
@@ -206,7 +207,7 @@ async fn g3_running_rebase_retains_pending_router_echo_while_idle_rebase_clears_
         new_pub
             .publish_rebase(new_stamp(1), running_baseline("turn-1"))
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
 
     let corr_hello = named(ItemFamily::UserMessage, "echo-hello");
@@ -222,7 +223,7 @@ async fn g3_running_rebase_retains_pending_router_echo_while_idle_rebase_clears_
                 0,
             )
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert_eq!(
         fixture
@@ -276,7 +277,7 @@ async fn g3_running_rebase_retains_pending_router_echo_while_idle_rebase_clears_
         new_pub
             .publish_commit(new_stamp(3), vec![started("turn-2")], 0)
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     let placed_bye = fixture
         .hub
@@ -297,7 +298,7 @@ async fn g3_running_rebase_retains_pending_router_echo_while_idle_rebase_clears_
                 },
             )
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     let corr_agent_bye = named(ItemFamily::UserMessage, "agent-bye");
     assert_eq!(
@@ -312,7 +313,7 @@ async fn g3_running_rebase_retains_pending_router_echo_while_idle_rebase_clears_
                 0,
             )
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert_eq!(
         fixture
@@ -431,15 +432,15 @@ async fn g4_held_stale_rebase_cannot_clear_local_item_after_owner_replacement() 
 
     assert_eq!(
         old_rebase.await.expect("old rebase"),
-        DurablePublicationOutcome::Refused
+        DurablePublicationOutcome::NotShown
     );
     assert_eq!(
         new_rebase.await.expect("new rebase"),
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert_eq!(
         new_cont.await.expect("new continuation"),
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
 
     let events = fixture.read_events().await;

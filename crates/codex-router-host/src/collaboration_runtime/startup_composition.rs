@@ -33,6 +33,7 @@ impl CollaborationRuntime {
             None,
             None,
             true,
+            &CancellationToken::new(),
         ))
         .await
     }
@@ -55,6 +56,7 @@ impl CollaborationRuntime {
             None,
             None,
             false,
+            &CancellationToken::new(),
         ))
         .await
     }
@@ -64,6 +66,7 @@ impl CollaborationRuntime {
         provider_launches: Vec<crate::ExternalProviderStartup>,
         router_executable_check: std::sync::Arc<dyn collaboration_mcp::RouterExecutableCheck>,
         worker_clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
+        stop_now: &CancellationToken,
         #[cfg(test)] before_retention: Option<BeforeProviderRetention>,
     ) -> io::Result<Self> {
         let composition_started_at = worker_clock.monotonic_now();
@@ -99,6 +102,7 @@ impl CollaborationRuntime {
             host_inputs.message_roots,
             host_inputs.antigravity_conversations_directory,
             true,
+            stop_now,
         ))
         .await?;
         crate::debug_readiness_timing::record_with_clock(
@@ -115,7 +119,7 @@ impl CollaborationRuntime {
             .configure_provider_operation_retention(host_inputs.provider_operation_retention_days)
             .await
         {
-            let cleanup = runtime.shutdown().await;
+            let cleanup = runtime.shutdown_with_stop_now(stop_now).await;
             return Err(match cleanup {
                 Ok(()) => error,
                 Err(cleanup) => io::Error::other(format!("{error}; startup cleanup: {cleanup}")),
@@ -148,6 +152,7 @@ impl CollaborationRuntime {
             None,
             None,
             false,
+            &CancellationToken::new(),
         ))
         .await
     }
@@ -173,6 +178,7 @@ impl CollaborationRuntime {
             None,
             None,
             false,
+            &CancellationToken::new(),
         ))
         .await
     }
@@ -213,6 +219,7 @@ impl CollaborationRuntime {
             None,
             None,
             false,
+            &CancellationToken::new(),
         ))
         .await
     }
@@ -232,6 +239,7 @@ impl CollaborationRuntime {
         message_roots: Option<HostMessageStartup>,
         antigravity_conversations_directory: Option<std::path::PathBuf>,
         enforce_mcp_session_auth: bool,
+        stop_now: &CancellationToken,
     ) -> io::Result<Self> {
         let mut owner_human_id = inputs.owner_human_id.clone();
         let service_id = load_service_identity(&inputs.directory)?;
@@ -774,7 +782,7 @@ impl CollaborationRuntime {
                     runtime.tailscale_exposure = Some(exposure);
                 }
                 Err(error) => {
-                    let cleanup = runtime.shutdown().await;
+                    let cleanup = runtime.shutdown_with_stop_now(stop_now).await;
                     return Err(match cleanup {
                         Ok(()) => error,
                         Err(cleanup) => io::Error::other(format!(

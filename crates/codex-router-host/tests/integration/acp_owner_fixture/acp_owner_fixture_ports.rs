@@ -34,7 +34,7 @@ use std::{
 };
 use switchboard_harness_contracts::{
     HarnessBinding, RefusedWorkMove, ReplyAdmission, ReservedWorkReply, SettingOffer,
-    SteerIdlePolicy, WriterState,
+    SteerIdlePolicy,
 };
 use switchboard_harness_controller::session_owner_task::{OwnerCompletionPort, OwnerTaskError};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -549,7 +549,6 @@ fn reserve_fixture_work_reply(
 ) -> Result<ReservedWorkReply, OwnerTaskError> {
     match completions.reserve_work_reply(address) {
         ReplyAdmission::Reserved(reply) => Ok(reply),
-        ReplyAdmission::Refused(WriterState::Full) => Err(OwnerTaskError::CompletionCapacity),
-        ReplyAdmission::Refused(WriterState::Stopped) => Err(OwnerTaskError::ExecutorStopped),
+        ReplyAdmission::OwnerStopped => Err(OwnerTaskError::ExecutorStopped),
     }
 }

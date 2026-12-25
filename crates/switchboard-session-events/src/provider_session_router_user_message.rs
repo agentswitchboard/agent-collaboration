@@ -15,6 +15,7 @@ use switchboard_session_payloads::{
 use collaboration_contracts::SessionEventHubError;
 
 use super::ProviderSessionEventHub;
+use crate::session_saves::RetryDelay;
 
 /// A user message the Router sent to the agent, to be placed in the session's typed view.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -146,11 +147,12 @@ pub(crate) struct LoadedRouterHistory(std::sync::Arc<tokio::sync::Mutex<super::S
 impl ProviderSessionEventHub {
     /// Places the Router's own user message at the next place of the session's typed items
     /// and returns its id and place; the command owner saves the message under both. Nothing
-    /// is saved to the session log here.
+    /// is saved to the session log here. A failed read of the next place waits
+    /// for the log to recover, leaving the session available between attempts.
     ///
     /// # Errors
     ///
-    /// [`SessionEventHubError::SessionNotFound`] when the history is absent.
+    /// [`SessionEventHubError::SessionNotFound`] when the original history is gone.
     /// [`SessionEventHubError::Unavailable`] when the view refuses the item, such
     /// as an item id it has already placed.
     pub async fn place_router_user_message_live(
@@ -188,29 +190,39 @@ impl ProviderSessionEventHub {
         history: &std::sync::Arc<tokio::sync::Mutex<super::SessionHistory>>,
         message: RouterUserMessage,
     ) -> Result<PlacedRouterUserMessage, SessionEventHubError> {
-        let mut history = history.lock().await;
-        // No place below the session log's next item place, as the owner's staging keeps it.
-        // Fail closed on read error rather than silently allocating from place 0 (B5).
-        if let Some(writer) = &self.session_log
-            && history.typed.needs_place_floor()
-        {
-            let next_place = writer
-                .next_item_place(&crate::session_log_key(session))
-                .await
-                .map_err(|error| {
-                    tracing::warn!(
-                        %error,
-                        "could not read session log's next item place; refusing Router user message placement"
-                    );
-                    SessionEventHubError::Unavailable
-                })?;
-            history
+        let mut retry = RetryDelay::default();
+        loop {
+            let mut locked = history.lock().await;
+            // Agent staging may have established the floor or placed an echo during the pause.
+            if let Some(writer) = &self.session_log
+                && locked.typed.needs_place_floor()
+            {
+                match writer
+                    .next_item_place(&crate::session_log_key(session))
+                    .await
+                {
+                    Ok(next_place) => locked.typed.seed_place_floor(
+                        next_place.unwrap_or(switchboard_session_log::FIRST_ITEM_PLACE),
+                    ),
+                    Err(error) => {
+                        drop(locked);
+                        let pause = retry.next_pause();
+                        tracing::warn!(
+                            %error, ?pause,
+                            "waiting to read the next item place for the Router user message"
+                        );
+                        self.clock.sleep_for(pause).await;
+                        if !std::sync::Arc::ptr_eq(history, &self.loaded_history(session).await?) {
+                            return Err(SessionEventHubError::SessionNotFound);
+                        }
+                        continue;
+                    }
+                }
+            }
+            return locked
                 .typed
-                .seed_place_floor(next_place.unwrap_or(switchboard_session_log::FIRST_ITEM_PLACE));
+                .place_router_user_message(message)
+                .map_err(|_| SessionEventHubError::Unavailable);
         }
-        history
-            .typed
-            .place_router_user_message(message)
-            .map_err(|_| SessionEventHubError::Unavailable)
     }
 }

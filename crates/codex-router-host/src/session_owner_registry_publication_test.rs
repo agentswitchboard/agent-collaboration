@@ -2,8 +2,7 @@ use super::*;
 use crate::session_owner_publication::SessionOwnerPublisher;
 
 use provider_session_machines::session_lifecycle_machine::CloseAttempt;
-use provider_session_machines::session_owner::{PromptCompletion, PublicationStatus};
-use router_clock::ClockInstant;
+use provider_session_machines::session_owner::PromptCompletion;
 use session_event_model::{SessionEvent, SessionState, StopReason};
 use std::time::Duration;
 use switchboard_session_events::ProviderSessionEventHub;
@@ -53,7 +52,7 @@ impl SessionOwnerPorts for RealHubPorts {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_refused_closed_batch_rebases_the_real_hub_without_another_owner_command() {
+async fn a_full_inbox_keeps_the_turn_and_delivers_close_without_another_owner_command() {
     let fixture = StoreFixture::new(std::sync::Arc::new(router_clock::ManualClock::new(
         chrono::DateTime::UNIX_EPOCH,
     )))
@@ -66,8 +65,6 @@ async fn a_refused_closed_batch_rebases_the_real_hub_without_another_owner_comma
             fixture.store.clone(),
         )),
         fixture.clock.clone(),
-        NonZeroUsize::new(8).expect("mailbox"),
-        NonZeroUsize::new(16).expect("completions"),
     );
     let SessionRegistration { session, launch } =
         registry.get_or_insert(target.clone(), connection());
@@ -104,6 +101,7 @@ async fn a_refused_closed_batch_rebases_the_real_hub_without_another_owner_comma
             ),
             fixture.clock.clone(),
             publications.clone(),
+            TaskTracker::new(),
         ),
     };
     let task = tokio::spawn(launch.task.run(ports, shutdown.clone()));
@@ -205,32 +203,19 @@ async fn a_refused_closed_batch_rebases_the_real_hub_without_another_owner_comma
         }));
     assert!(writer.recv().await.expect("close taken").frame.is_none());
     snapshots
-        .wait_for(|snapshot| {
-            snapshot.projection.state == SessionState::Closed
-                && matches!(snapshot.publication, PublicationStatus::Degraded { .. })
-        })
+        .wait_for(|snapshot| snapshot.projection.state == SessionState::Closed)
         .await
-        .expect("the refused terminal batch shows Degraded while the hub is unavailable");
+        .expect("owner closed while the hub was unavailable");
+    fixture.clock.advance(Duration::from_secs(300)).unwrap();
+    assert!(!publications.is_empty());
     drop(held_history);
-
-    let local_budget = Duration::from_secs(10);
-    fixture
-        .clock
-        .not_due_check_now(ClockInstant::ZERO.after(local_budget))
-        .await;
-    fixture
-        .clock
-        .advance(local_budget)
-        .expect("rebase deadline");
-    snapshots
-        .wait_for(|snapshot| snapshot.publication == PublicationStatus::Current)
-        .await
-        .expect("the latest applied rebase made the owner Current");
+    publications.close();
+    publications.wait().await;
     let updated = hub
         .attach_loaded_live(&board_session)
         .await
         .expect("fresh attachment");
-    assert!(updated.epoch > before.epoch);
+    assert_eq!(updated.epoch, before.epoch);
     assert_eq!(
         hub.live_state(&board_session)
             .await
@@ -243,20 +228,23 @@ async fn a_refused_closed_batch_rebases_the_real_hub_without_another_owner_comma
             state: SessionState::Closed,
         })
     );
-    assert!(
-        !updated
-            .snapshot
-            .iter()
-            .any(|event| matches!(event.event, SessionEvent::TurnStarted { .. })),
-        "a gap requires resync to the baseline without stale turn history"
-    );
+    let mut turn_events = updated
+        .snapshot
+        .iter()
+        .filter_map(|entry| match &entry.event {
+            SessionEvent::TurnStarted { turn_id, .. } => Some(("start", turn_id.as_str())),
+            SessionEvent::TurnEnded { turn_id, .. } => Some(("end", turn_id.as_str())),
+            _ => None,
+        });
+    let id = turn.0.to_string();
+    assert_eq!(turn_events.next(), Some(("start", id.as_str())));
+    assert_eq!(turn_events.next(), Some(("end", id.as_str())));
+    assert_eq!(turn_events.next(), None);
 
     shutdown.cancel();
     task.await.expect("owner task joined").expect("clean stop");
     hub_worker.await.expect("hub task joined");
     lane_worker.await.expect("lane task joined");
-    publications.close();
-    publications.wait().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -327,18 +315,16 @@ async fn controller_replacement_while_watcher_attached_restarts_stream_with_resy
         reached = preparing => reached.expect("successor restore reached its preparation gate"),
         _ = &mut restore => panic!("successor restore finished before its preparation gate"),
     }
-    let mut successor_snapshots = successor.snapshots();
-    let rejected_baseline = successor_snapshots
-        .wait_for(|snapshot| matches!(snapshot.publication, PublicationStatus::Degraded { .. }));
-    tokio::pin!(rejected_baseline);
+    // Observe the actual reader outcome once the successor's baseline is settled.
+    successor.drain_events_for_test().await;
+    while !successor.publications_settled_for_test() {
+        tokio::task::yield_now().await;
+    }
     let resync_epoch = loop {
-        let publication = tokio::select! {
-            event = watcher.receiver.recv() => event.expect("old watcher receives resync"),
-            stalled = &mut rejected_baseline => panic!(
-                "old watcher could not resync: successor baseline was refused ({:?})",
-                stalled.expect("successor snapshot").publication,
-            ),
-        };
+        let publication = watcher
+            .receiver
+            .try_recv()
+            .expect("old watcher receives resync");
         match publication.event {
             SessionEvent::ResyncRequired { replay_epoch } => break replay_epoch,
             SessionEvent::StateChanged {

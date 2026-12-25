@@ -16,8 +16,7 @@ use provider_session_machines::{
     session_lifecycle_machine::{CloseAttempt, LoadAttempt, RestoreVia, SessionLifecycle},
     session_owner::{
         CloseOutcome, ConnectionEpoch, OwnerAddress, OwnerIncarnation, PreparationStage,
-        PublicationStatus, RestoreDisposition, RestoreFailure, RunAttempt, SessionOwnerCommand,
-        SessionOwnerReply,
+        RestoreDisposition, RestoreFailure, RunAttempt, SessionOwnerCommand, SessionOwnerReply,
     },
 };
 use session_event_model::{SessionEvent, SessionState, SkillView};
@@ -57,6 +56,7 @@ async fn scripted_restore_replays_history_before_activation_through_the_producti
     let mut test = ScriptedRestore::start(ReplayCapture::Complete).await;
     let (attempt, settlement) = test.restore().await;
     let ScriptedRestore {
+        publications,
         fixture,
         target,
         board,
@@ -167,12 +167,11 @@ async fn scripted_restore_replays_history_before_activation_through_the_producti
     );
     handle
         .snapshots()
-        .wait_for(|snapshot| {
-            snapshot.projection.state == SessionState::Closed
-                && snapshot.publication == PublicationStatus::Current
-        })
+        .wait_for(|snapshot| snapshot.projection.state == SessionState::Closed)
         .await
         .expect("published closed state");
+    publications.close();
+    publications.wait().await;
     assert_eq!(
         hub.live_state(board).await.expect("closed hub projection"),
         SessionState::Closed
@@ -230,6 +229,7 @@ struct ScriptedRestore {
     target: SessionRef,
     board: message_board::SessionRef,
     tasks: TaskTracker,
+    publications: TaskTracker,
     stop: CancellationToken,
     journal: tokio::sync::mpsc::UnboundedReceiver<ScriptObservation>,
     address: OwnerAddress,
@@ -258,8 +258,8 @@ impl ScriptedRestore {
         let board = ProviderIdentity::session_to_board(&target).expect("board session identity");
         let tasks = TaskTracker::new();
         let stop = CancellationToken::new();
-        // A projected ACP stream commits one batch per fact; the hub inbox holds a burst of
-        // them so no batch is refused (a refusal rebases and drops the refused facts).
+        // Keep the existing inbox sizes so the typed-history fixtures exercise
+        // their original burst sizes independent of carrier capacity.
         let inbox_capacity = NonZeroUsize::new(if controls.history.is_some() { 1024 } else { 16 })
             .expect("positive inbox capacity");
         let (script, journal) = ScriptedHarness::with_controls(tasks.clone(), replay, controls);
@@ -267,9 +267,8 @@ impl ScriptedRestore {
             incarnation: OwnerIncarnation(Uuid::now_v7()),
             connection_epoch: ConnectionEpoch(Uuid::now_v7()),
         };
-        let capacity = NonZeroUsize::new(16).expect("positive mailbox capacity");
-        let (owner_task, handle) =
-            SessionOwnerTask::new(address, fixture.clock.clone(), capacity, capacity);
+        let (owner_task, handle) = SessionOwnerTask::new(address, fixture.clock.clone());
+        let publications = TaskTracker::new();
         let observations = Arc::new(SessionOwnerLifecycleReports::new(
             address,
             &handle,
@@ -304,6 +303,7 @@ impl ScriptedRestore {
                 switchboard_session_events::DurablePublisher::for_hub_session(&hub, &board, inbox),
                 fixture.clock.clone(),
                 tasks.clone(),
+                publications.clone(),
             ),
             calls.clone(),
             Default::default(),
@@ -316,6 +316,7 @@ impl ScriptedRestore {
                 target,
                 board,
                 tasks,
+                publications,
                 stop,
                 journal,
                 address,

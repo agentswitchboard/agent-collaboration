@@ -1,6 +1,7 @@
 //! Open and activate a session through its owner binding.
 
 use super::{ActiveTurnApproval, ApprovalLeaseMoment, OwnerRun, SessionOwnerExecution};
+use crate::session_access_log::{AccessEnd, access_revoked};
 use crate::session_owner_lifecycle_reports::LifecycleObservationScope;
 use crate::session_owner_task::{OwnerCompletionPort, OwnerTaskError};
 use provider_session_machines::{
@@ -16,7 +17,7 @@ use provider_session_machines::{
     session_lifecycle_machine::{LoadAttempt, RestoreVia},
     session_owner::{
         OwnerAddress, OwnerEvent, OwnerSetting, PreparationStage, ReplyAdmission, RestoreFailure,
-        RestorePreparation, RunAttempt, SessionWireResult, WireOutcome, WriterState,
+        RestorePreparation, RunAttempt, SessionWireResult, WireOutcome,
     },
     session_setting_machine::SettingValueId,
 };
@@ -36,16 +37,23 @@ impl SessionOwnerExecution {
         }
     }
 
-    pub(super) fn revoke_generation(&mut self, generation: u64) {
+    pub(super) fn revoke_generation(&mut self, generation: u64, cause: AccessEnd) {
         if let Some(leases) = &mut self.mcp_token_custody {
-            leases.revoke_generation(generation);
+            access_revoked(
+                &self.target.session_id,
+                cause,
+                leases.revoke_generation(generation),
+                &self.shutdown,
+            );
         }
     }
 
     pub(crate) fn with_mcp_tokens(
         mut self,
         tokens: Option<crate::session_mcp_token_port::TokenCustody>,
+        shutdown: CancellationToken,
     ) -> Self {
+        self.shutdown = shutdown;
         self.mcp_token_custody = tokens.map(|tokens| tokens.for_session(self.target.clone()));
         self
     }
@@ -101,7 +109,9 @@ impl SessionOwnerExecution {
         {
             Ok(Some((credential, revoker))) => {
                 setup.mcp_session_auth = Some(credential);
-                Some(revoker)
+                let session = self.target.session_id.clone();
+                let shutdown = self.shutdown.clone();
+                Some(move |cause| access_revoked(&session, cause, revoker(), &shutdown))
             }
             Ok(None) => None,
             Err(error) => {
@@ -140,7 +150,7 @@ impl SessionOwnerExecution {
             )
             .is_err()
         {
-            self.revoke_generation(run.generation.number());
+            self.revoke_generation(run.generation.number(), AccessEnd::RestoreFailed);
             return Ok(Some(restore_failed(run, RestoreFailure::NotEnqueued)));
         }
         self.routes.insert(
@@ -175,21 +185,13 @@ impl SessionOwnerExecution {
                 Ok(completion) => {
                     ReplyAdmission::Reserved(completion.map(owner_event_for_restore_setting))
                 }
-                Err(OwnerTaskError::CompletionCapacity) => {
-                    ReplyAdmission::Refused(WriterState::Full)
-                }
-                Err(_) => ReplyAdmission::Refused(WriterState::Stopped),
+                Err(OwnerTaskError::ExecutorStopped) => ReplyAdmission::OwnerStopped,
             }) {
             Ok(()) => Ok(None),
             Err(RestoreSettingRefusal::Harness(_)) => {
                 Ok(Some(owner_event_for_unsent_restore_setting(run, setting)))
             }
-            Err(RestoreSettingRefusal::ReplyReservation(WriterState::Full)) => {
-                Err(OwnerTaskError::CompletionCapacity)
-            }
-            Err(RestoreSettingRefusal::ReplyReservation(WriterState::Stopped)) => {
-                Err(OwnerTaskError::ExecutorStopped)
-            }
+            Err(RestoreSettingRefusal::ReplyReservation) => Err(OwnerTaskError::ExecutorStopped),
         }
     }
 
@@ -343,6 +345,14 @@ impl Drop for SessionOwnerExecution {
         for route in self.routes.values() {
             route.cancel.cancel();
         }
+        if let Some(leases) = &mut self.mcp_token_custody {
+            access_revoked(
+                &self.target.session_id,
+                AccessEnd::TaskEnded,
+                leases.revoke_remaining(),
+                &self.shutdown,
+            );
+        }
     }
 }
 
@@ -359,7 +369,7 @@ fn restore_reply(
     expected: RunAttempt<LoadAttempt>,
     via: RestoreVia,
     fact: OpeningFact,
-    lease_revoker: Option<crate::session_mcp_token_port::RevokeRestore>,
+    lease_revoker: Option<impl FnOnce(AccessEnd)>,
 ) -> Option<OwnerEvent> {
     match fact {
         OpeningFact::Restored { run, opening } if expected == run => {
@@ -373,7 +383,7 @@ fn restore_reply(
                 (RestoreVia::Resume, RestoredOpening::Resumed { readback, .. }) => (readback, None),
                 _ => {
                     if let Some(revoker) = lease_revoker {
-                        revoker();
+                        revoker(AccessEnd::RestoreFailed);
                     }
                     return None;
                 }
@@ -395,7 +405,11 @@ fn restore_reply(
         }
         OpeningFact::RestoreFailed { run, failure } if expected == run => {
             if let Some(revoker) = lease_revoker {
-                revoker();
+                revoker(if matches!(failure, OpeningFailure::Disconnected) {
+                    AccessEnd::ConnectionLost
+                } else {
+                    AccessEnd::RestoreFailed
+                });
             }
             Some(restore_failed(
                 run,

@@ -106,6 +106,7 @@ async fn started_host_retention_wakes_on_its_supervisor_and_store() {
                 collaboration_protocol::RouterExecutableRelation::Match,
             )),
             clock.clone(),
+            &tokio_util::sync::CancellationToken::new(),
             Some(Box::new(move |runtime| {
                 runtime
                     .external_provider_supervisor

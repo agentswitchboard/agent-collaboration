@@ -1,6 +1,6 @@
 //! Wires a managed Claude endpoint to its `ClaudeManagedPool`: how a worker door is
 //! composed, attached, watched and stopped. The pool decides everything else.
-use super::{ConnectionShutdown, ExternalProviderBinding, RuntimeBinding};
+use super::{ConnectionShutdown, ExternalProviderBinding, ManagedDoorSaves, RuntimeBinding};
 use claude_account_adapter::{
     ClaudeCreateTicket, ClaudeManagedAccounts, ClaudeManagedPool, ClaudePoolError,
     ClaudePoolFuture, ClaudeSessionFences, ClaudeWorkerDoor, ClaudeWorkerSpawner,
@@ -63,12 +63,18 @@ pub(super) struct ClaudeManagedTopology {
     boot: ClaudeManagedBoot,
     /// One task per worker: reports its exit, then stops what is left of it.
     exits: TaskTracker,
+    saves: Arc<ManagedDoorSaves>,
     join_failed: AtomicBool,
     /// An endpoint let go of without a shutdown still says it is gone.
     _retired: DropGuard,
 }
 impl ClaudeManagedTopology {
-    pub(super) fn new(boot: &ClaudeManagedBoot, door: Arc<RuntimeBinding>) -> Arc<Self> {
+    pub(super) fn new(
+        boot: &ClaudeManagedBoot,
+        door: Arc<RuntimeBinding>,
+        saves: Arc<ManagedDoorSaves>,
+    ) -> Arc<Self> {
+        saves.register(&door);
         door.owners
             .install_workspace_plugins(Arc::new(boot.plugins.clone()));
         let retirement = door.retirement.clone();
@@ -85,6 +91,7 @@ impl ClaudeManagedTopology {
             )),
             boot: boot.clone(),
             exits: TaskTracker::new(),
+            saves,
             join_failed: AtomicBool::new(false),
             _retired: boot.retired.clone().drop_guard(),
         });
@@ -118,16 +125,9 @@ impl ClaudeManagedTopology {
         });
     }
     async fn stop(&self, ClaudeDoor(door): ClaudeDoor) {
-        door.retirement.cancel();
-        door.owners.shutdown().await;
-        if matches!(
-            door.connection.shutdown().await,
-            ConnectionShutdown::OwnerFailedToJoin
-        ) {
-            self.join_failed.store(true, Ordering::Release);
-        }
+        self.saves.retire(door, &self.join_failed).await;
     }
-    pub(super) async fn shutdown(&self) -> ConnectionShutdown {
+    pub(super) async fn finish_agent_work(&self) -> ConnectionShutdown {
         // Also when the caller stops waiting: whoever awaits the retirement goes on.
         let _retired = self.boot.retired.clone().drop_guard();
         for ClaudeDoor(door) in self.pool.close() {
@@ -161,6 +161,7 @@ impl ClaudeWorkerSpawner<ClaudeDoor> for ClaudeSpawner<'_> {
             let door = self
                 .builder
                 .build(binding.into_controller(self.approvals.clone(), None));
+            self.topology.saves.register(&door);
             door.owners
                 .install_workspace_plugins(Arc::new(self.topology.boot.plugins.clone()));
             self.topology.watch(door.retirement.clone(), profile, epoch);
