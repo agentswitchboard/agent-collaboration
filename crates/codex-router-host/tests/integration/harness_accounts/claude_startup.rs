@@ -517,7 +517,7 @@ async fn retiring_the_boot_worker_invalidates_its_confirmed_epoch() {
         .await
         .unwrap();
     wait_for_account_state(
-        "the Host never published the Claude worker's retirement",
+        "the Host to publish the Claude worker's retirement",
         async || claude_endpoint_retired(&boot).await,
     )
     .await;
@@ -604,7 +604,7 @@ pub(super) async fn prompt_and_wait(
     prompt_claude(boot, target).await;
     let session = String::from(target.session_id.clone());
     wait_for_account_state(
-        "the turn never ran under the profile it is pinned to",
+        "the pinned profile to record this session's turn",
         async || {
             let turns = turns_under(boot, runs_under);
             turns.len() > before && turns.last() == Some(&session)
@@ -618,7 +618,7 @@ pub(super) async fn wait_until_blocked(
     id: AccountProfileId,
 ) {
     wait_for_account_state(
-        "the worker's rate-limit report never reached the controller",
+        "the worker's rate-limit report in the account state",
         async || {
             accounts
                 .controller()
@@ -866,7 +866,7 @@ async fn live_rejections_prompt_the_delegates_parent_once_when_the_pool_runs_out
         let now_ms = boot.clock.utc_now().timestamp_millis();
         prompt_and_wait(&boot, &delegate_target, &delegate_profile).await;
         wait_for_account_state(
-            "a repeated rejection never reached the controller",
+            "the delegate's repeated rejection at the new observation time",
             async || {
                 controller
                     .quota_health(delegate_profile.profile_id)

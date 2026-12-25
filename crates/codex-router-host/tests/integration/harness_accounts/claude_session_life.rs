@@ -211,7 +211,7 @@ async fn an_ordinary_load_restores_a_session_its_crashed_worker_lost() {
             Some(claude_account_adapter::RuntimeState::Unhealthy { .. })
         )
     };
-    wait_for_account_state("the crash was never noticed", crashed).await;
+    wait_for_account_state("the Claude worker's status to change to Unhealthy", crashed).await;
     assert_eq!(active(&boot, &profile), 0);
     // One dead worker does not take the endpoint with it.
     let endpoints = boot.client.list_endpoints().await.unwrap().endpoints;

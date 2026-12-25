@@ -34,7 +34,7 @@ mod warm_scope;
 
 /// A worker can answer on a later scheduler turn. The runner bounds a stalled case.
 async fn wait_for_account_state(description: &str, mut reached: impl AsyncFnMut() -> bool) {
-    eprintln!("Waiting for account state — {description}");
+    eprintln!("waiting for: {description}");
     while !reached().await {
         tokio::task::yield_now().await;
     }

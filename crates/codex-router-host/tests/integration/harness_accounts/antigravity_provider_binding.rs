@@ -332,7 +332,7 @@ async fn retiring_the_boot_worker_invalidates_its_confirmed_epoch() {
         .await
         .unwrap();
     wait_for_account_state(
-        "the Host never published Antigravity retirement",
+        "the Host to publish the Antigravity worker's retirement",
         async || {
             let EndpointAvailability::Unavailable { reason, .. } =
                 antigravity_availability(&client).await
