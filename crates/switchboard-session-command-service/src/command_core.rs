@@ -85,12 +85,23 @@ pub struct CommandServiceParts {
     pub steps: Arc<dyn CommandStepProbe>,
 }
 
+/// Explicit releases accepted while a stop is settling. Each named release
+/// keeps the command that caused it for the atomic pause and release.
+#[derive(Default)]
+pub(crate) enum AfterStop {
+    #[default]
+    Pause,
+    Resume,
+    Named(BTreeMap<String, String>),
+}
+
 /// One session's in-memory command state, held under its owner's lock. Nothing here is a
 /// second record: it is lost on restart, and the log alone decides every answer after one.
 #[derive(Default)]
 pub(crate) struct OwnerState {
     /// R68: the turn a stop was sent for; no next turn starts until it settles.
     pub(crate) stop_fence: Option<TurnId>,
+    pub(crate) after_stop: AfterStop,
     /// A settled stop or unavailable authority parks the queue even if the log is down.
     pub(crate) pause_owed: Option<switchboard_session_log::QueuePauseReason>,
     /// D46: stops sent once while the disk could not write, by request id.

@@ -211,6 +211,8 @@ pub use session_log_live::{
     LivePartKind, LiveTextAddition, LiveTextRefusal, OpenPartText, SessionLiveChange,
     SessionLiveCut,
 };
+#[path = "recording_progress.rs"]
+mod recording_progress;
 #[path = "session_log_commands.rs"]
 mod session_log_commands;
 #[path = "session_log_reads.rs"]
@@ -225,6 +227,7 @@ pub struct SessionLogWriter {
     clock: Arc<dyn RuntimeClock>,
     ready: watch::Sender<bool>,
     health: Mutex<HealthState>,
+    progress: watch::Sender<recording_progress::RecordingProgress>,
     budget: RecordingBudget,
     known_sessions: Mutex<BTreeMap<SessionLogKey, SessionLogHistoryId>>,
     ids: SessionLogIdMint,
@@ -315,6 +318,7 @@ impl SessionLogWriter {
             clock,
             ready: watch::channel(false).0,
             health: Mutex::default(),
+            progress: watch::channel(recording_progress::RecordingProgress::default()).0,
             budget,
             known_sessions: Mutex::default(),
             ids: SessionLogIdMint::new(),
@@ -768,7 +772,12 @@ async fn probe_store(writer: &SessionLogWriter) {
         return;
     }
     if store.probe_writable().await.is_ok() {
-        writer.health_state().probe_succeeded();
+        let mut health = writer.health_state();
+        let was_blocked = health.store_trouble().is_some();
+        health.probe_succeeded();
+        if was_blocked && health.store_trouble().is_none() {
+            writer.recording_advanced(true, &[], &[]);
+        }
     }
 }
 
@@ -859,6 +868,8 @@ impl SessionLogWriter {
         outcomes: &[Option<SessionLogMemberOutcome>],
     ) {
         let mut health = self.health_state();
+        let now = self.clock.monotonic_now();
+        let was_blocked = health.store_trouble().is_some() || health.force_is_stalled(now);
         let cause = health.force_ended(trouble);
         for (index, request) in group.iter().enumerate() {
             let unresolved = outcomes.get(index).is_none_or(Option::is_none);
@@ -872,6 +883,13 @@ impl SessionLogWriter {
                     health.retry_cause(request.session(), queued_at, cause);
                 }
             }
+        }
+        if trouble.is_none() {
+            self.recording_advanced(
+                was_blocked && health.store_trouble().is_none(),
+                group,
+                outcomes,
+            );
         }
     }
 }

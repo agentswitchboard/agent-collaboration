@@ -5,7 +5,7 @@
 use switchboard_session_calls::CommandEnding;
 use switchboard_session_log::{
     AdmittedPart, AdmittedPrompt, BodyBlobRead, CommandEndOutcome, CommandEvent, PromptVerb,
-    SessionLogEventPayload, SessionLogKey,
+    QueuePauseReason, SessionLogEventPayload, SessionLogKey,
 };
 use switchboard_session_payloads::{
     CommandRefusalCode, FirstSeenAtMs, Item, ItemBody, ItemId, Sha256Hex, UserBody,
@@ -16,20 +16,19 @@ use crate::command_core::{CommandCore, EffectCheck};
 use crate::command_ports::{AgentPrompt, HubPlacement, PlacementOutcome, PromptUserMessage};
 use crate::command_steps::CommandStep;
 use crate::command_values::{
-    Delivered, Delivery, SteerAnswer, command, command_sender, message_text, next_move,
-    refused_event, unrecorded,
+    Delivered, Delivery, DeliveryOrigin, SteerAnswer, command, command_sender, message_text,
+    next_move, refused_event, unrecorded,
 };
 use crate::content_digest::sha256_hex;
 
 impl CommandCore {
-    pub(crate) async fn deliver(&self, delivery: Delivery) -> Delivered {
+    pub(crate) async fn deliver(&self, delivery: Delivery<'_>) -> Delivered {
         let request_id = delivery.request_id.as_str();
-        let immediate = delivery.receipt.is_some();
-        let digest = delivery
-            .receipt
-            .as_ref()
-            .map(|receipt| receipt.content_sha256.clone())
-            .unwrap_or_else(|| sha256_hex(request_id.as_bytes()));
+        let immediate = matches!(delivery.origin, DeliveryOrigin::Immediate(_));
+        let digest = match delivery.origin {
+            DeliveryOrigin::Immediate(receipt) => receipt.content_sha256.clone(),
+            DeliveryOrigin::Waiting { .. } => sha256_hex(request_id.as_bytes()),
+        };
         // Check 2 (R70): who may drive, again, before any effect.
         if let Some(stopped) = self.stop_unless_effect_allowed(&delivery, &digest).await {
             return stopped;
@@ -43,8 +42,10 @@ impl CommandCore {
             }
             Err(reason) => {
                 let mut events = Vec::new();
-                if let Some(receipt) = delivery.receipt.clone() {
-                    events.push(command(CommandEvent::Received { receipt }));
+                if let DeliveryOrigin::Immediate(receipt) = delivery.origin {
+                    events.push(command(CommandEvent::Received {
+                        receipt: receipt.clone(),
+                    }));
                 }
                 events.push(command(CommandEvent::Ended {
                     outcome: CommandEndOutcome::FailedBeforeEffect { reason },
@@ -79,8 +80,10 @@ impl CommandCore {
         // R61: the claim and the turn's admission identity are flushed before the agent hears
         // of the prompt; a prompt that acts at once flushes its receipt in the same save.
         let mut claim = Vec::new();
-        if let Some(receipt) = delivery.receipt.clone() {
-            claim.push(command(CommandEvent::Received { receipt }));
+        if let DeliveryOrigin::Immediate(receipt) = delivery.origin {
+            claim.push(command(CommandEvent::Received {
+                receipt: receipt.clone(),
+            }));
         }
         claim.push(command(CommandEvent::Claimed {
             turn_id: Some(turn_id.clone()),
@@ -105,13 +108,25 @@ impl CommandCore {
             self.step(CommandStep::ReceiptFlushed);
         }
         self.step(CommandStep::ClaimFlushed);
-        // Check 2 once more right before the agent is called (R70): the claim's save may have
-        // outlasted the sender's permission. The claim is flushed, so the prompt is never
-        // queued again or resent (R61); it ends failed before any effect.
+        // Authority can change while saving. Loss of contact leaves a waiting
+        // prompt eligible for a later check. A withdrawal ends it.
         let check = delivery
             .fence
             .as_ref()
             .map_or(EffectCheck::Withdrawn, |fence| self.effect_allowed(fence));
+        if check == EffectCheck::AuthorityUnavailable
+            && let DeliveryOrigin::Waiting { order, version, .. } = delivery.origin
+        {
+            return self
+                .hand_back(
+                    &delivery,
+                    order,
+                    version,
+                    CommandRefusalCode::SessionStateChanged,
+                    Some(QueuePauseReason::AuthorityUnavailable),
+                )
+                .await;
+        }
         if check != EffectCheck::Allowed {
             let reason = CommandRefusalCode::PermissionWithdrawn;
             let saved = self
@@ -167,6 +182,26 @@ impl CommandCore {
                 .await
         };
         self.step(CommandStep::AgentAnswered);
+        if let PlacementOutcome::NotNow(reason) = outcome
+            && let DeliveryOrigin::Waiting {
+                order,
+                version,
+                retrying_busy,
+            } = delivery.origin
+        {
+            let pause = if !retrying_busy
+                && matches!(
+                    reason,
+                    CommandRefusalCode::TurnRunning | CommandRefusalCode::RecordingBehind
+                ) {
+                None
+            } else {
+                Some(QueuePauseReason::AgentUnavailable)
+            };
+            return self
+                .hand_back(&delivery, order, version, reason, pause)
+                .await;
+        }
         Delivered::Answered(match outcome {
             PlacementOutcome::Placed(placed) => {
                 let steered = steered_into(&delivery.prompt.verb, &placed.turn_id);
@@ -177,7 +212,7 @@ impl CommandCore {
                     })
                     .into_steer_if(steered)
             }
-            PlacementOutcome::Refused(reason) => {
+            PlacementOutcome::NotNow(reason) | PlacementOutcome::Refused(reason) => {
                 let saved = self
                     .save(
                         &delivery.log_key,
@@ -200,6 +235,39 @@ impl CommandCore {
         })
     }
 
+    async fn hand_back(
+        &self,
+        delivery: &Delivery<'_>,
+        order: u32,
+        version: u32,
+        reason: CommandRefusalCode,
+        pause: Option<QueuePauseReason>,
+    ) -> Delivered {
+        let Some(entry_version) = version.checked_add(1) else {
+            return Delivered::Answered(unrecorded(reason));
+        };
+        let mut events = vec![command(CommandEvent::HandedBack {
+            queue_order: order,
+            entry_version,
+            reason,
+        })];
+        if let Some(reason) = pause {
+            if entry_version == u32::MAX {
+                return Delivered::Answered(unrecorded(CommandRefusalCode::RecordingBehind));
+            }
+            events.push(command(CommandEvent::QueuePaused { reason }));
+        }
+        if self
+            .save(&delivery.log_key, &delivery.request_id, events)
+            .await
+            .is_err()
+        {
+            return Delivered::Answered(unrecorded(reason));
+        }
+        self.step(CommandStep::QueueChangeFlushed);
+        Delivered::HandedBack(reason)
+    }
+
     /// R71, R78: the placement and the user message, under the id, at the place and with the
     /// first sight the hub gave it and with the body fields the agent port was handed, in one
     /// forced save. Only
@@ -207,7 +275,7 @@ impl CommandCore {
     /// the agent if that output already came (R62).
     async fn place(
         &self,
-        delivery: &Delivery,
+        delivery: &Delivery<'_>,
         prompt: &AgentPrompt,
         placed: HubPlacement,
         steered: bool,
@@ -277,10 +345,10 @@ impl CommandCore {
     /// `PermissionWithdrawn`; nothing reaches the agent.
     async fn stop_unless_effect_allowed(
         &self,
-        delivery: &Delivery,
+        delivery: &Delivery<'_>,
         digest: &Sha256Hex,
     ) -> Option<Delivered> {
-        let immediate = delivery.receipt.is_some();
+        let immediate = matches!(delivery.origin, DeliveryOrigin::Immediate(_));
         let check = delivery
             .fence
             .as_ref()

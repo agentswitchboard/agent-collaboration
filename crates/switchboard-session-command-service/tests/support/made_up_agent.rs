@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use switchboard_session_command_service::{
     AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
     CommandAgentPort, ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome, PortCall,
-    RestoreOutcome, StopOutcome,
+    RestoreOutcome, StopOutcome, TurnEnding,
 };
 use switchboard_session_log::SessionLogKey;
 use switchboard_session_payloads::{CommandRefusalCode, FirstSeenAtMs, ItemId, ItemOrder, TurnId};
@@ -23,6 +23,8 @@ pub enum Placement {
     Place,
     /// It refuses before any effect.
     Refuse(CommandRefusalCode),
+    /// The next input cannot leave the session. Subsequent inputs can.
+    NotNow(CommandRefusalCode),
     /// It takes the prompt, and its answer is lost on the way back.
     Lost,
 }
@@ -66,6 +68,7 @@ struct AgentScript {
     reachable: bool,
     loaded: bool,
     running: Option<TurnId>,
+    last_end: Option<(TurnId, TurnEnding)>,
     capabilities: AgentCapabilities,
     placement: Placement,
     /// A steer the agent answers by starting this new turn instead (R65).
@@ -136,6 +139,7 @@ impl MadeUpAgent {
                 reachable: true,
                 loaded: true,
                 running: None,
+                last_end: None,
                 capabilities: AgentCapabilities {
                     steer: true,
                     fork: true,
@@ -213,12 +217,18 @@ impl MadeUpAgent {
 
     /// A turn begins at the agent without the Router (another screen, the agent itself).
     pub fn begin_turn(&self, turn_id: TurnId) {
-        self.script().running = Some(turn_id);
+        let mut script = self.script();
+        script.last_end = None;
+        script.running = Some(turn_id);
     }
 
     /// The running turn ends at the agent; the test then tells the command owner.
     pub fn end_turn(&self) -> Option<TurnId> {
         self.script().running.take()
+    }
+
+    pub fn remember_end(&self, turn: TurnId, ending: TurnEnding) {
+        self.script().last_end = Some((turn, ending));
     }
 
     pub fn running(&self) -> Option<TurnId> {
@@ -303,6 +313,13 @@ fn ready<'call, Answer: Send + 'call>(answer: Answer) -> PortCall<'call, Answer>
 }
 
 impl CommandAgentPort for MadeUpAgent {
+    fn turn_ending(&self, _session: &SessionLogKey, turn: &TurnId) -> Option<TurnEnding> {
+        self.script()
+            .last_end
+            .as_ref()
+            .filter(|(id, _)| id == turn)
+            .map(|(_, ending)| *ending)
+    }
     fn live_state<'call>(
         &'call self,
         _session: &'call SessionLogKey,
@@ -330,6 +347,26 @@ impl CommandAgentPort for MadeUpAgent {
     ) -> PortCall<'call, PlacementOutcome> {
         let mut script = self.script();
         let running_at_call = script.running.clone();
+        if !script.loaded {
+            return ready(PlacementOutcome::NotNow(
+                CommandRefusalCode::HistoryNotRestored,
+            ));
+        }
+        let answer = match script.placement {
+            Placement::Place => {
+                script.running = Some(turn_id.clone());
+                Self::place(&mut script, turn_id.clone(), prompt)
+            }
+            Placement::Refuse(reason) => PlacementOutcome::Refused(reason),
+            Placement::NotNow(reason) => {
+                script.placement = Placement::Place;
+                return ready(PlacementOutcome::NotNow(reason));
+            }
+            Placement::Lost => {
+                script.running = Some(turn_id.clone());
+                PlacementOutcome::Lost
+            }
+        };
         script.prompts.push(prompt.clone());
         script.calls.push(AgentCall::Start {
             request_id: prompt.request_id.clone(),
@@ -337,17 +374,6 @@ impl CommandAgentPort for MadeUpAgent {
             text: prompt.text.clone(),
             running_at_call,
         });
-        let answer = match script.placement {
-            Placement::Place => {
-                script.running = Some(turn_id.clone());
-                Self::place(&mut script, turn_id.clone(), prompt)
-            }
-            Placement::Refuse(reason) => PlacementOutcome::Refused(reason),
-            Placement::Lost => {
-                script.running = Some(turn_id.clone());
-                PlacementOutcome::Lost
-            }
-        };
         ready(answer)
     }
 
@@ -359,13 +385,6 @@ impl CommandAgentPort for MadeUpAgent {
     ) -> PortCall<'call, PlacementOutcome> {
         let mut script = self.script();
         let running_at_call = script.running.clone();
-        script.prompts.push(prompt.clone());
-        script.calls.push(AgentCall::Steer {
-            request_id: prompt.request_id.clone(),
-            turn_id: turn_id.clone(),
-            text: prompt.text.clone(),
-            running_at_call: running_at_call.clone(),
-        });
         let answer = match (script.placement, script.steer_starts.clone()) {
             (Placement::Place, Some(new_turn)) => {
                 script.running = Some(new_turn.clone());
@@ -376,8 +395,19 @@ impl CommandAgentPort for MadeUpAgent {
             }
             (Placement::Place, None) => PlacementOutcome::Refused(CommandRefusalCode::TurnEnded),
             (Placement::Refuse(reason), _) => PlacementOutcome::Refused(reason),
+            (Placement::NotNow(reason), _) => {
+                script.placement = Placement::Place;
+                return ready(PlacementOutcome::NotNow(reason));
+            }
             (Placement::Lost, _) => PlacementOutcome::Lost,
         };
+        script.prompts.push(prompt.clone());
+        script.calls.push(AgentCall::Steer {
+            request_id: prompt.request_id.clone(),
+            turn_id: turn_id.clone(),
+            text: prompt.text.clone(),
+            running_at_call,
+        });
         ready(answer)
     }
 

@@ -48,6 +48,90 @@ pub struct PlacedUnseenPrompt {
     pub user_item_id: ItemId,
 }
 
+/// The current queue, including capacity reserved by unreadable rows. Only
+/// `entries` can be addressed or dispatched.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub struct WaitingPrompts {
+    pub entries: Vec<WaitingEntry>,
+    pub unreadable_request_ids: Vec<String>,
+    pub unreadable_bytes: usize,
+    pub has_paused: bool,
+    pub has_queued: bool,
+}
+
+impl WaitingPrompts {
+    #[must_use]
+    pub fn entry_count(&self) -> usize {
+        self.entries.len() + self.unreadable_request_ids.len()
+    }
+}
+
+const WAITING_ROWS: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, \
+    events.event_number, events.format_version, events.encoding, events.event_kind, events.request_id, \
+    events.body, length(CAST(events.body AS BLOB)) AS stored_bytes \
+    FROM session_waiting_prompts AS waiting \
+    JOIN session_events AS events ON events.event_id = waiting.queued_event_id";
+
+/// A damaged event may have referred to a much larger paste. Its stored
+/// byte length is the fallback charge, not an upper bound on that paste.
+fn stored_event_bytes(row: &sqlx::sqlite::SqliteRow) -> Result<usize, SessionLogStoreError> {
+    usize::try_from(
+        row.try_get::<i64, _>("stored_bytes")
+            .map_err(SessionLogStoreError::from_sqlx)?,
+    )
+    .map_err(|_| SessionLogStoreError::InvalidRow("stored_bytes"))
+}
+
+fn waiting_entry(
+    codec: &crate::SessionLogCodec,
+    row: &sqlx::sqlite::SqliteRow,
+) -> Option<WaitingEntry> {
+    let id: &str = row.try_get(0).ok()?;
+    let record = codec
+        .decode(
+            row.try_get(5).ok()?,
+            row.try_get(6).ok()?,
+            row.try_get(7).ok()?,
+            row.try_get(8).ok()?,
+            row.try_get(9).ok()?,
+        )
+        .ok()?;
+    let SessionLogEventPayload::Command {
+        command:
+            CommandEvent::Queued {
+                receipt:
+                    CommandReceipt {
+                        action: ReceiptAction::Prompt { prompt },
+                        ..
+                    },
+                authority,
+                queue_order,
+                ..
+            },
+    } = record.payload
+    else {
+        return None;
+    };
+    let order = u32::try_from(row.try_get::<i64, _>(1).ok()?).ok()?;
+    let version = u32::try_from(row.try_get::<i64, _>(2).ok()?).ok()?;
+    if record.request_id != id || order == 0 || order != queue_order || version == 0 {
+        return None;
+    }
+    Some(WaitingEntry {
+        request_id: id.parse().ok()?,
+        order,
+        version,
+        prompt,
+        authority,
+        state: if stored_flag(row.try_get(3).ok()?, "paused").ok()? {
+            WaitingState::Paused
+        } else {
+            WaitingState::Queued
+        },
+        queued_event_number: stored_count(row.try_get(4).ok()?, "event_number").ok()?,
+    })
+}
+
 const PAGE: u32 = 512;
 
 /// The bytes one waiting prompt's parts hold: a part kept by reference counts its whole body,
@@ -319,63 +403,32 @@ impl SessionLogStore {
     pub async fn waiting_prompts(
         &mut self,
         session_key: &SessionLogKey,
-    ) -> Result<Vec<WaitingEntry>, SessionLogStoreError> {
-        let rows = sqlx::query(
-            "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, \
-                    events.event_number, events.format_version, events.encoding, events.event_kind, \
-                    events.request_id, events.body \
-             FROM session_waiting_prompts AS waiting \
-             JOIN session_headers AS headers ON headers.session_log_id = waiting.session_log_id \
-             JOIN session_events AS events ON events.event_id = waiting.queued_event_id \
-             WHERE headers.session_key = ? ORDER BY waiting.queue_order",
-        )
-        .bind(session_key.as_str())
-        .fetch_all(self.connection.get().await?)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
-        rows.into_iter()
-            .map(|row| {
-                let record = self
-                    .codec
-                    .decode(row.get(5), row.get(6), row.get(7), row.get(8), row.get(9))
-                    .map_err(SessionLogStoreError::Decode)?;
-                let SessionLogEventPayload::Command {
-                    command:
-                        CommandEvent::Queued {
-                            receipt:
-                                crate::command_events::CommandReceipt {
-                                    action: crate::command_events::ReceiptAction::Prompt { prompt },
-                                    ..
-                                },
-                            authority,
-                            ..
-                        },
-                } = record.payload
-                else {
-                    return Err(SessionLogStoreError::InvalidRow(
-                        "waiting entry's queued event",
-                    ));
-                };
-                Ok(WaitingEntry {
-                    request_id: row
-                        .get::<String, _>(0)
-                        .parse()
-                        .map_err(|_| SessionLogStoreError::InvalidRow("waiting request_id"))?,
-                    order: u32::try_from(row.get::<i64, _>(1))
-                        .map_err(|_| SessionLogStoreError::InvalidRow("queue_order"))?,
-                    version: u32::try_from(row.get::<i64, _>(2))
-                        .map_err(|_| SessionLogStoreError::InvalidRow("entry_version"))?,
-                    state: if stored_flag(row.get(3), "paused")? {
-                        WaitingState::Paused
-                    } else {
-                        WaitingState::Queued
-                    },
-                    prompt,
-                    authority,
-                    queued_event_number: stored_count(row.get(4), "event_number")?,
-                })
-            })
-            .collect()
+    ) -> Result<WaitingPrompts, SessionLogStoreError> {
+        let mut query = sqlx::QueryBuilder::new(WAITING_ROWS);
+        let rows = query
+            .push(" JOIN session_headers AS headers ON headers.session_log_id = waiting.session_log_id WHERE headers.session_key = ")
+            .push_bind(session_key.as_str())
+            .push(" ORDER BY waiting.queue_order")
+            .build()
+            .fetch_all(self.connection.get().await?)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        let mut waiting = WaitingPrompts::default();
+        for row in rows {
+            let paused = row.try_get::<i64, _>(3).ok();
+            waiting.has_paused |= paused != Some(0);
+            waiting.has_queued |= paused == Some(0);
+            if let Some(entry) = waiting_entry(&self.codec, &row) {
+                waiting.entries.push(entry);
+            } else {
+                let id: String = row.try_get(0).map_err(SessionLogStoreError::from_sqlx)?;
+                waiting.unreadable_request_ids.push(id);
+                waiting.unreadable_bytes = waiting
+                    .unreadable_bytes
+                    .saturating_add(stored_event_bytes(&row)?);
+            }
+        }
+        Ok(waiting)
     }
 
     /// The waiting list of `history_id` as of saved event `as_of`, folded from its receipt
@@ -435,42 +488,19 @@ impl SessionLogStore {
             .await
     }
 
-    /// The bytes every waiting entry of every session holds, queued or paused (R66, A20): the
-    /// whole body for a part kept by reference, the text for a part sent inline. A waiting row
-    /// whose queued event is not a queued prompt is refused, never counted as empty.
+    /// Charge unreadable entries by the size of their stored event.
     pub async fn total_waiting_bytes(&mut self) -> Result<usize, SessionLogStoreError> {
-        let rows = sqlx::query(
-            "SELECT events.format_version, events.encoding, events.event_kind, events.request_id, \
-                    events.body \
-             FROM session_waiting_prompts AS waiting \
-             JOIN session_events AS events ON events.event_id = waiting.queued_event_id",
-        )
-        .fetch_all(self.connection.get().await?)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
-        let mut total: usize = 0;
+        let rows = sqlx::query(WAITING_ROWS)
+            .fetch_all(self.connection.get().await?)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        let mut total = 0usize;
         for row in rows {
-            let record = self
-                .codec
-                .decode(row.get(0), row.get(1), row.get(2), row.get(3), row.get(4))
-                .map_err(|_| SessionLogStoreError::InvalidRow("waiting entry's queued event"))?;
-            let SessionLogEventPayload::Command {
-                command:
-                    CommandEvent::Queued {
-                        receipt:
-                            CommandReceipt {
-                                action: ReceiptAction::Prompt { prompt },
-                                ..
-                            },
-                        ..
-                    },
-            } = record.payload
-            else {
-                return Err(SessionLogStoreError::InvalidRow(
-                    "waiting entry's queued event",
-                ));
+            let bytes = match waiting_entry(&self.codec, &row) {
+                Some(entry) => waiting_part_bytes(&entry.prompt.parts),
+                None => stored_event_bytes(&row)?,
             };
-            total = total.saturating_add(waiting_part_bytes(&prompt.parts));
+            total = total.saturating_add(bytes);
         }
         Ok(total)
     }
@@ -483,7 +513,7 @@ impl SessionLogStore {
         let newest: Option<i64> = sqlx::query_scalar(
             "SELECT MAX(waiting.queue_order) FROM session_waiting_prompts AS waiting \
              JOIN session_headers AS headers ON headers.session_log_id = waiting.session_log_id \
-             WHERE headers.session_key = ?",
+             WHERE headers.session_key = ? AND waiting.queue_order BETWEEN 1 AND 4294967295",
         )
         .bind(session_key.as_str())
         .fetch_one(self.connection.get().await?)

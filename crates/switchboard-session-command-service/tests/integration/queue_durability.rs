@@ -13,8 +13,16 @@ use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode};
 use switchboard_session_read_service::RevocationGate;
 use workspace_ids::RequestId;
 
+#[path = "queue_handback.rs"]
+mod handback;
 #[path = "queue_histories.rs"]
 mod histories;
+#[path = "queue_recording.rs"]
+mod recording;
+#[path = "queue_recovery.rs"]
+mod recovery;
+#[path = "queue_unreadable.rs"]
+mod unreadable;
 
 async fn alter_log(rig: &Rig, sql: &'static str) {
     let mut db = SqliteConnection::connect(&format!("sqlite://{}", rig.path.display()))

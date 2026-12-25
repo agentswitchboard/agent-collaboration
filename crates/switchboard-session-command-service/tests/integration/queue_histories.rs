@@ -1,10 +1,14 @@
 //! Queue durability against an independent model of accepted pastes and explicit releases.
 use super::super::{stage, two_kib_body};
+use super::handback::TurnAtClaim;
 use super::{FAIL_CLAIM, FAIL_PAUSE, REPAIR_CLAIM, REPAIR_PAUSE, alter_log, issue, stop};
 use crate::support::command_rig::{Rig, TestSession, driver, person, turn, version, workspace};
 use hegel::generators as gs;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{BuildHasher, RandomState};
+use std::sync::Arc;
 use switchboard_session_calls::{CommandAction, CommandEnding};
+use switchboard_session_command_service::{StopOutcome, TurnEnding};
 use switchboard_session_log::{AdmittedPart, BodyBlobRead, WaitingState};
 use switchboard_session_payloads::{BodyBlobId, CommandReceiptState};
 use workspace_ids::RequestId;
@@ -13,7 +17,15 @@ use workspace_ids::RequestId;
 enum Step {
     Queue,
     EndTurn,
+    TurnAtClaim,
     Stop,
+    SecondStop,
+    OutsideStop,
+    Unload,
+    Reload,
+    RetryFault,
+    ResumeDuringStop,
+    SendDuringStop,
     FailClaim,
     FailPause,
     Repair,
@@ -108,7 +120,8 @@ async fn check_history(rig: &Rig, session: &TestSession, pastes: &[Paste]) {
 }
 
 async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
-    let mut rig = Rig::open().await;
+    let probe = Arc::new(TurnAtClaim::default());
+    let mut rig = Rig::open_with_steps(probe.clone()).await;
     let shared = workspace(1);
     let session = rig.add_session("history", Some(&shared)).await;
     let sender = driver(person(1), &shared);
@@ -116,6 +129,10 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
     let mut stopped = false;
     let mut owed = false;
     let mut repair = None;
+    let mut retries = 0;
+    let mut resume = false;
+    let mut releases = BTreeSet::new();
+    let mut unloaded = false;
     for index in 0..case.draw(gs::integers::<u8>().min_value(9).max_value(18)) {
         let running = rig.agent.running().is_some();
         let waiting = rig.waiting(&session).await;
@@ -123,21 +140,35 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
         if running {
             choices.push(Step::EndTurn);
             if !stopped {
-                choices.push(Step::Stop);
+                choices.extend([Step::Stop, Step::OutsideStop, Step::Unload]);
+            } else {
+                choices.push(Step::SecondStop);
             }
             if pastes.iter().any(|p| p.status == Status::Waiting) {
-                choices.push(if stopped {
-                    Step::FailPause
-                } else {
-                    Step::FailClaim
-                });
+                if !stopped {
+                    choices.push(Step::TurnAtClaim);
+                    choices.push(Step::FailClaim);
+                } else if !resume && releases.is_empty() {
+                    choices.push(Step::FailPause);
+                }
             }
         }
         if !waiting.is_empty() {
-            choices.extend([Step::Delete, Step::Resume, Step::SendNow]);
+            choices.push(Step::Delete);
+            if stopped {
+                choices.extend([Step::ResumeDuringStop, Step::SendDuringStop]);
+            } else {
+                choices.extend([Step::Resume, Step::SendNow]);
+            }
         }
         let step = if repair.is_some() {
-            Step::Repair
+            if retries > 0 {
+                Step::RetryFault
+            } else {
+                Step::Repair
+            }
+        } else if unloaded {
+            Step::Reload
         } else if pastes.is_empty() {
             Step::Queue
         } else {
@@ -176,7 +207,34 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
                 stop(&rig, &session).await;
                 stopped = true;
             }
+            Step::SecondStop => {
+                rig.agent.set_stop(StopOutcome::AlreadyStopping);
+                stop(&rig, &session).await;
+                rig.agent.set_stop(StopOutcome::Sent);
+            }
+            Step::OutsideStop => {
+                rig.agent
+                    .remember_end(rig.agent.running().expect("running"), TurnEnding::Cancelled);
+                rig.end_turn(&session).await;
+                park(&mut pastes);
+            }
+            Step::Unload => {
+                rig.agent.set_loaded(false);
+                rig.end_turn(&session).await;
+                unloaded = true;
+                park(&mut pastes);
+            }
+            Step::Reload => {
+                rig.agent.set_loaded(true);
+                unloaded = false;
+                rig.service.dispatch_waiting(&session.key).await;
+            }
+            Step::RetryFault => {
+                rig.service.dispatch_waiting(&session.key).await;
+                retries -= 1;
+            }
             Step::FailPause | Step::FailClaim => {
+                retries = case.draw(gs::integers::<u8>().min_value(1).max_value(3));
                 let (fail, undo) = if stopped {
                     (FAIL_PAUSE, REPAIR_PAUSE)
                 } else {
@@ -190,31 +248,67 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
             }
             Step::Repair => {
                 alter_log(&rig, repair.take().expect("fault")).await;
-                rig.service.dispatch_waiting(&session.key).await;
+                let watches = super::recording::Watches::start(&rig);
+                super::recording::save_title(&rig, &session)
+                    .await
+                    .expect("the log can save again");
                 if owed {
                     park(&mut pastes);
+                    while rig
+                        .waiting(&session)
+                        .await
+                        .iter()
+                        .any(|entry| entry.state == WaitingState::Queued)
+                    {
+                        tokio::task::yield_now().await;
+                    }
                 } else {
                     start_next(&mut pastes);
+                    while rig.agent.running().is_none() {
+                        tokio::task::yield_now().await;
+                    }
                 }
+                watches.close().await;
                 owed = false;
+            }
+            Step::TurnAtClaim => {
+                let mut expected = waiting;
+                let first = expected
+                    .iter_mut()
+                    .find(|entry| entry.state == WaitingState::Queued)
+                    .expect("waiting");
+                first.version += 1;
+                probe.arm(&rig);
+                rig.end_turn(&session).await;
+                assert_eq!(rig.agent.running(), Some(turn("interloper")));
+                assert_eq!(rig.waiting(&session).await, expected);
             }
             Step::EndTurn => {
                 rig.end_turn(&session).await;
-                if stopped {
+                if stopped && !resume {
                     park(&mut pastes);
-                } else {
-                    start_next(&mut pastes);
+                    for paste in &mut pastes {
+                        if paste.status == Status::Paused && releases.contains(&paste.id) {
+                            paste.status = Status::Waiting;
+                        }
+                    }
                 }
+                start_next(&mut pastes);
+                releases.clear();
+                resume = false;
                 stopped = false;
             }
             Step::Restart => {
+                resume = false;
+                releases.clear();
                 rig.agent.end_turn();
                 rig = Box::pin(rig.restart()).await;
                 stopped = false;
                 park(&mut pastes);
                 rig.service.dispatch_waiting(&session.key).await;
             }
-            Step::Resume => {
+            Step::Resume | Step::ResumeDuringStop => {
+                resume = stopped;
                 assert!(matches!(
                     issue(&rig, &session, CommandAction::ResumeQueue).await,
                     CommandEnding::QueueChanged { .. }
@@ -228,7 +322,7 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
                     start_next(&mut pastes);
                 }
             }
-            Step::SendNow | Step::Delete => {
+            Step::SendNow | Step::SendDuringStop | Step::Delete => {
                 let entry = case.draw(gs::sampled_from(waiting));
                 let target_request_id = entry.request_id;
                 let expected_version = version(entry.version);
@@ -243,6 +337,9 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
                         expected_version,
                     }
                 } else {
+                    if stopped {
+                        releases.insert(target_request_id.clone());
+                    }
                     paste.status = if running {
                         Status::Waiting
                     } else {
@@ -271,13 +368,24 @@ fn generated_queue_histories_keep_every_accepted_paste_until_a_saved_ending() {
         .enable_all()
         .build()
         .expect("runtime");
-    hegel::Hegel::new(|case| runtime.block_on(Box::pin(history(case, &mut reach))))
-        .settings(hegel::Settings::new().test_cases(64).seed(Some(0x134)))
-        .run();
-    eprintln!("queue durability seed=0x134 cases=64 {reach:?}");
+    for seed in [0x134, RandomState::new().hash_one("queue histories")] {
+        eprintln!("queue durability seed={seed:#x} cases=64");
+        hegel::Hegel::new(|case| runtime.block_on(Box::pin(history(case, &mut reach))))
+            .settings(hegel::Settings::new().test_cases(64).seed(Some(seed)))
+            .run();
+        eprintln!("queue durability cumulative reach {reach:?}");
+    }
     for step in [
+        Step::Unload,
+        Step::Reload,
+        Step::RetryFault,
+        Step::OutsideStop,
+        Step::SecondStop,
+        Step::ResumeDuringStop,
+        Step::SendDuringStop,
         Step::Queue,
         Step::EndTurn,
+        Step::TurnAtClaim,
         Step::Stop,
         Step::FailClaim,
         Step::FailPause,

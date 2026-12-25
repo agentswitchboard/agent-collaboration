@@ -29,7 +29,7 @@ pub use command_core::{CommandLimits, CommandServiceParts};
 pub use command_ports::{
     AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
     CommandAgentPort, CommandSender, ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome,
-    PortCall, PromptUserMessage, RestoreOutcome, StopOutcome,
+    PortCall, PromptUserMessage, RestoreOutcome, StopOutcome, TurnEnding,
 };
 pub use command_service::SessionCommandService;
 pub use command_steps::{CommandStep, CommandStepProbe, NoCommandSteps};

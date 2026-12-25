@@ -14,7 +14,9 @@ use switchboard_session_payloads::CommandRefusalCode;
 use crate::command_core::{Admitted, CommandCore, OwnerState};
 use crate::command_ports::{AgentLiveState, RestoreOutcome};
 use crate::command_steps::CommandStep;
-use crate::command_values::{Delivered, Delivery, NewPrompt, PromptAsk, command, entry_bytes};
+use crate::command_values::{
+    Delivered, Delivery, DeliveryOrigin, NewPrompt, PromptAsk, command, entry_bytes,
+};
 use crate::queued_authority::queued_authority;
 
 impl CommandCore {
@@ -29,7 +31,6 @@ impl CommandCore {
         let live = self.agent.live_state(&admitted.log_key).await;
         let running = live.as_ref().and_then(|live| live.running_turn.clone());
         let can_steer = live.as_ref().is_some_and(|live| live.capabilities.steer);
-        let is_running = running.is_some();
         let verb = match &prompt.ask {
             PromptAsk::Auto => match running {
                 Some(turn_id) if can_steer => PromptVerb::Steer {
@@ -84,7 +85,7 @@ impl CommandCore {
         };
         if matches!(verb, PromptVerb::Queue) {
             return self
-                .queue_or_start(state, admitted, &prompt, receipt, is_running)
+                .queue_or_start(state, admitted, &prompt, receipt, live.as_ref())
                 .await;
         }
         if matches!(verb, PromptVerb::Start { .. }) {
@@ -114,12 +115,13 @@ impl CommandCore {
                 request_id: prompt.request_id.clone(),
                 sender: admitted.person.clone(),
                 prompt: admitted_prompt,
-                receipt: Some(receipt),
+                origin: DeliveryOrigin::Immediate(&receipt),
                 fence: Some(admitted.fence.clone()),
             })
             .await
         {
             Delivered::Answered(ending) => ending,
+            Delivered::HandedBack(reason) => crate::command_values::unrecorded(reason),
             Delivered::PauseForAuthority => {
                 crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
             }
@@ -156,7 +158,7 @@ impl CommandCore {
 
     /// R64: an idle saved session that is not loaded is restored for the prompt; when the exact
     /// history cannot be restored the prompt is refused before it is sent.
-    async fn restore_if_unloaded(
+    pub(crate) async fn restore_if_unloaded(
         &self,
         admitted: &Admitted,
         live: Option<&AgentLiveState>,
@@ -181,7 +183,7 @@ impl CommandCore {
         admitted: &Admitted,
         prompt: &NewPrompt,
         receipt: CommandReceipt,
-        running: bool,
+        live: Option<&AgentLiveState>,
     ) -> CommandEnding {
         let waiting = match self.writer.waiting_prompts(&admitted.log_key).await {
             Ok(waiting) => waiting,
@@ -189,15 +191,19 @@ impl CommandCore {
                 return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
             }
         };
-        if waiting.is_empty() {
+        if waiting.entry_count() == 0 {
             state.pause_owed = None;
         }
-        let parked = state.pause_owed.is_some()
-            || waiting
-                .iter()
-                .any(|entry| entry.state == WaitingState::Paused);
-        let idle_now = !running && waiting.is_empty() && state.stop_fence.is_none();
+        let parked = state.pause_owed.is_some() || waiting.has_paused;
+        let idle_now = live.is_none_or(|live| live.running_turn.is_none())
+            && waiting.entry_count() == 0
+            && state.stop_fence.is_none();
         if idle_now {
+            if let Some(reason) = self.restore_if_unloaded(admitted, live).await {
+                return self
+                    .refuse(admitted, &prompt.request_id, &prompt.digest, reason)
+                    .await;
+            }
             let mut started = receipt.clone();
             if let ReceiptAction::Prompt {
                 prompt: admitted_prompt,
@@ -218,27 +224,29 @@ impl CommandCore {
                     request_id: prompt.request_id.clone(),
                     sender: admitted.person.clone(),
                     prompt: admitted_prompt,
-                    receipt: Some(started),
+                    origin: DeliveryOrigin::Immediate(&started),
                     fence: Some(admitted.fence.clone()),
                 })
                 .await
             {
                 Delivered::Answered(ending) => ending,
+                Delivered::HandedBack(reason) => crate::command_values::unrecorded(reason),
                 Delivered::PauseForAuthority => {
                     crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
                 }
             };
         }
         let waiting_bytes = waiting
+            .entries
             .iter()
             .map(|entry| entry_bytes(&entry.prompt.parts))
-            .fold(0, usize::saturating_add);
+            .fold(waiting.unreadable_bytes, usize::saturating_add);
         // A20: every session's waiting entries together stay under the Router's global cap.
         // A store that cannot say how much waits admits nothing (fails closed).
         let Ok(total_waiting_bytes) = self.writer.total_waiting_bytes().await else {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
-        if waiting.len() >= self.limits.max_waiting_entries
+        if waiting.entry_count() >= self.limits.max_waiting_entries
             || waiting_bytes.saturating_add(prompt.encoded_bytes) > self.limits.max_waiting_bytes
             || total_waiting_bytes.saturating_add(prompt.encoded_bytes)
                 > self.limits.max_waiting_bytes_global

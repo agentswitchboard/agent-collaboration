@@ -6,7 +6,7 @@
 use switchboard_session_log::{
     BodyBlobInput, BodyBlobRead, NewSessionLogEvent, PlacedUnseenPrompt, SessionLogEventContext,
     SessionLogEventPayload, SessionLogHistoryId, SessionLogKey, StoredReceipt, StoredTitle,
-    WaitingEntry,
+    WaitingEntry, WaitingPrompts,
 };
 use switchboard_session_payloads::BodyBlobId;
 
@@ -151,9 +151,14 @@ impl SessionLogWriter {
     pub async fn waiting_prompts(
         &self,
         session: &SessionLogKey,
-    ) -> Result<Vec<WaitingEntry>, SessionLogReadError> {
+    ) -> Result<WaitingPrompts, SessionLogReadError> {
         self.check_ready()?;
-        Ok(self.store.lock().await.waiting_prompts(session).await?)
+        let waiting = self.store.lock().await.waiting_prompts(session).await?;
+        if !waiting.unreadable_request_ids.is_empty() {
+            tracing::warn!(session = session.as_str(), request_ids = ?waiting.unreadable_request_ids,
+                "skipping unreadable waiting prompts");
+        }
+        Ok(waiting)
     }
 
     /// The waiting list of a history as of a saved event, folded from its receipts (R72).

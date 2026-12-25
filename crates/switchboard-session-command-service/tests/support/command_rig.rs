@@ -475,6 +475,7 @@ impl Rig {
             .waiting_prompts(&session.key)
             .await
             .expect("waiting")
+            .entries
     }
 
     pub async fn rebuilt(&self, session: &TestSession) -> Vec<WaitingEntry> {

@@ -85,10 +85,20 @@ pub struct HubPlacement {
 pub enum PlacementOutcome {
     /// The agent took the prompt and the hub placed its user message.
     Placed(HubPlacement),
+    /// Nothing was sent. A waiting prompt can be tried again.
+    NotNow(CommandRefusalCode),
     /// The agent refused before any effect.
     Refused(CommandRefusalCode),
     /// No answer came back: it may have happened (R61).
     Lost,
+}
+
+/// The observed terminal outcome of one named turn.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TurnEnding {
+    Cancelled,
+    Finished,
+    Failed,
 }
 
 /// How an interrupt ended at the agent.
@@ -96,6 +106,8 @@ pub enum PlacementOutcome {
 pub enum StopOutcome {
     /// The stop was sent for exactly the named turn.
     Sent,
+    /// This exact turn is already cancelling.
+    AlreadyStopping,
     /// The named turn had already ended; nothing was stopped.
     TurnAlreadyEnded,
     /// The agent cannot aim a stop at one turn exactly (R73).
@@ -123,6 +135,11 @@ pub enum ForkOutcome {
 
 /// The agent behind a session, as the command owner drives it.
 pub trait CommandAgentPort: Send + Sync {
+    /// The ending observed for this exact turn, if known.
+    fn turn_ending(&self, _session: &SessionLogKey, _turn: &TurnId) -> Option<TurnEnding> {
+        None
+    }
+
     /// The session's live state; `None` when no agent program could be asked.
     fn live_state<'call>(
         &'call self,

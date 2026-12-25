@@ -36,6 +36,7 @@ const ANSWER: &str = "here is the answer";
 pub(super) fn held_output_agent(
     signal: &Path,
     echo_prompt: Option<&str>,
+    record_queue: bool,
 ) -> codex_router_host::ExternalProviderLaunch {
     let update = |kind: &str, text: &str| -> Value {
         json!({"action": "send", "message": {
@@ -47,6 +48,16 @@ pub(super) fn held_output_agent(
             }},
         }})
     };
+    let prompt = || {
+        let mut step = json!({"action":"expect_request","requestName":"prompt","method":"session/prompt","params":{}});
+        if record_queue {
+            step.as_object_mut().expect("prompt step").insert(
+                "recordPath".into(),
+                json!(signal.with_file_name("prompts.jsonl")),
+            );
+        }
+        step
+    };
     let mut steps = vec![
         json!({"action": "expect_request", "requestName": "initialize", "method": "initialize", "params": {}}),
         json!({"action": "respond", "requestName": "initialize", "result": {
@@ -56,7 +67,7 @@ pub(super) fn held_output_agent(
         }}),
         json!({"action": "expect_request", "requestName": "new", "method": "session/new", "params": {}}),
         json!({"action": "respond", "requestName": "new", "result": {"sessionId": "fixture-session"}}),
-        json!({"action": "expect_request", "requestName": "prompt", "method": "session/prompt", "params": {}}),
+        prompt(),
     ];
     if let Some(echo) = echo_prompt {
         steps.push(update("user_message_chunk", echo));
@@ -66,6 +77,12 @@ pub(super) fn held_output_agent(
         update("agent_message_chunk", ANSWER),
         json!({"action": "respond", "requestName": "prompt", "result": {"stopReason": "end_turn"}}),
     ]);
+    if record_queue {
+        for _ in 0..2 {
+            steps.push(prompt());
+            steps.push(json!({"action":"respond","requestName":"prompt","result":{"stopReason":"end_turn"}}));
+        }
+    }
     let mut launch = crate::provider_fixture_launch::launch(
         "scripted-acp-agent.ts",
         vec![Value::Array(steps).to_string()],

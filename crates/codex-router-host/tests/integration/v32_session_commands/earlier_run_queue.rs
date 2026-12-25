@@ -164,3 +164,105 @@ async fn on_the_agent_that_cannot_steer() {
 async fn on_the_concurrent_prompt_agent() {
     waiting_prompts_run_in_order(FixtureAgent::Antigravity).await;
 }
+
+/// Hold the command owner's admission after the durable claim. A separate
+/// supervisor prompt takes the idle turn before the queued one can reserve it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_competing_turn_after_claim_leaves_the_prompt_first_in_line() {
+    use collaboration_contracts::ProviderConversationBackend as _;
+    use collaboration_protocol::{
+        ConversationPromptRequest, MessageDelivery, OperationId, ProviderIdentity,
+    };
+    use switchboard_harness_controller::external_provider_supervisor::AdmissionTestPause;
+    use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode};
+    use tokio::sync::oneshot;
+
+    use tokio::io::AsyncWriteExt;
+    let rig = Rig::start(FixtureAgent::HeldQueue, 1, |_| {}).await;
+    let signal = tokio::net::UnixListener::bind(rig.output_signal_path()).expect("output barrier");
+    let prompted = || {
+        std::fs::read_to_string(rig.output_signal_path().with_file_name("prompts.jsonl"))
+            .expect("frames")
+            .lines()
+            .map(|line| {
+                let frame = serde_json::from_str(line).expect("frame");
+                super::rig::prompt_text(&frame).expect("prompt").to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut held;
+    let session = rig.session(1);
+    let first = keep_waiting(&rig, &session, FIRST).await;
+    let second = keep_waiting(&rig, &session, SECOND).await;
+    let mut expected = rig.waiting(&session).await;
+    let (entered, at_reservation) = oneshot::channel();
+    let (proceed, release) = oneshot::channel();
+    *rig.supervisor
+        .test_state()
+        .admission_before_reservation_test_pause
+        .lock()
+        .expect("admission pause") = Some(AdmissionTestPause { entered, release });
+
+    {
+        let dispatch = rig.service.dispatch_waiting(&session.key);
+        tokio::pin!(dispatch);
+        tokio::select! {
+            reached = at_reservation => reached.expect("admission reached"),
+            () = &mut dispatch => panic!("dispatch ended before admission"),
+        }
+        let receipt = rig
+            .writer
+            .receipt(&session.key, first.as_str())
+            .await
+            .expect("read")
+            .expect("claim");
+        assert_eq!(receipt.state, CommandReceiptState::Claimed);
+        let owner = ProviderIdentity::try_human("mac-owner".to_owned()).expect("local owner");
+        rig.supervisor
+            .prompt(ConversationPromptRequest {
+                operation_id: OperationId::generate(),
+                input_id: None,
+                target: session.target.clone(),
+                generation: None,
+                requested_by: owner.clone(),
+                approver: owner,
+                prompt: serde_json::from_value(
+                    serde_json::json!({"kind":"humanUser","text":"competing turn"}),
+                )
+                .expect("prompt"),
+                delivery: MessageDelivery::Auto,
+            })
+            .await
+            .expect("competing prompt admitted");
+        (held, _) = signal.accept().await.expect("competing turn held");
+        proceed.send(()).expect("release admission");
+        dispatch.await;
+    }
+
+    expected.first_mut().expect("first").version += 1;
+    assert_eq!(rig.waiting(&session).await, expected);
+    assert_eq!(prompted(), ["competing turn"]);
+    let events = rig
+        .writer
+        .request_events(&session.key, first.as_str())
+        .await
+        .expect("events");
+    assert!(matches!(
+        events.last().map(|event| &event.record.payload),
+        Some(SessionLogEventPayload::Command {
+            command: CommandEvent::HandedBack {
+                queue_order: 1,
+                entry_version: 2,
+                reason: CommandRefusalCode::TurnRunning
+            }
+        })
+    ));
+    held.write_all(b"output").await.expect("end competing turn");
+    let logged = rig.until_user_item_logged(&session, &second).await;
+    assert_eq!(logged.len(), 1);
+    assert_eq!(rig.logged_user_items(&session, &first).await.len(), 1);
+    rig.until_owner_idle(&session).await;
+    assert_eq!(prompted(), ["competing turn", FIRST, SECOND]);
+    assert!(rig.waiting(&session).await.is_empty());
+    rig.shutdown().await;
+}

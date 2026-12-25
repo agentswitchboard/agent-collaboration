@@ -64,6 +64,8 @@ pub(super) enum FixtureAgent {
     /// `agy acp` does. Its first prompt's turn runs until `<receipt>.release`. It never echoes
     /// the user message back.
     Antigravity,
+    /// Record the competing prompt and both queued prompts across the output barrier.
+    HeldQueue,
     /// `scripted-acp-agent.ts` playing one prompt's turn: it holds the turn's output until the
     /// rig signals it over [`Rig::output_signal_path`], then answers and ends the turn. With
     /// `echo_prompt` it first echoes that text back as a `user_message_chunk`, as real agents
@@ -103,10 +105,19 @@ impl FixtureAgent {
                 ),
                 Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
             ),
+            Self::HeldQueue => (
+                super::agent_output::held_output_agent(
+                    &output_signal_path(Path::new(&receipt)),
+                    None,
+                    true,
+                ),
+                Arc::new(acp_provider_adapters::StandardAcpBehavior),
+            ),
             Self::HeldOutput { echo_prompt } => (
                 super::agent_output::held_output_agent(
                     &output_signal_path(Path::new(&receipt)),
                     echo_prompt,
+                    false,
                 ),
                 Arc::new(acp_provider_adapters::StandardAcpBehavior),
             ),
@@ -433,6 +444,7 @@ impl Rig {
             .waiting_prompts(&session.key)
             .await
             .expect("waiting prompts")
+            .entries
     }
 
     /// Where a [`FixtureAgent::HeldOutput`] agent waits to be told to output; the case listens
@@ -504,7 +516,7 @@ pub(super) fn user_sender(item: &Item) -> Option<&str> {
     }
 }
 
-fn prompt_text(frame: &Value) -> Option<&str> {
+pub(super) fn prompt_text(frame: &Value) -> Option<&str> {
     frame
         .pointer("/params/prompt/0/text")
         .and_then(Value::as_str)
