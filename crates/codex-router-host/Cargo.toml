@@ -114,6 +114,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 switchboard-harness-account-link = { workspace = true, features = ["test-support"] }
+jsonschema.workspace = true
 switchboard-harness-controller = { workspace = true, features = ["test-support"] }
 turmoil = { version = "=0.7.2", features = ["unstable-barriers"] }
 switchboard-harness-contracts = { workspace = true, features = ["test-support"] }

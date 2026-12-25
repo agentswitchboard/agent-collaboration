@@ -40,7 +40,7 @@ use super::seeded_session::{SeedWorkspaceBinding, seed_registered_session};
 
 #[path = "startup_link.rs"]
 mod startup_link;
-pub(super) use startup_link::enroll_mac;
+pub(super) use startup_link::{enroll_mac, enroll_mac_with_refresh};
 
 /// The seeded session's id.
 pub(super) const SEEDED_SESSION: &str = "v10-session";
@@ -96,7 +96,7 @@ pub(super) enum Exposure {
     },
 }
 
-enum StackSessions {
+pub(super) enum StackSessions {
     Saved,
     SavedAndLiveAgent,
     InteractiveOnly,
@@ -189,7 +189,7 @@ pub(super) fn message_system_fixture(
 fn observed_message_system_fixture(
     enrolled: Arc<EnrolledFixtureMac>,
     link: DialAddress,
-    clock: Arc<ManualClock>,
+    clock: Arc<dyn RuntimeClock>,
     ticket_ready: watch::Sender<bool>,
 ) -> HostMessageSystemFixture {
     HostMessageSystemFixture::new(move |_, _, _, events| {
@@ -224,6 +224,16 @@ impl V10Stack {
 
     async fn start_with_sessions(exposure: Exposure, sessions: StackSessions) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
+        let mut stack = Self::prepare_sessions(exposure, sessions, clock).await;
+        stack.start_runtime().await;
+        stack
+    }
+
+    async fn prepare_sessions(
+        exposure: Exposure,
+        sessions: StackSessions,
+        clock: Arc<ManualClock>,
+    ) -> Self {
         let central = central_with_ticket_key(clock.clone()).await;
         let root = tempfile::Builder::new()
             .prefix("v10-")
@@ -235,13 +245,10 @@ impl V10Stack {
         )
         .expect("private root");
         let (enrolled, machine) = enroll_mac(&central, root.path(), clock.clone(), None).await;
-        let mut stack =
-            Self::prepare(exposure, sessions, clock, central, root, enrolled, machine).await;
-        stack.start_runtime().await;
-        stack
+        Self::prepare(exposure, sessions, clock, central, root, enrolled, machine).await
     }
 
-    async fn prepare(
+    pub(super) async fn prepare(
         exposure: Exposure,
         sessions: StackSessions,
         clock: Arc<ManualClock>,
@@ -346,7 +353,7 @@ impl V10Stack {
     }
 
     /// Starts the Host's collaboration runtime over the stack's roots: a new Router run.
-    async fn start_runtime(&mut self) {
+    pub(super) async fn start_runtime(&mut self) {
         let (ticket_ready, ready) = watch::channel(false);
         self.ticket_ready = ready;
         let fixture = observed_message_system_fixture(
@@ -359,6 +366,41 @@ impl V10Stack {
     }
 
     async fn start_runtime_with_fixture(&mut self, fixture: HostMessageSystemFixture) {
+        self.start_configured(fixture, self.providers(), self.clock.clone())
+            .await;
+    }
+
+    pub(super) async fn prepare_saved(clock: Arc<ManualClock>) -> Self {
+        Self::prepare_sessions(Exposure::LoopbackOnly, StackSessions::Saved, clock).await
+    }
+
+    pub(super) async fn start_real_provider(
+        clock: Arc<dyn RuntimeClock>,
+        provider: codex_router_host::ExternalProviderLaunchBinding,
+    ) -> Self {
+        // Central's test authority requires a ManualClock. Align its issuance epoch with
+        // the real Host clock at setup so the live gate uses a fresh, finite ticket.
+        let mut stack = Self::prepare_saved(Arc::new(ManualClock::new(clock.utc_now()))).await;
+        let (ticket_ready, ready) = watch::channel(false);
+        stack.ticket_ready = ready;
+        let fixture = observed_message_system_fixture(
+            stack.enrolled.clone(),
+            stack.link.clone(),
+            clock.clone(),
+            ticket_ready,
+        );
+        let mut providers = stack.providers();
+        providers.push(codex_router_host::ExternalProviderStartup::Launch(provider));
+        stack.start_configured(fixture, providers, clock).await;
+        stack
+    }
+
+    async fn start_configured(
+        &mut self,
+        fixture: HostMessageSystemFixture,
+        providers: Vec<codex_router_host::ExternalProviderStartup>,
+        clock: Arc<dyn RuntimeClock>,
+    ) {
         let runtime = CollaborationRuntime::runtime_test_start_with_message_system(
             CollaborationRuntimeInputs {
                 mcp_stdio_bridge: None,
@@ -373,7 +415,7 @@ impl V10Stack {
             },
             // A Host always serves its configured providers; one that cannot start still
             // publishes its endpoint, as remote access requires.
-            self.providers(),
+            providers,
             MessageSystemTestStart {
                 router_root: self.router_root.clone(),
                 message_system: fixture,
@@ -381,7 +423,7 @@ impl V10Stack {
                 tailscale: self.tailscale.clone(),
                 session_key_custody: Some(self.session_key_custody.clone()),
             },
-            self.clock.clone(),
+            clock,
         )
         .await
         .expect("runtime");
@@ -448,6 +490,10 @@ impl V10Stack {
     /// The router root a live session's working directory sits in.
     pub(super) fn work_directory(&self) -> &Path {
         &self.router_root
+    }
+
+    pub(super) fn collaboration_directory(&self) -> &Path {
+        &self.collaboration
     }
 
     /// Stops the runtime and starts it again over the same roots.
@@ -578,3 +624,12 @@ impl V10Stack {
 
 #[path = "harness_accounts_discovery.rs"]
 mod harness_accounts_discovery;
+
+impl V10Stack {
+    pub(super) async fn owner_read_only_ticket(&self) -> String {
+        self.central
+            .read_only_ticket_for_test(OWNER, self.machine.as_str(), SESSION_WORKSPACE)
+            .await
+            .expect("read-only grant for the enrolled machine")
+    }
+}
