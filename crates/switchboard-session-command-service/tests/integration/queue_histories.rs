@@ -28,6 +28,8 @@ enum Step {
     RefusedStop,
     OutsideStop,
     ResumeBeforeOutsideEnd,
+    SendBeforeOutsideEnd,
+    SendBeforeServiceEnd,
     LateEnd,
     HandBackBehind,
     Unload,
@@ -158,7 +160,11 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
                 if !outside {
                     choices.push(Step::OutsideStop);
                     if waiting.len() >= 2 {
-                        choices.push(Step::ResumeBeforeOutsideEnd);
+                        choices.extend([
+                            Step::ResumeBeforeOutsideEnd,
+                            Step::SendBeforeOutsideEnd,
+                            Step::SendBeforeServiceEnd,
+                        ]);
                     }
                 }
             }
@@ -245,6 +251,34 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
                     }
                 ));
                 rig.agent.set_stop(StopOutcome::Sent);
+            }
+            Step::SendBeforeOutsideEnd | Step::SendBeforeServiceEnd => {
+                if step == Step::SendBeforeOutsideEnd {
+                    rig.agent.begin_external_stop();
+                } else {
+                    stop(&rig, &session).await;
+                }
+                let ended = rig
+                    .agent
+                    .end_turn()
+                    .expect("stop ended before notification");
+                let target = case.draw(gs::sampled_from(waiting));
+                let action = CommandAction::SendQueuedNow {
+                    target_request_id: target.request_id.clone(),
+                    expected_version: version(target.version),
+                };
+                assert!(matches!(
+                    issue(&rig, &session, action).await,
+                    CommandEnding::QueueChanged { .. }
+                ));
+                park(&mut pastes);
+                pastes
+                    .iter_mut()
+                    .find(|paste| paste.id == target.request_id)
+                    .expect("named paste")
+                    .status = Status::Started;
+                check_history(&rig, &session, &pastes).await;
+                rig.service.turn_ended(&session.key, &ended).await;
             }
             Step::ResumeBeforeOutsideEnd => {
                 rig.agent.begin_external_stop();
@@ -463,6 +497,8 @@ fn generated_queue_histories_keep_every_accepted_paste_until_a_saved_ending() {
         Step::RetryFault,
         Step::OutsideStop,
         Step::ResumeBeforeOutsideEnd,
+        Step::SendBeforeOutsideEnd,
+        Step::SendBeforeServiceEnd,
         Step::SecondStop,
         Step::RefusedStop,
         Step::LateEnd,

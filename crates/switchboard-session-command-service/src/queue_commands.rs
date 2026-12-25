@@ -3,8 +3,9 @@
 
 use switchboard_session_calls::{CommandEnding, QueueChange};
 use switchboard_session_log::{
-    CommandEndOutcome, CommandEvent, CommandReceipt, PromptVerb, QueueChangeKind, QueuePauseReason,
-    ReceiptAction, SessionLogKey, WaitingEntryChange, WaitingState,
+    CommandEndOutcome, CommandEvent, CommandReceipt, NewSessionLogEvent, PromptVerb,
+    QueueChangeKind, QueuePauseReason, ReceiptAction, SessionLogKey, WaitingEntry,
+    WaitingEntryChange, WaitingState,
 };
 use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha256Hex, TurnId};
 
@@ -161,6 +162,15 @@ impl CommandCore {
                 Ok(live) => live,
                 Err(refused) => return refused,
             };
+            // The stop can already be over even though its event is still in flight.
+            // Settle it before composing the named release, so a failed save
+            // leaves the pause owed and does not accept the new release.
+            if let Some(live) = &snapshot
+                && live.running_turn().is_none()
+                && let Some((turn, ending)) = &live.last_ended
+            {
+                state.settle_end(turn, *ending);
+            }
         }
         let entry = entry.clone();
         let entry_change = match change {
@@ -177,28 +187,36 @@ impl CommandCore {
                 change,
             },
         };
-        let mut events = vec![command(CommandEvent::Received { receipt })];
-        // A named release must not release its neighbours. Park them in the same
-        // save, before releasing the entry whose version we just checked.
+        let event = |change| self.writer.new_command_event(request_id, command(change));
+        let mut events = vec![event(CommandEvent::Received { receipt })];
         if change == QueueChangeKind::SendNow
             && let Some(reason) = state.pause_owed
         {
-            events.push(command(CommandEvent::QueuePaused { reason }));
+            // Stage this release alongside any accepted while the stop was
+            // settling. Only the earlier commands survive a failed transaction.
+            let mut releases = state.after_stop.clone();
+            releases.remember_release(target.as_str(), request_id);
+            events.extend(self.pause_events(request_id, reason, &waiting.entries, &releases));
+            self.writer.wait_for_recording(&admitted.log_key);
+        } else {
+            events.push(event(CommandEvent::EntryChanged {
+                target_request_id: target.clone(),
+                change: entry_change,
+            }));
         }
-        events.push(command(CommandEvent::EntryChanged {
-            target_request_id: target.clone(),
-            change: entry_change,
-        }));
-        events.push(command(CommandEvent::Ended {
+        events.push(event(CommandEvent::Ended {
             outcome: CommandEndOutcome::Done,
         }));
-        let saved = self.save(&admitted.log_key, request_id, events).await;
-        let Ok(numbers) = saved else {
+        let Ok(saved) = self
+            .writer
+            .commit_events(admitted.log_key.clone(), None, events)
+            .await
+        else {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
         state.authority_wait = None;
         self.step(CommandStep::QueueChangeFlushed);
-        let event_number = numbers.last().copied().unwrap_or_default();
+        let event_number = saved.events.last().map_or(0, |event| event.event_number);
         let answer = match change {
             QueueChangeKind::Delete => QueueChange::Deleted,
             QueueChangeKind::PullBack => QueueChange::PulledBack {
@@ -349,6 +367,35 @@ impl CommandCore {
         true
     }
 
+    /// The pause and each named release are one save. Preserve the request
+    /// that authorized each release, including an earlier one during the stop.
+    fn pause_events(
+        &self,
+        request_id: &str,
+        reason: QueuePauseReason,
+        waiting: &[WaitingEntry],
+        after_stop: &AfterStop,
+    ) -> Vec<NewSessionLogEvent> {
+        let mut events = vec![
+            self.writer
+                .new_command_event(request_id, command(CommandEvent::QueuePaused { reason })),
+        ];
+        if let AfterStop::Named(releases) = after_stop {
+            for entry in waiting {
+                if let Some(request) = releases.get(entry.request_id.as_str()) {
+                    events.push(self.writer.new_command_event(
+                        request,
+                        command(CommandEvent::EntryChanged {
+                            target_request_id: entry.request_id.clone(),
+                            change: WaitingEntryChange::Released,
+                        }),
+                    ));
+                }
+            }
+        }
+        events
+    }
+
     /// Set the obligation before awaiting either store call. Restart recovery
     /// independently parks every waiting entry before commands are served.
     /// Returns true only when the save also released a requested entry.
@@ -366,27 +413,14 @@ impl CommandCore {
         };
         let mut released = false;
         if waiting.has_queued {
-            let mut events = vec![
-                self.writer
-                    .new_command_event("", command(CommandEvent::QueuePaused { reason })),
-            ];
-            if reason == QueuePauseReason::UserInterrupt
-                && state.stop_fence.is_none()
-                && let AfterStop::Named(releases) = &state.after_stop
-            {
-                for entry in &waiting.entries {
-                    if let Some(request) = releases.get(entry.request_id.as_str()) {
-                        events.push(self.writer.new_command_event(
-                            request,
-                            command(CommandEvent::EntryChanged {
-                                target_request_id: entry.request_id.clone(),
-                                change: WaitingEntryChange::Released,
-                            }),
-                        ));
-                        released = true;
-                    }
-                }
-            }
+            let releases =
+                if reason == QueuePauseReason::UserInterrupt && state.stop_fence.is_none() {
+                    &state.after_stop
+                } else {
+                    &AfterStop::Pause
+                };
+            let events = self.pause_events("", reason, &waiting.entries, releases);
+            released = events.len() > 1;
             if self
                 .writer
                 .commit_events(log_key.clone(), None, events)
@@ -459,12 +493,13 @@ impl CommandCore {
         // Register before any read or save. A recovery between failure and
         // resumption of this task must remain visible to the single listener.
         self.writer.wait_for_recording(log_key);
-        match self.dispatch_pass(state, log_key, trigger).await {
-            Ok(()) => self.writer.clear_recording_wait(log_key),
-            Err(RecordingBlocked) => {
-                #[cfg(feature = "test-support")]
-                self.step(CommandStep::QueueRecordingFailed);
-            }
+        let outcome = self.dispatch_pass(state, log_key, trigger).await;
+        if outcome.is_ok() {
+            self.writer.clear_recording_wait(log_key);
+        }
+        #[cfg(feature = "test-support")]
+        if outcome.is_err() {
+            self.step(CommandStep::QueueRecordingFailed);
         }
     }
 

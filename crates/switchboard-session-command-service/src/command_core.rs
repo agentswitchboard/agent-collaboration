@@ -89,7 +89,7 @@ pub struct CommandServiceParts {
 
 /// Explicit releases accepted while a stop is settling. Each named release
 /// keeps the command that caused it for the atomic pause and release.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) enum AfterStop {
     #[default]
     Pause,

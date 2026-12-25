@@ -216,22 +216,17 @@ async fn lagged_dispatch_observes_an_outside_stop_before_starting_anything() {
     assert_eq!(rig.waiting(&session).await, paused);
 }
 
-async fn release_before_late_end(named: bool) {
+#[tokio::test]
+async fn resume_before_late_outside_end_keeps_the_queue_running() {
     let rig = Rig::open().await;
     let (session, ids) = waiting_pastes(&rig, 2).await;
     rig.agent.begin_external_stop();
     let ended = rig.agent.end_turn().expect("outside stop");
-    let release = if named {
-        send_now(&ids, 1)
-    } else {
-        CommandAction::ResumeQueue
-    };
     assert!(matches!(
-        issue(&rig, &session, release).await,
+        issue(&rig, &session, CommandAction::ResumeQueue).await,
         CommandEnding::QueueChanged { .. }
     ));
-    let started = if named { ids.last() } else { ids.first() }.expect("target");
-    assert_eq!(rig.agent.prompt_calls_for(started), 1);
+    assert_eq!(rig.agent.prompt_calls_for(ids.first().expect("first")), 1);
     let before = rig.waiting(&session).await;
     assert_eq!(before.len(), 1);
     rig.service.turn_ended(&session.key, &ended).await;
@@ -240,14 +235,78 @@ async fn release_before_late_end(named: bool) {
     assert!(ids.iter().all(|id| rig.agent.prompt_calls_for(id) == 1));
 }
 
-#[tokio::test]
-async fn resume_before_late_outside_end_keeps_the_queue_running() {
-    release_before_late_end(false).await;
+async fn send_now_before_end_notification(outside: bool) {
+    let rig = Rig::open().await;
+    let (session, ids) = waiting_pastes(&rig, 2).await;
+    if outside {
+        rig.agent.begin_external_stop();
+    } else {
+        stop(&rig, &session).await;
+    }
+    let ended = rig.agent.end_turn().expect("stopped before notification");
+
+    assert!(matches!(
+        issue(&rig, &session, send_now(&ids, 1)).await,
+        CommandEnding::QueueChanged { .. }
+    ));
+    let second = ids.last().expect("second");
+    assert_eq!(rig.agent.prompt_calls_for(second), 1);
+    let before = rig.waiting(&session).await;
+    rig.service.turn_ended(&session.key, &ended).await;
+    assert_eq!(rig.waiting(&session).await, before);
+    rig.end_turn(&session).await;
+    check_pastes(&rig, &session, &ids, Some(second)).await;
+    assert_eq!(rig.waiting(&session).await, before);
+
+    assert!(matches!(
+        issue(&rig, &session, CommandAction::ResumeQueue).await,
+        CommandEnding::QueueChanged { .. }
+    ));
+    let first = ids.first().expect("first");
+    assert_eq!(
+        rig.agent.prompt_for(first).expect("resumed").text,
+        two_kib_body(0)
+    );
+    assert!(ids.iter().all(|id| rig.agent.prompt_calls_for(id) == 1));
+    assert!(rig.waiting(&session).await.is_empty());
 }
 
 #[tokio::test]
-async fn send_now_before_late_outside_end_keeps_the_queue_running() {
-    release_before_late_end(true).await;
+async fn send_now_before_late_outside_end_parks_the_first_until_resume() {
+    send_now_before_end_notification(true).await;
+}
+
+#[tokio::test]
+async fn send_now_before_late_service_end_parks_the_first_until_resume() {
+    send_now_before_end_notification(false).await;
+}
+
+#[tokio::test]
+async fn send_now_before_late_end_cannot_start_if_the_pause_save_fails() {
+    use super::super::{FAIL_PAUSE, REPAIR_PAUSE, alter_log};
+    let rig = Rig::open().await;
+    let (session, ids) = waiting_pastes(&rig, 2).await;
+    rig.agent.begin_external_stop();
+    rig.agent.end_turn().expect("outside stop");
+    let before = rig.waiting(&session).await;
+    alter_log(&rig, FAIL_PAUSE).await;
+    let answer = issue(&rig, &session, send_now(&ids, 1)).await;
+    assert!(ids.iter().all(|id| rig.agent.prompt_calls_for(id) == 0));
+    assert!(
+        matches!(
+            answer,
+            CommandEnding::Refused {
+                reason: Code::RecordingBehind,
+                event_number: None,
+                ..
+            }
+        ),
+        "{answer:?}"
+    );
+    assert_eq!(rig.waiting(&session).await, before);
+    alter_log(&rig, REPAIR_PAUSE).await;
+    rig.service.dispatch_waiting(&session.key).await;
+    check_pastes(&rig, &session, &ids, None).await;
 }
 
 #[tokio::test]
