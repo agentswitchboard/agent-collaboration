@@ -1,230 +1,259 @@
-//! Connection/generation-scoped permission correlation without responder exclusivity claims.
-use crate::AcpSchemaCatalog;
-use collaboration_protocol::CodexGeneration;
+//! Translate validated Codex callbacks directly into custody offers and exact native replies.
+use crate::NativeAnswerTable;
+use approval_request_protocol::{
+    ApprovalOffer, DESCRIPTION_MAX_CHARACTERS, Description, Label, OfferedOption, OfferedOptionId,
+    OfferedOptions, OptionEffect, OptionLifetime, SUBJECT_MAX_CHARACTERS, Subject,
+    TITLE_MAX_CHARACTERS, Title, TransientOptionStorage,
+};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
-#[derive(Debug, thiserror::Error)]
-pub enum PermissionTranslationError {
-    #[error("unsupported or malformed native permission request")]
-    InvalidRequest,
-    #[error("no representable native permission options")]
-    NoOptions,
-    #[error("permission response belongs to a retired generation")]
-    RetiredGeneration,
-    #[error("permission schema unavailable")]
-    Schema,
-}
-pub struct PendingPermission {
-    generation: CodexGeneration,
-    native_id: Value,
-    acp_id: String,
-    options: BTreeMap<String, &'static str>,
-    request: Value,
-    response: NativePermissionResponse,
-}
+type Translation = Result<NativeAnswerTable, &'static str>;
+const UNSUPPORTED: &str = "Approval request cannot be represented exactly";
 
-enum NativePermissionResponse {
-    Decision,
-    Permissions { requested: Value },
-}
-pub struct PermissionReply {
-    /// Sending this proves only submission; native callback resolution is first-response-wins.
-    pub native_response: Value,
-    pub invalid_selection: bool,
-}
-impl PendingPermission {
-    pub fn translate(
-        catalog: &mut AcpSchemaCatalog,
-        generation: CodexGeneration,
-        acp_id: String,
-        native: &Value,
-    ) -> Result<Self, PermissionTranslationError> {
-        let method = native
-            .get("method")
-            .and_then(Value::as_str)
-            .ok_or(PermissionTranslationError::InvalidRequest)?;
-        let (kind, title, response) = match method {
-            "item/commandExecution/requestApproval" => (
-                "execute",
-                "Execute command",
-                NativePermissionResponse::Decision,
-            ),
-            "item/fileChange/requestApproval" => (
-                "edit",
-                "Apply file changes",
-                NativePermissionResponse::Decision,
-            ),
-            "item/permissions/requestApproval" => (
-                "other",
-                "Grant additional permissions",
-                NativePermissionResponse::Permissions {
-                    requested: native
-                        .pointer("/params/permissions")
-                        .filter(|value| value.is_object())
-                        .ok_or(PermissionTranslationError::InvalidRequest)?
-                        .clone(),
-                },
-            ),
-            _ => return Err(PermissionTranslationError::InvalidRequest),
-        };
-        let native_id = native
-            .get("id")
-            .filter(|id| id.is_string() || id.as_i64().is_some())
-            .ok_or(PermissionTranslationError::InvalidRequest)?
-            .clone();
-        let params = native
-            .get("params")
-            .ok_or(PermissionTranslationError::InvalidRequest)?;
-        let session_id = params
-            .get("threadId")
-            .and_then(Value::as_str)
-            .ok_or(PermissionTranslationError::InvalidRequest)?;
-        let item_id = params
-            .get("itemId")
-            .and_then(Value::as_str)
-            .ok_or(PermissionTranslationError::InvalidRequest)?;
-        let defaults = vec![json!("accept"), json!("acceptForSession"), json!("decline")];
-        let decisions = match params.get("availableDecisions") {
-            None | Some(Value::Null) => &defaults,
-            Some(Value::Array(decisions)) => decisions,
-            _ => return Err(PermissionTranslationError::InvalidRequest),
-        };
-        let mut options = BTreeMap::new();
-        let mut offered = Vec::new();
-        for decision in decisions {
-            let mapping = match decision.as_str() {
-                Some("accept") => Some((
-                    "native-accept",
-                    "accept",
-                    "allow_once",
-                    "Allow this operation once",
-                )),
-                Some("acceptForSession") => Some((
-                    "native-accept-session",
-                    "acceptForSession",
-                    "allow_always",
-                    "Remember for this Codex session only",
-                )),
-                Some("decline") => Some((
-                    "native-decline",
-                    "decline",
-                    "reject_once",
-                    "Deny this operation",
-                )),
-                _ => None,
-            };
-            if let Some((id, native, kind, name)) = mapping
-                && options.insert(id.to_owned(), native).is_none()
-            {
-                offered.push(json!({"optionId":id,"kind":kind,"name":name}));
-            }
+pub(crate) fn translate(method: &str, params: &Value) -> Translation {
+    match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            operation(method, params)
         }
-        if offered.is_empty() {
-            return Err(PermissionTranslationError::NoOptions);
-        }
-        let mut context = Vec::new();
-        for (field, label) in [
-            ("command", "Command"),
-            ("cwd", "Working directory"),
-            ("reason", "Reason"),
-            ("grantRoot", "Requested write root"),
-        ] {
-            if let Some(value) = params.get(field).and_then(Value::as_str) {
-                context.push(format!("{label}: {value}"));
-            }
-        }
-        if method == "item/permissions/requestApproval" {
-            let requested = params
-                .get("permissions")
-                .ok_or(PermissionTranslationError::InvalidRequest)?;
-            let readable = serde_json::to_string_pretty(requested)
-                .map_err(|_| PermissionTranslationError::InvalidRequest)?;
-            context.push(format!("Requested permissions:\n{readable}"));
-        }
-        let content = if context.is_empty() {
-            Vec::new()
-        } else {
-            vec![json!({"type":"content","content":{"type":"text","text":context.join("\n")}})]
-        };
-        let request_params = json!({"sessionId":session_id,"toolCall":{"toolCallId":item_id,"kind":kind,"title":title,"status":"pending","content":content},"options":offered});
-        if !catalog
-            .validate("RequestPermissionRequest", &request_params)
-            .map_err(|_| PermissionTranslationError::Schema)?
+        "item/permissions/requestApproval" => permissions(params),
+        "item/tool/requestUserInput" => crate::question_translation::questions(params)
+            .ok_or("Question cannot be represented exactly"),
+        "mcpServer/elicitation/request"
+            if params.get("mode").and_then(Value::as_str) == Some("form") =>
         {
-            return Err(PermissionTranslationError::Schema);
-        }
-        let request = json!({"jsonrpc":"2.0","id":acp_id,"method":"session/request_permission","params":request_params});
-        Ok(Self {
-            generation,
-            native_id,
-            acp_id,
-            options,
-            request,
-            response,
-        })
-    }
-    #[must_use]
-    pub fn request(&self) -> &Value {
-        &self.request
-    }
-    /// Consumption prevents duplicate responses from changing the chosen native response.
-    pub fn resolve(
-        self,
-        catalog: &mut AcpSchemaCatalog,
-        generation: &CodexGeneration,
-        response: &Value,
-    ) -> Result<PermissionReply, PermissionTranslationError> {
-        if self.generation != *generation {
-            return Err(PermissionTranslationError::RetiredGeneration);
-        }
-        let valid_envelope = response.get("jsonrpc") == Some(&json!("2.0"))
-            && response.get("id") == Some(&json!(self.acp_id))
-            && response.get("error").is_none();
-        let result = response.get("result").unwrap_or(&Value::Null);
-        let valid = valid_envelope
-            && catalog
-                .validate("RequestPermissionResponse", result)
-                .map_err(|_| PermissionTranslationError::Schema)?;
-        let outcome = result.get("outcome");
-        let decision = if valid {
-            match outcome
-                .and_then(|outcome| outcome.get("outcome"))
+            match params
+                .pointer("/_meta/codex_approval_kind")
                 .and_then(Value::as_str)
             {
-                Some("cancelled") => Some("cancel"),
-                Some("selected") => outcome
-                    .and_then(|outcome| outcome.get("optionId"))
-                    .and_then(Value::as_str)
-                    .and_then(|id| self.options.get(id).copied()),
-                _ => None,
+                Some("mcp_tool_call") => tool(params),
+                None => crate::question_translation::form(params)
+                    .ok_or("Form cannot be represented exactly"),
+                _ => Err(UNSUPPORTED),
             }
-        } else {
-            None
-        };
-        let native_result = match self.response {
-            NativePermissionResponse::Decision => {
-                json!({"decision":decision.unwrap_or("cancel")})
-            }
-            NativePermissionResponse::Permissions { requested } => match decision {
-                Some("accept") => json!({"permissions":requested,"scope":"turn"}),
-                Some("acceptForSession") => json!({"permissions":requested,"scope":"session"}),
-                _ => json!({"permissions":{},"scope":"turn"}),
-            },
-        };
-        Ok(PermissionReply {
-            native_response: json!({"id":self.native_id,"result":native_result}),
-            invalid_selection: decision.is_none(),
+        }
+        _ => Err(UNSUPPORTED),
+    }
+}
+
+pub(crate) fn clip(text: String, maximum: usize) -> String {
+    if text.chars().nth(maximum).is_none() {
+        return text;
+    }
+    let mut kept: String = text.chars().take(maximum.saturating_sub(1)).collect();
+    kept.push('…');
+    kept
+}
+
+fn details(params: &Value, fields: &[(&str, &str)]) -> String {
+    fields
+        .iter()
+        .filter_map(|(key, label)| {
+            let value = params.get(*key).filter(|v| !v.is_null())?;
+            let text = match value {
+                Value::String(text) => text.clone(),
+                _ => serde_json::to_string_pretty(value).ok()?,
+            };
+            Some(format!("{label}: {text}"))
         })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+struct Choice {
+    label: &'static str,
+    lifetime: OptionLifetime,
+    response: Value,
+    effect: OptionEffect,
+}
+
+impl Choice {
+    fn once(response: Value) -> Self {
+        Self {
+            label: "Allow once",
+            lifetime: OptionLifetime::ThisRequest {},
+            response,
+            effect: OptionEffect::Allow,
+        }
     }
-    #[must_use]
-    pub fn cancel(self) -> Value {
-        let result = match self.response {
-            NativePermissionResponse::Decision => json!({"decision":"cancel"}),
-            NativePermissionResponse::Permissions { .. } => {
-                json!({"permissions":{},"scope":"turn"})
-            }
+    fn session(response: Value) -> Self {
+        Self {
+            label: "Allow for this Codex session",
+            lifetime: OptionLifetime::ThisSession {
+                kept: TransientOptionStorage::AgentMemory,
+            },
+            response,
+            effect: OptionEffect::Allow,
+        }
+    }
+    fn decline(response: Value) -> Self {
+        Self {
+            label: "Deny",
+            lifetime: OptionLifetime::ThisRequest {},
+            response,
+            effect: OptionEffect::Decline,
+        }
+    }
+}
+
+fn approval(
+    title: String,
+    description: String,
+    subject: String,
+    choices: Vec<Choice>,
+) -> Translation {
+    let mut options = Vec::new();
+    let mut responses = Vec::new();
+    for choice in choices {
+        let ordinal = u8::try_from(options.len() + 1).map_err(|_| UNSUPPORTED)?;
+        options.push(OfferedOption {
+            id: OfferedOptionId::new(ordinal).map_err(|_| UNSUPPORTED)?,
+            label: Label::new(choice.label).map_err(|_| UNSUPPORTED)?,
+            effect: choice.effect,
+            lasts: choice.lifetime,
+        });
+        responses.push(choice.response);
+    }
+    let offer = ApprovalOffer {
+        title: Title::new(clip(title, TITLE_MAX_CHARACTERS)).map_err(|_| UNSUPPORTED)?,
+        description: (!description.is_empty())
+            .then(|| Description::new(clip(description, DESCRIPTION_MAX_CHARACTERS)))
+            .transpose()
+            .map_err(|_| UNSUPPORTED)?,
+        subject: Some(
+            Subject::new(clip(subject, SUBJECT_MAX_CHARACTERS)).map_err(|_| UNSUPPORTED)?,
+        ),
+        options: OfferedOptions::new(options).map_err(|_| UNSUPPORTED)?,
+    };
+    NativeAnswerTable::approval(offer, responses).ok_or(UNSUPPORTED)
+}
+
+fn operation(method: &str, params: &Value) -> Translation {
+    let kind = params.get("kind").and_then(Value::as_str);
+    if kind == Some("humanCommand") {
+        return Err("A human decision is required");
+    }
+    let title = if method == "item/fileChange/requestApproval" {
+        "Apply file changes"
+    } else if kind == Some("writeStdin") {
+        "Write to command input"
+    } else {
+        "Execute command"
+    };
+    let subject = params
+        .get("command")
+        .or_else(|| params.get("grantRoot"))
+        .and_then(Value::as_str)
+        .unwrap_or(title);
+    let description = details(
+        params,
+        &[
+            ("command", "Command"),
+            ("cwd", "Working directory"),
+            ("grantRoot", "Requested write root"),
+            ("networkApprovalContext", "Network request"),
+            ("additionalPermissions", "Additional permissions"),
+            ("environmentId", "Environment"),
+            ("reason", "Reason"),
+        ],
+    );
+    let defaults = [json!("accept"), json!("acceptForSession"), json!("decline")];
+    let decisions = match params.get("availableDecisions") {
+        None | Some(Value::Null) => defaults.as_slice(),
+        Some(Value::Array(items)) => items.as_slice(),
+        _ => return Err(UNSUPPORTED),
+    };
+    if !decisions.iter().any(|d| d == "accept") {
+        return Err("Codex did not offer one-time approval");
+    }
+    let mut choices = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for name in decisions
+        .iter()
+        .filter_map(Value::as_str)
+        .chain(["decline"])
+    {
+        if !seen.insert(name) {
+            continue;
+        }
+        // Never turn an agent decision into a permanent policy change or turn cancellation.
+        let choice = match name {
+            "accept" => Choice::once(json!({"decision":"accept"})),
+            "acceptForSession" => Choice::session(json!({"decision":"acceptForSession"})),
+            "decline" => Choice::decline(json!({"decision":"decline"})),
+            _ => continue,
         };
-        json!({"id":self.native_id,"result":result})
+        choices.push(choice);
     }
+    approval(title.into(), description, subject.into(), choices)
+}
+
+fn permissions(params: &Value) -> Translation {
+    let requested = params
+        .get("permissions")
+        .filter(|p| p.is_object())
+        .ok_or(UNSUPPORTED)?;
+    let description = details(
+        params,
+        &[
+            ("permissions", "Requested permissions"),
+            ("cwd", "Working directory"),
+            ("environmentId", "Environment"),
+            ("reason", "Reason"),
+        ],
+    );
+    approval(
+        "Grant additional permissions".into(),
+        description,
+        requested.to_string(),
+        vec![
+            Choice {
+                label: "Allow for this turn",
+                lifetime: OptionLifetime::ThisTurn {
+                    kept: TransientOptionStorage::AgentMemory,
+                },
+                effect: OptionEffect::Allow,
+                response: json!({"permissions":requested,"scope":"turn"}),
+            },
+            Choice::session(json!({"permissions":requested,"scope":"session"})),
+            Choice::decline(json!({"permissions":{},"scope":"turn"})),
+        ],
+    )
+}
+
+fn tool(params: &Value) -> Translation {
+    let server = params
+        .get("serverName")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or(UNSUPPORTED)?;
+    let name = params
+        .pointer("/_meta/tool_name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or(UNSUPPORTED)?;
+    let mut choices = vec![Choice::once(json!({"action":"accept"}))];
+    let session = match params.pointer("/_meta/persist") {
+        Some(Value::String(value)) => value == "session",
+        Some(Value::Array(values)) => values.iter().any(|v| v == "session"),
+        _ => false,
+    };
+    if session {
+        choices.push(Choice::session(
+            json!({"action":"accept","_meta":{"persist":"session"}}),
+        ));
+    }
+    choices.push(Choice::decline(json!({"action":"decline"})));
+    let mut description = details(
+        params,
+        &[("message", "Request"), ("environmentId", "Environment")],
+    );
+    if let Some(args) = params.pointer("/_meta/tool_params") {
+        description.push_str(&format!("\nArguments: {args}"));
+    }
+    approval(
+        format!("Run {server}/{name}"),
+        description,
+        format!("{server}/{name}"),
+        choices,
+    )
 }

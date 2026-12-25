@@ -1,11 +1,11 @@
 //! A registered Codex holder uses the existing Central approval wire end to end.
 use super::fixture::JoinedApprovalStack;
 use approval_request_protocol::{
-    Answer, ApprovalDecideReply, ApprovalOffer, ApprovalReadReply, Label, OfferedOption,
-    OfferedOptionId, OfferedOptions, OptionEffect, OptionLifetime, Title,
+    Answer, ApprovalDecideReply, ApprovalOffer, ApprovalReadReply, Description, Label,
+    OfferedOption, OfferedOptionId, OfferedOptions, OptionEffect, OptionLifetime, Subject, Title,
 };
 use central_person_link_client::approvals::ApprovalDecisionOutcome;
-use codex_acp_adapter::{CodexAdmission, CodexApprovals, NativeAnswerTable};
+use codex_acp_adapter::{CodexAdmission, CodexApprovals};
 use serde_json::json;
 
 #[tokio::test]
@@ -25,9 +25,9 @@ async fn codex_session_offer_and_exact_reply_cross_the_joined_stack() {
     let mut reader = registry.accept_turn(&generation, thread, turn).unwrap();
     let allow = OfferedOptionId::new(1).unwrap();
     let offer = ApprovalOffer {
-        title: Title::new("Run check").unwrap(),
-        description: None,
-        subject: None,
+        title: Title::new("Execute command").unwrap(),
+        description: Some(Description::new("Command: echo ok").unwrap()),
+        subject: Some(Subject::new("echo ok").unwrap()),
         options: OfferedOptions::new(vec![
             OfferedOption {
                 id: allow.clone(),
@@ -45,16 +45,9 @@ async fn codex_session_offer_and_exact_reply_cross_the_joined_stack() {
         .unwrap(),
     };
     let callback = json!({"method":"item/commandExecution/requestApproval","id":71,
-        "params":{"threadId":thread,"turnId":turn,"itemId":"cmd-1","command":"echo ok"}});
-    let answers = || {
-        NativeAnswerTable::approval(
-            offer.clone(),
-            vec![json!({"decision":"accept"}), json!({"decision":"decline"})],
-        )
-        .unwrap()
-    };
+        "params":{"threadId":thread,"turnId":turn,"itemId":"cmd-1","command":"echo ok","availableDecisions":["accept","cancel"]}});
     assert!(matches!(
-        reader.admit(&callback, answers()),
+        reader.admit(&callback),
         CodexAdmission::Waiting(_)
     ));
     let mut person = stack.signin.client();
@@ -82,7 +75,7 @@ async fn codex_session_offer_and_exact_reply_cross_the_joined_stack() {
     ));
     let reply = reader.next_reply().await.unwrap();
     assert_eq!(reply.id, json!(71));
-    assert_eq!(reply.result, json!({"decision":"accept"}));
+    assert_eq!(reply.result, Ok(json!({"decision":"accept"})));
     JoinedApprovalStack::wait_approval_received_by_holder(&mut person, &id).await;
     drop(reader);
 
@@ -92,12 +85,12 @@ async fn codex_session_offer_and_exact_reply_cross_the_joined_stack() {
     let mut callback = callback;
     callback["params"]["threadId"] = json!(unknown);
     assert!(matches!(
-        unregistered.admit(&callback, answers()),
+        unregistered.admit(&callback),
         CodexAdmission::Waiting(_)
     ));
     let refused = unregistered.next_reply().await.unwrap();
     assert_eq!(refused.id, json!(71));
-    assert_eq!(refused.result, json!({"decision":"decline"}));
+    assert_eq!(refused.result, Err("Approval session is not registered"));
     drop(unregistered);
     drop(person);
     stack.close().await;

@@ -2,7 +2,8 @@
 //! Custody can submit synchronously during either operation using only its reply slots.
 mod reply_slots;
 use collaboration_protocol::{CodexGeneration, EndpointRef, SessionRef, UuidIdentity};
-pub use reply_slots::{CodexApprovalHarness, NativeAnswerTable, NativeReply};
+pub(crate) use reply_slots::NativeAnswerTable;
+pub use reply_slots::{CodexApprovalHarness, NativeReply};
 use reply_slots::{ReplySlot, RequestId};
 use router_clock::RuntimeClock;
 use serde_json::{Value, json};
@@ -91,6 +92,7 @@ pub struct CodexApprovals(Arc<Registry>);
 
 #[derive(Default)]
 struct Registry {
+    generation: AtomicU64,
     attachment: OnceLock<(EndpointRef, CodexApprovalAttachment)>,
     readers: Mutex<HashMap<TurnKey, Reader>>,
 }
@@ -106,6 +108,17 @@ enum Reader {
 }
 
 impl CodexApprovals {
+    /// Called as the generation gate opens. A stale connection must not resurrect a marker.
+    pub fn generation_started(&self, generation: &CodexGeneration) {
+        let mut readers = self.readers();
+        let current = u64::from(generation.generation);
+        self.0.generation.fetch_max(current, Ordering::Relaxed);
+        readers.retain(|key, reader| {
+            !matches!(reader, Reader::Orphaned)
+                || (key.epoch == generation.service_epoch && key.generation >= current)
+        });
+    }
+
     pub fn attach(
         &self,
         endpoint: EndpointRef,
@@ -207,7 +220,7 @@ impl CodexApprovals {
     pub(crate) fn finish_drain(&self, key: &TurnKey, lost: bool) {
         let mut readers = self.readers();
         if matches!(readers.get(key), Some(Reader::Draining)) {
-            if lost {
+            if lost && key.generation >= self.0.generation.load(Ordering::Relaxed) {
                 readers.insert(key.clone(), Reader::Orphaned);
             } else {
                 readers.remove(key);
@@ -235,20 +248,19 @@ pub struct CodexTurn {
 pub enum CodexAdmission {
     Waiting(WaitingRequestId),
     Replay(WaitingRequestId),
-    Denied(Value),
+    Denied(&'static str),
     Unrelated,
 }
 
-pub(crate) fn denial(method: &str) -> Option<Value> {
-    match method {
-        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-            Some(json!({"decision":"decline"}))
-        }
-        "item/permissions/requestApproval" => Some(json!({"permissions":{},"scope":"turn"})),
-        "item/tool/requestUserInput" => Some(json!({"answers":{}})),
-        "mcpServer/elicitation/request" => Some(json!({"action":"decline"})),
-        _ => None,
-    }
+pub(crate) fn managed_method(method: &str) -> bool {
+    matches!(
+        method,
+        "item/commandExecution/requestApproval"
+            | "item/fileChange/requestApproval"
+            | "item/permissions/requestApproval"
+            | "item/tool/requestUserInput"
+            | "mcpServer/elicitation/request"
+    )
 }
 
 struct NativeRequest<'a> {
@@ -258,20 +270,22 @@ struct NativeRequest<'a> {
     turn: &'a str,
     raw_id: &'a Value,
     id: RequestId,
-    denial: Value,
 }
 
 impl<'a> NativeRequest<'a> {
     fn parse(callback: &'a Value) -> Option<Self> {
         let method = callback.get("method")?.as_str()?;
         let params = callback.get("params")?;
+        if !managed_method(method) {
+            return None;
+        }
         let raw_id = callback.get("id")?;
         Some(Self {
             method,
             params,
             raw_id,
             id: RequestId::parse(raw_id)?,
-            denial: denial(method)?,
+
             thread: params.get("threadId")?.as_str()?,
             turn: params.get("turnId")?.as_str()?,
         })
@@ -287,7 +301,7 @@ impl<'a> NativeRequest<'a> {
         if *digest == self.digest() {
             CodexAdmission::Replay(wait.clone())
         } else {
-            self.deny("requestContentsDiffer")
+            self.deny("Codex request content changed")
         }
     }
 
@@ -297,7 +311,7 @@ impl<'a> NativeRequest<'a> {
             reason,
             false,
         );
-        CodexAdmission::Denied(self.denial.clone())
+        CodexAdmission::Denied(reason)
     }
 }
 
@@ -307,7 +321,7 @@ impl CodexTurn {
     }
 
     #[must_use]
-    pub fn admit(&mut self, callback: &Value, table: NativeAnswerTable) -> CodexAdmission {
+    pub fn admit(&mut self, callback: &Value) -> CodexAdmission {
         let Some(request) = NativeRequest::parse(callback) else {
             return CodexAdmission::Unrelated;
         };
@@ -316,24 +330,29 @@ impl CodexTurn {
         }
         let mut order = self.registry.readers();
         let Some(Reader::Live { run, seen }) = order.get_mut(&self.key) else {
-            return request.deny("turnStopped");
+            return request.deny("Approval turn has stopped");
         };
         if *run != self.run {
-            return request.deny("turnStopped");
+            return request.deny("Approval turn has stopped");
         }
-        let Some(bound) = &self.bound else {
-            return request.deny("unboundTurn");
-        };
+
         if let Some(previous) = seen.get(&request.id) {
             return request.replay(previous);
         }
+        let table = match crate::permission_translation::translate(request.method, request.params) {
+            Ok(table) => table,
+            Err(reason) => return request.deny(reason),
+        };
+        let Some(bound) = &self.bound else {
+            return request.deny("Approval turn is not bound");
+        };
         let bridge = &bound.attachment;
         let Some(nonce) = bridge.nonce() else {
-            return request.deny("invalidApprovalNonce");
+            return request.deny("Approval request identity unavailable");
         };
         let digest = request.digest();
         let NativeRequest {
-            id, params, denial, ..
+            id, params, method, ..
         } = request;
         let values = &bridge.harness.values;
         let ask = match params
@@ -353,13 +372,71 @@ impl CodexTurn {
                 id,
                 digest,
                 encode: table.encode,
-                denial,
+                log: crate::NativeRefusalLog::from_callback(method, params),
                 sender: self.sender.clone(),
                 revoked: false,
             },
         );
         bridge.custody.admit_ask(ask);
         CodexAdmission::Waiting(wait)
+    }
+
+    /// Both writers use this path. Resolution never creates a new ask or an outgoing response.
+    pub fn handle_callback(&mut self, message: &Value) -> Option<NativeReply> {
+        if message.pointer("/params/threadId").and_then(Value::as_str)
+            != Some(self.key.thread.as_str())
+        {
+            return None;
+        }
+        if message.get("method").and_then(Value::as_str) == Some("serverRequest/resolved") {
+            if let Some(id) = message.pointer("/params/requestId") {
+                self.resolved(id);
+            }
+            return None;
+        }
+        let id = message.get("id").filter(|id| !id.is_null())?;
+        let method = message.get("method")?.as_str()?;
+        let params = message.get("params")?;
+        if !managed_method(method) || params.get("turnId").is_none_or(Value::is_null) {
+            let reason = if managed_method(method) {
+                "Approval request has no turn"
+            } else {
+                "Unsupported Codex request"
+            };
+            crate::NativeRefusalLog::from_callback(method, params)
+                .warn_before_reply(id, reason, false);
+            return Some(NativeReply {
+                id: id.clone(),
+                result: Err(reason),
+            });
+        }
+        match self.admit(message) {
+            CodexAdmission::Denied(reason) => Some(NativeReply {
+                id: id.clone(),
+                result: Err(reason),
+            }),
+            CodexAdmission::Waiting(_) | CodexAdmission::Replay(_) | CodexAdmission::Unrelated => {
+                None
+            }
+        }
+    }
+
+    pub async fn flush_replies(
+        &mut self,
+        connection: &mut codex_native_integration::NativeProtocolConnection,
+    ) -> Result<(), codex_native_integration::NativeConnectionError> {
+        while let Some(reply) = self.try_reply() {
+            reply.write(connection).await?;
+        }
+        Ok(())
+    }
+
+    pub fn try_reply(&mut self) -> Option<NativeReply> {
+        self.replies.try_recv().ok()
+    }
+
+    pub fn completed(&mut self) {
+        self.finish(MacWaitCause::AgentAskWithdrawn);
     }
 
     pub fn resolved(&self, id: &Value) {
@@ -407,7 +484,9 @@ impl CodexTurn {
             }
             (bridge.retire)(&bound.session, &self.key.thread, self.run);
         }
-        if cause == MacWaitCause::AgentConnectionLost {
+        if cause == MacWaitCause::AgentConnectionLost
+            && self.key.generation >= self.registry.0.generation.load(Ordering::Relaxed)
+        {
             readers.insert(self.key.clone(), Reader::Orphaned);
         } else {
             readers.remove(&self.key);

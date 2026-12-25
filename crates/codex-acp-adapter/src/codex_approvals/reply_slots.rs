@@ -39,10 +39,52 @@ impl RequestId {
 
 pub struct NativeReply {
     pub id: Value,
-    pub result: Value,
+    pub result: Result<Value, &'static str>,
 }
 
-/// Only a decided, matching answer may replace the request's native denial.
+impl NativeReply {
+    pub async fn write(
+        self,
+        connection: &mut codex_native_integration::NativeProtocolConnection,
+    ) -> Result<(), codex_native_integration::NativeConnectionError> {
+        match self.result {
+            Ok(value) => connection.submit_callback_response(self.id, value).await,
+            Err(message) => connection.submit_callback_error(self.id, message).await,
+        }
+    }
+}
+
+fn unanswered(reply: &ReplyKind) -> &'static str {
+    use switchboard_approval_ports::LocalApprovalRefusal as Refusal;
+    match reply {
+        ReplyKind::LocalRefusal(reason) => match reason {
+            Refusal::UnregisteredSessionBinding => "Approval session binding is unavailable",
+            Refusal::UnknownCentralSession => "Approval session is not registered",
+            Refusal::WaitStopped(_) => "Approval wait stopped",
+            Refusal::RaiseRefused(_) => "Central refused the approval request",
+            Refusal::NoRoom => "Approval holder has no room",
+        },
+        ReplyKind::CentralEnding(
+            ProviderAskEnding::ProviderApproval {
+                ending: HolderEnding::TimedOut {},
+            }
+            | ProviderAskEnding::ProviderQuestion {
+                ending: HolderEnding::TimedOut {},
+            },
+        ) => "Approval request timed out",
+        ReplyKind::CentralEnding(
+            ProviderAskEnding::ProviderApproval {
+                ending: HolderEnding::Cancelled { .. },
+            }
+            | ProviderAskEnding::ProviderQuestion {
+                ending: HolderEnding::Cancelled { .. },
+            },
+        ) => "Approval request ended without an answer",
+        ReplyKind::CentralEnding(_) => "Approval answer does not match the request",
+    }
+}
+
+/// Only an answer matching this offer can produce a successful native response.
 pub struct NativeAnswerTable {
     pub(super) offer: ProviderAskOffer,
     pub(super) encode: AnswerEncoder,
@@ -101,7 +143,7 @@ pub(super) struct ReplySlot {
     pub id: RequestId,
     pub digest: [u8; 64],
     pub encode: AnswerEncoder,
-    pub denial: Value,
+    pub log: crate::NativeRefusalLog,
     pub sender: UnboundedSender<NativeReply>,
     pub revoked: bool,
 }
@@ -165,15 +207,14 @@ impl ApprovalHarnessPort for CodexApprovalHarness {
             }
         };
         // Publish before a concurrent stop can observe that the slot is gone.
-        let result = (slot.encode)(reply.into_kind()).unwrap_or(slot.denial);
-        let handover = if slot
-            .sender
-            .send(NativeReply {
-                id: slot.id.into_json(),
-                result,
-            })
-            .is_ok()
-        {
+        let reply = reply.into_kind();
+        let failure = unanswered(&reply);
+        let result = (slot.encode)(reply).ok_or(failure);
+        let id = slot.id.into_json();
+        if let Err(reason) = &result {
+            slot.log.warn_before_reply(&id, reason, false);
+        }
+        let handover = if slot.sender.send(NativeReply { id, result }).is_ok() {
             ReplyHandoverKind::HandedToConnection
         } else {
             ReplyHandoverKind::NotHandedOver

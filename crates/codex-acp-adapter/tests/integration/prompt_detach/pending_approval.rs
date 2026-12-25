@@ -1,4 +1,4 @@
-//! Native refusal responds on the callback before ending the exact turn.
+//! Unanswered callbacks fail alone. Only an explicit frontend cancellation interrupts.
 
 use super::{AcceptingConversationRecorder, fixture_schemas, read_native_request, reply_native};
 use codex_acp_adapter::{
@@ -25,14 +25,11 @@ const THREAD: &str = "thread-approval";
 async fn exercise_refusal(
     method: &'static str,
     callback_params: Value,
-    expected: Value,
+    expected: &'static str,
     detached: bool,
     interrupt_rejected: bool,
     cancel_during_write: bool,
 ) {
-    let standalone = method == "mcpServer/elicitation/request"
-        && callback_params["turnId"].is_null()
-        && callback_params.get("turnId").is_some();
     let (client, server) = tokio::net::UnixStream::pair().unwrap();
     let (write_pending, mut pending_write) = tokio::sync::oneshot::channel();
     let (allow_read, read_allowed) = tokio::sync::oneshot::channel();
@@ -86,9 +83,12 @@ async fn exercise_refusal(
                 }
                 let answer = read_native_request(&mut wire).await;
                 assert!(answer["id"] == callback_id, "wrong callback reply ID");
-                assert_eq!(answer["result"], expected);
+                assert_eq!(
+                    answer,
+                    json!({"id":callback_id,"error":{"code":-32000,"message":expected}})
+                );
             }
-            if turn_id == "refused-turn" && !standalone {
+            if turn_id == "refused-turn" && cancel_during_write {
                 let interrupt = read_native_request(&mut wire).await;
                 assert_eq!(interrupt["method"], "turn/interrupt");
                 assert_eq!(
@@ -206,15 +206,11 @@ async fn exercise_refusal(
             assert!(completion.terminal.is_none());
         } else {
             let terminal = completion.terminal.expect("terminal prompt result");
-            if first && !standalone {
+            if first && cancel_during_write {
                 assert_eq!(terminal["result"]["stopReason"], "cancelled");
                 assert_eq!(
-                    terminal["result"]["_meta"]["codexRouter"]["reasonCode"],
-                    "approvalsUnavailableOnBuild"
-                );
-                assert_eq!(
-                    terminal["result"]["_meta"]["codexRouter"]["reason"],
-                    "approvals are not available on this build"
+                    terminal["result"]["_meta"]["codex-router/nativeInterruption"]["state"],
+                    "confirmed"
                 );
             } else {
                 assert_eq!(terminal["result"]["stopReason"], "end_turn");
@@ -235,17 +231,20 @@ async fn every_managed_native_callback_refuses_then_allows_the_next_prompt() {
     for (method, response) in [
         (
             "item/commandExecution/requestApproval",
-            json!({"decision":"cancel"}),
+            "Approval turn is not bound",
         ),
         (
             "item/fileChange/requestApproval",
-            json!({"decision":"cancel"}),
+            "Approval turn is not bound",
         ),
         (
             "item/permissions/requestApproval",
-            json!({"permissions":{},"scope":"turn"}),
+            "Approval request cannot be represented exactly",
         ),
-        ("item/tool/requestUserInput", json!({"answers":{}})),
+        (
+            "item/tool/requestUserInput",
+            "Question cannot be represented exactly",
+        ),
     ] {
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -267,13 +266,17 @@ async fn managed_native_mcp_elicitation_refuses_forms_urls_and_tool_approvals() 
             "_meta":{"codex_approval_kind":"mcp_tool_call"},
             "requestedSchema":{"type":"object","properties":{}}}),
     ];
-    for params in requests {
+    for (params, expected) in requests.into_iter().zip([
+        "Form cannot be represented exactly",
+        "Approval request has no turn",
+        "Approval request cannot be represented exactly",
+    ]) {
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
             exercise_refusal(
                 "mcpServer/elicitation/request",
                 params,
-                json!({"action":"cancel"}),
+                expected,
                 false,
                 false,
                 false,
@@ -292,26 +295,26 @@ async fn refusal_warning_identifies_only_the_request_and_its_disposition() {
         (
             "item/commandExecution/requestApproval",
             json!({"command":"private-command","cwd":"/private-path","reason":"private-reason"}),
-            json!({"decision":"cancel"}),
+            "Approval turn is not bound",
             None,
         ),
         (
             "mcpServer/elicitation/request",
             tool_approval("another-server", "other_tool"),
-            json!({"action":"cancel"}),
+            "Approval turn is not bound",
             Some(("another-server", "other_tool")),
         ),
         (
             "mcpServer/elicitation/request",
             tool_approval("agent-router-coordination", "message_send"),
-            json!({"action":"cancel"}),
+            "Approval turn is not bound",
             Some(("agent-router-coordination", "message_send")),
         ),
         (
             "mcpServer/elicitation/request",
             json!({"turnId":null,"mode":"form","serverName":"fixture","message":"private-form",
                 "requestedSchema":{"type":"object","properties":{}}}),
-            json!({"action":"cancel"}),
+            "Approval request has no turn",
             None,
         ),
     ] {
@@ -340,8 +343,8 @@ async fn refusal_warning_identifies_only_the_request_and_its_disposition() {
             "turn_id": if standalone { "none" } else { "refused-turn" },
             "method":method,
             "request_id":"901",
-            "reason":"approvalsUnavailableOnBuild",
-            "interrupt_turn":!standalone,
+            "reason":expected_reply,
+            "interrupt_turn":false,
         });
         if let Some((server, name)) = tool {
             fields["server_name"] = json!(server);
@@ -369,7 +372,7 @@ async fn frontend_cancel_cannot_drop_a_native_refusal_write_already_in_flight() 
         exercise_refusal(
             "item/commandExecution/requestApproval",
             json!({}),
-            json!({"decision":"cancel"}),
+            "Approval turn is not bound",
             false,
             false,
             true,
@@ -386,7 +389,7 @@ async fn native_refusal_still_reaches_the_provider_after_frontend_detach() {
         exercise_refusal(
             "item/commandExecution/requestApproval",
             json!({}),
-            json!({"decision":"cancel"}),
+            "Approval turn is not bound",
             true,
             false,
             false,
@@ -403,10 +406,10 @@ async fn native_refusal_releases_the_binding_when_the_turn_ends_before_interrupt
         exercise_refusal(
             "item/fileChange/requestApproval",
             json!({}),
-            json!({"decision":"cancel"}),
+            "Approval turn is not bound",
             false,
             true,
-            false,
+            true,
         ),
     )
     .await

@@ -2,10 +2,7 @@ use super::*;
 
 #[path = "orphan_drain_test.rs"]
 mod orphan_drain;
-use approval_request_protocol::{
-    ApprovalOffer, DecidedBy, HolderEnding, Label, OfferedOption, OfferedOptionId, OfferedOptions,
-    OptionEffect, OptionLifetime, Title,
-};
+use approval_request_protocol::{DecidedBy, HolderEnding, OfferedOptionId};
 use switchboard_approval_ports::{
     ApprovalAsk, ApprovalHarnessPort, CustodyApprovalValues, LocalApprovalRefusal, MacWaitEnded,
     ProviderAskEnding, ReplyHandleUnavailable, ReplyHandoverKind, ReplyKind, ReplySubmissionKind,
@@ -119,22 +116,7 @@ fn fixture() -> (CodexTurn, Arc<Custody>) {
 
 fn ask(reader: &mut CodexTurn, id: Value, command: &str) -> CodexAdmission {
     let callback = json!({"id":id,"method":"item/commandExecution/requestApproval","params":{"threadId":reader.key.thread,"turnId":reader.key.turn,"itemId":"call","command":command}});
-    let offer = ApprovalOffer {
-        title: Title::new("Execute").unwrap(),
-        description: None,
-        subject: None,
-        options: OfferedOptions::new(vec![OfferedOption {
-            id: OfferedOptionId::new(1).unwrap(),
-            effect: OptionEffect::Allow,
-            label: Label::new("Allow once").unwrap(),
-            lasts: OptionLifetime::ThisRequest {},
-        }])
-        .unwrap(),
-    };
-    reader.admit(
-        &callback,
-        NativeAnswerTable::approval(offer, vec![json!({"decision":"accept"})]).unwrap(),
-    )
+    reader.admit(&callback)
 }
 
 fn waiting(reader: &mut CodexTurn, id: Value) -> WaitingRequestId {
@@ -156,7 +138,7 @@ fn typed_ids_and_reverse_answers_stay_paired_across_replay_and_stop() {
     );
     assert_eq!(
         ask(&mut reader, json!(1), "different"),
-        CodexAdmission::Denied(json!({"decision":"decline"}))
+        CodexAdmission::Denied("Codex request content changed")
     );
     assert_eq!(custody.asks.lock().unwrap().len(), 2);
     let sent = ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection);
@@ -166,7 +148,7 @@ fn typed_ids_and_reverse_answers_stay_paired_across_replay_and_stop() {
     for id in [json!("1"), json!(1)] {
         let reply = reader.replies.try_recv().unwrap();
         assert_eq!(reply.id, id);
-        assert_eq!(reply.result, json!({"decision":"accept"}));
+        assert_eq!(reply.result, Ok(json!({"decision":"accept"})));
     }
     assert_eq!(
         custody.answer(&one),
@@ -197,7 +179,7 @@ fn a_second_observer_recognizes_the_same_wait_without_gaining_a_writer() {
     request["params"]["command"] = json!("different");
     assert_eq!(
         other.replay(&generation, &request),
-        CodexAdmission::Denied(json!({"decision":"decline"}))
+        CodexAdmission::Denied("Codex request content changed")
     );
     assert_eq!(custody.asks.lock().unwrap().len(), 1);
     assert_eq!(
@@ -250,10 +232,32 @@ fn invalid_turn_and_missing_attachment_refuse_without_minting_a_wait() {
     for turn in [&mut invalid, &mut detached] {
         assert_eq!(
             ask(turn, json!(1), "echo ok"),
-            CodexAdmission::Denied(json!({"decision":"decline"}))
+            CodexAdmission::Denied("Approval turn is not bound")
         );
     }
     assert!(custody.asks.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_older_generation_cannot_keep_or_recreate_an_orphan_marker() {
+    let registry = CodexApprovals::default();
+    let first = serde_json::from_value(json!({"serviceEpoch":THREAD,"generation":1})).unwrap();
+    let next = serde_json::from_value(json!({"serviceEpoch":THREAD,"generation":2})).unwrap();
+    registry.generation_started(&first);
+    let mut reader = registry.accept_turn(&first, THREAD, TURN).unwrap();
+    let mut late = registry.accept_turn(&first, "other", TURN).unwrap();
+    reader.connection_lost();
+    assert!(matches!(
+        registry.readers().get(&reader.key),
+        Some(Reader::Orphaned)
+    ));
+    registry.generation_started(&next);
+    late.connection_lost();
+    assert!(registry.readers().is_empty());
+    let mut current = registry.accept_turn(&next, THREAD, TURN).unwrap();
+    current.connection_lost();
+    assert!(registry.claim_drain(&current.key));
+    assert!(!registry.claim_drain(&reader.key));
 }
 
 #[test]
@@ -278,7 +282,7 @@ fn generated_order_of_ask_answer_stop_resolution_and_loss_has_one_outcome() {
                     if !active {
                         assert_eq!(
                             admission,
-                            CodexAdmission::Denied(json!({"decision":"decline"}))
+                            CodexAdmission::Denied("Approval turn has stopped")
                         );
                     } else if asked {
                         assert_eq!(admission, CodexAdmission::Replay(handle.clone().unwrap()));
@@ -302,7 +306,7 @@ fn generated_order_of_ask_answer_stop_resolution_and_loss_has_one_outcome() {
                                 )
                             );
                             awaiting = false;
-                            expected = Some("accept");
+                            expected = Some(Ok(json!({"decision":"accept"})));
                             outcomes[0] += 1;
                         } else {
                             assert_eq!(actual, ReplySubmissionKind::SlotGoneBeforeSubmission);
@@ -314,7 +318,7 @@ fn generated_order_of_ask_answer_stop_resolution_and_loss_has_one_outcome() {
                     active = false;
                     if awaiting {
                         awaiting = false;
-                        expected = Some("decline");
+                        expected = Some(Err("Approval wait stopped"));
                         expected_end = Some(MacWaitCause::TurnStopRequested);
                         outcomes[1] += 1;
                     }
@@ -340,7 +344,7 @@ fn generated_order_of_ask_answer_stop_resolution_and_loss_has_one_outcome() {
             if let Some(decision) = expected {
                 let reply = reader.replies.try_recv().unwrap();
                 assert_eq!(reply.id, json!(4));
-                assert_eq!(reply.result, json!({"decision":decision}));
+                assert_eq!(reply.result, decision);
             }
             assert!(reader.replies.try_recv().is_err());
             assert_eq!(custody.asks.lock().unwrap().len(), usize::from(asked));

@@ -38,6 +38,7 @@ impl AcpChannelListener {
         scratch_scopes: Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
     ) -> io::Result<Self> {
         let _schema = AcpSchemaCatalog::load().map_err(io::Error::other)?;
+        generations.track_approvals(holder.approvals().clone())?;
         Ok(Self {
             socket: PrivateSocketListener::bind(path)?,
             service_id,

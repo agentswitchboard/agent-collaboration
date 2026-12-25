@@ -24,6 +24,9 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 const OTHER: &str = "019f0000-0000-7000-8000-000000000003";
 type Wire = WebSocketStream<UnixStream>;
 
+#[path = "prompt_approval_wire_test.rs"]
+mod prompt_approval_wire;
+
 fn generation() -> CodexGeneration {
     serde_json::from_value(json!({"serviceEpoch":THREAD,"generation":1})).unwrap()
 }
@@ -164,7 +167,7 @@ async fn busy_reload_leaves_the_first_readers_wait_and_reply_intact() {
     );
     let reply = reader.replies.try_recv().unwrap();
     assert_eq!(reply.id, json!(41));
-    assert_eq!(reply.result, json!({"decision":"accept"}));
+    assert_eq!(reply.result, Ok(json!({"decision":"accept"})));
 }
 
 #[tokio::test]
@@ -206,13 +209,13 @@ async fn losing_an_accepted_prompt_socket_marks_only_its_own_turn_for_recovery()
     send(&mut replacement, command(json!(2))).await;
     assert_eq!(
         read(&mut replacement).await,
-        json!({"id":2,"result":{"decision":"decline"}})
+        json!({"id":2,"error":{"code":-32000,"message":"The original Codex connection was lost"}})
     );
     complete(&ctx, &mut replacement).await;
 }
 
 #[tokio::test]
-async fn one_or_two_replayed_requests_are_declined_and_a_later_load_succeeds() {
+async fn one_or_two_replayed_requests_get_errors_and_a_later_load_succeeds() {
     for count in [1, 2] {
         let ctx = context();
         orphan(&ctx);
@@ -224,7 +227,7 @@ async fn one_or_two_replayed_requests_are_declined_and_a_later_load_succeeds() {
         for id in ids.iter().take(count) {
             assert_eq!(
                 read(&mut wire).await,
-                json!({"id":id,"result":{"decision":"decline"}})
+                json!({"id":id,"error":{"code":-32000,"message":"The original Codex connection was lost"}})
             );
         }
         complete(&ctx, &mut wire).await;
@@ -246,12 +249,12 @@ async fn an_external_answer_does_not_stop_the_drain_from_handling_later_requests
     // The app-server took another client's answer first and ignores this one.
     assert_eq!(
         read(&mut wire).await,
-        json!({"id":1,"result":{"decision":"decline"}})
+        json!({"id":1,"error":{"code":-32000,"message":"The original Codex connection was lost"}})
     );
     send(&mut wire,json!({"id":2,"method":"item/permissions/requestApproval","params":{"threadId":THREAD,"turnId":TURN,"permissions":{}}})).await;
     assert_eq!(
         read(&mut wire).await,
-        json!({"id":2,"result":{"permissions":{},"scope":"turn"}})
+        json!({"id":2,"error":{"code":-32000,"message":"The original Codex connection was lost"}})
     );
     complete(&ctx, &mut wire).await;
 }
@@ -269,7 +272,7 @@ async fn two_loads_leave_one_drain_and_a_lost_drain_can_be_replaced() {
     send(&mut winner, command(json!(3))).await;
     assert_eq!(
         read(&mut winner).await,
-        json!({"id":3,"result":{"decision":"decline"}})
+        json!({"id":3,"error":{"code":-32000,"message":"The original Codex connection was lost"}})
     );
     drop(winner);
     ctx.tasks.close();

@@ -6,20 +6,14 @@ use crate::{
 };
 use codex_native_integration::{NativeConnectionError, NativeOperation};
 use serde_json::{Value, json};
-use session_event_model::managed_interaction_refusal::ManagedInteractionRefusal;
+pub(crate) enum PromptInput {
+    Message(Result<Value, NativeConnectionError>),
+    Reply(crate::NativeReply),
+}
 
 pub enum PromptEvent {
     Update(Value),
     Terminal(Value),
-    /// The connection dispatcher must translate and correlate this callback; never auto-approve.
-    NativeCallback(Value),
-    InteractionRefused {
-        log: Box<crate::NativeRefusalLog>,
-        id: Value,
-        response: Value,
-        refusal: ManagedInteractionRefusal,
-        interrupt_turn: bool,
-    },
     /// Other native items remain available to the tool/plan projection owner.
     NativeNotification(Value),
 }
@@ -61,6 +55,7 @@ fn thread_idle_seconds(thread: &Value) -> Result<u64, PromptExecutionError> {
 
 pub struct PendingAcpPrompt {
     approval_turn: Option<crate::CodexTurn>,
+    callback_written: bool,
     detached: bool,
     session: AcpSessionBinding,
     settlement: PromptSettlement,
@@ -98,6 +93,7 @@ impl PendingAcpPrompt {
         }
         let mut pending = Self {
             approval_turn: None,
+            callback_written: false,
             detached: false,
             session,
             settlement: PromptSettlement::new(request_id)
@@ -149,20 +145,54 @@ impl PendingAcpPrompt {
             .accepted_turn(turn_id.to_owned())
             .map_err(|_| PromptExecutionError::Projection)?;
         pending.session.materialized = true;
-        pending.approval_turn = pending.session.approvals.as_ref().and_then(|approvals| {
-            approvals.accept_turn(
+        pending.approval_turn = pending
+            .session
+            .approvals
+            .clone()
+            .unwrap_or_default()
+            .accept_turn(
                 pending.session.generation(),
                 pending.session.session_id(),
                 turn_id,
-            )
-        });
+            );
         Ok(pending)
     }
+
+    // Only the socket receive and queue receive may be interrupted by a frontend cancel.
+    pub(crate) async fn next_input(&mut self) -> PromptInput {
+        tokio::select! {
+            biased;
+            Some(reply)=async {
+                match &mut self.approval_turn {
+                    Some(reader)=>reader.next_reply().await,
+                    None=>std::future::pending().await,
+                }
+            }=>PromptInput::Reply(reply),
+            message=self.session.connection.next_message()=>PromptInput::Message(message),
+        }
+    }
+
     pub async fn next_event(
         &mut self,
         catalog: &mut AcpSchemaCatalog,
     ) -> Result<Option<PromptEvent>, PromptExecutionError> {
-        let message = match self.session.connection.next_message().await {
+        let input = self.next_input().await;
+        self.process_input(input, catalog).await
+    }
+
+    pub(crate) async fn process_input(
+        &mut self,
+        input: PromptInput,
+        catalog: &mut AcpSchemaCatalog,
+    ) -> Result<Option<PromptEvent>, PromptExecutionError> {
+        let message = match input {
+            PromptInput::Reply(reply) => {
+                self.write_reply(reply).await?;
+                return Ok(None);
+            }
+            PromptInput::Message(message) => message,
+        };
+        let message = match message {
             Ok(message) => message,
             Err(_) => {
                 self.detached = true;
@@ -185,35 +215,15 @@ impl PendingAcpPrompt {
             self.final_reply
                 .observe_completed_item(&self.session.session_id, &turn_id, &message);
         }
-        if let Some(id) = message.get("id")
-            && let Some(method) = message.get("method").and_then(Value::as_str)
+        if message.get("method").and_then(Value::as_str) == Some("serverRequest/resolved")
+            || message.get("id").is_some_and(|id| !id.is_null())
         {
-            let refusal = ManagedInteractionRefusal::ApprovalsUnavailableOnBuild;
-            let Some(response) = refusal.codex_response(method) else {
-                return Ok(Some(PromptEvent::NativeCallback(message)));
-            };
-            let params = message
-                .get("params")
-                .ok_or(PromptExecutionError::Projection)?;
-            let turn_id = params.get("turnId").and_then(Value::as_str);
-            let matched_turn = turn_id.is_some() && turn_id == self.settlement.turn_id();
-            // Codex may emit an MCP elicitation with no active turn at its
-            // source. Refuse that request on its own ID without cancelling a
-            // turn that happened to start by the time we received it.
-            let standalone = method == "mcpServer/elicitation/request" && turn_id.is_none();
-            if self.settlement.is_settled()
-                || params.get("threadId").and_then(Value::as_str) != Some(self.session.session_id())
-                || !(matched_turn || standalone)
+            if let Some(reader) = &mut self.approval_turn
+                && let Some(reply) = reader.handle_callback(&message)
             {
-                return Ok(None);
+                self.write_reply(reply).await?;
             }
-            return Ok(Some(PromptEvent::InteractionRefused {
-                log: Box::new(crate::NativeRefusalLog::from_callback(method, params)),
-                id: id.clone(),
-                response,
-                refusal,
-                interrupt_turn: matched_turn,
-            }));
+            return Ok(None);
         }
         if !self.settlement.is_settled()
             && let Some(turn_id) = self.settlement.turn_id()
@@ -262,6 +272,12 @@ impl PendingAcpPrompt {
             let mut terminal = self
                 .settlement
                 .observe_terminal(turn.get("id").and_then(Value::as_str), status);
+            if terminal.is_some()
+                && let Some(mut reader) = self.approval_turn.take()
+            {
+                reader.completed();
+                reader.flush_replies(&mut self.session.connection).await?;
+            }
             if let Some(response) = terminal
                 .as_mut()
                 .filter(|response| response.get("result").is_some())
@@ -343,21 +359,15 @@ impl PendingAcpPrompt {
         }
         Ok(Some(PromptEvent::NativeNotification(message)))
     }
-    pub async fn cancel(&mut self) -> Option<Value> {
-        self.cancel_prompt(false).await
-    }
-
-    pub(crate) async fn write_callback_refusal(
+    async fn write_reply(
         &mut self,
-        id: Value,
-        response: Value,
+        reply: crate::NativeReply,
     ) -> Result<(), NativeConnectionError> {
-        let result = self
-            .session
-            .connection
-            .submit_callback_response(id, response)
-            .await;
-        if result.is_err() {
+        let result = reply.write(&mut self.session.connection).await;
+        if result.is_ok() {
+            self.callback_written = true;
+        } else {
+            self.detached = true;
             self.reader_lost();
         }
         result
@@ -369,34 +379,38 @@ impl PendingAcpPrompt {
         }
     }
 
-    pub(crate) async fn cancel_after_refusal(&mut self) -> Option<Value> {
-        self.cancel_prompt(true).await
-    }
-
-    async fn cancel_prompt(&mut self, reconcile_rejection: bool) -> Option<Value> {
+    pub async fn cancel(&mut self) -> Option<Value> {
         if self.settlement.is_settled() {
             return None;
         }
-        self.settlement.request_cancel();
-        let mut response = match tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            self.cancel_inner(reconcile_rejection),
-        )
-        .await
-        {
-            Ok(response) => response,
-            Err(_) => {
-                self.detached = true;
-                self.settlement
-                    .settle_cancel(NativeInterruptionState::Unknown)
+        if let Some(reader) = &mut self.approval_turn {
+            reader.stop();
+            while let Some(reply) = reader.try_reply() {
+                if reply.write(&mut self.session.connection).await.is_err() {
+                    self.detached = true;
+                    break;
+                }
+                self.callback_written = true;
             }
-        };
+        }
+        self.settlement.request_cancel();
+        let mut response =
+            match tokio::time::timeout(std::time::Duration::from_secs(30), self.cancel_inner())
+                .await
+            {
+                Ok(response) => response,
+                Err(_) => {
+                    self.detached = true;
+                    self.settlement
+                        .settle_cancel(NativeInterruptionState::Unknown)
+                }
+            };
         if let Some(response) = response.as_mut() {
             attach_final_reply(response, self.final_reply.metadata());
         }
         response
     }
-    async fn cancel_inner(&mut self, reconcile_rejection: bool) -> Option<Value> {
+    async fn cancel_inner(&mut self) -> Option<Value> {
         let target = self.settlement.request_cancel().map(str::to_owned);
         let outcome = if let Some(turn_id) = target {
             match self
@@ -410,8 +424,7 @@ impl PendingAcpPrompt {
                 .await
             {
                 Ok(_) => NativeInterruptionState::Confirmed,
-                // The refusal may have ended this turn before the interrupt reached Codex.
-                Err(NativeConnectionError::Rejected { .. }) if reconcile_rejection => {
+                Err(NativeConnectionError::Rejected { .. }) if self.callback_written => {
                     self.reconcile_refused_turn().await
                 }
                 Err(NativeConnectionError::Rejected { .. }) => NativeInterruptionState::Rejected,

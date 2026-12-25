@@ -22,26 +22,6 @@ impl ManagedInteractionRefusal {
         }
     }
 
-    /// The Codex 0.166.0 ServerRequest catalogue, including experimental requests.
-    #[must_use]
-    pub fn codex_response(self, method: &str) -> Option<Value> {
-        match method {
-            "item/commandExecution/requestApproval" => Some(self.codex_command()),
-            "item/fileChange/requestApproval" => Some(self.codex_file_change()),
-            "item/permissions/requestApproval" => Some(self.codex_permissions()),
-            "item/tool/requestUserInput" => Some(self.codex_user_input()),
-            "mcpServer/elicitation/request" => Some(self.codex_mcp_elicitation()),
-            // The managed v2 app-server emits the item-scoped approvals above.
-            "applyPatchApproval" | "execCommandApproval" => None,
-            // These requests require capabilities outside managed prompting.
-            "item/tool/call"
-            | "account/chatgptAuthTokens/refresh"
-            | "attestation/generate"
-            | "currentTime/read" => None,
-            _ => None, // Unrecognized method, rejected by the pinned schema.
-        }
-    }
-
     /// Requests owned by the managed ACP refusal path. The connection guard
     /// claims these before any handler can answer or attach them to a prompt.
     #[must_use]
@@ -66,31 +46,6 @@ impl ManagedInteractionRefusal {
             | "mcp/disconnect" => false,
             _ => false, // Other extensions reach method-not-found.
         }
-    }
-
-    #[must_use]
-    pub fn codex_command(self) -> Value {
-        json!({"decision":"cancel"})
-    }
-
-    #[must_use]
-    pub fn codex_file_change(self) -> Value {
-        json!({"decision":"cancel"})
-    }
-
-    #[must_use]
-    pub fn codex_permissions(self) -> Value {
-        json!({"permissions":{},"scope":"turn"})
-    }
-
-    #[must_use]
-    pub fn codex_user_input(self) -> Value {
-        json!({"answers":{}})
-    }
-
-    #[must_use]
-    pub fn codex_mcp_elicitation(self) -> Value {
-        json!({"action":"cancel"})
     }
 
     #[must_use]
