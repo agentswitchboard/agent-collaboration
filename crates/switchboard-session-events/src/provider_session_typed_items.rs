@@ -32,7 +32,7 @@ mod router_placement;
 
 #[path = "provider_session_item_guard.rs"]
 mod item_guard;
-pub use item_guard::ITEM_LIMIT_BYTES;
+pub use item_guard::{ITEM_LIMIT_BYTES, item_within_limit};
 use item_guard::{guarded_body, new_group_id, new_item_id};
 
 #[path = "provider_session_typed_items_shown.rs"]

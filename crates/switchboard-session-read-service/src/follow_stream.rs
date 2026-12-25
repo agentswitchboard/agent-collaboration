@@ -77,6 +77,7 @@ struct FollowRun {
     staged: VecDeque<FrameBody>,
     replay_after: u64,
     replay_through: u64,
+    last_item_place: u64,
     replay_batch: u32,
     open_texts: Option<Vec<FrameBody>>,
     live: Arc<FollowQueue>,
@@ -132,6 +133,7 @@ impl ReadFollow {
         let SessionLiveCut {
             history_id,
             durable_head,
+            last_item_place,
             open_parts,
             changes,
         } = cut;
@@ -176,6 +178,7 @@ impl ReadFollow {
             staged,
             replay_after,
             replay_through: durable_head,
+            last_item_place,
             replay_batch: limits.replay_batch_events.max(1),
             open_texts: Some(open_texts),
             live,

@@ -56,7 +56,7 @@ pub struct CommandLimits {
 impl Default for CommandLimits {
     fn default() -> Self {
         Self {
-            max_waiting_entries: 32,
+            max_waiting_entries: switchboard_session_log::MAX_WAITING_ENTRIES,
             max_waiting_bytes: 4 * 1024 * 1024,
             max_waiting_bytes_global: 16 * 1024 * 1024,
             idle_state_lifetime: Duration::from_secs(30),
