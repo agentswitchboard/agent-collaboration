@@ -1,6 +1,37 @@
-use super::super::reporting::report_after_create_to;
+use super::super::reporting::{operation_result_exit, report_after_create_to};
 use super::*;
 use serde_json::{Value, json};
+
+#[test]
+fn aborted_codex_turn_exits_130_for_aggregate_and_streaming_prompts() {
+    let target: SessionRef = serde_json::from_value(json!({
+        "endpoint":{"serviceId":"019f0000-0000-7000-8000-000000000001","endpointId":"codex-local"},
+        "sessionId":"aborted-thread"
+    }))
+    .expect("target");
+    let receipt = json!({"stopReason":"cancelled","_meta":{"codexRouter":{
+        "reasonCode":"interaction_refused","reason":"Requested action unavailable"
+    }}});
+    let outcome: ConversationOperationResult = serde_json::from_value(json!({
+        "kind":"completed","target":target,"settlement":{
+            "target":target,"stopReason":"cancelled","detail":{
+                "kind":"codexPrompt","output":{"kind":"available","text":null},
+                "permissionRequired":false,"result":receipt
+            }
+        }
+    }))
+    .expect("settled Codex prompt");
+    let end = ConversationEnd::Cancelled;
+    let event = collaboration_client::ConversationEvent::PromptResult {
+        target,
+        end,
+        result: receipt,
+    };
+
+    assert_eq!(operation_result_exit(&outcome), 130);
+    emit_record(event, true).expect("stream cancellation without success settings");
+    assert_eq!(conversation_end_exit(end), 130);
+}
 
 #[test]
 fn pending_fork_names_the_unsent_prompt_and_operation_on_the_right_stream() {
