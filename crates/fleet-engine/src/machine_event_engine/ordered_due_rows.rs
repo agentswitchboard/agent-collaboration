@@ -18,7 +18,8 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         entries: Vec<DueEntry>,
         now: EngineTime,
         pass: &crate::RunningPass,
-    ) -> (AlarmResult, bool) {
+    ) -> (AlarmResult, bool, bool) {
+        let mut progress = false;
         let mut work = AlarmResult::default();
         for entry in entries {
             match entry {
@@ -30,14 +31,20 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                         .dispatch_timed_due_row(self, pass, self.0, kind, row)
                         .await
                     {
-                        TimedRowOutcome::Handled(done) => work += done,
-                        TimedRowOutcome::CentralStoreFailed => return (work, true),
+                        TimedRowOutcome::Handled {
+                            work: done,
+                            progressed,
+                        } => {
+                            work += done;
+                            progress |= progressed;
+                        }
+                        TimedRowOutcome::CentralStoreFailed => return (work, progress, true),
                     }
                 }
                 DueEntry::Unreadable { key, reason } => {
                     self.record_ordered_row_start(now, machine_kind, &key);
                     if self.fail_unreadable_row(control, key, reason).await {
-                        return (work, true);
+                        return (work, progress, true);
                     }
                 }
                 // Nothing names this row, so no record can be charged; charging the
@@ -46,7 +53,7 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                 DueEntry::UnreadableSubject { .. } => {}
             }
         }
-        (work, false)
+        (work, progress, false)
     }
 
     async fn fail_unreadable_row(

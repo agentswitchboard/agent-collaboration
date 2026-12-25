@@ -19,6 +19,7 @@ use super::{PersonLinkReply, committed_write_reply, person_call_reply};
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(super) async fn handle_person_owner_decision(
         &self,
+        completed: &mut super::PersonEvent,
         connection: &PersonSocketAttachment,
         correlation: CorrelationId,
         request: Envelope<OrganizationId, OwnerDecisionRequest>,
@@ -31,13 +32,22 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .await?;
         let records = matches!(request.body, OwnerDecisionRequest::Record { .. });
         let workspace_turn = match &workspace {
-            Some(workspace) if records => {
-                Some(self.execution.workspace_turns().take(workspace).await)
-            }
+            Some(workspace) if records => Some(
+                self.execution
+                    .workspace_turns()
+                    .take(workspace)
+                    .await
+                    .before_reply(&completed.turns),
+            ),
             Some(_) | None => None,
         };
         let central_turn = if records {
-            Some(self.execution.take_central_turn().await)
+            Some(
+                self.execution
+                    .take_central_turn()
+                    .await
+                    .before_reply(&completed.turns),
+            )
         } else {
             None
         };
@@ -96,11 +106,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 if matches!(result, Ok(OwnerDecisionReply::Recorded { .. }))
                     && self.execution.take_lost_reply(&request_id)
                 {
-                    let _ = self.after_event().await;
+                    completed.committed = true;
                     return Err(StoreFailure::AnswerLost);
                 }
             }
-            let _ = self.after_event().await;
+            completed.committed = true;
         }
         committed_write_reply::<RecordOwnerDecisionRpc>(correlation, request.target, result)
     }

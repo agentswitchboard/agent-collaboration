@@ -1,5 +1,6 @@
 //! Core's timed jobs, ordered by source and isolated by subject.
 use super::mcp_dispatch::{McpDueKind, mcp_operation_subject, mcp_tool_approval_subject};
+use super::reply_due_candidate::approval_due_cutoff;
 use crate::WorkspaceRuntime;
 use crate::s4a_wake_composition::{S4aDueKind, s4a_delivery_subject, s4a_wake_subject};
 use crate::s4b_schedule_composition::{S4bDueKind, s4b_run_subject, s4b_schedule_subject};
@@ -260,11 +261,13 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                     .await
             }
             DueKind::WorkspaceDrain => {
-                return runtime.dispatch_due_workspace_drain(engine, row).await;
+                return runtime
+                    .dispatch_due_workspace_drain(engine, row, pass)
+                    .await;
             }
             DueKind::Wake => runtime.dispatch_due_wake(engine, row).await,
             DueKind::NoticeWindow => {
-                return runtime.dispatch_due_notice_window(engine, row).await;
+                return runtime.dispatch_due_notice_window(engine, row, pass).await;
             }
             DueKind::Automation => {
                 engine
@@ -389,7 +392,10 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
         if down {
             TimedRowOutcome::CentralStoreFailed
         } else {
-            TimedRowOutcome::Handled(work)
+            TimedRowOutcome::Handled {
+                work,
+                progressed: done,
+            }
         }
     }
 }
@@ -402,29 +408,61 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         &self,
         engine: &FleetEngine<'_, Self>,
         row: DueRow,
+        pass: &fleet_engine::RunningPass,
     ) -> TimedRowOutcome {
         let subject = Self::workspace_drain_subject(row.key);
+        let Ok(workspace) = subject.key.0.parse::<workspace_model::WorkspaceId>() else {
+            let failed = engine
+                .fail_unreadable_subject(
+                    &subject,
+                    RetirementThreshold::NOTICE_UNITS,
+                    central_storage::CorruptReason::BadValue {
+                        column: "mail_workspace_drains.workspace_id".into(),
+                    },
+                )
+                .await;
+            return if failed {
+                TimedRowOutcome::CentralStoreFailed
+            } else {
+                TimedRowOutcome::Handled {
+                    work: AlarmResult::default(),
+                    progressed: false,
+                }
+            };
+        };
+        let _turn = match self.execution.workspace_turns().take_or_watch(&workspace) {
+            Ok(guard) => guard,
+            Err(release) => {
+                pass.set_aside(release);
+                return TimedRowOutcome::Handled {
+                    work: AlarmResult::default(),
+                    progressed: false,
+                };
+            }
+        };
+        if !matches!(self.alarm_organization_is_provisioned().await, Ok(true)) {
+            return TimedRowOutcome::CentralStoreFailed;
+        }
+        #[cfg(feature = "test-support")]
+        self.execution
+            .pause_points()
+            .reached_engine(
+                fleet_runtime::PausePoint::AfterEngineLoad,
+                workspace.as_str(),
+            )
+            .await;
         let (work, down) = engine
             .run_attempt_controlled_unit(&subject, RetirementThreshold::NOTICE_UNITS, async |_| {
-                let workspace = subject
-                    .key
-                    .0
-                    .parse::<workspace_model::WorkspaceId>()
-                    .map_err(|_| {
-                        fleet_runtime_ports::workspace_decode_error::corrupt(
-                            "mail_workspace_drains.workspace_id",
-                        )
-                    })?;
-                let Some(_turn) = self.execution.workspace_turns().try_take(&workspace) else {
-                    return Ok(WholeUnitOutcome::Skipped);
-                };
                 #[cfg(feature = "test-support")]
                 self.execution
                     .count_legacy_invocation(|count| count.drains += 1);
-                let ran = self
-                    .drain_one_due_workspace(&workspace, engine.running_pass())
+                let Some(ran) = self
+                    .drain_one_due_workspace(&workspace, pass)
                     .await
-                    .map_err(|error| error.in_workspace(&workspace))?;
+                    .map_err(|error| error.in_workspace(&workspace))?
+                else {
+                    return Ok(WholeUnitOutcome::Skipped);
+                };
                 Ok(WholeUnitOutcome::Completed(AlarmResult {
                     workspaces_drained: usize::from(ran),
                     ..AlarmResult::default()
@@ -434,7 +472,10 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         if down {
             TimedRowOutcome::CentralStoreFailed
         } else {
-            TimedRowOutcome::Handled(work)
+            TimedRowOutcome::Handled {
+                work,
+                progressed: work.workspaces_drained > 0,
+            }
         }
     }
 
@@ -444,7 +485,21 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         &self,
         engine: &FleetEngine<'_, Self>,
         row: DueRow,
+        pass: &fleet_engine::RunningPass,
     ) -> TimedRowOutcome {
+        let _turn = match self.execution.take_or_watch_central_turn() {
+            Ok(guard) => guard,
+            Err(release) => {
+                pass.set_aside(release);
+                return TimedRowOutcome::Handled {
+                    work: AlarmResult::default(),
+                    progressed: false,
+                };
+            }
+        };
+        if !matches!(self.alarm_organization_is_provisioned().await, Ok(true)) {
+            return TimedRowOutcome::CentralStoreFailed;
+        }
         let Ok(now) = self.execution.now() else {
             return TimedRowOutcome::CentralStoreFailed;
         };
@@ -462,7 +517,10 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         if central_down {
             TimedRowOutcome::CentralStoreFailed
         } else {
-            TimedRowOutcome::Handled(work)
+            TimedRowOutcome::Handled {
+                work,
+                progressed: work.windows_fired > 0,
+            }
         }
     }
 
@@ -474,9 +532,6 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         window: &InstanceKey,
         pass: Option<&fleet_engine::RunningPass>,
     ) -> Result<WholeUnitOutcome, LegacyUnitOutcome> {
-        let Some(_turn) = self.execution.try_central_turn() else {
-            return Ok(WholeUnitOutcome::Skipped);
-        };
         #[cfg(feature = "test-support")]
         self.execution
             .count_legacy_invocation(|count| count.windows += 1);
@@ -512,18 +567,4 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             ..AlarmResult::default()
         }))
     }
-}
-
-async fn approval_due_cutoff(
-    store: &impl CentralStore,
-    organization: &fleet_identity_protocol::OrganizationId,
-    batch_start: EngineTime,
-) -> Result<EngineTime, central_storage::StoreFailure> {
-    let result = store
-        .read(fleet_engine::approval_time_floor_statement(
-            organization.as_str(),
-        ))
-        .await?;
-    Ok(fleet_engine::decode_approval_time_floor(&result)?
-        .map_or(batch_start, |observed| batch_start.max(observed)))
 }

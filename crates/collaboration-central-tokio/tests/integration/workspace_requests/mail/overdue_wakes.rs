@@ -8,6 +8,13 @@ use central_storage::SqlValue;
 use fleet_runtime::{EngineReadFault, PausePoint};
 use router_clock::RuntimeClock;
 
+async fn first_answer(runtime: &Runtime) {
+    let event = collaboration_central_core::EngineAdminControl::Health {};
+    collaboration_central_core::fixture_engine_admin(runtime.as_ref(), event)
+        .await
+        .unwrap();
+}
+
 async fn wake_effects(runtime: &Runtime) -> Vec<Vec<SqlValue>> {
     runtime
         .runtime()
@@ -23,24 +30,19 @@ async fn wake_effects(runtime: &Runtime) -> Vec<Vec<SqlValue>> {
 }
 
 #[tokio::test]
-async fn admitted_wake_committed_after_due_fires_inside_request_spacing() {
+async fn admitted_wake_committed_after_due_fires_after_the_reply() {
     let fixture = Fixture::new().await;
     let central = runtime(&fixture).await;
     let start = fixture.clock.utc_now();
     let preceding_batch = at(start, 4, 45, 0);
     let due = at(start, 5, 0, 0);
     let committed = at(start, 5, 1, 0);
-    let request_alarm_floor = at(start, 5, 15, 0);
+    let request_alarm = at(start, 10, 0, 0);
     let next_mark = at(start, 10, 0, 0);
     fixture.set_utc(preceding_batch).await;
+    let before = central.runtime().due_batch_starts();
     let future = set_wake(&fixture, 45351, next_mark).await;
-    assert_eq!(
-        central
-            .runtime()
-            .due_batch_snapshot()
-            .last_start_unix_millis,
-        ms(preceding_batch)
-    );
+    assert_eq!(central.runtime().due_batch_starts(), before);
     assert_eq!(alarm_ms(&central), ms(next_mark));
     driver_settled(&fixture, &central).await;
     let callbacks = central.runtime().alarm_completion_count();
@@ -63,14 +65,12 @@ async fn admitted_wake_committed_after_due_fires_inside_request_spacing() {
     assert_eq!(alarm_ms(&central), ms(next_mark));
     fixture.set_utc(committed).await;
     held.release();
-    tokio::select! {
-        wake = &mut request => panic!("wake {wake} answered before its guarded transition"),
-        () = held_transition.until_held() => {}
-    }
-    assert!(wake_effects(&central).await.is_empty());
-    assert_eq!(alarm_ms(&central), ms(request_alarm_floor));
-    held_transition.release();
     let wake = request.await;
+    held_transition.until_held().await;
+    assert!(wake_effects(&central).await.is_empty());
+    assert_eq!(alarm_ms(&central), ms(request_alarm));
+    held_transition.release();
+    central.runtime().until_reply_drains_settle().await;
 
     assert_eq!(wake_state(&central, &wake).await, text("done"));
     assert_eq!(
@@ -81,12 +81,9 @@ async fn admitted_wake_committed_after_due_fires_inside_request_spacing() {
     assert_eq!(alarm_ms(&central), ms(next_mark));
     assert_eq!(central.runtime().alarm_completion_count(), callbacks);
     assert_eq!(
-        central
-            .runtime()
-            .due_batch_snapshot()
-            .last_start_unix_millis,
-        ms(preceding_batch),
-        "the ordinary due batch was still inside its request spacing"
+        central.runtime().due_batch_starts().last().copied(),
+        ms(committed),
+        "the reply released an immediate pass"
     );
     fixture.host.close().await;
 }
@@ -155,6 +152,9 @@ async fn cold_open_isolates_unreadable_wake_entry_and_fires_healthy_overdue_wake
     fixture.reopen().await;
     let reopened = runtime(&fixture).await;
 
+    assert_eq!(wake_state(&reopened, &healthy).await, text("active"));
+    assert!(wake_effects(&reopened).await.is_empty());
+    first_answer(&reopened).await;
     assert_eq!(wake_state(&reopened, &healthy).await, text("done"));
     let expected_mail = vec![vec![text(&healthy), stamp(first_open)]];
     assert_eq!(wake_effects(&reopened).await, expected_mail);
@@ -176,6 +176,8 @@ async fn cold_open_isolates_unreadable_wake_entry_and_fires_healthy_overdue_wake
     drop(reopened);
     fixture.reopen().await;
     let retired = runtime(&fixture).await;
+    assert_eq!(wake_effects(&retired).await, expected_mail);
+    first_answer(&retired).await;
 
     assert_eq!(
         wake_attempts(&retired).await,
@@ -211,6 +213,8 @@ async fn cold_open_isolates_wake_source_read_fault_without_bricking_runtime_boot
         .await;
     let reopened = runtime(&fixture).await;
 
+    assert!(wake_attempts(&reopened).await.is_empty());
+    first_answer(&reopened).await;
     assert_eq!(
         wake_attempts(&reopened).await,
         vec![vec![
@@ -251,6 +255,7 @@ async fn cold_open_skips_wake_recovery_when_wake_source_is_retired() {
     drop(opened);
     fixture.reopen().await;
     let reopened = runtime(&fixture).await;
+    first_answer(&reopened).await;
 
     assert_eq!(wake_state(&reopened, &wake).await, text("active"));
     assert!(wake_effects(&reopened).await.is_empty());
@@ -269,7 +274,7 @@ async fn cold_open_skips_wake_recovery_when_wake_source_is_retired() {
 }
 
 #[tokio::test]
-async fn cold_open_fires_an_overdue_accepted_wake_before_the_next_mark() {
+async fn cold_open_confirms_cover_then_the_first_answer_releases_due_wakes() {
     let mut fixture = Fixture::new().await;
     let opened = runtime(&fixture).await;
     let start = fixture.clock.utc_now();
@@ -289,16 +294,23 @@ async fn cold_open_fires_an_overdue_accepted_wake_before_the_next_mark() {
     fixture.reopen().await;
     let reopened = runtime(&fixture).await;
 
-    assert_eq!(wake_state(&reopened, &wake).await, text("done"));
-    assert_eq!(
-        wake_effects(&reopened).await,
-        vec![vec![text(&wake), stamp(reopened_at)]]
-    );
+    assert_eq!(wake_state(&reopened, &wake).await, text("active"));
     assert_eq!(wake_state(&reopened, &future).await, text("active"));
-    // The next wake is inside a regular batch's look-ahead. A cold claim
-    // would also floor its alarm at 10:10:01, one second after its due time.
+    assert!(wake_effects(&reopened).await.is_empty());
     assert_eq!(alarm_ms(&reopened), ms(next_mark));
     assert!(reopened.runtime().due_batch_starts().is_empty());
+    first_answer(&reopened).await;
+    assert_eq!(wake_state(&reopened, &wake).await, text("done"));
+    // The next wake is inside the ordinary pass's 50-second horizon.
+    assert_eq!(wake_state(&reopened, &future).await, text("done"));
+    let effects = wake_effects(&reopened).await;
+    assert_eq!(effects.len(), 2);
+    assert!(effects.contains(&vec![text(&wake), stamp(reopened_at)]));
+    assert!(effects.contains(&vec![text(&future), stamp(reopened_at)]));
+    assert_eq!(
+        alarm_ms(&reopened),
+        ms(reopened_at + chrono::Duration::hours(24))
+    );
     assert_eq!(reopened.runtime().alarm_completion_count(), 0);
     fixture.host.close().await;
 }

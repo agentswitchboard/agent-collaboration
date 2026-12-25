@@ -152,7 +152,7 @@ fn attempt_refresh_defers_publication_only_under_the_running_pass() {
         )
         .unwrap()
     };
-    let running = super::RunningPass(());
+    let running = super::RunningPass::new();
     let unit = plan().finish(Some(&running));
     let request = plan().finish(None);
     assert_eq!(unit.alarm, AlarmUpdate::Unchanged);

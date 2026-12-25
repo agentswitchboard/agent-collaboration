@@ -37,6 +37,9 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         record: &central_engine_model::FailureRecord,
         workspaces: &[WorkspaceId],
     ) {
+        if let Some(pass) = self.running_pass() {
+            pass.made_progress();
+        }
         self.emit_central_observation(fleet_contracts::CentralObservation::EngineItemFailed {
             kind: subject.kind,
             key: subject.key.clone(),

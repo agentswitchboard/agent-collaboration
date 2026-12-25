@@ -561,7 +561,11 @@ pub(super) async fn settle_one_receipt(
         target_generation: payload.target_generation,
     }];
     Ok(
-        match runtime.apply_delivery_receipts(connection, &frame).await? {
+        match runtime
+            .apply_delivery_receipts(connection, &frame)
+            .await
+            .answer?
+        {
             MailReceiptBatchSettlement::AuthorityLapsed(cause) => {
                 MailReceiptSettlement::AuthorityLapsed(cause)
             }

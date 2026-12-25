@@ -170,3 +170,28 @@ pub(super) async fn window_due(runtime: &Runtime) -> Vec<Vec<SqlValue>> {
 pub(super) fn stamp(time: Time) -> SqlValue {
     text(time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
+
+pub(crate) async fn observe_passes<T>(
+    runtime: &Runtime,
+    passes: usize,
+    drive: impl Future<Output = T>,
+    mut observe: impl AsyncFnMut(usize),
+) -> T {
+    let mut holds = Vec::new();
+    for pass in 1..=passes {
+        holds.push(runtime.runtime().pause_points().hold_engine(
+            fleet_runtime::PausePoint::BeforeDueContinuation,
+            &pass.to_string(),
+        ));
+    }
+    tokio::pin!(drive);
+    for (index, mut hold) in holds.into_iter().enumerate() {
+        tokio::select! {
+            _ = &mut drive => panic!("drive returned before pass {}",index+1),
+            () = hold.until_held() => {}
+        }
+        observe(index + 1).await;
+        hold.release();
+    }
+    drive.await
+}

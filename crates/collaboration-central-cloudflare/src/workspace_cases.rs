@@ -54,6 +54,12 @@ enum Point {
     BeforeCentralMailApplying,
     AfterWorkspaceExecute,
     EngineCompletionEntered,
+    BeforeDueContinuation,
+    BeforeDeferredDueWork,
+    BeforeLinkReplyWrite,
+    BeforePrivateReplySinkReads,
+    BeforeHeaderOnlyReplyTurn,
+    BeforeDueAlarmPublication,
     BeforeDrainCommit,
     AfterDrainCommit,
     BeforeTimerCommit,
@@ -115,6 +121,12 @@ impl From<Point> for PausePoint {
             Point::BeforeCentralMailApplying => Self::BeforeCentralMailApplying,
             Point::AfterWorkspaceExecute => Self::AfterWorkspaceExecute,
             Point::EngineCompletionEntered => Self::EngineCompletionEntered,
+            Point::BeforeDueContinuation => Self::BeforeDueContinuation,
+            Point::BeforeDeferredDueWork => Self::BeforeDeferredDueWork,
+            Point::BeforeLinkReplyWrite => Self::BeforeLinkReplyWrite,
+            Point::BeforePrivateReplySinkReads => Self::BeforePrivateReplySinkReads,
+            Point::BeforeHeaderOnlyReplyTurn => Self::BeforeHeaderOnlyReplyTurn,
+            Point::BeforeDueAlarmPublication => Self::BeforeDueAlarmPublication,
             Point::BeforeDrainCommit => Self::BeforeDrainCommit,
             Point::AfterDrainCommit => Self::AfterDrainCommit,
             Point::BeforeTimerCommit => Self::BeforeTimerCommit,
@@ -380,10 +392,7 @@ pub(super) async fn control(
                         policy.per_kind_cap,
                         central_engine_model::AlarmInputs {
                             now,
-                            last_batch_start: None,
-                            leftovers_beyond_cap: false,
                             earliest_on_grid_due: None,
-                            earliest_legacy_due: None,
                         },
                         &policy,
                     )
@@ -432,12 +441,9 @@ pub(super) async fn control(
                 .statement_host()
                 .engine_alarm_inputs()
                 .await;
-            Response::from_json(&inputs.map(|times| {
-                [
-                    times.earliest_on_grid_due_unix_millis,
-                    times.earliest_legacy_due_unix_millis,
-                ]
-            }))
+            Response::from_json(
+                &inputs.map(|times| [times.earliest_on_grid_due_unix_millis, None::<i64>]),
+            )
         }
         "/test/workspace-read-failure" => {
             let (stage, failure) = request.json().await?;
@@ -510,6 +516,38 @@ pub(super) async fn control(
         "/test/legacy-unit-invocations" => {
             Response::from_json(&runtime.runtime().legacy_unit_invocations())
         }
+        "/test/until-reply-drains-settle" => {
+            runtime.runtime().until_reply_drains_settle().await;
+            Response::from_json(&true)
+        }
+        "/test/discoveries-at-each-reply" => {
+            Response::from_json(&runtime.runtime().due_batches().discoveries_at_each_reply())
+        }
+        "/test/skip-next-due-host-yield" => {
+            runtime.runtime().test_faults().skip_next_due_host_yield();
+            Response::from_json(&true)
+        }
+        "/test/release-writer-when-due-pass-finishes" => {
+            let held = object
+                .controls
+                .central_holds
+                .borrow_mut()
+                .remove(&Point::BeforeLinkReplyWrite)
+                .ok_or_else(|| error("link reply writer is not held"))?;
+            runtime
+                .runtime()
+                .pause_points()
+                .release_reply_when_pass_finishes(held);
+            Response::from_json(&true)
+        }
+        "/test/cut-running-reply-due-work" => {
+            runtime.runtime().test_faults().cut_running_reply_drain();
+            Response::from_json(&true)
+        }
+        "/test/drop-reply-due-work" => {
+            runtime.runtime().test_faults().arm_deferred_due_work_drop();
+            Response::from_json(&true)
+        }
         "/test/due-unit-starts" => Response::from_json(&runtime.runtime().due_unit_starts()),
         "/test/engine-commit-fault-pending" => {
             Response::from_json(&object.controls.faults.commit_pending())
@@ -534,6 +572,9 @@ pub(super) async fn control(
         }
         "/test/engine-probe-seed" => {
             Response::from_json(&runtime.seed_probe(request.json().await?).await)
+        }
+        "/test/engine-probe-selected-apply" => {
+            Response::from_json(&runtime.apply_selected_probe(request.json().await?).await)
         }
         "/test/engine-probe-request" => {
             #[derive(Deserialize)]

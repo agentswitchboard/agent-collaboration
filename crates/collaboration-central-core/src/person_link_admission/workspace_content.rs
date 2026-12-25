@@ -98,6 +98,7 @@ fn not_permitted(correlation: central_link_protocol::CorrelationId) -> PersonLin
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(super) async fn handle_workspace_content(
         &self,
+        completed: &mut super::PersonEvent,
         connection: &PersonSocketAttachment,
         turn: Option<TurnGuard<'_>>,
         frame: PersonFrame,
@@ -165,7 +166,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     .await
                     .map(Box::new);
                 drop(turn);
-                let _ = self.after_event().await;
+                completed.committed = true;
                 committed_write_reply::<WorkspaceCollaborationRpc>(
                     correlation,
                     request.target,
@@ -225,7 +226,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     .await
                     .map(Box::new);
                 drop(turn);
-                let _ = self.after_event().await;
+                completed.committed = true;
                 committed_write_reply::<WorkspaceBotRpc>(correlation, request.target, answer)
             }
             PersonFrame::Reply(_)

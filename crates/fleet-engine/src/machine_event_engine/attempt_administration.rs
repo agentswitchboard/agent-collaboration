@@ -324,8 +324,7 @@ impl<'host, Host: EngineHost> FleetEngine<'host, Host> {
         }
         let alarm = self.central_store().published_alarm().await?;
         let alarm_inputs = self.central_store().engine_alarm_inputs().await?;
-        let timed_work_pending = alarm_inputs.earliest_on_grid_due_unix_millis.is_some()
-            || alarm_inputs.earliest_legacy_due_unix_millis.is_some();
+        let timed_work_pending = alarm_inputs.earliest_on_grid_due_unix_millis.is_some();
         Ok(EngineHealthFacts {
             health_by_machine_kind: kinds,
             published_alarm_at: alarm,

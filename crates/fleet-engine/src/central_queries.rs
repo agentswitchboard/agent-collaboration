@@ -120,7 +120,6 @@ where
             on_grid_due,
             "engine alarm input",
         )?,
-        earliest_legacy_due_unix_millis: None,
     })
 }
 

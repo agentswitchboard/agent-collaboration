@@ -1,7 +1,4 @@
-//! V12 races on the native host: a publication built before a newer claim uses
-//! the newer floor and backlog, a claim waits out a decision's publication, two
-//! simultaneous events run one due batch, notice units get no look-ahead, and a
-//! changed organization stamp refuses every event.
+//! Overlapping alarm publication, claim ownership and exact window deadlines.
 use super::super::support::*;
 use super::engine_event_support::*;
 use super::engine_probe_support::*;
@@ -37,7 +34,7 @@ async fn window_due_at(central_service: &Runtime, due: Time) {
 }
 
 #[tokio::test]
-async fn a_publication_held_before_a_newer_claim_publishes_the_newer_floor() {
+async fn overlapping_publications_keep_the_exact_window_deadline() {
     let fixture = Fixture::new().await;
     let central_service = runtime(&fixture).await;
     let start = fixture.clock.utc_now();
@@ -46,8 +43,7 @@ async fn a_publication_held_before_a_newer_claim_publishes_the_newer_floor() {
     window_due_at(&central_service, at(start, 5, 0, 0)).await;
     driver_settled(&fixture, &central_service).await;
     fixture.set_utc(at(start, 4, 20, 0)).await;
-    // Event A, inside the spacing, holds its only batch after commit and
-    // before its alarm decision, with the 10:04:00 start still current.
+    // A holds the write after commit and before publishing its decision.
     let mut held = central_service
         .runtime()
         .statement_host()
@@ -68,13 +64,6 @@ async fn a_publication_held_before_a_newer_claim_publishes_the_newer_floor() {
         .statement_host()
         .until_batch_waiting()
         .await;
-    assert_eq!(
-        central_service
-            .runtime()
-            .due_batch_snapshot()
-            .last_start_unix_millis,
-        ms(at(start, 4, 58, 0))
-    );
     fixture.set_utc(at(start, 4, 59, 0)).await;
 
     held.release();
@@ -83,15 +72,15 @@ async fn a_publication_held_before_a_newer_claim_publishes_the_newer_floor() {
 
     assert_eq!(
         published_a,
-        set(at(start, 5, 28, 0)),
-        "A used B's floor, never its own 10:05:00"
+        set(at(start, 5, 0, 0)),
+        "the exact deadline survives both publications"
     );
-    assert_eq!(completion_b.publication, set(at(start, 5, 28, 0)));
+    assert_eq!(completion_b.publication, set(at(start, 5, 0, 0)));
     assert_eq!(
         completion_b.work.windows_fired, 0,
         "the window is not run early"
     );
-    assert_eq!(alarm_ms(&central_service), ms(at(start, 5, 28, 0)));
+    assert_eq!(alarm_ms(&central_service), ms(at(start, 5, 0, 0)));
     assert_eq!(
         window_due(&central_service).await,
         vec![vec![stamp(at(start, 5, 0, 0))]]
@@ -101,7 +90,7 @@ async fn a_publication_held_before_a_newer_claim_publishes_the_newer_floor() {
 }
 
 #[tokio::test]
-async fn a_request_held_across_a_capped_batch_publishes_the_continuation() {
+async fn a_request_held_across_a_capped_drain_does_not_rearm_finished_work() {
     let fixture = Fixture::new().await;
     let central_service = runtime(&fixture).await;
     let start = fixture.clock.utc_now();
@@ -139,13 +128,7 @@ async fn a_request_held_across_a_capped_batch_publishes_the_continuation() {
 
     let completion_b = central_service.after_event().await.unwrap();
 
-    assert_eq!(completion_b.publication, set(at(start, 5, 28, 0)));
-    assert!(
-        central_service
-            .runtime()
-            .due_batch_snapshot()
-            .leftovers_pending
-    );
+    assert_eq!(completion_b.publication, AlarmPublication::Cleared);
     assert_eq!(
         count(
             &central_service,
@@ -153,7 +136,7 @@ async fn a_request_held_across_a_capped_batch_publishes_the_continuation() {
             vec![text(group)]
         )
         .await,
-        250
+        251
     );
     driver_settled(&fixture, &central_service).await;
     fixture.set_utc(at(start, 4, 59, 0)).await;
@@ -164,8 +147,8 @@ async fn a_request_held_across_a_capped_batch_publishes_the_continuation() {
     ));
     assert_eq!(
         alarm_ms(&central_service),
-        ms(at(start, 5, 28, 0)),
-        "A, published last, kept the continuation, not the 10:05:00 due"
+        None,
+        "A did not resurrect completed work"
     );
     fixture.host.close().await;
 }
@@ -199,7 +182,7 @@ struct DecisionGate {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_claim_waits_for_a_publication_between_its_decision_and_its_write() {
+async fn an_alarm_waits_for_another_publication_between_decision_and_write() {
     let fixture = Fixture::new().await;
     let start = fixture.clock.utc_now();
     {
@@ -212,7 +195,7 @@ async fn a_claim_waits_for_a_publication_between_its_decision_and_its_write() {
     let clock_handle = SharedClock(fixture.shared_for_runtime());
     let clock: Arc<dyn Clock> = Arc::new(clock_handle.clone());
     let gate: Arc<Mutex<Option<DecisionGate>>> = Arc::default();
-    let decide = fleet_runtime::engine_alarm_decider(due_batches.clone());
+    let decide = fleet_runtime::engine_alarm_decider();
     let gated: central_storage::EngineAlarmDecider = Arc::new({
         let gate = gate.clone();
         move |times, now, write| {
@@ -284,36 +267,28 @@ async fn a_claim_waits_for_a_publication_between_its_decision_and_its_write() {
         async move { central_service.after_event().await }
     });
 
-    // Either B's claim waits on the critical section, or it lands at 10:04:58
-    // between A's decision and A's write; whichever is observed first decides.
-    let claim_landed = async {
-        while due_batches.snapshot().last_start_unix_millis != ms(at(start, 4, 58, 0)) {
-            tokio::task::yield_now().await;
-        }
-    };
-    let waited = tokio::select! {
-        () = due_batches.until_claim_waiting() => true,
-        () = claim_landed => false,
-    };
-    let start_while_a_held = due_batches.snapshot().last_start_unix_millis;
+    central.until_batch_waiting().await;
+    let starts = due_batches.batch_starts();
     release.send(()).unwrap();
-
-    assert!(waited, "B's claim crossed A's decision and publication");
-    assert_eq!(start_while_a_held, ms(at(start, 4, 0, 0)));
+    assert_eq!(starts, [at(start, 4, 0, 0).timestamp_millis()]);
     assert_eq!(
         event_a.await.unwrap().unwrap().publication,
         set(at(start, 5, 0, 0))
     );
     assert_eq!(
         event_b.await.unwrap().unwrap().publication,
-        set(at(start, 5, 28, 0)),
-        "B claimed after A published and published its own floor"
+        set(at(start, 5, 0, 0)),
+        "B rechecked cover before discovery"
     );
-    assert_eq!(
-        due_batches.snapshot().last_start_unix_millis,
-        ms(at(start, 4, 58, 0))
+    assert!(due_batches.batch_starts().len() >= 2);
+    assert!(
+        due_batches
+            .batch_starts()
+            .iter()
+            .skip(1)
+            .all(|at_ms| *at_ms == at(start, 4, 58, 0).timestamp_millis())
     );
-    assert_eq!(central.alarm(), Some(sync(at(start, 5, 28, 0))));
+    assert_eq!(central.alarm(), Some(sync(at(start, 5, 0, 0))));
     central.close().await;
     workspace.close().await;
 }
@@ -324,6 +299,14 @@ async fn two_events_released_together_run_exactly_one_due_batch() {
     let central_service = runtime(&fixture).await;
     let start = fixture.clock.utc_now();
     due_batch_at(&fixture, &central_service, at(start, 4, 0, 0)).await;
+    seed_probe(
+        &central_service,
+        probe_id(35402),
+        probe_id(35403),
+        Some(at(start, 5, 0, 0)),
+        "single due claim",
+    )
+    .await;
     let before = central_service.runtime().legacy_unit_invocations();
     super::super::engine_v2_support::seed_workspace_drain(
         &central_service,
@@ -355,10 +338,7 @@ async fn two_events_released_together_run_exactly_one_due_batch() {
         "exactly one due batch ran the due workspace; no window was due"
     );
     assert_eq!(
-        central_service
-            .runtime()
-            .due_batch_snapshot()
-            .last_start_unix_millis,
+        central_service.runtime().due_batch_starts().last().copied(),
         ms(at(start, 4, 31, 0))
     );
     fixture.host.close().await;
@@ -395,8 +375,8 @@ async fn a_wake_due_with_a_window_fires_early_and_the_window_waits_for_its_slot(
         0,
         "the window is not run early"
     );
-    assert_eq!(alarm_ms(&central_service), ms(at(start, 15, 10, 0)));
-    driver_fires_at(&fixture, &central_service, at(start, 15, 10, 0)).await;
+    assert_eq!(alarm_ms(&central_service), ms(at(start, 15, 0, 0)));
+    driver_fires_at(&fixture, &central_service, at(start, 15, 0, 0)).await;
     assert_eq!(
         notices(&central_service).await,
         windows,

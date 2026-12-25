@@ -171,7 +171,7 @@ async fn an_old_pending_due_publishes_the_next_mark() {
 }
 
 #[tokio::test]
-async fn six_hundred_due_items_drain_in_capped_batches_thirty_seconds_apart() {
+async fn six_hundred_due_items_drain_in_consecutive_capped_passes() {
     let fixture = Fixture::new().await;
     let runtime = runtime(&fixture).await;
     let start = now(&fixture);
@@ -187,13 +187,21 @@ async fn six_hundred_due_items_drain_in_capped_batches_thirty_seconds_apart() {
         .await;
     }
 
-    due_batch_at(&fixture, &runtime, at(start, 5, 0)).await;
-    assert_eq!(fired_in_group(&runtime, group).await, integer(250));
-
-    retained_alarm_fires_at(&fixture, &runtime, at(start, 5, 30)).await;
-    assert_eq!(fired_in_group(&runtime, group).await, integer(500));
-
-    retained_alarm_fires_at(&fixture, &runtime, at(start, 6, 0)).await;
+    super::engine_event_support::observe_passes(
+        &runtime,
+        3,
+        due_batch_at(&fixture, &runtime, at(start, 5, 0)),
+        async |pass| {
+            let expected = [250, 500, 600][pass - 1];
+            assert_eq!(fired_in_group(&runtime, group).await, integer(expected));
+            assert_eq!(
+                alarm_ms(&runtime).await,
+                ms(at(start, 10, 0)),
+                "stored fallback throughout the drive"
+            );
+        },
+    )
+    .await;
     assert_eq!(fired_in_group(&runtime, group).await, integer(600));
     assert_eq!(alarm_ms(&runtime).await, None);
     fixture.host.close().await;
@@ -291,8 +299,8 @@ async fn a_request_wake_before_the_alarm_moves_it_in_its_own_transaction() {
     set_wake(&fixture, 13070, at(start, 30, 0)).await;
     assert_eq!(alarm_ms(&runtime).await, ms(at(start, 30, 0)));
     set_now(&fixture, at(start, 1, 10));
-    // The event's own final publication fails, so only the request's
-    // transaction can move the alarm.
+    // Existing cover needs no closing publication. A failure remains armed for
+    // the first independent attempt to replace the stored alarm.
     assert!(
         runtime
             .control::<bool>("fail-alarm-batch", &StoreFailure::Unavailable)
@@ -303,9 +311,10 @@ async fn a_request_wake_before_the_alarm_moves_it_in_its_own_transaction() {
     set_wake(&fixture, 13071, at(start, 20, 0)).await;
 
     assert_eq!(alarm_ms(&runtime).await, ms(at(start, 20, 0)));
+    assert_eq!(runtime.after_event().await, Err(StoreFailure::Unavailable));
     assert!(
         runtime.after_event().await.is_ok(),
-        "the request's final publication consumed the injected failure"
+        "the independent publication consumed exactly one failure"
     );
     fixture.host.close().await;
 }
@@ -353,15 +362,23 @@ async fn a_failed_final_publication_fails_the_alarm_handler() {
         &fixture,
         at(start, 5, 0) + chrono::Duration::milliseconds(500),
     );
-    assert!(
-        runtime
-            .control::<bool>("fail-alarm-batch", &StoreFailure::Unavailable)
-            .await
-            .unwrap()
-    );
+
     let before = callbacks(&runtime).await;
 
-    let completion = runtime.after_event().await;
+    let completion = super::engine_event_support::observe_passes(
+        &runtime,
+        1,
+        runtime.after_event(),
+        async |_| {
+            assert!(
+                runtime
+                    .control::<bool>("fail-alarm-batch", &StoreFailure::Unavailable)
+                    .await
+                    .unwrap()
+            );
+        },
+    )
+    .await;
 
     assert_eq!(completion, Err(StoreFailure::Unavailable));
     assert!(callbacks(&runtime).await > before, "the real handler ran");
@@ -557,5 +574,33 @@ async fn applying_recompute_dispatches_one_indexed_select_and_clear_dispatches_n
         fixture.host.until_log_after(before, clear).await;
         assert_eq!(witness(before, clear), ["0"]);
     }
+    fixture.host.close().await;
+}
+
+#[tokio::test]
+async fn failed_replacement_of_a_fired_alarm_precedes_all_units() {
+    let fixture = Fixture::new().await;
+    let runtime = runtime(&fixture).await;
+    let start = now(&fixture);
+    let (item, group) = (probe_id(13190), probe_id(13191));
+    seed_probe(&runtime, item, group, Some(start), "fallback first").await;
+    assert!(
+        runtime
+            .control::<bool>("fail-alarm-batch", &StoreFailure::Unavailable)
+            .await
+            .unwrap()
+    );
+    let before = callbacks(&runtime).await;
+    assert_eq!(runtime.after_event().await, Err(StoreFailure::Unavailable));
+    assert_eq!(callbacks(&runtime).await, before + 1);
+    assert_eq!(
+        probe_facts(&runtime, item, group).await,
+        vec![text("waiting"), integer(0), integer(0)]
+    );
+    runtime.after_event().await.unwrap();
+    assert_eq!(
+        probe_facts(&runtime, item, group).await,
+        vec![text("fired"), integer(1), integer(0)]
+    );
     fixture.host.close().await;
 }

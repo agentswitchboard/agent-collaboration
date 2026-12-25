@@ -561,10 +561,7 @@ async fn the_due_table_matches_active_paused_retryable_and_in_flight_s4a_owner_r
     expire_offer(&mut connection, third.as_str()).await;
     let alarm = AlarmInputs {
         now: at(8),
-        last_batch_start: None,
-        leftovers_beyond_cap: false,
         earliest_on_grid_due: None,
-        earliest_legacy_due: None,
     };
 
     // Act

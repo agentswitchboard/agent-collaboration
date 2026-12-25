@@ -397,6 +397,11 @@ impl JoinedBoardStack {
         );
     }
 
+    /// The active Central fixture, for observing the native alarm driver after a restart.
+    pub(super) fn central_fixture(&self) -> &MachineLinkFixture {
+        self.central.as_ref().expect("Central was stopped")
+    }
+
     /// Reads Central's own organization store, for evidence no tool returns.
     pub(super) async fn read_central(
         &self,

@@ -129,7 +129,13 @@ impl CentralObject {
         } else {
             runtime.handle_person_link_text(attachment, &text).await
         };
-        let answered = self.answer_person_frame(&runtime, &socket, outcome).await;
+        let frames = matches!(&outcome.answer, Ok(PersonLinkReply::Frames(_)));
+        let answered = self
+            .answer_person_frame(&runtime, &socket, outcome.answer)
+            .await;
+        if frames && answered.is_ok() {
+            self.after_write(&runtime, outcome.after_reply);
+        }
         // A person's nudge commits a direct message for a session whose machine
         // socket this object may hold; offer it now, as after a machine frame
         // (`workspaces-boards-and-nudge/DEL-BN-1`).

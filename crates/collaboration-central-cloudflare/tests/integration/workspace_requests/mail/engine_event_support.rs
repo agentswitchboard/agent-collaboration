@@ -112,7 +112,10 @@ pub(super) async fn wake_state(runtime: &Runtime, wake: &workspace_ids::WakeId) 
 /// A second session joins a thread and the fixture caller posts in it at the
 /// current time, so each recipient's notice window is due at the next
 /// 15-minute slot after the post.
-pub(super) async fn open_notice_window(fixture: &Fixture, first_request: u32) {
+pub(in crate::workspace_requests) async fn open_notice_window(
+    fixture: &Fixture,
+    first_request: u32,
+) {
     let area = fixture.area(first_request).await;
     let thread = fixture.thread(first_request + 1, area).await;
     let mut address = session(&fixture.caller);
@@ -203,4 +206,30 @@ pub(crate) fn fixture_due_item(
         .try_into()
         .expect("one fixture projection statement");
     statement
+}
+
+pub(crate) async fn observe_passes<T>(
+    runtime: &Runtime,
+    passes: usize,
+    drive: impl Future<Output = T>,
+    mut observe: impl AsyncFnMut(usize),
+) -> T {
+    let mut holds = Vec::new();
+    for pass in 1..=passes {
+        holds.push(
+            runtime
+                .hold_engine("beforeDueContinuation", &pass.to_string())
+                .await,
+        );
+    }
+    tokio::pin!(drive);
+    for (index, hold) in holds.into_iter().enumerate() {
+        tokio::select! {
+            _ = &mut drive => panic!("drive returned before pass {}",index+1),
+            () = runtime.until_held_engine(hold) => {}
+        }
+        observe(index + 1).await;
+        runtime.release_engine(hold).await;
+    }
+    drive.await
 }

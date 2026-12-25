@@ -226,18 +226,17 @@ async fn the_drain_unit_recovers_restarts_its_period_retires_at_60_days_and_retu
     assert_eq!(drain_row(&engine).await, pending, "nothing drained");
 
     // Admin revival.
-    assert_eq!(
-        engine.retry(&attempt).await,
-        json!({"result":"engineRetried"})
-    );
-    assert!(unit_record(&engine, DRAINS).await.is_empty());
-    let alarm = engine.alarm_ms().await.expect("the alarm is published");
-    assert_eq!(
-        alarm,
-        (last + chrono::Duration::seconds(30)).timestamp_millis()
-    );
-    engine.set(chrono::DateTime::from_timestamp_millis(alarm).unwrap());
-    engine.after_event().await;
+    let answer = engine
+        .observe_retry(engine.retry(&attempt), async || {
+            assert!(unit_record(&engine, DRAINS).await.is_empty());
+            assert_eq!(
+                engine.alarm_ms().await,
+                Some(next_mark(last).timestamp_millis()),
+                "stored fallback before release"
+            );
+        })
+        .await;
+    assert_eq!(answer, json!({"result":"engineRetried"}));
     assert_eq!(
         engine.invocations().await.drains,
         stopped.drains + 1,
@@ -332,23 +331,22 @@ async fn a_retired_engine_source_is_never_read_until_retry_and_other_kinds_run()
         refused("discardUnsupported")
     );
 
-    assert_eq!(
-        engine.retry(&attempt).await,
-        json!({"result":"engineRetried"})
-    );
-    assert!(
-        engine
-            .record("engine_source", "wake_timer")
-            .await
-            .is_empty()
-    );
-    let alarm = engine.alarm_ms().await.expect("alarm published");
-    assert_eq!(
-        alarm,
-        (last + chrono::Duration::seconds(30)).timestamp_millis()
-    );
-    engine.set(chrono::DateTime::from_timestamp_millis(alarm).unwrap());
-    engine.after_event().await;
+    let answer = engine
+        .observe_retry(engine.retry(&attempt), async || {
+            assert!(
+                engine
+                    .record("engine_source", "wake_timer")
+                    .await
+                    .is_empty()
+            );
+            assert_eq!(
+                engine.alarm_ms().await,
+                Some(next_mark(last).timestamp_millis()),
+                "stored fallback before release"
+            );
+        })
+        .await;
+    assert_eq!(answer, json!({"result":"engineRetried"}));
     assert_eq!(
         engine.record("engine_source", "wake_timer").await[0][..2],
         [text("failing"), integer(1)],

@@ -14,6 +14,25 @@ use fleet_contracts::{
 use fleet_runtime_ports::CentralStore as _;
 
 impl<Host: EngineHost> FleetEngine<'_, Host> {
+    /// A look-ahead read must never turn a future retry into a runnable unit.
+    /// A damaged record is left for its normal charging path in the pass.
+    pub async fn eligible_for_look_ahead(
+        &self,
+        subject: &EngineSubject,
+        now: central_engine_model::EngineTime,
+    ) -> Result<bool, StoreFailure> {
+        let Some(stored) = read_guarded_attempt(self.central_store(), subject).await? else {
+            return Ok(true);
+        };
+        Ok(match stored.decoded_failure_record {
+            Ok(record) => match record.state {
+                AttemptState::Retired { .. } => false,
+                AttemptState::Failing { next_try_at } => next_try_at <= now,
+            },
+            Err(_) => true,
+        })
+    }
+
     /// Runs one unit under its own attempt record: the record gates the run, a
     /// success clears only the record the gate observed, and a failure charges
     /// this subject alone, so one failing subject never holds another.

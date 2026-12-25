@@ -52,7 +52,9 @@ pub use due_table_contract::{
 
 mod due_write_plan;
 pub use due_write_plan::DueWritePlan;
-pub use machine_event_engine::due_batch_execution::RunningPass;
+pub use machine_event_engine::due_batch_execution::{
+    AfterReply, AlarmOwner, Answer, DueDrain, FiredAlarm, RunningPass,
+};
 
 mod due_table_planner;
 pub use due_table_planner::{

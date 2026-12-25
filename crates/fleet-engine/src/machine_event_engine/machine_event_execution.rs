@@ -73,9 +73,8 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         .await
     }
 
-    /// Handles one event for one instance. The event's entry (complete_event_with_observation for due
-    /// units, the request entry for requests) has already checked the organization
-    /// once for this event (P3), so the machine event handler skips the stamp read.
+    /// The pass or the request entry already checked organization authority
+    /// before selecting this instance.
     pub(crate) async fn apply_machine_event<SubjectMachine, SubjectStore, ExecutionSource>(
         &self,
         adapter: &SubjectStore,
