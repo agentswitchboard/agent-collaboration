@@ -22,7 +22,11 @@ use central_link_protocol::{
 use central_storage::{SqlValue, Statement};
 use reqwest_websocket::{CloseCode, WebSocket};
 
-async fn registered_socket(
+pub async fn renew_holder(fixture: &impl LedgerFixture, socket: &mut WebSocket) -> Result<()> {
+    renew(socket, fixture.refresh().await?).await
+}
+
+pub async fn registered_socket(
     fixture: &impl LedgerFixture,
     target: &ApprovalHolderTarget,
 ) -> Result<WebSocket> {

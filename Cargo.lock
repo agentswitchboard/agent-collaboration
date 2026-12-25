@@ -6502,6 +6502,7 @@ name = "switchboard-approval-custody"
 version = "0.1.254"
 dependencies = [
  "approval-request-protocol",
+ "hegeltest",
  "router-clock",
  "serde_json",
  "state-machine-core",

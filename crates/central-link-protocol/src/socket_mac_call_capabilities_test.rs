@@ -213,3 +213,6 @@ fn version_0_1_254_finished_entries_are_recoverable_and_never_rewritten_as_finis
     socket.reconcile_abandoned(&ending_item(1), false);
     assert_eq!(socket.items.len(), 1);
 }
+
+#[path = "generated_socket_ledger_test.rs"]
+mod generated_socket_ledger_test;

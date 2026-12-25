@@ -62,3 +62,6 @@ fn only_ids_in_an_accepted_batch_are_taken() {
         assert_eq!(history.begin(64, Duration::ZERO), NoticeStart::First);
     }
 }
+
+#[path = "generated_notice_history_test.rs"]
+mod generated_notice_history_test;

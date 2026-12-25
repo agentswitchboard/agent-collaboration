@@ -122,3 +122,6 @@ fn five_failed_events_and_a_quiet_hour_do_not_lose_a_raise_or_stop() {
     assert_eq!(rig.service.outstanding_count(), 0);
     assert_eq!(rig.service.next_retry_deadline(), None);
 }
+
+#[path = "generated_approval_retry_test.rs"]
+mod generated_approval_retry_test;

@@ -314,12 +314,6 @@ async fn tokio_an_ending_survives_another_machines_renewal_holding_the_turn() ->
 }
 
 async fn hold_turn_across_write_deadline(fixture: &NativeApprovalFixture) -> Result<()> {
-    use super::super::fixture::{OTHER_MACHINE, receive, send};
-    use central_link_protocol::{CorrelationId, DataFrame, LinkFrame, TokenRenewalResult};
-    use reqwest_websocket::{CloseCode, RequestBuilderExt};
-
-    // A second machine gets its own physical link. Connecting again as
-    // the holder would retire the very socket whose delivery we measure.
     use super::super::typed_calls::{start_mac_call, answer_mac_call, expect_probe_reply};
     use super::super::fixture::INSTALLATION;
     use collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::WaitingHolder;
@@ -329,6 +323,29 @@ async fn hold_turn_across_write_deadline(fixture: &NativeApprovalFixture) -> Res
     let first = start_mac_call(link, holder.socket(), 481).await?;
     let second = start_mac_call(link, holder.socket(), 482).await?;
     holder.hold_first_write(fixture).await?;
+    hold_other_renewal(fixture, async || {
+        answer_mac_call(holder.socket(), &first.correlation, INSTALLATION, 481).await?;
+        answer_mac_call(holder.socket(), &second.correlation, INSTALLATION, 482).await?;
+        expect_probe_reply(first, 481).await?;
+        expect_probe_reply(second, 482).await?;
+        Ok(())
+    })
+    .await?;
+    holder.require_first_delivery(fixture).await
+}
+
+#[path = "generated_approval_delivery.rs"]
+mod generated_approval_delivery;
+
+// A second machine holds the turn without retiring the socket under observation.
+async fn hold_other_renewal(
+    fixture: &NativeApprovalFixture,
+    while_held: impl AsyncFnOnce() -> Result<()>,
+) -> Result<()> {
+    use super::super::fixture::{OTHER_MACHINE, receive, send};
+    use central_link_protocol::{CorrelationId, DataFrame, LinkFrame, TokenRenewalResult};
+    use reqwest_websocket::{CloseCode, RequestBuilderExt};
+    let link = &fixture.link;
     let (enrollment, initial) = link
         .grant_machine(OTHER_MACHINE, "019f0000-0000-7000-8000-00000000ce71")
         .await?;
@@ -368,10 +385,7 @@ async fn hold_turn_across_write_deadline(fixture: &NativeApprovalFixture) -> Res
         .release_mac_event(MacDeliveryEvent::BeforeEndingSocketWrite)
         .await?;
     runtime.runtime().until_admission_waiting(1).await;
-    answer_mac_call(holder.socket(), &first.correlation, INSTALLATION, 481).await?;
-    answer_mac_call(holder.socket(), &second.correlation, INSTALLATION, 482).await?;
-    expect_probe_reply(first, 481).await?;
-    expect_probe_reply(second, 482).await?;
+    while_held().await?;
     fixture.advance(6).await?;
     applying.release();
     assert!(
@@ -380,7 +394,7 @@ async fn hold_turn_across_write_deadline(fixture: &NativeApprovalFixture) -> Res
     }) if correlation_id == correlation)
     );
     other.close(CloseCode::Normal, None).await?;
-    holder.require_first_delivery(fixture).await
+    Ok(())
 }
 
 #[tokio::test]
