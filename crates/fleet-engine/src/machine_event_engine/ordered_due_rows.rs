@@ -17,6 +17,7 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         control: OrderedRowControl,
         entries: Vec<DueEntry>,
         now: EngineTime,
+        pass: &crate::RunningPass,
     ) -> (AlarmResult, bool) {
         let mut work = AlarmResult::default();
         for entry in entries {
@@ -26,7 +27,7 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                     match self
                         .0
                         .timed_due_dispatch()
-                        .dispatch_timed_due_row(self, self.0, kind, row)
+                        .dispatch_timed_due_row(self, pass, self.0, kind, row)
                         .await
                     {
                         TimedRowOutcome::Handled(done) => work += done,

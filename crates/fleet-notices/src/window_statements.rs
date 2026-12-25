@@ -128,7 +128,6 @@ pub(crate) fn cancellation_statements(
 /// record for it, in that order.
 pub(crate) fn delete_window(
     id: &NotificationWindowId,
-    now: Timestamp,
 ) -> Result<Vec<GuardedStatement>, StoreFailure> {
     let key = window_due_key(id);
     let mut statements = vec![
@@ -141,10 +140,7 @@ pub(crate) fn delete_window(
             vec![text(id)],
         ),
     ];
-    statements.extend(plan_due_table_change(
-        &DueTableChange::RemoveItem(key.clone()),
-        now,
-    )?);
+    statements.push(fleet_engine::plan_due_item_removal(&key)?);
     statements.push(fleet_engine::plan_due_item_attempt_clear(&key));
     Ok(statements)
 }
@@ -159,8 +155,8 @@ pub(crate) fn window_statements(
     change: &ChangeId,
     item: NotificationWindowItemId,
     now: Timestamp,
-) -> Result<Vec<GuardedStatement>, StoreFailure> {
-    let mut statements = vec![any(
+) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
+    let statements = vec![any(
         "INSERT INTO mail_notification_windows(window_id,recipient_actor,first_activity_at,due_at,created_at,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(recipient_actor) DO NOTHING",
         vec![
             text(&window.id),
@@ -171,7 +167,8 @@ pub(crate) fn window_statements(
             text(format_utc_millis(now)),
         ],
     )];
-    statements.extend(plan_due_table_change(
+    let mut statements = fleet_engine::DueWritePlan::from(statements);
+    statements.append(plan_due_table_change(
         &DueTableChange::PublishInsertedItem(DueOwnerTiming::at(
             window_due_key(&window.id),
             window.due,

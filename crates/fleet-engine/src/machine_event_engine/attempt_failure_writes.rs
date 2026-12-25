@@ -9,7 +9,7 @@ use super::{
 use central_engine_model::{
     FailureTransition, ItemFailureClass, RetirementThreshold, after_failure,
 };
-use central_storage::{AlarmUpdate, StatementBatch, StoreFailure};
+use central_storage::StoreFailure;
 use fleet_contracts::{EngineSubject, FailureOutcome};
 use fleet_runtime_ports::CentralStore as _;
 use workspace_model::WorkspaceId;
@@ -209,19 +209,16 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
             Ok(statement) => statement,
             Err(failure) => return FailureOutcome::StoreDown(failure),
         };
-        let mut statements = vec![statement];
+        let mut statements = crate::DueWritePlan::from(vec![statement]);
         if let Some(change) = crate::due_change_for_attempt(subject) {
             match crate::plan_due_table_change(&change, now) {
-                Ok(projection) => statements.extend(projection),
+                Ok(projection) => statements.append(projection),
                 Err(failure) => return FailureOutcome::StoreDown(failure),
             }
         }
         match classify_batch_application(
             self.central_store()
-                .run_batch(StatementBatch {
-                    statements,
-                    alarm: AlarmUpdate::Unchanged,
-                })
+                .run_batch(statements.finish(self.running_pass()))
                 .await,
         ) {
             Ok(()) => {

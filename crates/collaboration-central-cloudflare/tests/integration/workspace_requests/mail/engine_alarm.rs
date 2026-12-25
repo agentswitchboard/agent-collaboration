@@ -527,6 +527,8 @@ async fn applying_recompute_dispatches_one_indexed_select_and_clear_dispatches_n
             due,
         )
         .unwrap()
+        .into_batch()
+        .statements
         .pop()
         .unwrap();
         assert_eq!(

@@ -241,6 +241,7 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
     async fn dispatch_timed_due_row(
         &self,
         engine: &FleetEngine<'_, WorkspaceRuntime<H, S>>,
+        pass: &fleet_engine::RunningPass,
         runtime: &WorkspaceRuntime<H, S>,
         kind: DueKind,
         row: DueRow,
@@ -309,7 +310,7 @@ impl<H: CentralStore, S: WorkspaceStores> TimedDueDispatch<WorkspaceRuntime<H, S
                         &subject,
                         async {
                             let applied = dispatcher
-                                .apply_approval_deadline(organization, row)
+                                .apply_approval_deadline(organization, row, pass)
                                 .await?;
                             if let Some(completion) = applied.completion
                                 && let Some(schedule) = &runtime.approval_delivery_completion
@@ -421,7 +422,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 self.execution
                     .count_legacy_invocation(|count| count.drains += 1);
                 let ran = self
-                    .drain_one_due_workspace(&workspace)
+                    .drain_one_due_workspace(&workspace, engine.running_pass())
                     .await
                     .map_err(|error| error.in_workspace(&workspace))?;
                 Ok(WholeUnitOutcome::Completed(AlarmResult {
@@ -452,7 +453,10 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             .run_attempt_controlled_unit(
                 &subject,
                 fleet_notices::NOTICE_WINDOW_RETIREMENT,
-                async |_observed| self.fire_due_window(now, &row.key).await,
+                async |_observed| {
+                    self.fire_due_window(now, &row.key, engine.running_pass())
+                        .await
+                },
             )
             .await;
         if central_down {
@@ -468,6 +472,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         &self,
         now: EngineTime,
         window: &InstanceKey,
+        pass: Option<&fleet_engine::RunningPass>,
     ) -> Result<WholeUnitOutcome, LegacyUnitOutcome> {
         let Some(_turn) = self.execution.try_central_turn() else {
             return Ok(WholeUnitOutcome::Skipped);
@@ -492,7 +497,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 .reached_central(fleet_runtime::PausePoint::BeforeTimerCommit)
                 .await;
         }
-        if let Some(delivery) = plan.apply_held().await? {
+        if let Some(delivery) = plan.apply_held(pass).await? {
             (self.mail_delivery_ready)(delivery);
         }
         #[cfg(feature = "test-support")]

@@ -98,8 +98,8 @@ impl<Host: EngineHost, SubjectMachine: Machine, Version: Send + Sync>
         &self,
         _key: &InstanceKey,
         effect: &SubjectMachine::Effect,
-    ) -> Result<Vec<GuardedStatement>, StoreFailure> {
-        (self.discard_subject_statements.plan_discard_effect_writes)(effect)
+    ) -> Result<crate::DueWritePlan, StoreFailure> {
+        (self.discard_subject_statements.plan_discard_effect_writes)(effect).map(Into::into)
     }
     fn attempt_failure_writer(&self) -> SubjectAttemptWriter<Version> {
         self.discard_subject_statements
@@ -455,7 +455,7 @@ impl<'host, Host: EngineHost> FleetEngine<'host, Host> {
         registry: &AdminMachineKindRegistry<'_, AdminMachineKind>,
         attempt_id: uuid::Uuid,
         at: EngineTime,
-    ) -> Result<Result<Vec<GuardedStatement>, AttemptRefusal>, StoreFailure> {
+    ) -> Result<Result<crate::DueWritePlan, AttemptRefusal>, StoreFailure> {
         let (_, tag, key) = match self
             .read_retired_attempt_identity(registry, attempt_id)
             .await?
@@ -463,7 +463,8 @@ impl<'host, Host: EngineHost> FleetEngine<'host, Host> {
             Ok(identity) => identity,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        let mut statements = vec![plan_retired_attempt_delete(attempt_id)];
+        let mut statements =
+            crate::DueWritePlan::from(vec![plan_retired_attempt_delete(attempt_id)]);
         let change = if tag == "engine_source" {
             crate::DueKind::from_tag(&key.0).map(crate::DueEntryKey::SourceControl)
         } else {
@@ -471,7 +472,7 @@ impl<'host, Host: EngineHost> FleetEngine<'host, Host> {
                 .map(|kind| crate::DueEntryKey::Item(crate::DueItemKey { kind, subject: key }))
         };
         if let Some(key) = change {
-            statements.extend(crate::plan_due_table_change(
+            statements.append(crate::plan_due_table_change(
                 &crate::DueTableChange::RefreshAttempt(key),
                 at,
             )?);

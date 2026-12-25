@@ -50,10 +50,14 @@ pub use due_table_contract::{
     DueEntryKey, DueItemKey, DueKind, DueMillis, DueOwnerTiming, DueTableChange,
 };
 
+mod due_write_plan;
+pub use due_write_plan::DueWritePlan;
+pub use machine_event_engine::due_batch_execution::RunningPass;
+
 mod due_table_planner;
 pub use due_table_planner::{
     apply_due_table_change, due_change_for_attempt, plan_due_item_attempt_clear,
-    plan_due_table_change,
+    plan_due_item_removal, plan_due_table_change,
 };
 
 mod lent_guarded_statements;

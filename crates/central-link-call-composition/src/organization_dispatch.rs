@@ -274,6 +274,7 @@ where
         &self,
         organization: OrganizationId,
         deadline: central_engine_model::DueRow,
+        pass: &fleet_engine::RunningPass,
     ) -> Pin<
         Box<
             dyn Future<
@@ -286,7 +287,7 @@ where
         >,
     > {
         self.approval_delivery()
-            .apply_deadline(organization, deadline)
+            .apply_deadline(organization, deadline, pass)
     }
 
     fn authorize_session_reattachment<'call>(

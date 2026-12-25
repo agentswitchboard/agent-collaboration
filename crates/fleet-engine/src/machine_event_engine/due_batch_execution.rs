@@ -21,6 +21,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[path = "due_batch_execution_test.rs"]
 mod tests;
 
+/// Only the pass runner can lend this authority to the units it dispatches.
+///
+/// ```compile_fail
+/// let forged = fleet_engine::RunningPass(());
+/// ```
+pub struct RunningPass(());
+
 pub enum DueCutoff {
     BatchStart,
     LookAheadHorizon,
@@ -70,6 +77,7 @@ pub trait TimedDueDispatch<Host: EngineHost>: Send + Sync {
     fn dispatch_timed_due_row(
         &self,
         engine: &FleetEngine<'_, Host>,
+        pass: &RunningPass,
         host: &Host,
         kind: Self::TimedSourceKind,
         row: DueRow,
@@ -246,7 +254,10 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         }
         let mut due_work_result = AlarmResult::default();
         if due_batch_claimed {
-            due_work_result = self.run_due_batch(now).await;
+            let pass = RunningPass(());
+            due_work_result = FleetEngine(self.0, Some(&pass))
+                .run_due_batch(now, &pass)
+                .await;
         }
         let publication = self
             .publish_engine_alarm(EngineAlarmPlan::Recompute)
@@ -289,7 +300,7 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         }
     }
 
-    async fn run_due_batch(&self, now: EngineTime) -> AlarmResult {
+    async fn run_due_batch(&self, now: EngineTime, pass: &RunningPass) -> AlarmResult {
         let policy = DueBatchPolicy::DEFAULT;
         let Some(horizon) = now
             .checked_add_signed(policy.look_ahead)
@@ -363,7 +374,7 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                             self.due_batch_state().record_unit_start(start);
                         }
                         let (due_work_result, central_store_failed) =
-                            self.dispatch_due_batch_unit(unit, now).await;
+                            self.dispatch_due_batch_unit(unit, now, pass).await;
                         if central_store_failed {
                             stop_after_store_failure.store(true, Ordering::Release);
                         }
@@ -387,13 +398,14 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
             Host::WholeUnitKind,
         >,
         now: EngineTime,
+        pass: &RunningPass,
     ) -> (AlarmResult, bool) {
         match unit {
             DueBatchUnit::TimedMachineRow(kind, _, row) => {
                 match self
                     .0
                     .timed_due_dispatch()
-                    .dispatch_timed_due_row(self, self.0, kind, row)
+                    .dispatch_timed_due_row(self, pass, self.0, kind, row)
                     .await
                 {
                     TimedRowOutcome::Handled(work) => (work, false),
@@ -410,7 +422,7 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                 .await,
             ),
             DueBatchUnit::TimedMachineRowsInOrder(kind, machine_kind, control, entries) => {
-                self.dispatch_rows_in_order(kind, machine_kind, control, entries, now)
+                self.dispatch_rows_in_order(kind, machine_kind, control, entries, now, pass)
                     .await
             }
             DueBatchUnit::Whole(kind, unit) => {

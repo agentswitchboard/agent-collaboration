@@ -200,7 +200,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 statements.extend(confirmation);
                 (statements, Result::Done(answer))
             }
-            Err(reason) => (vec![], Result::Refused(reason)),
+            Err(reason) => (
+                fleet_engine::DueWritePlan::default(),
+                Result::Refused(reason),
+            ),
         };
 
         statements.extend(fleet_request_log::retain_organization_request(
@@ -224,10 +227,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         match self
             .execution
             .statement_host()
-            .run_batch(StatementBatch {
-                statements,
-                alarm: alarm_update(),
-            })
+            .run_batch(statements.into_batch())
             .await
         {
             Ok(BatchOutcome::Applied { .. }) => {}

@@ -1,7 +1,5 @@
 //! Workspace turn precedes central commit; durable deadlines precede workspace writes.
-use crate::{
-    WorkspaceRuntime, central_statement_values::applied, engine::query_registry::alarm_update,
-};
+use crate::{WorkspaceRuntime, central_statement_values::applied};
 use central_engine_model::{InstanceKey, MachineKind, RetirementThreshold};
 use central_storage::{GuardedStatement, SqlValue, Statement, StatementBatch, StoreFailure};
 use fleet_contracts::{AlarmResult, EngineSubject, LegacyUnitOutcome};
@@ -50,15 +48,13 @@ fn plan_workspace_drain_preset(
     );
 
     // PublishInsertedItem reads changes() from the immediately preceding upsert.
-    let mut statements: Vec<_> = confirmation.into_iter().chain([drain]).collect();
-    statements.extend(plan_due_table_change(
+    let statements: Vec<_> = confirmation.into_iter().chain([drain]).collect();
+    let mut statements = fleet_engine::DueWritePlan::from(statements);
+    statements.append(plan_due_table_change(
         &DueTableChange::PublishInsertedItem(DueOwnerTiming::at(drain_due_key(workspace), due)?),
         now,
     )?);
-    Ok(StatementBatch {
-        statements,
-        alarm: alarm_update(),
-    })
+    Ok(statements.into_batch())
 }
 
 #[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
@@ -108,7 +104,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let Some(row) = cursor.rows.first() else {
             return Ok(DrainResult::default());
         };
-        self.commit_workspace_drain(workspace, drain_position(&cursor, row)?)
+        self.commit_workspace_drain(workspace, drain_position(&cursor, row)?, None)
             .await
     }
 
@@ -146,6 +142,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &self,
         workspace: &WorkspaceId,
         through: ChangePosition,
+        pass: Option<&fleet_engine::RunningPass>,
     ) -> Result<DrainResult, LegacyUnitOutcome> {
         let rows = WorkspaceRows::decode(
             self.execution
@@ -224,7 +221,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             None => DueTableChange::RemoveItem(key),
         };
         // Only the gate can clear the attempt it observed before this commit.
-        statements.extend(plan_due_table_change(&change, now)?);
+        statements.append(plan_due_table_change(&change, now)?);
         #[cfg(feature = "test-support")]
         self.execution
             .pause_points()
@@ -233,10 +230,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         LegacyUnitOutcome::batch(
             self.execution
                 .statement_host()
-                .run_batch(StatementBatch {
-                    statements,
-                    alarm: alarm_update(),
-                })
+                .run_batch(statements.finish(pass))
                 .await,
         )?;
         if unresolved_recipients != 0 || unreadable_recipients != 0 || expired_changes != 0 {
@@ -265,6 +259,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     pub(crate) async fn drain_one_due_workspace(
         &self,
         workspace: &WorkspaceId,
+        pass: Option<&fleet_engine::RunningPass>,
     ) -> Result<bool, LegacyUnitOutcome> {
         let cursor = self.read_drain_cursor(workspace).await?;
         if let Some(row) = cursor.rows.first()
@@ -275,7 +270,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 string(&cursor, row, "drain_due_at")?,
                 "mail_workspace_drains.drain_due_at",
             )?;
-            self.commit_workspace_drain(workspace, drain_position(&cursor, row)?)
+            self.commit_workspace_drain(workspace, drain_position(&cursor, row)?, pass)
                 .await?;
             return Ok(true);
         }
@@ -290,10 +285,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         LegacyUnitOutcome::batch(
             self.execution
                 .statement_host()
-                .run_batch(StatementBatch {
-                    statements,
-                    alarm: alarm_update(),
-                })
+                .run_batch(statements.finish(pass))
                 .await,
         )?;
         Ok(false)

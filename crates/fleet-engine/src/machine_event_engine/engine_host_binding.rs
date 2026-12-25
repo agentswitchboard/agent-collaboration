@@ -58,11 +58,18 @@ pub trait EngineHost: Send + Sync + Sized {
 
 /// The engine bound to one host. Every engine operation is a method here, so
 /// none is attributed to WorkspaceRuntime.
-pub struct FleetEngine<'a, Host: EngineHost>(pub(crate) &'a Host);
+pub struct FleetEngine<'a, Host: EngineHost>(
+    pub(crate) &'a Host,
+    pub(super) Option<&'a super::due_batch_execution::RunningPass>,
+);
 
 impl<'a, Host: EngineHost> FleetEngine<'a, Host> {
     pub fn new(host: &'a Host) -> Self {
-        Self(host)
+        Self(host, None)
+    }
+
+    pub fn running_pass(&self) -> Option<&super::due_batch_execution::RunningPass> {
+        self.1
     }
     pub(crate) fn central_store(&self) -> &'a Host::CentralStoreBackend {
         self.0.central_store()

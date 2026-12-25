@@ -93,6 +93,7 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         ExecutionSource: EventSource<SubjectMachine>,
     {
         let handler = CentralTransitionBatchWriter {
+            pass: self.running_pass(),
             central_store: self.central_store(),
             #[cfg(feature = "test-support")]
             test_pause_points: self.engine_test_pause_points(),

@@ -5,9 +5,7 @@
 use crate::message_deadline::EXPIRED_24_HOURS;
 use central_engine_model::InstanceKey;
 use central_storage::{GuardedStatement, RowExpectation, SqlValue, Statement, StoreFailure};
-use fleet_engine::{
-    DueItemKey, DueKind, DueTableChange, plan_due_item_attempt_clear, plan_due_table_change,
-};
+use fleet_engine::{DueItemKey, DueKind, plan_due_item_attempt_clear, plan_due_item_removal};
 use fleet_runtime_ports::stored_values::format_utc_millis;
 use workspace_ids::MessageId;
 use workspace_model::Timestamp;
@@ -47,15 +45,11 @@ pub fn plan_wake_offer_expiry(
         kind: DueKind::SystemMessageExpiry,
         subject: InstanceKey(message_id.to_string()),
     };
-    let mut statements = vec![
+    Ok(vec![
         wake_offer_expiry!(guarded_update, message_id, now),
         plan_due_item_attempt_clear(&expiry_entry),
-    ];
-    statements.extend(plan_due_table_change(
-        &DueTableChange::RemoveItem(expiry_entry),
-        now,
-    )?);
-    Ok(statements)
+        plan_due_item_removal(&expiry_entry)?,
+    ])
 }
 
 #[cfg(test)]

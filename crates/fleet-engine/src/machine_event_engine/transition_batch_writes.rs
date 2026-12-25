@@ -82,6 +82,7 @@ pub(crate) trait TransitionBatchWriter {
 }
 
 pub(crate) struct CentralTransitionBatchWriter<'a, StoreBackend: CentralStore> {
+    pub pass: Option<&'a crate::RunningPass>,
     pub central_store: &'a StoreBackend,
     #[cfg(feature = "test-support")]
     pub test_pause_points: &'a fleet_runtime::PausePoints,
@@ -110,23 +111,18 @@ impl<StoreBackend: CentralStore> TransitionBatchWriter
             applied_at,
         } = transition;
         let request_claim = matches!(&receipt, ReceiptStatements::RequestClaim(_));
-        // R7: a request that changes state re-publishes the alarm in its own
-        // atomic batch, so rows, receipt and alarm commit together. A due unit
-        // keeps the alarm unchanged; its due batch publishes once at its end.
-        let alarm = match &receipt {
-            ReceiptStatements::None => AlarmUpdate::Unchanged,
-            ReceiptStatements::RequestClaim(_) | ReceiptStatements::AdminCommit(_) => {
-                AlarmUpdate::Engine(central_storage::EngineAlarmPlan::Recompute)
-            }
-        };
-        let mut receipt = receipt.into_statements();
-        let statements = (|| {
-            receipt.push(adapter.plan_subject_state_write(key, prior, next)?);
+        let request_or_admin = !matches!(receipt, ReceiptStatements::None);
+        let mut writes = crate::DueWritePlan::from(receipt.into_statements());
+        if request_or_admin {
+            writes.require_recompute();
+        }
+        let batch = (|| {
+            writes.push(adapter.plan_subject_state_write(key, prior, next)?);
             for effect in effects {
-                receipt.extend(adapter.plan_machine_effect_writes(key, effect)?);
+                writes.append(adapter.plan_machine_effect_writes(key, effect)?);
             }
             let subject = adapter.failure_attempt_subject(key);
-            receipt.push(plan_attempt_delete(&subject));
+            writes.push(plan_attempt_delete(&subject));
             if let Some(kind) = DueKind::from_tag(subject.kind.0) {
                 let key = DueItemKey {
                     kind,
@@ -136,9 +132,9 @@ impl<StoreBackend: CentralStore> TransitionBatchWriter
                     Some(time) => DueTableChange::PublishItem(DueOwnerTiming::at(key, time)?),
                     None => DueTableChange::RemoveItem(key),
                 };
-                receipt.extend(plan_due_table_change(&change, applied_at)?);
+                writes.append(plan_due_table_change(&change, applied_at)?);
             }
-            Ok::<_, StoreFailure>(receipt)
+            Ok::<_, StoreFailure>(writes.finish(self.pass))
         })()
         .map_err(|failure| match failure {
             StoreFailure::Corrupt { reason } => BatchApplyFailure::Rejected(
@@ -154,9 +150,7 @@ impl<StoreBackend: CentralStore> TransitionBatchWriter
             .reached_central(fleet_runtime::PausePoint::BeforeTimerCommit)
             .await;
         classify_batch_with_receipt_claim(
-            self.central_store
-                .run_batch(StatementBatch { statements, alarm })
-                .await,
+            self.central_store.run_batch(batch).await,
             request_claim,
         )?;
         #[cfg(feature = "test-support")]
