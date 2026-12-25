@@ -15,8 +15,8 @@ use router_clock::ClockInstant;
 use std::collections::{BTreeMap, BTreeSet};
 use switchboard_machine_core_store::{
     DirectHandoff, DirectHandoffRow, HandoffCommit, HandoffReceiptState, InboxDecision,
-    InboxReceipt, InboxRefusalReason, InboxStore, InboxStoreError, NoticeRefusalReason,
-    WakeHandoff, WakeHandoffRow,
+    InboxReceipt, InboxReceiptRow, InboxRefusalReason, InboxStore, InboxStoreError,
+    NoticeRefusalReason, WakeHandoff, WakeHandoffRow,
 };
 use workspace_ids::MessageId;
 use workspace_model::{Timestamp, central_mail::MessageRefusal};
@@ -128,14 +128,16 @@ impl ReceiptDelivery {
             self.flight = ReceiptFlight::AwaitingAnswer(frame.clone());
             return Ok(Some(frame));
         }
-        let (direct, wakes) = if store.has_handoff_receipt_owed().await? {
-            (
-                inbox_scan(store.scan_direct_handoffs().await?, operator_events),
-                inbox_scan(store.scan_wake_handoffs().await?, operator_events),
-            )
-        } else {
-            (Vec::new(), Vec::new())
-        };
+        let owed = inbox_scan(store.owed_handoff_receipts().await?, operator_events);
+        let mut direct = Vec::new();
+        let mut wakes = Vec::new();
+        for row in owed {
+            match row {
+                InboxReceiptRow::Direct(row) => direct.push(row),
+                InboxReceiptRow::Wake(row) => wakes.push(row),
+                InboxReceiptRow::Decision { .. } => {}
+            }
+        }
         let receipts = frame_receipts(pending, direct, wakes)?;
         if receipts.is_empty() {
             self.flight = ReceiptFlight::Idle;
@@ -193,11 +195,14 @@ impl ReceiptDelivery {
             return Ok(ReceiptFrameOutcome::RetryPending);
         }
 
-        let scanned = store.pending_receipts().await?;
-        let pending: BTreeMap<MessageId, Option<u64>> = inbox_scan(scanned, operator_events)
-            .into_iter()
-            .map(|receipt| (receipt.message_id, receipt.target_generation))
+        let ids: Vec<_> = submitted
+            .receipts
+            .receipts()
+            .iter()
+            .map(|receipt| &receipt.message_id)
             .collect();
+        let answered = inbox_scan(store.receipt_answer_rows(&ids).await?, operator_events);
+        let rows: BTreeMap<_, _> = answered.iter().map(|row| (row.message_id(), row)).collect();
         let mut handoff_answers = vec![];
         for (receipt, result) in submitted
             .receipts
@@ -206,12 +211,15 @@ impl ReceiptDelivery {
             .zip(results.iter().copied())
         {
             let receipt_gen = receipt.target_generation.map(|generation| generation.get());
+            let pending = rows
+                .get(&receipt.message_id)
+                .and_then(|row| row.pending_delivery_generation());
             // A retry after a partially committed local confirmation can
             // receive the same checked answer. Confirm only pending rows whose
             // stored generation still matches the receipt that was answered.
             match receipt.kind {
                 ReceiptKind::Delivered { .. } => {
-                    if pending.get(&receipt.message_id) == Some(&receipt_gen) {
+                    if pending == Some(receipt_gen) {
                         store
                             .mark_receipt_confirmed_for_generation(
                                 &receipt.message_id,
@@ -230,7 +238,7 @@ impl ReceiptDelivery {
                 ReceiptKind::Refused {
                     reason: MessageRefusal::UnknownSession | MessageRefusal::AmbiguousSession,
                 } => {
-                    if pending.get(&receipt.message_id) == Some(&receipt_gen) {
+                    if pending == Some(receipt_gen) {
                         store
                             .mark_receipt_confirmed_for_generation(
                                 &receipt.message_id,
@@ -240,7 +248,7 @@ impl ReceiptDelivery {
                             .await?;
                         continue;
                     }
-                    if pending.contains_key(&receipt.message_id) {
+                    if pending.is_some() {
                         // A strictly newer generation superseded this refusal while in flight.
                         continue;
                     }
@@ -251,13 +259,12 @@ impl ReceiptDelivery {
         if !handoff_answers.is_empty() {
             let now = Timestamp::from_timestamp_millis(now_ms)
                 .ok_or(ReceiptDeliveryError::InvalidSettlementTime)?;
-            let rows = inbox_scan(store.scan_direct_handoffs().await?, operator_events);
-            let wakes = inbox_scan(store.scan_wake_handoffs().await?, operator_events);
             for (receipt, result) in handoff_answers {
                 let receipt_gen = receipt.target_generation.map(|generation| generation.get());
-                if let Some(row) = wakes.iter().find(|row| {
-                    row.message_id == receipt.message_id && row.target_generation == receipt_gen
-                }) && let Some((kind, settled)) = wake_receipt(row.handoff)
+                let current = rows.get(&receipt.message_id).copied();
+                if let Some(InboxReceiptRow::Wake(row)) = current
+                    && row.target_generation == receipt_gen
+                    && let Some((kind, settled)) = wake_receipt(row.handoff)
                     && kind == receipt.kind
                 {
                     if store
@@ -276,11 +283,12 @@ impl ReceiptDelivery {
                     continue;
                 }
                 // Skip a row whose owed receipt or generation is no longer the one sent.
-                let Some(row) = rows.iter().find(|row| {
-                    row.message_id == receipt.message_id
-                        && row.target_generation == receipt_gen
-                        && owed_handoff_receipt(row.handoff).as_ref() == Some(&receipt.kind)
-                }) else {
+                let Some(InboxReceiptRow::Direct(row)) = current else {
+                    continue;
+                };
+                if row.target_generation != receipt_gen
+                    || owed_handoff_receipt(row.handoff).as_ref() != Some(&receipt.kind)
+                {
                     continue;
                 };
                 let (changes, _) = changes_for(

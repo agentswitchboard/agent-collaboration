@@ -191,6 +191,10 @@ impl ObjectStorage {
         let _order = self.lock_batch_order().await;
         let publishes = !matches!(batch.alarm, central_storage::AlarmUpdate::Unchanged);
         let result = self.run_ordered_batch(batch).await;
+        #[cfg(feature = "test-support")]
+        if let Ok(outcome) = &result {
+            self.faults.record_batch(outcome);
+        }
         self.record_publication_status(publishes, &result);
         result
     }
@@ -368,6 +372,8 @@ impl ObjectStorage {
         let observe = fleet_engine::is_retired_attempt_page_sql(statement.sql);
         let outcome = self.opened().await?.read(statement).await?;
         #[cfg(feature = "test-support")]
+        self.faults.record_read(outcome.rows.len());
+        #[cfg(feature = "test-support")]
         if observe
             && let Some(armed) = self
                 .retired_page_reads
@@ -404,7 +410,12 @@ impl ObjectStorage {
             .acquire()
             .await
             .map_err(|_| StoreFailure::Unavailable)?;
-        fleet_engine::read_timed_due_entries(&mut NativeTransaction(&mut connection), query).await
+        let rows =
+            fleet_engine::read_timed_due_entries(&mut NativeTransaction(&mut connection), query)
+                .await?;
+        #[cfg(feature = "test-support")]
+        self.faults.record_read(rows.len());
+        Ok(rows)
     }
 
     async fn read_engine_inputs(
@@ -512,6 +523,11 @@ impl ObjectStorage {
         self.faults.arm_alarm_publication(failure);
     }
     #[cfg(feature = "test-support")]
+    pub fn batch_counts(&self) -> (usize, usize) {
+        self.faults.batch_counts()
+    }
+
+    #[cfg(feature = "test-support")]
     pub fn alarm_batch_fault_pending(&self) -> bool {
         self.faults.alarm_batch_pending()
     }
@@ -528,6 +544,10 @@ impl ObjectStorage {
     #[cfg(feature = "test-support")]
     pub fn engine_commit_fault_pending(&self) -> bool {
         self.faults.commit_pending()
+    }
+    #[cfg(feature = "test-support")]
+    pub fn storage_observations(&self) -> &fleet_runtime::TestFaults {
+        &self.faults
     }
     #[cfg(feature = "test-support")]
     pub fn inject_engine_read_fault(&self, fault: fleet_runtime::EngineReadFault) {

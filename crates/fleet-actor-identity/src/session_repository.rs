@@ -149,31 +149,42 @@ where
     pub(crate) async fn by_central_ids(
         &mut self,
         ids: &[CentralSessionId],
-    ) -> Result<BTreeMap<CentralSessionId, SessionState>, StoreFailure> {
+    ) -> Result<
+        BTreeMap<CentralSessionId, fleet_identity_protocol::DisplayStanding<SessionState>>,
+        StoreFailure,
+    > {
         let mut states = BTreeMap::new();
         if ids.is_empty() {
             return Ok(states);
         }
         let requested = serde_json::to_string(ids).map_err(|_| corrupt("central session ids"))?;
-        let rows = read_one!(
+        use sqlx_core::{from_row::FromRow, row::Row};
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _ = sqlx::query_file_as!(
             StoredSessionRow,
             "src/queries/sessions_by_ids.sql",
             requested
-        )
-        .fetch_all(self.tx.executor())
-        .await
-        .map_err(store_error)?;
+        );
+        let rows = query::<Transaction::Database>(include_str!("queries/sessions_by_ids.sql"))
+            .bind(requested)
+            .fetch_all(self.tx.executor())
+            .await
+            .map_err(store_error)?;
+        let mut remaining = ids.iter().collect::<std::collections::BTreeSet<_>>();
         for row in rows {
-            let state = row.decode()?;
-            let id = state
-                .session()
-                .ok_or_else(|| corrupt("actor_machine_sessions.central_session_id"))?
-                .launch
-                .session_id
-                .clone();
-            if states.insert(id, state).is_some() {
+            let id: CentralSessionId = row
+                .try_get::<String, _>("central_session_id")
+                .map_err(store_error)?
+                .parse()
+                .map_err(|_| corrupt("actor_machine_sessions.central_session_id"))?;
+            if !remaining.remove(&id) {
                 return Err(corrupt("actor_machine_sessions.central_session_id"));
             }
+            let state = StoredSessionRow::from_row(&row)
+                .map_err(store_error)
+                .and_then(StoredSessionRow::decode)
+                .map_err(|_| fleet_identity_protocol::UnreadableStanding);
+            states.insert(id, state);
         }
         Ok(states)
     }

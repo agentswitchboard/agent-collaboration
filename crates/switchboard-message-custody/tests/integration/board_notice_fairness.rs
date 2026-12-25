@@ -303,9 +303,8 @@ fn corrupt_board_notice_row(database: &Path, message_id: &str) {
 }
 
 #[expect(
-    clippy::panic,
     clippy::unwrap_used,
-    reason = "Integration polling helper fails loudly if the store returns an error or never settles."
+    reason = "The fault isolation fixture must fail on any store error."
 )]
 async fn until_healthy_board_steps(
     database: &Path,
@@ -313,24 +312,25 @@ async fn until_healthy_board_steps(
     settled: impl Fn(&Steps) -> bool,
 ) -> (Steps, Vec<String>) {
     let mut store = InboxStore::new(MachineLocalStore::open(database).await.unwrap());
-    for _ in 0..1_000 {
-        let scan = store.scan_board_notice_handoffs().await.unwrap();
-        let corrupt: Vec<String> = scan
-            .corrupt_rows
-            .iter()
-            .map(|row| row.key.clone())
-            .collect();
-        let steps: Steps = scan
-            .healthy
-            .into_iter()
-            .map(|row| (row.message_id.as_str().to_owned(), row.handoff))
-            .collect();
-        if corrupt.len() == expected_corrupt && settled(&steps) {
-            return (steps, corrupt);
-        }
-        tokio::task::yield_now().await;
-    }
-    panic!("the stored board-notice handover never settled under fault isolation");
+    super::wait_for_stored_handoff(
+        &format!("healthy board notices to settle with {expected_corrupt} corrupt rows"),
+        async || {
+            let scan = store.scan_board_notice_handoffs().await.unwrap();
+            let corrupt: Vec<String> = scan
+                .corrupt_rows
+                .iter()
+                .map(|row| row.key.clone())
+                .collect();
+            let steps: Steps = scan
+                .healthy
+                .into_iter()
+                .map(|row| (row.message_id.as_str().to_owned(), row.handoff))
+                .collect();
+            (steps, corrupt)
+        },
+        |(steps, corrupt)| corrupt.len() == expected_corrupt && settled(steps),
+    )
+    .await
 }
 
 #[tokio::test]

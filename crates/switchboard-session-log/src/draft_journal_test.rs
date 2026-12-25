@@ -295,7 +295,7 @@ async fn stored_rows(store: &mut SessionLogStore) -> Vec<(i64, String, i64, Opti
     sqlx::query_as(
         "SELECT ordinal, layout, cut, full_byte_len, byte_len FROM session_drafts ORDER BY ordinal",
     )
-    .fetch_all(&mut store.connection)
+    .fetch_all(store.connection.get().await.expect("writer connection"))
     .await
     .expect("rows")
 }
@@ -336,9 +336,7 @@ async fn interrupted_reply_after_restart(
     store: SessionLogStore,
     key: &SessionLogKey,
 ) -> switchboard_session_payloads::BoundedText {
-    sqlx::Connection::close(store.connection)
-        .await
-        .expect("close");
+    store.close().await.expect("close");
     let mut restarted = SessionLogStore::open(&folder.path().join(crate::SESSION_LOG_FILE_NAME))
         .await
         .expect("reopen");

@@ -16,7 +16,6 @@ use router_clock::RuntimeClock;
 use session_event_model::InputId;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    num::NonZeroUsize,
     sync::{Arc, Mutex, MutexGuard},
 };
 use switchboard_session_store_contracts::SessionStore;
@@ -107,25 +106,16 @@ pub struct SessionOwnerRegistry {
     approval_bindings: Arc<std::sync::OnceLock<Arc<dyn SessionApprovalHookPort>>>,
     store: Arc<dyn SessionStore>,
     clock: Arc<dyn RuntimeClock>,
-    mailbox_capacity: NonZeroUsize,
-    completion_capacity: NonZeroUsize,
 }
 
 impl SessionOwnerRegistry {
-    pub fn new(
-        store: Arc<dyn SessionStore>,
-        clock: Arc<dyn RuntimeClock>,
-        mailbox_capacity: NonZeroUsize,
-        completion_capacity: NonZeroUsize,
-    ) -> Self {
+    pub fn new(store: Arc<dyn SessionStore>, clock: Arc<dyn RuntimeClock>) -> Self {
         Self {
             entries: Mutex::default(),
             binding: Arc::default(),
             approval_bindings: Arc::default(),
             store,
             clock,
-            mailbox_capacity,
-            completion_capacity,
         }
     }
 
@@ -182,6 +172,19 @@ impl SessionOwnerRegistry {
         };
         let provider_session_id = String::from(target.session_id.clone());
         hook.close_session_run(target, &provider_session_id, &(incarnation, generation))
+    }
+
+    /// Undo only the registration whose launch failed before its task started.
+    pub(crate) fn discard_unlaunched(&self, target: &SessionRef, incarnation: OwnerIncarnation) {
+        let mut entries = self.entries();
+        if entries
+            .sessions
+            .get(target)
+            .is_some_and(|entry| entry.owner.owner.address.incarnation == incarnation)
+            && let Some(entry) = entries.sessions.remove(target)
+        {
+            entry.owner.shutdown.cancel();
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -364,12 +367,7 @@ impl SessionOwnerRegistry {
         let target_slot = Arc::new(std::sync::OnceLock::<SessionRef>::new());
         let observer_target = Arc::clone(&target_slot);
         let observer_bindings = Arc::clone(&self.approval_bindings);
-        let (task, handle) = SessionOwnerTask::new(
-            address,
-            Arc::clone(&self.clock),
-            self.mailbox_capacity,
-            self.completion_capacity,
-        );
+        let (task, handle) = SessionOwnerTask::new(address, Arc::clone(&self.clock));
         let task = task.with_lifecycle_observer(move |event| {
             let (Some(target), Some(hook)) = (observer_target.get(), observer_bindings.get())
             else {

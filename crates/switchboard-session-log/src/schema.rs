@@ -35,19 +35,34 @@ const _: () = assert!(
     "the save attempts together stay within A19's allowance"
 );
 
-/// Opens (creating if absent) the log's one writer connection, forced on every commit and
-/// checkpoint: WAL, `synchronous = FULL`, `fullfsync` and `checkpoint_fullfsync` on.
-pub(crate) async fn open_writer_connection(
-    path: &Path,
-) -> Result<SqliteConnection, SessionLogStoreError> {
-    let options = SqliteConnectOptions::new()
+fn writer_options(path: &Path) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
         .filename(path)
-        .create_if_missing(true)
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Full)
         .pragma("fullfsync", "ON")
         .pragma("checkpoint_fullfsync", "ON")
+}
+
+/// Reconnect without creating a missing database or rerunning setup.
+pub(crate) async fn reconnect_writer(
+    path: &Path,
+) -> Result<SqliteConnection, SessionLogStoreError> {
+    let options = writer_options(path)
+        .create_if_missing(false)
+        .busy_timeout(BUSY_WAIT);
+    SqliteConnection::connect_with(&options)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)
+}
+
+/// Open or create the session log with the same durability policy used on reconnect.
+pub(crate) async fn open_writer_connection(
+    path: &Path,
+) -> Result<SqliteConnection, SessionLogStoreError> {
+    let options = writer_options(path)
+        .create_if_missing(true)
         // Opening applies the schema in one attempt, so it may wait A19's whole allowance.
         .busy_timeout(A19_LOCK_ALLOWANCE);
     let mut connection = SqliteConnection::connect_with(&options)

@@ -100,7 +100,7 @@ async fn workerd_confirms_session_proof_only_at_admission() -> Result<()> {
 #[tokio::test]
 async fn workerd_contains_missing_creator_on_one_machine_link() -> Result<()> {
     let fixture = Fixture::with_production_dispatcher().await?;
-    let observed = async {
+    let observed: Result<()> = async {
         let mut link = ConnectedLink::open(&fixture).await?;
         let store = fixture.runtime();
         collaboration_central_conformance::workspace_enrichment_scenario::check_missing_creator(
@@ -110,9 +110,48 @@ async fn workerd_contains_missing_creator_on_one_machine_link() -> Result<()> {
             async |statement| store.read(statement).await,
             async |workspace, statement| store.inspect_workspace(workspace, statement).await,
             async |workspace, batch| store.workspace_batch(workspace, batch).await,
+            async || store.control("display-read-counts", &()).await,
         )
         .await?;
-        link.close().await
+        use collaboration_central_conformance::workspace_enrichment_scenario::{
+            ReadStages, check_read_faults,
+        };
+        use fleet_runtime::WorkspaceReadStage::{Caller, Confirmation, Identity, Items, Standing};
+        check_read_faults(
+            &mut link.socket,
+            &fixture.organization,
+            MACHINE_ID.parse()?,
+            ReadStages {
+                caller: Caller,
+                workspace: fleet_runtime::WorkspaceReadStage::Workspace,
+                items: Items,
+                confirmation: Confirmation,
+                identity: Identity,
+                standing: Standing,
+            },
+            async |stage, failure| {
+                assert!(
+                    store
+                        .control::<bool>("workspace-read-failure", &(stage, failure))
+                        .await?
+                );
+                Ok(())
+            },
+            async |statement| store.read(statement).await,
+        )
+        .await?;
+        collaboration_central_conformance::workspace_enrichment_scenario::check_historical_names(
+            &mut link.socket,
+            &fixture.organization,
+            MACHINE_ID.parse()?,
+            async |batch| store.run_batch(batch).await,
+        )
+        .await?;
+        link.close().await?;
+        collaboration_central_conformance::workspace_enrichment_scenario::check_display_warnings(
+            &fixture.host.captured_logs().join("\n"),
+        );
+        Ok(())
     }
     .await;
     fixture.close().await?;

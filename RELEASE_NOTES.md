@@ -1,10 +1,5 @@
 # Release Notes
 
-## 0.1.255
-
-- All 113 Router MCP tools now tell clients whether they only read, can make destructive changes, or reach beyond Switchboard. Clients can use those hints to recognize reads such as checking an inbox. Approval and refusal rules are unchanged.
-- When the Router refuses a Codex request during an interactive or scheduled prompt, it logs the request identifiers, reason and whether it interrupts the turn. Tool approvals include the server and tool names. Commands, paths, arguments and message text stay out of the warning.
-
 ## 0.1.169
 
 - An agent can read a thread from Central again: the `thread_show` tool and `agent-collaboration thread show --workspace-id <id> <thread-id>`. Plain output states the thread's title, state, IDs, creator and the caller's own standing; `--json` prints the typed result. Only Central's answer to a found thread is a success; a refusal, a thread that is not found, an unreachable Central and a lost answer exit 3 and say what state the request is in and what to do next.

@@ -7,14 +7,15 @@
 //! ended, was detached or lost its machine's allowance is `offline`, and `idle`
 //! is never answered. A person is not a session and is always `offline`.
 use crate::WorkspaceRuntime;
+use crate::display_actors::DisplayActor;
 use central_link_protocol::person_link_rpc::{
     PersonBoardIdentity, PersonSeatedActor, PersonSessionLiveness,
 };
 use central_storage::StoreFailure;
+use fleet_contracts::ActorDisplaySurface;
 use fleet_identity_protocol::SessionRecipientStanding;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores, workspace_decode_error::corrupt};
-use fleet_workspace_access::DisplayActorRecord;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use workspace_ids::ActorIdentityId;
 
 /// The liveness a seated session shows for its recipient standing.
@@ -34,6 +35,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     /// Each named actor once, in the order first named.
     pub(super) async fn person_board_actors(
         &self,
+        workspace: &workspace_ids::WorkspaceId,
         named: impl IntoIterator<Item = ActorIdentityId>,
     ) -> Result<Vec<PersonSeatedActor>, StoreFailure> {
         let mut seen = BTreeSet::new();
@@ -41,64 +43,28 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .into_iter()
             .filter(|id| seen.insert(id.clone()))
             .collect();
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let records = self.access().display_actor_records(&ids).await?;
-        describe_seats(ids, records, async |sessions| {
-            self.actor_standings(sessions.iter()).await
-        })
-        .await
+        self.display_actors(Some(workspace), ActorDisplaySurface::WebBoards, ids)
+            .await?
+            .into_iter()
+            .map(|(id, actor)| seated_actor(id, actor))
+            .collect()
     }
-}
-
-async fn describe_seats(
-    ids: Vec<ActorIdentityId>,
-    mut records: BTreeMap<ActorIdentityId, DisplayActorRecord>,
-    read_standings: impl AsyncFnOnce(
-        Vec<ActorIdentityId>,
-    ) -> Result<
-        BTreeMap<ActorIdentityId, fleet_identity_protocol::SessionStandingRecord>,
-        StoreFailure,
-    >,
-) -> Result<Vec<PersonSeatedActor>, StoreFailure> {
-    let sessions = records
-        .iter()
-        .filter(|(_, record)| matches!(record, DisplayActorRecord::AgentSession { .. }))
-        .map(|(id, _)| id.clone())
-        .collect::<Vec<_>>();
-    let mut standings = if sessions.is_empty() {
-        BTreeMap::new()
-    } else {
-        read_standings(sessions).await?
-    };
-    ids.into_iter()
-        .map(|id| {
-            let record = records
-                .remove(&id)
-                .ok_or_else(|| corrupt("missing actor identity"))?;
-            seated_actor(id, record, &mut standings)
-        })
-        .collect()
 }
 
 fn seated_actor(
     id: ActorIdentityId,
-    record: DisplayActorRecord,
-    standings: &mut BTreeMap<ActorIdentityId, fleet_identity_protocol::SessionStandingRecord>,
+    record: DisplayActor,
 ) -> Result<PersonSeatedActor, StoreFailure> {
     let (identity, display_name) = match record {
-        DisplayActorRecord::Unknown => {
-            (PersonBoardIdentity::Unknown {}, "Unknown actor".to_owned())
-        }
-        DisplayActorRecord::Person { person_id } => {
+        DisplayActor::Unresolved => (PersonBoardIdentity::Unknown {}, "Unknown actor".to_owned()),
+        DisplayActor::Person(person_id) => {
             let name = person_id.as_str().to_owned();
             (PersonBoardIdentity::Person { person_id }, name)
         }
-        DisplayActorRecord::AgentSession { title, .. } => {
-            let snapshot = standings
-                .remove(&id)
-                .ok_or_else(|| corrupt("actor identity lost its bound session"))?;
+        DisplayActor::Session {
+            record: snapshot,
+            title,
+        } => {
             let session = snapshot.address;
             return Ok(PersonSeatedActor {
                 display_name: title.unwrap_or_else(|| session.session_id.as_str().to_owned()),

@@ -135,22 +135,30 @@ impl GenerationTokenCustody {
     }
 
     /// Revokes the exact Hop 1 credential owned by `generation` (if still active).
-    pub fn revoke_generation(&mut self, generation: u64) {
-        if let Some(lease) = self.leases_by_generation.remove(&generation)
-            && let Some(registry) = &self.registry
-        {
-            registry.revoke_lease(&self.target, &lease);
+    pub fn revoke_generation(&mut self, generation: u64) -> bool {
+        let Some(lease) = self.leases_by_generation.remove(&generation) else {
+            return false;
+        };
+        self.registry
+            .as_ref()
+            .is_some_and(|registry| registry.revoke_lease(&self.target, &lease))
+    }
+
+    /// Drain every generation, including stale leases. Only one can still be bound.
+    pub fn revoke_remaining(&mut self) -> bool {
+        let mut revoked = false;
+        if let Some(registry) = &self.registry {
+            for (_, lease) in self.leases_by_generation.drain() {
+                revoked |= registry.revoke_lease(&self.target, &lease);
+            }
         }
+        revoked
     }
 }
 
 impl Drop for GenerationTokenCustody {
     fn drop(&mut self) {
-        if let Some(registry) = &self.registry {
-            for (_, lease) in self.leases_by_generation.drain() {
-                registry.revoke_lease(&self.target, &lease);
-            }
-        }
+        self.revoke_remaining();
     }
 }
 
@@ -163,7 +171,7 @@ pub struct GenerationLeaseRevoker {
 }
 
 impl GenerationLeaseRevoker {
-    pub fn revoke(self) {
-        self.registry.revoke_lease(&self.target, &self.lease);
+    pub fn revoke(self) -> bool {
+        self.registry.revoke_lease(&self.target, &self.lease)
     }
 }
