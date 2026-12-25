@@ -2,13 +2,18 @@ use std::time::Duration;
 
 use router_clock::{ManualClock, RuntimeClock};
 use sqlx::Connection as _;
-use switchboard_session_log::{SessionLogEventPayload, SessionLogSessionInput};
+use switchboard_session_log::{
+    SessionLogEventPayload, SessionLogFaultPoint, SessionLogSessionInput, SessionLogStore,
+};
 use switchboard_session_payloads::{
     AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder,
 };
 
 use super::*;
 use crate::recording_health::{RecordingBehindReason, RecordingBudget, RecordingHealth};
+
+#[path = "draft_save_window_test.rs"]
+mod save_window;
 
 struct Rig {
     writer: Arc<SessionLogWriter>,
@@ -18,6 +23,8 @@ struct Rig {
     history: SessionLogHistoryId,
     stop: CancellationToken,
     folder: tempfile::TempDir,
+    groups: tokio::sync::watch::Receiver<usize>,
+    lose_answer: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Tells the scheduler `text` for the reply `id` in the rig's opening history.
@@ -29,17 +36,28 @@ impl Rig {
     async fn open() -> Self {
         let folder = tempfile::tempdir().expect("temp folder");
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-        let (writer, task) = SessionLogWriter::open(
+        let (begun, groups) = tokio::sync::watch::channel(0);
+        let lose_answer = Arc::default();
+        let store = SessionLogStore::open(
             &folder
                 .path()
                 .join(switchboard_session_log::SESSION_LOG_FILE_NAME),
+        )
+        .await
+        .expect("open writer")
+        .with_lost_answer_for_test(Arc::clone(&lose_answer))
+        .with_probe(Box::new(move |point| {
+            if point == SessionLogFaultPoint::GroupBegun {
+                begun.send_modify(|count| *count += 1);
+            }
+        }));
+        let (writer, task) = SessionLogWriter::with_store(
+            store,
             Arc::clone(&clock) as Arc<dyn RuntimeClock>,
             RecordingBudget {
                 behind_after: Duration::from_millis(500),
             },
-        )
-        .await
-        .expect("open writer");
+        );
         writer.run_startup_recovery().await.expect("repair");
         let stop = CancellationToken::new();
         tokio::spawn(task.run(stop.clone()));
@@ -60,6 +78,8 @@ impl Rig {
             history,
             stop,
             folder,
+            groups,
+            lose_answer,
         }
     }
 
@@ -534,9 +554,10 @@ async fn text_whose_row_waits_past_the_budget_marks_the_session_behind_until_it_
 }
 
 #[tokio::test]
-async fn the_running_writer_saves_on_each_tick_of_the_injected_clock_only() {
-    let rig = Rig::open().await;
+async fn the_running_writer_saves_on_the_injected_clock_only() {
+    let mut rig = Rig::open().await;
     rig.open_reply("reply").await;
+    rig.groups.mark_unchanged();
     let drafts = Arc::new(DraftJournalWriter::new(
         Arc::clone(&rig.writer),
         DraftLayoutRollout::ReplaceOnly,
@@ -544,23 +565,138 @@ async fn the_running_writer_saves_on_each_tick_of_the_injected_clock_only() {
     let stop = CancellationToken::new();
     let running = tokio::spawn(Arc::clone(&drafts).run(stop.clone()));
     note(&drafts, &rig, "reply", 1, "ticked");
-    for _ in 0..50 {
-        tokio::task::yield_now().await;
-    }
+    rig.clock
+        .not_due_check_now(rig.clock.monotonic_now().after(DRAFT_SAVE_TICK))
+        .await;
     let before_tick = rig.saved_text("reply").await;
 
     rig.clock.advance(DRAFT_SAVE_TICK).expect("advance");
-    let mut after_tick = None;
-    for _ in 0..10_000 {
-        tokio::task::yield_now().await;
-        after_tick = rig.saved_text("reply").await;
-        if after_tick.is_some() {
-            break;
-        }
-    }
+    rig.groups.changed().await.expect("draft transaction began");
+    // The writer holds the store through commit, so this read follows the answer.
+    let after_tick = rig.saved_text("reply").await;
 
     assert_eq!(before_tick, None);
     assert_eq!(after_tick, Some((1, 1, "ticked".to_owned())));
     stop.cancel();
     running.await.expect("draft writer stopped");
+}
+
+#[tokio::test]
+async fn a_late_attachment_receives_the_prefix_then_only_deltas_until_the_next_revision() {
+    let rig = Rig::open().await;
+    rig.open_reply("reply").await;
+    let key = rig.key("reply");
+    let part = "text".parse().expect("part");
+    let begin = |revision| {
+        rig.writer
+            .begin_live_part(
+                &rig.session,
+                &key.item_id,
+                &part,
+                crate::LivePartKind::Text,
+                revision,
+            )
+            .expect("begin")
+    };
+    let append = |revision, offset, text: &str| {
+        rig.writer
+            .append_live_text(
+                &rig.session,
+                crate::LiveTextAddition {
+                    item_id: key.item_id.clone(),
+                    part_id: part.clone(),
+                    part_revision: revision,
+                    from_byte: offset,
+                    text: text.into(),
+                },
+            )
+            .expect("append")
+    };
+    begin(1);
+    append(1, 0, "café");
+    let attach = || {
+        rig.writer
+            .attach_draft_journal(DraftLayoutRollout::ReplaceThenAppend)
+    };
+    let first = attach();
+    append(1, 5, " ");
+    assert_eq!(
+        first.lock().get(&key).expect("late attachment").live_text,
+        "café "
+    );
+    drop(first);
+    let drafts = attach();
+    append(1, 6, "a");
+    append(1, 7, "u");
+    assert_eq!(drafts.save_due().await.saved, std::slice::from_ref(&key));
+    assert_eq!(
+        rig.saved_text("reply").await,
+        Some((1, 1, "café au".into()))
+    );
+    append(1, 8, " la");
+    append(1, 11, "it");
+    assert_eq!(drafts.save_due().await.saved, std::slice::from_ref(&key));
+    assert_eq!(
+        rig.saved_text("reply").await,
+        Some((1, 2, "café au lait".into()))
+    );
+
+    let mut reader = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(
+                rig.folder
+                    .path()
+                    .join(switchboard_session_log::SESSION_LOG_FILE_NAME),
+            )
+            .read_only(true),
+    )
+    .await
+    .expect("reader");
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT layout,text FROM session_drafts WHERE item_id='reply' ORDER BY ordinal",
+    )
+    .fetch_all(&mut reader)
+    .await
+    .expect("journal");
+    assert_eq!(
+        rows,
+        [
+            ("replace".into(), "café au".into()),
+            ("append".into(), " lait".into())
+        ]
+    );
+    reader.close().await.expect("close reader");
+
+    begin(2);
+    append(2, 0, "new");
+    append(2, 3, " text");
+    assert_eq!(drafts.save_due().await.saved, std::slice::from_ref(&key));
+    assert_eq!(
+        rig.saved_text("reply").await,
+        Some((2, 1, "new text".into()))
+    );
+}
+
+#[tokio::test]
+async fn delta_requires_the_same_attempt_and_exact_byte_offset() {
+    let rig = Rig::open().await;
+    rig.open_reply("reply").await;
+    let drafts = rig
+        .writer
+        .attach_draft_journal(DraftLayoutRollout::ReplaceThenAppend);
+    let append = |attempt, offset, text: &str| {
+        drafts.append_text(rig.key("reply"), &rig.history, attempt, offset, text)
+    };
+    assert!(!append(1, 4, "gap"));
+    assert!(append(1, 0, "é"));
+    assert!(!append(1, 1, "inside a character"));
+    assert!(!append(2, 2, "no prefix"));
+    assert!(append(1, 2, "!"));
+    assert_eq!(drafts.save_due().await.saved, [rig.key("reply")]);
+    assert_eq!(rig.saved_text("reply").await, Some((1, 1, "é!".into())));
+    assert!(append(2, 0, "fresh"));
+    assert!(!append(1, 0, "old"));
+    assert!(append(2, 5, ""));
+    assert_eq!(drafts.save_due().await.saved, [rig.key("reply")]);
+    assert_eq!(rig.saved_text("reply").await, Some((2, 1, "fresh".into())));
 }

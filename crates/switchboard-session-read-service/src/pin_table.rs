@@ -1,5 +1,7 @@
 //! Page pins (R52, A16, A17): memory-only leases on a session history cut at one saved event.
 //!
+//! The pin keeps its event number, last item place and shared queue summaries in memory.
+//! No pin is written to the log.
 //! A pin holds no SQLite transaction; a page under it reads each item's newest body at or
 //! before its event. A pin lasts a fixed time from when it was taken and using it never
 //! extends it. One connection holds at most a few pins and the Router a bounded number in all;
@@ -10,9 +12,10 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use router_clock::ClockInstant;
-use switchboard_session_log::{SessionLogHistoryId, SessionLogKey};
+use switchboard_session_log::SessionLogKey;
 use workspace_ids::{PersonId, PinId, SessionReadAddress};
 
+use crate::captured_position::CapturedPosition;
 use crate::read_limits::ReadLimits;
 use crate::revocation_gate::ReleaseFence;
 
@@ -27,8 +30,7 @@ pub(crate) struct PinnedCut {
     pub(crate) person_id: PersonId,
     pub(crate) address: SessionReadAddress,
     pub(crate) log_key: SessionLogKey,
-    pub(crate) history_id: SessionLogHistoryId,
-    pub(crate) as_of: u64,
+    pub(crate) position: CapturedPosition,
     pub(crate) fence: ReleaseFence,
     pub(crate) expires_at: ClockInstant,
 }
