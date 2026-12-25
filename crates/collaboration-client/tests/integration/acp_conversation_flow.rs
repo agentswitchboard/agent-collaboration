@@ -13,24 +13,34 @@ use std::{os::unix::fs::DirBuilderExt, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio_util::sync::CancellationToken;
 
+type FixtureResult<TValue> = Result<TValue, Box<dyn std::error::Error + Send + Sync>>;
+
+fn expect_text(frame: &Value, path: &str, expected: &str) -> FixtureResult<()> {
+    let actual = frame.pointer(path).and_then(Value::as_str);
+    if actual == Some(expected) {
+        return Ok(());
+    }
+    Err(format!("expected {expected:?} at {path}, got {actual:?} in {frame}").into())
+}
+
 fn first_prompt_fixture(
     root: &std::path::Path,
     open_method: &'static str,
     prompt_result: Value,
-) -> (
+) -> FixtureResult<(
     ServedCollaborationApi,
-    tokio::task::JoinHandle<()>,
+    tokio::task::JoinHandle<FixtureResult<()>>,
     ConversationCreatePromptRequest,
-) {
-    std::fs::DirBuilder::new().mode(0o700).create(root).unwrap();
+)> {
+    std::fs::DirBuilder::new().mode(0o700).create(root)?;
     let service_id = "00000000-0000-4000-8000-000000000001";
     let endpoint = json!({"serviceId":service_id,"endpointId":"codex-local"});
-    let identity=ApplicationFixture::new(service_id,service_id).unwrap().with_endpoints(vec![serde_json::from_value(json!({"endpoint":endpoint,"label":"ACP fixture","availability":{"state":"available","observedAt":"2026-09-06T00:00:00Z"},"channels":[{"kind":"acp","transport":"unixJsonLines","path":"acp.sock","schemaDigest":format!("sha256:{}",collaboration_protocol::ACP_SCHEMA_DIGEST)}]})).unwrap()]).unwrap();
+    let identity=ApplicationFixture::new(service_id,service_id)?.with_endpoints(vec![serde_json::from_value(json!({"endpoint":endpoint,"label":"ACP fixture","availability":{"state":"available","observedAt":"2026-09-06T00:00:00Z"},"channels":[{"kind":"acp","transport":"unixJsonLines","path":"acp.sock","schemaDigest":format!("sha256:{}",collaboration_protocol::ACP_SCHEMA_DIGEST)}]}))?])?;
     let served = ServedCollaborationApi::start(root, identity.build())
-        .unwrap_or_else(|error| panic!("serve: {error}"));
-    let acp = tokio::net::UnixListener::bind(root.join("acp.sock")).unwrap();
-    let peer = tokio::spawn(async move {
-        let (stream, _) = acp.accept().await.unwrap();
+        .map_err(|error| format!("serve: {error}"))?;
+    let acp = tokio::net::UnixListener::bind(root.join("acp.sock"))?;
+    let peer: tokio::task::JoinHandle<FixtureResult<()>> = tokio::spawn(async move {
+        let (stream, _) = acp.accept().await?;
         let (reader, mut writer) = stream.into_split();
         let mut lines = BufReader::new(reader).lines();
         let opened = if open_method == "session/new" {
@@ -46,35 +56,36 @@ fn first_prompt_fixture(
             (open_method, opened),
             ("session/prompt", prompt_result),
         ] {
-            let frame: Value =
-                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-            assert_eq!(frame["method"], method);
+            let line = lines
+                .next_line()
+                .await?
+                .ok_or("the client closed the connection early")?;
+            let frame: Value = serde_json::from_str(&line)?;
+            expect_text(&frame, "/method", method)?;
             if method == "session/load" || method == "session/prompt" {
-                assert_eq!(frame["params"]["sessionId"], "fresh-thread");
+                expect_text(&frame, "/params/sessionId", "fresh-thread")?;
             }
             if method == "session/prompt" {
-                assert_eq!(frame["params"]["prompt"][0]["text"], "first prompt");
+                expect_text(&frame, "/params/prompt/0/text", "first prompt")?;
                 let update = json!({"jsonrpc":"2.0","method":"session/update","params":{
                     "sessionId":"fresh-thread","update":{"sessionUpdate":"agent_message_chunk",
                     "content":{"type":"text","text":"FIRST_RESULT"}}
                 }});
-                writer
-                    .write_all(format!("{update}\n").as_bytes())
-                    .await
-                    .unwrap();
+                writer.write_all(format!("{update}\n").as_bytes()).await?;
             }
-            let reply = json!({"jsonrpc":"2.0","id":frame["id"],"result":result});
-            writer
-                .write_all(format!("{reply}\n").as_bytes())
-                .await
-                .unwrap();
+            let id = frame
+                .get("id")
+                .ok_or("the client sent a request without an id")?;
+            let reply = json!({"jsonrpc":"2.0","id":id,"result":result});
+            writer.write_all(format!("{reply}\n").as_bytes()).await?;
         }
+        Ok(())
     });
     let sender = SessionRef {
-        endpoint: serde_json::from_value(endpoint).unwrap(),
-        session_id: SessionId::try_from("first-sender".to_owned()).unwrap(),
+        endpoint: serde_json::from_value(endpoint)?,
+        session_id: SessionId::try_from("first-sender".to_owned())?,
     };
-    (
+    Ok((
         served,
         peer,
         ConversationCreatePromptRequest {
@@ -95,13 +106,13 @@ fn first_prompt_fixture(
             prompt: ConversationPromptRequest {
                 message: PublicPromptContent::Agent {
                     sender,
-                    text: MessageText::try_from("first prompt".to_owned()).unwrap(),
+                    text: MessageText::try_from("first prompt".to_owned())?,
                 },
                 effort: Some("low".to_owned()),
                 timeout_seconds: 3,
             },
         },
-    )
+    ))
 }
 
 #[tokio::test]
@@ -114,8 +125,8 @@ async fn create_and_first_prompt_share_one_connection_and_return_correlated_sett
         &root,
         "session/new",
         json!({"stopReason":"end_turn","_meta":{"codex-router/finalReply":{"kind":"available","text":"final answer"}}}),
-    );
-    let target = prompt_target(&request.create);
+    ).unwrap();
+    let target = prompt_target(&request.create).unwrap();
     let result = AcpConversation::create_and_prompt(
         &CollaborationAccess::api(&root),
         request,
@@ -135,7 +146,7 @@ async fn create_and_first_prompt_share_one_connection_and_return_correlated_sett
         encoded_result["result"]["stopReason"], "end_turn",
         "the ACP result remains part of the settlement"
     );
-    peer.await.unwrap();
+    peer.await.unwrap().unwrap();
     served
         .stop()
         .await
@@ -151,11 +162,11 @@ fn refused_turn() -> Value {
     }})
 }
 
-fn prompt_target(create: &ConversationCreateRequest) -> SessionRef {
-    SessionRef {
+fn prompt_target(create: &ConversationCreateRequest) -> FixtureResult<SessionRef> {
+    Ok(SessionRef {
         endpoint: create.endpoint.clone(),
-        session_id: SessionId::try_from("fresh-thread".to_owned()).unwrap(),
-    }
+        session_id: SessionId::try_from("fresh-thread".to_owned())?,
+    })
 }
 
 #[tokio::test]
@@ -172,10 +183,11 @@ async fn refused_turn_keeps_cancellation_and_reason_on_every_acp_prompt_route() 
             Route::Create | Route::Stream => "session/new",
             Route::Existing => "session/load",
         };
-        let (served, peer, request) = first_prompt_fixture(&root, open_method, refused_turn());
+        let (served, peer, request) =
+            first_prompt_fixture(&root, open_method, refused_turn()).unwrap();
         let access = CollaborationAccess::api(&root);
         let cancel = CancellationToken::new();
-        let target = prompt_target(&request.create);
+        let target = prompt_target(&request.create).unwrap();
 
         let (end, result) = match route {
             Route::Create => {
@@ -219,7 +231,7 @@ async fn refused_turn_keeps_cancellation_and_reason_on_every_acp_prompt_route() 
 
         assert_eq!(end, ConversationEnd::Cancelled);
         assert_eq!(result, Some(refused_turn()));
-        peer.await.unwrap();
+        peer.await.unwrap().unwrap();
         served.stop().await.unwrap();
     }
 }
@@ -240,8 +252,9 @@ async fn public_codex_prompt_preserves_each_acp_stop_reason_in_its_settlement() 
         };
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let root = directory.path().join("service");
-        let (served, peer, request) = first_prompt_fixture(&root, "session/load", reply.clone());
-        let target = prompt_target(&request.create);
+        let (served, peer, request) =
+            first_prompt_fixture(&root, "session/load", reply.clone()).unwrap();
+        let target = prompt_target(&request.create).unwrap();
         let client =
             ConversationClient::connect(&CollaborationAccess::api(&root), &target.endpoint)
                 .await
@@ -279,7 +292,7 @@ async fn public_codex_prompt_preserves_each_acp_stop_reason_in_its_settlement() 
         };
         assert!(!permission_required);
         assert_eq!(result, Some(reply));
-        peer.await.unwrap();
+        peer.await.unwrap().unwrap();
         served.stop().await.unwrap();
     }
 }
