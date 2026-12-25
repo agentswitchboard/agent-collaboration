@@ -358,9 +358,10 @@ async fn cold_open_confirms_cover_then_the_first_answer_releases_due_wakes() {
     assert_eq!(effects.len(), 2);
     assert!(effects.contains(&vec![text(&wake), stamp(reopened_at)]));
     assert!(effects.contains(&vec![text(&future), stamp(reopened_at)]));
+    // Alarms stand on five-minute marks.
     assert_eq!(
         alarm_ms(&reopened).await,
-        ms(reopened_at + chrono::Duration::hours(24))
+        ms(next_mark + chrono::Duration::hours(24))
     );
     assert_eq!(callbacks(&reopened).await, callbacks_before);
     fixture.host.close().await;

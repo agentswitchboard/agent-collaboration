@@ -21,7 +21,7 @@ use fleet_signin::person_proof::{OrganizationFloor, PersonFloor};
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(super) async fn handle_workspace_governance(
         &self,
-        completed: &mut super::PersonEvent,
+        completed: &mut crate::person_event::PersonEvent,
         connection: &PersonSocketAttachment,
         turn: Option<TurnGuard<'_>>,
         frame: PersonFrame,

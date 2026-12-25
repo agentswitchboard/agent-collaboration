@@ -179,6 +179,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let page_max = rows.changes.iter().map(|change| change.position).max();
         let (next_through, next_due) =
             plan_drain_cursor_advance(through, rows.high_water, page_max, now)?;
+        let _lane = match pass {
+            None => None,
+            Some(pass) => Some(pass.central_lane().await),
+        };
         let _central = match pass {
             None => self.execution.take_central_turn().await,
             Some(pass) => match self.execution.take_or_watch_central_turn() {
@@ -294,6 +298,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .map(|done| done.map(|_| true));
         }
 
+        let _lane = pass.central_lane().await;
         let _central = match self.execution.take_or_watch_central_turn() {
             Ok(guard) => guard,
             Err(signal) => {

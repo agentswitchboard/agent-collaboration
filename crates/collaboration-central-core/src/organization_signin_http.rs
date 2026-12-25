@@ -159,19 +159,15 @@ enum ProvisioningRequestRefusal {
     WrongOperation,
 }
 
+type HttpAfterReply = (
+    fleet_identity_protocol::OrganizationId,
+    fleet_engine::AfterReply,
+);
+
 // HTTP extensions must be cloneable. Even if a response is cloned only one
 // writer can take the work, and no response bytes carry it.
 #[derive(Clone)]
-struct ReplyExtension(
-    Arc<
-        std::sync::Mutex<
-            Option<(
-                fleet_identity_protocol::OrganizationId,
-                fleet_engine::AfterReply,
-            )>,
-        >,
-    >,
-);
+struct ReplyExtension(Arc<std::sync::Mutex<Option<HttpAfterReply>>>);
 
 pub(crate) fn attach_after_reply(
     mut response: Response,
@@ -189,12 +185,7 @@ pub(crate) fn attach_after_reply(
     response
 }
 
-pub fn take_http_after_reply(
-    response: &mut Response,
-) -> Option<(
-    fleet_identity_protocol::OrganizationId,
-    fleet_engine::AfterReply,
-)> {
+pub fn take_http_after_reply(response: &mut Response) -> Option<HttpAfterReply> {
     response
         .extensions_mut()
         .remove::<ReplyExtension>()?

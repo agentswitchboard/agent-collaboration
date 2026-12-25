@@ -55,7 +55,7 @@ async fn tick(f: &Fixture) -> m::Timestamp {
     at
 }
 
-/// One committed page: the changes it covered and when it ran.
+/// The pages one event committed: the changes they covered and when they ran.
 struct Page {
     after: i64,
     through: i64,
@@ -172,7 +172,7 @@ async fn a_stuck_store_catches_up_and_announces_only_the_last_day() {
         if fresh.is_none() && !pages.is_empty() {
             let posted = i64::try_from(f.post(&first, 9941).await).unwrap();
             fresh = Some((posted, f.now()));
-            // The write drains the next page itself.
+            // The write drains the next page itself, and the work after its reply one more.
             note_page(&f, origin, &mut pages, released).await;
         }
         if let Some((posted, at)) = fresh
@@ -187,7 +187,12 @@ async fn a_stuck_store_catches_up_and_announces_only_the_last_day() {
     );
     assert_eq!(position(&f).await, newest);
     assert!(attempt(&f).await.is_empty());
-    assert!(pages.iter().all(|page| page.through - page.after <= 250));
+    // An alarm drains one page of at most 250 changes; a write drains its own page and the work after its reply one more.
+    assert!(
+        pages
+            .iter()
+            .all(|page| page.through - page.after <= 2 * 250)
+    );
     let heard_after = heard_after.expect("the post made during the catch-up was never announced");
     eprintln!(
         "caught up after {} min in {} pages; the new post was announced after {} min",

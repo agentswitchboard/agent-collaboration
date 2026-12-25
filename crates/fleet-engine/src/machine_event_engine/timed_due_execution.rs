@@ -92,7 +92,7 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
             Some(occurrence) => {
                 self.apply_machine_event::<SubjectMachine, SubjectStore, _>(
                     adapter,
-                    row.key.clone(),
+                    row.key,
                     due_event(occurrence),
                     &super::event_source_policy::DueEventSource,
                 )

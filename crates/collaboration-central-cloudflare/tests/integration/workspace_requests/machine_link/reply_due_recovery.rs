@@ -133,12 +133,10 @@ async fn the_deferred_drain_refuses_a_stamp_changed_after_the_reply() -> Result<
         })
         .await?
         .rows;
-    let [[SqlValue::Text(statement)]] = identity
-        .iter()
-        .map(Vec::as_slice)
-        .collect::<Vec<_>>()
-        .as_slice()
-    else {
+    let [row] = identity.as_slice() else {
+        return Err("fixture has no signed statement".into());
+    };
+    let [SqlValue::Text(statement)] = row.as_slice() else {
         return Err("fixture has no signed statement".into());
     };
     let activity: (u64, u64) = runtime.control("raw-reply-due-activity", &()).await?;
@@ -150,7 +148,7 @@ async fn the_deferred_drain_refuses_a_stamp_changed_after_the_reply() -> Result<
     let _: std::result::Result<BatchOutcome, central_storage::StoreFailure> = runtime
         .control(
             "raw-set-stamps",
-            &vec![("019f0000-0000-7000-8000-00000000db29", statement.as_str())],
+            &[("019f0000-0000-7000-8000-00000000db29", statement.as_str())],
         )
         .await?;
     let _: bool = runtime
@@ -174,7 +172,7 @@ async fn the_deferred_drain_refuses_a_stamp_changed_after_the_reply() -> Result<
     let _: std::result::Result<BatchOutcome, central_storage::StoreFailure> = runtime
         .control(
             "raw-set-stamps",
-            &vec![(fixture.organization.as_str(), statement.as_str())],
+            &[(fixture.organization.as_str(), statement.as_str())],
         )
         .await?;
     let facts = runtime.read(Statement {

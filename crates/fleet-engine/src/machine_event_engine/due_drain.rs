@@ -166,17 +166,16 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         FiredAlarm(self.0.drain().binding.clone())
     }
 
+    #[cfg(feature = "test-support")]
     async fn record_entry(&self) {
-        #[cfg(feature = "test-support")]
-        {
-            self.0.record_engine_completion_entry();
-            self.engine_test_pause_points()
-                .reached_central(fleet_runtime::PausePoint::EngineCompletionEntered)
-                .await;
-        }
+        self.0.record_engine_completion_entry();
+        self.engine_test_pause_points()
+            .reached_central(fleet_runtime::PausePoint::EngineCompletionEntered)
+            .await;
     }
 
     pub async fn prepare_reply(&self) -> Option<AfterReply> {
+        #[cfg(feature = "test-support")]
         self.record_entry().await;
         match self.confirm_cover().await {
             Ok(true) => Some(AfterReply {
@@ -223,13 +222,12 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         if !stored
             .zip(wanted)
             .is_some_and(|(at, needed)| at > now && at.timestamp_millis() <= needed)
+            && let Err(error) = self.publish_engine_alarm(EngineAlarmPlan::Recompute).await
         {
-            if let Err(error) = self.publish_engine_alarm(EngineAlarmPlan::Recompute).await {
-                if !self.0.publication_retry_owned() {
-                    return Err(error);
-                }
-                self.observe_alarm_not_published(error.failure);
+            if !self.0.publication_retry_owned() {
+                return Err(error);
             }
+            self.observe_alarm_not_published(error.failure);
         }
         // Without a representable fallback, preserve the post-commit failure
         // receipt. The native alarm owner observes it through the watch.
@@ -280,6 +278,7 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         &self,
         alarm: FiredAlarm,
     ) -> Result<EventCompletion, AlarmNotPublished> {
+        #[cfg(feature = "test-support")]
         self.record_entry().await;
         if !Arc::ptr_eq(&alarm.0, &self.0.drain().binding) {
             return Err(failed(corrupt("engine.alarm_owner")));
@@ -383,7 +382,7 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                         .await;
                     let mut signals = waiting
                         .drain(..)
-                        .map(|turn: fleet_runtime::BusyTurn| turn.released())
+                        .map(fleet_runtime::BusyTurn::released)
                         .collect::<futures_util::stream::FuturesUnordered<_>>();
                     // A competing reply or alarm can bring unrelated new work.
                     // Rediscover under this same budget. The turn slot still

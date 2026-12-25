@@ -26,6 +26,29 @@ async fn start_reply(fixture: &Fixture, runtime: &Runtime) -> tokio::task::JoinH
     })
 }
 
+/// The notice windows that ran, each with its batch's start, sorted.
+fn notice_window_runs(runtime: &Runtime) -> Vec<(String, i64)> {
+    let mut runs: Vec<_> = runtime
+        .runtime()
+        .due_unit_starts()
+        .into_iter()
+        .filter(|unit| unit.machine_kind == "notice_window")
+        .map(|unit| (unit.subject_key, unit.batch_start_unix_millis))
+        .collect();
+    runs.sort();
+    runs
+}
+
+/// How many notice windows are open.
+async fn open_windows(runtime: &Runtime) -> i64 {
+    count(
+        runtime,
+        "SELECT COUNT(*) FROM mail_notification_windows",
+        vec![],
+    )
+    .await
+}
+
 #[tokio::test]
 async fn a_window_crossing_the_last_pass_runs_without_an_alarm_or_another_clock_step() {
     let fixture = Fixture::new().await;
@@ -39,6 +62,8 @@ async fn a_window_crossing_the_last_pass_runs_without_an_alarm_or_another_clock_
     // deadline in the window itself would be rejected as corrupt.
     let due = at(fixture.clock.utc_now(), 15, 0, 0);
     assert_eq!(window_due(&runtime).await, vec![vec![stamp(due)]]);
+    let windows = open_windows(&runtime).await;
+    assert!(windows > 0);
     let start = due - chrono::Duration::milliseconds(200);
     fixture.set_utc(start).await;
     seed_workspace_drain(&runtime, &fixture.workspace, start).await;
@@ -55,17 +80,17 @@ async fn a_window_crossing_the_last_pass_runs_without_an_alarm_or_another_clock_
     pass.release();
     reply.await.unwrap();
 
-    assert_eq!(notices(&runtime).await, 1);
+    assert_eq!(notices(&runtime).await, windows);
     assert_eq!(runtime.runtime().alarm_completion_count(), before);
     assert_eq!(fixture.clock.utc_now(), end);
-    let times: Vec<_> = runtime
-        .runtime()
-        .due_unit_starts()
-        .into_iter()
-        .filter(|unit| unit.machine_kind == "notice_window")
-        .map(|unit| unit.batch_start_unix_millis)
-        .collect();
-    assert_eq!(times, [end.timestamp_millis()]);
+    let runs = notice_window_runs(&runtime);
+    assert_eq!(i64::try_from(runs.len()).unwrap(), windows, "{runs:?}");
+    let subjects: std::collections::BTreeSet<_> = runs.iter().map(|(subject, _)| subject).collect();
+    assert_eq!(subjects.len(), runs.len(), "no window runs twice: {runs:?}");
+    assert!(
+        runs.iter().all(|(_, at)| *at == end.timestamp_millis()),
+        "{runs:?}"
+    );
     fixture.host.close().await;
 }
 
@@ -80,6 +105,9 @@ async fn closing_a_pass_does_not_retry_its_failed_window() {
         .hold_engine(PausePoint::BeforeDriveGuard, "driver");
     let start = at(fixture.clock.utc_now(), 15, 0, 0);
     assert_eq!(window_due(&runtime).await, vec![vec![stamp(start)]]);
+    // The poster and the observer each have a window, both due at `start`.
+    let windows = open_windows(&runtime).await;
+    assert!(windows > 0);
     fixture.set_utc(start).await;
     raw(
         &runtime,
@@ -98,20 +126,20 @@ async fn closing_a_pass_does_not_retry_its_failed_window() {
     pass.release();
     reply.await.unwrap();
 
-    let times: Vec<_> = runtime
-        .runtime()
-        .due_unit_starts()
-        .into_iter()
-        .filter(|unit| unit.machine_kind == "notice_window")
-        .map(|unit| unit.batch_start_unix_millis)
-        .collect();
-    assert_eq!(times, [start.timestamp_millis()]);
+    let runs = notice_window_runs(&runtime);
+    assert_eq!(i64::try_from(runs.len()).unwrap(), windows, "{runs:?}");
+    let subjects: std::collections::BTreeSet<_> = runs.iter().map(|(subject, _)| subject).collect();
+    assert_eq!(subjects.len(), runs.len(), "no window runs twice: {runs:?}");
+    assert!(
+        runs.iter().all(|(_, at)| *at == start.timestamp_millis()),
+        "{runs:?}"
+    );
     let failures = count(
         &runtime,
         "SELECT COUNT(*) FROM engine_work_attempts WHERE machine_kind='notice_window' AND state='failing'",
         vec![],
     ).await;
-    assert_eq!(failures, 1);
+    assert_eq!(failures, windows);
     assert_eq!(notices(&runtime).await, 0);
     assert_eq!(
         alarm_ms(&runtime),
@@ -196,6 +224,74 @@ async fn successive_deadlines_transfer_once_each_then_stop() {
         )
         .await,
         0
+    );
+    fixture.host.close().await;
+}
+
+#[tokio::test]
+async fn windows_and_drains_due_together_run_once_in_one_pass() {
+    let fixture = Fixture::new().await;
+    let runtime = runtime(&fixture).await;
+    open_notice_window(&fixture, 36750).await;
+    let workspaces = [
+        fixture.workspace.clone(),
+        create_workspace(&fixture, 36761).await,
+        create_workspace(&fixture, 36762).await,
+        create_workspace(&fixture, 36763).await,
+    ];
+    let _driver = runtime
+        .runtime()
+        .pause_points()
+        .hold_engine(PausePoint::BeforeDriveGuard, "driver");
+    let start = at(fixture.clock.utc_now(), 15, 0, 0);
+    assert_eq!(window_due(&runtime).await, vec![vec![stamp(start)]]);
+    let windows = open_windows(&runtime).await;
+    assert!(windows > 0);
+    for workspace in &workspaces {
+        seed_workspace_drain(&runtime, workspace, start).await;
+    }
+    let offset = runtime.runtime().due_unit_starts().len();
+    fixture.set_utc(start).await;
+    let reply = start_reply(&fixture, &runtime).await;
+    reply.await.unwrap();
+
+    // Every unit takes Central's turn; none is set aside because a sibling holds it.
+    let units: Vec<_> = runtime
+        .runtime()
+        .due_unit_starts()
+        .into_iter()
+        .skip(offset)
+        .map(|unit| (unit.machine_kind, unit.subject_key))
+        .filter(|(kind, _)| kind == "notice_window" || kind == "workspace_drain")
+        .collect();
+    let distinct: std::collections::BTreeSet<_> = units.iter().collect();
+    assert_eq!(distinct.len(), units.len(), "no unit runs twice: {units:?}");
+    let drained: std::collections::BTreeSet<_> = units
+        .iter()
+        .filter(|(kind, _)| kind == "workspace_drain")
+        .map(|(_, workspace)| workspace.clone())
+        .collect();
+    let expected: std::collections::BTreeSet<_> =
+        workspaces.iter().map(ToString::to_string).collect();
+    assert_eq!(drained, expected);
+    assert_eq!(
+        i64::try_from(units.len() - drained.len()).unwrap(),
+        windows,
+        "{units:?}"
+    );
+    assert_eq!(
+        count(
+            &runtime,
+            "SELECT COUNT(*) FROM mail_workspace_drains WHERE drain_due_at IS NOT NULL",
+            vec![]
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        notices(&runtime).await,
+        windows,
+        "one notice for each window"
     );
     fixture.host.close().await;
 }

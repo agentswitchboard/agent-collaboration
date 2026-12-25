@@ -487,6 +487,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         row: DueRow,
         pass: &fleet_engine::RunningPass,
     ) -> TimedRowOutcome {
+        let _lane = pass.central_lane().await;
         let _turn = match self.execution.take_or_watch_central_turn() {
             Ok(guard) => guard,
             Err(release) => {

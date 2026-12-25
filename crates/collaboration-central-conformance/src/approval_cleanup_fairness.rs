@@ -24,7 +24,11 @@ pub async fn tied_cleanup_work_yields_the_approval_lane(
         "SELECT count(*) FROM approval_router_runs WHERE enrollment_cleanup_due_ms IS NOT NULL";
     fixture
         .observe_approval_passes(seconds, async |pass| {
-            let (markers, query) = [(250, parked), (0, scheduled)][pass - 1];
+            let (markers, query) = match pass {
+                1 => (250, parked),
+                2 => (0, scheduled),
+                other => return Err(format!("unexpected cleanup pass {other}").into()),
+            };
             count(
                 fixture,
                 "SELECT count(*) FROM approval_erased_requests",

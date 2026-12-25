@@ -185,6 +185,7 @@ pub use mcp_portal_http::{McpPortalPort, mcp_portal_router};
 mod signin_wire_export_test;
 
 pub mod central_link_gate;
+mod person_event;
 mod person_link_admission;
 mod person_session_reads;
 pub use central_person_link::{

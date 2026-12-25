@@ -33,6 +33,7 @@ mod tests;
 pub struct RunningPass {
     progressed: AtomicBool,
     waiting: std::sync::Mutex<Vec<fleet_runtime::BusyTurn>>,
+    central_lane: futures_util::lock::Mutex<()>,
 }
 
 impl RunningPass {
@@ -40,8 +41,16 @@ impl RunningPass {
         Self {
             progressed: AtomicBool::new(false),
             waiting: Default::default(),
+            central_lane: Default::default(),
         }
     }
+    /// Units of this pass take Central's turn one after another, so none finds it busy
+    /// because of a sibling.
+    pub async fn central_lane(&self) -> futures_util::lock::MutexGuard<'_, ()> {
+        self.central_lane.lock().await
+    }
+    /// For a turn held from outside the lane. Units that take the lane wait for each other;
+    /// a schedule start on the Worker takes Central's turn without it, and can still cost one pass.
     pub fn set_aside(&self, release: fleet_runtime::BusyTurn) {
         self.waiting
             .lock()
