@@ -2077,6 +2077,7 @@ name = "collaboration-client"
 version = "0.1.255"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "central-tool-port",
  "codex-acp-adapter",
  "codex-native-integration",

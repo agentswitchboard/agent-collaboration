@@ -28,6 +28,8 @@ use zeroize::Zeroizing;
 /// The largest bearer token file the bridge will read (prevents unbounded reads).
 const MAX_BEARER_TOKEN_FILE_BYTES: u64 = 4096;
 
+#[path = "mcp_stdio_bridge_headers.rs"]
+mod headers;
 #[path = "mcp_stdio_bridge_reply.rs"]
 mod reply;
 
@@ -367,8 +369,8 @@ async fn stop_for_closed_output(
     Err(McpStdioBridgeError::ClientStoppedReading)
 }
 
-/// The endpoint one client is carried to, and the protocol version the
-/// client and endpoint agreed, sent on every request after `initialize`.
+/// One client's endpoint and the version agreed at `initialize` for messages
+/// that carry no protocol version of their own.
 struct BridgeSession {
     client: reqwest::Client,
     endpoint: RouterMcpEndpointUrl,
@@ -389,23 +391,16 @@ impl BridgeSession {
         let is_initialize = method == Some("initialize");
         let rewrites_tool_list =
             method == Some("tools/list") && self.tool_schema_patterns == ToolSchemaPatterns::Re2;
-        let mut request = self
-            .client
-            .post(self.endpoint.0.clone())
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header(
-                reqwest::header::ACCEPT,
-                "application/json, text/event-stream",
-            )
-            .body(message.to_owned());
-        let version = self
+        let initialized_version = self
             .protocol_version
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        if let Some(version) = version {
-            request = request.header("MCP-Protocol-Version", version);
-        }
+        let mut request = self
+            .client
+            .post(self.endpoint.0.clone())
+            .headers(headers::post_headers(parsed.as_ref(), initialized_version))
+            .body(message.to_owned());
         if let Some(token) = &self.bearer_token {
             let formatted = Zeroizing::new(format!("Bearer {}", token.as_str()));
             if let Ok(mut value) = reqwest::header::HeaderValue::from_str(formatted.as_str()) {
