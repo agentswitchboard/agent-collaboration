@@ -11,6 +11,7 @@
 //! list equals what the events alone rebuild. Each race is counted only after its own outcome
 //! was asserted, and the test fails if the campaign never reached one.
 
+mod queue_then_change;
 mod reference_model;
 
 use std::collections::{BTreeMap, HashSet};
@@ -18,10 +19,11 @@ use std::sync::Mutex;
 
 use hegel::generators as gs;
 use switchboard_session_calls::{CommandAction, CommandEnding, CommandResponse, QueueChange};
-use switchboard_session_log::WaitingState;
+use switchboard_session_log::{QueueChangeKind, WaitingState};
 use switchboard_session_payloads::{CommandRefusalCode, TurnId};
 use workspace_ids::RequestId;
 
+use self::queue_then_change::QueuedRace;
 use self::reference_model::{Dispatch, ModelEntry, ReferenceModel};
 use crate::support::command_rig::{
     Rig, TestSession, auto, driver, interrupt, person, pulled_back_text, queue, start, steer,
@@ -103,13 +105,20 @@ enum Step {
     PullBack { pick: u8 },
     SendNow { pick: u8 },
     Resume,
-    Withdraw,
+    Withdraw { only_when_waiting: bool },
     OutOfOrder,
 }
 
-fn draw_step(case: &hegel::TestCase) -> Step {
+#[derive(Clone, Copy, Debug)]
+enum DrawnStep {
+    Single(Step),
+    QueueThenChange { change: QueuedRace },
+}
+
+fn draw_step(case: &hegel::TestCase) -> DrawnStep {
     let pick = |case: &hegel::TestCase| case.draw(gs::integers::<u8>().max_value(15));
-    match case.draw(gs::integers::<u8>().max_value(24)) {
+    let queue_then_change = |change| DrawnStep::QueueThenChange { change };
+    let step = match case.draw(gs::integers::<u8>().max_value(37)) {
         0 => Step::Auto,
         1 => Step::SteerRunning,
         2 => Step::SteerStale,
@@ -121,20 +130,32 @@ fn draw_step(case: &hegel::TestCase) -> Step {
         10 => Step::InterruptStale,
         11..=13 | 23 => Step::EndTurn,
         14 => Step::TurnBeginsElsewhere,
-        15 | 24 => Step::Delete { pick: pick(case) },
+        15 | 24 | 29 => Step::Delete { pick: pick(case) },
         16 => Step::PullBack { pick: pick(case) },
         17 => Step::SendNow { pick: pick(case) },
         18 => Step::Resume,
-        19 | 20 => Step::Withdraw,
+        // An early unconditional withdrawal tests admission but prevents this sender
+        // from queuing for the rest of the schedule. Favor the R70 effect check.
+        19 => Step::Withdraw {
+            only_when_waiting: false,
+        },
+        20 | 25..=28 => Step::Withdraw {
+            only_when_waiting: true,
+        },
         21 => Step::OutOfOrder,
+        30 | 31 => return queue_then_change(QueuedRace::PullBack),
+        32 | 33 => return queue_then_change(QueuedRace::SendNow),
+        34 | 35 => return queue_then_change(QueuedRace::DeleteAfterClaim),
+        36 | 37 => return queue_then_change(QueuedRace::WithdrawWhileWaiting),
         _ => Step::ExplicitStart,
-    }
+    };
+    DrawnStep::Single(step)
 }
 
 #[hegel::standalone_function(test_cases = 120)]
 fn race_campaign(case: hegel::TestCase, reach: &ReachTracker) {
     let count = case.draw(gs::integers::<usize>().min_value(6).max_value(28));
-    let steps: Vec<Step> = (0..count).map(|_| draw_step(&case)).collect();
+    let steps: Vec<DrawnStep> = (0..count).map(|_| draw_step(&case)).collect();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -153,7 +174,7 @@ struct Schedule {
     outside: u32,
 }
 
-async fn run_schedule(steps: Vec<Step>, reach: &ReachTracker) {
+async fn run_schedule(steps: Vec<DrawnStep>, reach: &ReachTracker) {
     let rig = Rig::open().await;
     let shared = workspace(1);
     let session = rig.add_session("raced", Some(&shared)).await;
@@ -167,12 +188,21 @@ async fn run_schedule(steps: Vec<Step>, reach: &ReachTracker) {
         outside: 0,
     };
     for step in steps {
-        schedule.run(step, reach).await;
-        check_invariants(&schedule).await;
+        match step {
+            DrawnStep::Single(step) => schedule.run_checked(step, reach).await,
+            DrawnStep::QueueThenChange { change } => {
+                schedule.queue_then_change(change, reach).await
+            }
+        }
     }
 }
 
 impl Schedule {
+    async fn run_checked(&mut self, step: Step, reach: &ReachTracker) {
+        self.run(step, reach).await;
+        check_invariants(self).await;
+    }
+
     async fn ending(&self, request: &RequestId, action: CommandAction) -> CommandEnding {
         self.rig
             .ending(
@@ -305,11 +335,17 @@ impl Schedule {
                         .begin_turn(format!("outside-{}", self.outside).parse().expect("turn"));
                 }
             }
-            Step::Delete { pick } | Step::PullBack { pick } | Step::SendNow { pick } => {
-                if let Some(target) = self.model.pick_target(pick) {
-                    self.change(step, request, target, running.is_some(), reach)
-                        .await;
-                }
+            Step::Delete { pick } => {
+                self.change_picked(QueueChangeKind::Delete, request, pick, reach)
+                    .await
+            }
+            Step::PullBack { pick } => {
+                self.change_picked(QueueChangeKind::PullBack, request, pick, reach)
+                    .await
+            }
+            Step::SendNow { pick } => {
+                self.change_picked(QueueChangeKind::SendNow, request, pick, reach)
+                    .await
             }
             Step::Resume => {
                 let calls_before = self.rig.agent.call_count();
@@ -330,8 +366,17 @@ impl Schedule {
                     self.assert_dispatch(&dispatch, calls_before, reach).await;
                 }
             }
-            Step::Withdraw => {
+            Step::Withdraw { only_when_waiting } => {
                 let withdrawn = person(3);
+                if only_when_waiting
+                    && !self
+                        .model
+                        .queue
+                        .iter()
+                        .any(|entry| entry.sender == withdrawn)
+                {
+                    return;
+                }
                 if !self.model.revoked_senders.contains(&withdrawn) {
                     self.rig.gate.advance_person_revision(&withdrawn, 2);
                     self.model.revoke(&withdrawn);
@@ -399,15 +444,27 @@ impl Schedule {
         }
     }
 
+    async fn change_picked(
+        &mut self,
+        kind: QueueChangeKind,
+        request: RequestId,
+        pick: u8,
+        reach: &ReachTracker,
+    ) {
+        if let Some(target) = self.model.pick_target(pick) {
+            self.change(kind, request, target, reach).await;
+        }
+    }
+
     /// A delete, pull-back or send-now naming `target` and its current version (R67).
     async fn change(
         &mut self,
-        step: Step,
+        kind: QueueChangeKind,
         request: RequestId,
         target: RequestId,
-        running: bool,
         reach: &ReachTracker,
     ) {
+        let running = self.rig.agent.running().is_some();
         let current = self
             .rig
             .waiting(&self.session)
@@ -416,16 +473,16 @@ impl Schedule {
             .find(|entry| entry.request_id == target)
             .map_or(1, |entry| entry.version);
         let (target_request_id, expected_version) = (target.clone(), version(current));
-        let action = match step {
-            Step::Delete { .. } => CommandAction::DeleteQueued {
+        let action = match kind {
+            QueueChangeKind::Delete => CommandAction::DeleteQueued {
                 target_request_id,
                 expected_version,
             },
-            Step::PullBack { .. } => CommandAction::PullBackQueued {
+            QueueChangeKind::PullBack => CommandAction::PullBackQueued {
                 target_request_id,
                 expected_version,
             },
-            _ => CommandAction::SendQueuedNow {
+            QueueChangeKind::SendNow => CommandAction::SendQueuedNow {
                 target_request_id,
                 expected_version,
             },
@@ -433,16 +490,16 @@ impl Schedule {
         let calls_before = self.rig.agent.call_count();
         let ending = self.ending(&request, action).await;
         if self.model.waits(&target) {
-            match (step, ending) {
+            match (kind, ending) {
                 (
-                    Step::Delete { .. },
+                    QueueChangeKind::Delete,
                     CommandEnding::QueueChanged {
                         change: QueueChange::Deleted,
                         ..
                     },
                 ) => self.model.remove(&target),
                 (
-                    Step::PullBack { .. },
+                    QueueChangeKind::PullBack,
                     CommandEnding::QueueChanged {
                         change: QueueChange::PulledBack { parts },
                         ..
@@ -457,7 +514,7 @@ impl Schedule {
                     reach.hit(Race::PulledBackFromQueue);
                 }
                 (
-                    Step::SendNow { .. },
+                    QueueChangeKind::SendNow,
                     CommandEnding::QueueChanged {
                         change: QueueChange::Released,
                         ..
@@ -477,7 +534,7 @@ impl Schedule {
                 matches!(&ending, CommandEnding::AlreadyPlaced { target_request_id } if *target_request_id == target),
                 "a change loses to the delivery and says where it stands (R67): {ending:?}"
             );
-            if matches!(step, Step::Delete { .. })
+            if matches!(kind, QueueChangeKind::Delete)
                 && self.model.dispatched_from_queue.contains(&target)
             {
                 reach.hit(Race::DeleteLostToClaim);

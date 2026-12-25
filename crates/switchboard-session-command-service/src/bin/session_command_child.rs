@@ -176,6 +176,7 @@ impl CommandAgentPort for EffectAgent {
             PlacementOutcome::Placed(HubPlacement {
                 turn_id,
                 place,
+                live_place: place,
                 item_id,
                 first_seen_at_ms,
             })

@@ -6,6 +6,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 
+#[path = "session_log_capture_test.rs"]
+mod position_capture;
 #[path = "session_log_reconciliation_test.rs"]
 mod reconciliation;
 

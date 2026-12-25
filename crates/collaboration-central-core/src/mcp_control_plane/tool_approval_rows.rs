@@ -19,7 +19,9 @@ use workspace_model::mcp_control_plane::{
 use workspace_model::workspace_membership::{
     DurableActionKind, JoinRequestResolution, JoinRequestState,
 };
-use workspace_rules::mcp_tool_approval_machine::McpToolApprovalStatus;
+use workspace_rules::mcp_tool_approval_machine::{
+    MCP_APPROVAL_CONSUME_WINDOW_MS, McpToolApprovalStatus,
+};
 
 /// The typed `detail_json` of an `mcp_tool_call` approval: the details row
 /// holds the pins, so the envelope names only its operation.
@@ -157,6 +159,13 @@ impl ToolApprovalRow {
             expires_at: self.expires_at,
             created_at: self.created_at,
         }
+    }
+
+    /// A caller listens for this call until here at the latest: an answer in
+    /// the last moment of the person's window stays usable for the consume
+    /// window. An earlier answer runs out earlier; the poll itself says so.
+    pub(super) fn poll_deadline(&self) -> Timestamp {
+        self.expires_at + chrono::Duration::milliseconds(MCP_APPROVAL_CONSUME_WINDOW_MS)
     }
 
     /// Pending or approved-unconsumed at or after its deadline.

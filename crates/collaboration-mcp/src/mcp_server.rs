@@ -129,6 +129,7 @@ impl ToolSurface {
             tools.extend(session_read_tools::read_tool_catalog());
             tools.extend(session_command_tools::command_tool_catalog());
         }
+        crate::tool_hints::annotate_tools(&mut tools);
         let mut re2_tools = tools.clone();
         collaboration_client::re2_schema_patterns::rewrite_tools_for_re2(&mut re2_tools);
         Self {

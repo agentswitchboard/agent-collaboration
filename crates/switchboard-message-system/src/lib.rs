@@ -14,6 +14,7 @@ mod message_front;
 mod message_system;
 mod message_tool_port;
 mod message_unit;
+mod message_wait_link;
 mod outgoing_write_projection;
 mod protocol;
 pub mod remote_create_port;

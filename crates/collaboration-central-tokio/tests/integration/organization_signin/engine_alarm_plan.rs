@@ -283,3 +283,88 @@ async fn closing_discovery_seeks_only_new_deadlines_even_beside_an_overdue_backl
     );
     engine.close().await;
 }
+
+const RUNNABLE_LOOK_AHEAD: &str =
+    include_str!("../../../../fleet-engine/src/queries/read_runnable_look_ahead.sql");
+
+#[tokio::test]
+async fn the_look_ahead_reads_one_bounded_page_and_skips_timers_that_wait_for_their_retry() {
+    // Arrange: 5,000 wakes that failed once and wait for a retry inside the look-ahead.
+    let engine = EngineOrg::new().await;
+    let now = engine.now();
+    let start = now.timestamp_millis();
+    let retry = now + chrono::Duration::seconds(20);
+    let bindings = |kinds: &str| {
+        vec![
+            text(kinds),
+            integer(start),
+            integer(start + 50_000),
+            integer(100),
+        ]
+    };
+    let wakes = r#"["wake_timer","automation_timer"]"#;
+    engine.raw("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+        INSERT INTO engine_work_attempts(attempt_id,machine_kind,subject_key,state,failure_count,next_try_at,last_failure,first_failed_at,last_failed_at,created_at,updated_at)
+        SELECT printf('019f0000-0000-7000-8000-%012x',i),'wake_timer',printf('wake-%d',i),'failing',1,?1,'corrupt_row',?2,?2,?2,?2 FROM n",
+        vec![stamp(retry),stamp(now)]).await;
+    engine.raw("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+        INSERT INTO engine_due_entries(due_entry_id,work_kind,entry_role,subject_key,effective_due_ms,created_at,updated_at)
+        SELECT printf('019f0000-0000-7000-9000-%012x',i),'wake_timer','item',printf('wake-%d',i),?1,?2,?2 FROM n",
+        vec![integer(retry.timestamp_millis()),stamp(now)]).await;
+
+    // Act and assert: the plan seeks the due index and each attempt, and sorts nothing.
+    let details: Vec<_> = engine
+        .rows(
+            concat!(
+                "EXPLAIN QUERY PLAN ",
+                include_str!("../../../../fleet-engine/src/queries/read_runnable_look_ahead.sql")
+            ),
+            bindings(wakes),
+        )
+        .await
+        .iter()
+        .map(|row| match &row[3] {
+            SqlValue::Text(detail) => detail.clone(),
+            other => panic!("plan detail {other:?}"),
+        })
+        .collect();
+    assert!(
+        details
+            .iter()
+            .any(|detail| detail.contains("engine_due_entries_seek")
+                && detail.contains("effective_due_ms<?")),
+        "{details:?}"
+    );
+    assert!(
+        details.iter().all(|detail| !detail.starts_with("SCAN d")
+            && !detail.starts_with("SCAN engine_work_attempts")
+            && !detail.contains("TEMP B-TREE")),
+        "{details:?}"
+    );
+
+    // A waiting retry is no work, a timer of another kind in the same window is.
+    assert!(
+        engine
+            .rows(RUNNABLE_LOOK_AHEAD, bindings(wakes))
+            .await
+            .is_empty()
+    );
+    engine.raw("INSERT INTO engine_due_entries(due_entry_id,work_kind,entry_role,subject_key,effective_due_ms,created_at,updated_at)
+        VALUES('019f0000-0000-7000-a000-000000000001','automation_timer','item','healthy',?1,?2,?2)",
+        vec![integer(start+50_000),stamp(now)]).await;
+    assert_eq!(
+        engine.rows(RUNNABLE_LOOK_AHEAD, bindings(wakes)).await,
+        [vec![integer(1)]]
+    );
+    // A source that waits for its own retry holds all of its timers.
+    engine.raw("INSERT INTO engine_work_attempts(attempt_id,machine_kind,subject_key,state,failure_count,next_try_at,last_failure,first_failed_at,last_failed_at,created_at,updated_at)
+        VALUES('019f0000-0000-7000-b000-000000000001','engine_source','automation_timer','failing',1,?1,'corrupt_row',?2,?2,?2,?2)",
+        vec![stamp(retry),stamp(now)]).await;
+    assert!(
+        engine
+            .rows(RUNNABLE_LOOK_AHEAD, bindings(wakes))
+            .await
+            .is_empty()
+    );
+    engine.close().await;
+}

@@ -148,6 +148,9 @@ mod endpoint_routing;
 #[path = "collaboration_api_router_tests/keep_warm_toggle_tcp.rs"]
 mod keep_warm_toggle_tcp;
 
+#[path = "collaboration_api_router_tests/stdio_discovery.rs"]
+mod stdio_discovery;
+
 #[tokio::test]
 async fn a_foreign_browser_origin_is_refused_before_dispatch() {
     // Arrange: the default listener, with no proxy authority configured.

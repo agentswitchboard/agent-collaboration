@@ -92,7 +92,7 @@ impl ManagedNoticePort for ManagedAcpNoticeAdapter {
                 return Err(NoticeDeferred::NotOpen);
             };
             if notice_waits_for_session(&snapshot) {
-                return Err(NoticeDeferred::WaitingForSession);
+                return Err(NoticeDeferred::WaitingForApproval);
             }
             let placement = match snapshot.turn {
                 SessionTurn::Idle => NoticePlacement::Direct,

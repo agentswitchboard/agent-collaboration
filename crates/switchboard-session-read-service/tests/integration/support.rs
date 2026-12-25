@@ -282,7 +282,9 @@ impl Rig {
         run: &str,
         repaired: bool,
     ) -> Self {
-        let path = folder.path().join("session-log.sqlite");
+        let path = folder
+            .path()
+            .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
         let clock = Arc::new(ManualClock::new(
             chrono::DateTime::from_timestamp_millis(1_796_000_000_000).expect("time"),
         ));
@@ -454,6 +456,12 @@ impl Rig {
 
     pub fn connect(&self) -> ReadConnection {
         self.service.connect()
+    }
+
+    pub(super) fn log_path(&self) -> std::path::PathBuf {
+        self._folder
+            .path()
+            .join(switchboard_session_log::SESSION_LOG_FILE_NAME)
     }
 }
 

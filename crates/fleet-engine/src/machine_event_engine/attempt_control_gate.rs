@@ -6,31 +6,47 @@ use super::{
     attempt_store::read_guarded_attempt,
     transition_batch_writes::{BatchApplyFailure, classify_batch_application},
 };
-use central_engine_model::{AttemptState, RetirementThreshold};
-use central_storage::{AlarmPublicationFailure, StoreFailure};
+use central_engine_model::{AttemptState, EngineTime, MachineKind, RetirementThreshold};
+use central_storage::{AlarmPublicationFailure, SafeInteger, SqlValue, Statement, StoreFailure};
 use fleet_contracts::{
     AlarmResult, ControlGate, EngineSubject, FailureOutcome, LegacyUnitOutcome, ObservedControl,
 };
-use fleet_runtime_ports::CentralStore as _;
+use fleet_runtime_ports::{CentralStore as _, workspace_decode_error::corrupt};
 
 impl<Host: EngineHost> FleetEngine<'_, Host> {
-    /// A look-ahead read must never turn a future retry into a runnable unit.
-    /// A damaged record is left for its normal charging path in the pass.
-    pub async fn eligible_for_look_ahead(
+    /// Whether a timer of `kinds` may run now although it is due only by `horizon`.
+    /// One read decides it for all of them. A timer that waits for its own retry
+    /// does not count, and a damaged record is left for its normal charging path.
+    pub async fn look_ahead_timer_is_runnable(
         &self,
-        subject: &EngineSubject,
-        now: central_engine_model::EngineTime,
+        kinds: &[MachineKind],
+        now: EngineTime,
+        horizon: EngineTime,
     ) -> Result<bool, StoreFailure> {
-        let Some(stored) = read_guarded_attempt(self.central_store(), subject).await? else {
-            return Ok(true);
+        /// An event looks at no more than these entries of each kind, so its cost
+        /// stays the same behind any backlog. The stored alarm covers the rest.
+        const ENTRIES_OF_EACH_KIND: i64 = 100;
+        let tags: Vec<_> = kinds.iter().map(|kind| kind.0).collect();
+        let integer = |value| {
+            SafeInteger::new(value)
+                .map(SqlValue::Integer)
+                .map_err(|_| corrupt("engine.look_ahead"))
         };
-        Ok(match stored.decoded_failure_record {
-            Ok(record) => match record.state {
-                AttemptState::Retired { .. } => false,
-                AttemptState::Failing { next_try_at } => next_try_at <= now,
-            },
-            Err(_) => true,
-        })
+        let found = self
+            .central_store()
+            .read(Statement {
+                sql: include_str!("../queries/read_runnable_look_ahead.sql"),
+                args: vec![
+                    SqlValue::Text(
+                        serde_json::to_string(&tags).map_err(|_| StoreFailure::Unavailable)?,
+                    ),
+                    integer(now.timestamp_millis())?,
+                    integer(horizon.timestamp_millis())?,
+                    integer(ENTRIES_OF_EACH_KIND)?,
+                ],
+            })
+            .await?;
+        Ok(!found.rows.is_empty())
     }
 
     /// Runs one unit under its own attempt record: the record gates the run, a

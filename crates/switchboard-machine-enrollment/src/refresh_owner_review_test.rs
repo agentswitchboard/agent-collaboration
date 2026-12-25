@@ -128,8 +128,10 @@ fn failing_an_old_ending_does_not_fence_its_successor() {
 }
 
 #[test]
-fn local_credential_loss_remains_fenced_when_ending_cannot_be_reconciled() {
+fn an_ending_during_write_backoff_stays_fenced_when_cleanup_cannot_be_reconciled() {
     let fixture = Fixture::new();
+    let original = fixture.store.snapshot();
+    let key = original.key().expect("current enrollment");
     fixture.store.0.fail_write.store(true, Ordering::SeqCst);
     fixture.store.0.hold_remove.store(true, Ordering::SeqCst);
     fixture.store.0.hold_marker.store(true, Ordering::SeqCst);
@@ -137,19 +139,29 @@ fn local_credential_loss_remains_fenced_when_ending_cannot_be_reconciled() {
     assert!(poll_once(refresh.as_mut()).is_pending());
     fixture.advance(5);
     assert!(poll_once(refresh.as_mut()).is_pending());
+    let mut ending = std::pin::pin!(fixture.owner.end_enrollment(&key, EnrollmentEnd::Revoked));
+    assert!(poll_once(ending.as_mut()).is_pending());
+    fixture.store.0.fail_write.store(false, Ordering::SeqCst);
     fixture.store.0.hold_read.store(true, Ordering::SeqCst);
     fixture.advance(1);
+    assert!(poll_once(ending.as_mut()).is_pending());
     assert!(poll_once(refresh.as_mut()).is_pending());
     assert_eq!(fixture.store.0.marker_calls.load(Ordering::SeqCst), 0);
     fixture.advance(1);
-    let lost = Poll::Ready(Err(LeaseUnavailable::Ended {
-        why: EnrollmentEnd::LocalCredentialLost,
-    }));
-    assert_eq!(poll_once(refresh.as_mut()), lost);
+    assert_eq!(
+        poll_once(ending.as_mut()),
+        Poll::Ready(Err(crate::CredentialStoreError::CleanupTimedOut))
+    );
     fixture.store.0.hold_read.store(false, Ordering::SeqCst);
+    let ended = Poll::Ready(Err(LeaseUnavailable::Ended {
+        why: EnrollmentEnd::Revoked,
+    }));
+    assert_eq!(poll_once(refresh.as_mut()), ended);
+    assert_eq!(fixture.store.0.replace_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(fixture.store.snapshot(), original);
     assert_eq!(
         poll_once(std::pin::pin!(fixture.owner.lease(AccessRequest::Usable))),
-        lost
+        ended
     );
     assert_eq!(fixture.server.sent(), vec![refresh_secret(0)]);
 }
@@ -320,7 +332,7 @@ fn a_refresh_released_after_failed_revocation_does_not_write() {
 }
 
 #[test]
-fn rotation_cleanup_finishes_while_another_caller_waits_for_a_store_read() {
+fn rotation_saves_while_another_caller_waits_for_a_store_read() {
     let fixture = Fixture::new();
     fixture.store.0.fail_write.store(true, Ordering::SeqCst);
     let mut rotating = std::pin::pin!(fixture.owner.lease(AccessRequest::Usable));
@@ -330,14 +342,17 @@ fn rotation_cleanup_finishes_while_another_caller_waits_for_a_store_read() {
     assert!(poll_once(reader.as_mut()).is_pending());
     fixture.advance(5);
     assert!(poll_once(rotating.as_mut()).is_pending());
+    fixture.store.0.fail_write.store(false, Ordering::SeqCst);
     fixture.advance(2);
+    assert!(poll_once(rotating.as_mut()).is_pending());
     assert_eq!(
-        poll_once(rotating.as_mut()),
-        Poll::Ready(Err(LeaseUnavailable::Ended {
-            why: EnrollmentEnd::LocalCredentialLost
-        }))
+        fixture.store.snapshot(),
+        StoredEnrollment::Active(binding(2, 1))
     );
     assert!(poll_once(reader.as_mut()).is_pending());
+    fixture.store.0.hold_read.store(false, Ordering::SeqCst);
+    expect_lease(poll_once(reader.as_mut()), 2, 1);
+    expect_lease(poll_once(rotating.as_mut()), 2, 1);
     assert_eq!(fixture.server.sent(), vec![refresh_secret(0)]);
 }
 

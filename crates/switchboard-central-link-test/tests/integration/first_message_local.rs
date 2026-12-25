@@ -122,7 +122,7 @@ async fn first_message_local_two_macs_prompt_required_retries_at_the_next_notice
 }
 
 #[tokio::test]
-async fn first_message_local_two_macs_hides_an_unseen_message_once_it_expires() {
+async fn first_message_local_two_macs_keeps_an_unseen_message_readable_after_its_window() {
     first_message_local(FirstMessageCase::ExpiredUnseen).await;
 }
 
@@ -295,8 +295,8 @@ async fn first_message_local(journey: FirstMessageCase) {
     .await;
 
     if matches!(journey, FirstMessageCase::ExpiredUnseen) {
-        // R24 / MG-2 through the public inbox: shown while it can still
-        // reach the session, hidden once it expired without a send.
+        // Through the public inbox: readable while a notice can still reach the
+        // session, and after that window has passed without one.
         let shown = read_inbox_page(&mac_b.front, &recipient).await;
         assert_inbox_words(&shown, message_id);
         let expiry = handoff_row(&mut inbox, message_id)
@@ -306,8 +306,23 @@ async fn first_message_local(journey: FirstMessageCase) {
         clock
             .advance_to(SyncTime::from_unix_millis(expiry.timestamp_millis()))
             .unwrap();
-        let hidden = read_inbox_page(&mac_b.front, &recipient).await;
-        assert!(hidden.messages.is_empty(), "{:?}", hidden.messages);
+        let told = mac_a
+            .front
+            .request_status(&sender, request_id.clone())
+            .await
+            .unwrap();
+        read_inbox_once(&mac_b.front, &recipient, message_id).await;
+        assert!(!inbox.has_handoff_receipt_owed().await.unwrap());
+        // Reading is not Seen: the sender is told the same as before it.
+        let after_reading = mac_a
+            .front
+            .request_status(&sender, request_id.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            message_status_text(&MessageToolResult::Returned(after_reading)),
+            message_status_text(&MessageToolResult::Returned(told))
+        );
         assert_eq!(takes.load(Ordering::SeqCst), 0);
         assert!(written.try_recv().is_err());
         assert_eq!(mac_a.system.close().await, CloseReport::Closed);
