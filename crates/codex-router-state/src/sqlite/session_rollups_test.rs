@@ -329,13 +329,14 @@ struct HistoryCoverage {
 }
 
 async fn seed_unleased_starts_with_reused_reservation(store: &AsyncSqliteStateStore) {
-    // Each old start shares its route with one lease and its process with
-    // the other. Neither lease owns it. Seed both before reading either route.
+    // Each old start shares its reservation with leases on another route or in
+    // another process, and its route and process with a different reservation.
     let [responses, models] = ROUTES;
     for (route, old_process, lease_process) in
         [(responses, "run-a", "run-b"), (models, "run-b", "run-a")]
     {
         acquire(store, route, lease_process, "legacy", "second", START).await;
+        acquire(store, route, old_process, "other", "second", START).await;
         sqlx::query(
             "INSERT INTO active_session_events
             (account_id, route_band, process_run_id, logical_session_id, reservation_id, event_kind,
