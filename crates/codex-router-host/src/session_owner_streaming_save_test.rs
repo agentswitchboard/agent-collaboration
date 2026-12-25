@@ -13,75 +13,28 @@ use std::{
     time::Duration,
 };
 use switchboard_session_events::{
-    BUSY_RECOVERY_PROBE_INTERVAL, DRAFT_SAVE_TICK, DraftLayoutRollout, LivePartKind,
-    LiveTextAddition, SessionLiveChange, SessionLiveCut, session_log_input,
+    DraftLayoutRollout, LivePartKind, LiveTextAddition, SessionLiveChange, SessionLiveCut,
+    session_log_input,
 };
-use switchboard_session_log::{SessionLogFaultPoint, SessionLogStore, StoredSessionLogEvent};
+use switchboard_session_log::StoredSessionLogEvent;
 use switchboard_session_payloads::{
     AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemId,
 };
 use tokio::sync::{broadcast::error::TryRecvError, watch};
 
-type Release = std::sync::mpsc::Sender<()>;
+#[path = "session_owner_streaming_disk_test.rs"]
+mod disk;
+use disk::{SlowDisk, run_with_stalls};
 
-struct SlowDisk {
-    clock: Arc<ManualClock>,
-    lose: Arc<AtomicBool>,
-    hold: Arc<Mutex<Option<oneshot::Sender<Release>>>>,
-    commits: watch::Receiver<()>,
-}
-
-impl SlowDisk {
-    async fn open(
-        clock: Arc<ManualClock>,
-        path: &std::path::Path,
-        stall: Duration,
-    ) -> (Self, SessionLogStore) {
-        let (committed, commits) = watch::channel(());
-        let disk = Self {
-            clock: clock.clone(),
-            lose: Arc::default(),
-            hold: Arc::default(),
-            commits,
-        };
-        let hold = disk.hold.clone();
-        let draft_in_group = AtomicBool::new(false);
-        let store = SessionLogStore::open(path)
-            .await
-            .unwrap()
-            .with_lost_answer_for_test(disk.lose.clone())
-            .with_probe(Box::new(move |point| match point {
-                SessionLogFaultPoint::GroupBegun => draft_in_group.store(false, Ordering::Relaxed),
-                SessionLogFaultPoint::DraftSaved => draft_in_group.store(true, Ordering::Relaxed),
-                SessionLogFaultPoint::BeforeCommit => {
-                    // Only the isolated writer thread blocks. The owners keep handling input.
-                    let gate = if draft_in_group.load(Ordering::Relaxed) {
-                        hold.lock().unwrap().take()
-                    } else {
-                        None
-                    };
-                    if let Some(entered) = gate {
-                        let (release, wait) = std::sync::mpsc::channel();
-                        if entered.send(release).is_ok() {
-                            let _released = wait.recv();
-                        }
-                    }
-                    clock.advance(stall).unwrap();
-                }
-                SessionLogFaultPoint::AfterCommit => committed.send_replace(()),
-                _ => {}
-            }));
-        (disk, store)
-    }
-
-    async fn close_window(&mut self) {
-        self.clock
-            .not_due_check_now(self.clock.monotonic_now().after(DRAFT_SAVE_TICK))
-            .await;
-        self.commits.mark_unchanged();
-        self.clock.advance(DRAFT_SAVE_TICK).unwrap();
-        self.commits.changed().await.expect("draft committed");
-    }
+// The shared clock can expire the operations-store write while we stall the session log.
+fn assert_prompt_completed(expected: &OwnerInput, result: OwnedSettlement) {
+    assert!(
+        matches!(&result.reply, SessionOwnerReply::PromptCompleted { input, completion }
+            if input == expected && completion.stop_reason == StopReason::EndTurn
+                && completion.local_cause.is_none()),
+        "{:?}",
+        result.reply
+    );
 }
 
 struct Stream {
@@ -182,7 +135,23 @@ impl Stream {
         addition.item_id
     }
 
-    async fn check_saved(&self, log: &SessionLogWriter, item: &ItemId, expected: &str) {
+    async fn check_saved(
+        &self,
+        log: &SessionLogWriter,
+        item: &ItemId,
+        expected: &str,
+        revision: u64,
+        mut commits: watch::Receiver<()>,
+    ) {
+        // Subscribe before the first read. An unrelated commit can prompt another
+        // read but only the requested item's new revision can complete the wait.
+        let drafts = loop {
+            let rows = log.draft_texts(&self.key, item).await.unwrap();
+            if rows.iter().any(|row| row.revision >= revision) {
+                break rows;
+            }
+            commits.changed().await.expect("writer ended before draft");
+        };
         let joined = log
             .capture_head_and_subscribe(&self.key)
             .await
@@ -194,8 +163,8 @@ impl Stream {
             .find(|part| &part.item_id == item)
             .unwrap();
         assert_eq!(part.text, expected);
-        let drafts = log.draft_texts(&self.key, item).await.unwrap();
         assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].revision, revision);
         assert_eq!(drafts[0].text, part.text);
     }
 
@@ -210,7 +179,7 @@ impl Stream {
             self.reader.next_event().await,
             SessionEvent::TurnEnded { .. }
         ) {}
-        script::assert_prompt_end(&self.input, (&mut self.result).await.unwrap());
+        assert_prompt_completed(&self.input, (&mut self.result).await.unwrap());
         let mut closed = false;
         loop {
             match self.live.changes.recv().await.unwrap() {
@@ -288,7 +257,7 @@ impl Stream {
             setup.script.finish_prompt(incarnation).unwrap().input_id,
             next.input
         );
-        script::assert_prompt_end(&next, caller.terminal.await.unwrap());
+        assert_prompt_completed(&next, caller.terminal.await.unwrap());
         while !matches!(
             self.reader.next_event().await,
             SessionEvent::TurnEnded { .. }
@@ -369,22 +338,27 @@ async fn exercise_stream(
     lose: bool,
     pace: Duration,
 ) -> ItemId {
-    disk.commits.mark_unchanged();
     disk.lose.store(lose, Ordering::SeqCst);
     stream.write(setup, "first").await;
     if lose {
-        disk.commits.changed().await.unwrap();
-        let retry = disk
-            .clock
-            .monotonic_now()
-            .after(BUSY_RECOVERY_PROBE_INTERVAL);
-        disk.clock.not_due_check_now(retry).await;
+        // A join would itself resolve the pending receipt. Inspect the log
+        // directly before letting the real retry timer publish the opening.
+        let mut commits = disk.commits.subscribe();
+        let saved = loop {
+            let rows = log
+                .events_after(&stream.live.history_id, stream.live.durable_head, 1)
+                .await
+                .unwrap();
+            if !rows.is_empty() {
+                break rows;
+            }
+            commits
+                .changed()
+                .await
+                .expect("writer ended before opening");
+        };
         assert!(!disk.lose.load(Ordering::SeqCst));
         assert_eq!(stream.live.changes.try_recv(), Err(TryRecvError::Empty));
-        let saved = log
-            .events_after(&stream.live.history_id, stream.live.durable_head, 1)
-            .await
-            .unwrap();
         let SessionLogEventPayload::ItemOpened { item } = &saved[0].record.payload else {
             panic!("opening missing")
         };
@@ -394,22 +368,25 @@ async fn exercise_stream(
                 .unwrap()
                 .is_empty()
         );
-        disk.clock.advance(BUSY_RECOVERY_PROBE_INTERVAL).unwrap();
     }
-    let id = stream.expect_text("", "first").await;
-    disk.close_window().await;
-    stream.check_saved(log, &id, "first").await;
+    let id = disk.drive(stream.expect_text("", "first")).await;
+    let commits = disk.commits.subscribe();
+    disk.drive(stream.check_saved(log, &id, "first", 1, commits))
+        .await;
 
     stream.send(setup, answer_item(&stream.input, 0)).await;
-    let SessionLiveChange::Saved(intermediate) = stream.live.changes.recv().await.unwrap() else {
+    let SessionLiveChange::Saved(intermediate) =
+        disk.drive(stream.live.changes.recv()).await.unwrap()
+    else {
         panic!("missing intermediate item")
     };
     stream.published.push(*intermediate);
     disk.clock.advance(pace).unwrap();
     stream.write(setup, "first café").await;
     assert_eq!(stream.expect_text("first", " café").await, id);
-    disk.close_window().await;
-    stream.check_saved(log, &id, "first café").await;
+    let commits = disk.commits.subscribe();
+    disk.drive(stream.check_saved(log, &id, "first café", 2, commits))
+        .await;
     id
 }
 
@@ -419,96 +396,98 @@ async fn run_round(stall: Duration, pace: Duration, order: &[usize], replace: bo
     let path = folder
         .path()
         .join(switchboard_session_events::SESSION_LOG_FILE_NAME);
-    let (mut disk, store) = SlowDisk::open(clock.clone(), &path, stall).await;
-    let (log, task) = SessionLogWriter::with_store(store, clock.clone(), Default::default());
-    log.run_startup_recovery().await.unwrap();
-    let stop = CancellationToken::new();
-    let guard = stop.clone().drop_guard();
-    let writer = tokio::task::spawn_blocking(move || {
-        tokio::runtime::Handle::current().block_on(task.run(stop));
-    });
-    let mut sessions = Vec::new();
-    let mut readers = Vec::new();
-    for _ in order {
-        let fixture = StoreFixture::new(clock.clone()).await;
-        let target = fixture.record_session(SCRIPTED_SESSION).await;
-        let setup = start_recorded_session(
-            fixture,
-            target,
-            &log,
-            ScriptControls {
-                work: ScriptedWork::HoldPromptReply,
-                ..Default::default()
-            },
-        )
-        .await;
-        readers.push(attach_after_load(&setup).await);
-        sessions.push(setup);
-    }
-    let journal = log.attach_draft_journal(DraftLayoutRollout::ReplaceThenAppend);
-    let draft_stop = CancellationToken::new();
-    let drafts = tokio::spawn(journal.run(draft_stop.clone()));
-    let first = order[0];
-    if replace {
-        let original = sessions[first].owner();
-        replace_pending(&sessions[first], &log, &disk).await;
-        assert!(Arc::ptr_eq(&sessions[first].owner(), &original));
-    }
-    let mut streams = Vec::new();
-    for (setup, reader) in sessions.iter_mut().zip(readers) {
-        streams.push(Stream::start(setup, &log, reader).await);
-    }
-    let mut ids = BTreeMap::new();
-    for &index in order {
-        let id = exercise_stream(
-            &mut streams[index],
-            &sessions[index],
-            &log,
-            &mut disk,
-            !replace && index == first,
-            pace,
-        )
-        .await;
-        ids.insert(index, id);
-    }
-    for &index in order {
-        let stream = &mut streams[index];
-        stream.write(&sessions[index], "first café!").await;
-        assert_eq!(stream.expect_text("first café", "!").await, ids[&index]);
-    }
-    clock
-        .not_due_check_now(clock.monotonic_now().after(DRAFT_SAVE_TICK))
-        .await;
-    let (entered, blocked) = oneshot::channel();
-    *disk.hold.lock().unwrap() = Some(entered);
-    clock.advance(DRAFT_SAVE_TICK).unwrap();
-    let release = blocked.await.expect("draft save held before commit");
-    let mut ended_inside = 0;
-    for &index in order.iter().rev() {
-        let stream = &streams[index];
-        let incarnation = stream.owner.snapshots().borrow().owner.incarnation;
-        let answer = sessions[index].script.finish_prompt(incarnation).unwrap();
-        assert_eq!(answer.input_id, stream.input.input);
-        stream.owner.drain_events_for_test().await;
-        ended_inside += 1;
-    }
-    release.send(()).unwrap();
-    for (index, (stream, setup)) in streams.iter_mut().zip(&sessions).enumerate() {
-        stream
-            .finish(setup, &log, &ids[&index], "first café!")
+    let (send, pauses) = mpsc::unbounded_channel();
+    let (mut disk, log, task) = SlowDisk::open(clock.clone(), &path, send).await;
+    // Use the sibling's scheduler limit even during a deliberate writer hold.
+    let _hold = held_by_test(());
+    run_with_stalls(&clock, stall, pauses, async {
+        log.run_startup_recovery().await.unwrap();
+        let stop = CancellationToken::new();
+        let guard = stop.clone().drop_guard();
+        let writer = tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current().block_on(task.run(stop));
+        });
+        let mut sessions = Vec::new();
+        let mut readers = Vec::new();
+        for _ in order {
+            let fixture = StoreFixture::new(clock.clone()).await;
+            let target = fixture.record_session(SCRIPTED_SESSION).await;
+            let setup = start_recorded_session(
+                fixture,
+                target,
+                &log,
+                ScriptControls {
+                    work: ScriptedWork::HoldPromptReply,
+                    ..Default::default()
+                },
+            )
             .await;
-    }
-    for (stream, setup) in streams.iter_mut().zip(&mut sessions) {
-        stream.check_next_prompt(setup).await;
-    }
-    for setup in &sessions {
-        setup.door.shutdown().await;
-    }
-    draft_stop.cancel();
-    drafts.await.unwrap();
-    drop(guard);
-    writer.await.unwrap();
-    ended_inside
+            readers.push(attach_after_load(&setup).await);
+            sessions.push(setup);
+        }
+        let journal = log.attach_draft_journal(DraftLayoutRollout::ReplaceThenAppend);
+        let draft_stop = CancellationToken::new();
+        let drafts = tokio::spawn(journal.run(draft_stop.clone()));
+        let first = order[0];
+        if replace {
+            let original = sessions[first].owner();
+            replace_pending(&sessions[first], &log, &disk).await;
+            assert!(Arc::ptr_eq(&sessions[first].owner(), &original));
+        }
+        let mut streams = Vec::new();
+        for (setup, reader) in sessions.iter_mut().zip(readers) {
+            streams.push(disk.drive(Stream::start(setup, &log, reader)).await);
+        }
+        let mut ids = BTreeMap::new();
+        for &index in order {
+            let id = exercise_stream(
+                &mut streams[index],
+                &sessions[index],
+                &log,
+                &mut disk,
+                !replace && index == first,
+                pace,
+            )
+            .await;
+            ids.insert(index, id);
+        }
+        let blocked = disk.hold_next_draft();
+        for &index in order {
+            let stream = &mut streams[index];
+            stream.write(&sessions[index], "first café!").await;
+            assert_eq!(stream.expect_text("first café", "!").await, ids[&index]);
+        }
+        let release = disk
+            .drive(blocked)
+            .await
+            .expect("draft save held before commit");
+        let mut ended_inside = 0;
+        for &index in order.iter().rev() {
+            let stream = &streams[index];
+            let incarnation = stream.owner.snapshots().borrow().owner.incarnation;
+            let answer = sessions[index].script.finish_prompt(incarnation).unwrap();
+            assert_eq!(answer.input_id, stream.input.input);
+            stream.owner.drain_events_for_test().await;
+            ended_inside += 1;
+        }
+        release.send(()).unwrap();
+        for (index, (stream, setup)) in streams.iter_mut().zip(&sessions).enumerate() {
+            disk.drive(stream.finish(setup, &log, &ids[&index], "first café!"))
+                .await;
+        }
+        for (stream, setup) in streams.iter_mut().zip(&mut sessions) {
+            disk.drive(stream.check_next_prompt(setup)).await;
+        }
+        for setup in &sessions {
+            disk.drive(setup.door.shutdown()).await;
+        }
+        draft_stop.cancel();
+        drafts.await.unwrap();
+        drop(guard);
+        writer.await.unwrap();
+        ended_inside
+    })
+    .await
 }
 
 #[test]
@@ -529,7 +508,11 @@ fn sessions_survive_slow_saves_while_text_streams() {
             order.swap(end, case.draw(gs::integers::<usize>().max_value(end)));
         }
         for replace in [false, true] {
-            let ends = runtime.block_on(run_round(stall, pace, &order, replace));
+            let ends = runtime.block_on(within_steps(
+                2_000_000,
+                "streaming save",
+                run_round(stall, pace, &order, replace),
+            ));
             assert_eq!(ends, 3);
             overlaps[usize::from(replace)] += 1;
         }
