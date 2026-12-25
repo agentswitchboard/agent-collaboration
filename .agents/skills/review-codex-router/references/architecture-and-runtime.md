@@ -25,7 +25,7 @@ For a changed protocol, provider, authentication path or session lifecycle, appl
   - **Named `*-test-support` crates (`publish = false`)** may appear only in `[dev-dependencies]` or inside another crate whose own name ends in `-test-support` (`AGENTS.md`, `test_support_policy.rs`; a general debug-apparatus crate such as `codex-router-debug-hosts` does not qualify for a normal or optional dependency on a named `*-test-support` crate).
   - See the [test-feature rules and exception in REVIEW.md](../../../../REVIEW.md#core-blocking-invariants). CI's `Checks, SQLx and E2E` step `Early warning for shipping test-support closure (Linux host, Apple Silicon target)` (`cargo tree --locked --color never --target aarch64-apple-darwin -p codex-router-cli -p agent-collaboration -e normal,build,features`) matches `-test-support v[0-9]|feature "test-support"`, so it does not independently clear `keychain-test-guard` enabled on its own (check `keychain-test-guard` separately).
 
-## 3. Rust workspace standards, HTTP/WS boundaries, and clean start
+## 3. Rust workspace standards, HTTP/WS boundaries, and no stand-ins
 
 - **Workspace lints & safety (`Cargo.toml`, `clippy.toml`).**
   - `[workspace.lints.rust]` sets `unsafe_code = "forbid"`.
@@ -37,10 +37,9 @@ For a changed protocol, provider, authentication path or session lifecycle, appl
   - Every other server uses `axum`, HTTP clients use `reqwest`, and MCP uses `rmcp` mounted on `axum`.
 - **No Python in repository.** Per `AGENTS.md` ("Languages"), write code in TypeScript or Rust only; no Python source is written in this repository (for any other language, ask the owner first).
 - **Dependencies & upstream workarounds.** `deny.toml` (`cargo deny check`) forbids wildcard versions, unknown registries, and unapproved git sources; `cargo audit` checks advisories. Any workaround for an upstream defect must be logged in `docs/upstream-workarounds/` with evidence, reproduction, and removal check. Forking or pinning a fork of an upstream dependency requires explicit owner approval.
-- **Clean start & no stand-ins.** Per `AGENTS.md` ("Where This Repository Is Going"):
-  - Refuse any migration/reader for old stored state, remembered old installation/machine/session identity, backward-compatibility shim/flag for old request forms, or upgrade test from an older store. Wires and doors change once and refuse old forms with a message stating what to send instead.
+- **No stand-ins.** Per `AGENTS.md` ("Where This Repository Is Going"):
+  - Refuse any backward-compatibility shim or flag for old request forms, and any reader or migration for `0.1.125` data. This never excuses losing data the new system wrote; see the existing-data rule in [storage-and-central-parity.md](storage-and-central-parity.md). Wires and doors change once and refuse old forms with a message stating what to send instead.
   - Refuse any stand-in or interim rule bypassing a decided system (approval system, sessions in central, session secrets) or asking to ship a smaller subset of approvals. Build complete components in order and hold dependent steps until ready.
-  - Do not design or build the production cutover/backup/enrollment procedure unless explicitly requested.
 
 For a new SQLite join, qualify shared columns in projections, filters and ordering. Exercise each affected reader against real tables with overlapping names. Follow a raw `Option<u16>` limit into the validated domain type. Test omitted, zero, malformed and over-limit inputs separately. Reject silent clamping where the contract requires refusal.
 
