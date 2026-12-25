@@ -169,6 +169,7 @@ pub type RecordedRegistration = (CallKey<u64>, RegisterRunRequest);
 
 #[derive(Clone, Default)]
 pub struct ScriptedLink {
+    pub now: Arc<Mutex<router_clock::ClockInstant>>,
     pub raises: Arc<Mutex<Vec<RecordedRaise>>>,
     pub stops: Arc<Mutex<Vec<RecordedStop>>>,
     pub retired_links: Arc<Mutex<Vec<LinkAttempt<u64>>>>,
@@ -192,6 +193,9 @@ impl ScriptedLink {
 }
 
 impl ApprovalLinkPort for ScriptedLink {
+    fn retry_now(&self) -> router_clock::ClockInstant {
+        *self.now.lock().unwrap()
+    }
     type Enrollment = String;
     type Connection = u64;
 

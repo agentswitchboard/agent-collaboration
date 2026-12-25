@@ -6,7 +6,8 @@ use crate::{
     },
 };
 use approval_request_protocol::{
-    DeliverEndingRequest, RaiseReply, RegisterRunReply, RouterRunId, RunRefusal, StopReply,
+    DeliverEndingReply, DeliverEndingRequest, Ending, RaiseReply, RegisterRunReply, RouterRunId,
+    RunRefusal, StopReply,
 };
 use central_link_protocol::{
     CentralCallReply, CentralLinkRpc, LinkCallRefusal, MacCallAddress, MacCallDeliveryKey,
@@ -60,7 +61,14 @@ type EndingFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 pub type ApplyEndingAnswer =
     Box<dyn FnOnce(ValidatedMachineConnection) -> LinkCallCompletion + Send>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalAttemptEnd {
+    Done,
+    Missed,
+}
+
 pub struct SelectedApprovalSocket {
+    pub finish: Box<dyn FnOnce(ApprovalAttemptEnd) -> LinkCallCompletion + Send>,
     pub machine: ValidatedMachineConnection,
     pub ended: LinkCallCompletion,
     pub apply_answer: Box<dyn FnOnce(ApplyEndingAnswer) -> LinkCallCompletion + Send>,
@@ -72,9 +80,13 @@ pub struct SelectedApprovalSocket {
 
 /// Select a physical socket once. Its send capability cannot route through a replacement.
 pub trait ApprovalDeliveryTransport: Send + Sync {
+    fn rounds_for(&self, address: &MacCallAddress) -> Option<Arc<crate::SocketApprovalRounds>>;
+    fn wait_for_retry(&self) -> LinkCallCompletion;
+
     fn offer_notice(
         &self,
         notice: CommittedApprovalNotice,
+        attempt: crate::ApprovalTry,
     ) -> EndingFuture<Result<ApprovalMacCall<()>, CallFailure>>;
 
     #[cfg(feature = "test-support")]
@@ -91,6 +103,7 @@ pub trait ApprovalDeliveryTransport: Send + Sync {
         &self,
         target: ApprovalHolderTarget,
         request_id: workspace_ids::ApprovalRequestId,
+        attempt: crate::ApprovalTry,
     ) -> EndingFuture<Result<ApprovalMacCall<SelectedApprovalSocket>, CallFailure>>;
 
     fn reclaim_mac_call(
@@ -275,40 +288,11 @@ where
         }))
     }
 
-    pub fn offer_all<'call>(
-        &'call self,
-        offers: CommittedApprovalEffects,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'call>> {
-        Box::pin(async move {
-            self.reclaim_settled(offers.settled_mac_calls).await;
-            for offer in offers.endings {
-                #[cfg(feature = "test-support")]
-                self.transport
-                    .fixture_mac_delivery_event(FixtureMacDeliveryEvent::BeforeMacEndingOffer)
-                    .await;
-                self.offer_one(offer).await;
-                #[cfg(feature = "test-support")]
-                self.transport
-                    .fixture_mac_delivery_event(FixtureMacDeliveryEvent::AfterMacEndingOffer)
-                    .await;
-            }
-            for notice in offers.notices {
-                #[cfg(feature = "test-support")]
-                self.transport
-                    .fixture_mac_delivery_event(FixtureMacDeliveryEvent::BeforeMacNoticeOffer)
-                    .await;
-                if let Err(failure) = self.transport.offer_notice(notice).await {
-                    tracing::debug!(?failure, "approval notice was not acknowledged");
-                }
-                #[cfg(feature = "test-support")]
-                self.transport
-                    .fixture_mac_delivery_event(FixtureMacDeliveryEvent::AfterMacNoticeOffer)
-                    .await;
-            }
-        })
-    }
-
-    async fn offer_one(&self, offer: CommittedApprovalOffer) {
+    pub(crate) async fn offer_one(
+        &self,
+        offer: CommittedApprovalOffer,
+        attempt: crate::ApprovalTry,
+    ) -> bool {
         let holder = offer.holder_address();
         let target = ApprovalHolderTarget {
             organization_id: holder.organization_id.clone(),
@@ -319,15 +303,15 @@ where
         let run = target.router_run.clone();
         let selected = match self
             .transport
-            .select(target, offer.request_id().clone())
+            .select(target.clone(), offer.request_id().clone(), attempt)
             .await
         {
             Ok(ApprovalMacCall::Attempted(selected)) => selected,
-            Ok(ApprovalMacCall::Skipped) => return,
-            Err(CallFailure::NeverReached) => return,
+            Ok(ApprovalMacCall::Skipped) => return false,
+            Err(CallFailure::NeverReached) => return true,
             Err(failure @ CallFailure::AnswerLost) => {
                 tracing::debug!(?failure, "approval ending socket selection failed");
-                return;
+                return true;
             }
         };
         let admission = ApprovalHolderAdmission::for_connection(&selected.machine, run.clone());
@@ -335,7 +319,7 @@ where
             Ok(request) => request,
             Err(failure) => {
                 tracing::error!(?failure, "approval ending selected a different holder");
-                return;
+                return false;
             }
         };
         let answer = match (selected.send)(request.clone()).await {
@@ -350,30 +334,47 @@ where
                     | LinkCallRefusal::AuthorityLapsed { .. }),
             }) => {
                 tracing::debug!(?reason, "approval ending was refused by the link");
-                return;
+                (selected.finish)(ApprovalAttemptEnd::Missed).await;
+                return false;
             }
             Err(failure @ (CallFailure::NeverReached | CallFailure::AnswerLost)) => {
                 tracing::debug!(?failure, "approval ending was not acknowledged");
-                return;
+                (selected.finish)(ApprovalAttemptEnd::Missed).await;
+                return true;
             }
         };
         let delivery = self.clone();
-        let settled = Arc::new(Mutex::new(Vec::new()));
-        let settlements = settled.clone();
+        let saved = Arc::new(Mutex::new(None));
+        let result = saved.clone();
         let apply_answer = (selected.apply_answer)(Box::new(move |current| {
             Box::pin(async move {
                 let committed = delivery
-                    .apply_correlated_answer(current, run, request, answer)
+                    .apply_correlated_answer(current, target, request, answer)
                     .await;
-                *settlements.lock().unwrap_or_else(PoisonError::into_inner) = committed;
+                *result.lock().unwrap_or_else(PoisonError::into_inner) = committed;
             })
         }));
         let _ = select(selected.ended, apply_answer).await;
-        let retired = std::mem::take(&mut *settled.lock().unwrap_or_else(PoisonError::into_inner));
-        self.reclaim_settled(retired).await;
+        let committed = saved.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let retry = committed.is_some() && matches!(answer, DeliverEndingReply::HolderNotReady {});
+        let outcome = if let Some(retired) = committed {
+            self.reclaim_settled(retired).await;
+            match answer {
+                DeliverEndingReply::HolderNotReady {} | DeliverEndingReply::StopOwed {} => {
+                    ApprovalAttemptEnd::Missed
+                }
+                DeliverEndingReply::Received {}
+                | DeliverEndingReply::NotHeld {}
+                | DeliverEndingReply::EndingDiffers {} => ApprovalAttemptEnd::Done,
+            }
+        } else {
+            ApprovalAttemptEnd::Missed
+        };
+        (selected.finish)(outcome).await;
+        retry
     }
 
-    async fn reclaim_settled(&self, settled: Vec<SettledApprovalMacCall>) {
+    pub(crate) async fn reclaim_settled(&self, settled: Vec<SettledApprovalMacCall>) {
         for item in settled {
             let (address, key) = match item {
                 SettledApprovalMacCall::Ending { holder, request_id } => {
@@ -412,44 +413,75 @@ where
     async fn apply_correlated_answer(
         &self,
         machine: ValidatedMachineConnection,
-        run: RouterRunId,
+        target: ApprovalHolderTarget,
         request: Box<DeliverEndingRequest>,
-        answer: approval_request_protocol::DeliverEndingReply,
-    ) -> Vec<SettledApprovalMacCall> {
-        let apply = self.application.apply_holder(
-            machine,
-            run,
-            HolderCommand::DeliveryAnswer {
-                request,
-                reply: answer,
-            },
-        );
-        match apply.await {
-            Ok(HolderApplied::Answer {
-                reply: HolderReply::DeliveryAnswer,
-                offers,
-                ..
-            }) => {
-                #[cfg(feature = "test-support")]
-                self.transport.fixture_delivery_answer_applied().await;
-                return offers.settled_mac_calls;
-            }
-            Err(failure) => {
-                tracing::warn!(?failure, "could not apply the approval ending answer");
-            }
-            Ok(HolderApplied::AuthorityLapsed(cause)) => {
-                tracing::debug!(?cause, "approval ending answer lost link authority");
-            }
-            Ok(HolderApplied::Answer {
-                reply:
-                    HolderReply::Register(_)
-                    | HolderReply::Raise(_)
-                    | HolderReply::Stop(_)
-                    | HolderReply::Recover(_),
-                ..
-            }) => tracing::error!("approval ending application returned the wrong reply"),
+        answer: DeliverEndingReply,
+    ) -> Option<Vec<SettledApprovalMacCall>> {
+        if matches!(answer, DeliverEndingReply::EndingDiffers {}) {
+            let kind = match request.clone().into_ending() {
+                Ending::Decided { .. } => "decided",
+                Ending::Cancelled { .. } => "cancelled",
+                Ending::TimedOut {} => "timed_out",
+            };
+            tracing::error!(request_id = %request.request_id(), kind, "Mac reported a conflicting approval ending");
         }
-        Vec::new()
+        // The caller retains the admission turn and the socket claim through reconciliation.
+        for save in 1..=2 {
+            let applied = self
+                .application
+                .apply_holder(
+                    machine.clone(),
+                    target.router_run.clone(),
+                    HolderCommand::DeliveryAnswer {
+                        request: request.clone(),
+                        reply: answer,
+                    },
+                )
+                .await;
+            match applied {
+                Ok(HolderApplied::Answer {
+                    reply: HolderReply::DeliveryAnswer,
+                    offers,
+                    ..
+                }) => {
+                    #[cfg(feature = "test-support")]
+                    self.transport.fixture_delivery_answer_applied().await;
+                    return Some(offers.settled_mac_calls);
+                }
+                Ok(HolderApplied::AuthorityLapsed(cause)) => {
+                    tracing::debug!(?cause, "approval ending answer lost link authority");
+                    return None;
+                }
+                Ok(HolderApplied::Answer { .. }) => {
+                    tracing::error!("approval ending application returned the wrong reply");
+                    return None;
+                }
+                Err(failure) => {
+                    tracing::warn!(request_id = %request.request_id(), stage = "save", save, ?failure,
+                        "could not apply the approval ending answer");
+                    match self.ending_is_owed(&target, request.request_id()).await {
+                        Ok(true) => continue,
+                        Ok(false) => {
+                            return Some(vec![SettledApprovalMacCall::Ending {
+                                holder: ApprovalHolderAdmission::for_connection(
+                                    &machine,
+                                    target.router_run,
+                                )
+                                .holder_scope()
+                                .clone(),
+                                request_id: request.request_id().clone(),
+                            }]);
+                        }
+                        Err(error) => {
+                            tracing::warn!(request_id = %request.request_id(), ?error,
+                                "could not reconcile the approval ending answer");
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 }
 

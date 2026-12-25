@@ -108,6 +108,7 @@ struct ApprovalLinkState {
 pub struct ApprovalLinkBridge {
     clock: Arc<dyn RuntimeClock>,
     state: Arc<Mutex<ApprovalLinkState>>,
+    retry_changed: Arc<tokio::sync::Notify>,
 }
 
 impl ApprovalLinkBridge {
@@ -116,6 +117,7 @@ impl ApprovalLinkBridge {
         Self {
             clock,
             state: Arc::new(Mutex::new(ApprovalLinkState::default())),
+            retry_changed: Arc::default(),
         }
     }
 
@@ -255,6 +257,18 @@ impl ApprovalLinkBridge {
         );
 
         loop {
+            let callbacks = Self::upgrade_callbacks(&self.lock());
+            let due = callbacks
+                .as_ref()
+                .and_then(|callbacks| callbacks.next_retry_deadline());
+            drop(callbacks);
+            let retry = async {
+                if let Some(deadline) = due {
+                    self.clock.sleep_until(deadline).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
             tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stopped| *stopped) => {
@@ -267,6 +281,16 @@ impl ApprovalLinkBridge {
                         return;
                     }
                     let snapshot = registered_rx.borrow_and_update().clone();
+                    if let (Some((id, _, physical)), Some(registered)) = (&active, &snapshot)
+                        && &registered.admitted().connection == physical
+                        && central_calls.registered_work_link().is_ok_and(|link| link.connection() == physical)
+                    {
+                        let callbacks = Self::upgrade_callbacks(&self.lock());
+                        if let Some(callbacks) = callbacks {
+                            callbacks.accepted_renewal(id);
+                        }
+                        continue;
+                    }
                     self.sync_registered(
                         snapshot,
                         &central_calls,
@@ -275,6 +299,8 @@ impl ApprovalLinkBridge {
                         &mut last_enrollment,
                     );
                 }
+                () = self.retry_changed.notified() => {}
+                () = retry, if active.is_some() => self.notify_capacity_available(),
                 freed = capacity_freed_rx.changed(), if active.is_some() => {
                     if freed.is_ok() {
                         self.notify_capacity_available();
@@ -471,6 +497,14 @@ impl ApprovalLinkBridge {
 }
 
 impl ApprovalLinkPort for ApprovalLinkBridge {
+    fn retry_now(&self) -> router_clock::ClockInstant {
+        self.clock.monotonic_now()
+    }
+
+    fn retry_schedule_changed(&self) {
+        self.retry_changed.notify_one();
+    }
+
     type Enrollment = WorkLinkEnrollment;
     type Connection = u64;
 
@@ -514,8 +548,29 @@ impl ApprovalLinkPort for ApprovalLinkBridge {
                             }
                         }
                         CallSettlement::NotReached(_) => LinkAttemptDisposition::NotReached,
-                        CallSettlement::AnswerLost(_) | CallSettlement::RefusedByCentral(_) => {
-                            LinkAttemptDisposition::AnswerLost
+                        CallSettlement::AnswerLost(_) => LinkAttemptDisposition::AnswerLost,
+                        CallSettlement::RefusedByCentral(reason) => {
+                            match reason {
+                                LinkCallRefusal::CentralFault => {
+                                    tracing::warn!(?reason, "approval call rolled back at Central");
+                                    LinkAttemptDisposition::AnswerLost
+                                }
+                                LinkCallRefusal::AuthorityLapsed { .. } => {
+                                    // The authenticated close carries the gate transition.
+                                    tracing::warn!(?reason, "approval link authority lapsed");
+                                    LinkAttemptDisposition::AnswerLost
+                                }
+                                LinkCallRefusal::UnknownCall
+                                | LinkCallRefusal::WrongTarget
+                                | LinkCallRefusal::NotPermitted
+                                | LinkCallRefusal::SessionProofNotAccepted => {
+                                    tracing::error!(?reason, "Central rejected the approval call");
+                                    if let Some(callbacks) = callbacks.upgrade() {
+                                        callbacks.on_invalid_call(&waiting_request, call);
+                                    }
+                                    return;
+                                }
+                            }
                         }
                     };
                     if let Some(callbacks) = callbacks.upgrade() {
@@ -566,8 +621,29 @@ impl ApprovalLinkPort for ApprovalLinkBridge {
                             }
                         }
                         CallSettlement::NotReached(_) => LinkAttemptDisposition::NotReached,
-                        CallSettlement::AnswerLost(_) | CallSettlement::RefusedByCentral(_) => {
-                            LinkAttemptDisposition::AnswerLost
+                        CallSettlement::AnswerLost(_) => LinkAttemptDisposition::AnswerLost,
+                        CallSettlement::RefusedByCentral(reason) => {
+                            match reason {
+                                LinkCallRefusal::CentralFault => {
+                                    tracing::warn!(?reason, "approval call rolled back at Central");
+                                    LinkAttemptDisposition::AnswerLost
+                                }
+                                LinkCallRefusal::AuthorityLapsed { .. } => {
+                                    // The authenticated close carries the gate transition.
+                                    tracing::warn!(?reason, "approval link authority lapsed");
+                                    LinkAttemptDisposition::AnswerLost
+                                }
+                                LinkCallRefusal::UnknownCall
+                                | LinkCallRefusal::WrongTarget
+                                | LinkCallRefusal::NotPermitted
+                                | LinkCallRefusal::SessionProofNotAccepted => {
+                                    tracing::error!(?reason, "Central rejected the approval call");
+                                    if let Some(callbacks) = callbacks.upgrade() {
+                                        callbacks.on_invalid_call(&waiting_request, call);
+                                    }
+                                    return;
+                                }
+                            }
                         }
                     };
                     if let Some(callbacks) = callbacks.upgrade() {

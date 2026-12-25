@@ -44,8 +44,11 @@ impl MacCallDeliveryKey {
 enum MacCallAttemptPhase {
     #[serde(rename = "i")]
     InFlight,
-    #[serde(rename = "f")]
-    Finished,
+    // A legacy finished attempt could have failed before the socket write.
+    #[serde(rename = "m", alias = "f")]
+    Missed,
+    #[serde(rename = "d")]
+    Done,
     #[serde(rename = "s")]
     SettledInFlight,
 }
@@ -61,6 +64,24 @@ enum MacCallSaturation {
     Deferred,
 }
 
+impl MacCallSaturation {
+    fn defer(&mut self, capacity: usize) -> MacCallSkip {
+        match std::mem::replace(self, Self::Deferred) {
+            Self::Unobserved => MacCallSkip::FirstSaturation { capacity },
+            Self::ReportedIdle | Self::Deferred => MacCallSkip::Saturated,
+        }
+    }
+
+    fn resume(&mut self) -> bool {
+        if matches!(self, Self::Deferred) {
+            *self = Self::ReportedIdle;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("the socket already announced Mac call capabilities")]
 pub struct DuplicateMacCapabilities;
@@ -69,7 +90,7 @@ pub struct DuplicateMacCapabilities;
 pub enum MacCallSkip {
     KindNotAdvertised,
     AlreadyOffered,
-    FirstSaturation,
+    FirstSaturation { capacity: usize },
     Saturated,
 }
 
@@ -119,38 +140,88 @@ impl SocketMacCallState {
         }
     }
 
-    /// Claim the only attempt for this debt on this socket. An exhausted ledger
-    /// keeps new work owed and records whether its saturation was already seen.
+    pub fn excluded_from_renewal(&self) -> impl Iterator<Item = &MacCallDeliveryKey> {
+        self.items
+            .iter()
+            .filter_map(|(key, phase)| (*phase != MacCallAttemptPhase::Missed).then_some(key))
+    }
+
+    /// A registration or renewal reopens missed claims; capacity alone never does.
+    pub fn reopen_missed(&mut self) {
+        self.items
+            .retain(|(_, phase)| *phase != MacCallAttemptPhase::Missed);
+    }
+
+    fn replacement(&self) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|(item, phase)| {
+                matches!(item, MacCallDeliveryKey::Notice(..))
+                    && *phase == MacCallAttemptPhase::Done
+            })
+            .or_else(|| {
+                self.items
+                    .iter()
+                    .position(|(_, phase)| *phase == MacCallAttemptPhase::Missed)
+            })
+            .or_else(|| {
+                self.items.iter().position(|(item, phase)| {
+                    matches!(item, MacCallDeliveryKey::Ending(..))
+                        && *phase == MacCallAttemptPhase::Done
+                })
+            })
+    }
+
+    /// Live delivery and recovery triggered by capacity only claim unseen items.
     pub fn begin(&mut self, item: MacCallDeliveryKey) -> Result<(), MacCallSkip> {
         self.check_kind(item.kind())?;
         if self.items.iter().any(|(existing, _)| existing == &item) {
             return Err(MacCallSkip::AlreadyOffered);
         }
         if self.items.len() >= MAX_SOCKET_MAC_CALL_ITEMS {
-            let first = matches!(self.saturation, MacCallSaturation::Unobserved);
-            self.saturation = MacCallSaturation::Deferred;
-            return Err(if first {
-                MacCallSkip::FirstSaturation
-            } else {
-                MacCallSkip::Saturated
-            });
+            let Some(index) = self.replacement() else {
+                return Err(self.saturation.defer(MAX_SOCKET_MAC_CALL_ITEMS));
+            };
+            self.items.remove(index);
         }
         self.items.push((item, MacCallAttemptPhase::InFlight));
         Ok(())
     }
 
-    /// An unanswered attempt is finished on the socket and remains owed in storage.
+    /// A registration or renewal may also claim a missed delivery, even at capacity.
+    pub fn begin_recovery(&mut self, item: MacCallDeliveryKey) -> Result<(), MacCallSkip> {
+        self.check_kind(item.kind())?;
+        if let Some((_, phase)) = self.items.iter_mut().find(|(key, _)| key == &item) {
+            if *phase != MacCallAttemptPhase::Missed {
+                return Err(MacCallSkip::AlreadyOffered);
+            }
+            *phase = MacCallAttemptPhase::InFlight;
+            return Ok(());
+        }
+        self.begin(item)
+    }
+
+    /// Dropping an attempt without a confirmed outcome leaves its debt recoverable.
     pub fn finish(&mut self, item: &MacCallDeliveryKey) -> bool {
+        self.finish_as(item, MacCallAttemptPhase::Missed)
+    }
+
+    pub fn finish_done(&mut self, item: &MacCallDeliveryKey) -> bool {
+        self.finish_as(item, MacCallAttemptPhase::Done)
+    }
+
+    fn finish_as(&mut self, item: &MacCallDeliveryKey, outcome: MacCallAttemptPhase) -> bool {
         self.items.retain_mut(|(existing, phase)| {
             if existing != item {
                 return true;
             }
             match phase {
                 MacCallAttemptPhase::SettledInFlight => false,
-                MacCallAttemptPhase::InFlight | MacCallAttemptPhase::Finished => {
-                    *phase = MacCallAttemptPhase::Finished;
+                MacCallAttemptPhase::InFlight => {
+                    *phase = outcome;
                     true
                 }
+                MacCallAttemptPhase::Missed | MacCallAttemptPhase::Done => true,
             }
         });
         self.resume_if_capacity()
@@ -164,7 +235,7 @@ impl SocketMacCallState {
                 return true;
             }
             match phase {
-                MacCallAttemptPhase::Finished => false,
+                MacCallAttemptPhase::Missed | MacCallAttemptPhase::Done => false,
                 MacCallAttemptPhase::InFlight | MacCallAttemptPhase::SettledInFlight => {
                     *phase = MacCallAttemptPhase::SettledInFlight;
                     true
@@ -175,14 +246,8 @@ impl SocketMacCallState {
     }
 
     fn resume_if_capacity(&mut self) -> bool {
-        if self.items.len() < MAX_SOCKET_MAC_CALL_ITEMS
-            && matches!(self.saturation, MacCallSaturation::Deferred)
-        {
-            self.saturation = MacCallSaturation::ReportedIdle;
-            true
-        } else {
-            false
-        }
+        (self.items.len() < MAX_SOCKET_MAC_CALL_ITEMS || self.replacement().is_some())
+            && self.saturation.resume()
     }
 }
 

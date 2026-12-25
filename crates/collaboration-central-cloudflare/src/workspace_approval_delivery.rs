@@ -5,11 +5,11 @@ use super::{
 };
 use crate::worker_clock::WorkspaceClock;
 use central_link_call_composition::{
-    ApprovalDeliveryTransport, ApprovalMacCall, SelectedApprovalSocket,
+    ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall, ApprovalTry,
+    SelectedApprovalSocket, SocketApprovalRounds,
 };
 use central_link_protocol::{
-    MAX_SOCKET_MAC_CALL_ITEMS, MacCall, MacCallDeliveryKey, MacCallKind, MacCallSkip,
-    TypedCallResult,
+    MacCall, MacCallDeliveryKey, MacCallKind, MacCallSkip, TypedCallResult,
     approval_rpc::{
         ApprovalHolderTarget, ApprovalNoticeRpc, ApprovalNoticeTarget, DeliverEndingRpc,
     },
@@ -57,9 +57,26 @@ impl WorkerApprovalDelivery {
 }
 
 impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
+    fn rounds_for(&self, address: &MacCallAddress) -> Option<Arc<SocketApprovalRounds>> {
+        let socket = self
+            .state
+            .get_websockets_with_tag(address.machine_id().as_str())
+            .into_iter()
+            .find(socket_open)?;
+        let tag = socket_tag(&self.state, &socket)?;
+        Some(self.pending.rounds_for(tag))
+    }
+
+    fn wait_for_retry(&self) -> LinkCallCompletion {
+        let clock = self.clock.clone();
+        let due = clock.now().after(std::time::Duration::from_secs(1));
+        Box::pin(SendFuture::new(async move { clock.wait_until(due).await }))
+    }
+
     fn offer_notice(
         &self,
         notice: central_link_call_composition::CommittedApprovalNotice,
+        attempt: ApprovalTry,
     ) -> Pin<Box<dyn Future<Output = Result<ApprovalMacCall<()>, CallFailure>> + Send>> {
         let runtime = self.runtime.get().and_then(Weak::upgrade);
         let state = self.state.clone();
@@ -80,10 +97,11 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                 .into_iter()
                 .find(socket_open)
                 .ok_or(CallFailure::NeverReached)?;
-            let Some(approval_attempt) = claim_worker_attempt(&socket, item)? else {
+            let Some(approval_attempt) = claim_worker_attempt(&socket, item, attempt)? else {
                 return Ok(ApprovalMacCall::Skipped);
             };
-            let deadline = clock.now().after(TYPED_LINK_CALL_TIMEOUT);
+            let tag = socket_tag(&state, &socket).ok_or(CallFailure::NeverReached)?;
+            let stopped = pending_calls.socket_ended(tag.clone());
             let write = async {
                 #[cfg(feature = "test-support")]
                 runtime
@@ -97,7 +115,6 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                     body: central_link_protocol::approval_rpc::ApprovalNotice { request_id },
                 });
                 let address = MacCallAddress::from(&request);
-                let tag = socket_tag(&state, &socket).ok_or(CallFailure::NeverReached)?;
                 let MacCall::ApprovalNotice(notice) = &request else {
                     return Err(CallFailure::NeverReached);
                 };
@@ -124,10 +141,10 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                     tag,
                     Box::new(request),
                     address,
-                    deadline,
+                    clock.now().after(TYPED_LINK_CALL_TIMEOUT),
                 )
             };
-            let attempt = match select(pin!(clock.wait_for_mac_call(deadline)), pin!(write)).await {
+            let attempt = match select(stopped, pin!(write)).await {
                 Either::Left(_) => Err(CallFailure::NeverReached),
                 Either::Right((attempt, _)) => attempt,
             };
@@ -137,30 +154,28 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                 .pause_points()
                 .reached_central(fleet_runtime::PausePoint::AfterApprovalNoticeAttempt)
                 .await;
-            let answer = async {
-                let written = attempt?;
-                let answer =
-                    match select(written.answer, pin!(clock.wait_for_mac_call(deadline))).await {
-                        Either::Left((answer, _)) => answer.map_err(|_| CallFailure::AnswerLost),
-                        Either::Right(_) => Err(CallFailure::AnswerLost),
-                    };
-                drop(written.pending);
-                answer
-            }
-            .await;
-            if approval_attempt.finish() {
-                resume_worker_recovery(&runtime, &state, &socket, &pending_calls).await;
-            }
-            match finish_mac_call::<ApprovalNoticeRpc>(&target, answer?)? {
-                TypedCallResult::Answered {
+            let answer = match attempt {
+                Ok(written) => written.wait_for_authorized_reply(&clock).await,
+                Err(failure) => Err(failure),
+            };
+            let reply =
+                answer.and_then(|frame| finish_mac_call::<ApprovalNoticeRpc>(&target, frame));
+            let outcome = match &reply {
+                Ok(TypedCallResult::Answered {
                     reply:
                         Envelope {
                             body:
-                                central_link_protocol::approval_rpc::ApprovalNoticeReply::Received {}
-                                | central_link_protocol::approval_rpc::ApprovalNoticeReply::NotHere {},
+                                central_link_protocol::approval_rpc::ApprovalNoticeReply::Received {},
                             ..
                         },
-                } => Ok(ApprovalMacCall::Attempted(())),
+                }) => ApprovalAttemptEnd::Done,
+                _ => ApprovalAttemptEnd::Missed,
+            };
+            if approval_attempt.finish(outcome) {
+                resume_worker_recovery(&runtime, &state, &socket, &pending_calls).await;
+            }
+            match reply? {
+                TypedCallResult::Answered { .. } => Ok(ApprovalMacCall::Attempted(())),
                 TypedCallResult::Refused { .. } => Err(CallFailure::AnswerLost),
             }
         }))
@@ -243,6 +258,7 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
         &self,
         target: ApprovalHolderTarget,
         request_id: workspace_ids::ApprovalRequestId,
+        attempt: ApprovalTry,
     ) -> Pin<
         Box<
             dyn Future<Output = Result<ApprovalMacCall<SelectedApprovalSocket>, CallFailure>>
@@ -266,13 +282,17 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
             let machine =
                 restore_before_write(&runtime, &pending_calls, &state, &socket, &authority).await?;
             let item = MacCallDeliveryKey::Ending(request_id, target.router_run.clone());
-            let Some(approval_attempt) = claim_worker_attempt(&socket, item)? else {
+            let Some(approval_attempt) = claim_worker_attempt(&socket, item, attempt)? else {
                 return Ok(ApprovalMacCall::Skipped);
             };
             let tag = socket_tag(&state, &socket).ok_or(CallFailure::NeverReached)?;
             let stopped = pending_calls.socket_ended(tag.clone()).map(|_| ()).shared();
             let stopped_before_write = stopped.clone();
             let socket = Arc::new(SendWrapper::new(socket));
+            let finish_socket = socket.clone();
+            let finish_state = state.clone();
+            let finish_runtime = runtime.clone();
+            let finish_pending = pending_calls.clone();
             let answer_socket = socket.clone();
             let answer_state = state.clone();
             let answer_runtime = runtime.clone();
@@ -309,9 +329,21 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                         }
                     }))
                 }),
+                finish: Box::new(move |outcome| {
+                    Box::pin(SendFuture::new(async move {
+                        if approval_attempt.finish(outcome) {
+                            resume_worker_recovery(
+                                &finish_runtime,
+                                &finish_state,
+                                &finish_socket,
+                                &finish_pending,
+                            )
+                            .await;
+                        }
+                    }))
+                }),
                 send: Box::new(move |request| {
                     Box::pin(SendFuture::new(async move {
-                        let deadline = clock.now().after(TYPED_LINK_CALL_TIMEOUT);
                         let call = DeliverEndingRpc::request(Envelope {
                             target: target.clone(),
                             body: *request,
@@ -362,11 +394,10 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                                 tag,
                                 Box::new(call),
                                 address,
-                                deadline,
+                                clock.now().after(TYPED_LINK_CALL_TIMEOUT),
                             )
                         };
-                        let timeout = pin!(clock.wait_for_mac_call(deadline));
-                        let stop = select(stopped_before_write, timeout);
+                        let stop = stopped_before_write;
                         let write = match select(pin!(stop), pin!(write)).await {
                             Either::Left(_) => Err(CallFailure::NeverReached),
                             Either::Right((write, _)) => write,
@@ -381,20 +412,7 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                                 )
                                 .await;
                         }
-                        let written = write?;
-                        let answer =
-                            match select(written.answer, pin!(clock.wait_for_mac_call(deadline)))
-                                .await
-                            {
-                                Either::Left((answer, _)) => {
-                                    answer.map_err(|_| CallFailure::AnswerLost)
-                                }
-                                Either::Right(_) => Err(CallFailure::AnswerLost),
-                            };
-                        drop(written.pending);
-                        if approval_attempt.finish() {
-                            resume_worker_recovery(&runtime, &state, &socket, &pending_calls).await;
-                        }
+                        let answer = write?.wait_for_authorized_reply(&clock).await;
                         finish_mac_call::<DeliverEndingRpc>(&target, answer?)
                     }))
                 }),
@@ -411,11 +429,12 @@ struct WorkerApprovalAttempt {
 fn claim_worker_attempt(
     socket: &WebSocket,
     item: MacCallDeliveryKey,
+    attempt: ApprovalTry,
 ) -> Result<Option<WorkerApprovalAttempt>, CallFailure> {
     let mut attachment = SocketAttachment::read(socket)
         .map_err(|_| CallFailure::NeverReached)?
         .ok_or(CallFailure::NeverReached)?;
-    let admission = attachment.mac_calls.begin(item.clone());
+    let admission = attempt.claim(&mut attachment.mac_calls, item.clone());
     match admission {
         Ok(()) => {
             attachment
@@ -426,15 +445,13 @@ fn claim_worker_attempt(
                 item: Some(item),
             }))
         }
-        Err(MacCallSkip::FirstSaturation | MacCallSkip::Saturated) => {
+        Err(MacCallSkip::FirstSaturation { .. } | MacCallSkip::Saturated) => {
             attachment
                 .save(socket)
                 .map_err(|_| CallFailure::NeverReached)?;
-            if admission == Err(MacCallSkip::FirstSaturation) {
+            if let Err(MacCallSkip::FirstSaturation { capacity }) = admission {
                 crate::signin_observation::observe_signin(
-                    fleet_contracts::CentralObservation::MacCallLedgerSaturated {
-                        capacity: MAX_SOCKET_MAC_CALL_ITEMS,
-                    },
+                    fleet_contracts::CentralObservation::MacCallLedgerSaturated { capacity },
                 );
             }
             Ok(None)
@@ -444,25 +461,28 @@ fn claim_worker_attempt(
 }
 
 impl WorkerApprovalAttempt {
-    fn finish(mut self) -> bool {
-        self.finish_item()
+    fn finish(mut self, outcome: ApprovalAttemptEnd) -> bool {
+        self.finish_item(outcome)
     }
 
-    fn finish_item(&mut self) -> bool {
+    fn finish_item(&mut self, outcome: ApprovalAttemptEnd) -> bool {
         let Some(item) = self.item.take() else {
             return false;
         };
         let Ok(Some(mut current)) = SocketAttachment::read(&self.socket) else {
             return false;
         };
-        let resume = current.mac_calls.finish(&item);
+        let resume = match outcome {
+            ApprovalAttemptEnd::Done => current.mac_calls.finish_done(&item),
+            ApprovalAttemptEnd::Missed => current.mac_calls.finish(&item),
+        };
         current.save(&self.socket).is_ok() && resume
     }
 }
 
 impl Drop for WorkerApprovalAttempt {
     fn drop(&mut self) {
-        self.finish_item();
+        self.finish_item(ApprovalAttemptEnd::Missed);
     }
 }
 

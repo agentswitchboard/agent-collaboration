@@ -26,8 +26,8 @@ pub(crate) struct WaitEntry<Connection> {
     pub(crate) request_id: Option<ApprovalRequestId>,
     pub(crate) writer_started: bool,
     pub(crate) local_refusal_override: Option<LocalApprovalRefusal>,
-    pub(crate) last_raise_call: Option<CallKey<Connection>>,
-    pub(crate) raise_retry_blocked_on: Option<LinkAttempt<Connection>>,
+    pub(crate) raise_retry: crate::approval_retry::CallRetry<Connection>,
+    pub(crate) stop_retry: crate::approval_retry::CallRetry<Connection>,
     pub(crate) durability: WaitDurability,
     /// The turn and item the wait's log records name; set once it is to be forced.
     pub(crate) log_link: Option<WaitLogLink>,
@@ -44,8 +44,8 @@ impl<Connection> WaitEntry<Connection> {
             request_id,
             writer_started: false,
             local_refusal_override,
-            last_raise_call: None,
-            raise_retry_blocked_on: None,
+            raise_retry: crate::approval_retry::CallRetry::Ready,
+            stop_retry: crate::approval_retry::CallRetry::Ready,
             durability: WaitDurability::NeverForwarded,
             log_link: None,
         }

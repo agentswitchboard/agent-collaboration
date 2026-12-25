@@ -258,7 +258,7 @@ where
     if let Some(entry) = state.waits.get_mut(&waiting_request) {
         // A locally ended wait may now owe a Stop on the current connection even if an earlier
         // unanswered Raise was waiting for reconnect.
-        entry.raise_retry_blocked_on = None;
+        entry.raise_retry = crate::approval_retry::CallRetry::Ready;
     }
     let wait_event = match cause {
         MacWaitCause::AgentAskWithdrawn => WaitEvent::ProviderWithdrew {
@@ -445,6 +445,13 @@ where
             }
         }
     }
+    if matches!(
+        reply,
+        Some(DeliverEndingReply::Received {} | DeliverEndingReply::StopOwed {})
+    ) && let Some(entry) = state.waits.get_mut(&waiting_request)
+    {
+        entry.raise_retry = crate::approval_retry::CallRetry::Ready;
+    }
     publish_single_due_locked(state, &waiting_request, &mut commands);
     let claimed_wait = (!was_claimed)
         .then(|| {
@@ -556,7 +563,8 @@ pub(crate) fn attempt_settled_locked<Enrollment, Connection, Association, H>(
     waiting_request: &WaitingRequestId,
     call: CallKey<Connection>,
     disposition: LinkAttemptDisposition,
-    allow_immediate_republish: bool,
+    now: router_clock::ClockInstant,
+    invalid: bool,
     ctx: &StepContext<'_, H>,
 ) -> Vec<PendingWireCommand<Enrollment, Connection>>
 where
@@ -564,17 +572,36 @@ where
     Connection: Clone + Eq,
     H: ApprovalHarnessPort,
 {
-    if let Some(entry) = state.waits.get_mut(waiting_request)
-        && entry.last_raise_call.as_ref() == Some(&call)
-    {
-        entry.last_raise_call = None;
-        match disposition {
-            LinkAttemptDisposition::NotReached | LinkAttemptDisposition::AnswerLost => {
-                // Wire-level unanswered Raise waits for reconnect.
-                entry.raise_retry_blocked_on = Some(call.link.clone());
-            }
-            LinkAttemptDisposition::Answered(_) => {
-                entry.raise_retry_blocked_on = None;
+    if let Some(entry) = state.waits.get_mut(waiting_request) {
+        let failed = !matches!(disposition, LinkAttemptDisposition::Answered(_));
+        let attempt = entry
+            .raise_retry
+            .settled(&call, now, failed, invalid)
+            .map(|number| ("raise", number))
+            .or_else(|| {
+                entry
+                    .stop_retry
+                    .settled(&call, now, failed, invalid)
+                    .map(|number| ("stop", number))
+            });
+        if failed && let Some((kind, number)) = attempt {
+            let request_id = entry.request_id.as_ref().map(|id| id.as_str());
+            if invalid {
+                tracing::error!(
+                    request_id,
+                    kind,
+                    ?number,
+                    "invalid approval call waits for the next renewal or connection"
+                );
+            } else {
+                tracing::warn!(request_id, kind, ?number, cause = ?disposition, "approval call missed");
+                if number == crate::approval_retry::Try::Third {
+                    tracing::warn!(
+                        request_id,
+                        kind,
+                        "waiting for the next renewal or connection"
+                    );
+                }
             }
         }
     }
@@ -587,9 +614,8 @@ where
         &mut commands,
     );
     submit_claimed_locked(state, waiting_request, ctx);
-    if allow_immediate_republish {
-        publish_single_due_locked(state, waiting_request, &mut commands);
-    }
+    // A Raise may have made a different duty (Stop) eligible immediately.
+    publish_single_due_locked(state, waiting_request, &mut commands);
     state.prune_if_forgettable(waiting_request);
     commands
 }

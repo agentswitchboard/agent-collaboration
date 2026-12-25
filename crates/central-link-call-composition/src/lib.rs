@@ -10,6 +10,9 @@ mod approval_dispatch;
 #[cfg(feature = "test-support")]
 mod approval_fixture;
 mod approval_notice_recovery;
+pub mod approval_renewal;
+mod approval_round;
+pub use approval_round::{ApprovalTry, SocketApprovalRounds};
 mod approval_transaction;
 #[cfg(feature = "test-support")]
 mod approval_write_probe;
@@ -32,7 +35,8 @@ pub use apply_failure::{
 #[cfg(feature = "test-support")]
 pub use approval_delivery::FixtureMacDeliveryEvent;
 pub use approval_delivery::{
-    ApplyEndingAnswer, ApprovalDeliveryTransport, ApprovalMacCall, SelectedApprovalSocket,
+    ApplyEndingAnswer, ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall,
+    SelectedApprovalSocket,
 };
 pub use approval_transaction::{
     ApprovalAlarmPublication, ApprovalStatementLoan, ApprovalTransactionFailure,

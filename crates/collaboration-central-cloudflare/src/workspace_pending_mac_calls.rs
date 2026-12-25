@@ -23,7 +23,22 @@ pub(super) struct WrittenMacCall<'a> {
     pub(super) answer: oneshot::Receiver<LinkReply>,
 }
 
+impl WrittenMacCall<'_> {
+    pub(super) async fn wait_for_authorized_reply(
+        mut self,
+        clock: &WorkspaceClock,
+    ) -> Result<LinkReply, CallFailure> {
+        use futures_util::future::Either;
+        let timeout = clock.wait_for_mac_call(self.pending.deadline);
+        match select(&mut self.pending.arrived, std::pin::pin!(timeout)).await {
+            Either::Left((Ok(()), _)) => self.answer.await.map_err(|_| CallFailure::AnswerLost),
+            _ => Err(CallFailure::AnswerLost),
+        }
+    }
+}
+
 struct Waiter {
+    arrived: oneshot::Sender<()>,
     address: MacCallAddress,
     deadline: SyncTime,
     answer: oneshot::Sender<LinkReply>,
@@ -36,12 +51,31 @@ type SocketCompletions = BTreeMap<String, Vec<oneshot::Sender<()>>>;
 #[derive(Clone, Default)]
 pub(super) struct PendingMacCalls {
     waiters: Arc<Mutex<SocketWaiters>>,
+    rounds: Arc<
+        Mutex<
+            BTreeMap<String, std::sync::Weak<central_link_call_composition::SocketApprovalRounds>>,
+        >,
+    >,
     completions: Arc<Mutex<SocketCompletions>>,
     #[cfg(feature = "test-support")]
     approval_before_write: Arc<Mutex<Option<oneshot::Sender<()>>>>,
 }
 
 impl PendingMacCalls {
+    pub(super) fn rounds_for(
+        &self,
+        tag: String,
+    ) -> Arc<central_link_call_composition::SocketApprovalRounds> {
+        let mut active = self.rounds.lock().unwrap_or_else(PoisonError::into_inner);
+        active.retain(|_, owner| owner.strong_count() != 0);
+        if let Some(owner) = active.get(&tag).and_then(std::sync::Weak::upgrade) {
+            return owner;
+        }
+        let owner = Arc::new(central_link_call_composition::SocketApprovalRounds::default());
+        active.insert(tag, Arc::downgrade(&owner));
+        owner
+    }
+
     pub(super) fn begin_mac_call(
         &self,
         clock: &WorkspaceClock,
@@ -82,6 +116,7 @@ impl PendingMacCalls {
         deadline: SyncTime,
     ) -> Result<WrittenMacCall<'_>, CallFailure> {
         let (answer, receiver) = oneshot::channel();
+        let (arrived, arrival) = oneshot::channel();
         let correlation_id = correlation.wire_id().clone();
         self.lock()
             .entry(socket_tag.clone())
@@ -89,6 +124,7 @@ impl PendingMacCalls {
             .register(
                 correlation,
                 Waiter {
+                    arrived,
                     address,
                     deadline,
                     answer,
@@ -97,6 +133,8 @@ impl PendingMacCalls {
             .map_err(|_| CallFailure::NeverReached)?;
         Ok(WrittenMacCall {
             pending: PendingAttempt {
+                arrived: arrival,
+                deadline,
                 calls: self,
                 socket_tag,
                 correlation_id,
@@ -113,24 +151,23 @@ impl PendingMacCalls {
         self.lock().get_mut(socket_tag)?.retire(correlation_id)
     }
 
-    pub(super) fn answer(
+    pub(super) fn take_reply(
         &self,
         state: &State,
         socket: &WebSocket,
         correlation_id: &CorrelationId,
-        result: LinkReply,
+        result: &LinkReply,
         now: SyncTime,
-    ) {
+    ) -> Option<oneshot::Sender<LinkReply>> {
         let waiter = socket_tag(state, socket).and_then(|tag| {
             self.lock()
                 .get_mut(&tag)?
                 .take_if(correlation_id, |waiter| {
-                    now < waiter.deadline && waiter.address.matches_reply(&result)
+                    now < waiter.deadline && waiter.address.matches_reply(result)
                 })
-        });
-        if let Some(waiter) = waiter {
-            let _ = waiter.answer.send(result);
-        }
+        })?;
+        let _ = waiter.arrived.send(());
+        Some(waiter.answer)
     }
 
     pub(in super::super) fn run_socket_completion(
@@ -211,6 +248,8 @@ impl PendingMacCalls {
 }
 
 pub(super) struct PendingAttempt<'a> {
+    arrived: oneshot::Receiver<()>,
+    deadline: SyncTime,
     calls: &'a PendingMacCalls,
     socket_tag: String,
     correlation_id: CorrelationId,

@@ -87,8 +87,17 @@ async fn workerd_live_and_recovered_mac_calls_share_one_attempt() -> Result<()> 
 
 use collaboration_central_conformance::approval_link_scenarios::ApprovalLinkFixture;
 use collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::{
-    FirstReply, idle_renewal, interrupted_offer, missed_write, offered_ending,
+    FirstReply, WaitingHolder, idle_renewal, missed_write, offered_ending,
 };
+
+#[tokio::test]
+async fn workerd_one_silent_ending_allows_nine_first_attempts_before_its_retry() -> Result<()> {
+    use collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::a_silent_ending_leaves_room_for_nine_others;
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let result = a_silent_ending_leaves_room_for_nine_others(&fixture).await;
+    fixture.close().await?;
+    result
+}
 
 #[tokio::test]
 async fn workerd_an_unwritten_ending_reaches_the_same_socket_after_the_deadline() -> Result<()> {
@@ -125,14 +134,7 @@ async fn workerd_a_holder_that_was_not_ready_gets_its_ending_on_the_same_socket(
 #[tokio::test]
 async fn workerd_an_ending_survives_another_machines_renewal_holding_the_turn() -> Result<()> {
     let fixture = Fixture::with_production_dispatcher().await?;
-    let observed = interrupted_offer(
-        &fixture,
-        "another machine held the turn",
-        MacDeliveryEvent::BeforeEndingSocketWrite,
-        async || hold_turn_across_write_deadline(&fixture).await,
-        async || Ok(()),
-    )
-    .await;
+    let observed = hold_turn_across_write_deadline(&fixture).await;
     fixture.close().await?;
     observed
 }
@@ -146,6 +148,22 @@ async fn hold_turn_across_write_deadline(fixture: &Fixture) -> Result<()> {
     use collaboration_central_conformance::signin_fixtures as signed;
     use fleet_contracts::MachineTokenDecision;
     use reqwest_websocket::{CloseCode, RequestBuilderExt};
+
+    use super::super::typed_calls::{
+        assert_probe_answer, invoke_mac, mac_probe, reply_to_mac_probe,
+    };
+    let mut holder = WaitingHolder::open(fixture).await?;
+    let mut first = Box::pin(invoke_mac(fixture, 481));
+    let mut second = Box::pin(invoke_mac(fixture, 482));
+    let a = tokio::select! {
+        early = &mut first => return Err(format!("first probe finished before receipt: {:?}", early?).into()),
+        id = mac_probe(holder.socket(), 481) => id?,
+    };
+    let b = tokio::select! {
+        early = &mut second => return Err(format!("second probe finished before receipt: {:?}", early?).into()),
+        id = mac_probe(holder.socket(), 482) => id?,
+    };
+    holder.hold_first_write(fixture).await?;
 
     let enrollment = approve_machine(
         &fixture.host,
@@ -212,6 +230,16 @@ async fn hold_turn_across_write_deadline(fixture: &Fixture) -> Result<()> {
             .control::<bool>("until-admission-waiting", &1_usize)
             .await?
     );
+    reply_to_mac_probe(holder.socket(), a.clone(), 481).await?;
+    reply_to_mac_probe(holder.socket(), b.clone(), 482).await?;
+    assert!(
+        runtime
+            .control::<bool>("until-admission-waiting", &3_usize)
+            .await?
+    );
+    for id in [a, b] {
+        assert!(!runtime.control::<bool>("typed-mac-waiting", &id).await?);
+    }
     fixture.advance(6).await?;
     assert!(runtime.control::<bool>("release-central", &point).await?);
     assert!(
@@ -220,7 +248,9 @@ async fn hold_turn_across_write_deadline(fixture: &Fixture) -> Result<()> {
     } if correlation_id == correlation)
     );
     other.close(CloseCode::Normal, None).await?;
-    Ok(())
+    assert_probe_answer(first.await?, 481).await?;
+    assert_probe_answer(second.await?, 482).await?;
+    holder.require_first_delivery(fixture).await
 }
 
 #[tokio::test]

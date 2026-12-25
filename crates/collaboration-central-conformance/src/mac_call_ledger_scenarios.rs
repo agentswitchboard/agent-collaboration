@@ -124,7 +124,25 @@ pub async fn both_live_and_recovered_items_have_one_attempt(
     answer_ending(
         &mut socket,
         holder.clone(),
-        correlation,
+        correlation.clone(),
+        DeliverEndingReply::HolderNotReady {},
+    )
+    .await?;
+    wait_without_frame(
+        &mut socket,
+        fixture.wait_mac_event_count(MacDeliveryEvent::AfterEndingOffer, before + 2),
+    )
+    .await?;
+    require_owed(fixture, &ending).await?;
+    heartbeat(&mut socket).await?;
+    fixture.advance(1).await?;
+    let (second, retried) = next_ending(&mut socket, &holder).await?;
+    assert_ne!(second, correlation);
+    assert_eq!(retried, offered);
+    answer_ending(
+        &mut socket,
+        holder.clone(),
+        second,
         DeliverEndingReply::HolderNotReady {},
     )
     .await?;
@@ -261,7 +279,11 @@ pub async fn full_mac_call_ledger_recovers_on_committed_read(
 ) -> Result<()> {
     let holder = fixture.target()?;
     let mut socket = fixture.connect_without_capabilities().await?;
-    announce_mac_calls(&mut socket, vec![MacCallKind::ApprovalNotice]).await?;
+    announce_mac_calls(
+        &mut socket,
+        vec![MacCallKind::ApprovalNotice, MacCallKind::DeliverEnding],
+    )
+    .await?;
     register(&mut socket, &holder).await?;
     let (parent, child) = parent_and_child(&mut socket, &holder, 101).await?;
     let mut first = None;
@@ -291,29 +313,48 @@ pub async fn full_mac_call_ledger_recovers_on_committed_read(
     let previous_offers = fixture
         .mac_event_count(MacDeliveryEvent::AfterNoticeOffer)
         .await?;
-    let deferred = provider_raise(&holder, &child, 400, ProviderAsk::Approval)?;
-    require_receipt(raise(&mut socket, &holder.organization_id, deferred.clone()).await?)?;
+    let extra = provider_raise(&holder, &child, 400, ProviderAsk::Approval)?;
+    require_receipt(raise(&mut socket, &holder.organization_id, extra.clone()).await?)?;
+    let (correlation, notice) = next_notice(&mut socket, extra.request_id()).await?;
+    answer_notice(&mut socket, correlation, notice).await?;
     wait_without_frame(
         &mut socket,
         fixture.wait_mac_event_count(MacDeliveryEvent::AfterNoticeOffer, previous_offers + 1),
     )
     .await?;
     assert_eq!(
-        first_read(fixture, &parent.session_id, deferred.request_id()).await?,
+        first_read(fixture, &parent.session_id, extra.request_id()).await?,
         [[SqlValue::Null]]
     );
     exchange_direct_mail(fixture, &mut socket, &holder.machine_id, 61).await?;
 
-    commit_parent_read(
+    // A request from the parent itself consumes no additional parent notice.
+    let ending = provider_raise(&holder, &parent.session_id, 401, ProviderAsk::Approval)?;
+    require_receipt(raise(&mut socket, &holder.organization_id, ending.clone()).await?)?;
+    fixture
+        .decide_provider_approval(ending.request_id())
+        .await?;
+    let (correlation, offered) = next_ending(&mut socket, &holder).await?;
+    assert_eq!(offered.request_id(), ending.request_id());
+    answer_ending(
         &mut socket,
-        &holder,
-        &parent,
-        &first.ok_or("full ledger has a first row")?,
+        holder.clone(),
+        correlation,
+        DeliverEndingReply::Received {},
     )
     .await?;
+    observe_received(fixture, &ending).await?;
+    heartbeat(&mut socket).await?;
 
-    let (correlation, notice) = next_notice(&mut socket, deferred.request_id()).await?;
+    let evicted = first.ok_or("full ledger has a first row")?;
+    assert_eq!(
+        first_read(fixture, &parent.session_id, evicted.request_id()).await?,
+        [[SqlValue::Null]]
+    );
+    crate::approval_link_scenarios::renew(&mut socket, fixture.refresh().await?).await?;
+    let (correlation, notice) = next_notice(&mut socket, evicted.request_id()).await?;
     answer_notice(&mut socket, correlation, notice).await?;
+    commit_parent_read(&mut socket, &holder, &parent, &evicted).await?;
     heartbeat(&mut socket).await?;
     socket.close(CloseCode::Normal, None).await?;
     Ok(())

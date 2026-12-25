@@ -481,9 +481,10 @@ pub(super) async fn renew(
 ) -> Result<(
     central_link_protocol::TokenRenewalResult,
     Option<RenewalTermination>,
+    Option<collaboration_central_core::ValidatedMachineConnection>,
 )> {
     use central_link_protocol::{TokenRenewalRefusal, TokenRenewalResult};
-    let refused = |reason| (TokenRenewalResult::Refused { reason }, None);
+    let refused = |reason| (TokenRenewalResult::Refused { reason }, None, None);
     Ok(
         match runtime.renew_machine_connection(attachment, token).await {
             Ok(Ok(renewed)) => {
@@ -505,11 +506,12 @@ pub(super) async fn renew(
                         central_time: renewed.central_time,
                     },
                     None,
+                    Some(renewed.connection),
                 )
             }
             Ok(Err(refusal)) => {
                 let (reason, termination) = project_renewal_refusal(refusal);
-                (TokenRenewalResult::Refused { reason }, termination)
+                (TokenRenewalResult::Refused { reason }, termination, None)
             }
             Err(_) => refused(TokenRenewalRefusal::CentralUnavailable),
         },

@@ -9,7 +9,7 @@ use super::{
 use axum::{
     extract::{
         Path, State, WebSocketUpgrade,
-        ws::{WebSocket, close_code, rejection::WebSocketUpgradeRejection},
+        ws::{close_code, rejection::WebSocketUpgradeRejection},
     },
     http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
@@ -177,7 +177,7 @@ pub(super) enum RequestOutcome {
 }
 
 pub(super) async fn reply_to_request(
-    socket: &mut WebSocket,
+    socket: &mut super::MachineWriter,
     writes: &LinkWrites<'_>,
     runtime: &Runtime,
     connection: &ValidatedMachineConnection,

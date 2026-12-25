@@ -347,6 +347,13 @@ impl CentralObject {
         correlation_id: CorrelationId,
         result: LinkReply,
     ) -> worker::Result<()> {
+        let waiting = self.pending_mac_calls.take_reply(
+            &self.state,
+            socket,
+            &correlation_id,
+            &result,
+            self.clock.now(),
+        );
         let _turn = runtime.runtime().take_central_turn_for_admission().await;
         let Some(current) = SocketAttachment::read(socket)? else {
             return self.close_machine_link(socket, 1008, Some("connection identity missing"));
@@ -356,13 +363,11 @@ impl CentralObject {
             .await
         {
             Ok(Ok(_)) => {
-                self.pending_mac_calls.answer(
-                    &self.state,
-                    socket,
-                    &correlation_id,
-                    result,
-                    self.clock.now(),
-                );
+                if let Some(waiting) = waiting
+                    && is_current_socket(&self.state, socket, current.authority.machine_id())
+                {
+                    let _ = waiting.send(result);
+                }
                 Ok(())
             }
             Ok(Err(cause)) => self.close_machine_authority(socket, cause),
@@ -431,13 +436,7 @@ impl CentralObject {
             Either::Left(_) => return Err(CallFailure::NeverReached),
             Either::Right((written, _)) => written?,
         };
-        let WrittenMacCall { pending, answer } = written;
-        let answer = match select(answer, pin!(self.clock.wait_until(deadline))).await {
-            Either::Left((answer, _)) => answer.map_err(|_| CallFailure::AnswerLost),
-            Either::Right(_) => Err(CallFailure::AnswerLost),
-        };
-        drop(pending);
-        answer
+        written.wait_for_authorized_reply(&self.clock).await
     }
 
     async fn write_mac_call(

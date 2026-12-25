@@ -143,7 +143,7 @@ impl CentralObject {
                 correlation_id,
                 token,
             } => {
-                let (result, termination) =
+                let (result, termination, renewed) =
                     renew(&socket, runtime.as_ref(), &attachment, token.expose()).await?;
                 #[cfg(feature = "test-support")]
                 let fail_send = matches!(termination, Some(RenewalTermination::EndEnrollment(_)))
@@ -200,7 +200,12 @@ impl CentralObject {
                     }
                     return reply.and(closed);
                 }
-                reply
+                reply?;
+                if let Some(renewed) = renewed {
+                    self.recover_after_renewal(runtime, &socket, renewed)
+                        .await?;
+                }
+                Ok(())
             }
             IncomingRequests::Single(request) => {
                 match self
@@ -257,5 +262,72 @@ impl CentralObject {
                 Ok(())
             }
         }
+    }
+    async fn recover_after_renewal(
+        &self,
+        runtime: &OrgRuntime,
+        socket: &WebSocket,
+        machine: collaboration_central_core::ValidatedMachineConnection,
+    ) -> Result<()> {
+        use super::super::workspace_socket_attachment::{SocketAttachment, is_current_socket};
+        use central_link_call_composition::approval_renewal::ApprovalRenewal;
+        let Some(tag) = super::super::workspace_socket_attachment::socket_tag(&self.state, socket)
+        else {
+            return Ok(());
+        };
+        let rounds = self.pending_mac_calls.rounds_for(tag);
+        let (wake, ready) = futures_channel::oneshot::channel();
+        if rounds.defer_renewal(move || {
+            let _ = wake.send(());
+        }) && ready.await.is_err()
+        {
+            return Ok(());
+        }
+        let Some(initial) = SocketAttachment::read(socket)? else {
+            return Ok(());
+        };
+        let scan = ApprovalRenewal::for_socket(&initial.mac_calls, initial.registered_run);
+        let owner = runtime.runtime();
+        let Ok(page) = scan
+            .read(
+                owner.statement_host(),
+                machine.attachment_ref(),
+                owner.clock().now(),
+            )
+            .await
+        else {
+            worker::console_warn!("approval renewal read failed");
+            return Ok(());
+        };
+        if !page || !is_current_socket(&self.state, socket, machine.machine_id()) {
+            return Ok(());
+        }
+        let Some(mut current) = SocketAttachment::read(socket)? else {
+            return Ok(());
+        };
+        if &current.authority != machine.attachment_ref() {
+            return Ok(());
+        }
+        current.mac_calls.reopen_missed();
+        let run = current.registered_run.clone().filter(|_| {
+            current
+                .mac_calls
+                .handles(central_link_protocol::MacCallKind::DeliverEnding)
+        });
+        let notices = current
+            .mac_calls
+            .handles(central_link_protocol::MacCallKind::ApprovalNotice);
+        current.save(socket)?;
+        if let Some(run) = run
+            && let Some(recover) = runtime.recover_approval_endings(machine.clone(), run)
+        {
+            self.pending_mac_calls
+                .run_socket_completion(&self.state, socket, recover);
+        }
+        if notices && let Some(recover) = runtime.recover_approval_notices(machine) {
+            self.pending_mac_calls
+                .run_socket_completion(&self.state, socket, recover);
+        }
+        Ok(())
     }
 }

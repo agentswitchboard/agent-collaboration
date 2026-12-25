@@ -1,7 +1,8 @@
 //! Typed calls over the active Tokio socket, using the owning link's send and close paths.
+use super::MachineWriter;
 use super::{LinkWrites, Runtime, link_io::write_central_text};
 use crate::machine_call_queue::{MacCallReceiver, QueuedMacCall};
-use axum::extract::ws::{WebSocket, close_code};
+use axum::extract::ws::close_code;
 use central_link_protocol::{
     CentralCall, CorrelationId, DataFrame, LinkFrame, MachineLinkCloseCode, TypedCallResult,
     encode_central_egress,
@@ -53,7 +54,7 @@ pub(super) fn spawn_deferred_typed_call(
 }
 
 pub(super) async fn finish_deferred_typed_call(
-    socket: &mut WebSocket,
+    socket: &mut MachineWriter,
     writes: &LinkWrites<'_>,
     calls: &MacCallReceiver,
     deferred: DeferredTypedCallOutcome,
@@ -81,7 +82,7 @@ pub(super) async fn finish_deferred_typed_call(
 }
 
 pub(super) async fn reply_to_typed_call(
-    socket: &mut WebSocket,
+    socket: &mut MachineWriter,
     writes: &LinkWrites<'_>,
     runtime: &Runtime,
     connection: &ValidatedMachineConnection,
@@ -144,7 +145,7 @@ pub(super) async fn reply_to_typed_call(
 
 #[cfg(feature = "test-support")]
 pub(super) async fn reply_to_fixture_probe(
-    socket: &mut WebSocket,
+    socket: &mut MachineWriter,
     writes: &LinkWrites<'_>,
     runtime: &Runtime,
     connection: &ValidatedMachineConnection,
@@ -186,7 +187,7 @@ pub(super) async fn reply_to_fixture_probe(
 }
 
 async fn send_central_call_result(
-    socket: &mut WebSocket,
+    socket: &mut MachineWriter,
     writes: &LinkWrites<'_>,
     correlation_id: CorrelationId,
     result: Box<TypedCallResult<central_link_protocol::CentralCallReply>>,
@@ -209,12 +210,13 @@ async fn send_central_call_result(
 }
 
 pub(super) async fn offer_mac_call(
-    socket: &mut WebSocket,
+    socket: &mut MachineWriter,
     writes: &LinkWrites<'_>,
     runtime: &Runtime,
     connection: &ValidatedMachineConnection,
     calls: &MacCallReceiver,
-    queued: QueuedMacCall,
+    mut queued: QueuedMacCall,
+    read_closed: &tokio_util::sync::CancellationToken,
 ) -> bool {
     #[cfg(feature = "test-support")]
     if queued.is_approval_ending() {
@@ -242,7 +244,9 @@ pub(super) async fn offer_mac_call(
     }
     #[cfg(feature = "test-support")]
     let is_notice = queued.approval_notice().is_some();
-    let deadline = queued.deadline();
+    let initial_deadline = queued.deadline();
+    let waits_for_write = queued.waits_for_write();
+    let mut deadline = initial_deadline;
     let prevented = queued.prewrite_cancellation();
     let attachment = connection.attachment();
     let waker = poll_fn(|context| Poll::Ready(context.waker().clone())).await;
@@ -256,7 +260,8 @@ pub(super) async fn offer_mac_call(
             () = writes.stop.cancelled() => break 'write WriteOutcome::LinkEnded,
             () = writes.replaced.cancelled() => break 'write WriteOutcome::LinkEnded,
             () = prevented.cancelled() => break 'write WriteOutcome::Skipped,
-            () = tokio::task::unconstrained(writes.clock.sleep_until(deadline)) => break 'write WriteOutcome::Skipped,
+            () = read_closed.cancelled() => break 'write WriteOutcome::Skipped,
+            () = tokio::task::unconstrained(writes.clock.sleep_until(initial_deadline)), if !waits_for_write => break 'write WriteOutcome::Skipped,
             first = async {
                 let _turn = runtime.runtime().take_central_turn_for_admission().await;
                 if let Err(cause) = runtime.restore_machine_in_held_turn(&attachment).await? {
@@ -295,6 +300,7 @@ pub(super) async fn offer_mac_call(
                 };
                 let mut send = Box::pin(write_central_text(socket, encoded));
                 let mut context = Context::from_waker(&waker);
+                deadline = queued.start_reply_budget(writes.clock);
                 let started = calls.start_write(queued, writes.clock, connection, || {
                     send.as_mut().poll(&mut context).map(|result| result.is_ok())
                 });

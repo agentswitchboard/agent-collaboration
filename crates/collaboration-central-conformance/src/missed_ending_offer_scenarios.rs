@@ -35,7 +35,7 @@ async fn registered_socket(
     Ok(socket)
 }
 
-struct WaitingHolder {
+pub struct WaitingHolder {
     socket: WebSocket,
     sender: MailSender,
     first_completion: u64,
@@ -118,7 +118,7 @@ impl EndingReader {
 }
 
 impl WaitingHolder {
-    async fn open(fixture: &impl LedgerFixture) -> Result<Self> {
+    pub async fn open(fixture: &impl LedgerFixture) -> Result<Self> {
         let target = fixture.target()?;
         let mut socket = registered_socket(fixture, &target).await?;
         let (session, _) = create_bound(&mut socket, &target.organization_id, 91, None).await?;
@@ -144,6 +144,24 @@ impl WaitingHolder {
         })
     }
 
+    pub fn socket(&mut self) -> &mut WebSocket {
+        &mut self.socket
+    }
+
+    pub async fn hold_first_write(&self, fixture: &impl LedgerFixture) -> Result<()> {
+        let point = MacDeliveryEvent::BeforeEndingSocketWrite;
+        fixture.hold_mac_event(point).await?;
+        fixture
+            .decide_provider_approval(self.ending.request.request_id())
+            .await?;
+        fixture.wait_mac_event_hold(point).await
+    }
+
+    pub async fn require_first_delivery(self, fixture: &impl LedgerFixture) -> Result<()> {
+        self.require_delivery(fixture, DeliveryGoal::FirstAttempt, async || Ok(()))
+            .await
+    }
+
     async fn require_delivery(
         self,
         fixture: &impl LedgerFixture,
@@ -163,6 +181,24 @@ impl WaitingHolder {
             )
             .await?;
         check_fault().await?;
+        if ending.received.is_none() && matches!(goal, DeliveryGoal::SameSocket(_)) {
+            // The first completion is emitted after the one-second retry is scheduled.
+            heartbeat(&mut socket).await?;
+            fixture.advance(1).await?;
+            ending
+                .until_complete(
+                    &mut socket,
+                    fixture.wait_mac_event_count(
+                        MacDeliveryEvent::AfterEndingOffer,
+                        first_completion + 1,
+                    ),
+                )
+                .await?;
+            assert!(
+                ending.received.is_some(),
+                "second attempt did not deliver before renewal"
+            );
+        }
         let cause = match goal {
             DeliveryGoal::FirstAttempt => {
                 assert!(
@@ -251,9 +287,11 @@ pub async fn interrupted_offer(
         .await?;
     fixture.wait_mac_event_hold(point).await?;
     interrupt().await?;
-    holder
-        .require_delivery(fixture, DeliveryGoal::SameSocket(cause), check_fault)
-        .await
+    let goal = match point {
+        MacDeliveryEvent::BeforeEndingSocketWrite => DeliveryGoal::FirstAttempt,
+        _ => DeliveryGoal::SameSocket(cause),
+    };
+    holder.require_delivery(fixture, goal, check_fault).await
 }
 
 pub async fn missed_write(fixture: &impl LedgerFixture) -> Result<()> {
@@ -301,6 +339,98 @@ pub async fn offered_ending(fixture: &impl LedgerFixture, first: FirstReply) -> 
     holder
         .require_delivery(fixture, goal, async || Ok(()))
         .await
+}
+
+/// Ten committed endings enter one registration round. The first Mac reply
+/// stays silent until after all nine other first attempts have been saved.
+pub async fn a_silent_ending_leaves_room_for_nine_others(
+    fixture: &impl LedgerFixture,
+) -> Result<()> {
+    let target = fixture.target()?;
+    let mut socket = fixture.connect_without_capabilities().await?;
+    register(&mut socket, &target).await?;
+    let (session, _) = create_bound(&mut socket, &target.organization_id, 101, None).await?;
+    let mut requests = Vec::new();
+    let completed = MacDeliveryEvent::AfterEndingOffer;
+    let baseline = fixture.mac_event_count(completed).await?;
+    for index in 0..10_u16 {
+        let request = provider_raise(&target, &session, 500 + index, ProviderAsk::Approval)?;
+        require_receipt(raise(&mut socket, &target.organization_id, request.clone()).await?)?;
+        fixture
+            .decide_provider_approval(request.request_id())
+            .await?;
+        requests.push(request);
+    }
+    wait_without_frame(
+        &mut socket,
+        fixture.wait_mac_event_count(completed, baseline + 10),
+    )
+    .await?;
+    announce_mac_calls(&mut socket, vec![MacCallKind::DeliverEnding]).await?;
+
+    let (silent, first) = next_ending(&mut socket, &target).await?;
+    let index = requests
+        .iter()
+        .position(|r| r.request_id() == first.request_id())
+        .ok_or("unknown first ending")?;
+    let held = requests.remove(index);
+    assert_eq!(first.contents_digest(), &held.contents_digest()?);
+    let mut answered = Vec::new();
+    while !requests.is_empty() {
+        let (id, offered) = next_ending(&mut socket, &target).await?;
+        assert_ne!(id, silent);
+        let index = requests
+            .iter()
+            .position(|r| r.request_id() == offered.request_id())
+            .ok_or("duplicate or unknown first attempt")?;
+        let request = requests.remove(index);
+        assert_eq!(offered.contents_digest(), &request.contents_digest()?);
+        answer_ending(
+            &mut socket,
+            target.clone(),
+            id,
+            DeliverEndingReply::Received {},
+        )
+        .await?;
+        answered.push(request);
+    }
+    wait_without_frame(
+        &mut socket,
+        fixture.wait_mac_event_count(completed, baseline + 19),
+    )
+    .await?;
+    for request in &answered {
+        observe_received(fixture, request).await?;
+    }
+    fixture.advance(6).await?;
+    wait_without_frame(
+        &mut socket,
+        fixture.wait_mac_event_count(completed, baseline + 20),
+    )
+    .await?;
+    fixture.advance(1).await?;
+    let (second, retry) = next_ending(&mut socket, &target).await?;
+    assert_ne!(silent, second);
+    assert_eq!(retry, first);
+    answer_ending(
+        &mut socket,
+        target.clone(),
+        silent,
+        DeliverEndingReply::NotHeld {},
+    )
+    .await?;
+    heartbeat(&mut socket).await?;
+    crate::approval_link_scenarios::require_owed(fixture, &held).await?;
+    answer_ending(&mut socket, target, second, DeliverEndingReply::Received {}).await?;
+    wait_without_frame(
+        &mut socket,
+        fixture.wait_mac_event_count(completed, baseline + 21),
+    )
+    .await?;
+    observe_received(fixture, &held).await?;
+    heartbeat(&mut socket).await?;
+    socket.close(CloseCode::Normal, None).await?;
+    Ok(())
 }
 
 /// Register an idle run, then measure only the later renewal, excluding
