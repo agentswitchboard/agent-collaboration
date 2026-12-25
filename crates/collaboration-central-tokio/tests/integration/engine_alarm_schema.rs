@@ -355,6 +355,7 @@ async fn release_254_due_entries_of_every_kind_dispatch_after_the_first_answer()
     use collaboration_central_conformance::due_drain_scenarios::{
         RELEASE_ATTEMPTS, SEED_RELEASE_DUE,
     };
+    use collaboration_central_core::organization_roster::OrganizationRosterRecorder as _;
     let organization: fleet_identity_protocol::OrganizationId =
         serde_json::from_value(serde_json::json!("01890f2e-7b4c-7cc0-98c4-000000000021")).unwrap();
     let root = tempfile::tempdir().unwrap();
@@ -386,6 +387,19 @@ async fn release_254_due_entries_of_every_kind_dispatch_after_the_first_answer()
         ))
         .unwrap(),
     );
+    // Release 0.1.254 had this organization in its roster; an unknown one is not opened.
+    let registry = collaboration_central_tokio::NativeFleetRegistry::open_under_root(
+        root.path(),
+        HeldClock::at(0),
+        Arc::new(fleet_runtime::ClockIds::new(
+            crate::storage_support::SharedHeldClock(HeldClock::at(0)),
+        )),
+    );
+    registry
+        .record_provisioned_organization(&organization)
+        .await
+        .unwrap();
+    registry.close().await;
     let host = collaboration_central_tokio::TokioWorkspaceHost::open(root.path(), clock)
         .await
         .unwrap();

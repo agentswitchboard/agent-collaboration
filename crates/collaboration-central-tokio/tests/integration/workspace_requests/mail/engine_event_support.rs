@@ -30,6 +30,9 @@ pub(super) fn sync(time: Time) -> SyncTime {
 /// The native driver computed its deadline for the published alarm at the
 /// current reading, so a later UTC move cannot make it fire on its own.
 pub(super) async fn driver_settled(fixture: &Fixture, runtime: &Runtime) {
+    // The last publication can repeat a deadline the driver has checked before. Let it read
+    // that one too, or it would measure the deadline against a later clock.
+    tokio::task::yield_now().await;
     if let Some(alarm) = alarm_ms(runtime) {
         fixture
             .clock
