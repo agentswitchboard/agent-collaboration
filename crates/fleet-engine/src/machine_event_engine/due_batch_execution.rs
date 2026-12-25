@@ -32,6 +32,7 @@ mod tests;
 /// ```
 pub struct RunningPass {
     progressed: AtomicBool,
+    more_due: AtomicBool,
     waiting: std::sync::Mutex<Vec<fleet_runtime::BusyTurn>>,
     central_lane: futures_util::lock::Mutex<()>,
 }
@@ -40,6 +41,7 @@ impl RunningPass {
     fn new() -> Self {
         Self {
             progressed: AtomicBool::new(false),
+            more_due: AtomicBool::new(false),
             waiting: Default::default(),
             central_lane: Default::default(),
         }
@@ -65,6 +67,10 @@ impl RunningPass {
     }
     pub fn made_progress(&self) {
         self.progressed.store(true, Ordering::Release);
+    }
+    /// A unit finished one page and its next page is due at once, so another pass follows.
+    pub fn next_page_is_due(&self) {
+        self.more_due.store(true, Ordering::Release);
     }
 }
 
@@ -377,7 +383,7 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         }
         let event = match (
             central_down,
-            more_timed_rows_due,
+            more_timed_rows_due || pass.more_due.load(Ordering::Acquire),
             progress || pass.progressed.load(Ordering::Acquire),
         ) {
             (true, _, _) => DueDrainEvent::DrainFaulted(permit.wake_id),

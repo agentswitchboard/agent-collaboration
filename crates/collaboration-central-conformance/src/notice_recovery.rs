@@ -34,6 +34,8 @@ pub trait NoticeHost {
     async fn alarm(&self) -> Option<i64>;
     async fn advance_idle_to(&self, at: Timestamp);
     async fn dispatch(&self, at: Timestamp);
+    /// Waits until the work after every reply so far has ended.
+    async fn settle(&self);
     async fn counters(&self) -> (u64, u64, u64);
 }
 

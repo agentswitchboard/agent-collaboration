@@ -136,6 +136,13 @@ impl NoticeHost for Fixture {
         .await;
         runtime.runtime().until_alarm_completed(completed + 1).await;
     }
+    async fn settle(&self) {
+        engine::runtime(self)
+            .await
+            .runtime()
+            .until_reply_drains_settle()
+            .await;
+    }
     async fn counters(&self) -> (u64, u64, u64) {
         let runtime = engine::runtime(self).await;
         let (reads, writes) = runtime

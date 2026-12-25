@@ -252,6 +252,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .run_batch(statements.finish(pass))
                 .await,
         )?;
+        if let (Some(pass), Some(_)) = (pass, next_due) {
+            pass.next_page_is_due();
+        }
         if unresolved_recipients != 0 || unreadable_recipients != 0 || expired_changes != 0 {
             self.execution
                 .observe(fleet_contracts::CentralObservation::WorkspaceNoticeSkips {
