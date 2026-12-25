@@ -101,21 +101,26 @@ fn a_title_change_is_published_and_turn_events_advance_silently() {
 fn a_failed_claim_keeps_its_state_when_the_old_follower_cannot_read_the_reason() {
     use switchboard_session_log::CommandEndOutcome;
     use switchboard_session_payloads::CommandRefusalCode;
-    let reason = CommandRefusalCode::SessionArchived;
-    let event = SessionLogEventPayload::Command {
-        command: CommandEvent::Ended {
-            outcome: CommandEndOutcome::FailedBeforeEffect { reason },
-        },
-    };
-    for (version, expected) in [
-        (ReadContractVersion::V1, None),
-        (ReadContractVersion::V2, Some(reason)),
+    for reason in [
+        CommandRefusalCode::SessionArchived,
+        CommandRefusalCode::ForkUnavailable,
+        CommandRefusalCode::ForkRefused,
     ] {
-        let record = published_record(REQUEST, &event, ReceiptDetail::Status(version)).unwrap();
-        let SessionEventPayload::ReceiptStatus { status } = record.payload else {
-            panic!("expected receipt status")
+        let event = SessionLogEventPayload::Command {
+            command: CommandEvent::Ended {
+                outcome: CommandEndOutcome::FailedBeforeEffect { reason },
+            },
         };
-        assert_eq!(status.state, CommandReceiptState::FailedBeforeEffect);
-        assert_eq!(status.refusal, expected);
+        for (version, expected) in [
+            (ReadContractVersion::V1, None),
+            (ReadContractVersion::V2, Some(reason)),
+        ] {
+            let record = published_record(REQUEST, &event, ReceiptDetail::Status(version)).unwrap();
+            let SessionEventPayload::ReceiptStatus { status } = record.payload else {
+                panic!("expected receipt status")
+            };
+            assert_eq!(status.state, CommandReceiptState::FailedBeforeEffect);
+            assert_eq!(status.refusal, expected);
+        }
     }
 }

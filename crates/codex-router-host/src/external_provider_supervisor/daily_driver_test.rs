@@ -55,6 +55,8 @@ mod compaction;
 mod daily_driver_fixture;
 #[path = "daily_fault_cases.rs"]
 mod faults;
+#[path = "daily_fork_reasons.rs"]
+mod fork_reasons;
 #[path = "daily_fork_waits.rs"]
 mod fork_waits;
 #[path = "daily_managed_restart.rs"]
@@ -126,7 +128,7 @@ async fn run_driver(scenario: DriverScenario) {
         clock: clock.clone(),
         server: &mcp_session_url,
     };
-    let mcp_tokens = Arc::new(SessionMcpTokenRegistry::new());
+    let mcp_tokens = Arc::new(fork_reasons::tokens_for(scenario, &capture_path));
     let mut supervisor = boot.start(scenario, false, mcp_tokens.clone()).await;
     let custody = fixture_session_key_custody(enrolled.root());
     let credentials = Arc::new(tokio::sync::Mutex::new(
@@ -227,6 +229,15 @@ async fn run_driver(scenario: DriverScenario) {
         .unwrap();
     let person: workspace_ids::PersonId = "019abcde-f001-7a23-8b45-6789abcdef20".parse().unwrap();
     let shared = Arc::new(SharedSessionStore::new(store.clone()));
+    // A second connection with no installed registrar, over the same saved parent.
+    let unregistered = if matches!(
+        scenario,
+        DriverScenario::Case(Scenario::ForkFailure(fork_reasons::Failure::NoRegistrar))
+    ) {
+        Some(boot.start(scenario, true, mcp_tokens.clone()).await)
+    } else {
+        None
+    };
     let adapter = Arc::new(HostSessionCommandAdapter {
         owner_person: Some(person.clone()),
         local_owner: operator,
@@ -234,7 +245,7 @@ async fn run_driver(scenario: DriverScenario) {
             hub,
             shared.clone(),
         )),
-        supervisor: supervisor.clone(),
+        supervisor: unregistered.as_ref().unwrap_or(&supervisor).clone(),
         store: shared,
         restore_store: store.clone(),
         ownership: Arc::new(NoPeer),
@@ -533,6 +544,9 @@ async fn run_driver(scenario: DriverScenario) {
         }
     }
     service.stop_forks().await;
+    if let Some(extra) = unregistered {
+        extra.shutdown().await.unwrap();
+    }
     assert!(!capture_path.with_extension("error").exists());
     supervisor.shutdown().await.unwrap();
     let _ = mac.system.close().await;

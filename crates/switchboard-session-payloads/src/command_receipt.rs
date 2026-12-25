@@ -211,6 +211,10 @@ wire_string_enum! {
         CloseRefused,
         SessionEnded,
         SessionArchived,
+        /// The Router could not create or keep the copy. A new request may succeed.
+        ForkUnavailable,
+        /// The agent or Central refused the new session.
+        ForkRefused,
         /// No agent can rewind in M4 (R77).
         RewindUnsupported,
         /// An empty title would be made up automatically; name it (R75).
@@ -243,7 +247,9 @@ impl CommandRefusalCode {
             Self::CompactUnsupported
             | Self::CloseRefused
             | Self::SessionEnded
-            | Self::SessionArchived => false,
+            | Self::SessionArchived
+            | Self::ForkUnavailable
+            | Self::ForkRefused => false,
             Self::RequestIdConflict
             | Self::RequestRetired
             | Self::RequestExpired

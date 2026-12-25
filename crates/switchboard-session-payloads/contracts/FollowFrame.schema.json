@@ -379,6 +379,16 @@
           "type": "string"
         },
         {
+          "const": "forkUnavailable",
+          "description": "The Router could not create or keep the copy. A new request may succeed.",
+          "type": "string"
+        },
+        {
+          "const": "forkRefused",
+          "description": "The agent or Central refused the new session.",
+          "type": "string"
+        },
+        {
           "const": "rewindUnsupported",
           "description": "No agent can rewind in M4 (R77).",
           "type": "string"

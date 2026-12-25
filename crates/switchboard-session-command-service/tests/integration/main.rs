@@ -14,6 +14,7 @@ mod d35_r70_restarted_queue;
 mod d41_r75_recording_behind;
 mod daily_commands;
 mod daily_refusals;
+mod fork_reasons;
 mod r60_at_most_once;
 mod r60_r69_stage_admission;
 mod r62_seen_at_agent;

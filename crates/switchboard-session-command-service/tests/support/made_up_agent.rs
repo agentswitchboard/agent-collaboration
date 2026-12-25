@@ -281,7 +281,9 @@ impl MadeUpAgent {
         Some(AgentLiveState {
             loaded: script.loaded,
             running_turn: script.running.clone(),
-            capabilities: script.loaded.then_some(script.capabilities),
+            capabilities: (script.loaded
+                && !self.daily.unknown_capabilities.load(Ordering::SeqCst))
+            .then_some(script.capabilities),
         })
     }
 }
@@ -453,7 +455,7 @@ impl CommandAgentPort for MadeUpAgent {
     ) -> PortCall<'call, ForkOutcome> {
         let mut script = self.script();
         if !script.reachable {
-            return ready(ForkOutcome::Lost);
+            return ready(ForkOutcome::Refused(CommandRefusalCode::ForkUnavailable));
         }
         script.calls.push(AgentCall::Fork { cut: cut.cloned() });
         let answer = script.forks.pop_front().unwrap_or(ForkOutcome::Unsupported);

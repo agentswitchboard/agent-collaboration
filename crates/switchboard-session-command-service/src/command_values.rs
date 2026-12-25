@@ -170,6 +170,7 @@ pub const fn next_move(reason: CommandRefusalCode) -> CommandNextMove {
         }
         CommandRefusalCode::PromptTooLarge => CommandNextMove::SendInPieces,
         CommandRefusalCode::RequestIdConflict
+        | CommandRefusalCode::ForkUnavailable
         | CommandRefusalCode::RequestRetired
         | CommandRefusalCode::RequestExpired
         | CommandRefusalCode::StageRetired
@@ -180,6 +181,7 @@ pub const fn next_move(reason: CommandRefusalCode) -> CommandNextMove {
         }
         CommandRefusalCode::QueueFull
         | CommandRefusalCode::PermissionWithdrawn
+        | CommandRefusalCode::ForkRefused
         | CommandRefusalCode::ForkUnsupported
         | CommandRefusalCode::CompactUnsupported
         | CommandRefusalCode::CloseRefused

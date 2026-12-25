@@ -92,14 +92,25 @@ pub(super) async fn serve(
 }
 async fn discard(connection: &ConnectionTo<Agent>, id: String) {
     if connection
-        .send_request_to(Agent, CloseSessionRequest::new(SessionId::new(id.clone())))
+        .send_request_to(Agent, CloseSessionRequest::new(SessionId::new(id)))
         .block_task()
         .await
         .is_err()
     {
-        tracing::warn!(provider_session_id=%id,"unregistered fork may remain unloaded at provider");
+        tracing::warn!("agent did not confirm closing the unregistered fork");
     }
 }
+fn fork_error(error: &agent_client_protocol::Error, method: &'static str) -> ForkReply {
+    let cause = crate::provider_client_contract::sanitized_acp_error(error, method, "fork");
+    if agent_client_protocol::is_incoming_transport_closed(error) {
+        tracing::warn!(%cause, "fork transport closed before the reply");
+        ForkReply::Lost
+    } else {
+        tracing::warn!(%cause, "agent refused the fork");
+        ForkReply::Refused
+    }
+}
+
 async fn fork(
     connection: &ConnectionTo<Agent>,
     config: &OwnerOpenConfiguration,
@@ -116,15 +127,17 @@ async fn fork(
         .mcp_servers(config.mcp_servers_for_session(setup.mcp_session_auth.as_ref()))
         .additional_directories(folders.additional_directories);
     request.meta = folders.meta;
-    let Ok(response) = connection
+    let response = match connection
         .send_request_to(Agent, request)
         .block_task()
         .await
-    else {
-        return ForkReply::Lost;
+    {
+        Ok(response) => response,
+        Err(error) => return fork_error(&error, "session/fork"),
     };
     let id = response.session_id.0.to_string();
     if id == opening.parent.0 || id.is_empty() {
+        tracing::warn!("fork reply contained an empty or unchanged session id");
         return ForkReply::Lost;
     }
     if let Some(modes) = response.modes
@@ -134,14 +147,14 @@ async fn fork(
             response.session_id,
             opening.mode,
         );
-        if connection
+        if let Err(error) = connection
             .send_request_to(Agent, request)
             .block_task()
             .await
-            .is_err()
         {
+            let outcome = fork_error(&error, "session/set_mode");
             discard(connection, id).await;
-            return ForkReply::Lost;
+            return outcome;
         }
     }
     ForkReply::Created(HarnessSessionId(id))
@@ -157,9 +170,13 @@ async fn request_fork(
         .await
         .is_err()
     {
-        return ForkReply::Lost;
+        tracing::warn!("fork was not sent because the connection task is closed");
+        return ForkReply::NotAsked;
     }
-    receive.await.unwrap_or(ForkReply::Lost)
+    receive.await.unwrap_or_else(|_| {
+        tracing::warn!("connection task ended without a fork reply");
+        ForkReply::Lost
+    })
 }
 
 #[cfg(test)]

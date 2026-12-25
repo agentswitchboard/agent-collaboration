@@ -89,7 +89,15 @@ impl Boot<'_> {
     ) -> Arc<ExternalProviderSupervisor> {
         let root = self.path.parent().unwrap();
         let first = super::script(self.path, scenario);
-        let mut launch = if restart {
+        let mut launch = if restart
+            && matches!(
+                scenario,
+                DriverScenario::Case(Scenario::ForkFailure(
+                    super::fork_reasons::Failure::NoRegistrar
+                ))
+            ) {
+            super::fork_reasons::unregistered_peer(self.path)
+        } else if restart {
             restored_script(self.path, scenario)
         } else {
             first
@@ -181,6 +189,24 @@ impl Boot<'_> {
         if let Some((accounts, owner, spec, template)) = workers {
             accounts.confirm_claude_startup_door_ready(&spec).unwrap();
             binding.claude = Some(managed_claude_endpoint(&accounts, owner, &spec, template).1);
+        }
+        if matches!(
+            scenario,
+            DriverScenario::Case(Scenario::ForkFailure(
+                super::fork_reasons::Failure::NoTokens
+            ))
+        ) {
+            return Arc::new(
+                ExternalProviderSupervisor::new_with_session_tokens(
+                    vec![binding],
+                    self.store.clone(),
+                    Some(self.hub.clone()),
+                    None,
+                    self.clock.clone(),
+                    tokens,
+                )
+                .unwrap(),
+            );
         }
         Arc::new(
             ExternalProviderSupervisor::new_with_mcp_tokens(

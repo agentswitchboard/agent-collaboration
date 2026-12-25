@@ -27,7 +27,7 @@ async fn closed_parent_forks_with_the_connections_capabilities() {
     Box::pin(run(Scenario::ForkAfterClose)).await
 }
 #[tokio::test]
-async fn dead_connection_after_a_live_turn_is_uncertain() {
+async fn dead_connection_before_a_fork_reports_unavailable() {
     Box::pin(run(Scenario::ForkAfterDisconnect)).await
 }
 #[tokio::test]
@@ -195,8 +195,10 @@ impl Case<'_> {
             drop(peer);
             for _ in 0..100_000 {
                 if self.supervisor.owner_session_snapshot(self.parent).is_some_and(|s|matches!(s.lifecycle,provider_session_machines::session_lifecycle_machine::SessionLifecycle::NotLoaded{..})){
-                    let answer=self.send(fork()).await;
-                    assert!(matches!(answer,Ending::MayHaveHappened{..}),"{answer:?}");
+                    let request = (self.command)(fork());
+                    let answer = self.service.submit_command(self.driver, request.clone()).await;
+                    self.assert_fork_refusal(&request, answer, Reason::ForkUnavailable).await;
+                    self.assert_no_fork_sent();
                     return;
                 }
                 tokio::task::yield_now().await;
@@ -275,32 +277,35 @@ impl Case<'_> {
         let slot = self.supervisor.registration_slot();
         let (arrived, release) = slot.get().unwrap().hold_before_initial_register_for_test();
         let request = (self.command)(fork());
-        let (answer, ()) = tokio::join!(self.service.submit_command(self.driver, request), async {
-            arrived.await.unwrap();
-            let owner = self
-                .central
-                .host
-                .central(&self.central.organization_id)
-                .await
-                .unwrap();
-            let mut held = owner
-                .runtime()
-                .pause_points()
-                .hold_central(fleet_runtime::PausePoint::BeforeSessionTransaction);
-            release.send(()).unwrap();
-            held.until_held().await;
-            // Retire the exact Mac carrier. Stopping the server here would
-            // wait for the very Central transaction held by this test.
-            let calls = self.mac.system.central_calls();
-            let link = calls.registered_link().unwrap();
-            let mut changes = calls.subscribe_registered_link();
-            calls.request_retirement(&link);
-            while calls.registered_link().ok().as_ref() == Some(&link) {
-                changes.changed().await.unwrap();
+        let (answer, ()) = tokio::join!(
+            self.service.submit_command(self.driver, request.clone()),
+            async {
+                arrived.await.unwrap();
+                let owner = self
+                    .central
+                    .host
+                    .central(&self.central.organization_id)
+                    .await
+                    .unwrap();
+                let mut held = owner
+                    .runtime()
+                    .pause_points()
+                    .hold_central(fleet_runtime::PausePoint::BeforeSessionTransaction);
+                release.send(()).unwrap();
+                held.until_held().await;
+                // Retire the exact Mac carrier. Stopping the server here would
+                // wait for the very Central transaction held by this test.
+                let calls = self.mac.system.central_calls();
+                let link = calls.registered_link().unwrap();
+                let mut changes = calls.subscribe_registered_link();
+                calls.request_retirement(&link);
+                while calls.registered_link().ok().as_ref() == Some(&link) {
+                    changes.changed().await.unwrap();
+                }
+                held.release();
+                self.clock.advance(Duration::from_secs(60)).unwrap();
             }
-            held.release();
-            self.clock.advance(Duration::from_secs(60)).unwrap();
-        });
+        );
         assert!(matches!(
             answer,
             CommandResponse::Answered {
@@ -311,6 +316,8 @@ impl Case<'_> {
         self.assert_hidden().await;
         await_reconnect(self.mac, self.clock).await;
         drop(socket.accept().await.unwrap());
+        // The agent closes the copy before the task persists its final answer.
+        self.await_fork_refusal(&request).await;
         assert_eq!(
             fixture::frames(self.path).last().unwrap()["method"],
             "session/close"

@@ -120,6 +120,7 @@ pub enum RestoreOutcome {
 pub enum ForkOutcome {
     Forked { child_session_id: SessionId },
     Unsupported,
+    Refused(CommandRefusalCode),
     Lost,
 }
 

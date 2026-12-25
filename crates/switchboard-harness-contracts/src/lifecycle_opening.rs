@@ -85,6 +85,12 @@ pub struct ForkOpening {
 pub enum ForkReply {
     Created(HarnessSessionId),
     Unsupported,
+    /// Admission or delivery failed before the request reached the agent.
+    NotAsked,
+    /// The agent created a copy, but registration could not keep it.
+    NotKept,
+    /// A definite refusal, with no retained session.
+    Refused,
     Lost,
 }
 

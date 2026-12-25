@@ -476,20 +476,25 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             let Some(target) = provider_session(session) else {
                 return ForkOutcome::Unsupported;
             };
+            let unavailable = |cause: &'static str| {
+                tracing::warn!(cause, "fork unavailable before agent dispatch");
+                ForkOutcome::Refused(CommandRefusalCode::ForkUnavailable)
+            };
             let record = match self.store.session_record(&target).await {
                 Ok(Some(record)) => record,
                 Ok(None) => return ForkOutcome::Unsupported,
-                Err(_) => return ForkOutcome::Lost,
+                Err(_) => return unavailable("parent record unreadable"),
             };
             let Some(record) = self.supervisor.bounded_fork_record(record) else {
-                return ForkOutcome::Lost;
+                return unavailable("parent has no bounded fork setup");
             };
             let slot = self.supervisor.registration_slot();
             let Some(registrar) = slot.get() else {
-                return ForkOutcome::Lost;
+                return unavailable("session registrar unavailable");
             };
-            let Ok(registration) = registrar.prepare_owner_fork(&record).await else {
-                return ForkOutcome::Lost;
+            let registration = match registrar.prepare_owner_fork(&record).await {
+                Ok(opening) => opening,
+                Err(failure) => return unavailable(failure.message()),
             };
             match self
                 .supervisor
@@ -503,9 +508,17 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             {
                 ForkReply::Created(child) => match child.0.parse() {
                     Ok(child_session_id) => ForkOutcome::Forked { child_session_id },
-                    Err(_) => ForkOutcome::Lost,
+                    Err(_) => {
+                        // The supervisor already validated this id and registered the copy.
+                        tracing::error!("registered fork id failed workspace validation");
+                        ForkOutcome::Lost
+                    }
                 },
                 ForkReply::Unsupported => ForkOutcome::Unsupported,
+                ForkReply::NotAsked | ForkReply::NotKept => {
+                    ForkOutcome::Refused(CommandRefusalCode::ForkUnavailable)
+                }
+                ForkReply::Refused => ForkOutcome::Refused(CommandRefusalCode::ForkRefused),
                 ForkReply::Lost => ForkOutcome::Lost,
             }
         })

@@ -47,7 +47,7 @@ export type CommandReceiptStatus = { refusal?: (CommandRefusalCode | null); stat
  * caller who may not drive or may not see the session is never one of these: it is the
  * one generic refusal and nothing is written (R70, D43).
  */
-export type CommandRefusalCode = (("compactUnsupported" | "closeRefused" | "sessionEnded" | "sessionArchived") | "requestIdConflict" | "requestRetired" | "requestExpired" | "outOfOrder" | "stateExpired" | "sessionStateChanged" | "turnRunning" | "noRunningTurn" | "turnEnded" | "steerUnsupported" | "queueFull" | "versionMismatch" | "turnAlreadyEnded" | "recordingBehind" | "stopNotSettled" | "permissionWithdrawn" | "forkUnsupported" | "rewindUnsupported" | "emptyTitle" | "agentRenameUnsupported" | "contentUnsupported" | "promptTooLarge" | "stageRetired" | "stageMismatch" | "historyNotRestored" | "bodyHashMismatch" | "unknownEntry");
+export type CommandRefusalCode = (("compactUnsupported" | "closeRefused" | "sessionEnded" | "sessionArchived") | "requestIdConflict" | "requestRetired" | "requestExpired" | "outOfOrder" | "stateExpired" | "sessionStateChanged" | "turnRunning" | "noRunningTurn" | "turnEnded" | "steerUnsupported" | "queueFull" | "versionMismatch" | "turnAlreadyEnded" | "recordingBehind" | "stopNotSettled" | "permissionWithdrawn" | "forkUnsupported" | "forkUnavailable" | "forkRefused" | "rewindUnsupported" | "emptyTitle" | "agentRenameUnsupported" | "contentUnsupported" | "promptTooLarge" | "stageRetired" | "stageMismatch" | "historyNotRestored" | "bodyHashMismatch" | "unknownEntry");
 
 /**
  * A nonnegative integer represented on the wire by its exact decimal digits.

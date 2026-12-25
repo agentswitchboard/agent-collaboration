@@ -293,5 +293,61 @@ async fn released_receipts_replay_beside_a_damaged_session_and_only_a_new_archiv
     );
     check_receipts_and_answers(&mut store, &good, &events).await;
     check_prompt_and_title_indexes(&mut store, &good).await;
+    // Write the new reasons only after the released log has been upgraded.
+    let fork_refusals = [
+        (20, CommandRefusalCode::ForkUnavailable),
+        (21, CommandRefusalCode::ForkRefused),
+    ];
+    for (number, reason) in fork_refusals {
+        let request = id(number);
+        save_commands(
+            &mut store,
+            &good,
+            &request,
+            vec![
+                CommandEvent::Received {
+                    receipt: CommandReceipt {
+                        sender: SENDER.parse().expect("person"),
+                        content_sha256: "b".repeat(64).parse().expect("digest"),
+                        action: ReceiptAction::Fork { cut_item_id: None },
+                    },
+                },
+                CommandEvent::Claimed {
+                    turn_id: None,
+                    admission_id: id(500 + number),
+                },
+                CommandEvent::Ended {
+                    outcome: CommandEndOutcome::FailedBeforeEffect { reason },
+                },
+            ],
+        )
+        .await;
+    }
+    store.close().await.expect("close upgraded log");
+    let mut store = SessionLogStore::open(&path)
+        .await
+        .expect("reopen upgraded log");
+    for (number, reason) in fork_refusals {
+        let request = id(number);
+        let receipt = store
+            .receipt(&good, &request)
+            .await
+            .expect("receipt")
+            .expect("fork");
+        assert_eq!(receipt.refusal, Some(reason));
+        let events = store
+            .request_events(&good, &request)
+            .await
+            .expect("saved fork");
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            events[2].record.payload,
+            SessionLogEventPayload::Command {
+                command: CommandEvent::Ended {
+                    outcome: CommandEndOutcome::FailedBeforeEffect { reason }
+                },
+            }
+        );
+    }
     archive_after_upgrade(&mut store, &good).await;
 }

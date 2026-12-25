@@ -348,6 +348,13 @@ impl Rig {
             .expect("the run's log closes");
     }
 
+    /// Stop just the writer while an admitted command still owns its task.
+    pub async fn abort_writer(&mut self) {
+        let writer = self.writer_task.take().expect("running writer");
+        writer.abort();
+        assert!(writer.await.expect_err("aborted writer").is_cancelled());
+    }
+
     pub fn folder(&self) -> Arc<tempfile::TempDir> {
         Arc::clone(&self.folder)
     }

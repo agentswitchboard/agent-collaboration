@@ -323,6 +323,8 @@ async fn v1_and_v2_follow_the_same_live_and_replayed_refusals_without_losing_pos
         (Reason::CloseRefused, "closeRefused"),
         (Reason::SessionEnded, "sessionEnded"),
         (Reason::SessionArchived, "sessionArchived"),
+        (Reason::ForkUnavailable, "forkUnavailable"),
+        (Reason::ForkRefused, "forkRefused"),
         (Reason::ForkUnsupported, "forkUnsupported"),
     ];
     for live in [true, false] {

@@ -42,7 +42,8 @@ pub fn follow_step(step: CommandStep) {
         | CommandStep::StopClaimSaveFailed
         | CommandStep::TitleFlushed
         | CommandStep::ForkAnswered
-        | CommandStep::ForkRegistered => {}
+        | CommandStep::ForkRegistered
+        | CommandStep::ForkReceiptChecked => {}
     }
 }
 

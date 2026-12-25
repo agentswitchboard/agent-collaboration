@@ -6,6 +6,7 @@ use crate::{
 };
 use std::time::Duration;
 use switchboard_session_calls::{CommandEnding, ForkedSession};
+use switchboard_session_events::{SessionLogCommitFailure, SessionLogEventRefusal};
 use switchboard_session_log::{
     CommandEndOutcome, CommandEvent, NewSessionLogEvent, SessionLogEventPayload, SessionLogKey,
     SessionLogSessionInput,
@@ -16,11 +17,14 @@ use workspace_ids::SessionId;
 struct ForkReceipt {
     child: ForkedSession,
     events: Vec<NewSessionLogEvent>,
+    refused: Option<SessionLogEventRefusal>,
 }
 
 enum SaveFailure {
-    Retry,
-    BindingChanged,
+    Retry(String),
+    Final(String),
+    VerifyRefusal,
+    WriterStopped,
 }
 
 impl CommandCore {
@@ -64,10 +68,19 @@ impl CommandCore {
                         child: receipt?.child,
                     });
                 }
-                Err(SaveFailure::BindingChanged) => return None,
-                Err(SaveFailure::Retry) => {
+                // Read back immediately. A read failure backs off without reissuing the write.
+                Err(SaveFailure::VerifyRefusal) => continue,
+                Err(SaveFailure::Final(cause)) => {
+                    tracing::error!(request, %cause, "registered fork has no confirmed parent receipt");
+                    return None;
+                }
+                Err(SaveFailure::WriterStopped) => {
+                    tracing::warn!(request, "writer stopped before confirming the fork receipt");
+                    return None;
+                }
+                Err(SaveFailure::Retry(cause)) => {
                     if !retrying {
-                        tracing::warn!(request, "fork registered, retrying local log save");
+                        tracing::warn!(request, %cause, "fork registered, retrying local log save");
                         retrying = true;
                     }
                     self.clock
@@ -77,6 +90,30 @@ impl CommandCore {
                 }
             }
         }
+    }
+
+    async fn confirmed_fork(
+        &self,
+        parent: &SessionLogKey,
+        request: &str,
+        pending: &ForkReceipt,
+    ) -> Result<Option<u64>, SaveFailure> {
+        let saved = self
+            .writer
+            .request_events(parent, request)
+            .await
+            .map_err(|error| SaveFailure::Retry(format!("receipt read: {error}")))?;
+        self.step(CommandStep::ForkReceiptChecked);
+        // Both events commit as one group. Its final event ID proves this exact save.
+        if let Some(last) = pending.events.last()
+            && let Some(row) = saved.iter().find(|row| row.event_id == last.event_id)
+        {
+            return Ok(Some(row.event_number));
+        }
+        if let Some(reason) = pending.refused {
+            return Err(SaveFailure::Final(reason.to_string()));
+        }
+        Ok(None)
     }
 
     async fn save_fork_once(
@@ -89,17 +126,10 @@ impl CommandCore {
     ) -> Result<u64, SaveFailure> {
         // The writer may have committed both events and lost its confirmation.
         // Never submit again until the read succeeds, even after a failed readback.
-        if let Some(pending) = receipt.as_ref() {
-            let saved = self
-                .writer
-                .request_events(&child.parent, request)
-                .await
-                .map_err(|_| SaveFailure::Retry)?;
-            if let Some(last) = pending.events.last()
-                && let Some(row) = saved.iter().find(|row| row.event_id == last.event_id)
-            {
-                return Ok(row.event_number);
-            }
+        if let Some(pending) = receipt.as_ref()
+            && let Some(number) = self.confirmed_fork(&child.parent, request, pending).await?
+        {
+            return Ok(number);
         }
         let head = self
             .writer
@@ -109,26 +139,26 @@ impl CommandCore {
                 agent_session_id: Some(child.child_session_id.to_string()),
             })
             .await
-            .map_err(|_| SaveFailure::Retry)?;
+            .map_err(|error| SaveFailure::Retry(format!("child log: {error}")))?;
         let central_session_id = self
             .central
             .fork_binding(child)
             .await
-            .map_err(|_| SaveFailure::Retry)?
-            .ok_or(SaveFailure::BindingChanged)?;
+            .map_err(|_| SaveFailure::Retry("child binding unreadable".into()))?
+            .ok_or_else(|| SaveFailure::Final("child binding ended or changed".into()))?;
         if head
             .central_session_id
             .as_ref()
             .is_some_and(|id| id != &central_session_id)
             || head.workspace_id.is_some() && head.workspace_id != child.workspace_id
         {
-            return Err(SaveFailure::BindingChanged);
+            return Err(SaveFailure::Final("child log binding changed".into()));
         }
         let history_id = head
             .history_id
             .as_str()
             .parse()
-            .map_err(|_| SaveFailure::Retry)?;
+            .map_err(|_| SaveFailure::Final("invalid child history id".into()))?;
         let pending = receipt.get_or_insert_with(|| {
             self.step(CommandStep::ForkRegistered);
             let events = [
@@ -154,12 +184,13 @@ impl CommandCore {
                     history_id,
                 },
                 events,
+                refused: None,
             }
         });
         if pending.child.central_session_id != central_session_id
             || pending.child.history_id.as_str() != head.history_id.as_str()
         {
-            return Err(SaveFailure::BindingChanged);
+            return Err(SaveFailure::Final("child log binding changed".into()));
         }
         if head.central_session_id.is_none()
             && !self
@@ -170,15 +201,28 @@ impl CommandCore {
                     child.workspace_id.as_ref(),
                 )
                 .await
-                .map_err(|_| SaveFailure::Retry)?
+                .map_err(|error| SaveFailure::Retry(format!("binding save: {error}")))?
         {
-            return Err(SaveFailure::Retry);
+            return Err(SaveFailure::Retry(
+                "child log missing during binding".into(),
+            ));
         }
-        self.writer
+        match self
+            .writer
             .commit_events(child.parent.clone(), None, pending.events.clone())
             .await
-            .map_err(|_| SaveFailure::Retry)?
-            .durable_end()
-            .ok_or(SaveFailure::Retry)
+        {
+            Ok(saved) => saved
+                .durable_end()
+                .ok_or_else(|| SaveFailure::Retry("missing commit confirmation".into())),
+            Err(SessionLogCommitFailure::WriterStopped) => Err(SaveFailure::WriterStopped),
+            Err(SessionLogCommitFailure::Refused(reason)) => {
+                pending.refused = Some(reason);
+                Err(SaveFailure::VerifyRefusal)
+            }
+            Err(error @ SessionLogCommitFailure::NotSaved(_)) => {
+                Err(SaveFailure::Retry(error.to_string()))
+            }
+        }
     }
 }

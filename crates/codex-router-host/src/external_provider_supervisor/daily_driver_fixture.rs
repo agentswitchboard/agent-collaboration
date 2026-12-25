@@ -24,6 +24,7 @@ pub(super) fn script(
     // The scripted child is not loaded until its first input.
     use DriverScenario::Case;
     let steps=match scenario{
+        Case(Scenario::ForkFailure(failure))=>super::fork_reasons::script(setup,failure,path),
         Case(Scenario::ManagedFork|Scenario::ManagedCompact)=>setup,
         DriverScenario::Fork=>setup.expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
             .respond("fork",json!({"sessionId":"child-session","modes":modes}))

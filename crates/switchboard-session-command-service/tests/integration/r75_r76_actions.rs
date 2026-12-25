@@ -361,21 +361,6 @@ async fn caller_deadline_does_not_cancel_the_child_binding() {
 }
 
 #[tokio::test]
-async fn connection_lost_before_send_is_uncertain_and_never_reissues_the_fork() {
-    let rig = Rig::open().await;
-    let sender = driver(person(1), &workspace(1));
-    let session = rig.add_session("disconnected", Some(&workspace(1))).await;
-    rig.agent.set_capabilities(true, true);
-    rig.agent.disconnect();
-    let request = rig.command(&session, &rig.new_request_id(), fork());
-    let answer = rig.ending(&sender, request.clone()).await;
-    assert!(matches!(answer, CommandEnding::MayHaveHappened { .. }));
-    assert_eq!(rig.ending(&sender, request).await, answer);
-    assert_eq!(rig.agent.forks(), 0);
-    assert!(rig.central.registrations().is_empty());
-}
-
-#[tokio::test]
 async fn unresolved_connection_claims_before_restore_and_refuses_inexact_history() {
     use switchboard_session_command_service::RestoreOutcome;
     for action in [fork(), CommandAction::CompactSession] {

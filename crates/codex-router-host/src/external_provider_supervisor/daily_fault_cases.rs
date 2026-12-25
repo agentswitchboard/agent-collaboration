@@ -69,6 +69,7 @@ impl Case<'_> {
                 self.managed_restart(scenario).await
             }
             Scenario::HeldClose => self.close_deadline().await,
+            Scenario::ForkFailure(failure) => self.check_fork_failure(failure).await,
             Scenario::RefusedFork => self.refused_registration().await,
             Scenario::HeldFork | Scenario::LateAgent | Scenario::AgentCallerDropped => {
                 self.wait_for_agent(scenario).await
@@ -117,19 +118,9 @@ impl Case<'_> {
         }
     }
 
-    async fn refused_registration(&self) {
-        let slot = self.supervisor.registration_slot();
-        let registrar = slot.get().unwrap();
-        let (arrived, release) = registrar.hold_before_initial_register_for_test();
-        let child = self.child();
-        let (answer, ()) = tokio::join!(
-            self.send(Action::ForkSession { cut_item_id: None }),
-            async {
-                arrived.await.unwrap();
-                use central_storage::{
-                    AlarmUpdate, GuardedStatement, RowExpectation, StatementBatch,
-                };
-                let result=self.central.host.central(&self.central.organization_id).await.unwrap().runtime()
+    pub(super) async fn withdraw_workspace(&self) {
+        use central_storage::{AlarmUpdate, GuardedStatement, RowExpectation, StatementBatch};
+        let result=self.central.host.central(&self.central.organization_id).await.unwrap().runtime()
                     .statement_host().run_batch(StatementBatch{
                         statements:vec![GuardedStatement{
                             statement:Statement{sql:"UPDATE login_machine_allowances SET state='withdrawn' WHERE machine_id=? AND workspace_id=?",
@@ -137,14 +128,27 @@ impl Case<'_> {
                             expect:RowExpectation::Exactly(1),
                         }],alarm:AlarmUpdate::Unchanged
                     }).await.unwrap();
-                assert!(matches!(
-                    result,
-                    central_storage::BatchOutcome::Applied { .. }
-                ));
+        assert!(matches!(
+            result,
+            central_storage::BatchOutcome::Applied { .. }
+        ));
+    }
+    async fn refused_registration(&self) {
+        let slot = self.supervisor.registration_slot();
+        let registrar = slot.get().unwrap();
+        let (arrived, release) = registrar.hold_before_initial_register_for_test();
+        let child = self.child();
+        let request = (self.command)(Action::ForkSession { cut_item_id: None });
+        let (answer, ()) = tokio::join!(
+            self.service.submit_command(self.driver, request.clone()),
+            async {
+                arrived.await.unwrap();
+                self.withdraw_workspace().await;
                 release.send(()).unwrap();
             }
         );
-        assert!(matches!(answer, Ending::MayHaveHappened { .. }));
+        self.assert_fork_refusal(&request, answer, super::Reason::ForkRefused)
+            .await;
         assert!(central_rows(self.central, "child-session").await.is_empty());
         assert!(matches!(
             self.store

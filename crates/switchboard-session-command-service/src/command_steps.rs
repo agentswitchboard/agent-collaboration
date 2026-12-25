@@ -28,6 +28,8 @@ pub enum CommandStep {
     ForkAnswered,
     /// Central registered the forked session.
     ForkRegistered,
+    /// Read the parent log to resolve an unconfirmed fork save.
+    ForkReceiptChecked,
 }
 
 /// Told each step as the owner reaches it.

@@ -234,7 +234,17 @@ impl CommandCore {
             }
             let restored = self.agent.live_state(&admitted.log_key).await;
             let Some(known) = restored.and_then(|state| state.capabilities) else {
-                return may_have_happened;
+                tracing::warn!(
+                    request_id,
+                    "fork capabilities unknown after restoring the parent"
+                );
+                return self
+                    .end_claimed_before_effect(
+                        admitted,
+                        request_id,
+                        CommandRefusalCode::HistoryNotRestored,
+                    )
+                    .await;
             };
             if !known.fork {
                 return self
@@ -270,6 +280,11 @@ impl CommandCore {
                         request_id,
                         CommandRefusalCode::ForkUnsupported,
                     )
+                    .await;
+            }
+            ForkOutcome::Refused(reason) => {
+                return self
+                    .end_claimed_before_effect(admitted, request_id, reason)
                     .await;
             }
             ForkOutcome::Lost => return may_have_happened,
