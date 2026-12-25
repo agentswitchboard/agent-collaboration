@@ -47,7 +47,8 @@ use workspace_model::{
 use super::{
     board_notice_case::{
         ACTORS, CentralNotice, HandedNotice, MAX_ROUNDS, NOTHING_DUE_ROUNDS, ReadyRun,
-        YIELDS_PER_ROUND, central_notices, delivered, due_after, text,
+        ReceiptSchedule, YIELDS_PER_ROUND, begin_notice_minute, central_notices, delivered,
+        due_after, text,
     },
     stack_fixture::{AUTHOR, JoinedBoardStack, NEIGHBOUR, move_clock, request, session},
 };
@@ -316,31 +317,35 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
     let mut settled_delivery_mark = None;
     let mut events = Vec::new();
     while mark <= chosen.timestamp() + 5 * 60 {
-        stack.renew_mac_credential().await;
-        move_clock(
-            &stack.clock,
-            stack
-                .clock
-                .wall_deadline(SyncTime::from_unix_millis(mark * 1_000)),
-        );
-        let rounds = if mark < chosen.timestamp() {
-            NOTHING_DUE_ROUNDS
+        let (rounds, schedule) = if mark < chosen.timestamp() {
+            (NOTHING_DUE_ROUNDS, ReceiptSchedule::WholeMinutesOnly)
         } else {
-            MAX_ROUNDS
+            (MAX_ROUNDS, ReceiptSchedule::IncludeWake)
         };
-        for _ in 0..rounds {
+        let (first_round, mut later_wake) = begin_notice_minute(&stack, mark, schedule).await;
+        let mark_ts = Timestamp::from_timestamp(mark, 0).unwrap();
+        for round in first_round..=rounds {
             for _ in 0..YIELDS_PER_ROUND {
                 tokio::task::yield_now().await;
             }
-            let mark_ts = Timestamp::from_timestamp(mark, 0).unwrap();
-            if mark >= chosen.timestamp()
-                && delivered(&stack).await
-                && probed
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|(at, session_id)| *at == mark_ts && session_id == NEIGHBOUR)
+            if mark_ts < chosen {
+                continue;
+            }
+            let probed_at_mark = probed
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(at, session_id)| *at == mark_ts && session_id == NEIGHBOUR);
+            // Give handover its exact-minute probe before visiting a later receipt wake.
+            // At the due mark the notice may arrive after that pass has already finished.
+            if let Some(wake) = later_wake
+                && (probed_at_mark || round >= rounds / 2)
+                && (mark_ts > chosen || !central_notices(&stack).await.is_empty())
             {
+                stack.clock.advance_to(wake).unwrap();
+                later_wake = None;
+            }
+            if delivered(&stack).await && probed_at_mark {
                 let scan = stack
                     .mac_inbox()
                     .await

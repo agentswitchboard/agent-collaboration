@@ -189,14 +189,27 @@ impl JoinedBoardStack {
         case: u8,
         notice_port: impl FnOnce(Arc<ManualClock>) -> Option<Arc<dyn ManagedNoticePort>>,
     ) -> Self {
-        let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
+        Self::start_at(case, EPOCH.parse().unwrap(), None, notice_port).await
+    }
+
+    pub(super) async fn start_at(
+        case: u8,
+        start: workspace_model::Timestamp,
+        fixed_machine: Option<workspace_ids::MachineId>,
+        notice_port: impl FnOnce(Arc<ManualClock>) -> Option<Arc<dyn ManagedNoticePort>>,
+    ) -> Self {
+        let clock = Arc::new(ManualClock::new(start));
         let central = start_production_link_fixture(clock.clone()).await.unwrap();
         let workspace = request(case, 1).as_str().parse().unwrap();
         seed_home_workspace(&central, &workspace).await;
         let approval = request(case, 0).to_string();
         let granted = std::sync::OnceLock::new();
-        let enrolled = EnrolledFixtureMac::enroll(
-            central.root_path(),
+        let root = EnrolledFixtureMac::create_root(central.root_path(), AUTHOR);
+        if let Some(machine) = &fixed_machine {
+            controls::seed_machine_identity(&root, &clock, machine).await;
+        }
+        let enrolled = EnrolledFixtureMac::enroll_in_root(
+            root,
             AUTHOR,
             clock.clone(),
             central.organization_id.as_str().parse().unwrap(),
@@ -220,8 +233,12 @@ impl JoinedBoardStack {
                     )
                 }
             },
+            None,
         )
         .await;
+        if let Some(machine) = fixed_machine {
+            assert_eq!(enrolled.address.machine_id, machine);
+        }
         let enrollment = granted.into_inner().unwrap();
         let link = central
             .url(central.organization_id.as_str())

@@ -3,12 +3,43 @@
 use std::sync::Arc;
 
 use collaboration_client::central_tool_port::{WorkspaceAnswer, WorkspaceOperation};
+use router_clock::RuntimeClock;
 use runtime_primitives::SyncTime;
+use sqlx::Connection as _;
+use switchboard_credentials_store::CredentialsStore;
 use switchboard_message_custody::outbox_dispatch::FlushReport;
 use switchboard_message_system::CloseReport;
 use workspace_ids::RequestId;
 
 use super::{FLUSH_MARKS_BEFORE_GIVING_UP, JoinedBoardStack, apply_through_port};
+
+/// Use the store's own migrations and checked first-insert statement. Enrollment
+/// still reads the identity from disk before Central grants it a bearer.
+pub(super) async fn seed_machine_identity(
+    root: &std::path::Path,
+    clock: &router_clock::ManualClock,
+    machine: &workspace_ids::MachineId,
+) {
+    let store = CredentialsStore::open_in_directory_with_clock(root, clock)
+        .await
+        .unwrap();
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(store.database_path());
+    store.close().await.unwrap();
+    let mut connection = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    let now = clock.utc_now().timestamp_millis();
+    sqlx::query!(
+        "INSERT INTO machine_identity (machine_id, created_at, updated_at) VALUES (?, ?, ?)",
+        machine.as_str(),
+        now,
+        now,
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    connection.close().await.unwrap();
+}
 
 impl JoinedBoardStack {
     /// One raw MCP `tools/call` over HTTP to `/mcp/workspace` on a loopback listener serving
@@ -97,6 +128,52 @@ impl JoinedBoardStack {
             operation,
         )
         .await
+    }
+
+    pub(in super::super) fn central_has_mac_link(&self) -> bool {
+        self.central.as_ref().is_some_and(|central| {
+            central.host.fixture_machine_connected(
+                &central.organization_id,
+                &self.author.address().machine_id,
+            )
+        })
+    }
+
+    pub(in super::super) async fn hold_next_receipt(&self) -> fleet_runtime::HeldPause {
+        let central = self.central.as_ref().unwrap();
+        central
+            .host
+            .central(&central.organization_id)
+            .await
+            .unwrap()
+            .runtime()
+            .pause_points()
+            .hold_central(fleet_runtime::PausePoint::BeforeReceiptTransaction)
+    }
+
+    /// Fail the next prepared delivery at the socket write and hold the live offer's exit.
+    pub(in super::super) async fn cut_mail_offer_at(
+        &self,
+        due: SyncTime,
+    ) -> fleet_runtime::HeldPause {
+        let central = self.central.as_ref().unwrap();
+        let runtime = central
+            .host
+            .central(&central.organization_id)
+            .await
+            .unwrap();
+        let mut hold = runtime
+            .runtime()
+            .pause_points()
+            .hold_central(fleet_runtime::PausePoint::AfterMachineMailOffer);
+        runtime.fail_next_mail_offer(false);
+        self.clock.advance_to(due).unwrap();
+        hold.until_held().await;
+        assert!(
+            !runtime.take_mail_offer_write_failure(),
+            "Central finished the live offer without attempting the prepared write"
+        );
+        hold
     }
 
     /// Interrupts Central's machine link, as an outage would: the Mac's socket closes and its

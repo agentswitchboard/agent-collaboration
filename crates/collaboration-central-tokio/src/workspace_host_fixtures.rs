@@ -12,6 +12,15 @@ use workspace_ids::MachineId;
 use workspace_model::WorkspaceId;
 
 impl TokioWorkspaceHost {
+    /// Samples the same socket registry that receives live mail delivery hints.
+    pub fn fixture_machine_connected(
+        &self,
+        organization: &OrganizationId,
+        machine: &MachineId,
+    ) -> bool {
+        self.push_registry.is_connected(organization, machine)
+    }
+
     /// The open owning store of one Workspace, so a crash-cut case can hold its batch.
     pub async fn fixture_workspace_storage(
         &self,
