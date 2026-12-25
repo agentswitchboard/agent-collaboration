@@ -213,8 +213,23 @@ pub enum EffectOutcome {
 pub enum SettingSave {
     Saved,
     NothingToSave,
-    NotSaved,
-    Unconfirmed,
+    NotSaved(SettingSaveRefusal),
+    Unconfirmed(SettingSavePending),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingSaveRefusal {
+    MissingRecord,
+    DamagedRecord,
+    ChangedRecord,
+    OfferRefused,
+    EarlierOutcomeUnknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingSavePending {
+    Database,
+    AwaitingReceipt,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -224,6 +239,7 @@ pub enum SessionStoreResult {
         outcome: EffectOutcome,
     },
     RestoreSetup {
+        wanted: BTreeMap<ProviderSettingKind, SettingValueId>,
         run: RunAttempt<LoadAttempt>,
         outcome: EffectOutcome,
     },

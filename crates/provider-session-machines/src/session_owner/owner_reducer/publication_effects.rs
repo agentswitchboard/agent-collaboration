@@ -171,6 +171,7 @@ impl SessionOwnerState {
             setting_in_progress: self.setting.is_some(),
             publication: self.ports.publication,
             history: self.ports.history,
+            not_restored: self.ports.not_restored.clone(),
             last_restore: self.ports.last_restore.clone(),
             last_live_turn: self.ports.last_live_turn.clone(),
             cancel_unconfirmed: self

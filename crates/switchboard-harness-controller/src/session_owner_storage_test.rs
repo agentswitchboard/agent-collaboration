@@ -11,35 +11,41 @@ fn setting_save_receipt_distinguishes_lost_replies_from_definite_failures() {
     for (receipt, expected) in [
         (Ok(SessionStoreSettlement::ChoiceSaved), SettingSave::Saved),
         (Ok(SessionStoreSettlement::ModeSaved), SettingSave::Saved),
-        (Err(Elapsed), SettingSave::Unconfirmed),
-        (Err(Stopped), SettingSave::Unconfirmed),
+        (
+            Err(Elapsed),
+            SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt),
+        ),
+        (
+            Err(Stopped),
+            SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt),
+        ),
         (
             Err(EarlierOutcomeUnknown { operation }),
-            SettingSave::NotSaved,
+            SettingSave::NotSaved(SettingSaveRefusal::EarlierOutcomeUnknown),
         ),
         (
             Err(Store(SessionStoreError::CommitOutcomeUnknown)),
-            SettingSave::Unconfirmed,
+            SettingSave::Unconfirmed(SettingSavePending::Database),
         ),
         (
             Err(Store(SessionStoreError::InvalidIdentity)),
-            SettingSave::NotSaved,
+            SettingSave::NotSaved(SettingSaveRefusal::DamagedRecord),
         ),
         (
             Err(Store(SessionStoreError::InvalidRecord)),
-            SettingSave::NotSaved,
+            SettingSave::NotSaved(SettingSaveRefusal::DamagedRecord),
         ),
         (
             Err(Store(SessionStoreError::NotFound)),
-            SettingSave::NotSaved,
+            SettingSave::NotSaved(SettingSaveRefusal::MissingRecord),
         ),
         (
             Err(Store(SessionStoreError::TransitionConflict)),
-            SettingSave::NotSaved,
+            SettingSave::NotSaved(SettingSaveRefusal::ChangedRecord),
         ),
         (
             Err(Store(SessionStoreError::SessionIdCollision)),
-            SettingSave::NotSaved,
+            SettingSave::NotSaved(SettingSaveRefusal::ChangedRecord),
         ),
     ] {
         let case = format!("{receipt:?}");

@@ -15,7 +15,7 @@ use provider_session_machines::{
     session_owner::{
         EffectOutcome, OwnerAddress, OwnerEvent, OwnerInput, OwnerSetting, RemoteEffect,
         RestoreDisposition, SessionOwnerReply, SessionSnapshot, SessionStoreRequest,
-        SessionStoreResult, SettingSave,
+        SessionStoreResult, SettingSave, SettingSavePending, SettingSaveRefusal,
     },
     session_setting_machine::SettingApplication,
 };
@@ -174,8 +174,10 @@ impl SessionOwnerStorage {
                     || self.lane.read_setup(owner),
                     completions,
                     move |receipt| {
+                        let mut wanted = std::collections::BTreeMap::new();
                         let outcome = match receipt {
                             Ok(SessionStoreSettlement::Setup(Some(setup))) => {
+                                wanted = restore_selections(&setup);
                                 if let Some(explicit) = lock(&explicit_setups).get_mut(&run.attempt)
                                 {
                                     explicit.resume = setup.resume.clone();
@@ -186,6 +188,7 @@ impl SessionOwnerStorage {
                             Ok(SessionStoreSettlement::Setup(None)) => {
                                 let explicit = lock(&explicit_setups).get(&run.attempt).cloned();
                                 if let Some(explicit) = explicit {
+                                    wanted = restore_selections(&explicit);
                                     lock(&setup_reads).insert(run.attempt, explicit);
                                     EffectOutcome::Applied
                                 } else {
@@ -195,7 +198,11 @@ impl SessionOwnerStorage {
                             Ok(_) => EffectOutcome::Failed,
                             Err(error) => store_error(&error),
                         };
-                        SessionStoreResult::RestoreSetup { run, outcome }
+                        SessionStoreResult::RestoreSetup {
+                            run,
+                            outcome,
+                            wanted,
+                        }
                     },
                 )
             }
@@ -368,7 +375,13 @@ impl SessionOwnerStorage {
                     SessionStoreOfferError::EarlierOutcomeUnknown { .. } => "EarlierOutcomeUnknown",
                 };
                 warn_unsaved_choice(session_id, setting.kind, "not_saved", store_error);
-                return Ok(Some(event(SettingSave::NotSaved)));
+                let reason = match error {
+                    SessionStoreOfferError::EarlierOutcomeUnknown { .. } => {
+                        SettingSaveRefusal::EarlierOutcomeUnknown
+                    }
+                    _ => SettingSaveRefusal::OfferRefused,
+                };
+                return Ok(Some(event(SettingSave::NotSaved(reason))));
             }
         };
         self.tasks.spawn(async move {
@@ -422,6 +435,24 @@ fn operation_id(id: uuid::Uuid) -> Result<OperationId, OwnerTaskError> {
     OperationId::try_from(id.to_string()).map_err(|_| OwnerTaskError::ExecutorStopped)
 }
 
+fn restore_selections(
+    record: &ProviderSessionRecord,
+) -> std::collections::BTreeMap<
+    ProviderSettingKind,
+    provider_session_machines::session_setting_machine::SettingValueId,
+> {
+    use provider_session_machines::session_setting_machine::SettingValueId;
+    let resume = &record.resume;
+    [
+        (ProviderSettingKind::Mode, &resume.requested_mode),
+        (ProviderSettingKind::Model, &resume.requested_model),
+        (ProviderSettingKind::Effort, &resume.requested_effort),
+    ]
+    .into_iter()
+    .filter_map(|(kind, value)| Some((kind, SettingValueId(value.clone()?))))
+    .collect()
+}
+
 fn setting_save_receipt(
     session_id: collaboration_protocol::SessionId,
     kind: ProviderSettingKind,
@@ -430,15 +461,31 @@ fn setting_save_receipt(
     let Err(error) = receipt else {
         return SettingSave::Saved;
     };
-    let (save, outcome) = match &error {
-        SessionStoreWaitError::Elapsed
-        | SessionStoreWaitError::Stopped
-        | SessionStoreWaitError::Store(
-            switchboard_session_store_contracts::SessionStoreError::CommitOutcomeUnknown,
-        ) => (SettingSave::Unconfirmed, "unconfirmed"),
-        SessionStoreWaitError::EarlierOutcomeUnknown { .. } | SessionStoreWaitError::Store(_) => {
-            (SettingSave::NotSaved, "not_saved")
+    use switchboard_session_store_contracts::SessionStoreError;
+    let save = match &error {
+        SessionStoreWaitError::Elapsed | SessionStoreWaitError::Stopped => {
+            SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt)
         }
+        SessionStoreWaitError::Store(SessionStoreError::CommitOutcomeUnknown) => {
+            SettingSave::Unconfirmed(SettingSavePending::Database)
+        }
+        SessionStoreWaitError::EarlierOutcomeUnknown { .. } => {
+            SettingSave::NotSaved(SettingSaveRefusal::EarlierOutcomeUnknown)
+        }
+        SessionStoreWaitError::Store(SessionStoreError::NotFound) => {
+            SettingSave::NotSaved(SettingSaveRefusal::MissingRecord)
+        }
+        SessionStoreWaitError::Store(
+            SessionStoreError::InvalidIdentity | SessionStoreError::InvalidRecord,
+        ) => SettingSave::NotSaved(SettingSaveRefusal::DamagedRecord),
+        SessionStoreWaitError::Store(
+            SessionStoreError::TransitionConflict | SessionStoreError::SessionIdCollision,
+        ) => SettingSave::NotSaved(SettingSaveRefusal::ChangedRecord),
+    };
+    let outcome = if matches!(save, SettingSave::Unconfirmed(_)) {
+        "unconfirmed"
+    } else {
+        "not_saved"
     };
     let store_error = match error {
         SessionStoreWaitError::Store(kind) => format!("{kind:?}"),

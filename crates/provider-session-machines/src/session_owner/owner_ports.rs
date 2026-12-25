@@ -405,7 +405,14 @@ pub enum RestoreDisposition {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnrestoredChoice {
+    pub wanted: SettingValueId,
+    pub cause: ObservationCause,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RestoreResult {
+    pub not_restored: BTreeMap<ProviderSettingKind, UnrestoredChoice>,
     pub attempt: RunAttempt<LoadAttempt>,
     pub phase: RestorePhase,
     pub disposition: RestoreDisposition,

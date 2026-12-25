@@ -109,6 +109,7 @@ fn read_setup(state: &mut SessionOwnerState, run: RunAttempt<LoadAttempt>) -> Ve
     apply(
         state,
         OwnerEvent::Store(SessionStoreResult::RestoreSetup {
+            wanted: Default::default(),
             run,
             outcome: EffectOutcome::Applied,
         }),

@@ -192,6 +192,7 @@ impl SessionOwnerPorts for ScenarioPorts {
                         _ => EffectOutcome::Failed,
                     };
                     completion.send(OwnerEvent::Store(SessionStoreResult::RestoreSetup {
+                        wanted: Default::default(),
                         run,
                         outcome,
                     }));

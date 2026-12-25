@@ -108,6 +108,8 @@ pub async fn restore(
                     })
             };
             let mut settings = effective_settings(policy);
+            settings.not_restored =
+                crate::provider_operation_settlement::unrestored_settings(&answer.not_restored);
             settings.mode = read_confirmed(ProviderSettingKind::Mode);
             settings.model = read_confirmed(ProviderSettingKind::Model);
             if let Some(runtime) = supervisor.inner.for_session(&target)

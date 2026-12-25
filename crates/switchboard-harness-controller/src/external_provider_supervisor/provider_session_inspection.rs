@@ -95,6 +95,12 @@ pub(crate) async fn inspect(
             .requested_mode
     });
     Ok(ProviderSessionInspectResult {
+        not_restored: snapshot
+            .as_ref()
+            .map(|owner| {
+                crate::provider_operation_settlement::unrestored_settings(&owner.not_restored)
+            })
+            .unwrap_or_default(),
         target,
         state: state_tag(state),
         capabilities,

@@ -145,7 +145,11 @@ pub struct SessionStoreLaneTask {
 
 struct LaneTermination(SessionStoreLane);
 
+#[path = "session_store_choices.rs"]
+mod choices;
+
 struct SessionStoreLaneWriter {
+    unsaved_choices: choices::UnsavedChoices,
     lane: SessionStoreLane,
     target: SessionRef,
     store: Arc<dyn SessionStore>,
@@ -275,6 +279,7 @@ impl SessionStoreLane {
         let task = SessionStoreLaneTask {
             termination: LaneTermination(lane.clone()),
             writer: SessionStoreLaneWriter {
+                unsaved_choices: choices::UnsavedChoices::default(),
                 lane: lane.clone(),
                 target,
                 store,

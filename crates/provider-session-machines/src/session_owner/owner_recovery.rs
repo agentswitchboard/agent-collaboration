@@ -118,6 +118,7 @@ pub fn owner_input_proved_unsent(evidence: Option<&OwnerInputEvidence>) -> bool 
 #[must_use]
 pub fn retired_restore(attempt: RunAttempt<LoadAttempt>) -> RestoreResult {
     RestoreResult {
+        not_restored: Default::default(),
         attempt,
         phase: RestorePhase::Attempted,
         disposition: RestoreDisposition::Retired {

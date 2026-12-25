@@ -311,8 +311,9 @@ fn model_save_survives_both_plain_and_companion_fast_replies() {
     for save in [
         SettingSave::Saved,
         SettingSave::NothingToSave,
-        SettingSave::NotSaved,
-        SettingSave::Unconfirmed,
+        SettingSave::Unconfirmed(SettingSavePending::Database),
+        SettingSave::NotSaved(SettingSaveRefusal::MissingRecord),
+        SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt),
     ] {
         for with_fast in [false, true] {
             let mut state = fresh();
@@ -391,7 +392,7 @@ fn store_deadline_or_retirement_never_confirms_a_pending_model_save() {
             &effects,
             setting,
             RemoteEffect::Applied,
-            SettingSave::Unconfirmed,
+            SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt),
         );
         super::tests::assert_late(
             &state,
@@ -405,7 +406,10 @@ fn store_deadline_or_retirement_never_confirms_a_pending_model_save() {
 
 #[test]
 fn repeated_turn_choice_retries_a_missing_save_once_even_when_reuse_is_allowed() {
-    for missing in [SettingSave::NotSaved, SettingSave::Unconfirmed] {
+    for missing in [
+        SettingSave::NotSaved(SettingSaveRefusal::MissingRecord),
+        SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt),
+    ] {
         for reuse_confirmed in [true, false] {
             let mut state = fresh();
             let setting = apply_confirmed_model(&mut state, false);

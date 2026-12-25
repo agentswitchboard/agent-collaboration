@@ -662,7 +662,7 @@ async fn a_restore_waits_for_an_applied_mode_change_still_being_recorded() -> Te
     ensure_eq!(failure.value.as_deref(), Some("plan"));
     ensure_eq!(
         failure.message,
-        "the agent applied the setting, but the Router could not confirm that it was saved; the earlier value may return when the session is loaded again"
+        "the agent applied the setting, and the save is not finished yet. The Router goes on with it. You do not need to repeat it. If the Router is killed before that, the earlier value returns at the next load"
     );
     ensure!(matches!(
         reloaded,

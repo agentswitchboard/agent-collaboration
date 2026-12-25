@@ -271,6 +271,9 @@ async fn failed_saved_selections_preserve_evidence_and_still_accept_new_work() {
             assert!(!snapshot.settings_block_input);
             let evidence = &snapshot.last_restore.as_ref().unwrap().observed[&kind];
             assert_eq!(evidence.cause, Some(cause));
+            let missing = &snapshot.not_restored[&kind];
+            assert_eq!(missing.wanted.0, wanted);
+            assert_eq!(missing.cause, cause);
             assert!(!matches!(evidence.value, ObservedSetting::Confirmed(_)));
             assert_eq!(rig.saved().await, resume);
             rig.change(ProviderSettingName::Fast, "off", ExplicitChange)
@@ -392,8 +395,8 @@ async fn fast_off_refusal_does_not_undo_the_confirmed_model() {
     rig.supervisor.shutdown().await.unwrap();
 }
 
-const NOT_SAVED: &str = "the agent applied the setting, but the Router could not save it; the earlier value may return when the session is loaded again";
-const UNCONFIRMED: &str = "the agent applied the setting, but the Router could not confirm that it was saved; the earlier value may return when the session is loaded again";
+const NOT_SAVED: &str = "the agent applied the setting, but it cannot be saved: this Mac has no saved record of the session. The earlier value returns at the next load";
+const UNCONFIRMED: &str = "the agent applied the setting, and the save is not finished yet. The Router goes on with it. You do not need to repeat it. If the Router is killed before that, the earlier value returns at the next load";
 
 fn mode_catalogue(mode: &str) -> Value {
     json!({"configOptions":[{
@@ -585,3 +588,9 @@ async fn fast_refusal_keeps_priority_and_reports_the_model_save_failure() {
     assert_eq!(rig.saved().await.requested_model, None);
     rig.supervisor.shutdown().await.unwrap();
 }
+
+#[path = "choice_lane_test.rs"]
+mod choice_lane;
+
+#[path = "choice_reload_test.rs"]
+mod choice_reload;

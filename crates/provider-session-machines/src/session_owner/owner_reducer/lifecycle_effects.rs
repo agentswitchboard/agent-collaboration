@@ -146,6 +146,7 @@ impl OwnerTransition {
         &mut self,
         run: RunAttempt<LoadAttempt>,
         outcome: EffectOutcome,
+        wanted: std::collections::BTreeMap<ProviderSettingKind, SettingValueId>,
     ) -> OwnerResult {
         let Some(PendingRestore::Setup {
             run: pending,
@@ -159,6 +160,7 @@ impl OwnerTransition {
             return Err(OwnerRejection::IgnoredLate);
         }
         if outcome == EffectOutcome::Applied {
+            self.next.ports.restore_wanted = wanted;
             self.release(SessionOwnerEffect::Wire(SessionWireRequest::Restore {
                 run,
                 via,
@@ -386,7 +388,19 @@ impl OwnerTransition {
             via,
         }));
         let replay = self.next.ports.replay_completeness.take();
+        let wanted = std::mem::take(&mut self.next.ports.restore_wanted);
+        self.next.ports.not_restored = wanted
+            .into_iter()
+            .filter_map(|(kind, wanted)| {
+                let cause = self.next.ports.observed.get(&kind)?.cause?;
+                Some((
+                    kind,
+                    crate::session_owner::UnrestoredChoice { wanted, cause },
+                ))
+            })
+            .collect();
         self.settle_restore(RestoreResult {
+            not_restored: self.next.ports.not_restored.clone(),
             attempt: run,
             phase: RestorePhase::Attempted,
             disposition: RestoreDisposition::Restored {
@@ -550,7 +564,9 @@ impl OwnerTransition {
         remote: RemoteEffect,
         failure: RestoreFailure,
     ) {
+        self.next.ports.restore_wanted.clear();
         self.settle_restore(RestoreResult {
+            not_restored: Default::default(),
             attempt: run,
             phase: if stage == RestoreFailureStage::Setup || failure == RestoreFailure::NotEnqueued
             {

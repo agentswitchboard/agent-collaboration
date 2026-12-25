@@ -333,6 +333,7 @@ fn restore_effect(generation: provider_session_machines::SessionGeneration) -> O
     OwnerEffect::RestoreSettled {
         operation: Uuid::now_v7(),
         result: RestoreResult {
+            not_restored: Default::default(),
             attempt: RunAttempt {
                 generation,
                 attempt: LoadAttempt(Uuid::now_v7()),

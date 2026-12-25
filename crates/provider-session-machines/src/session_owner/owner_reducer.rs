@@ -279,9 +279,11 @@ impl OwnerTransition {
             SessionStoreResult::Terminal { write, outcome } => {
                 self.terminal_recorded(write, outcome)
             }
-            SessionStoreResult::RestoreSetup { run, outcome } => {
-                self.restore_setup_read(run, outcome)
-            }
+            SessionStoreResult::RestoreSetup {
+                run,
+                outcome,
+                wanted,
+            } => self.restore_setup_read(run, outcome, wanted),
             SessionStoreResult::Dispatch { input, outcome } => {
                 self.dispatch_marked(&input, outcome)
             }

@@ -60,8 +60,9 @@ pub use permission_diagnostic::{
 };
 pub use provider_session_inspect::{
     ProviderConfigOptionView, ProviderConfigValueView, ProviderHistoryAvailability,
-    ProviderInspectFailure, ProviderInspectFailureKind, ProviderSessionInspectRequest,
-    ProviderSessionInspectResult, ProviderSettingChoiceView, ProviderSettingsCatalogView,
+    ProviderInspectFailure, ProviderInspectFailureKind, ProviderRestoreReason,
+    ProviderSessionInspectRequest, ProviderSessionInspectResult, ProviderSettingChoiceView,
+    ProviderSettingNotRestored, ProviderSettingsCatalogView,
 };
 pub use provider_session_list::{
     ClaudeCodeBackgroundOrigin, ClaudeCodeInteractiveOrigin, ClaudeCodeInteractiveStatus,

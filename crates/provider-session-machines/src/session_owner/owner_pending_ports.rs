@@ -96,6 +96,8 @@ pub(in crate::session_owner) struct PendingPorts {
     pub rebase: Option<BatchId>,
     pub publication: PublicationStatus,
     pub history: HistoryAvailability,
+    pub restore_wanted: BTreeMap<ProviderSettingKind, SettingValueId>,
+    pub not_restored: BTreeMap<ProviderSettingKind, super::UnrestoredChoice>,
     pub last_restore: Option<RestoreResult>,
     /// The load's history, events and typed item changes in harness order, released at
     /// activation in that order.
@@ -149,6 +151,8 @@ impl PendingPorts {
             rebase: None,
             publication: PublicationStatus::Current,
             history: HistoryAvailability::Unavailable,
+            restore_wanted: BTreeMap::new(),
+            not_restored: BTreeMap::new(),
             last_restore: None,
             replay: Vec::new(),
             replay_completeness: None,

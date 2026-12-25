@@ -151,15 +151,20 @@ pub fn run_native_session_command(arguments: Vec<OsString>) -> i32 {
                         })
                     });
                 let mut inspection = if provider {
-                    json!(
-                        client
-                            .inspect_provider_session(
-                                collaboration_client::protocol::ProviderSessionInspectRequest {
-                                    target
-                                }
-                            )
-                            .await?
-                    )
+                    let inspected = client
+                        .inspect_provider_session(
+                            collaboration_client::protocol::ProviderSessionInspectRequest {
+                                target,
+                            },
+                        )
+                        .await?;
+                    if !machine_output {
+                        crate::provider_conversation_commands::write_restore_warnings(
+                            io::stderr(),
+                            &inspected.not_restored,
+                        )?;
+                    }
+                    json!(inspected)
                 } else {
                     json!(client.inspect_session(&target).await?)
                 };

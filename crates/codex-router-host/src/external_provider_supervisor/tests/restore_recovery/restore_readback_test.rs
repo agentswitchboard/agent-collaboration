@@ -270,15 +270,28 @@ async fn assert_restore_mode_reply(
         Some("agent"),
         "the same live run accepts its still-current mode observation",
     );
-    assert!(matches!(
-        host.wait(wait_request(restore))
-            .await
-            .expect("the Host publishes restore settlement")
-            .output,
-        ConversationOperationWaitOutput::Available {
-            settlement: ConversationOperationSettlement::Loaded { .. }
-        }
-    ));
+    let ConversationOperationWaitOutput::Available {
+        settlement:
+            ConversationOperationSettlement::Loaded {
+                effective_settings, ..
+            },
+    } = host
+        .wait(wait_request(restore))
+        .await
+        .expect("the Host publishes restore settlement")
+        .output
+    else {
+        panic!("expected a loaded session")
+    };
+    let reported = serde_json::json!(effective_settings);
+    if expected_cause == Some(ObservationCause::NoAnswer) {
+        assert_eq!(
+            reported["notRestored"],
+            serde_json::json!([{"setting":"mode","wanted":"auto","reason":"noAnswer"}])
+        );
+    } else {
+        assert!(reported.get("notRestored").is_none());
+    }
     let edit = serde_json::json!({"kind":"edit","locations":[{"path":scratch.join("note.txt")}]});
     let input = OperationId::generate();
     host.prompt(rig.prompt_request(input.clone(), &edit.to_string()))

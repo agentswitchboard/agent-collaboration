@@ -348,6 +348,8 @@ pub enum ProviderPermissionOutcome {
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EffectiveProviderSettings {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_restored: Vec<crate::ProviderSettingNotRestored>,
     pub requested_policy: ProviderRequestedPolicy,
     pub mapping_status: ProviderSettingsMappingStatus,
     pub authentication: ProviderAuthenticationState,
@@ -413,6 +415,7 @@ impl CodexPermissionModeReport {
     #[must_use]
     pub fn effective_settings(&self) -> EffectiveProviderSettings {
         EffectiveProviderSettings {
+            not_restored: Vec::new(),
             requested_policy: ProviderRequestedPolicy {
                 access: self.access,
             },

@@ -288,9 +288,11 @@ impl Mailbox {
                     write: *write,
                     outcome,
                 },
-                SessionStoreRequest::ReadRestoreSetup(run) => {
-                    SessionStoreResult::RestoreSetup { run: *run, outcome }
-                }
+                SessionStoreRequest::ReadRestoreSetup(run) => SessionStoreResult::RestoreSetup {
+                    wanted: Default::default(),
+                    run: *run,
+                    outcome,
+                },
                 SessionStoreRequest::MarkDispatch(TurnDispatchMark { input, .. })
                 | SessionStoreRequest::MarkQueuedDispatch(input) => SessionStoreResult::Dispatch {
                     input: input.clone(),
@@ -317,8 +319,12 @@ impl Mailbox {
                         setting: *setting,
                         save: match outcome {
                             EffectOutcome::Applied => SettingSave::Saved,
-                            EffectOutcome::Failed => SettingSave::NotSaved,
-                            EffectOutcome::Unknown => SettingSave::Unconfirmed,
+                            EffectOutcome::Failed => {
+                                SettingSave::NotSaved(SettingSaveRefusal::MissingRecord)
+                            }
+                            EffectOutcome::Unknown => {
+                                SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt)
+                            }
                         },
                     }
                 }
@@ -793,6 +799,7 @@ fn generated_orders_check_i1_i3_i7_and_i8(case: hegel::TestCase) {
         via: RestoreVia::Load,
     }));
     mailbox.deliver(OwnerEvent::Store(SessionStoreResult::RestoreSetup {
+        wanted: Default::default(),
         run: first,
         outcome: EffectOutcome::Applied,
     }));
@@ -837,8 +844,8 @@ fn generated_orders_check_i1_i3_i7_and_i8(case: hegel::TestCase) {
     }
     for save in [
         SettingSave::Saved,
-        SettingSave::NotSaved,
-        SettingSave::Unconfirmed,
+        SettingSave::NotSaved(SettingSaveRefusal::MissingRecord),
+        SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt),
     ] {
         let answer = OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
             setting: choice,

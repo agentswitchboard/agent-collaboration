@@ -53,16 +53,21 @@ impl OperationRead {
     async fn execute(
         self,
         client: &mut CollaborationClient,
+        json_output: bool,
     ) -> Result<serde_json::Value, ClientError> {
         let response = match self {
             Self::Show(request) => {
                 serde_json::to_value(client.show_provider_conversation_operation(request).await?)
             }
-            Self::Wait(request) => serde_json::to_value(
-                client
+            Self::Wait(request) => {
+                let result = client
                     .wait_for_provider_conversation_operation(request)
-                    .await?,
-            ),
+                    .await?;
+                if !json_output {
+                    crate::provider_conversation_commands::write_wait_warnings(&result)?;
+                }
+                serde_json::to_value(result)
+            }
             Self::Reconcile(request) => serde_json::to_value(
                 client
                     .reconcile_provider_conversation_operation(request)
@@ -111,7 +116,7 @@ pub(crate) fn run_conversation_operation_command(command: ConversationOperationC
                 );
             }
         };
-        let result = request.execute(&mut client).await;
+        let result = request.execute(&mut client, connection.json).await;
         match result {
             Ok(value) => {
                 crate::provider_conversation_commands::report_success(value, connection.json)

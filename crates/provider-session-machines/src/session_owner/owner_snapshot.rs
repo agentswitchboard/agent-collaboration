@@ -102,6 +102,7 @@ pub struct SessionSnapshot {
     pub setting_in_progress: bool,
     pub publication: PublicationStatus,
     pub history: HistoryAvailability,
+    pub not_restored: BTreeMap<ProviderSettingKind, super::UnrestoredChoice>,
     pub last_restore: Option<RestoreResult>,
     pub last_live_turn: Option<LastLiveTurn>,
     pub cancel_unconfirmed: Option<OwnerInput>,

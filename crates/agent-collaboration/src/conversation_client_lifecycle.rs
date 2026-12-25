@@ -249,6 +249,11 @@ async fn report_wait(
         .await;
     match result {
         Ok(result) => {
+            if !json_output
+                && crate::provider_conversation_commands::write_wait_warnings(&result).is_err()
+            {
+                return 3;
+            }
             let encoded = if json_output {
                 serde_json::to_string(&result)
             } else {

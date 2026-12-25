@@ -95,6 +95,7 @@ impl<P: AcpRequestPayloads> SessionOwnerPorts for FixturePorts<P> {
             }
             OwnerEffect::Store(request) => Ok(Some(OwnerEvent::Store(match request {
                 SessionStoreRequest::ReadRestoreSetup(run) => SessionStoreResult::RestoreSetup {
+                    wanted: Default::default(),
                     run,
                     outcome: EffectOutcome::Applied,
                 },

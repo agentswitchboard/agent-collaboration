@@ -48,6 +48,7 @@ impl ProviderConversationBackend for RecordingBackend {
             let target = request.target.clone();
             calls.lock().await.push(("providerInspect", json!(request)));
             Ok(ProviderSessionInspectResult {
+                not_restored: Vec::new(),
                 target,
                 state: collaboration_protocol::ProviderSessionState::Unloaded,
                 capabilities: session_event_model::CapabilityReport::default(),
@@ -156,6 +157,7 @@ fn settings_result(target: collaboration_protocol::SessionRef) -> ProviderSettin
     ProviderSettingsResult {
         target,
         effective_settings: collaboration_protocol::EffectiveProviderSettings {
+            not_restored: Vec::new(),
             requested_policy: collaboration_protocol::ProviderRequestedPolicy {
                 access: collaboration_protocol::RouterAccess::WorkspaceWrite,
             },

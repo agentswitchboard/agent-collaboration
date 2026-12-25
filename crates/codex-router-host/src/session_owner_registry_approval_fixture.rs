@@ -287,6 +287,7 @@ impl SessionOwnerPorts for BarrierClosePorts {
             )))),
             OwnerEffect::Store(SessionStoreRequest::ReadRestoreSetup(run)) => {
                 Ok(Some(OwnerEvent::Store(SessionStoreResult::RestoreSetup {
+                    wanted: Default::default(),
                     run,
                     outcome: EffectOutcome::Applied,
                 })))

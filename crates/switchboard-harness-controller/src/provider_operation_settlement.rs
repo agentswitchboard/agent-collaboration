@@ -76,6 +76,7 @@ pub(crate) fn effective_settings(
     requested_policy: ProviderRequestedPolicy,
 ) -> EffectiveProviderSettings {
     EffectiveProviderSettings {
+        not_restored: Vec::new(),
         requested_policy,
         mapping_status: ProviderSettingsMappingStatus::Unverified,
         authentication: ProviderAuthenticationState::Unverified,
@@ -110,6 +111,32 @@ test_visible! {
             provider_session_machines::ProviderSettingKind::Fast => ProviderSettingName::Fast,
         }
     }
+}
+
+pub(crate) fn unrestored_settings(
+    choices: &std::collections::BTreeMap<
+        provider_session_machines::ProviderSettingKind,
+        provider_session_machines::session_owner::UnrestoredChoice,
+    >,
+) -> Vec<collaboration_protocol::ProviderSettingNotRestored> {
+    use collaboration_protocol::{ProviderRestoreReason, ProviderSettingNotRestored};
+    use provider_session_machines::session_owner::ObservationCause;
+    choices
+        .iter()
+        .map(|(&kind, choice)| ProviderSettingNotRestored {
+            setting: provider_setting_name(kind),
+            wanted: choice.wanted.0.clone(),
+            reason: match choice.cause {
+                ObservationCause::NotOffered => ProviderRestoreReason::NotOffered,
+                ObservationCause::Refused => ProviderRestoreReason::Refused,
+                ObservationCause::ReportedOther => ProviderRestoreReason::ReportedOther,
+                ObservationCause::Unconfirmed => ProviderRestoreReason::Unconfirmed,
+                ObservationCause::NoAnswer => ProviderRestoreReason::NoAnswer,
+                ObservationCause::NotInSafeModes => ProviderRestoreReason::NotInSafeModes,
+                ObservationCause::FellBack => ProviderRestoreReason::AgentFellBack,
+            },
+        })
+        .collect()
 }
 
 pub(crate) fn provider_applied_setting(

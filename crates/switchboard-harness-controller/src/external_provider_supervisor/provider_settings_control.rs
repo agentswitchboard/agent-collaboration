@@ -61,14 +61,37 @@ impl From<ProviderSettingsFailure> for SettingControlFailure {
     }
 }
 
-fn save_failure_message(save: SettingSave) -> Option<&'static str> {
+fn save_failure_message(save: SettingSave) -> Option<String> {
+    use provider_session_machines::session_owner::{SettingSavePending, SettingSaveRefusal};
     match save {
         SettingSave::Saved | SettingSave::NothingToSave => None,
-        SettingSave::NotSaved => Some(
-            "the agent applied the setting, but the Router could not save it; the earlier value may return when the session is loaded again",
+        SettingSave::NotSaved(reason) => {
+            let reason = match reason {
+                SettingSaveRefusal::MissingRecord => "this Mac has no saved record of the session",
+                SettingSaveRefusal::DamagedRecord => "the saved record of the session is damaged",
+                SettingSaveRefusal::ChangedRecord => "the saved record changed at the same time",
+                SettingSaveRefusal::OfferRefused => "the Router is stopping or this session was taken over",
+                SettingSaveRefusal::EarlierOutcomeUnknown => "an earlier step of this session has no known result",
+            };
+            Some(format!(
+                "the agent applied the setting, but it cannot be saved: {reason}. The earlier value returns at the next load"
+            ))
+        }
+        SettingSave::Unconfirmed(SettingSavePending::Database) => Some(
+            concat!(
+                "the agent applied the setting, but this Mac's session database did not accept the save. ",
+                "The Router keeps the choice and saves it before this session is used again. ",
+                "You do not need to repeat it. ",
+                "If the Router is killed before that, the earlier value returns at the next load"
+            ).into(),
         ),
-        SettingSave::Unconfirmed => Some(
-            "the agent applied the setting, but the Router could not confirm that it was saved; the earlier value may return when the session is loaded again",
+        SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt) => Some(
+            concat!(
+                "the agent applied the setting, and the save is not finished yet. ",
+                "The Router goes on with it. ",
+                "You do not need to repeat it. ",
+                "If the Router is killed before that, the earlier value returns at the next load"
+            ).into(),
         ),
     }
 }
@@ -277,7 +300,7 @@ pub(crate) async fn apply(
                 let mut message = message.to_owned();
                 if let Some(warning) = save_failure_message(save) {
                     message.push_str(". ");
-                    message.push_str(warning);
+                    message.push_str(&warning);
                 }
                 return Err(ProviderSettingsFailure {
                     kind,
@@ -342,7 +365,7 @@ pub(crate) async fn apply(
             target: Some(request.target),
             setting: Some(request.setting),
             value: Some(request.value),
-            message: message.to_owned(),
+            message,
             advertised: Vec::new(),
         }
         .into());

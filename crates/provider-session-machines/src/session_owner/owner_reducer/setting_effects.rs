@@ -6,7 +6,8 @@ use crate::session_owner::{
     ObservationCause, ObservedSetting, OwnerEffect, OwnerSetting, QueuedSetting, RemoteEffect,
     RevokeReason, RunAttempt, SessionDeadline, SessionOwnerEffect, SessionOwnerRefusal,
     SessionOwnerReply, SessionPublication, SessionStoreRequest, SettingEffectInProgress,
-    SettingEvidence, SettingObservation, SettingOrigin, SettingReadback, SettingSave, SettingWait,
+    SettingEvidence, SettingObservation, SettingOrigin, SettingReadback, SettingSave,
+    SettingSavePending, SettingWait,
 };
 use crate::session_setting_machine::{
     SessionSettingEvent, SettingApplication, SettingValueId, UnresolvedCause,
@@ -304,6 +305,9 @@ impl OwnerTransition {
                         cause: None,
                     },
                 );
+                if confirmed {
+                    self.next.ports.not_restored.remove(&setting.kind);
+                }
                 if confirmed && let Some(requested) = mode_request {
                     self.next.ports.router_auto_requested = requested;
                 }
@@ -558,7 +562,7 @@ impl OwnerTransition {
             SettingSave::Saved => {
                 unsaved.remove(&kind);
             }
-            SettingSave::NotSaved | SettingSave::Unconfirmed => {
+            SettingSave::NotSaved(_) | SettingSave::Unconfirmed(_) => {
                 unsaved.insert(kind);
             }
             SettingSave::NothingToSave => return,
@@ -603,7 +607,10 @@ impl OwnerTransition {
         match wait {
             SettingWait::Enqueue => Err(OwnerRejection::IgnoredLate),
             SettingWait::Wire => self.setting_on_wire(setting, SettingObservation::Unknown, None),
-            SettingWait::Store => self.setting_recorded(setting, SettingSave::Unconfirmed),
+            SettingWait::Store => self.setting_recorded(
+                setting,
+                SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt),
+            ),
         }
     }
 
@@ -626,8 +633,14 @@ impl OwnerTransition {
                     (RemoteEffect::Unknown, SettingSave::NothingToSave)
                 }
                 SettingWait::Store => {
-                    self.remember_setting_save(setting.kind, SettingSave::Unconfirmed);
-                    (RemoteEffect::Applied, SettingSave::Unconfirmed)
+                    self.remember_setting_save(
+                        setting.kind,
+                        SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt),
+                    );
+                    (
+                        RemoteEffect::Applied,
+                        SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt),
+                    )
                 }
             };
             self.reply_setting(setting, remote, save);
@@ -686,6 +699,9 @@ impl OwnerTransition {
     }
 
     fn apply_setting(&mut self, setting: OwnerSetting, event: SessionSettingEvent) -> OwnerResult {
+        if matches!(event, SessionSettingEvent::Applied { .. }) {
+            self.next.ports.not_restored.remove(&setting.kind);
+        }
         self.cell_move(SessionCellEvent::Setting {
             kind: setting.kind,
             event,
