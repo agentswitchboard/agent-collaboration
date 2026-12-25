@@ -214,6 +214,11 @@ impl OwnerTransition {
             kind: ProviderSettingKind::Fast,
         });
         match mode {
+            RestoredMode::Kept { current, reason } => {
+                self.next.ports.mode_reason = reason;
+                self.record_restore_mode(current, None);
+                self.after_restore_mode(run, via, true)
+            }
             RestoredMode::Observed => self.after_restore_mode(run, via, true),
             RestoredMode::NotInSafeModes { current } => {
                 self.record_restore_mode(current, Some(ObservationCause::NotInSafeModes));
@@ -388,7 +393,7 @@ impl OwnerTransition {
             via,
         }));
         let replay = self.next.ports.replay_completeness.take();
-        let wanted = std::mem::take(&mut self.next.ports.restore_wanted);
+        let wanted = self.next.ports.restore_wanted.clone();
         self.next.ports.not_restored = wanted
             .into_iter()
             .filter_map(|(kind, wanted)| {
@@ -400,6 +405,7 @@ impl OwnerTransition {
             })
             .collect();
         self.settle_restore(RestoreResult {
+            mode_reason: self.next.ports.mode_reason,
             not_restored: self.next.ports.not_restored.clone(),
             attempt: run,
             phase: RestorePhase::Attempted,
@@ -571,6 +577,7 @@ impl OwnerTransition {
     ) {
         self.next.ports.restore_wanted.clear();
         self.settle_restore(RestoreResult {
+            mode_reason: self.next.ports.mode_reason,
             not_restored: Default::default(),
             attempt: run,
             phase: if stage == RestoreFailureStage::Setup || failure == RestoreFailure::NotEnqueued

@@ -96,6 +96,7 @@ struct RegistryEntries {
 }
 
 pub struct SessionOwnerRegistry {
+    choices: crate::session_store_lane::UnsavedChoiceBook,
     entries: Mutex<RegistryEntries>,
     binding: Arc<std::sync::OnceLock<Arc<BindingUncertainty>>>,
     approval_bindings: Arc<std::sync::OnceLock<Arc<dyn SessionApprovalHookPort>>>,
@@ -104,8 +105,18 @@ pub struct SessionOwnerRegistry {
 }
 
 impl SessionOwnerRegistry {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(store: Arc<dyn SessionStore>, clock: Arc<dyn RuntimeClock>) -> Self {
+        Self::with_choices(store, clock, Default::default())
+    }
+
+    pub(crate) fn with_choices(
+        store: Arc<dyn SessionStore>,
+        clock: Arc<dyn RuntimeClock>,
+        choices: crate::session_store_lane::UnsavedChoiceBook,
+    ) -> Self {
         Self {
+            choices,
             entries: Mutex::default(),
             binding: Arc::default(),
             approval_bindings: Arc::default(),
@@ -409,6 +420,7 @@ impl SessionOwnerRegistry {
             Arc::clone(&self.store),
             Arc::clone(&self.clock),
             Arc::clone(&self.binding),
+            self.choices.clone(),
         )
     }
 }

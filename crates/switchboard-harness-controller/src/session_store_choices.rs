@@ -1,188 +1,250 @@
-//! Pending choices belong to the FIFO writer, across owner handovers.
+//! One choice history shared by every worker that can open the same session.
 use super::{
-    LaneRequest, SessionStoreError, SessionStoreGuard, SessionStoreLaneWriter,
-    SessionStoreSettlement, SessionStoreWrite,
+    LaneRequest, SessionStoreError, SessionStoreGuard, SessionStoreSettlement, SessionStoreWrite,
 };
 use collaboration_protocol::SessionRef;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, MutexGuard},
+};
 use switchboard_session_store_contracts::{ConfirmedSessionChoice, ProviderSessionResumeInputs};
+use tokio_util::sync::CancellationToken;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[path = "session_choice_shutdown.rs"]
+mod shutdown;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ChoiceKind {
     Model,
     Effort,
     Mode,
 }
 
-struct PendingChoice {
-    value: String,
+impl ChoiceKind {
+    const ORDER: [Self; 3] = [Self::Model, Self::Effort, Self::Mode];
+    fn name(self) -> &'static str {
+        match self {
+            Self::Model => "model",
+            Self::Effort => "effort",
+            Self::Mode => "mode",
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Progress {
+    Pending(String),
+    Saved(String),
+    Refused(SessionStoreError),
+}
+
+#[derive(Clone)]
+struct Choice {
+    number: u128,
     offered_at_ms: i64,
+    progress: Progress,
 }
 
 #[derive(Default)]
-pub(super) struct UnsavedChoices {
-    model: Option<PendingChoice>,
-    effort: Option<PendingChoice>,
-    mode: Option<PendingChoice>,
+struct History {
+    next_number: u128,
+    sessions: BTreeMap<SessionRef, BTreeMap<ChoiceKind, Choice>>,
 }
 
-impl UnsavedChoices {
-    fn slot(&mut self, kind: ChoiceKind) -> &mut Option<PendingChoice> {
-        match kind {
-            ChoiceKind::Model => &mut self.model,
-            ChoiceKind::Effort => &mut self.effort,
-            ChoiceKind::Mode => &mut self.mode,
-        }
+#[derive(Clone, Default)]
+pub struct UnsavedChoiceBook(Arc<Mutex<History>>);
+
+#[derive(Clone, Copy)]
+pub(super) struct ChoiceOffer {
+    kind: ChoiceKind,
+    number: u128,
+}
+
+impl UnsavedChoiceBook {
+    fn history(&self) -> MutexGuard<'_, History> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(super) fn overlay(&self, resume: &mut ProviderSessionResumeInputs) {
-        if let Some(mode) = &self.mode {
-            resume.requested_mode = Some(mode.value.clone());
-        }
-        if let Some(model) = &self.model {
-            resume.requested_model = Some(model.value.clone());
-            resume.requested_effort = None;
-        }
-        if let Some(effort) = &self.effort {
-            resume.requested_effort = Some(effort.value.clone());
-        }
-    }
-
-    async fn save(
-        &mut self,
-        store: &mut dyn SessionStoreGuard,
+    // Register only after admission. A replacement can then see a choice even
+    // if the original worker has not reached its queue entry yet.
+    pub(super) fn offer(
+        &self,
         target: &SessionRef,
-        kind: ChoiceKind,
-        choice: PendingChoice,
-    ) -> Result<SessionStoreSettlement, SessionStoreError> {
-        let at = choice.offered_at_ms;
-        let result = match kind {
-            ChoiceKind::Mode => store
-                .record_session_mode(target, &choice.value, at)
-                .await
-                .map(|()| SessionStoreSettlement::ModeSaved),
-            ChoiceKind::Model => store
-                .record_session_choice(
-                    target,
-                    ConfirmedSessionChoice::Model(choice.value.clone()),
-                    at,
-                )
-                .await
-                .map(|()| SessionStoreSettlement::ChoiceSaved),
-            // A later model write clears effort, even if its first attempt committed.
-            ChoiceKind::Effort if self.model.is_some() => {
-                Err(SessionStoreError::CommitOutcomeUnknown)
+        request: &LaneRequest,
+        offered_at_ms: i64,
+    ) -> Option<ChoiceOffer> {
+        let LaneRequest::Write(write) = request else {
+            return None;
+        };
+        let (kind, value) = match write {
+            SessionStoreWrite::SaveMode(value) => (ChoiceKind::Mode, value),
+            SessionStoreWrite::SaveChoice(ConfirmedSessionChoice::Model(value)) => {
+                (ChoiceKind::Model, value)
             }
-            ChoiceKind::Effort => store
-                .record_session_choice(
-                    target,
-                    ConfirmedSessionChoice::Effort(choice.value.clone()),
-                    at,
-                )
-                .await
-                .map(|()| SessionStoreSettlement::ChoiceSaved),
+            SessionStoreWrite::SaveChoice(ConfirmedSessionChoice::Effort(value)) => {
+                (ChoiceKind::Effort, value)
+            }
+            _ => return None,
         };
-        if matches!(result, Err(SessionStoreError::CommitOutcomeUnknown)) {
-            *self.slot(kind) = Some(choice);
+        let mut history = self.history();
+        history.next_number += 1;
+        let number = history.next_number;
+        let choices = history.sessions.entry(target.clone()).or_default();
+        if kind == ChoiceKind::Model {
+            choices.remove(&ChoiceKind::Effort);
         }
-        result
-    }
-
-    pub(super) async fn save_mode(
-        &mut self,
-        store: &mut dyn SessionStoreGuard,
-        target: &SessionRef,
-        value: String,
-        offered_at_ms: i64,
-    ) -> Result<SessionStoreSettlement, SessionStoreError> {
-        self.save(
-            store,
-            target,
-            ChoiceKind::Mode,
-            PendingChoice {
-                value,
-                offered_at_ms,
-            },
-        )
-        .await
-    }
-
-    pub(super) async fn save_choice(
-        &mut self,
-        store: &mut dyn SessionStoreGuard,
-        target: &SessionRef,
-        choice: ConfirmedSessionChoice,
-        offered_at_ms: i64,
-    ) -> Result<SessionStoreSettlement, SessionStoreError> {
-        let (kind, value) = match choice {
-            ConfirmedSessionChoice::Model(value) => (ChoiceKind::Model, value),
-            ConfirmedSessionChoice::Effort(value) => (ChoiceKind::Effort, value),
-        };
-        self.save(
-            store,
-            target,
+        choices.insert(
             kind,
-            PendingChoice {
-                value,
+            Choice {
+                number,
                 offered_at_ms,
+                progress: Progress::Pending(value.clone()),
             },
-        )
-        .await
+        );
+        Some(ChoiceOffer { kind, number })
     }
-}
 
-impl SessionStoreLaneWriter {
-    pub(super) async fn retry_before(&mut self, request: &LaneRequest) {
-        let pending = &mut self.unsaved_choices;
-        match request {
-            LaneRequest::Write(SessionStoreWrite::SaveChoice(ConfirmedSessionChoice::Model(_))) => {
-                pending.model = None;
-                pending.effort = None;
+    pub(super) fn receipt(
+        &self,
+        target: &SessionRef,
+        offer: ChoiceOffer,
+    ) -> Result<SessionStoreSettlement, SessionStoreError> {
+        let history = self.history();
+        let choices = history
+            .sessions
+            .get(target)
+            .ok_or(SessionStoreError::CommitOutcomeUnknown)?;
+        let latest = choices.get(&offer.kind).or_else(|| {
+            if offer.kind == ChoiceKind::Effort {
+                choices.get(&ChoiceKind::Model)
+            } else {
+                None
             }
-            LaneRequest::Write(SessionStoreWrite::SaveChoice(ConfirmedSessionChoice::Effort(
-                _,
-            ))) => pending.effort = None,
-            LaneRequest::Write(SessionStoreWrite::SaveMode(_)) => pending.mode = None,
-            _ => {}
+        });
+        match latest.map(|choice| &choice.progress) {
+            Some(Progress::Saved(_)) if offer.kind == ChoiceKind::Mode => {
+                Ok(SessionStoreSettlement::ModeSaved)
+            }
+            Some(Progress::Saved(_)) => Ok(SessionStoreSettlement::ChoiceSaved),
+            Some(Progress::Refused(error)) => Err(*error),
+            Some(Progress::Pending(_)) | None => Err(SessionStoreError::CommitOutcomeUnknown),
         }
-        self.retry_choices(false).await;
     }
 
-    pub(super) async fn retry_choices(&mut self, closing: bool) {
-        let pending = &mut self.unsaved_choices;
-        if pending.model.is_none() && pending.effort.is_none() && pending.mode.is_none() {
+    pub(super) fn overlay(
+        &self,
+        target: &SessionRef,
+        resume: &mut ProviderSessionResumeInputs,
+        activation: bool,
+    ) {
+        let history = self.history();
+        let Some(choices) = history.sessions.get(target) else {
             return;
+        };
+        for (kind, choice) in choices {
+            let value = match &choice.progress {
+                Progress::Pending(value) => value,
+                Progress::Saved(value) if activation => value,
+                Progress::Saved(_) | Progress::Refused(_) => continue,
+            };
+            match kind {
+                ChoiceKind::Model => {
+                    resume.requested_model = Some(value.clone());
+                    resume.requested_effort = None;
+                }
+                ChoiceKind::Effort => resume.requested_effort = Some(value.clone()),
+                ChoiceKind::Mode => resume.requested_mode = Some(value.clone()),
+            }
         }
-        let mut store = self.store.lock().await;
-        for (kind, setting) in [
-            (ChoiceKind::Model, "model"),
-            (ChoiceKind::Effort, "effort"),
-            (ChoiceKind::Mode, "mode"),
-        ] {
-            let Some(choice) = pending.slot(kind).take() else {
+    }
+
+    fn pending(&self, target: &SessionRef, kind: ChoiceKind) -> Option<Choice> {
+        let history = self.history();
+        let choices = history.sessions.get(target)?;
+        if kind == ChoiceKind::Effort
+            && choices
+                .get(&ChoiceKind::Model)
+                .is_some_and(|choice| matches!(choice.progress, Progress::Pending(_)))
+        {
+            return None;
+        }
+        choices
+            .get(&kind)
+            .filter(|choice| matches!(choice.progress, Progress::Pending(_)))
+            .cloned()
+    }
+
+    // The caller keeps the store guard for the entire pass. Never hold the
+    // synchronous book lock over SQLite or replace an intervening newer offer.
+    pub(super) async fn retry(
+        &self,
+        store: &mut dyn SessionStoreGuard,
+        target: &SessionRef,
+        own: Option<ChoiceOffer>,
+        stop_now: Option<&CancellationToken>,
+    ) {
+        for kind in ChoiceKind::ORDER {
+            if stop_now.is_some_and(CancellationToken::is_cancelled) {
+                break;
+            }
+            let Some(Choice {
+                number,
+                offered_at_ms: at,
+                progress: Progress::Pending(value),
+            }) = self.pending(target, kind)
+            else {
                 continue;
             };
-            if let Err(error) = pending
-                .save(store.as_mut(), &self.target, kind, choice)
-                .await
-            {
-                if error != SessionStoreError::CommitOutcomeUnknown {
-                    tracing::warn!(
-                        name: "session_choice_retry_refused",
-                        session_id = %String::from(self.target.session_id.clone()),
-                        setting,
-                        store_error = ?error,
-                        "session choice retry refused"
-                    );
-                } else if closing {
-                    tracing::warn!(
-                        name: "session_choice_pending_at_close",
-                        session_id = %String::from(self.target.session_id.clone()),
-                        setting,
-                        store_error = ?error,
-                        "session choice still pending at lane close"
-                    );
+            let result = match kind {
+                ChoiceKind::Mode => store.record_session_mode(target, &value, at).await,
+                ChoiceKind::Model => {
+                    store
+                        .record_session_choice(
+                            target,
+                            ConfirmedSessionChoice::Model(value.clone()),
+                            at,
+                        )
+                        .await
                 }
+                ChoiceKind::Effort => {
+                    store
+                        .record_session_choice(
+                            target,
+                            ConfirmedSessionChoice::Effort(value.clone()),
+                            at,
+                        )
+                        .await
+                }
+            };
+            let progress = match result {
+                Ok(()) => Progress::Saved(value),
+                Err(SessionStoreError::CommitOutcomeUnknown) => continue,
+                Err(error) => {
+                    if own.is_none_or(|offer| offer.number != number) {
+                        tracing::warn!(name: "session_choice_retry_refused", session_id = %String::from(target.session_id.clone()), setting = kind.name(), store_error = ?error, "session choice retry refused");
+                    }
+                    Progress::Refused(error)
+                }
+            };
+            if let Some(current) = self
+                .history()
+                .sessions
+                .get_mut(target)
+                .and_then(|choices| choices.get_mut(&kind))
+                && current.number == number
+            {
+                current.progress = progress;
             }
         }
+    }
+
+    pub(super) fn has_pending(&self, target: &SessionRef) -> bool {
+        self.history().sessions.get(target).is_some_and(|choices| {
+            choices
+                .values()
+                .any(|choice| matches!(choice.progress, Progress::Pending(_)))
+        })
     }
 }

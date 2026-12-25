@@ -37,7 +37,7 @@ test_visible! {
         .await
         {
             Ok(result) => Ok(result),
-            Err(SettingControlFailure::Provider(error)) => Err(*error),
+            Err(SettingControlFailure::Provider(error) | SettingControlFailure::AppliedNotSaved(error)) => Err(*error),
             Err(
                 SettingControlFailure::ContextChanged(target)
                 | SettingControlFailure::Unresolved(target),
@@ -51,6 +51,7 @@ test_visible! {
 }
 
 pub(crate) enum SettingControlFailure {
+    AppliedNotSaved(Box<ProviderSettingsFailure>),
     Provider(Box<ProviderSettingsFailure>),
     ContextChanged(SessionRef),
     Unresolved(SessionRef),
@@ -275,8 +276,10 @@ pub(crate) async fn apply(
         })?;
     let (remote, save) = match applied.reply {
         SessionOwnerReply::SettingKept { .. } => {
-            let observed = snapshot_settings(&owner.snapshots().borrow());
-            return Ok(result(request.target, record, observed));
+            let snapshot=owner.snapshots().borrow().clone();
+            let mut answer=result(request.target,record,snapshot_settings(&snapshot));
+            answer.effective_settings.mode_reason=snapshot.mode_reason.map(crate::provider_operation_settlement::provider_mode_reason);
+            return Ok(answer);
         }
         SessionOwnerReply::SettingFinished { remote, save, .. } => (remote, save),
         SessionOwnerReply::ModelFastFinished { fast, save, .. } => {
@@ -359,16 +362,17 @@ pub(crate) async fn apply(
         RemoteEffect::Applied => {}
     }
     if let Some(message) = save_failure_message(save) {
-        return Err(ProviderSettingsFailure {
-            kind: ProviderSettingsFailureKind::Unavailable,
-            stage: Some(collaboration_protocol::ConversationOperationFailureStage::Settlement),
-            target: Some(request.target),
-            setting: Some(request.setting),
-            value: Some(request.value),
-            message,
-            advertised: Vec::new(),
-        }
-        .into());
+        return Err(SettingControlFailure::AppliedNotSaved(Box::new(
+            ProviderSettingsFailure {
+                kind: ProviderSettingsFailureKind::Unavailable,
+                stage: Some(collaboration_protocol::ConversationOperationFailureStage::Settlement),
+                target: Some(request.target),
+                setting: Some(request.setting),
+                value: Some(request.value),
+                message,
+                advertised: Vec::new(),
+            },
+        )));
     }
     let snapshot = owner.snapshots().borrow().clone();
     if let Some(expected) = snapshot.projection.settings.as_ref()
@@ -586,6 +590,9 @@ impl ExternalProviderSupervisor {
         .await
         .map(|_| ())
         .map_err(|error| match error {
+            SettingControlFailure::AppliedNotSaved(error) => CommandFailure::AppliedNotSaved {
+                message: error.message,
+            },
             SettingControlFailure::ContextChanged(_) => CommandFailure::SettingsContextChanged,
             SettingControlFailure::Unresolved(_) => CommandFailure::SettingsUnresolved,
             SettingControlFailure::Provider(error) => match error.kind {

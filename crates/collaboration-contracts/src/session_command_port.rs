@@ -138,6 +138,8 @@ pub enum CommandFailure {
     NoActiveTurn,
     #[error("expected active turn id `{expected}` but found `{actual}`")]
     SteerTurnMismatch { expected: String, actual: String },
+    #[error("{message}")]
+    AppliedNotSaved { message: String },
     #[error("session settings are unresolved")]
     SettingsUnresolved,
     #[error("setting context changed")]

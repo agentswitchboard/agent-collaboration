@@ -14,14 +14,12 @@ use serde_json::Value;
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
-// Keep the public completed-result shape stable; future stop values add one
-// string payload but do not justify boxing every existing settlement caller.
 pub enum ConversationOperationResult {
     Completed {
         target: SessionRef,
         #[serde(skip_serializing_if = "Option::is_none")]
         operation_id: Option<OperationId>,
-        settlement: ConversationSettlement,
+        settlement: Box<ConversationSettlement>,
     },
     Pending {
         operation_id: OperationId,

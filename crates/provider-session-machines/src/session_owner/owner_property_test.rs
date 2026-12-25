@@ -786,6 +786,9 @@ fn queued_mark_busy_keeps_the_exact_head_and_acknowledgement(case: hegel::TestCa
 
 #[hegel::test]
 fn generated_orders_check_i1_i3_i7_and_i8(case: hegel::TestCase) {
+    for deadline in [false, true] {
+        turn_starts_during_model_save(deadline);
+    }
     let mut mailbox = Mailbox::new();
     let first = RunAttempt {
         generation: SessionGeneration::from_number(1),
@@ -946,4 +949,47 @@ fn generated_orders_check_i1_i3_i7_and_i8(case: hegel::TestCase) {
             "an old timeout cannot retire healthy stable state"
         );
     }
+}
+
+fn turn_starts_during_model_save(deadline: bool) {
+    let mut state = fresh();
+    command(
+        &mut state,
+        SessionOwnerCommand::SeedKeepFastOff {
+            attempt: SettingApplication(uuid(10)),
+        },
+    );
+    let setting = super::super::setting_hold_recovery_test::apply_confirmed_model(&mut state, true);
+    apply(
+        &mut state,
+        OwnerEvent::ObservedActivity {
+            run: setting.change.generation,
+            activity: ObservedRunActivity::Running,
+        },
+    );
+    let (event, save) = if deadline {
+        (
+            OwnerEvent::Deadline(OwnerDeadline::SettingStore(setting)),
+            SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt),
+        )
+    } else {
+        (
+            OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
+                setting,
+                save: SettingSave::Saved,
+            }),
+            SettingSave::Saved,
+        )
+    };
+    let effects = apply(&mut state, event);
+    assert!(
+        effects.contains(&OwnerEffect::Reply(SessionOwnerReply::ModelFastFinished {
+            setting,
+            fast: ModelFastOutcome::Unconfirmed,
+            save
+        }))
+    );
+    assert!(!state.snapshot().setting_in_progress);
+    assert!(state.snapshot().keep_fast_off);
+    assert!(state.ports.model_fast_after.is_none());
 }

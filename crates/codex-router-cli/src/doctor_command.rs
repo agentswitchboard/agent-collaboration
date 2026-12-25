@@ -333,7 +333,15 @@ fn inspect_settings(router_root: &Path) -> (SettingsDoctorReport, ProviderConfig
         )
     } else {
         match load_settings_entries(router_root) {
-            Ok(entries) => (SettingsStatus::Valid, entries),
+            Ok(entries) => {
+                let status = match entries.custom_error() {
+                    None => SettingsStatus::Valid,
+                    Some(reason) => SettingsStatus::Invalid {
+                        message: reason.to_string(),
+                    },
+                };
+                (status, entries)
+            }
             Err(message) => (
                 SettingsStatus::Invalid { message },
                 ProviderConfigurationEntries::default(),
@@ -351,7 +359,9 @@ fn inspect_settings(router_root: &Path) -> (SettingsDoctorReport, ProviderConfig
 }
 
 fn load_settings_entries(router_root: &Path) -> Result<ProviderConfigurationEntries, String> {
-    let entries = read_provider_settings(router_root).map_err(|error| error.to_string())?;
+    let entries = read_provider_settings(router_root).map_err(|error| {
+        format!("{error}. no custom agent can be read until the providers section is repaired")
+    })?;
     resolve_host_ports(router_root, false, HostPortOverrides::default())
         .map_err(|error| error.to_string())?;
     Ok(entries)

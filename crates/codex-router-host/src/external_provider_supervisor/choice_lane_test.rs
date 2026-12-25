@@ -2,6 +2,7 @@
 use super::*;
 use crate::session_store_lane::{
     SessionStoreLane, SessionStoreSettlement, SessionStoreWaitError, SessionStoreWrite,
+    UnsavedChoiceBook,
 };
 use hegel::generators as gs;
 use provider_session_machines::session_owner::OwnerIncarnation;
@@ -25,6 +26,7 @@ const FAIL_MODEL_AND_MODE: &str =
     ON provider_session_records BEGIN SELECT RAISE(ABORT,'choice write failed'); END";
 
 struct Lane {
+    book: UnsavedChoiceBook,
     fixture: StoreFixture<ManualClock>,
     target: SessionRef,
     db: sqlx::SqliteConnection,
@@ -45,7 +47,9 @@ impl Lane {
         .await
         .unwrap();
         let owner = OwnerIncarnation(uuid::Uuid::now_v7());
-        let (lane, runner) = SessionStoreLane::new(
+        let book = UnsavedChoiceBook::default();
+        let (lane, runner) = SessionStoreLane::with_choices(
+            book.clone(),
             owner,
             target.clone(),
             Arc::new(SharedSessionStore::new(fixture.store.clone())),
@@ -54,6 +58,7 @@ impl Lane {
         let stop = CancellationToken::new();
         let task = tokio::spawn(runner.run(stop.clone()));
         Self {
+            book,
             fixture,
             target,
             db,
@@ -62,6 +67,21 @@ impl Lane {
             stop,
             task,
         }
+    }
+
+    fn other_door(
+        &self,
+    ) -> (
+        SessionStoreLane,
+        crate::session_store_lane::SessionStoreLaneTask,
+    ) {
+        SessionStoreLane::with_choices(
+            self.book.clone(),
+            self.owner,
+            self.target.clone(),
+            Arc::new(SharedSessionStore::new(self.fixture.store.clone())),
+            self.fixture.clock.clone(),
+        )
     }
 
     async fn fault(&mut self, trigger: &'static str) {
@@ -250,7 +270,14 @@ async fn closing_saves_the_latest_mode_without_another_entry() {
     }
     lane.recover().await;
     let target = lane.target.clone();
+    let book = lane.book.clone();
     let fixture = lane.close().await;
+    book.finish_saves(
+        &SharedSessionStore::new(fixture.store.clone()),
+        fixture.clock.as_ref(),
+        &CancellationToken::new(),
+    )
+    .await;
     let saved = fixture
         .store
         .lock()
@@ -351,7 +378,11 @@ async fn run_choice_history(steps: Vec<(bool, u8)>) {
         requested_mode: Some("original".into()),
         ..Default::default()
     };
+    let (other, runner) = lane.other_door();
+    let other_task = tokio::spawn(runner.run(lane.stop.clone()));
+    let mut other = other;
     for (index, (failed, action)) in steps.into_iter().enumerate() {
+        std::mem::swap(&mut other, &mut lane.lane);
         let value = format!("choice-{index}");
         if failed {
             lane.fault(FAIL_ALL).await;
@@ -389,5 +420,187 @@ async fn run_choice_history(steps: Vec<(bool, u8)>) {
     }
     assert_eq!(lane.read().await.unwrap().resume, expected);
     assert_eq!(lane.stored().await, expected);
+    lane.close().await;
+    other_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_replacement_sees_pending_choices_and_older_work_cannot_erase_its_effort() {
+    for queued in [true, false] {
+        let mut lane = Lane::open().await;
+        let (old, runner) = lane.other_door();
+        let stop = CancellationToken::new();
+        let ticket = old
+            .offer(
+                lane.owner,
+                SessionStoreWrite::SaveChoice(Model(NEON.into())),
+            )
+            .unwrap();
+        let task;
+        if !queued {
+            lane.fault(FAIL_MODEL).await;
+            task = tokio::spawn(runner.run(stop.clone()));
+            assert!(matches!(
+                ticket.settlement().await,
+                Err(SessionStoreWaitError::Store(
+                    SessionStoreError::CommitOutcomeUnknown
+                ))
+            ));
+            assert_eq!(
+                lane.read().await.unwrap().resume.requested_model.as_deref(),
+                Some(NEON)
+            );
+            lane.recover().await;
+            lane.save(SessionStoreWrite::SaveChoice(Model(OTHER.into())), false)
+                .await;
+            lane.save(SessionStoreWrite::SaveChoice(Effort("high".into())), false)
+                .await;
+        } else {
+            lane.save(SessionStoreWrite::SaveChoice(Model(OTHER.into())), false)
+                .await;
+            lane.save(SessionStoreWrite::SaveChoice(Effort("high".into())), false)
+                .await;
+            task = tokio::spawn(runner.run(stop.clone()));
+            assert!(matches!(
+                ticket.settlement().await,
+                Ok(SessionStoreSettlement::ChoiceSaved)
+            ));
+        }
+        stop.cancel();
+        task.await.unwrap();
+        let saved = lane.stored().await;
+        assert_eq!(saved.requested_model.as_deref(), Some(OTHER));
+        assert_eq!(saved.requested_effort.as_deref(), Some("high"));
+        lane.close().await;
+    }
+}
+
+#[derive(Clone, Default)]
+struct StopWarnings(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for StopWarnings {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if event.metadata().target() == "session_access"
+            && *event.metadata().level() == tracing::Level::WARN
+        {
+            let mut line = String::new();
+            event.record(
+                &mut |key: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    use std::fmt::Write as _;
+                    write!(line, "{}={value:?} ", key.name()).unwrap();
+                },
+            );
+            self.0.lock().unwrap().push(line);
+        }
+    }
+}
+
+impl StopWarnings {
+    fn capture(&self) -> tracing::subscriber::DefaultGuard {
+        use tracing_subscriber::prelude::*;
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(self.clone()))
+    }
+
+    fn assert_lost(&self, kind: &str) {
+        let lines = self.0.lock().unwrap();
+        let lost: Vec<_> = lines
+            .iter()
+            .filter(|line| line.contains("second stop"))
+            .collect();
+        assert_eq!(lost.len(), 1, "{lines:?}");
+        assert!(
+            lost[0].contains("choices") && lost[0].contains(kind),
+            "{lines:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn host_stop_retries_on_the_injected_clock_and_a_second_stop_interrupts_the_pause() {
+    use router_clock::RuntimeClock as _;
+    for abandon in [false, true] {
+        let warnings = StopWarnings::default();
+        let _capture = warnings.capture();
+        let mut lane = Lane::open().await;
+        lane.fault(FAIL_MODE).await;
+        lane.save(SessionStoreWrite::SaveMode("plan".into()), true)
+            .await;
+        let stop = CancellationToken::new();
+        let clock = lane.fixture.clock.clone();
+        let book = lane.book.clone();
+        let store = SharedSessionStore::new(lane.fixture.store.clone());
+        let deadline = clock.monotonic_now().after(Duration::from_secs(1));
+        let finish = book.finish_saves(&store, clock.as_ref(), &stop);
+        tokio::pin!(finish);
+        tokio::select! {
+            ()=clock.not_due_check_now(deadline)=>{},
+            ()=&mut finish=>panic!("stop left before the first retry"),
+        }
+        if abandon {
+            clock.advance(Duration::from_secs(10)).unwrap();
+            let retry = clock.monotonic_now().after(Duration::from_secs(2));
+            tokio::select! {
+                ()=clock.not_due_check_now(retry)=>{},
+                ()=&mut finish=>panic!("stop did not keep retrying"),
+            }
+            assert!(
+                warnings
+                    .0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|line| line.contains("waits for unsaved choices")
+                        && line.contains("choices"))
+            );
+        }
+        lane.recover().await;
+        if abandon {
+            stop.cancel();
+        } else {
+            clock.advance(Duration::from_secs(1)).unwrap();
+        }
+        finish.await;
+        if abandon {
+            warnings.assert_lost("mode");
+        }
+        assert_eq!(
+            lane.stored().await.requested_mode.as_deref(),
+            Some(if abandon { "original" } else { "plan" })
+        );
+        lane.close().await;
+    }
+}
+
+#[tokio::test]
+async fn second_stop_counts_the_in_flight_sqlite_write_and_starts_no_other_write() {
+    let warnings = StopWarnings::default();
+    let _capture = warnings.capture();
+    let mut lane = Lane::open().await;
+    lane.fault(FAIL_ALL).await;
+    lane.save(SessionStoreWrite::SaveChoice(Model(NEON.into())), true)
+        .await;
+    lane.save(SessionStoreWrite::SaveChoice(Effort("low".into())), true)
+        .await;
+    lane.recover().await;
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut lane.db)
+        .await
+        .unwrap();
+    let stop = CancellationToken::new();
+    let book = lane.book.clone();
+    let store = SharedSessionStore::new(lane.fixture.store.clone());
+    let clock = lane.fixture.clock.clone();
+    let finish = book.finish_saves(&store, clock.as_ref(), &stop);
+    tokio::pin!(finish);
+    assert!(futures_util::poll!(&mut finish).is_pending());
+    assert!(lane.fixture.store.try_lock().is_err());
+    stop.cancel();
+    assert!(futures_util::poll!(&mut finish).is_pending());
+    sqlx::query("COMMIT").execute(&mut lane.db).await.unwrap();
+    finish.await;
+    warnings.assert_lost("effort");
+    let saved = lane.stored().await;
+    assert_eq!(saved.requested_model.as_deref(), Some(NEON));
+    assert_eq!(saved.requested_effort, None);
     lane.close().await;
 }

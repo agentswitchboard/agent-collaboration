@@ -88,6 +88,13 @@ fn provider_prompt_and_load_settlements_keep_exact_operation_and_client_evidence
         ProviderSettlementKind::Load,
     )
     .expect("completed load");
+    let wire = serde_json::to_value(&result).expect("encode completed load");
+    assert_eq!(
+        wire["settlement"]["detail"]["output"]["effectiveSettings"]["mappingStatus"],
+        "verified"
+    );
+    let result: ConversationOperationResult =
+        serde_json::from_value(wire).expect("decode completed load");
     match result {
         ConversationOperationResult::Completed {
             operation_id: Some(returned_id),
@@ -95,6 +102,7 @@ fn provider_prompt_and_load_settlements_keep_exact_operation_and_client_evidence
             ..
         } => {
             assert_eq!(returned_id, operation_id);
+            let settlement: Box<crate::ConversationSettlement> = settlement;
             assert!(settlement.stop_reason.is_none());
             assert!(matches!(
                 settlement.detail,

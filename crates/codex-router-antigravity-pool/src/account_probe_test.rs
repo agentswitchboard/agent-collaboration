@@ -183,6 +183,7 @@ async fn prompt_fence_restores_only_a_previously_live_pin_with_no_owner() {
     );
     let reply = |disposition| {
         SessionOwnerReply::RestoreFinished(RestoreResult {
+            mode_reason: None,
             not_restored: Default::default(),
             attempt: RunAttempt {
                 generation: SessionGeneration::from_number(1),

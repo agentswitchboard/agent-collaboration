@@ -461,6 +461,7 @@ pub(super) async fn handle_app_server_turn_request(
     endpoint: SessionEndpointRef,
     actor: Identity,
     catalog: &[ProviderModelEntry],
+    post_response_frames: &mut Vec<Value>,
 ) -> Result<Value, ThreadMethodError> {
     let thread_id = params
         .get("threadId")
@@ -478,7 +479,7 @@ pub(super) async fn handle_app_server_turn_request(
         "thread/settings/update" => {
             let settings =
                 parse_native_settings(&params, catalog, NativeSettingsSource::SettingsUpdate)?;
-            apply_native_settings(settings, commands.as_ref(), &session, &actor).await?;
+            apply_native_settings(settings, commands.as_ref(), &session, &actor, None).await?;
             Ok(json!({}))
         }
         "thread/compact/start" => {
@@ -495,7 +496,14 @@ pub(super) async fn handle_app_server_turn_request(
             let settings =
                 parse_native_settings(&params, catalog, NativeSettingsSource::TurnStart)?;
             let content = parse_turn_input(&params, &session).await?;
-            apply_native_settings(settings, commands.as_ref(), &session, &actor).await?;
+            apply_native_settings(
+                settings,
+                commands.as_ref(),
+                &session,
+                &actor,
+                Some(post_response_frames),
+            )
+            .await?;
             let handle = commands
                 .prompt(PromptSessionCommand {
                     target: session,
@@ -630,6 +638,9 @@ fn command_error(error: collaboration_contracts::CommandFailure) -> ThreadMethod
         CommandFailure::SettingsContextChanged => ThreadMethodError::SettingsContextChanged,
         CommandFailure::SettingsUnresolved => ThreadMethodError::SettingsUnresolved,
         CommandFailure::RestoreFailed { reason } => ThreadMethodError::RestoreFailed { reason },
+        CommandFailure::AppliedNotSaved { message } => {
+            ThreadMethodError::AppliedNotSaved { message }
+        }
         CommandFailure::ModeNotAllowed { message } => ThreadMethodError::ModeNotAllowed { message },
         CommandFailure::UnauthorizedActor | CommandFailure::ProviderFailure => {
             ThreadMethodError::Unavailable
@@ -656,5 +667,5 @@ pub(super) async fn apply_resumed_native_settings(
     actor: &Identity,
 ) -> Result<(), ThreadMethodError> {
     let settings = parse_native_settings(params, catalog, NativeSettingsSource::Resume)?;
-    apply_native_settings(settings, commands, target, actor).await
+    apply_native_settings(settings, commands, target, actor, None).await
 }

@@ -65,7 +65,14 @@ impl OwnerOpenedSession {
                     )
                 }
                 Ok(PermissionModePlan::Set { .. }) => (RestoredMode::Observed, None),
-                Ok(PermissionModePlan::Keep { .. }) | Err(_) => (
+                Ok(PermissionModePlan::Keep { reason, .. }) => (
+                    RestoredMode::Kept {
+                        current: current.map(SettingValueId),
+                        reason,
+                    },
+                    None,
+                ),
+                Err(_) => (
                     RestoredMode::NotOffered {
                         current: current.map(SettingValueId),
                     },

@@ -34,6 +34,7 @@ impl ManagedProviderSessionInventory {
         service_id: UuidIdentity,
         store: Option<Arc<Mutex<ProviderOperationStore>>>,
         supervisor: Option<Arc<ExternalProviderSupervisor>>,
+        published: &[EndpointRef],
     ) -> Result<Self, collaboration_protocol::IdentityError> {
         let mut endpoints = ProviderKind::ALL
             .into_iter()
@@ -50,14 +51,18 @@ impl ManagedProviderSessionInventory {
                 Ok((endpoint, source))
             })
             .collect::<Result<Vec<_>, collaboration_protocol::IdentityError>>()?;
-        if let Some(supervisor) = &supervisor {
-            endpoints.extend(
-                supervisor
-                    .custom_endpoints()
-                    .into_iter()
-                    .map(|endpoint| (endpoint, SessionInventorySource::Independent)),
-            );
-        }
+        endpoints.extend(
+            published
+                .iter()
+                .filter(|endpoint| {
+                    collaboration_protocol::CustomAgentId::from_endpoint_id(&String::from(
+                        endpoint.endpoint_id.clone(),
+                    ))
+                    .is_some()
+                })
+                .cloned()
+                .map(|endpoint| (endpoint, SessionInventorySource::Independent)),
+        );
         Ok(Self {
             endpoints,
             store,

@@ -270,7 +270,10 @@ fn closing_refuses_both_recovery_seeds() {
     }
 }
 
-fn apply_confirmed_model(state: &mut SessionOwnerState, with_fast: bool) -> OwnerSetting {
+pub(super) fn apply_confirmed_model(
+    state: &mut SessionOwnerState,
+    with_fast: bool,
+) -> OwnerSetting {
     let generation = restore_live(state, 1).generation;
     let value = SettingValueId("second".into());
     let (setting, authorization) =

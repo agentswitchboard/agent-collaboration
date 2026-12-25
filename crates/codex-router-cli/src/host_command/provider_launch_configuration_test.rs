@@ -435,3 +435,25 @@ fn custom_settings_only_launch_in_id_order_without_displacing_the_built_ins() {
         ["claude-local", "cursor-local", "acp-a-local", "acp-z-local"]
     );
 }
+
+#[test]
+fn malformed_custom_section_still_launches_both_built_ins() {
+    let root = tempfile::tempdir().unwrap();
+    let mut section =
+        serde_json::to_value(codex_router_host::ProviderConfigurationEntries::default()).unwrap();
+    section["custom"] = serde_json::json!(["private-canary"]);
+    std::fs::write(
+        router_settings_path(root.path()),
+        serde_json::json!({"providers":section}).to_string(),
+    )
+    .unwrap();
+    let starts = configured_provider_startups(root.path(), &[]).unwrap();
+    let agents: Vec<_> = starts
+        .iter()
+        .map(|start| match start {
+            ExternalProviderStartup::Launch(binding) => binding.provider().unwrap(),
+            _ => panic!("expected the built-in to start"),
+        })
+        .collect();
+    assert_eq!(agents, [ProviderKind::ClaudeCode, ProviderKind::Cursor]);
+}

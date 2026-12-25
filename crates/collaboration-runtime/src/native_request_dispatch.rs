@@ -115,6 +115,7 @@ pub(super) async fn handle_app_server_rpc_with_input(
                 context.endpoint.clone(),
                 context.actor.clone(),
                 &catalog,
+                &mut post_response_frames,
             )
             .await
         };
@@ -293,6 +294,7 @@ fn native_error_response(id: Value, error: &ThreadMethodError) -> Value {
         | ThreadMethodError::ImageUnsupportedType => -32602,
         ThreadMethodError::NotFound => -32002,
         ThreadMethodError::Unavailable
+        | ThreadMethodError::AppliedNotSaved { .. }
         | ThreadMethodError::StartRefused { .. }
         | ThreadMethodError::RestoreFailed { .. }
         | ThreadMethodError::Unsupported

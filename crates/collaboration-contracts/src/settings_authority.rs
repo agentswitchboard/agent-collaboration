@@ -204,7 +204,9 @@ pub fn authorize_running_session_setting(
             kind: ProviderSettingsFailureKind::Unavailable,
             stage: None,
             target: Some(target.clone()),
-            message: UNAVAILABLE_AGENT.to_owned(),
+            message: crate::missing_custom_agent_message(&target.endpoint)
+                .unwrap_or(UNAVAILABLE_AGENT)
+                .to_owned(),
             setting: Some(ProviderSettingName::Mode),
             value: Some(value.to_owned()),
             advertised: Vec::new(),

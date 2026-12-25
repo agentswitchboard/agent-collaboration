@@ -467,7 +467,10 @@ async fn config_only_agent_registers_answers_restores_and_closes() {
             panic!("removed custom agent accepted work")
         };
         assert_eq!(error.effect, ProviderOperationEffect::None);
-        assert!(String::from(error.message).contains("no longer configured on this Mac"));
+        assert_eq!(
+            String::from(error.message),
+            "no custom agent with this id is running on this Mac; `codex-router doctor` lists the configured agents and why one is not running"
+        );
     }
     drop(host);
     removed.shutdown().await.unwrap();

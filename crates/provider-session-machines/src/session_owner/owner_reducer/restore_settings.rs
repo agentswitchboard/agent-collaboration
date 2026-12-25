@@ -11,11 +11,16 @@ use crate::{ProviderSettingKind, ProviderSettingsCatalog};
 use std::sync::Arc;
 
 impl OwnerTransition {
-    fn record_choice_failure(&mut self, kind: ProviderSettingKind, cause: ObservationCause) {
+    fn record_choice_failure(
+        &mut self,
+        kind: ProviderSettingKind,
+        cause: ObservationCause,
+        current: Option<SettingValueId>,
+    ) {
         self.next.ports.observed.insert(
             kind,
             SettingEvidence {
-                value: ObservedSetting::Unknown,
+                value: current.map_or(ObservedSetting::Unknown, ObservedSetting::Confirmed),
                 cause: Some(cause),
             },
         );
@@ -28,7 +33,7 @@ impl OwnerTransition {
         kind: ProviderSettingKind,
     ) -> OwnerResult {
         // Keep the attempt fenced until its exact late reply or retirement.
-        self.record_choice_failure(kind, ObservationCause::NoAnswer);
+        self.record_choice_failure(kind, ObservationCause::NoAnswer, None);
         self.next_restore_choice(run, via)
     }
 
@@ -47,8 +52,12 @@ impl OwnerTransition {
             {
                 via
             }
-            // Late results release their own fence only. They cannot replace later evidence.
-            _ => return Ok(()),
+            _ => {
+                if let RestoreModeOutcome::Confirmed(value) = outcome {
+                    self.observe_late_restore_setting(run, setting, value, catalogue)?;
+                }
+                return Ok(());
+            }
         };
         if let Some(catalogue) = catalogue {
             self.next.ports.settings_catalogue = Some(catalogue);
@@ -63,18 +72,83 @@ impl OwnerTransition {
                     },
                 );
             }
-            RestoreModeOutcome::Refused { .. } => {
-                self.record_choice_failure(setting.kind, ObservationCause::Refused)
+            RestoreModeOutcome::Refused { current } => {
+                self.record_choice_failure(setting.kind, ObservationCause::Refused, current)
             }
-            RestoreModeOutcome::FellBack(_) | RestoreModeOutcome::ReportedOther(_) => {
-                self.record_choice_failure(setting.kind, ObservationCause::ReportedOther)
-            }
+            RestoreModeOutcome::FellBack(value) | RestoreModeOutcome::ReportedOther(value) => self
+                .record_choice_failure(setting.kind, ObservationCause::ReportedOther, Some(value)),
             RestoreModeOutcome::Unconfirmed => {
-                self.record_choice_failure(setting.kind, ObservationCause::Unconfirmed)
+                self.record_choice_failure(setting.kind, ObservationCause::Unconfirmed, None)
             }
         }
         self.next_restore_choice(run, via)
     }
+    pub(super) fn compare_late_companions(
+        &mut self,
+        own: ProviderSettingKind,
+        readback: &ProviderSettingsCatalog,
+    ) {
+        let Some(current) = self.next.ports.settings_catalogue.as_ref() else {
+            return;
+        };
+        let fast_value = |catalogue: &ProviderSettingsCatalog| match catalogue.fast_observed() {
+            crate::FastObserved::On => Some("on".to_owned()),
+            crate::FastObserved::Off => Some("off".to_owned()),
+            crate::FastObserved::NoOption => None,
+        };
+        let comparisons = [
+            (
+                ProviderSettingKind::Effort,
+                current.effective_settings().effort,
+                readback.effective_settings().effort,
+            ),
+            (
+                ProviderSettingKind::Fast,
+                fast_value(current),
+                fast_value(readback),
+            ),
+        ];
+        for (kind, previous, reported) in comparisons {
+            if kind == own {
+                continue;
+            }
+            let Some(reported) = reported else { continue };
+            let shown = match self.next.ports.observed.get(&kind).map(|e| &e.value) {
+                Some(ObservedSetting::Confirmed(value) | ObservedSetting::LastConfirmed(value)) => {
+                    Some(value.clone())
+                }
+                Some(ObservedSetting::Unknown) => None,
+                None => previous.map(SettingValueId),
+            };
+            if shown.as_ref().is_some_and(|v| v.0 == reported) {
+                continue;
+            }
+            let cause = ObservationCause::Unconfirmed;
+            self.next.ports.observed.insert(
+                kind,
+                SettingEvidence {
+                    value: shown.map_or(ObservedSetting::Unknown, ObservedSetting::LastConfirmed),
+                    cause: Some(cause),
+                },
+            );
+            let wanted = if kind == ProviderSettingKind::Fast {
+                self.next
+                    .cell
+                    .keep_fast_off
+                    .then(|| SettingValueId("off".into()))
+            } else {
+                self.next.ports.restore_wanted.get(&kind).cloned()
+            };
+            if let Some(wanted) = wanted {
+                self.next.ports.restore_wanted.insert(kind, wanted.clone());
+                self.next.ports.not_restored.insert(
+                    kind,
+                    crate::session_owner::UnrestoredChoice { wanted, cause },
+                );
+            }
+        }
+    }
+
     pub(super) fn restore_mode_on_wire(
         &mut self,
         run: RunAttempt<LoadAttempt>,
@@ -164,7 +238,18 @@ impl OwnerTransition {
                 None
             };
             if let Some(cause) = cause {
-                self.record_choice_failure(kind, cause);
+                let current = if cause == ObservationCause::NotOffered {
+                    let settings = catalogue.effective_settings();
+                    match kind {
+                        ProviderSettingKind::Model => settings.model,
+                        ProviderSettingKind::Effort => settings.effort,
+                        _ => None,
+                    }
+                    .map(SettingValueId)
+                } else {
+                    None
+                };
+                self.record_choice_failure(kind, cause, current);
                 continue;
             }
             let setting = OwnerSetting {

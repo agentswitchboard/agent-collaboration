@@ -88,6 +88,7 @@ async fn check_managed_inventory(custom: bool) {
         ROUTER.to_owned().try_into().unwrap(),
         Some(store.clone()),
         Some(supervisor.clone()),
+        &[],
     )
     .unwrap();
     let session = session_id(SAVED);

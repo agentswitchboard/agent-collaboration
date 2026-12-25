@@ -280,6 +280,14 @@ impl ExternalProviderSupervisor {
                 .map(|entry| entry.finish_saves(stop_now)),
         )
         .await;
+        self.inner
+            .choices
+            .finish_saves(
+                self.inner.store.as_ref(),
+                self.inner.clock.as_ref(),
+                stop_now,
+            )
+            .await;
         let drain_deadline = self
             .inner
             .clock
@@ -402,6 +410,7 @@ impl ExternalProviderSupervisorBuilder {
         };
         let uncertainty = UncertaintyCells::default();
         let settings_catalogs = Arc::new(Mutex::new(HashMap::new()));
+        let choices = crate::session_store_lane::UnsavedChoiceBook::default();
         for mut binding in bindings {
             let endpoint = binding.identity.endpoint.clone();
             if endpoints.contains_key(&endpoint) && binding.boot.is_none() {
@@ -476,7 +485,7 @@ impl ExternalProviderSupervisorBuilder {
             let runtime = super::account_doors::compose_door(
                 binding,
                 &clock,
-                &store,
+                (&store, &choices),
                 &owner_hub,
                 &mcp_tokens,
                 sequence.clone(),
@@ -496,6 +505,7 @@ impl ExternalProviderSupervisorBuilder {
         }
         let supervisor = ExternalProviderSupervisor {
             inner: Arc::new(SupervisorInner {
+                choices,
                 endpoints,
                 store,
                 clock,

@@ -128,7 +128,7 @@ async fn codex_catalog_cannot_assert_absence_on_missing_or_unreadable_state() {
 fn managed_inventory(
     store: Option<Arc<Mutex<ProviderOperationStore>>>,
 ) -> ManagedProviderSessionInventory {
-    ManagedProviderSessionInventory::new(ROUTER.to_owned().try_into().unwrap(), store, None)
+    ManagedProviderSessionInventory::new(ROUTER.to_owned().try_into().unwrap(), store, None, &[])
         .unwrap()
 }
 
@@ -387,5 +387,39 @@ async fn damaged_endpoint_preserves_other_matches_and_prevents_authoritative_abs
     assert_eq!(
         directory.query_recipient_session(&id).await,
         RecipientSessionAnswer::CouldNotTell
+    );
+}
+
+#[tokio::test]
+async fn published_custom_session_is_found_without_a_running_worker_until_unpublished() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(Mutex::new(
+        ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+            .await
+            .unwrap(),
+    ));
+    let endpoint = collaboration_protocol::EndpointRef {
+        service_id: ROUTER.to_owned().try_into().unwrap(),
+        endpoint_id: "acp-atlas-local".to_owned().try_into().unwrap(),
+    };
+    let mut record = provider_record(&managed_inventory(Some(store.clone())), 0, root.path());
+    record.target.endpoint = endpoint.clone();
+    store.lock().await.record_session(&record).await.unwrap();
+    let inventory = ManagedProviderSessionInventory::new(
+        endpoint.service_id.clone(),
+        Some(store.clone()),
+        None,
+        &[endpoint],
+    )
+    .unwrap();
+    assert_eq!(
+        inventory.lookup_session(&session_id(SAVED)).await,
+        complete(1)
+    );
+    assert_eq!(
+        managed_inventory(Some(store))
+            .lookup_session(&session_id(SAVED))
+            .await,
+        complete(0)
     );
 }

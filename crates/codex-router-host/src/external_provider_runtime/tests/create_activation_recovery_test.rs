@@ -54,9 +54,12 @@ async fn a_refused_create_activation_keeps_the_applied_session_for_public_restor
         None,
         harness_refusing_first_activation,
         clock.clone(),
-        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
-            store.clone(),
-        )),
+        (
+            std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                store.clone(),
+            )),
+            Default::default(),
+        ),
         hub.clone(),
         runtime.retirement(),
         Default::default(),

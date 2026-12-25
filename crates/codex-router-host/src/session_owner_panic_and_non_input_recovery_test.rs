@@ -529,6 +529,7 @@ fn assert_retired(result: RestoreResult, run: RunAttempt<LoadAttempt>) {
     assert_eq!(
         result,
         RestoreResult {
+            mode_reason: None,
             not_restored: Default::default(),
             attempt: run,
             phase: RestorePhase::Attempted,

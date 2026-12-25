@@ -22,6 +22,9 @@ pub(super) fn configured_provider_inputs(
     let configuration = load_or_create_provider_settings(router_root);
     match configuration {
         Ok(configuration) => {
+            if let Some(reason) = configuration.custom_error() {
+                tracing::warn!("{reason}");
+            }
             // The work roots sessions started in auto use (D1 R18), expanded
             // under this Host's home and system temp folder.
             let home = std::env::var_os("HOME")
@@ -62,6 +65,7 @@ pub(super) fn configured_provider_inputs(
             Ok((startups, configuration.harness_accounts_v2()))
         }
         Err(error) => {
+            tracing::warn!("no custom agent can be read until the providers section is repaired");
             let reason = error.to_string();
             let fix = format!(
                 "correct the \"providers\" section of {} and restart the Host",

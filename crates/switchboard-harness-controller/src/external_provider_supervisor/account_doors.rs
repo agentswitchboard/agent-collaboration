@@ -121,6 +121,7 @@ pub type PoolBoot =
     Box<dyn FnOnce(Door) -> Result<Arc<dyn EndpointDoorPoolPort>, &'static str> + Send>;
 
 pub struct DoorBuilder {
+    choices: crate::session_store_lane::UnsavedChoiceBook,
     pub identity: ProviderBindingIdentity,
     pub(crate) store: Arc<dyn super::SessionStore>,
     pub(crate) clock: Arc<dyn router_clock::RuntimeClock>,
@@ -135,7 +136,7 @@ impl DoorBuilder {
         let door = compose_door(
             binding,
             &self.clock,
-            &self.store,
+            (&self.store, &self.choices),
             &self.hub,
             &self.tokens,
             self.sequence.clone(),
@@ -328,6 +329,7 @@ impl SupervisorInner {
         DoorBuilder {
             identity: entry.identity.clone(),
             store: self.store.clone(),
+            choices: self.choices.clone(),
             clock: self.clock.clone(),
             hub: self.owner_hub.clone(),
             tokens: self.mcp_tokens.clone(),
@@ -463,7 +465,10 @@ impl ExternalProviderSupervisor {
 pub(super) fn compose_door(
     binding: ExternalProviderBinding,
     clock: &Arc<dyn router_clock::RuntimeClock>,
-    store: &Arc<dyn super::SessionStore>,
+    storage: (
+        &Arc<dyn super::SessionStore>,
+        &crate::session_store_lane::UnsavedChoiceBook,
+    ),
     owner_hub: &Arc<switchboard_session_events::ProviderSessionEventHub>,
     mcp_tokens: &Option<crate::session_mcp_token_port::TokenCustody>,
     owner_sequence: Arc<AtomicU64>,
@@ -478,7 +483,7 @@ pub(super) fn compose_door(
             binding.test_support.hold_writer_capacity,
             |tasks| binding.connection.session_provider(tasks),
             clock.clone(),
-            store.clone(),
+            (storage.0.clone(), storage.1.clone()),
             owner_hub.clone(),
             binding.retirement.clone(),
             #[cfg(any(test, feature = "test-support"))]

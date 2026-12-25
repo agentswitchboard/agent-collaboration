@@ -268,6 +268,7 @@ fn failed_close_and_restore_keep_their_exact_attempts_and_report_uncertainty() {
         attempt: LoadAttempt(uuid(2)),
     };
     let retired = RestoreResult {
+        mode_reason: None,
         not_restored: Default::default(),
         attempt,
         phase: RestorePhase::Attempted,

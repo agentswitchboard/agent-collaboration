@@ -234,11 +234,17 @@ impl OwnerTransition {
             },
         )?;
         self.next.ports.mode_reason = reason;
-        self.next.setting = None;
-        self.release(SessionOwnerEffect::Reply(SessionOwnerReply::SettingKept {
-            setting,
-        }));
-        self.drive_after_setting()
+        self.next.ports.router_auto_requested = true;
+        self.next.ports.not_restored.remove(&setting.kind);
+        self.next.ports.kept_mode = Some(setting);
+        self.release(SessionOwnerEffect::Store(
+            SessionStoreRequest::RecordConfirmedSetting {
+                setting,
+                value: SettingValueId(crate::harness_lifecycle::AUTO_PERMISSION_MODE.to_owned()),
+            },
+        ));
+        self.wait_for_setting(setting, SettingWait::Store);
+        Ok(())
     }
 
     pub(super) fn observe_late_restore_setting(
@@ -248,12 +254,49 @@ impl OwnerTransition {
         value: SettingValueId,
         catalogue: Option<Arc<ProviderSettingsCatalog>>,
     ) -> OwnerResult {
-        if !self.is_live(run.generation)
-            || self.next.ports.latest_setting.get(&setting.kind) != Some(&setting)
-        {
+        if self.next.ports.latest_setting.get(&setting.kind) != Some(&setting) {
             return Ok(());
         }
-        self.setting_on_wire(setting, SettingObservation::Applied(value), None)?;
+        let live = self.is_live(run.generation);
+        let choice = matches!(
+            setting.kind,
+            ProviderSettingKind::Model | ProviderSettingKind::Effort
+        );
+        let preparing_choice = choice
+            && self
+                .next
+                .restore
+                .is_some_and(|pending| pending.run() == run);
+        if !(live || preparing_choice) {
+            return Ok(());
+        }
+        if live {
+            self.setting_on_wire(setting, SettingObservation::Applied(value.clone()), None)?;
+        }
+        if choice {
+            if let Some(readback) = catalogue.as_deref() {
+                self.compare_late_companions(setting.kind, readback);
+            }
+            self.next.ports.observed.insert(
+                setting.kind,
+                SettingEvidence {
+                    value: ObservedSetting::Confirmed(value),
+                    cause: None,
+                },
+            );
+            self.next.ports.not_restored.remove(&setting.kind);
+            if !live {
+                if let (Some(current), Some(readback)) =
+                    (&mut self.next.ports.settings_catalogue, catalogue)
+                {
+                    Arc::make_mut(current).apply_late_setting_readback(setting.kind, &readback);
+                    if let Some(setup) = &mut self.next.ports.setup {
+                        setup.settings = current.to_session_settings();
+                    }
+                }
+                return Ok(());
+            }
+        }
         if let Some(catalogue) = catalogue {
             self.publish_late_setting_readback(setting, &catalogue);
         }
@@ -532,7 +575,7 @@ impl OwnerTransition {
             }
             FastReadback::Off => self.reply_model_fast(model, ModelFastOutcome::ConfirmedOff, save),
             FastReadback::On { application, input } => {
-                if self.setting_fenced(ProviderSettingKind::Fast) {
+                if self.prompt_in_progress() || self.setting_fenced(ProviderSettingKind::Fast) {
                     self.reply_model_fast(model, ModelFastOutcome::Unconfirmed, save);
                 } else {
                     let setting = OwnerSetting {
@@ -699,7 +742,13 @@ impl OwnerTransition {
     }
 
     fn apply_setting(&mut self, setting: OwnerSetting, event: SessionSettingEvent) -> OwnerResult {
-        if matches!(event, SessionSettingEvent::Applied { .. }) {
+        if let SessionSettingEvent::Applied { value, .. } = &event {
+            if setting.kind == ProviderSettingKind::Effort {
+                self.next
+                    .ports
+                    .restore_wanted
+                    .insert(setting.kind, value.clone());
+            }
             self.next.ports.not_restored.remove(&setting.kind);
         }
         self.cell_move(SessionCellEvent::Setting {
@@ -718,6 +767,20 @@ impl OwnerTransition {
     }
 
     fn reply_setting(&mut self, setting: OwnerSetting, remote: RemoteEffect, save: SettingSave) {
+        if self
+            .next
+            .ports
+            .kept_mode
+            .take_if(|kept| *kept == setting)
+            .is_some()
+            && matches!(save, SettingSave::Saved | SettingSave::NothingToSave)
+        {
+            self.next.setting = None;
+            self.release(SessionOwnerEffect::Reply(SessionOwnerReply::SettingKept {
+                setting,
+            }));
+            return;
+        }
         if let Some((model, _, model_save)) = self
             .next
             .ports

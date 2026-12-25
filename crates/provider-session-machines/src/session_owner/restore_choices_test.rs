@@ -9,7 +9,7 @@ fn catalogue(fast: bool, effort: &str) -> Arc<ProviderSettingsCatalog> {
         id: format!("{kind:?}"),
         name: format!("{kind:?}"),
         category: Some(kind),
-        current_value: ProviderConfigValue::Select("default".into()),
+        current_value: ProviderConfigValue::Select(value.into()),
         choices: vec![ProviderSettingChoice {
             value: value.into(),
             label: value.into(),
@@ -34,7 +34,27 @@ fn catalogue(fast: bool, effort: &str) -> Arc<ProviderSettingsCatalog> {
 }
 
 fn begin(state: &mut SessionOwnerState) -> (RunAttempt<LoadAttempt>, OwnerSetting) {
-    let run = open_wire(state, 1);
+    let run = start_restore(state, 1);
+    let setup = apply(
+        state,
+        OwnerEvent::Store(SessionStoreResult::RestoreSetup {
+            run,
+            wanted: BTreeMap::from([
+                (
+                    ProviderSettingKind::Model,
+                    SettingValueId("gemini-4-hydrogen".into()),
+                ),
+                (ProviderSettingKind::Effort, SettingValueId("low".into())),
+            ]),
+            outcome: EffectOutcome::Applied,
+        }),
+    );
+    assert!(
+        setup.contains(&OwnerEffect::Wire(SessionWireRequest::Restore {
+            run,
+            via: RestoreVia::Load
+        }))
+    );
     let effects = apply(
         state,
         OwnerEvent::Wire(SessionWireResult::Restore {
@@ -143,10 +163,83 @@ fn expired_selection_releases_only_its_exact_fence(case: hegel::TestCase) {
                 .restore_setting_fences
                 .contains_key(&setting.kind)
         );
-        assert_eq!(
-            state.snapshot().settings[&setting.kind].cause,
-            Some(ObservationCause::NoAnswer)
-        );
+        assert_eq!(state.snapshot().settings[&setting.kind].cause, None);
+        assert!(matches!(
+            state.snapshot().settings[&setting.kind].value,
+            ObservedSetting::Confirmed(_)
+        ));
+        assert!(!state.snapshot().not_restored.contains_key(&setting.kind));
         assert!(decide(&state, reply(run, setting, false)).is_err());
     }
+}
+
+#[test]
+fn late_model_confirms_only_itself_without_a_new_fast_request() {
+    let mut state = fresh();
+    command(
+        &mut state,
+        SessionOwnerCommand::SeedKeepFastOff {
+            attempt: SettingApplication(uuid(71)),
+        },
+    );
+    let (run, model) = begin(&mut state);
+    deadline(&mut state, OwnerDeadline::RestoreModel(run));
+    apply(
+        &mut state,
+        OwnerEvent::Prepare(RestorePreparation::RouteReady(run)),
+    );
+    apply(
+        &mut state,
+        OwnerEvent::Prepare(RestorePreparation::HostReady {
+            run,
+            capabilities: Default::default(),
+            settings: session_event_model::SessionSettings {
+                mode: Some("plan".into()),
+                ..Default::default()
+            },
+            observed: BTreeMap::from([(
+                ProviderSettingKind::Fast,
+                SettingEvidence {
+                    value: ObservedSetting::Confirmed(SettingValueId("off".into())),
+                    cause: None,
+                },
+            )]),
+        }),
+    );
+    apply(&mut state, activated(run, Ok(())));
+    assert_eq!(
+        state.snapshot().not_restored[&ProviderSettingKind::Model].cause,
+        ObservationCause::NoAnswer
+    );
+    let late = reply(run, model, true);
+    let effects = apply(&mut state, late);
+    assert!(!effects.iter().any(|e| matches!(
+        e,
+        OwnerEffect::Wire(_) | OwnerEffect::Authorize { .. } | OwnerEffect::Reply(_)
+    )));
+    let snapshot = state.snapshot();
+    assert!(snapshot.keep_fast_off);
+    assert!(
+        !snapshot
+            .not_restored
+            .contains_key(&ProviderSettingKind::Model)
+    );
+    for (kind, previous, wanted) in [
+        (ProviderSettingKind::Effort, "high", "low"),
+        (ProviderSettingKind::Fast, "off", "off"),
+    ] {
+        assert_eq!(
+            snapshot.settings[&kind].value,
+            ObservedSetting::LastConfirmed(SettingValueId(previous.into()))
+        );
+        assert_eq!(
+            snapshot.settings[&kind].cause,
+            Some(ObservationCause::Unconfirmed)
+        );
+        assert_eq!(snapshot.not_restored[&kind].wanted.0, wanted);
+    }
+    assert_eq!(
+        snapshot.settings[&ProviderSettingKind::Mode].value,
+        ObservedSetting::Confirmed(SettingValueId("plan".into()))
+    );
 }

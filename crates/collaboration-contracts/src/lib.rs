@@ -34,7 +34,7 @@ pub use native_delivery_result::{
 };
 pub use provider_conversation_backend::{
     ProviderConversationBackend, ProviderConversationFuture, ProviderSessionInspectFuture,
-    ProviderSettingsFuture,
+    ProviderSettingsFuture, missing_custom_agent_message,
 };
 pub use session_command_port::{
     CommandContent, CommandFailure, CommandFuture, CreateSessionCommand, PromptSessionCommand,

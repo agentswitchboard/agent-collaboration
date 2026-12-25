@@ -162,6 +162,7 @@ pub(super) async fn apply_native_settings(
     commands: &dyn SessionCommandPort,
     target: &SessionRef,
     actor: &Identity,
+    mut turn_notifications: Option<&mut Vec<Value>>,
 ) -> Result<(), ThreadMethodError> {
     // Each existing setting command validates against the provider's fresh catalogue.
     // A later refusal retains earlier confirmed effects; this adapter never rolls back.
@@ -172,7 +173,7 @@ pub(super) async fn apply_native_settings(
     };
     for (setting_id, value) in [("model", settings.model), ("effort", effort)] {
         if let Some(value) = value {
-            commands
+            let result = commands
                 .set_setting(SetSessionSettingCommand {
                     target: target.clone(),
                     setting_id: setting_id.into(),
@@ -183,8 +184,19 @@ pub(super) async fn apply_native_settings(
                         .flatten(),
                     actor: actor.clone(),
                 })
-                .await
-                .map_err(command_error)?;
+                .await;
+            match (result, turn_notifications.as_deref_mut()) {
+                (Ok(()), _) => {}
+                (
+                    Err(collaboration_contracts::CommandFailure::AppliedNotSaved { message }),
+                    Some(frames),
+                ) => {
+                    frames.push(serde_json::json!({"method":"warning","params":{
+                        "threadId":super::thread_alias(target), "message":message
+                    }}));
+                }
+                (Err(error), _) => return Err(command_error(error)),
+            }
         }
     }
     Ok(())

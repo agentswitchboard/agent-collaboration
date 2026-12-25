@@ -37,6 +37,7 @@ use switchboard_session_registration::{
 };
 
 pub(super) struct HostMessageInventory {
+    pub(super) published_endpoints: Vec<collaboration_protocol::EndpointRef>,
     pub(super) harness_accounts_v2: bool,
     pub(super) codex_home: PathBuf,
     pub(super) registration: super::managed_codex_composition::RegistrationSlot,
@@ -161,6 +162,7 @@ pub(super) async fn start_message_services(
                     inventories.service_id,
                     inventories.provider_store,
                     inventories.provider_supervisor.clone(),
+                    &inventories.published_endpoints,
                 )
                 .map_err(io::Error::other)?,
             ),

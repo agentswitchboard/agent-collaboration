@@ -108,6 +108,9 @@ pub async fn restore(
                     })
             };
             let mut settings = effective_settings(policy);
+            settings.mode_reason = answer
+                .mode_reason
+                .map(crate::provider_operation_settlement::provider_mode_reason);
             settings.not_restored =
                 crate::provider_operation_settlement::unrestored_settings(&answer.not_restored);
             settings.mode = read_confirmed(ProviderSettingKind::Mode);

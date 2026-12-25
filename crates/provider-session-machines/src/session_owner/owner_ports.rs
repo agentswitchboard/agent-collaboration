@@ -448,6 +448,7 @@ pub struct UnrestoredChoice {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RestoreResult {
+    pub mode_reason: Option<PermissionModeReason>,
     pub not_restored: BTreeMap<ProviderSettingKind, UnrestoredChoice>,
     pub attempt: RunAttempt<LoadAttempt>,
     pub phase: RestorePhase,

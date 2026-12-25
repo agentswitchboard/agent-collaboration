@@ -140,9 +140,12 @@ fn recording_door_on_hub(
             script
         },
         clock.clone(),
-        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
-            store.clone(),
-        )),
+        (
+            std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                store.clone(),
+            )),
+            Default::default(),
+        ),
         hub.clone(),
         CancellationToken::new(),
         preparation.clone(),

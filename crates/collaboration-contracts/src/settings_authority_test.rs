@@ -301,3 +301,27 @@ fn unavailable_claude_session_reports_missing_binding_for_a_safe_mode() {
         assert!(!failure.message.contains("safeModes"));
     }
 }
+
+#[test]
+fn unknown_custom_mode_policy_names_the_diagnostic_command() {
+    let mut target = session_ref("custom");
+    target.endpoint.endpoint_id = "acp-atlas-local".to_owned().try_into().unwrap();
+    let actor = ProviderIdentity::Session(target.clone());
+    let refusal = authorize_running_session_setting(
+        SettingsTransportAuthority::ModelTcp,
+        None,
+        ModePolicy::Unknown,
+        &target,
+        &actor,
+        &actor,
+        &actor,
+        Some((ProviderSettingName::Mode, "plan")),
+        FullAccessApproval::NotPresented,
+    )
+    .unwrap_err();
+    assert_eq!(refusal.kind, ProviderSettingsFailureKind::Unavailable);
+    assert_eq!(
+        refusal.message,
+        "no custom agent with this id is running on this Mac; `codex-router doctor` lists the configured agents and why one is not running"
+    );
+}

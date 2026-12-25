@@ -464,23 +464,37 @@ pub(crate) async fn compose_provider_startup(
                                 .map_err(io::Error::other)?
                             }
                         };
-                        let runtime_name =
-                            runtime.admission().runtime_name.clone().unwrap_or_else(|| {
-                                profile.map_or_else(
-                                    || String::from(binding.label.clone()),
-                                    |p| p.fallback_runtime_name.to_owned(),
-                                )
-                            });
+                        let admission = runtime.admission();
+                        let name = admission
+                            .runtime_name
+                            .clone()
+                            .map(NonEmptyText::try_from)
+                            .transpose();
+                        let version = admission
+                            .runtime_version
+                            .clone()
+                            .map(NonEmptyText::try_from)
+                            .transpose();
+                        if name.is_err() || version.is_err() {
+                            tracing::warn!(
+                                endpoint = %String::from(binding.endpoint_id.clone()),
+                                invalid_name = name.is_err(),
+                                invalid_version = version.is_err(),
+                                "agent reported invalid display metadata"
+                            );
+                        }
+                        let runtime_name = match name {
+                            Ok(Some(name)) => name,
+                            Ok(None) => match profile {
+                                Some(profile) => text(profile.fallback_runtime_name)?,
+                                None => binding.label.clone(),
+                            },
+                            Err(_) => binding.label.clone(),
+                        };
                         let runtime_identity = ProviderRuntimeIdentity {
                             provider: binding.provider.program(),
-                            runtime_name: text(&runtime_name)?,
-                            runtime_version: runtime
-                                .admission()
-                                .runtime_version
-                                .clone()
-                                .map(NonEmptyText::try_from)
-                                .transpose()
-                                .map_err(io::Error::other)?,
+                            runtime_name,
+                            runtime_version: version.ok().flatten(),
                         };
                         let capabilities = provider_capabilities(
                             runtime.admission().supports_load,

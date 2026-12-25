@@ -396,7 +396,7 @@ impl CollaborationRuntime {
         let external_provider_supervisor = startup.supervisor;
         let provider_session_hub = startup.hub;
 
-        let provider_endpoints = startup
+        let provider_endpoints: std::collections::HashSet<_> = startup
             .endpoints
             .iter()
             .map(|description| description.endpoint.clone())
@@ -461,7 +461,7 @@ impl CollaborationRuntime {
             crate::session_message_route_composition::compose_session_message_routes(
                 crate::session_message_route_composition::SessionMessageRouteInputs {
                     clock: worker_clock.clone(),
-                    provider_endpoints,
+                    provider_endpoints: provider_endpoints.clone(),
                     directory: endpoint_directory.clone(),
                     native_backend: native_backend.clone(),
                     unmaterialized_threads: std::sync::Arc::clone(&unmaterialized_threads),
@@ -601,6 +601,7 @@ impl CollaborationRuntime {
             message_roots,
             worker_clock.clone(),
             HostMessageInventory {
+                published_endpoints: provider_endpoints.into_iter().collect(),
                 harness_accounts_v2: account_root.is_some(),
                 registration: registration.clone(),
                 codex_home: inputs.codex_home.clone(),

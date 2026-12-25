@@ -257,7 +257,10 @@ impl ExternalProviderRuntime {
                     Some(self.fixture_writer_capacity()),
                     |tasks| self.session_provider(tasks),
                     self.client.runtime_clock(),
-                    Arc::new(switchboard_session_store::SharedSessionStore::new(store)),
+                    (
+                        Arc::new(switchboard_session_store::SharedSessionStore::new(store)),
+                        Default::default(),
+                    ),
                     hub,
                     self.retirement(),
                     self.preparation_fixture.clone(),

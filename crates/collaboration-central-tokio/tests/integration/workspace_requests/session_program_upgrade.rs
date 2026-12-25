@@ -41,20 +41,29 @@ const NOW: &str = "2030-03-17T17:46:43.000Z";
 #[tokio::test]
 async fn upgrading_from_0_1_254_keeps_session_history_and_delegate_parents_alongside_custom_agents()
 {
+    assert_session_upgrade(37).await;
+}
+
+#[tokio::test]
+async fn upgrading_from_open_notice_indexes_keeps_session_history_and_delegate_parents() {
+    assert_session_upgrade(39).await;
+}
+
+async fn assert_session_upgrade(last_migration: i64) {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("sessions.sqlite");
     let released = Migrator::with_migrations(
         central_migrator()
             .iter()
-            .filter(|step| step.version <= 37)
+            .filter(|step| step.version <= last_migration)
             .cloned()
             .collect(),
     );
     let old = ObjectStorage::new(path.clone(), Arc::new(released));
     let history = old.read(list_applied_migrations()).await.unwrap();
-    assert_eq!(history.rows.len(), 37);
+    assert_eq!(history.rows.len(), usize::try_from(last_migration).unwrap());
     seed_released_sessions(&old).await;
-    // Both partial indexes must be populated during the upgrade. Central's
+    // Both partial indexes cover these existing rows. Central's
     // portable row type carries text and integers, so read the fraction as text.
     const INDEXED_NOTICE: &str = "SELECT i.window_id, i.workspace_id, i.thread_id, d.due_entry_id,
                 CAST(d.effective_due_ms AS TEXT), a.next_try_at

@@ -274,7 +274,18 @@ async fn failed_saved_selections_preserve_evidence_and_still_accept_new_work() {
             let missing = &snapshot.not_restored[&kind];
             assert_eq!(missing.wanted.0, wanted);
             assert_eq!(missing.cause, cause);
-            assert!(!matches!(evidence.value, ObservedSetting::Confirmed(_)));
+            if cause == ObservationCause::Unconfirmed {
+                assert_eq!(evidence.value, ObservedSetting::Unknown);
+            } else {
+                let running = if kind == ProviderSettingKind::Model {
+                    NEON
+                } else {
+                    "high"
+                };
+                assert!(
+                    matches!(&evidence.value,ObservedSetting::Confirmed(current) if current.0==running)
+                );
+            }
             assert_eq!(rig.saved().await, resume);
             rig.change(ProviderSettingName::Fast, "off", ExplicitChange)
                 .await;

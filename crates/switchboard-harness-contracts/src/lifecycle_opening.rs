@@ -187,6 +187,10 @@ pub struct RestoreLoadReadback<Catalogue = ProviderSettingsCatalogRecord> {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RestoredMode {
+    Kept {
+        current: Option<SettingValueId>,
+        reason: Option<crate::PermissionModeReason>,
+    },
     NotInSafeModes {
         current: Option<SettingValueId>,
     },

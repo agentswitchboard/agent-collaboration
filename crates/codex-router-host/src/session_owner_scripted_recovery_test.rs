@@ -74,9 +74,12 @@ impl ScriptedSession {
                 script
             },
             fixture.clock.clone(),
-            std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
-                fixture.store.clone(),
-            )),
+            (
+                std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                    fixture.store.clone(),
+                )),
+                Default::default(),
+            ),
             hub.clone(),
             CancellationToken::new(),
             preparation.clone(),

@@ -110,7 +110,7 @@ fn malformed_arguments_never_reach_diagnostics_and_rejected_names_use_the_id() {
         (
             "environment",
             json!({"HOME":[canary]}),
-            "environment must map variable names to strings",
+            "environment variable \"HOME\" must be a string",
         ),
         (
             "safeModes",
@@ -176,4 +176,62 @@ fn executable_lookup_uses_the_agents_effective_search_path() {
     assert!(
         matches!(startup,ExternalProviderStartup::Launch(binding) if binding.launch.executable==program)
     );
+}
+
+#[test]
+fn disabled_names_do_not_block_an_enabled_agent() {
+    let mut section = serde_json::to_value(crate::ProviderConfigurationEntries::default()).unwrap();
+    let agent = |enabled| json!({"name":"Atlas","enabled":enabled,"executable":"/opt/test/agent","arguments":[]});
+    section["custom"] = json!({"active":agent(true),"inactive":agent(false)});
+    let entries: crate::ProviderConfigurationEntries = serde_json::from_value(section).unwrap();
+    let starts = entries.custom_startups(Path::new("/r"));
+    assert!(matches!(
+        &starts[..],
+        [
+            (_, Ok(Some(ExternalProviderStartup::Launch(_)))),
+            (_, Ok(None))
+        ]
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_environment_leaves_other_names_and_overrides_available() {
+    use std::os::unix::ffi::OsStringExt;
+    let invalid = OsString::from_vec(vec![0xff]);
+    let host = [
+        (invalid.clone(), "private".into()),
+        ("INVALID".into(), invalid),
+        ("GOOD".into(), "present".into()),
+    ];
+    let actual = launch_environment(
+        host.into_iter(),
+        BTreeMap::from([("EXTRA".into(), "set".into())]),
+    )
+    .unwrap();
+    assert_eq!(
+        actual,
+        [
+            ("EXTRA".into(), "set".into()),
+            ("GOOD".into(), "present".into())
+        ]
+    );
+}
+
+#[test]
+fn refused_environment_variable_names_the_key_and_never_its_value() {
+    for key in ["CODEX_THREAD_ID", "BAD=KEY", "VALID"] {
+        let value = if key == "VALID" {
+            "canary\0value"
+        } else {
+            "canary"
+        };
+        let error = launch_environment(
+            std::iter::empty(),
+            BTreeMap::from([(key.into(), value.into())]),
+        )
+        .unwrap_err();
+        assert!(error.contains(key));
+        assert!(!error.contains("canary"));
+    }
 }

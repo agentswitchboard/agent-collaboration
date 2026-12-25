@@ -235,7 +235,9 @@ impl ConversationOperations {
         }
         let Some(binding) = backend.binding(check.endpoint) else {
             return Err(local_failure(
-                LocalFailure::InvalidBinding,
+                LocalFailure::InvalidBinding(
+                    collaboration_contracts::missing_custom_agent_message(check.endpoint),
+                ),
                 operation_id.clone(),
                 target,
             ));
@@ -291,6 +293,11 @@ impl ConversationOperations {
         let availability = self.provider_unavailability(endpoint).ok().flatten();
         let endpoint_id = String::from(endpoint.endpoint_id.clone());
         let message = match &availability {
+            _ if let Some(message) =
+                collaboration_contracts::missing_custom_agent_message(endpoint) =>
+            {
+                message.to_owned()
+            }
             Some(EndpointAvailability::Unavailable { reason, .. }) => {
                 format!(
                     "provider conversation endpoint {endpoint_id} unavailable: {}",
@@ -365,7 +372,7 @@ impl ConversationOperations {
             changed.as_mut().enable();
             let Some(record) = self.codex_record(operation_id).await? else {
                 return Err(local_failure(
-                    LocalFailure::InvalidBinding,
+                    LocalFailure::InvalidBinding(None),
                     operation_id.clone(),
                     None,
                 ));
@@ -407,7 +414,7 @@ impl ConversationOperations {
             Ok(Some(record)) => record,
             Ok(None) => {
                 return Err(local_failure(
-                    LocalFailure::InvalidBinding,
+                    LocalFailure::InvalidBinding(None),
                     operation_id.clone(),
                     None,
                 ));
@@ -475,7 +482,7 @@ pub enum ConversationFailure {
 
 enum LocalFailure {
     InvalidIdentity,
-    InvalidBinding,
+    InvalidBinding(Option<&'static str>),
     StaleGeneration,
     Unavailable,
     ReusedRequestId,
@@ -508,10 +515,11 @@ fn local_failure(
             ConversationOperationFailureStage::Validation,
             "provider conversation identity does not match the active binding",
         ),
-        LocalFailure::InvalidBinding => (
+        LocalFailure::InvalidBinding(message) => (
             ConversationOperationFailureKind::InvalidRequest,
             ConversationOperationFailureStage::Binding,
-            "provider conversation endpoint does not resolve to an active binding",
+            message
+                .unwrap_or("provider conversation endpoint does not resolve to an active binding"),
         ),
         LocalFailure::StaleGeneration => (
             ConversationOperationFailureKind::StaleGeneration,

@@ -13,6 +13,12 @@ use collaboration_protocol::{
 };
 use std::{future::Future, pin::Pin};
 
+#[must_use]
+pub fn missing_custom_agent_message(endpoint: &EndpointRef) -> Option<&'static str> {
+    collaboration_protocol::CustomAgentId::from_endpoint_id(&String::from(endpoint.endpoint_id.clone()))
+        .map(|_| "no custom agent with this id is running on this Mac; `codex-router doctor` lists the configured agents and why one is not running")
+}
+
 pub type ProviderConversationFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, ConversationOperationFailure>> + Send + 'a>>;
 

@@ -27,21 +27,30 @@ fn launch_environment(
 ) -> Result<Vec<(String, String)>, String> {
     let mut env = BTreeMap::new();
     for (key, value) in host {
-        let key = key
-            .into_string()
-            .map_err(|_| "environment key is not UTF-8")?;
-        if !overrides.contains_key(&key) && !excluded(&key) {
-            env.insert(
-                key,
-                value
-                    .into_string()
-                    .map_err(|_| "environment value is not UTF-8")?,
-            );
+        let key = match key.into_string() {
+            Ok(key) => key,
+            Err(key) => {
+                tracing::warn!(variable = ?key,"omitting Host variable with a non-UTF-8 name");
+                continue;
+            }
+        };
+        if overrides.contains_key(&key) || excluded(&key) {
+            continue;
+        }
+        match value.into_string() {
+            Ok(value) => {
+                env.insert(key, value);
+            }
+            Err(_) => {
+                tracing::warn!(variable = ?key,"omitting Host variable with a non-UTF-8 value")
+            }
         }
     }
     for (key, value) in overrides {
         if key.is_empty() || key.contains(['=', '\0']) || value.contains('\0') || excluded(&key) {
-            return Err("environment contains an invalid or reserved variable".into());
+            return Err(format!(
+                "environment variable {key:?} is invalid or reserved"
+            ));
         }
         env.insert(key, value);
     }
@@ -90,12 +99,18 @@ impl RawAgent {
             .map_err(|_| "executable must be a string")?;
         let arguments = serde_json::from_value(required("arguments")?)
             .map_err(|_| "arguments must be an array of strings")?;
-        let environment = fields
-            .remove("environment")
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|_| "environment must map variable names to strings")?
-            .unwrap_or_default();
+        let mut environment = BTreeMap::new();
+        if let Some(raw) = fields.remove("environment") {
+            let serde_json::Value::Object(variables) = raw else {
+                return Err("environment must map variable names to strings".into());
+            };
+            for (key, value) in variables {
+                let serde_json::Value::String(value) = value else {
+                    return Err(format!("environment variable {key:?} must be a string"));
+                };
+                environment.insert(key, value);
+            }
+        }
         let safe_modes = fields
             .remove("safeModes")
             .map(serde_json::from_value)
@@ -226,11 +241,15 @@ impl crate::ProviderConfigurationEntries {
     pub fn custom_startups(&self, root: &Path) -> Vec<(String, CustomStartup)> {
         let mut counts = BTreeMap::new();
         let mut parsed = Vec::new();
-        for (key, raw) in &self.custom {
+        let crate::provider_settings_section::CustomEntries::Agents(entries) = &self.custom else {
+            return Vec::new();
+        };
+        for (key, raw) in entries {
             let id = key.parse::<CustomAgentId>();
             let entry = raw.parse();
             if id.is_ok()
                 && let Ok(entry) = &entry
+                && entry.enabled
             {
                 *counts
                     .entry(entry.name.as_str().to_lowercase())

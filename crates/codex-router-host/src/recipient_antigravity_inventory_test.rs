@@ -73,6 +73,7 @@ async fn interactive_agy_uuid_db_file_admits_known_once_and_missing_refuses_unkn
             ROUTER_ID.to_owned().try_into().unwrap(),
             Some(store),
             None,
+            &[],
         )
         .unwrap(),
     );
@@ -178,6 +179,7 @@ async fn managed_antigravity_and_cli_disk_file_deduplicate_without_hiding_other_
             ROUTER_ID.to_owned().try_into().unwrap(),
             Some(store.clone()),
             None,
+            &[],
         )
         .unwrap(),
     );

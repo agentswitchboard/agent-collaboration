@@ -612,3 +612,91 @@ async fn connection_descriptors_reach_initial_native_catalog_and_cursor_context_
     runtime.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn unsaved_turn_choices_warn_after_the_reply_and_the_agent_gets_the_prompt() {
+    use sqlx::Connection as _;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let receipt = root.path().join("unsaved.jsonl");
+    let runtime = start_model_fixture(root.path(), &receipt, "settings")
+        .await
+        .unwrap();
+    let stream = UnixStream::connect(root.path().join("router-sessions/cursor-local.sock"))
+        .await
+        .unwrap();
+    let (mut client, _) = client_async("ws://localhost/rpc", stream).await.unwrap();
+    let started = rpc(&mut client, 1, "thread/start", json!({"cwd":root.path()}))
+        .await
+        .unwrap();
+    let thread = started.pointer("/result/thread/id").unwrap();
+    let mut db = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(root.path().join("provider-operations.sqlite")),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER block_model BEFORE UPDATE OF requested_model ON provider_session_records
+        BEGIN SELECT RAISE(ABORT,'model write failed'); END",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
+    client
+        .send(Message::Text(
+            json!({
+                "id":2,"method":"turn/start","params":{
+                    "threadId":thread,"model":"new","effort":"high",
+                    "input":[{"type":"text","text":"send this despite a save failure"}]
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    // Turn events may race the reply. Warnings must follow the reply even then.
+    let mut early_completion = None;
+    let turn = loop {
+        let frame = client.next().await.unwrap().unwrap();
+        let value: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        if value["id"] == 2 {
+            break value;
+        }
+        assert_ne!(value["method"], "warning");
+        if value["method"] == "turn/completed" {
+            early_completion = Some(value["params"]["turn"]["id"].clone());
+        }
+    };
+    let turn_id = turn
+        .pointer("/result/turn/id")
+        .expect("the turn was admitted");
+    // Both saves wait behind the failed model. The listener emits both warnings after the reply.
+    for _ in 0..2 {
+        let frame = client.next().await.unwrap().unwrap();
+        let warning: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        assert_eq!(
+            warning,
+            json!({"method":"warning","params":{"threadId":thread,
+            "message":"the agent applied the setting, but this Mac's session database did not accept the save. The Router keeps the choice and saves it before this session is used again. You do not need to repeat it. If the Router is killed before that, the earlier value returns at the next load"}})
+        );
+    }
+    sqlx::query("DROP TRIGGER block_model")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    if early_completion.as_ref() != Some(turn_id) {
+        wait_terminal(&mut client, turn_id).await.unwrap();
+    }
+    let wire = read_model_wire(&receipt).unwrap();
+    assert_eq!(wire[0]["params"]["value"], "new");
+    assert_eq!(wire[1]["params"]["value"], "high");
+    assert_eq!(wire[2]["method"], "session/prompt");
+    assert_eq!(
+        wire[2]["params"]["prompt"][0]["text"],
+        "send this despite a save failure"
+    );
+    client.close(None).await.unwrap();
+    runtime.shutdown().await.unwrap();
+}

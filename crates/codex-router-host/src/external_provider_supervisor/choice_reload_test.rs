@@ -158,6 +158,7 @@ async fn missing_saved_model_is_reported_until_replaced_and_retried_on_the_next_
     let expected = json!([{"setting":"model","wanted":OTHER,"reason":"notOffered"}]);
     assert_eq!(json!(inspect().await.unwrap())["notRestored"], expected);
     let loaded = rig.reload_settings().await;
+    assert_eq!(loaded.model.as_deref(), Some(NEON));
     assert_eq!(json!(loaded)["notRestored"], expected);
     assert_eq!(json!(inspect().await.unwrap())["notRestored"], expected);
     assert_eq!(rig.saved().await.requested_model.as_deref(), Some(OTHER));
@@ -197,4 +198,31 @@ async fn only_a_replacement_of_the_same_kind_clears_the_inspect_warning() {
         .await;
     assert!(json!(inspect().await.unwrap()).get("notRestored").is_none());
     rig.supervisor.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn kept_auto_replaces_the_old_mode_and_reload_explains_why_the_agent_kept_its_mode() {
+    let script = reload(reload_script(mode_catalogue("plan")), mode_catalogue("ask"));
+    let rig = Rig::open(
+        ProviderSessionResumeInputs {
+            requested_mode: Some("plan".into()),
+            ..Default::default()
+        },
+        script,
+    )
+    .await;
+    rig.change(ProviderSettingName::Mode, "auto", ExplicitChange)
+        .await;
+    assert_eq!(rig.saved().await.requested_mode.as_deref(), Some("auto"));
+    let loaded = rig.reload_settings().await;
+    assert_eq!(loaded.mode.as_deref(), Some("ask"));
+    assert_eq!(
+        loaded.mode_reason,
+        Some(collaboration_protocol::ProviderModeReason::AutoNotOffered)
+    );
+    assert!(loaded.not_restored.is_empty());
+    assert_eq!(
+        rig.reopen_choices().await.requested_mode.as_deref(),
+        Some("auto")
+    );
 }

@@ -840,3 +840,24 @@ fn ensure(condition: bool, message: String) -> TestResult {
         Err(message.into())
     }
 }
+
+#[tokio::test]
+async fn missing_custom_binding_gives_the_caller_a_doctor_command() -> TestResult {
+    let (fixture, backend) = initialized_fixture()?;
+    let mut target = session("missing-agent-session");
+    target["endpoint"]["endpointId"] = json!("acp-atlas-local");
+    let response=call(&fixture,"conversation/load",json!({
+        "operationId":operation_id(),"target":target,"workingDirectory":"/tmp/provider-work",
+        "requestedBy":actor("caller"),"approver":actor("approver"),"requestedPolicy":{"access":"workspace-write"}
+    })).await?;
+    ensure(
+        response["error"]["data"]["message"]
+            == "no custom agent with this id is running on this Mac; `codex-router doctor` lists the configured agents and why one is not running",
+        format!("missing custom endpoint: {response}"),
+    )?;
+    ensure(
+        backend.calls.lock().await.is_empty(),
+        "missing endpoint reached backend".to_owned(),
+    )?;
+    Ok(())
+}
