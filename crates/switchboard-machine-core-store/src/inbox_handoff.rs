@@ -291,7 +291,7 @@ impl InboxStore {
         })
     }
 
-    /// Tests inspect the entire history for any owed receipt here, and production must not call this reader.
+    /// Checks the owed-receipts index for any outstanding handoff receipt. Only tests call this today.
     pub async fn has_handoff_receipt_owed(&mut self) -> Result<bool, InboxStoreError> {
         let owed = indexed_inbox_rows!(any_owed_handoff_receipts)
             .fetch_one(&mut self.store.connection)
