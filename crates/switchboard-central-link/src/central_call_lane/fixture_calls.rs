@@ -54,6 +54,17 @@ impl CentralCallHandle {
         clock: Arc<dyn RuntimeClock>,
         answer: impl FnOnce(&CentralCall) -> CentralCallReply,
     ) -> Option<CentralCall> {
+        self.take_and_settle_next_for_test(attempt, clock, |request| TypedCallResult::Answered {
+            reply: answer(request),
+        })
+    }
+
+    pub fn take_and_settle_next_for_test(
+        &self,
+        attempt: &ConnectionAttempt,
+        clock: Arc<dyn RuntimeClock>,
+        answer: impl FnOnce(&CentralCall) -> TypedCallResult<CentralCallReply>,
+    ) -> Option<CentralCall> {
         let now = clock.monotonic_now();
         let fence = WireWriteFence::new(clock);
         let mut write = self.begin_write(attempt, now, &fence)?;
@@ -61,12 +72,7 @@ impl CentralCallHandle {
         let request = *write.request.take()?;
         let reply = answer(&request);
         write.flushed();
-        self.answer(
-            attempt,
-            &correlation,
-            TypedCallResult::Answered { reply },
-            now,
-        );
+        self.answer(attempt, &correlation, reply, now);
         Some(request)
     }
 }

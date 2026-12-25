@@ -12,7 +12,7 @@ use switchboard_account_contracts::{
     AccountRouterHookEvent as Event, AccountRouterHookPort, AdapterPortError as Error,
     ExhaustionScope, HarnessAuthMethod, ObservationId, PersonId, ProfileAdminStatus as Admin,
     ProfileIneligibilityReason as Reason, ProfileLabel, ProfileQuotaHealth,
-    QuotaRunRateObservation as Observation, QuotaUpdateKind as Kind, QuotaWindow,
+    QuotaRunRateObservation as Observation, QuotaUpdateKind as Kind, QuotaWindow, RunRateSpan,
     SessionPinStorePort, WeeklyQuotaFloorBps,
 };
 use switchboard_account_machines::{AccountHealthEffect, PrincipalHealth, SelectionError};
@@ -127,19 +127,36 @@ impl AccountProfileStorePort for Ports {
         samples.drain(..count);
         Ok((before - samples.len()) as u64)
     }
-    async fn load_run_rate_observations(
+    async fn load_run_rate_span(
         &self,
         id: Id,
-        since: i64,
-    ) -> Result<Vec<Observation>, Error> {
-        Ok(self
-            .0
-            .samples
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|(key, o)| (*key == id && o.observed_at_ms >= since).then_some(*o))
-            .collect())
+        minutes: u32,
+        reset: i64,
+        now: i64,
+    ) -> Result<Option<RunRateSpan>, Error> {
+        let samples = self.0.samples.lock().unwrap();
+        let start = reset.saturating_sub(i64::from(minutes) * 60_000).max(0);
+        let mut matching = samples.iter().filter_map(|(key, o)| {
+            (*key == id
+                && o.window_minutes == minutes
+                && o.reset_at_ms == reset
+                && (start..=now).contains(&o.observed_at_ms))
+            .then_some(*o)
+        });
+        let Some(first) = matching.clone().min_by_key(|o| o.observed_at_ms) else {
+            return Ok(None);
+        };
+        let last = matching
+            .clone()
+            .max_by_key(|o| o.observed_at_ms)
+            .unwrap_or(first);
+        Ok(Some(RunRateSpan {
+            first,
+            last,
+            has_middle: matching.any(|o| {
+                first.observed_at_ms < o.observed_at_ms && o.observed_at_ms < last.observed_at_ms
+            }),
+        }))
     }
 }
 impl SessionPinStorePort for Ports {

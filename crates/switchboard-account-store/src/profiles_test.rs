@@ -128,15 +128,8 @@ SELECT printf('00000000-0001-7a23-8b45-%012x',i),'claude',printf('other-%d',i),'
                 .unwrap(),
             count
         );
-        let ticks = counter.clone();
-        db.lock_handle()
-            .await
-            .unwrap()
-            .set_progress_handler(1, move || {
-                ticks.fetch_add(1, Ordering::Relaxed);
-                true
-            });
     }
+    crate::store_test::set_step_counter(&store, Some(&counter)).await;
     check_plans(&store, &String::from(id)).await;
     steps();
     store.save_profile(&row).await.unwrap();
@@ -168,14 +161,7 @@ SELECT printf('00000000-0001-7a23-8b45-%012x',i),'claude',printf('other-%d',i),'
     row.credit_usage_policy = CreditUsagePolicy::Disallow;
     store.save_profile(&row).await.unwrap();
     let replace = steps();
-    store
-        .connection
-        .lock()
-        .await
-        .lock_handle()
-        .await
-        .unwrap()
-        .remove_progress_handler();
+    crate::store_test::set_step_counter(&store, None).await;
     assert_eq!(store.load_profile(id).await.unwrap(), Some(row));
     let work = [insert, hit, miss, update, list, organization_count, replace];
     eprintln!(

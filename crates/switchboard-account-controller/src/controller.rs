@@ -289,20 +289,14 @@ impl<
             },
         };
         let mut run_rate = BTreeMap::new();
-        if let Some(quota) = &quota
-            && let Some(longest) = quota.windows.iter().map(|w| w.window_minutes).max()
-        {
-            let observations = self
-                .store
-                .load_run_rate_observations(id, now.saturating_sub(i64::from(longest) * 60_000))
-                .await?;
+        if let Some(quota) = &quota {
             for w in &quota.windows {
                 if let Some(reset) = w.resets_at_ms {
-                    run_rate.insert(
-                        w.window_minutes,
-                        self.estimator
-                            .estimate(now, w.window_minutes, reset, &observations),
-                    );
+                    let span = self
+                        .store
+                        .load_run_rate_span(id, w.window_minutes, reset, now)
+                        .await?;
+                    run_rate.insert(w.window_minutes, self.estimator.estimate(now, span));
                 }
             }
         }

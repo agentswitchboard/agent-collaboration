@@ -542,7 +542,13 @@ impl CentralCallHandle {
             },
             TypedCallResult::Refused { reason } => CallEvent::RefusedByCentral(reason),
         };
-        calls.activity.send_replace(());
+        // A fault settles this call but must not rearm other parked reports.
+        if !matches!(
+            &event,
+            CallEvent::RefusedByCentral(central_link_protocol::LinkCallRefusal::CentralFault)
+        ) {
+            calls.activity.send_replace(());
+        }
         calls.apply_call(index, event);
         self.0.deadlines_changed.notify_one();
     }

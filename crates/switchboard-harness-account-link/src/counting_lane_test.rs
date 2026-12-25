@@ -7,6 +7,8 @@ use switchboard_credential_custody::skill_projection::{project_workspaces, sync_
 pub(super) struct Traffic {
     pub(super) keys: usize,
     pub(super) silent: bool,
+    pub(super) central_faults: std::collections::BTreeMap<String, usize>,
+    pub(super) refuse_all: bool,
     pub(super) settlement_attempts: usize,
     pub(super) snapshots: Vec<MachineHarnessSnapshotWire>,
     pub(super) reports: Vec<WorkspaceExtensionProjectionRecordWire>,
@@ -15,6 +17,7 @@ pub(super) struct Traffic {
 
 #[derive(Default)]
 pub(super) struct Probe {
+    pub(super) change_siblings: AtomicBool,
     pub(super) hold_refresh: AtomicBool,
     pub(super) release_refresh: Notify,
     pub(super) refreshes: AtomicUsize,
@@ -74,6 +77,9 @@ impl Probe {
             },
         };
         if snapshot.scope.harness != AccountHarnessKind::Codex {
+            if self.change_siblings.load(Ordering::SeqCst) {
+                snapshot.pool.exhaustion_episode_state_tag = ExhaustionEpisodeStateTag::Opening;
+            }
             return snapshot;
         }
         let mut input = self.input.lock().expect("input");

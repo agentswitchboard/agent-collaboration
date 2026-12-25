@@ -169,6 +169,14 @@ pub struct QuotaRunRateObservation {
     pub reset_at_ms: i64,
     pub remaining_bps: u32,
 }
+/// Endpoints for one profile, window and reset, ordered by time then observation ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunRateSpan {
+    pub first: QuotaRunRateObservation,
+    pub last: QuotaRunRateObservation,
+    /// At least one observation strictly between the endpoint times.
+    pub has_middle: bool,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ProfileLoadSnapshot {
     pub active_sessions: u32,

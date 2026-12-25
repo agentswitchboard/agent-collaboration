@@ -1,9 +1,9 @@
 use sqlite_storage_maintenance::{configure_new_database_options, prepare_existing_database};
 use sqlx::{
-    Connection, SqliteConnection,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
+    Connection, SqliteConnection, SqlitePool,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
-use std::path::Path;
+use std::{path::Path, sync::atomic::AtomicI64, time::Duration};
 use tokio::sync::Mutex;
 
 pub const HARNESS_ACCOUNTS_DATABASE: &str = "harness-accounts.sqlite";
@@ -23,6 +23,9 @@ pub enum AccountStoreError {
 
 pub struct AccountStore {
     pub(crate) connection: Mutex<SqliteConnection>,
+    pub(crate) readers: SqlitePool,
+    pub(crate) last_prune_day: AtomicI64,
+    pub(crate) longest_window_ms: AtomicI64,
 }
 impl AccountStore {
     pub async fn open(path: &Path) -> Result<Self, AccountStoreError> {
@@ -42,11 +45,29 @@ impl AccountStore {
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
         MIGRATOR.run_direct(None, &mut *transaction, false).await?;
         transaction.commit().await?;
+        // Two small key reads may run together. SQLx requires a timeout, so
+        // give a third caller a century to wait for a connection.
+        let readers = SqlitePoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(Duration::from_secs(100 * 365 * 24 * 60 * 60))
+            .idle_timeout(None)
+            .max_lifetime(None)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(path)
+                    .read_only(true)
+                    .busy_timeout(Duration::from_millis(250)),
+            )
+            .await?;
         Ok(Self {
+            readers,
+            last_prune_day: AtomicI64::new(-1),
+            longest_window_ms: AtomicI64::new(0),
             connection: Mutex::new(connection),
         })
     }
     pub async fn close(self) -> Result<(), AccountStoreError> {
+        self.readers.close().await;
         self.connection.into_inner().close().await?;
         Ok(())
     }

@@ -339,8 +339,29 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
         .unwrap();
     let before = ctrl.load_snapshot_for(a).unwrap();
     assert_eq!(before.active_sessions, 1);
-    let samples = store.load_run_rate_observations(a, 0).await.unwrap();
-    assert_eq!(samples.len(), 1);
+    let samples = store
+        .load_run_rate_span(a, 10080, 200_100, 100)
+        .await
+        .unwrap();
+    let mut db = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(f.root.join(HARNESS_ACCOUNTS_DATABASE))
+            .read_only(true),
+    )
+    .await
+    .unwrap();
+    let count = "SELECT count(*) FROM quota_run_rate_observations WHERE profile_id=?";
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(count)
+            .bind(String::from(a))
+            .fetch_one(&mut db)
+            .await
+            .unwrap(),
+        1
+    );
+    let span = samples.expect("quota sample");
+    assert_eq!(span.first, span.last);
+    assert_eq!(span.first.observed_at_ms, 100);
     f.registry.0.lock().unwrap().clear();
     for _ in 0..6 {
         let _warm = runtime.acquire_warm_pin(&target).await.unwrap().unwrap();
@@ -353,9 +374,21 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
     }
     assert_eq!(*f.registry.0.lock().unwrap(), vec![a; 6]);
     assert_eq!(
-        store.load_run_rate_observations(a, 0).await.unwrap(),
+        store
+            .load_run_rate_span(a, 10080, 200_100, 100)
+            .await
+            .unwrap(),
         samples
     );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(count)
+            .bind(String::from(a))
+            .fetch_one(&mut db)
+            .await
+            .unwrap(),
+        1
+    );
+    drop(db);
     for status in [
         ProfileAdminStatus::Draining,
         ProfileAdminStatus::Disabled,

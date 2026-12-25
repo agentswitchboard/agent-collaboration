@@ -259,9 +259,25 @@ fn preparing_again_leaves_codex_socket_entries_and_targets_untouched() {
 
 #[tokio::test]
 async fn profile_sync_survives_an_hour_and_cancellation_releases_the_queue() {
+    for (label, expected) in [
+        (
+            "fixture",
+            "Waiting: this account is being updated. Codex fixture",
+        ),
+        (
+            "private@example.invalid",
+            "Waiting: this account is being updated. Codex",
+        ),
+    ] {
+        check_wait_notice(label, expected).await;
+    }
+}
+
+async fn check_wait_notice(label: &str, expected: &str) {
     let (_guard, root) = super::fixture_root();
     let homes = CodexHomeManager::new(root.clone(), root.join("default"));
-    let account = profile(1);
+    let mut account = profile(1);
+    account.label = label.to_owned().try_into().unwrap();
     let clock = super::manual_clock();
     use router_clock::RuntimeClock;
     use std::time::Duration;
@@ -294,10 +310,7 @@ async fn profile_sync_survives_an_hour_and_cancellation_releases_the_queue() {
             _ = &mut sync => panic!("sync ended before release"),
             () = clock.not_due_check_now(retry) => {}
         }
-        assert_eq!(
-            lines.lock().unwrap().as_slice(),
-            ["Waiting: this account is being updated. Codex fixture"]
-        );
+        assert_eq!(lines.lock().unwrap().as_slice(), [expected]);
         clock.advance(Duration::from_secs(58)).unwrap();
     }
     drop(sync);

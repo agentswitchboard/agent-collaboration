@@ -136,7 +136,12 @@ impl ProfileLocks {
                 biased;
                 () = &mut notice, if !reported => {
                     reported = true;
-                    let message = format!("Waiting: this account is being updated. {:?} {}", profile.harness, profile.label.as_str());
+                    let mut message = format!("Waiting: this account is being updated. {:?}", profile.harness);
+                    let label = profile.label.as_str();
+                    if !label.contains('@') {
+                        message.push(' ');
+                        message.push_str(label);
+                    }
                     if WAIT_REPORT.try_with(|report| report(&message)).is_err() {
                         tracing::info!("{message}");
                     }

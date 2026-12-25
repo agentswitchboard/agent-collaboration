@@ -54,11 +54,13 @@ impl AccountProfileStorePort for StoredProfile {
     ) -> Result<u64, AdapterPortError> {
         panic!("unexpected store operation")
     }
-    async fn load_run_rate_observations(
+    async fn load_run_rate_span(
         &self,
         _profile_id: AccountProfileId,
-        _since_ms: i64,
-    ) -> Result<Vec<QuotaRunRateObservation>, AdapterPortError> {
+        _window_minutes: u32,
+        _reset_at_ms: i64,
+        _now_ms: i64,
+    ) -> Result<Option<switchboard_account_contracts::RunRateSpan>, AdapterPortError> {
         panic!("unexpected store operation")
     }
     async fn load_profile(

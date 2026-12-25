@@ -108,17 +108,21 @@ async fn released_account_stores_keep_profiles_history_and_unreadable_records() 
             }
             assert_eq!(
                 store
-                    .load_run_rate_observations(bound.profile_id, 0)
+                    .load_run_rate_span(bound.profile_id, 300, 900_000, 4)
                     .await
                     .unwrap(),
-                history
+                Some(RunRateSpan {
+                    first: history[0],
+                    last: history[1],
+                    has_middle: false
+                })
             );
             assert!(
                 store
-                    .load_run_rate_observations(plain.profile_id, 0)
+                    .load_run_rate_span(plain.profile_id, 300, 900_000, 4)
                     .await
                     .unwrap()
-                    .is_empty()
+                    .is_none()
             );
             assert_eq!(
                 store
@@ -144,6 +148,40 @@ async fn released_account_stores_keep_profiles_history_and_unreadable_records() 
                 store.list_projections(harness).await.unwrap().as_slice(),
                 std::slice::from_ref(&projection)
             );
+            if !first_open {
+                // Only the next successful measurement can retire the shipped history.
+                let now = 9 * 86_400_000;
+                let fresh = QuotaRunRateObservation {
+                    observed_at_ms: now,
+                    reset_at_ms: now + 900_000,
+                    ..history[1]
+                };
+                store
+                    .record_run_rate_observation(
+                        ObservationId::new_v7(now.unsigned_abs(), [7; 10]),
+                        bound.profile_id,
+                        fresh,
+                        now,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    store
+                        .load_run_rate_span(bound.profile_id, 300, 900_000, 4)
+                        .await
+                        .unwrap(),
+                    None
+                );
+                assert_eq!(
+                    store
+                        .load_run_rate_span(bound.profile_id, 300, fresh.reset_at_ms, now)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .last,
+                    fresh
+                );
+            }
             store.close().await.unwrap();
         }
         let mut raw = SqliteConnection::connect_with(&options).await.unwrap();

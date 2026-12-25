@@ -6495,15 +6495,19 @@ dependencies = [
 name = "switchboard-account-store"
 version = "0.1.254"
 dependencies = [
+ "chrono",
  "hegeltest",
  "reach-test-support",
+ "router-clock",
  "rustix",
  "sqlite-storage-maintenance",
  "sqlx",
  "switchboard-account-contracts",
+ "switchboard-account-controller",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tracing",
  "workspace-ids",
 ]
 

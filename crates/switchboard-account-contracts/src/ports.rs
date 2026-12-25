@@ -85,11 +85,13 @@ pub trait AccountProfileStorePort {
         older_than_ms: i64,
         limit: u32,
     ) -> impl Future<Output = Result<u64, AdapterPortError>> + Send;
-    fn load_run_rate_observations(
+    fn load_run_rate_span(
         &self,
         profile_id: AccountProfileId,
-        since_ms: i64,
-    ) -> impl Future<Output = Result<Vec<QuotaRunRateObservation>, AdapterPortError>> + Send;
+        window_minutes: u32,
+        reset_at_ms: i64,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<crate::RunRateSpan>, AdapterPortError>> + Send;
     fn load_profile(
         &self,
         id: AccountProfileId,

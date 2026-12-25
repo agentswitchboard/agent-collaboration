@@ -281,6 +281,25 @@ impl Fixture {
     fn pump(&mut self) -> Option<ReportMachineOnboardingChallenge> {
         let mut challenge = None;
         let attempt = self.registration.link.connection();
+        if self.traffic.refuse_all {
+            self.lane
+                .take_and_settle_next_for_test(attempt, self.clock.clone(), |call| {
+                    let key = match call {
+                        CentralCall::PublishMachineHarnessSnapshot(r) => {
+                            format!("{:?}", r.body.snapshot.harness)
+                        }
+                        CentralCall::SettleMachineOnboardingCeremony(r) => {
+                            r.body.ceremony_id.as_str().to_owned()
+                        }
+                        _ => panic!("unexpected call during Central fault"),
+                    };
+                    *self.traffic.central_faults.entry(key).or_default() += 1;
+                    central_link_protocol::TypedCallResult::Refused {
+                        reason: central_link_protocol::LinkCallRefusal::CentralFault,
+                    }
+                });
+            return None;
+        }
         self.lane
             .take_and_answer_next_for_test(attempt, self.clock.clone(), |call| {
                 macro_rules! accept {

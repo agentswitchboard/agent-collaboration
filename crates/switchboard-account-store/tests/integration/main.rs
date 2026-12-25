@@ -6,7 +6,7 @@ mod released_store;
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
     HarnessAuthMethod, LocalPrincipalDigest, ObservationId, ProfileAdminStatus, ProfileLabel,
-    QuotaRunRateObservation, WeeklyQuotaFloorBps,
+    QuotaRunRateObservation, RunRateSpan, WeeklyQuotaFloorBps,
 };
 use switchboard_account_store::{AccountStore, HARNESS_ACCOUNTS_DATABASE};
 
@@ -79,15 +79,19 @@ async fn private_file_persists_profile_and_observations() {
             .is_empty()
     );
     assert_eq!(
-        store.load_run_rate_observations(id, 3).await.unwrap(),
-        [obs]
+        store.load_run_rate_span(id, 300, 900_000, 3).await.unwrap(),
+        Some(RunRateSpan {
+            first: obs,
+            last: obs,
+            has_middle: false
+        })
     );
     assert!(
         store
-            .load_run_rate_observations(id, 4)
+            .load_run_rate_span(id, 300, 900_000, 2)
             .await
             .unwrap()
-            .is_empty()
+            .is_none()
     );
     store.set_weekly_floor(id, None, 5).await.unwrap();
     assert_eq!(
@@ -185,7 +189,12 @@ async fn invalid_rows_fail_closed_and_profiles_cannot_change_owners() {
         .execute(&mut raw)
         .await
         .unwrap();
-    assert!(store.load_run_rate_observations(id, 0).await.is_err());
+    assert!(
+        store
+            .load_run_rate_span(id, 300, 900_000, 100)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -373,25 +382,22 @@ async fn pruning_only_removes_observations_strictly_before_cutoff() {
     );
     assert_eq!(store.prune_run_rate_observations(3, 1).await.unwrap(), 1);
     let page = store
-        .load_run_rate_observations(profile.profile_id, 0)
+        .load_run_rate_span(profile.profile_id, 300, 500, 5)
         .await
         .unwrap();
     assert_eq!(
-        page.iter().map(|o| o.observed_at_ms).collect::<Vec<_>>(),
-        [2, 3, 4]
+        page.map(|s| (s.first.observed_at_ms, s.last.observed_at_ms, s.has_middle)),
+        Some((2, 4, true))
     );
     assert_eq!(store.prune_run_rate_observations(3, 2).await.unwrap(), 1);
     assert_eq!(store.prune_run_rate_observations(3, 1).await.unwrap(), 0);
     let remaining = store
-        .load_run_rate_observations(profile.profile_id, 0)
+        .load_run_rate_span(profile.profile_id, 300, 500, 5)
         .await
         .unwrap();
     assert_eq!(
-        remaining
-            .iter()
-            .map(|o| o.observed_at_ms)
-            .collect::<Vec<_>>(),
-        [3, 4]
+        remaining.map(|s| (s.first.observed_at_ms, s.last.observed_at_ms, s.has_middle)),
+        Some((3, 4, false))
     );
 }
 

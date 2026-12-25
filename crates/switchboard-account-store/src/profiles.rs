@@ -9,23 +9,6 @@ use switchboard_account_contracts::{
     ProfileAdminStatus, QuotaRunRateObservation as Observation, WeeklyQuotaFloorBps,
 };
 
-fn validate_observation(
-    obs: Observation,
-    created_at: i64,
-    updated_at: i64,
-) -> Result<Observation, Error> {
-    if obs.remaining_bps > 10_000
-        || obs.window_minutes == 0
-        || obs.observed_at_ms < 0
-        || obs.reset_at_ms <= obs.observed_at_ms
-        || created_at < obs.observed_at_ms
-        || updated_at < created_at
-    {
-        return Err(Unavailable);
-    }
-    Ok(obs)
-}
-
 impl AccountStore {
     /// Inspect both types of record once for a text list or the startup log.
     pub async fn account_inventory(
@@ -48,7 +31,6 @@ impl AccountStore {
         harness: Option<AccountHarnessKind>,
         unreadable_ids: &mut Vec<String>,
     ) -> Result<Vec<AccountProfile>, Error> {
-        let mut db = self.connection.lock().await;
         let rows: Vec<ProfileRow> = match harness {
             Some(harness) => {
                 let kind = harness_tag(harness);
@@ -56,15 +38,14 @@ impl AccountStore {
                     admin_status, weekly_quota_floor_bps, credit_usage_policy,
                     principal_slot_id, local_principal_digest, created_at, updated_at
              FROM account_profiles WHERE harness=? AND owner_person_id IS NOT NULL ORDER BY id"#, kind)
-                .fetch_all(&mut *db).await
+                .fetch_all(&self.readers).await
             }
             None => sqlx::query_as!(ProfileRow, r#"SELECT id, harness, label, owner_person_id AS "owner_person_id!", auth_method,
                     admin_status, weekly_quota_floor_bps, credit_usage_policy,
                     principal_slot_id, local_principal_digest, created_at, updated_at
              FROM account_profiles WHERE owner_person_id IS NOT NULL"#)
-                .fetch_all(&mut *db).await,
+                .fetch_all(&self.readers).await,
         }.map_err(|_| Unavailable)?;
-        drop(db);
         Ok(crate::rows::readable_rows(
             rows,
             |row| &row.id,
@@ -77,7 +58,6 @@ impl AccountStore {
         &self,
         harness: Option<AccountHarnessKind>,
     ) -> Result<u64, Error> {
-        let mut db = self.connection.lock().await;
         let count = match harness {
             Some(harness) => {
                 let kind = harness_tag(harness);
@@ -86,13 +66,13 @@ impl AccountStore {
                        WHERE harness=? AND owner_person_id IS NULL"#,
                     kind
                 )
-                .fetch_one(&mut *db)
+                .fetch_one(&self.readers)
                 .await
             }
             None => sqlx::query_scalar!(
                 r#"SELECT COUNT(*) AS "count!: i64" FROM account_profiles WHERE owner_person_id IS NULL"#
             )
-            .fetch_one(&mut *db)
+            .fetch_one(&self.readers)
             .await,
         }
         .map_err(|_| Unavailable)?;
@@ -167,7 +147,7 @@ impl AccountProfileStorePort for AccountStore {
              FROM account_profiles WHERE id=? AND owner_person_id IS NOT NULL"#,
             key
         )
-        .fetch_optional(&mut *self.connection.lock().await)
+        .fetch_optional(&self.readers)
         .await
         .map_err(|_| Unavailable)?
         .map(TryInto::try_into)
@@ -313,7 +293,7 @@ impl AccountProfileStorePort for AccountStore {
     ) -> Result<(), Error> {
         let key = String::from(id);
         let profile = String::from(profile_id);
-        let obs = validate_observation(obs, now_ms, now_ms)?;
+        let obs = crate::run_rate::validate_observation(obs, now_ms, now_ms)?;
         let minutes = i64::from(obs.window_minutes);
         let remaining = i64::from(obs.remaining_bps);
         changed(
@@ -333,7 +313,9 @@ impl AccountProfileStorePort for AccountStore {
             )
             .execute(&mut *self.connection.lock().await)
             .await,
-        )
+        )?;
+        self.prune_after_insert(now_ms, obs.window_minutes).await;
+        Ok(())
     }
 
     async fn prune_run_rate_observations(
@@ -361,39 +343,15 @@ impl AccountProfileStorePort for AccountStore {
         Ok(result.rows_affected())
     }
 
-    async fn load_run_rate_observations(
+    async fn load_run_rate_span(
         &self,
         profile_id: AccountProfileId,
-        since_ms: i64,
-    ) -> Result<Vec<Observation>, Error> {
-        let profile = String::from(profile_id);
-        sqlx::query!(
-            "SELECT id, window_minutes, reset_at_ms, remaining_bps,
-                    observed_at_ms, created_at, updated_at
-             FROM quota_run_rate_observations
-             WHERE profile_id=? AND observed_at_ms>=?
-             ORDER BY observed_at_ms, id",
-            profile,
-            since_ms
-        )
-        .fetch_all(&mut *self.connection.lock().await)
-        .await
-        .map_err(|_| Unavailable)?
-        .into_iter()
-        .map(|row| {
-            ObservationId::try_from(row.id).map_err(|_| Unavailable)?;
-            validate_observation(
-                Observation {
-                    observed_at_ms: row.observed_at_ms,
-                    window_minutes: row.window_minutes.try_into().map_err(|_| Unavailable)?,
-                    reset_at_ms: row.reset_at_ms,
-                    remaining_bps: row.remaining_bps.try_into().map_err(|_| Unavailable)?,
-                },
-                row.created_at,
-                row.updated_at,
-            )
-        })
-        .collect()
+        window_minutes: u32,
+        reset_at_ms: i64,
+        now_ms: i64,
+    ) -> Result<Option<switchboard_account_contracts::RunRateSpan>, Error> {
+        self.read_span(profile_id, window_minutes, reset_at_ms, now_ms)
+            .await
     }
 }
 

@@ -1,5 +1,5 @@
 use switchboard_account_contracts::{
-    QuotaFreshness, QuotaRunRateConfidence as Confidence, QuotaRunRateObservation,
+    QuotaFreshness, QuotaRunRateConfidence as Confidence, RunRateSpan,
 };
 
 pub const NORMAL_CONFIDENCE_MIN_SPAN_MS: i64 = 900_000;
@@ -24,22 +24,16 @@ impl QuotaRunRateEstimator {
             freshness_window_ms,
         }
     }
-    pub fn estimate(
-        self,
-        now_ms: i64,
-        window_minutes: u32,
-        reset_at_ms: i64,
-        observations: &[QuotaRunRateObservation],
-    ) -> QuotaRunRateEstimate {
-        let segment = observations.iter().filter(|o| {
-            o.window_minutes == window_minutes
-                && o.reset_at_ms == reset_at_ms
-                && o.observed_at_ms <= now_ms
-        });
-        let Some(last) = segment.clone().max_by_key(|o| o.observed_at_ms) else {
+    pub fn estimate(self, now_ms: i64, observations: Option<RunRateSpan>) -> QuotaRunRateEstimate {
+        let Some(RunRateSpan {
+            first,
+            last,
+            has_middle,
+        }) = observations
+        else {
             return QuotaRunRateEstimate::default();
         };
-        if now_ms >= reset_at_ms
+        if now_ms >= last.reset_at_ms
             || now_ms.saturating_sub(last.observed_at_ms) > self.freshness_window_ms
         {
             return QuotaRunRateEstimate {
@@ -48,10 +42,6 @@ impl QuotaRunRateEstimator {
                 ..Default::default()
             };
         }
-        let first = segment
-            .clone()
-            .min_by_key(|o| o.observed_at_ms)
-            .unwrap_or(last);
         let span = last.observed_at_ms.abs_diff(first.observed_at_ms);
         if span == 0 {
             return QuotaRunRateEstimate {
@@ -65,9 +55,7 @@ impl QuotaRunRateEstimator {
         let runway = (u64::from(last.remaining_bps) * HOUR_MS).checked_div(u64::from(rate));
         let normal = last.observed_at_ms.saturating_sub(first.observed_at_ms)
             >= NORMAL_CONFIDENCE_MIN_SPAN_MS
-            && segment.into_iter().any(|o| {
-                o.observed_at_ms > first.observed_at_ms && o.observed_at_ms < last.observed_at_ms
-            });
+            && has_middle;
         QuotaRunRateEstimate {
             freshness: QuotaFreshness::Fresh,
             confidence: if normal {

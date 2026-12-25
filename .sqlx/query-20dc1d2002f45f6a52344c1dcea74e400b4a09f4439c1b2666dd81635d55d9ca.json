@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, window_minutes, reset_at_ms, remaining_bps,\n                    observed_at_ms, created_at, updated_at\n             FROM quota_run_rate_observations\n             WHERE profile_id=? AND observed_at_ms>=?\n             ORDER BY observed_at_ms, id",
+  "query": "SELECT id, window_minutes, reset_at_ms, remaining_bps, observed_at_ms, created_at, updated_at\nFROM quota_run_rate_observations INDEXED BY quota_by_profile_window_time\nWHERE profile_id = ? AND window_minutes = ? AND reset_at_ms = ?\n  AND observed_at_ms BETWEEN ? AND ?\nORDER BY observed_at_ms ASC, id ASC\nLIMIT 1\n",
   "describe": {
     "columns": [
       {
@@ -82,7 +82,7 @@
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 5
     },
     "nullable": [
       false,
@@ -94,5 +94,5 @@
       false
     ]
   },
-  "hash": "55376e50af2d13058362d1591af2c97fe019509242d0651332bebac5d90b2753"
+  "hash": "20dc1d2002f45f6a52344c1dcea74e400b4a09f4439c1b2666dd81635d55d9ca"
 }
