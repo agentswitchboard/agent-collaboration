@@ -433,6 +433,10 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                     };
                     let _reader_gone = admission_settled_tx.send(());
                     if let (true, Some(config))=(opened,auxiliary) {
+                        let reply_signals = crate::owner_wire::WriterReplySignals::new(
+                            foreground_retirement.clone(),
+                            transport_ending,
+                        );
                         let mut listings = tokio::task::JoinSet::new();
                         loop {
                             tokio::select! {
@@ -442,11 +446,11 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                                         let connection=connection.clone();
                                         let config=config.clone();
                                         let stop=task_shutdown.clone();
-                                        let transport_ending=transport_ending.clone();
+                                        let reply_signals=reply_signals.clone();
                                         listings.spawn(async move {
                                             tokio::select!{
                                                 ()=stop.cancelled()=>{},
-                                                ()=provider_lifecycle_requests::serve(command,connection,config,&transport_ending)=>{}
+                                                ()=provider_lifecycle_requests::serve(command,connection,config,&reply_signals)=>{}
                                             }
                                         });
                                     }

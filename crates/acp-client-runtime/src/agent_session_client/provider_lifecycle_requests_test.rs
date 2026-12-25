@@ -1,26 +1,36 @@
 use super::{ForkOpening, ForkReply, HarnessSessionId, fork_error, request_fork};
+use crate::owner_wire::WriterReplySignals;
 use agent_client_protocol::Error;
 use switchboard_harness_contracts::OpenSetup;
 use tokio_util::sync::CancellationToken;
 
 #[test]
 fn an_unmarked_error_is_a_refusal_only_on_a_live_transport() {
-    let ending = CancellationToken::new();
     let error = Error::internal_error();
     for method in ["session/fork", "session/set_mode"] {
+        let retirement = CancellationToken::new();
+        let ending = CancellationToken::new();
+        let signals = WriterReplySignals::new(retirement.clone(), ending.clone());
         assert!(matches!(
-            fork_error(&error, method, &ending, false),
+            fork_error(&error, method, &signals, false),
             ForkReply::Refused
         ));
         assert!(matches!(
-            fork_error(&error, method, &ending, true),
+            fork_error(&error, method, &signals, true),
             ForkReply::Lost
         ));
-    }
-    ending.cancel();
-    for method in ["session/fork", "session/set_mode"] {
+
+        // Process exit can retire the connection while stdout remains open.
+        retirement.cancel();
         assert!(matches!(
-            fork_error(&error, method, &ending, false),
+            fork_error(&error, method, &signals, false),
+            ForkReply::Lost
+        ));
+
+        let signals = WriterReplySignals::new(CancellationToken::new(), ending.clone());
+        ending.cancel();
+        assert!(matches!(
+            fork_error(&error, method, &signals, false),
             ForkReply::Lost
         ));
     }
@@ -28,13 +38,14 @@ fn an_unmarked_error_is_a_refusal_only_on_a_live_transport() {
 
 #[test]
 fn a_transport_marker_alone_makes_the_fork_uncertain() {
+    let signals = WriterReplySignals::new(CancellationToken::new(), CancellationToken::new());
     let mut error = Error::internal_error();
     error.data = Some(serde_json::json!({
         "reason": "incoming_transport_closed",
         "method": "session/fork"
     }));
     assert!(matches!(
-        fork_error(&error, "session/fork", &CancellationToken::new(), false),
+        fork_error(&error, "session/fork", &signals, false),
         ForkReply::Lost
     ));
 }

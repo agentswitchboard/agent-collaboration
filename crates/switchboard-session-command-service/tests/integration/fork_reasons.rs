@@ -46,7 +46,7 @@ async fn assert_saved_refusal(rig: &Rig, reason: Reason, next: CommandNextMove, 
         .expect("events");
     assert_eq!(rows.len(), 3);
     assert_eq!(
-        rows[2].record.payload,
+        rows.last().expect("ending").record.payload,
         SessionLogEventPayload::Command {
             command: CommandEvent::Ended {
                 outcome: CommandEndOutcome::FailedBeforeEffect { reason }

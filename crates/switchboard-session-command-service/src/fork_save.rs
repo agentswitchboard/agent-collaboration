@@ -92,30 +92,6 @@ impl CommandCore {
         }
     }
 
-    async fn confirmed_fork(
-        &self,
-        parent: &SessionLogKey,
-        request: &str,
-        pending: &ForkReceipt,
-    ) -> Result<Option<u64>, SaveFailure> {
-        let saved = self
-            .writer
-            .request_events(parent, request)
-            .await
-            .map_err(|error| SaveFailure::Retry(format!("receipt read: {error}")))?;
-        self.step(CommandStep::ForkReceiptChecked);
-        // Both events commit as one group. Its final event ID proves this exact save.
-        if let Some(last) = pending.events.last()
-            && let Some(row) = saved.iter().find(|row| row.event_id == last.event_id)
-        {
-            return Ok(Some(row.event_number));
-        }
-        if let Some(reason) = pending.refused {
-            return Err(SaveFailure::Final(reason.to_string()));
-        }
-        Ok(None)
-    }
-
     async fn save_fork_once(
         &self,
         child: &ForkedChild,
@@ -127,7 +103,7 @@ impl CommandCore {
         // The writer may have committed both events and lost its confirmation.
         // Never submit again until the read succeeds, even after a failed readback.
         if let Some(pending) = receipt.as_ref()
-            && let Some(number) = self.confirmed_fork(&child.parent, request, pending).await?
+            && let Some(number) = confirmed_fork(self, &child.parent, request, pending).await?
         {
             return Ok(number);
         }
@@ -225,4 +201,28 @@ impl CommandCore {
             }
         }
     }
+}
+
+async fn confirmed_fork(
+    core: &CommandCore,
+    parent: &SessionLogKey,
+    request: &str,
+    pending: &ForkReceipt,
+) -> Result<Option<u64>, SaveFailure> {
+    let saved = core
+        .writer
+        .request_events(parent, request)
+        .await
+        .map_err(|error| SaveFailure::Retry(format!("receipt read: {error}")))?;
+    core.step(CommandStep::ForkReceiptChecked);
+    // Both events commit as one group. Its final event ID proves this exact save.
+    if let Some(last) = pending.events.last()
+        && let Some(row) = saved.iter().find(|row| row.event_id == last.event_id)
+    {
+        return Ok(Some(row.event_number));
+    }
+    if let Some(reason) = pending.refused {
+        return Err(SaveFailure::Final(reason.to_string()));
+    }
+    Ok(None)
 }

@@ -4,7 +4,6 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use agent_client_protocol::schema::v1::ListSessionsRequest;
 use agent_client_protocol::{Agent, ConnectionTo, JsonRpcMessage as _};
-use tokio_util::sync::CancellationToken;
 
 use super::{ExternalProviderRuntimeError, ProviderSessionSummary, acp_operation_error};
 
@@ -49,6 +48,7 @@ pub(super) async fn list_provider_sessions(
 
 use super::{AcpRequestPayloads, AgentSessionClient, ProviderCommand};
 use crate::owner_session_open::OwnerOpenConfiguration;
+use crate::owner_wire::WriterReplySignals;
 use agent_client_protocol::schema::v1::{
     CloseSessionRequest, ForkSessionRequest, ForkSessionResponse, SessionId,
 };
@@ -78,14 +78,14 @@ pub(super) async fn serve(
     command: ProviderCommand,
     connection: ConnectionTo<Agent>,
     config: OwnerOpenConfiguration,
-    transport_ending: &CancellationToken,
+    reply_signals: &WriterReplySignals,
 ) {
     match command {
         ProviderCommand::List { cwd, reply } => {
             let _ = reply.send(list_provider_sessions(connection, cwd).await);
         }
         ProviderCommand::Fork(opening, reply) => {
-            let result = fork(&connection, &config, *opening, transport_ending).await;
+            let result = fork(&connection, &config, *opening, reply_signals).await;
             let _ = reply.send(result);
         }
         ProviderCommand::Discard(id, reply) => {
@@ -107,12 +107,12 @@ async fn discard(connection: &ConnectionTo<Agent>, id: String) {
 fn fork_error(
     error: &agent_client_protocol::Error,
     method: &'static str,
-    transport_ending: &CancellationToken,
+    reply_signals: &WriterReplySignals,
     incoming_closed: bool,
 ) -> ForkReply {
     let cause = crate::provider_client_contract::sanitized_acp_error(error, method, "fork");
-    if crate::owner_wire::transport_ended(transport_ending, incoming_closed, error) {
-        tracing::warn!(%cause, "fork transport closed before the reply");
+    if reply_signals.reply_lost(incoming_closed, error) {
+        tracing::warn!(%cause, "fork connection ended before the reply");
         ForkReply::Lost
     } else {
         tracing::warn!(%cause, "agent refused the fork");
@@ -124,7 +124,7 @@ async fn fork(
     connection: &ConnectionTo<Agent>,
     config: &OwnerOpenConfiguration,
     opening: ForkOpening,
-    transport_ending: &CancellationToken,
+    reply_signals: &WriterReplySignals,
 ) -> ForkReply {
     let setup = opening.setup;
     let folders = crate::session_start_folders::session_start_folders(
@@ -146,7 +146,7 @@ async fn fork(
         fork_error(
             error,
             method,
-            transport_ending,
+            reply_signals,
             connection.is_incoming_closed(),
         )
     };

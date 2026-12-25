@@ -1,26 +1,16 @@
 //! Determine whether an SDK error arrived from a connection known to be ending.
 
-use agent_client_protocol::{Agent, ConnectionTo, Error};
+use agent_client_protocol::Error;
 use tokio_util::sync::CancellationToken;
 
-pub(crate) fn transport_ended(
-    transport_ending: &CancellationToken,
-    incoming_closed: bool,
-    error: &Error,
-) -> bool {
-    transport_ending.is_cancelled()
-        || incoming_closed
-        || agent_client_protocol::is_incoming_transport_closed(error)
-}
-
 #[derive(Clone)]
-pub(super) struct WriterReplySignals {
+pub(crate) struct WriterReplySignals {
     pub(super) shutdown: CancellationToken,
     transport_ending: CancellationToken,
 }
 
 impl WriterReplySignals {
-    pub(super) const fn new(
+    pub(crate) const fn new(
         shutdown: CancellationToken,
         transport_ending: CancellationToken,
     ) -> Self {
@@ -30,17 +20,15 @@ impl WriterReplySignals {
         }
     }
 
-    pub(super) fn transport_ended(&self, connection: &ConnectionTo<Agent>, error: &Error) -> bool {
-        transport_ended(
-            &self.transport_ending,
-            connection.is_incoming_closed(),
-            error,
-        )
+    pub(super) fn transport_ended(&self, incoming_closed: bool, error: &Error) -> bool {
+        self.transport_ending.is_cancelled()
+            || incoming_closed
+            || agent_client_protocol::is_incoming_transport_closed(error)
     }
 
-    pub(super) fn reply_lost(&self, connection: &ConnectionTo<Agent>, error: &Error) -> bool {
+    pub(crate) fn reply_lost(&self, incoming_closed: bool, error: &Error) -> bool {
         error_reply_lost(&self.shutdown, error, |error| {
-            self.transport_ended(connection, error)
+            self.transport_ended(incoming_closed, error)
         })
     }
 }
