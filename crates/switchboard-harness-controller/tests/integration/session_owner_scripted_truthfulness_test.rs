@@ -246,9 +246,10 @@ async fn check_local_close(
     assert_eq!(outcome.remote_effect(), RemoteEffect::None);
     owner
         .snapshots()
-        .wait_for(|s| s.projection.state == state && s.publication == PublicationStatus::Current)
+        .wait_for(|s| s.projection.state == state)
         .await
         .expect("close published");
+    wait_for_publications(&owner).await;
     let target = ProviderIdentity::session_to_board(&setup.target).unwrap();
     assert_eq!(setup.hub.live_state(&target).await.unwrap(), state);
     check_reopened_operation(
@@ -348,11 +349,7 @@ async fn scripted_late_cancel_answer_after_normal_turn_end_never_shows_interrupt
         observations(&mut setup),
         [ScriptObservation::CancelSent(auth)]
     );
-    owner
-        .snapshots()
-        .wait_for(|s| s.publication == PublicationStatus::Current)
-        .await
-        .unwrap();
+    wait_for_publications(&owner).await;
     assert_eq!(owner.snapshots().borrow().turn, SessionTurn::Idle);
     check_reopened_operation(
         &setup,

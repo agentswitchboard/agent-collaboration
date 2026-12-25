@@ -35,6 +35,10 @@ use crate::session_owner_calls::InputAcceptance;
 use crate::{ExternalProviderSupervisor, LiveSessionOwnershipCheck};
 use switchboard_session_command_service::TurnEndWatches;
 
+#[cfg(test)]
+#[path = "session_command_adapter_test.rs"]
+mod tests;
+
 /// The Host's half of the command owner's ports.
 pub(crate) struct HostSessionCommandAdapter {
     pub(crate) supervisor: Arc<ExternalProviderSupervisor>,
@@ -115,6 +119,7 @@ fn unsent_reason(
         ) => CommandRefusalCode::TurnEnded,
         Some(RevokeReason::ProviderSteerRefused) => CommandRefusalCode::SteerUnsupported,
         Some(RevokeReason::NotLoaded) => CommandRefusalCode::HistoryNotRestored,
+        Some(RevokeReason::RecordingBehind(_)) => CommandRefusalCode::RecordingBehind,
         _ => CommandRefusalCode::TurnRunning,
     }
 }

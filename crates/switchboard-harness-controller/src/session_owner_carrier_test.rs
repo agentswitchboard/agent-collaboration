@@ -3,9 +3,11 @@ use provider_session_machines::{
     SessionGeneration,
     session_lifecycle_machine::{CloseAttempt, SessionLifecycle},
     session_owner::{
-        ConnectionEpoch, CreateProgress, OwnerIncarnation, PublicationBatch, PublicationFact,
-        PublicationResult, PublicationStatus, SessionWireRequest,
+        AuthorizedWork, ConnectionEpoch, CreateProgress, DispatchResult, EffectOutcome,
+        OwnerIncarnation, OwnerInput, PromptAdmission, PublicationBatch, PublicationFact,
+        PublicationResult, SessionStoreResult, SessionWireRequest,
     },
+    session_turn_machine::{SessionTurn, TurnId},
 };
 use router_clock::ManualClock;
 use session_event_model::SessionEvent;
@@ -21,6 +23,8 @@ use uuid::Uuid;
 
 #[derive(Debug, Eq, PartialEq)]
 enum ObservedIngress {
+    Prompt,
+    Cancel,
     Rebase,
     Item(String),
     Close,
@@ -58,6 +62,24 @@ impl SessionOwnerPorts for TracingPorts {
         _: &mut OwnerCallerWakes,
     ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
         Ok(match effect {
+            OwnerEffect::Store(
+                SessionStoreRequest::MarkDispatch(TurnDispatchMark { input, .. })
+                | SessionStoreRequest::MarkQueuedDispatch(input),
+            ) => Some(OwnerEvent::Store(SessionStoreResult::Dispatch {
+                input,
+                outcome: EffectOutcome::Applied,
+            })),
+            OwnerEffect::Authorize {
+                authorization,
+                work: AuthorizedWork::Prompt(_),
+            } => {
+                self.trace.borrow_mut().push(ObservedIngress::Prompt);
+                Some(OwnerEvent::Dispatch(DispatchResult::Taken(authorization)))
+            }
+            OwnerEffect::DrainCancel(_) => {
+                self.trace.borrow_mut().push(ObservedIngress::Cancel);
+                None
+            }
             OwnerEffect::Wire(SessionWireRequest::Create { operation }) => {
                 Some(OwnerEvent::Create(CreateProgress::ProviderId {
                     operation,
@@ -87,6 +109,14 @@ impl SessionOwnerPorts for TracingPorts {
                         event: SessionEvent::ItemCompleted { item_id },
                     } = fact
                     {
+                        if item_id == "continuous"
+                            && !self.trace.borrow().contains(&ObservedIngress::Rebase)
+                        {
+                            if self.trace.borrow().len() >= 128 {
+                                return Err(OwnerTaskError::ExecutorStopped);
+                            }
+                            completions.reserve(owner)?.send(item(run, "continuous"));
+                        }
                         self.trace.borrow_mut().push(ObservedIngress::Item(item_id));
                         if self.fail_stream {
                             let retirement = CancellationToken::new();
@@ -125,6 +155,7 @@ struct OrderingFixture {
     generation: SessionGeneration,
     handle: SessionOwnerHandle,
     shutdown: CancellationToken,
+    intake_ended: CancellationToken,
     task: OwnerRunFuture,
     trace: Rc<RefCell<Vec<ObservedIngress>>>,
     nested_send: NestedSendObservation,
@@ -143,14 +174,10 @@ impl OrderingFixture {
         };
         let trace = Rc::new(RefCell::new(Vec::new()));
         let nested_send = Rc::new(RefCell::new(None));
-        let (task, handle) = SessionOwnerTask::new(
-            owner,
-            clock.clone(),
-            NonZeroUsize::MIN,
-            NonZeroUsize::new(3).expect("three slots"),
-        );
+        let (task, handle) = SessionOwnerTask::new(owner, clock.clone());
         let shutdown = CancellationToken::new();
-        let mut task: OwnerRunFuture = Box::pin(task.run(
+        let intake_ended = CancellationToken::new();
+        let mut task: OwnerRunFuture = Box::pin(task.run_with_intake(
             TracingPorts {
                 trace: trace.clone(),
                 refuse_creation: !fail_stream,
@@ -158,6 +185,7 @@ impl OrderingFixture {
                 nested_send: nested_send.clone(),
             },
             shutdown.clone(),
+            intake_ended.clone(),
         ));
         let mut accepted = handle
             .try_submit(
@@ -174,10 +202,6 @@ impl OrderingFixture {
             panic!("the actual create must be live");
         };
         if !fail_stream {
-            assert!(matches!(
-                snapshot.publication,
-                PublicationStatus::Degraded { .. }
-            ));
             assert!(clock.has_not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(10))));
         }
         trace.borrow_mut().clear();
@@ -187,26 +211,45 @@ impl OrderingFixture {
             generation,
             handle,
             shutdown,
+            intake_ended,
             task,
             trace,
             nested_send,
         }
     }
 
-    fn fill_then_expire(&self) -> oneshot::Receiver<Result<(), OwnerCommandRefusal>> {
+    fn queue_prompt(
+        &self,
+        operation: Uuid,
+        turn: TurnId,
+    ) -> oneshot::Receiver<Result<(), OwnerCommandRefusal>> {
+        self.handle
+            .try_submit(
+                self.owner,
+                SessionOwnerCommand::Prompt {
+                    input: OwnerInput {
+                        generation: self.generation,
+                        operation,
+                        input: session_event_model::InputId::generate(),
+                        turn,
+                    },
+                    admission: PromptAdmission::Direct,
+                },
+            )
+            .unwrap()
+    }
+
+    fn queue_close(&self) -> oneshot::Receiver<Result<(), OwnerCommandRefusal>> {
         let closing = SessionOwnerCommand::Close {
             generation: self.generation,
             attempt: CloseAttempt(Uuid::from_u128(0x019f_0000_0000_7000_8000_0000_0000_0004)),
         };
-        let accepted = self
-            .handle
-            .try_submit(self.owner, closing.clone())
-            .expect("close submission");
-        assert!(matches!(
-            self.handle.try_submit(self.owner, closing),
-            Err(OwnerMailboxUnavailable::Busy)
-        ));
+        self.handle
+            .try_submit(self.owner, closing)
+            .expect("close submission")
+    }
 
+    fn queue_ingress(&self) {
         let port = self.handle.completion_port();
         let stale = OwnerAddress {
             connection_epoch: ConnectionEpoch(Uuid::nil()),
@@ -222,33 +265,163 @@ impl OrderingFixture {
         assert_eq!(poll_once(observation.as_mut()), Poll::Ready(Ok(())));
         reply.send(item(self.generation, "reply"));
         stale_reply.send(item(self.generation, "stale address"));
-        assert!(matches!(
-            port.reserve(self.owner),
-            Err(OwnerTaskError::CompletionCapacity)
-        ));
-        self.clock
-            .advance(Duration::from_secs(10))
-            .expect("rebase is now due");
-        accepted
+        drop(
+            port.reserve(self.owner)
+                .expect("ingress never displaces a reply"),
+        );
     }
 }
 
 #[test]
-fn owner_task_reduces_due_deadline_then_fifo_ingress_then_the_full_business_mailbox() {
+fn carrier_order_due_timer_drains_only_the_existing_prefix_of_a_continuous_stream() {
     let mut fixture = OrderingFixture::start(false);
-    let mut accepted = fixture.fill_then_expire();
+    let port = fixture.handle.completion_port();
+    for id in ["continuous", "already waiting"] {
+        port.reserve(fixture.owner)
+            .unwrap()
+            .send(item(fixture.generation, id));
+    }
+    fixture.clock.advance(Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        poll_once(fixture.task.as_mut()),
+        Poll::Pending,
+        "new events starved a due timer"
+    );
+    assert_eq!(
+        *fixture.trace.borrow(),
+        [
+            ObservedIngress::Item("continuous".into()),
+            ObservedIngress::Item("already waiting".into()),
+            ObservedIngress::Rebase,
+            ObservedIngress::Item("continuous".into()),
+        ]
+    );
+}
+
+#[test]
+fn carrier_order_cancel_is_issued_before_an_already_queued_burst() {
+    let mut fixture = OrderingFixture::start(false);
+    let generation = fixture.generation;
+    let turn = TurnId(Uuid::now_v7());
+    let mut admitted = fixture.queue_prompt(Uuid::now_v7(), turn);
+    assert_eq!(poll_once(fixture.task.as_mut()), Poll::Pending);
+    admitted.try_recv().unwrap().unwrap();
+    assert_eq!(
+        fixture.handle.snapshots().borrow().turn,
+        SessionTurn::Running { turn }
+    );
+    fixture.trace.borrow_mut().clear();
+    let port = fixture.handle.completion_port();
+    for index in 0..96 {
+        port.reserve(fixture.owner)
+            .unwrap()
+            .send(item(generation, &index.to_string()));
+    }
+    let mut cancel = fixture
+        .handle
+        .try_submit(
+            fixture.owner,
+            SessionOwnerCommand::CancelTurn { generation, turn },
+        )
+        .unwrap();
+    assert_eq!(poll_once(fixture.task.as_mut()), Poll::Pending);
+    cancel.try_recv().unwrap().unwrap();
+    let trace = fixture.trace.borrow();
+    assert_eq!(trace.first(), Some(&ObservedIngress::Cancel));
+    assert_eq!(trace.len(), 97);
+    for (index, entry) in trace[1..].iter().enumerate() {
+        assert_eq!(*entry, ObservedIngress::Item(index.to_string()));
+    }
+}
+
+#[test]
+fn carrier_order_cancel_operation_follows_its_still_queued_prompt() {
+    let mut fixture = OrderingFixture::start(false);
+    let operation = Uuid::now_v7();
+    let mut prompt = fixture.queue_prompt(operation, TurnId(Uuid::now_v7()));
+    fixture.queue_ingress();
+    let mut cancel = fixture
+        .handle
+        .try_submit(
+            fixture.owner,
+            SessionOwnerCommand::CancelOperation { target: operation },
+        )
+        .unwrap();
+    assert_eq!(poll_once(fixture.task.as_mut()), Poll::Pending);
+    prompt.try_recv().unwrap().unwrap();
+    cancel
+        .try_recv()
+        .unwrap()
+        .expect("cancel recognizes the earlier prompt");
+    assert_eq!(
+        *fixture.trace.borrow(),
+        [
+            ObservedIngress::Prompt,
+            ObservedIngress::Item("stream".into()),
+            ObservedIngress::Item("reply".into()),
+            ObservedIngress::Cancel,
+        ]
+    );
+}
+
+#[test]
+fn carrier_order_intake_stop_refuses_queued_prompt_but_drains_accepted_events() {
+    let mut fixture = OrderingFixture::start(false);
+    let mut prompt = fixture.queue_prompt(Uuid::now_v7(), TurnId(Uuid::now_v7()));
+    fixture.queue_ingress();
+    fixture.intake_ended.cancel();
+    assert_eq!(poll_once(fixture.task.as_mut()), Poll::Ready(Ok(())));
+    assert!(matches!(
+        prompt.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    assert_eq!(
+        *fixture.trace.borrow(),
+        [
+            ObservedIngress::Item("stream".into()),
+            ObservedIngress::Item("reply".into()),
+        ]
+    );
+    assert_eq!(fixture.handle.snapshots().borrow().turn, SessionTurn::Idle);
+}
+
+#[test]
+fn carrier_order_queued_text_and_reply_precede_close_and_due_timer() {
+    let mut fixture = OrderingFixture::start(false);
+    fixture.queue_ingress();
+    let mut accepted = fixture.queue_close();
+    fixture.clock.advance(Duration::from_secs(10)).unwrap();
+    assert_eq!(poll_once(fixture.task.as_mut()), Poll::Pending);
+    assert_eq!(
+        *fixture.trace.borrow(),
+        [
+            ObservedIngress::Item("stream".into()),
+            ObservedIngress::Item("reply".into()),
+            ObservedIngress::Close,
+            ObservedIngress::Rebase,
+        ]
+    );
+    assert!(matches!(accepted.try_recv(), Ok(Ok(()))));
+}
+
+#[test]
+fn carrier_order_text_arriving_while_closing_still_precedes_the_due_timer() {
+    let mut fixture = OrderingFixture::start(false);
+    let mut accepted = fixture.queue_close();
+    fixture.queue_ingress();
+    fixture.clock.advance(Duration::from_secs(10)).unwrap();
     let poll = poll_once(fixture.task.as_mut());
     drop(fixture.task);
     assert_eq!(poll, Poll::Pending);
     assert_eq!(
         *fixture.trace.borrow(),
         [
-            ObservedIngress::Rebase,
+            ObservedIngress::Close,
             ObservedIngress::Item("stream".into()),
             ObservedIngress::Item("reply".into()),
-            ObservedIngress::Close,
+            ObservedIngress::Rebase,
         ],
-        "real owner must honor deadline, FIFO ingress, then business command and reject the stale stamp"
+        "owner must publish late text while closing, before the due alarm, and reject the stale stamp"
     );
     assert!(matches!(accepted.try_recv(), Ok(Ok(()))));
     assert!(matches!(
@@ -258,9 +431,11 @@ fn owner_task_reduces_due_deadline_then_fifo_ingress_then_the_full_business_mail
 }
 
 #[test]
-fn owner_task_shutdown_wins_a_ready_deadline_full_ingress_and_command() {
+fn owner_task_shutdown_wins_a_ready_deadline_queued_ingress_and_command() {
     let mut fixture = OrderingFixture::start(false);
-    let mut accepted = fixture.fill_then_expire();
+    let mut accepted = fixture.queue_close();
+    fixture.queue_ingress();
+    fixture.clock.advance(Duration::from_secs(10)).unwrap();
     fixture.shutdown.cancel();
     let poll = poll_once(fixture.task.as_mut());
     drop(fixture.task);
@@ -281,7 +456,7 @@ fn owner_task_shutdown_wins_a_ready_deadline_full_ingress_and_command() {
 }
 
 #[test]
-fn owner_task_keeps_stream_credit_while_a_real_outbox_effect_fails() {
+fn owner_task_accepts_a_nested_send_during_a_failing_outbox_effect() {
     let mut fixture = OrderingFixture::start(true);
     let port = fixture.handle.completion_port();
     let live_scope = CancellationToken::new();
@@ -302,7 +477,7 @@ fn owner_task_keeps_stream_credit_while_a_real_outbox_effect_fails() {
     assert_eq!(result, Poll::Ready(Err(OwnerTaskError::ExecutorStopped)));
     assert_eq!(
         *fixture.nested_send.borrow(),
-        Some(Poll::Pending),
-        "the real task still owns stream credit during effect processing"
+        Some(Poll::Ready(Ok(()))),
+        "a nested send cannot wait on the owner’s outbox effect"
     );
 }

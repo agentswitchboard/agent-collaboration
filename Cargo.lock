@@ -6985,6 +6985,7 @@ dependencies = [
  "serde_json",
  "session-event-model",
  "sqlx",
+ "state-machine-core",
  "switchboard-session-log",
  "switchboard-session-payloads",
  "tempfile",

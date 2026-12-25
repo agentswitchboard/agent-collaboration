@@ -486,11 +486,13 @@ impl SessionMcpTokenRegistry {
     }
 
     /// Revokes the active `Bound` token for `session` and removes its ephemeral files.
-    pub fn revoke_session(&self, session: &SessionRef) {
+    pub fn revoke_session(&self, session: &SessionRef) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(digest) = state.bound_by_session.remove(session) {
-            state.revoke_digest(&digest);
-        }
+        let Some(digest) = state.bound_by_session.remove(session) else {
+            return false;
+        };
+        state.revoke_digest(&digest);
+        true
     }
 
     /// Revokes every pending and bound token and removes all associated `0600` token files.

@@ -5,7 +5,7 @@
 
 use switchboard_session_log::{ItemState, SessionLogKey, SessionLogStore, WaitLocalState};
 
-use crate::crash_child::{SESSION, Snapshot, read_snapshot, run_child};
+use crate::crash_child::{CrashCase, SESSION, Snapshot};
 
 const STEPS: usize = 9;
 const SAVE_POINTS: [&str; 9] = [
@@ -125,14 +125,11 @@ async fn every_cut_of_every_save_leaves_the_whole_save_or_none_of_it() {
     let mut cuts = 0;
     for step in 1..=STEPS {
         for point in SAVE_POINTS {
-            let folder = tempfile::tempdir().expect("temp folder");
-            let log = folder
-                .path()
-                .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+            let mut case = CrashCase::new();
 
-            let run = run_child(&log, "v21", Some((step, point)), &[]);
-            let mut store = reopen(&log).await;
-            let seen = read_snapshot(&mut store).await;
+            let run = case.run("v21", Some((step, point)), &[]);
+            let mut store = reopen(&case.log()).await;
+            let seen = case.snapshot(&mut store).await;
 
             if !run.aborted {
                 assert_eq!(
@@ -167,21 +164,18 @@ async fn every_cut_of_every_save_leaves_the_whole_save_or_none_of_it() {
 async fn a_restart_repair_cut_part_way_is_finished_once_by_the_next_start() {
     for steps in 1..=STEPS {
         for point in REPAIR_POINTS {
-            let folder = tempfile::tempdir().expect("temp folder");
-            let log = folder
-                .path()
-                .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
-            let prefix = run_child(&log, "v21", Some((steps + 1, "GroupBegun")), &[]);
+            let mut case = CrashCase::new();
+            let prefix = case.run("v21", Some((steps + 1, "GroupBegun")), &[]);
             assert_eq!(prefix.confirmed, steps.min(STEPS));
 
-            let cut = run_child(&log, "repair", Some((1, point)), &[]);
-            let mut store = reopen(&log).await;
-            let between = read_snapshot(&mut store).await;
+            let cut = case.run("repair", Some((1, point)), &[]);
+            let mut store = reopen(&case.log()).await;
+            let between = case.snapshot(&mut store).await;
             let first = store
                 .repair_open_work(0)
                 .await
                 .expect("repair after the cut");
-            let repaired = read_snapshot(&mut store).await;
+            let repaired = case.snapshot(&mut store).await;
             let again = store.repair_open_work(0).await.expect("a further start");
 
             assert!(
@@ -207,16 +201,13 @@ async fn a_restart_repair_cut_part_way_is_finished_once_by_the_next_start() {
 
 #[tokio::test]
 async fn the_wrong_build_that_splits_one_save_into_several_fails_the_record() {
-    let folder = tempfile::tempdir().expect("temp folder");
-    let log = folder
-        .path()
-        .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+    let mut case = CrashCase::new();
 
     // Step 2 saves the turn's start and its first item together; this build commits each
     // event alone and is stopped after the first.
-    let run = run_child(&log, "v21", Some((2, "AfterCommit")), &["--split-commit"]);
-    let mut store = reopen(&log).await;
-    let seen = read_snapshot(&mut store).await;
+    let run = case.run("v21", Some((2, "AfterCommit")), &["--split-commit"]);
+    let mut store = reopen(&case.log()).await;
+    let seen = case.snapshot(&mut store).await;
 
     assert!(run.aborted);
     assert_eq!(run.confirmed, 1);
@@ -231,18 +222,15 @@ async fn the_wrong_build_that_splits_one_save_into_several_fails_the_record() {
 
 #[tokio::test]
 async fn the_wrong_build_that_writes_its_repair_twice_fails_the_record() {
-    let folder = tempfile::tempdir().expect("temp folder");
-    let log = folder
-        .path()
-        .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
-    let prefix = run_child(&log, "v21", Some((5, "GroupBegun")), &[]);
+    let mut case = CrashCase::new();
+    let prefix = case.run("v21", Some((5, "GroupBegun")), &[]);
     assert_eq!(
         prefix.confirmed, 4,
         "an open turn and an open item with a draft"
     );
 
-    let repaired = run_child(&log, "repair-duplicate", None, &[]);
-    let mut store = reopen(&log).await;
+    let repaired = case.run("repair-duplicate", None, &[]);
+    let mut store = reopen(&case.log()).await;
     let head = store
         .head(&SessionLogKey::new(SESSION))
         .await
@@ -256,6 +244,7 @@ async fn the_wrong_build_that_writes_its_repair_twice_fails_the_record() {
         .map(|event| event.record.payload.kind().to_owned())
         .collect::<Vec<_>>();
 
+    case.record_files("after reading event kinds");
     assert!(!repaired.aborted);
     assert_eq!(
         kinds
@@ -273,14 +262,11 @@ async fn the_wrong_build_that_writes_its_repair_twice_fails_the_record() {
 
 #[tokio::test]
 async fn the_wrong_build_that_confirms_before_its_forced_save_fails_the_record() {
-    let folder = tempfile::tempdir().expect("temp folder");
-    let log = folder
-        .path()
-        .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+    let mut case = CrashCase::new();
 
-    let run = run_child(&log, "v21", Some((5, "BeforeCommit")), &["--confirm-early"]);
-    let mut store = reopen(&log).await;
-    let seen = read_snapshot(&mut store).await;
+    let run = case.run("v21", Some((5, "BeforeCommit")), &["--confirm-early"]);
+    let mut store = reopen(&case.log()).await;
+    let seen = case.snapshot(&mut store).await;
 
     assert_eq!(
         run.confirmed, 5,
