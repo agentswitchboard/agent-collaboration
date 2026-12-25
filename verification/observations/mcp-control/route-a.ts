@@ -42,7 +42,7 @@ import {
 import {
   checkAntigravityBeforeHost,
   checkClaudeAfterTurns,
-  checkClaudeBeforeSessions,
+  checkClaudeBeforeHost,
   claudeSettingsFolder,
   refuseLiveCursor,
 } from "./isolation/route-isolation.ts";
@@ -81,6 +81,8 @@ export const routePlanSchema = z.strictObject({
   version: z.string().min(1),
   claudeExecutable: pathSchema.optional(),
   claudeAdapter: pathSchema.optional(),
+  /** Declares Haiku's effort, which the settings reload saves and expects back. */
+  claudeEffort: z.string().min(1).optional(),
   cursor: z
     .strictObject({
       executable: pathSchema,
@@ -218,7 +220,11 @@ function prepare(plan: RoutePlan) {
 export function prepareProvider(plan: RoutePlan) {
   if (plan.cursor !== undefined && plan.antigravity !== undefined)
     throw new Error("declare one provider");
-  const undriven = antigravityJourneyProblem(plan.journey.kind, plan.antigravity !== undefined);
+  const undriven = antigravityJourneyProblem(
+    plan.journey.kind,
+    plan.antigravity !== undefined,
+    plan.cursor === undefined && plan.claudeEffort !== undefined,
+  );
   if (undriven !== null) throw new Error(undriven);
   if (plan.antigravity !== undefined)
     return {
@@ -435,6 +441,7 @@ function routeCase(
 }
 
 function routePromptBudget(plan: RoutePlan): number {
+  if (plan.journey.kind === "settingsReloadReopen" && plan.journey.closeAndLoad) return 2;
   if (plan.antigravity !== undefined) return antigravityPromptBudget(plan.journey.kind);
   if (plan.journey.kind === "hostAdmissionSeed") return 4;
   if (plan.journey.kind === "hostAdmissionReopen") return 1;
@@ -493,6 +500,7 @@ function makeControlPlan(
               selectOnCreate: true,
               selectOnRestore: true,
               requiredOptions: {},
+              ...(plan.claudeEffort === undefined ? {} : { effort: plan.claudeEffort }),
             }
           : antigravitySelection(plan.antigravity),
     },
@@ -512,12 +520,18 @@ function makeControlPlan(
           ? "auto"
           : restoreReapply === "unconfirmed"
             ? "default"
-            : (plan.antigravity?.mode ?? plan.cursor?.mode ?? "plan"),
+            : (plan.antigravity?.mode ??
+              plan.cursor?.mode ??
+              // Claude answers a Haiku Session with another model in plan mode.
+              (caseName === "settingsReload" ? "default" : "plan")),
       ...(restoreReapply === undefined ? {} : { restoreReapply }),
       ...(cursorCancelLoad === undefined ? {} : { cursorCancelLoad }),
       ...(primedCancelGuidance ? { primedCancelGuidance: true } : {}),
       ...(plan.journey.kind === "savedModeReopen" && plan.journey.observeSilentRestorePrompt
         ? { observeSilentRestorePrompt: true }
+        : {}),
+      ...(plan.journey.kind === "settingsReloadReopen" && plan.journey.closeAndLoad
+        ? { closeAndLoad: true }
         : {}),
       ...(restart === undefined ? {} : { restart }),
     },
@@ -685,6 +699,15 @@ async function drive(
   mkdirSync(capture, { mode: 0o700 });
   if (before !== undefined) saveRecord(join(evidence, "before.json"), before);
   const { command, driver, environment } = prepareLaunch(plan, prepared, capture);
+  if (provider.kind === "claude")
+    await checkClaudeBeforeHost({
+      claude: provider.claude.canonicalPath,
+      environment,
+      driver,
+      runDirectory: plan.runDirectory,
+      reopen: isReopen(plan),
+      evidence,
+    });
   if (provider.kind === "antigravity")
     checkAntigravityBeforeHost({
       agent: provider.launch.agent,
@@ -696,7 +719,6 @@ async function drive(
     });
   const known = new Map<number, ProcessIdentity>();
   let child: ChildProcess | undefined;
-  let sessionsAllowed = false;
   let journeyFinished = false;
   try {
     signal.throwIfAborted();
@@ -717,18 +739,6 @@ async function drive(
       binding.serviceDirectory !== join(plan.runDirectory, "agent-communication")
     )
       throw new Error("the authenticated Host did not publish its private collaboration store");
-    if (provider.kind === "claude") {
-      await checkClaudeBeforeSessions({
-        claude: provider.claude.canonicalPath,
-        environment,
-        driver,
-        runDirectory: plan.runDirectory,
-        workspace: binding.workspace,
-        reopen: isReopen(plan),
-        evidence,
-      });
-      sessionsAllowed = true;
-    }
     await requireAuthentication(publication, binding, evidence);
     const client = new StreamingMcpClient(
       publication.mcp.session.url,
@@ -756,7 +766,7 @@ async function drive(
   } finally {
     await settleRoute(child, known, prepared);
     // A failed journey is read too: what its agent was offered matters more than its own failure.
-    if (sessionsAllowed)
+    if (provider.kind === "claude")
       checkClaudeAfterTurns({
         runDirectory: plan.runDirectory,
         evidence,

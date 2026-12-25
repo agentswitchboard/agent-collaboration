@@ -11,10 +11,11 @@ These cases use ordinary MCP against the owning debug Host on a private Router r
 A test agent never gets the owner's settings, hooks, instructions or tool servers, and never a production tool server. No credential is copied. Route A enforces this. Do not work around a refusal.
 
 - **Environment.** The Host gets the starter's environment without any variable that belongs to the starter's own session or sign-in ([the prefixes](../../../../verification/observations/mcp-control/isolation/starter-environment.ts)), and then the driver's own.
-- **Claude settings.** `CLAUDE_CONFIG_DIR` is `<runDir>/claude-settings`, new and empty, mode `0700`. A reopen phase uses the same folder, because the saved conversation is in it.
-- **Before the first Session.** The same Claude program, with the same environment and folder but a dead model address, names its tool servers. No turn runs. `isolation-before.json` holds the result. The run stops on any tool server, any hook, or a starter variable that is still set.
+- **Claude settings.** `CLAUDE_CONFIG_DIR` is `<runDir>-claude/settings`, new and empty, mode `0700`. It sits beside the run directory, because the Host makes that one itself and starts Claude at once. A reopen phase uses the same folder, because the saved conversation is in it.
+- **Before the Host starts.** The same Claude program, with the same environment and folder but a dead model address, names its tool servers. No turn runs. `isolation-before.json` holds the result. The run stops on any tool server, any hook, or a starter variable that is still set.
 - **After the Host stops.** Route A reads the run's own transcripts and writes names and counts to `isolation-after.json`. The run fails if they show a tool server that is not the debug Router's, a hook, or an instruction file from outside the run. It also fails if they show no debug Router tools, so that an unread transcript cannot pass.
-- **Transcripts stay in the run directory.** They can hold a session token. Never copy one into evidence.
+- **The model that answered.** In plan mode, Claude answers a Haiku Session with another model, while the Session and its readback still say Haiku. The after-check reads the answering model from the transcript and fails on anything but Haiku. Most Claude journeys here save `plan` as their mode, so they fail this check until they use another one.
+- **Transcripts stay in `<runDir>-claude`.** They can hold a session token. Never copy one into evidence.
 - **Cursor.** Route A refuses every live Cursor run, preflight included. Cursor 2026.12.15 loads `~/.cursor/mcp.json` and `~/.cursor/hooks.json` whatever `CURSOR_CONFIG_DIR` says, and is signed out in an empty home. The Cursor steps on this page need a debug Cursor home with its own sign-in first.
 
 After a change to these checks, or a Claude update, show that they still catch the old setup. This starts Claude but runs no turn:
@@ -24,6 +25,8 @@ node verification/observations/mcp-control/isolation/prove-claude-isolation.ts C
 ```
 
 `OLD_TRANSCRIPTS` is a folder of transcripts from a run that used the owner's settings. They are read in place.
+
+`settingsReloadSeed` and `settingsReloadReopen` also run on Claude when the plan sets `claudeEffort`. They use Claude's `default` mode. Add `"closeAndLoad": true` to the reopen journey to close and load the Session on the running Host and prompt it once more. That phase then needs two prompts.
 
 Route A also accepts an `antigravity` provider with its own journeys, plan and pass conditions: [Antigravity through ACP](antigravity-acp-journey.md).
 

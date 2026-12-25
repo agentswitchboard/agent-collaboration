@@ -3,7 +3,11 @@ import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { createFileFixtureDirectory } from "../../../test-support/fixture-directory.ts";
-import { readTranscriptOffer, transcriptProblems } from "./claude-transcript-check.ts";
+import {
+  answeringModelProblems,
+  readTranscriptOffer,
+  transcriptProblems,
+} from "./claude-transcript-check.ts";
 
 const root = realpathSync(createFileFixtureDirectory("claude-transcripts"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -90,6 +94,24 @@ test("a subagent's transcript is read too", () => {
     `${JSON.stringify({ attachment: offered("mcp__agent-router-session__x") })}\n`,
   );
   assert.match(problemsOf(folder).join(), /production Router/);
+});
+
+test("a Haiku Session answered by another model is caught, and a cancelled turn is not", () => {
+  const folder = transcript(offered(DEBUG_TOOL));
+  const answers = (...models: readonly string[]) =>
+    writeFileSync(
+      join(folder, "-run-agent-workspace", "answers.jsonl"),
+      models
+        .map((model) => `${JSON.stringify({ type: "assistant", message: { model } })}\n`)
+        .join(""),
+    );
+  answers("claude-haiku-5-5", "<synthetic>");
+  assert.deepEqual(answeringModelProblems(readTranscriptOffer(folder), "claude-haiku-"), []);
+  answers("claude-haiku-5-5", "claude-sonnet-5-6");
+  assert.match(
+    answeringModelProblems(readTranscriptOffer(folder), "claude-haiku-").join(),
+    /answered by claude-sonnet-5-6/,
+  );
 });
 
 test("a session token is counted and never returned", () => {

@@ -39,7 +39,12 @@ type AntigravityPlan = z.infer<typeof antigravityPlanSchema>;
 
 export const antigravityJourneySchemas = [
   z.strictObject({ kind: z.literal("settingsReloadSeed") }),
-  z.strictObject({ kind: z.literal("settingsReloadReopen"), record: absolutePath }),
+  z.strictObject({
+    kind: z.literal("settingsReloadReopen"),
+    record: absolutePath,
+    /** Then close and load the same Session on this Host, and prompt it once more. */
+    closeAndLoad: z.literal(true).optional(),
+  }),
   z.strictObject({ kind: z.enum(["concurrentSteer", "idleSteer", "routerMcpReach"]) }),
 ] as const;
 const JOURNEYS: ReadonlySet<string> = new Set([
@@ -50,8 +55,15 @@ const JOURNEYS: ReadonlySet<string> = new Set([
   "routerMcpReach",
 ]);
 
+const CLAUDE_TOO: ReadonlySet<string> = new Set(["settingsReloadSeed", "settingsReloadReopen"]);
+
 /** Why this provider cannot run this journey; null when it can. */
-export function antigravityJourneyProblem(journey: string, antigravity: boolean): string | null {
+export function antigravityJourneyProblem(
+  journey: string,
+  antigravity: boolean,
+  claudeWithEffort: boolean,
+): string | null {
+  if (claudeWithEffort && !antigravity && CLAUDE_TOO.has(journey)) return null;
   if (JOURNEYS.has(journey))
     return antigravity ? null : `${journey} is commissioned for Antigravity`;
   return antigravity && journey !== "preflight"

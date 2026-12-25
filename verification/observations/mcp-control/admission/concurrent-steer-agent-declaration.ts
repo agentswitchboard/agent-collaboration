@@ -14,7 +14,8 @@ export const EFFORT_AFTER_LOAD = "high";
 
 export function concurrentSteerAgentProblem(plan: ControlPlan): string | null {
   if (!plan.cases.some((name) => CASES.has(name))) return null;
-  if (plan.endpointId !== "antigravity-local" || plan.peer.kind !== "provider")
+  const claudeReload = plan.endpointId === "claude-local" && plan.cases[0] === "settingsReload";
+  if ((plan.endpointId !== "antigravity-local" && !claudeReload) || plan.peer.kind !== "provider")
     return "this journey drives the real Antigravity endpoint";
   const { selection } = plan.peer;
   if (selection.effort === undefined || !selection.selectOnCreate || !selection.selectOnRestore)

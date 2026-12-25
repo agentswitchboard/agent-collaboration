@@ -10,7 +10,13 @@ const SESSION_TOKEN = "sb_mcp_";
 const nameSchema = z.union([z.string(), z.looseObject({ name: z.string() })]);
 const namesSchema = z.array(nameSchema).default([]);
 const attachmentSchema = z.looseObject({ type: z.string() });
-const lineSchema = z.looseObject({ attachment: attachmentSchema.optional() });
+const lineSchema = z.looseObject({
+  type: z.string().optional(),
+  attachment: attachmentSchema.optional(),
+});
+const answerSchema = z.looseObject({ message: z.looseObject({ model: z.string() }) });
+/** Claude's own notices, such as a cancelled turn, carry this in place of a model. */
+const NO_MODEL = "<synthetic>";
 const toolsSchema = z.looseObject({
   addedNames: namesSchema,
   pendingMcpServers: namesSchema,
@@ -27,6 +33,8 @@ export interface TranscriptOffer {
   readonly mcpTools: number;
   readonly hooks: number;
   readonly instructionFiles: readonly string[];
+  /** The models that answered, which can differ from the one the Session reports. */
+  readonly answeringModels: readonly string[];
   readonly holdingSessionToken: number;
 }
 
@@ -46,6 +54,7 @@ export function readTranscriptOffer(folder: string): TranscriptOffer {
   const servers = new Set<string>();
   const tools = new Set<string>();
   const instructionFiles = new Set<string>();
+  const answeringModels = new Set<string>();
   let hooks = 0;
   let holdingSessionToken = 0;
   const files = transcriptFiles(folder);
@@ -62,7 +71,9 @@ export function readTranscriptOffer(folder: string): TranscriptOffer {
     if (text.includes(SESSION_TOKEN)) holdingSessionToken += 1;
     for (const line of text.split("\n")) {
       if (line === "") continue;
-      const { attachment } = lineSchema.parse(JSON.parse(line));
+      const value: unknown = JSON.parse(line);
+      const { type, attachment } = lineSchema.parse(value);
+      if (type === "assistant") answeringModels.add(answerSchema.parse(value).message.model);
       if (attachment === undefined) continue;
       if (attachment.type.startsWith("hook_")) hooks += 1;
       switch (attachment.type) {
@@ -97,8 +108,16 @@ export function readTranscriptOffer(folder: string): TranscriptOffer {
     mcpTools: tools.size,
     hooks,
     instructionFiles: [...instructionFiles].sort(),
+    answeringModels: [...answeringModels].filter((model) => model !== NO_MODEL).sort(),
     holdingSessionToken,
   };
+}
+
+/** Why a run that may only use one model family was answered by another. */
+export function answeringModelProblems(offer: TranscriptOffer, allowedPrefix: string): string[] {
+  return offer.answeringModels
+    .filter((model) => !model.startsWith(allowedPrefix))
+    .map((model) => `was answered by ${model}, not the declared ${allowedPrefix}*`);
 }
 
 /** Why the Claude that ran was not isolated; an unread or empty folder is a problem too. */

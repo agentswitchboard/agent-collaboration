@@ -164,6 +164,7 @@ export const controlPlanSchema = z.strictObject({
       cursorCancelLoad: z.enum(["firstPrompt", "afterPrimer"]).optional(),
       primedCancelGuidance: z.literal(true).optional(),
       restoreReapply: z.enum(["named", "auto", "unconfirmed"]).optional(),
+      closeAndLoad: z.literal(true).optional(),
       restart: z
         .discriminatedUnion("phase", [
           z.strictObject({ phase: z.literal("seed"), record: absolutePath }),
@@ -447,6 +448,11 @@ function checkSessionControlDeclaration(plan: ControlPlan): void {
   )
     throw new Error("only the restart cases declare seed and reopen lifetimes");
   if (selected[0] === "hostAdmissionSmoke") checkHostAdmissionSmoke(plan, control);
+  if (
+    control.closeAndLoad &&
+    (selected[0] !== "settingsReload" || control.restart?.phase !== "reopen")
+  )
+    throw new Error("only a reopened settings reload can close and load again");
   const undeclared = concurrentSteerAgentProblem(plan);
   if (undeclared !== null) throw new Error(undeclared);
   if (control.closePrimer === false && selected[0] !== "unansweredClose")
@@ -689,6 +695,7 @@ function casePromptBudget(plan: ControlPlan, name: ControlCase): number {
   if (name === "hostAdmissionSmoke" && plan.sessionControl?.restart?.phase === "reopen") return 1;
   if (name === "liveQueue" && plan.endpointId === "cursor-local") return 2;
   if (name === "unansweredClose" && plan.sessionControl?.closePrimer === false) return 1;
+  if (name === "settingsReload" && plan.sessionControl?.closeAndLoad) return 2;
   if (name === "unconfirmedCancel") {
     const variant = plan.sessionControl?.cursorCancelLoad;
     if (variant === "firstPrompt") return 2;

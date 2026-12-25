@@ -21,6 +21,7 @@ import type { ControlPlan } from "./admission/control-plan.ts";
 import { prepareProvider, routePlanSchema } from "./route-a.ts";
 import {
   antigravityHostArguments,
+  antigravityJourneyProblem,
   antigravityPromptBudget,
   antigravitySelection,
   checkAntigravityLaunch,
@@ -89,6 +90,17 @@ for (const [label, changes, reason] of [
     const plan = routePlanSchema.parse(routePlan(changes));
     assert.throws(() => prepareProvider(plan), reason);
   });
+
+test("Claude may run the settings reload once its effort is declared, and nothing else here", () => {
+  for (const journey of ["settingsReloadSeed", "settingsReloadReopen"]) {
+    assert.equal(antigravityJourneyProblem(journey, false, true), null);
+    assert.match(String(antigravityJourneyProblem(journey, false, false)), /for Antigravity/);
+  }
+  assert.match(
+    String(antigravityJourneyProblem("concurrentSteer", false, true)),
+    /for Antigravity/,
+  );
+});
 
 const launch = (runDirectory: string, reopen: boolean, changes: object = {}) =>
   checkAntigravityLaunch(

@@ -121,7 +121,11 @@ function sessionControlTools(plan: ControlPlan): string[] {
   if (plan.cases.includes("settingsReload"))
     return plan.sessionControl?.restart?.phase === "seed"
       ? common
-      : [...common, "conversation_load"];
+      : [
+          ...common,
+          "conversation_load",
+          ...(plan.sessionControl?.closeAndLoad ? ["conversation_close"] : []),
+        ];
   if (plan.cases.includes("cancelQueued"))
     return [...common, "events_observe", "conversation_cancel"];
   if (

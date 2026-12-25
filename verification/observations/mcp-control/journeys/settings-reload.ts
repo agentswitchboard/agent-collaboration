@@ -6,12 +6,13 @@
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { sessionRefSchema } from "../observations/observation-models.ts";
+import { sessionRefSchema, type SessionRef } from "../observations/observation-models.ts";
 import {
   restoredSelection,
   type SavedSelection,
 } from "../observations/restored-selection-oracle.ts";
 import {
+  closeSession,
   createSession,
   requireModelAfterRestore,
   type CaseInputs,
@@ -44,6 +45,29 @@ function declaredSelection(inputs: CaseInputs): SavedSelection {
   if (peer.kind !== "provider" || peer.selection.effort === undefined)
     throw new Error("the settings reload needs a declared model and effort");
   return { model: peer.selection.model, effort: peer.selection.effort };
+}
+
+/** The same promise without a restart: this Host closes the Session, loads it and prompts it. */
+async function closeAndLoad(
+  inputs: CaseInputs,
+  target: SessionRef,
+  selection: SavedSelection,
+): Promise<string | null> {
+  await closeSession(inputs, target, "settings-close");
+  if ((await inspect(inputs, "settings-closed", target)).state !== "closed")
+    throw new Error("the Session did not read back as closed");
+  const closedAt = wireEntries(inputs).length;
+  await reattach(inputs, "settings-load-again", target);
+  const restored = restoredSelection(
+    wireEntries(inputs).slice(closedAt),
+    target.sessionId,
+    selection,
+  );
+  record(inputs.context, { step: "settings-restored-again", target, selection, restored });
+  if (restored.kind === "problem") return `after a close on the same Host: ${restored.reason}`;
+  await requireModelAfterRestore(inputs, target, "settings-restored-again");
+  await completePrompt(inputs, "settings-prompt-after-close", target);
+  return null;
 }
 
 export async function settingsReloadCase(inputs: CaseInputs): Promise<CaseResult> {
@@ -98,6 +122,11 @@ export async function settingsReloadCase(inputs: CaseInputs): Promise<CaseResult
     return { name: NAME, target, verdict: { kind: "failed", reason: restored.reason } };
   await requireModelAfterRestore(inputs, target, "settings-restored");
   await completePrompt(inputs, "settings-prompt-after-load", target);
+  if (control(inputs).closeAndLoad === true) {
+    const problem = await closeAndLoad(inputs, target, selection);
+    if (problem !== null)
+      return { name: NAME, target, verdict: { kind: "failed", reason: problem } };
+  }
   return observed(
     NAME,
     target,
