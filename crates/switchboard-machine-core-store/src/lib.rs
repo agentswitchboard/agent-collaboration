@@ -5,6 +5,8 @@ mod daemon_peer_generation_store;
 pub use daemon_peer_generation_store::{DaemonPeerGenerationStore, GenerationError};
 #[cfg(all(feature = "test-support", debug_assertions))]
 mod inbox_commit_pause;
+#[cfg(feature = "test-support")]
+pub mod inbox_fixture;
 mod inbox_store;
 mod machine_local_store;
 mod outbox_deadline;
@@ -18,6 +20,8 @@ mod outbox_store;
 mod outbox_views;
 pub mod pending_session_admission_store;
 mod schedule_attempt_store;
+#[cfg(feature = "test-support")]
+pub mod sqlite_steps;
 pub use schedule_attempt_store::{
     PendingScheduleAttempt, PendingScheduleCursor, PendingSchedulePage, ScheduleAttemptClaim,
     ScheduleAttemptStore, ScheduleAttemptStoreError, ScheduleOutcomeWrite,
@@ -31,9 +35,10 @@ pub use inbox_commit_pause::HeldInboxCommit;
 pub use inbox_store::{
     BoardNoticeHandoff, BoardNoticeHandoffChange, BoardNoticeHandoffRow, BoardNoticeSettlement,
     DirectHandoff, DirectHandoffChange, DirectHandoffRow, HandoffCommit, HandoffReceiptRejection,
-    HandoffReceiptState, InboxDecision, InboxOfferExpiry, InboxReceipt, InboxRefusalReason,
-    InboxStore, InboxStoreError, InvalidNoticeAttemptId, MAX_INBOX_DELIVERY_WINDOW_MS,
-    NoticeAttemptId, NoticeRefusalReason, RecordDelivery, WakeHandoff, WakeHandoffRow,
+    HandoffReceiptState, InboxDecision, InboxOfferExpiry, InboxReceipt, InboxReceiptRow,
+    InboxRefusalReason, InboxStore, InboxStoreError, InvalidNoticeAttemptId,
+    MAX_INBOX_DELIVERY_WINDOW_MS, NoticeAttemptId, NoticeRefusalReason, RecordDelivery,
+    WakeHandoff, WakeHandoffRow,
 };
 pub use machine_local_store::{MACHINE_LOCAL_DATABASE, MachineLocalStore, MachineLocalStoreError};
 pub use outbox_queued_write::OutboxQueuedWrite;

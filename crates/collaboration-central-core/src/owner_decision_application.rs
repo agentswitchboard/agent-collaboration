@@ -229,15 +229,32 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .iter()
             .find(|entry| &entry.entry_id == entry_id)
         {
-            let author = self.access().read_actor_identity(&entry.author).await?;
-            let Some(Identity::Person { person_id }) = author else {
-                return Err(corrupt("owner decision work-log author"));
+            let author_matches = if matches!(request, OwnerDecisionRequest::Read { .. }) {
+                // A lost binding cannot hide a recorded draft. A known non-person
+                // still contradicts it, even if the session's title is unreadable.
+                let authors = self
+                    .execution
+                    .statement_host()
+                    .read(Statement {
+                        sql: "SELECT actor_kind FROM actor_identities WHERE actor_id = ?1",
+                        args: vec![text(&entry.author)],
+                    })
+                    .await?;
+                match authors.rows.as_slice() {
+                    [] => true,
+                    [row] if string(&authors, row, "actor_kind")? == "person" => true,
+                    _ => return Err(corrupt("owner decision work-log author")),
+                }
+            } else {
+                let Some(Identity::Person { person_id }) =
+                    self.access().read_actor_identity(&entry.author).await?
+                else {
+                    return Err(corrupt("owner decision work-log author"));
+                };
+                &person_id == person
             };
             return Ok(
-                if matches_recorded_draft(&rows, entry, &proposal)
-                    && (matches!(request, OwnerDecisionRequest::Read { .. })
-                        || &person_id == person)
-                {
+                if matches_recorded_draft(&rows, entry, &proposal) && author_matches {
                     OwnerDecisionReply::Recorded {
                         entry_id: entry_id.clone(),
                     }

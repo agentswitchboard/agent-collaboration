@@ -24,6 +24,7 @@ pub struct ApprovalWriteProbe(Arc<Mutex<ProbeState>>);
 struct ProbeState {
     next: Option<(Option<NonZeroUsize>, StoreFailure)>,
     trace: Option<Arc<Mutex<WriteTrace>>>,
+    counts: Option<Arc<Mutex<(usize, usize)>>>,
 }
 
 impl ApprovalWriteProbe {
@@ -40,18 +41,49 @@ impl ApprovalWriteProbe {
         state.trace = None;
     }
 
+    /// Count all loans in a measured interval, including writes through the SQLx executor.
+    pub fn write_and_alarm_counts(&self) -> (usize, usize) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *state
+            .counts
+            .get_or_insert_default()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn record_alarm_publication(&self) {
+        let state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(counts) = &state.counts {
+            counts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .1 += 1;
+        }
+    }
+
     pub fn begin_loan(&self) -> Option<ApprovalWriteLoan> {
         let mut state = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (fail_after, failure) = state.next.take()?;
-        let trace = Arc::new(Mutex::new(Vec::new()));
-        state.trace = Some(trace.clone());
+        let armed = state.next.take();
+        if armed.is_none() && state.counts.is_none() {
+            return None;
+        }
+        let trace = armed.as_ref().map(|_| Arc::new(Mutex::new(Vec::new())));
+        if trace.is_some() {
+            state.trace.clone_from(&trace);
+        }
         Some(ApprovalWriteLoan {
-            fail_after,
-            failure,
+            cut: armed.and_then(|(cut, failure)| cut.map(|n| (n, failure))),
             trace,
+            counts: state.counts.clone(),
         })
     }
 
@@ -72,15 +104,23 @@ impl ApprovalWriteProbe {
 
 #[derive(Debug)]
 pub struct ApprovalWriteLoan {
-    failure: StoreFailure,
-    fail_after: Option<NonZeroUsize>,
-    trace: Arc<Mutex<WriteTrace>>,
+    cut: Option<(NonZeroUsize, StoreFailure)>,
+    trace: Option<Arc<Mutex<WriteTrace>>>,
+    counts: Option<Arc<Mutex<(usize, usize)>>>,
 }
 
 impl ApprovalWriteLoan {
     pub fn after_statement(&self, statement: &str) -> Result<(), StoreFailure> {
-        let mut trace = self
-            .trace
+        if let Some(counts) = &self.counts {
+            counts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0 += 1;
+        }
+        let Some(trace) = &self.trace else {
+            return Ok(());
+        };
+        let mut trace = trace
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ordinal = trace.len() + 1;
@@ -90,8 +130,10 @@ impl ApprovalWriteLoan {
             .collect::<Vec<_>>()
             .join(" ");
         trace.push((ordinal, label));
-        if self.fail_after.is_some_and(|cut| cut.get() == ordinal) {
-            return Err(self.failure.clone());
+        if let Some((cut, failure)) = &self.cut
+            && cut.get() == ordinal
+        {
+            return Err(failure.clone());
         }
         Ok(())
     }

@@ -14,6 +14,7 @@ fn hub() -> SessionBindingHub {
         clock: Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
         state: Mutex::new(FeedState::new()),
         published: tokio::sync::Notify::new(),
+        builds: Default::default(),
     }
 }
 fn row(n: usize, generation: u64) -> RegisteredWorkspace {

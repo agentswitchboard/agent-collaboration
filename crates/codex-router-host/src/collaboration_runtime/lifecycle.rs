@@ -1,4 +1,4 @@
-use super::{CollaborationFailure, CollaborationRuntime, io};
+use super::{CancellationToken, CollaborationFailure, CollaborationRuntime, io};
 
 impl CollaborationRuntime {
     /// The lifecycle event loop must monitor this future; listener death is not healthy readiness.
@@ -31,7 +31,14 @@ impl CollaborationRuntime {
             return failure;
         }
     }
-    pub async fn shutdown(mut self) -> io::Result<()> {
+    pub async fn shutdown(self) -> io::Result<()> {
+        self.shutdown_with_stop_now(&CancellationToken::new()).await
+    }
+
+    pub(crate) async fn shutdown_with_stop_now(
+        mut self,
+        stop_now: &CancellationToken,
+    ) -> io::Result<()> {
         // Held until this stop returns, after the session log has stopped: the provider
         // sessions and the message system that own custody stop first.
         let _approval_custody_until_the_log_stops = self.session_log.keep_approval_custody();
@@ -85,7 +92,7 @@ impl CollaborationRuntime {
             commands.stop().await;
         }
         if let Some(supervisor) = self.external_provider_supervisor.take()
-            && let Err(message) = supervisor.shutdown().await
+            && let Err(message) = supervisor.shutdown_with_stop_now(stop_now).await
         {
             failure.get_or_insert(io::Error::other(message));
         }
@@ -102,9 +109,8 @@ impl CollaborationRuntime {
                 }
             }
         }
-        // Provider sessions, the message system and every listener have drained; only now
-        // may the writer stop, after custody's last forces and closes are saved.
-        if let Err(error) = self.session_log.drain_then_stop().await {
+        // Even a second stop request leaves the writer running until its current write ends.
+        if let Err(error) = self.session_log.drain_then_stop(stop_now).await {
             failure.get_or_insert(error);
         }
         if let Some(task) = self.provider_retention.take()

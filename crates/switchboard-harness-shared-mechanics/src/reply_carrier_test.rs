@@ -4,6 +4,7 @@ use std::{
     collections::VecDeque,
     future::Future,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll, Waker},
 };
 
@@ -14,19 +15,8 @@ fn poll_once<Output>(future: Pin<&mut (impl Future<Output = Output> + ?Sized)>) 
 fn ready_reply<Reply>(admission: ReplyAdmission<Reply>) -> Box<dyn ReservedReply<Reply>> {
     match admission {
         ReplyAdmission::Reserved(reply) => reply,
-        ReplyAdmission::Refused(reason) => panic!("expected reserved reply, received {reason:?}"),
+        ReplyAdmission::OwnerStopped => panic!("owner stopped before reply reservation"),
     }
-}
-
-fn refusal<Reply>(admission: ReplyAdmission<Reply>) -> Option<WriterState> {
-    match admission {
-        ReplyAdmission::Reserved(_) => None,
-        ReplyAdmission::Refused(reason) => Some(reason),
-    }
-}
-
-fn capacity(slots: usize) -> NonZeroUsize {
-    NonZeroUsize::new(slots).expect("test capacity is positive")
 }
 
 fn received<Address, Message>(
@@ -40,26 +30,23 @@ fn received<Address, Message>(
 }
 
 #[test]
-fn reply_admission_distinguishes_full_from_stopped() {
-    let (sender, receiver) = reply_carrier::<u8, u8>(NonZeroUsize::MIN);
+fn only_a_stopped_receiver_refuses_a_reply() {
+    let (sender, receiver) = reply_carrier::<u8, u8>();
     let held = ready_reply(sender.reserve(20, std::convert::identity));
-    assert_eq!(
-        refusal(sender.reserve(21, std::convert::identity)),
-        Some(WriterState::Full),
-        "a live writer with its slot reserved is full"
-    );
-    drop(held);
+    let inline = sender.reserve_inline(21).expect("live owner");
     drop(receiver);
-    assert_eq!(
-        refusal(sender.reserve(21, std::convert::identity)),
-        Some(WriterState::Stopped),
-        "a dropped receiver is stopped"
-    );
+    assert!(matches!(
+        sender.reserve(22, std::convert::identity),
+        ReplyAdmission::OwnerStopped
+    ));
+    assert!(sender.reserve_inline(23).is_none());
+    held.send(1);
+    inline.send(2);
 }
 
 #[test]
-fn dropping_a_reserved_reply_releases_its_only_slot() {
-    let (sender, mut receiver) = reply_carrier::<u8, u8>(NonZeroUsize::MIN);
+fn dropping_a_reserved_reply_sends_nothing() {
+    let (sender, mut receiver) = reply_carrier::<u8, u8>();
     let reserved = ready_reply(sender.reserve(20, std::convert::identity));
     drop(reserved);
     assert!(
@@ -67,7 +54,7 @@ fn dropping_a_reserved_reply_releases_its_only_slot() {
             sender.reserve(21, std::convert::identity),
             ReplyAdmission::Reserved(_)
         ),
-        "dropping the exact unused reply must release its reservation"
+        "a dropped reply leaves the carrier live"
     );
     assert_eq!(received(&mut receiver), None, "dropping emits no reply");
 }
@@ -80,7 +67,7 @@ enum IngressMessage {
 
 #[test]
 fn typed_stamps_and_mapping_share_the_private_fifo() {
-    let (sender, mut receiver) = reply_carrier(capacity(3));
+    let (sender, mut receiver) = reply_carrier();
     let retired = CancellationToken::new();
     let attempt = 37;
     let reserved = ready_reply(sender.reserve(13, move |payload| IngressMessage::Settled {
@@ -117,25 +104,28 @@ fn typed_stamps_and_mapping_share_the_private_fifo() {
 }
 
 #[test]
-fn one_streamed_event_can_occupy_the_only_slot() {
-    let (sender, mut receiver) = reply_carrier(NonZeroUsize::MIN);
+fn ten_thousand_events_and_interleaved_replies_stay_in_send_order() {
+    let (sender, mut receiver) = reply_carrier::<u32, u32>();
     let retired = CancellationToken::new();
     let events = sender.event_port(19, &retired, std::convert::identity);
-    assert_eq!(
-        poll_once(events.send(22).as_mut()),
-        Poll::Ready(Ok(())),
-        "capacity one still provides one stream credit"
-    );
-    assert_eq!(
-        refusal(sender.reserve(16, std::convert::identity)),
-        Some(WriterState::Full)
-    );
-    assert_eq!(received(&mut receiver), Some((19, 22)));
+    let mut expected = VecDeque::new();
+    for index in 0..10_000 {
+        let reply = sender.reserve_inline(21).expect("open owner");
+        assert_eq!(poll_once(events.send(index).as_mut()), Poll::Ready(Ok(())));
+        expected.push_back((19, index));
+        reply.send(index);
+        expected.push_back((21, index));
+    }
+    assert_eq!(receiver.queued_messages(), expected.len());
+    for message in expected {
+        assert_eq!(received(&mut receiver), Some(message));
+    }
+    assert_eq!(received(&mut receiver), None);
 }
 
 #[test]
-fn stream_credit_is_held_through_receiver_processing_and_released_on_error() {
-    let (sender, mut receiver) = reply_carrier(capacity(2));
+fn a_nested_stream_send_during_a_failed_outbox_effect_remains_queued() {
+    let (sender, mut receiver) = reply_carrier();
     let retired = CancellationToken::new();
     let events = sender.event_port(5, &retired, std::convert::identity);
     assert_eq!(poll_once(events.send(11).as_mut()), Poll::Ready(Ok(())));
@@ -150,18 +140,13 @@ fn stream_credit_is_held_through_receiver_processing_and_released_on_error() {
         Err("outbox rejected the effect")
     });
     assert_eq!(result, Err::<(), _>("outbox rejected the effect"));
-    assert_eq!(
-        while_processing,
-        Some((5, 11, Poll::Pending)),
-        "stream credit is held until processing finishes even on error"
-    );
-    assert_eq!(poll_once(waiting.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(while_processing, Some((5, 11, Poll::Ready(Ok(())))));
     assert_eq!(received(&mut receiver), Some((5, 12)));
 }
 
 #[test]
 fn retirement_wins_an_enqueue_tie_and_keeps_an_already_enqueued_event() {
-    let (sender, mut receiver) = reply_carrier(capacity(2));
+    let (sender, mut receiver) = reply_carrier();
     let retired = CancellationToken::new();
     let events = sender.event_port(20, &retired, std::convert::identity);
     assert_eq!(poll_once(events.send(30).as_mut()), Poll::Ready(Ok(())));
@@ -171,7 +156,6 @@ fn retirement_wins_an_enqueue_tie_and_keeps_an_already_enqueued_event() {
         .expect("enqueued before retirement");
 
     let mut second = events.send(31);
-    assert_eq!(poll_once(second.as_mut()), Poll::Pending, "credit is held");
     let already_enqueued = queued.process(|address, message| {
         retired.cancel();
         (address, message)
@@ -179,7 +163,7 @@ fn retirement_wins_an_enqueue_tie_and_keeps_an_already_enqueued_event() {
     assert_eq!(
         poll_once(second.as_mut()),
         Poll::Ready(Err(EventRefusal::Retired)),
-        "retirement wins even when credit and writer room become available"
+        "retirement wins before the send is polled"
     );
     assert_eq!(
         already_enqueued,
@@ -191,7 +175,7 @@ fn retirement_wins_an_enqueue_tie_and_keeps_an_already_enqueued_event() {
 
 #[test]
 fn stopping_the_receiver_refuses_streams() {
-    let (sender, receiver) = reply_carrier(NonZeroUsize::MIN);
+    let (sender, receiver) = reply_carrier();
     let retired = CancellationToken::new();
     let events = sender.event_port(11, &retired, std::convert::identity);
     drop(receiver);
@@ -204,35 +188,28 @@ fn stopping_the_receiver_refuses_streams() {
 }
 
 #[hegel::test(seed = Some(31337), test_cases = 100)]
-fn generated_carrier_orders_match_a_slot_and_credit_model(case: hegel::TestCase) {
-    let slots = case.draw(gs::integers::<usize>().min_value(1).max_value(6));
+fn generated_carrier_orders_match_fifo_and_retirement_model(case: hegel::TestCase) {
     let steps = case.draw(gs::integers::<u8>().min_value(1).max_value(40));
-    let (sender, mut receiver) = reply_carrier(capacity(slots));
+    let (sender, mut receiver) = reply_carrier();
     let stop = CancellationToken::new();
     let stream = sender.event_port(100, &stop, std::convert::identity);
     let mut model_fifo = VecDeque::new();
     let mut reservations = VecDeque::new();
     let mut real_reservations = VecDeque::new();
     let mut retired = false;
-    let stream_quota = if slots < 2 { 1 } else { slots / 2 };
 
     for stamp in 0..steps {
-        let occupied = model_fifo.len() + reservations.len();
         match case.draw(gs::integers::<u8>().max_value(5)) {
             0 => {
                 let reply = sender.reserve(stamp, std::convert::identity);
-                if occupied < slots {
-                    reservations.push_back(stamp);
-                    real_reservations.push_back(ready_reply(reply));
-                } else {
-                    assert_eq!(refusal(reply), Some(WriterState::Full));
-                }
+                reservations.push_back(stamp);
+                real_reservations.push_back(ready_reply(reply));
             }
             1 => {
                 if let Some(address) = reservations.pop_front() {
                     real_reservations
                         .pop_front()
-                        .expect("reserved slot")
+                        .expect("reserved reply")
                         .send(stamp);
                     model_fifo.push_back((address, stamp));
                 }
@@ -242,17 +219,11 @@ fn generated_carrier_orders_match_a_slot_and_credit_model(case: hegel::TestCase)
                 drop(real_reservations.pop_front());
             }
             3 => {
-                let streaming = model_fifo
-                    .iter()
-                    .filter(|(address, _)| *address == 100)
-                    .count();
                 let expected = if retired {
                     Poll::Ready(Err(EventRefusal::Retired))
-                } else if occupied < slots && streaming < stream_quota {
+                } else {
                     model_fifo.push_back((100, stamp));
                     Poll::Ready(Ok(()))
-                } else {
-                    Poll::Pending
                 };
                 assert_eq!(poll_once(stream.send(stamp).as_mut()), expected);
             }
@@ -272,7 +243,7 @@ fn generated_carrier_orders_match_a_slot_and_credit_model(case: hegel::TestCase)
 
 #[test]
 fn retirement_does_not_recall_an_event_still_queued() {
-    let (sender, mut receiver) = reply_carrier(NonZeroUsize::MIN);
+    let (sender, mut receiver) = reply_carrier();
     let retired = CancellationToken::new();
     let events = sender.event_port(11, &retired, std::convert::identity);
     assert_eq!(poll_once(events.send(32).as_mut()), Poll::Ready(Ok(())));
@@ -295,30 +266,21 @@ impl std::task::Wake for RecordedWake {
 }
 
 #[test]
-fn receiver_stop_wakes_a_send_blocked_by_a_retained_message() {
-    let (sender, mut receiver) = reply_carrier(NonZeroUsize::MIN);
+fn receiver_stop_rejects_a_new_send_and_leaves_an_extracted_message_intact() {
+    let (sender, mut receiver) = reply_carrier();
     let retired = CancellationToken::new();
     let events = sender.event_port(17, &retired, std::convert::identity);
     assert_eq!(poll_once(events.send(31).as_mut()), Poll::Ready(Ok(())));
     let held = receiver
         .receiver
         .try_recv()
-        .expect("extract the first observation but keep its credit");
+        .expect("extract the first observation");
 
-    let wake = Arc::new(RecordedWake::default());
-    let waker = Waker::from(wake.clone());
-    let mut context = Context::from_waker(&waker);
     let mut second = events.send(32);
-    assert_eq!(second.as_mut().poll(&mut context), Poll::Pending);
-    assert!(!wake.0.load(std::sync::atomic::Ordering::Relaxed));
-
     drop(receiver);
-    let woke = wake.0.load(std::sync::atomic::Ordering::Relaxed);
-    let stopped = second.as_mut().poll(&mut context);
     assert_eq!(
-        (woke, stopped),
-        (true, Poll::Ready(Err(EventRefusal::Stopped))),
-        "receiver closure must wake and refuse a send while a retained message still owns all credit"
+        poll_once(second.as_mut()),
+        Poll::Ready(Err(EventRefusal::Stopped))
     );
     assert_eq!(
         held.process(|address, message| (address, message)),
@@ -327,23 +289,19 @@ fn receiver_stop_wakes_a_send_blocked_by_a_retained_message() {
 }
 
 #[test]
-fn ready_stream_send_only_registers_the_retirement_waiter() {
-    let (sender, mut receiver) = reply_carrier::<u8, u8>(NonZeroUsize::MIN);
+fn ready_stream_send_registers_no_waiter() {
+    let (sender, mut receiver) = reply_carrier::<u8, u8>();
     let retired = CancellationToken::new();
     let wake = Arc::new(RecordedWake::default());
     let waker = Waker::from(Arc::clone(&wake));
     let mut context = Context::from_waker(&waker);
-    let retirement_only_refs = {
-        let mut cancellation = std::pin::pin!(retired.cancelled());
-        assert!(cancellation.as_mut().poll(&mut context).is_pending());
-        Arc::strong_count(&wake)
-    };
+    let initial_refs = Arc::strong_count(&wake);
 
     let mut send = std::pin::pin!(sender.send_stream(17, 31, &retired, |message| {
         assert_eq!(
             Arc::strong_count(&wake),
-            retirement_only_refs,
-            "a ready send must not register a receiver-close waiter"
+            initial_refs,
+            "a ready send must not register a waiter"
         );
         message
     }));

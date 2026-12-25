@@ -80,3 +80,6 @@ The enrolled lease journey drives the real refresh owner, lease adapter, Mac enr
 The message-system journey starts unenrolled, writes enrollment through a second store on the same SQLite database, connects to real Central and sends through the outbox and inbox. It uses one manual clock to drive polling, autonomous driver recovery and enrollment ending. It holds the driver's join to prove the drain order. Two close cases check that retiring the initial read or retry leaves the database unopened.
 
 The `board_notice_sigkill` case pauses the production `compare_and_set_board_notice_handoffs` claim transaction after `update_delivery` and immediately before `commit()`, kills the owning custody process with OS `SIGKILL`, verifies exact byte-for-byte `Waiting` pre-image equality via strictly read-only SQLite reopen before recovery, and confirms restarted custody hands the notice once to durable `completed` state.
+
+`inbox_receipts::receipt_work` counts SQLite instructions at fixed open work and checks startup recovery.
+`inbox_receipts::receipt_history` compares frames and stored outcomes with a full-read model on two copies of the file, including the first frame after an attachment upgrade.

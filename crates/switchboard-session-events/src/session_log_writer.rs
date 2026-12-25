@@ -1,8 +1,8 @@
 //! The session log's one writer (D32, D40, R47, R48).
 //!
-//! Every save goes through one task that owns the log's store. It takes whatever is waiting,
-//! seals that as one group, and forces it in one transaction; whatever arrives meanwhile rides
-//! the next group, so at most one force is in flight and no minimum gap is kept between forces.
+//! One task owns the log's store. It seals waiting requests into groups and forces one
+//! transaction at a time. A request that breaks a group is isolated by forcing the requests
+//! individually, in order. A busy or full file is reported to all requests in the group.
 //! Nothing is confirmed unless its group's forced commit succeeds; an uncertain commit is
 //! matched by the exact event ids before anyone is answered. Readers and writes wait on the
 //! startup repair (R40) through the readiness gate.
@@ -30,12 +30,11 @@ use crate::recording_health::{
     BUSY_RECOVERY_PROBE_INTERVAL, HealthState, NewTurnAdmission, RecordingBehindReason,
     RecordingBudget, RecordingHealth,
 };
+use crate::session_saves::RetryDelay;
 
 /// How many requests one group may hold, so a group's work and bytes stay bounded; the rest
 /// ride the next group in arrival order.
 const MAX_GROUP_MEMBERS: usize = 256;
-/// How many requests may wait for the writer before a new one is refused as behind.
-const QUEUE_CAPACITY: usize = 4096;
 /// How many times a group that met another connection's lock is tried before it is reported
 /// busy; each try waits SQLite's own bounded busy wait, about 250 ms in all (A19).
 const BUSY_ATTEMPTS: u32 = switchboard_session_log::BUSY_ATTEMPTS_WITHIN_A19;
@@ -55,7 +54,7 @@ impl SessionLogCommitted {
     }
 }
 
-/// Why events were not confirmed. Nothing is confirmed and no number is used.
+/// Why events were not confirmed. A failed read can leave their commit uncertain.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum SessionLogCommitFailure {
     #[error("the events were refused inside the save: {0}")]
@@ -202,16 +201,6 @@ fn coalesced_events_request(
     (request, receiver)
 }
 
-/// Why a save of events never reached the writer's queue.
-const fn events_not_queued(error: mpsc::error::TrySendError<()>) -> SessionLogCommitFailure {
-    match error {
-        mpsc::error::TrySendError::Full(()) => {
-            SessionLogCommitFailure::NotSaved(RecordingBehindReason::Overdue)
-        }
-        mpsc::error::TrySendError::Closed(()) => SessionLogCommitFailure::WriterStopped,
-    }
-}
-
 #[path = "pending_save_work.rs"]
 mod pending_save_work;
 pub(crate) use pending_save_work::PendingSaveWork;
@@ -229,7 +218,9 @@ mod session_log_reads;
 
 /// The one writer of the Router's session log, shared by every session owner and custody.
 pub struct SessionLogWriter {
-    requests: mpsc::Sender<WriterRequest>,
+    requests: mpsc::UnboundedSender<WriterRequest>,
+    #[cfg(any(test, feature = "test-support"))]
+    queued_requests: Mutex<usize>,
     store: Arc<tokio::sync::Mutex<SessionLogStore>>,
     clock: Arc<dyn RuntimeClock>,
     ready: watch::Sender<bool>,
@@ -244,7 +235,7 @@ pub struct SessionLogWriter {
 /// The writer's task; the composition root spawns it once.
 pub struct SessionLogWriterTask {
     writer: Arc<SessionLogWriter>,
-    requests: mpsc::Receiver<WriterRequest>,
+    requests: mpsc::UnboundedReceiver<WriterRequest>,
 }
 
 impl SessionLogWriter {
@@ -315,9 +306,11 @@ impl SessionLogWriter {
         clock: Arc<dyn RuntimeClock>,
         budget: RecordingBudget,
     ) -> (Arc<Self>, SessionLogWriterTask) {
-        let (requests, receiver) = mpsc::channel(QUEUE_CAPACITY);
+        let (requests, receiver) = mpsc::unbounded_channel();
         let writer = Arc::new(Self {
             requests,
+            #[cfg(any(test, feature = "test-support"))]
+            queued_requests: Mutex::default(),
             store: Arc::new(tokio::sync::Mutex::new(store)),
             clock,
             ready: watch::channel(false).0,
@@ -372,7 +365,7 @@ impl SessionLogWriter {
     /// Counts `request`'s work as the session's unanswered work, then queues it. Counted
     /// first, so the writer can never answer work it has not yet counted; uncounted again if
     /// it never reached the queue.
-    fn queue(&self, request: WriterRequest) -> Result<(), mpsc::error::TrySendError<()>> {
+    fn queue(&self, request: WriterRequest) -> Result<(), SessionLogCommitFailure> {
         self.health_state()
             .work_queued(request.session(), request.queued_at());
         self.queue_counted(request)
@@ -380,20 +373,60 @@ impl SessionLogWriter {
 
     /// Queues `request`, whose work is already counted; uncounts it if it never reached the
     /// queue. From the queue on, the writer answers it.
-    fn queue_counted(&self, request: WriterRequest) -> Result<(), mpsc::error::TrySendError<()>> {
-        let (session, queued_at) = (request.session().clone(), request.queued_at());
-        let extra_queued_at = request.extra_queued_at().to_vec();
-        self.requests.try_send(request).map_err(|error| {
+    fn queue_counted(&self, request: WriterRequest) -> Result<(), SessionLogCommitFailure> {
+        #[cfg(any(test, feature = "test-support"))]
+        let mut count = self.queue_count();
+        self.requests.send(request).map_err(|error| {
+            let request = error.0;
             let mut health = self.health_state();
-            health.work_answered(&session, queued_at);
-            for extra in extra_queued_at {
-                health.work_answered(&session, extra);
+            health.work_answered(request.session(), request.queued_at());
+            for &extra in request.extra_queued_at() {
+                health.work_answered(request.session(), extra);
             }
-            match error {
-                mpsc::error::TrySendError::Full(_) => mpsc::error::TrySendError::Full(()),
-                mpsc::error::TrySendError::Closed(_) => mpsc::error::TrySendError::Closed(()),
-            }
-        })
+            SessionLogCommitFailure::WriterStopped
+        })?;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            *count += 1;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn queue_count(&self) -> std::sync::MutexGuard<'_, usize> {
+        self.queued_requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Count requests submitted to a paused writer, excluding work reserved before submission.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn queued_requests_for_test(&self) -> usize {
+        if self.is_closed() {
+            0
+        } else {
+            *self.queue_count()
+        }
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.requests.is_closed()
+    }
+
+    /// A queue receiver disappears on normal exit and on failure. Waiting for it
+    /// must not keep the log or its SQLite connection alive.
+    pub(crate) fn closed(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        let requests = self.requests.clone();
+        async move { requests.closed().await }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn cap_file_pages_for_test(
+        &self,
+        max_pages: u32,
+    ) -> Result<(), SessionLogStoreError> {
+        self.store.lock().await.cap_file_pages(max_pages).await
     }
 
     /// Test support: every save handed to the writer is answered and no force is in flight.
@@ -508,7 +541,7 @@ impl SessionLogWriter {
             events,
             self.clock.monotonic_now(),
         );
-        self.queue(request).map_err(events_not_queued)?;
+        self.queue(request)?;
         Ok(receiver)
     }
 
@@ -537,12 +570,7 @@ impl SessionLogWriter {
             queued_at: oldest_change_at,
             reply,
         })
-        .map_err(|error| match error {
-            mpsc::error::TrySendError::Full(_) => {
-                DraftSaveFailure::NotSaved(RecordingBehindReason::Overdue)
-            }
-            mpsc::error::TrySendError::Closed(_) => DraftSaveFailure::WriterStopped,
-        })?;
+        .map_err(|_| DraftSaveFailure::WriterStopped)?;
         Ok(receiver)
     }
 
@@ -681,6 +709,7 @@ impl SessionLogWriterTask {
             () = readiness.wait_ready() => {}
         }
         let writer = Arc::clone(&self.writer);
+        let mut full_delay = RetryDelay::default();
         loop {
             let first = tokio::select! {
                 biased;
@@ -689,8 +718,8 @@ impl SessionLogWriterTask {
                     Some(request) => request,
                     None => return,
                 },
-                () = busy_recovery_probe_due(&writer) => {
-                    probe_busy_store(&writer).await;
+                () = recovery_probe_due(&writer, &mut full_delay) => {
+                    probe_store(&writer).await;
                     continue;
                 }
             };
@@ -701,145 +730,45 @@ impl SessionLogWriterTask {
                     Err(_) => break,
                 }
             }
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                *writer.queue_count() -= group.len();
+            }
             // A lasting event is saved ahead of drafts ready at the same moment.
             group.sort_by_key(|request| matches!(request, WriterRequest::Draft { .. }));
             self.force_group(group).await;
-        }
-    }
-
-    async fn force_group(&self, group: Vec<WriterRequest>) {
-        let writer = &self.writer;
-        let started = writer.clock.monotonic_now();
-        writer
-            .health
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .force_started(started);
-        let mut members: Vec<SessionLogGroupMember> = Vec::with_capacity(group.len());
-        let mut answer_at = Vec::with_capacity(group.len());
-        for request in &group {
-            match request {
-                WriterRequest::Events {
-                    session,
-                    ensure,
-                    registration,
-                    events,
-                    ..
-                } => {
-                    if let Some(input) = ensure {
-                        members.push(SessionLogGroupMember::EnsureSession(input.clone()));
-                    }
-                    if let Some(binding) = registration {
-                        members.push(SessionLogGroupMember::BindRegistration {
-                            session_key: session.clone(),
-                            binding: binding.clone(),
-                        });
-                    }
-                    answer_at.push(members.len());
-                    members.push(SessionLogGroupMember::Events {
-                        session_key: session.clone(),
-                        events: events.clone(),
-                    });
-                }
-                WriterRequest::Draft { input, .. } => {
-                    answer_at.push(members.len());
-                    members.push(SessionLogGroupMember::Draft(input.clone()));
-                }
-            }
-        }
-        let result = {
-            let mut store = writer.store.lock().await;
-            let mut attempts = 1;
-            let result = loop {
-                let result = store.commit_group(&members, writer.now_ms()).await;
-                match result {
-                    // A busy group rolled back whole; it is retried a bounded number of times
-                    // before it is reported (A19). Nothing was numbered or confirmed meanwhile.
-                    Err(SessionLogGroupError::NotSaved(ref error))
-                        if error.trouble() == SessionLogTrouble::Busy
-                            && attempts < BUSY_ATTEMPTS =>
-                    {
-                        attempts += 1;
-                    }
-                    result => break result,
-                }
-            };
-            // Saved events reach the live stream before the store is released (M20).
-            match result {
-                Ok(outcomes) => {
-                    let outcomes = answer_at
-                        .iter()
-                        .map(|index| outcomes.get(*index).cloned())
-                        .collect::<Vec<_>>();
-                    writer.live.publish_saved(&group, &outcomes);
-                    Ok(outcomes)
-                }
-                Err(SessionLogGroupError::Uncertain(error)) => {
-                    let failure = reconcile_uncertain(&mut store, &group, error).await;
-                    if let GroupFailure::Reconciled { landed, .. } = &failure {
-                        writer.live.publish_saved(&group, landed);
-                    }
-                    Err(failure)
-                }
-                Err(error) => Err(GroupFailure::NotSaved(error)),
-            }
-        };
-        match result {
-            Ok(outcomes) => {
-                writer.record_health(None, &group);
-                for (request, outcome) in group.into_iter().zip(outcomes) {
-                    match outcome {
-                        Some(outcome) => answer(request, outcome),
-                        None => fail(request, RecordingBehindReason::Unavailable),
-                    }
-                }
-            }
-            Err(GroupFailure::NotSaved(error)) => {
-                let reason = RecordingBehindReason::from(error.store_error().trouble());
-                writer.record_health(Some(reason), &group);
-                for request in group {
-                    fail(request, reason);
-                }
-            }
-            Err(GroupFailure::Reconciled { trouble, landed }) => {
-                let reason = RecordingBehindReason::from(trouble);
-                writer.record_health(Some(reason), &group);
-                for (request, outcome) in group.into_iter().zip(landed) {
-                    match outcome {
-                        Some(outcome) => answer(request, outcome),
-                        None => fail(request, reason),
-                    }
-                }
-            }
+            full_delay = RetryDelay::default();
         }
     }
 }
 
-/// Resolves after one probe interval while recording is behind because the file was busy;
-/// never otherwise.
-async fn busy_recovery_probe_due(writer: &SessionLogWriter) {
-    let busy = writer
-        .health
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .is_busy();
-    if busy {
-        writer.clock.sleep_for(BUSY_RECOVERY_PROBE_INTERVAL).await;
-    } else {
-        std::future::pending::<()>().await;
+#[path = "session_log_group.rs"]
+mod session_log_group;
+
+/// A reservation can be released without another request reaching the writer.
+/// Keep scheduling the wake while Full, but only probe the file when idle.
+async fn recovery_probe_due(writer: &SessionLogWriter, full_delay: &mut RetryDelay) {
+    let trouble = writer.health_state().store_trouble();
+    match trouble {
+        Some(RecordingBehindReason::Busy) => {
+            writer.clock.sleep_for(BUSY_RECOVERY_PROBE_INTERVAL).await
+        }
+        Some(RecordingBehindReason::Full) => writer.clock.sleep_for(full_delay.next_pause()).await,
+        _ => std::future::pending::<()>().await,
     }
 }
 
-/// Clears a busy store's trouble once a save could take the lock again; nothing is written,
-/// so no event, number or draft changes.
-async fn probe_busy_store(writer: &SessionLogWriter) {
-    let writable = writer.store.lock().await.probe_writable().await;
-    if writable.is_ok() {
-        writer
-            .health
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .busy_cleared();
+/// Taking the lock lets an idle writer admit another attempt without creating a record.
+async fn probe_store(writer: &SessionLogWriter) {
+    if !writer.health_state().can_probe() {
+        return;
+    }
+    let mut store = writer.store.lock().await;
+    if !writer.health_state().can_probe() {
+        return;
+    }
+    if store.probe_writable().await.is_ok() {
+        writer.health_state().probe_succeeded();
     }
 }
 
@@ -857,6 +786,7 @@ async fn reconcile_uncertain(
     store: &mut SessionLogStore,
     group: &[WriterRequest],
     error: SessionLogStoreError,
+    live: &session_log_live::SessionLogLive,
 ) -> GroupFailure {
     let trouble = error.trouble();
     let mut landed = Vec::with_capacity(group.len());
@@ -866,43 +796,81 @@ async fn reconcile_uncertain(
             landed.push(None);
             continue;
         };
-        let mut saved = Vec::with_capacity(events.len());
-        let mut history = None;
-        for event in events {
-            match store.find_event(&event.event_id).await {
-                Ok(Some((history_id, event_number))) => {
-                    history = Some(history_id);
-                    saved.push(SavedSessionLogEvent {
-                        event_id: event.event_id.clone(),
-                        event_number,
-                    });
-                }
-                Ok(None) | Err(_) => break,
-            }
-        }
-        landed.push(match history {
-            Some(history_id) if saved.len() == events.len() => {
-                Some(SessionLogMemberOutcome::EventsSaved {
-                    history_id,
-                    events: saved,
-                })
-            }
-            _ => None,
-        });
+        let lookup = find_commit(store, events).await;
+        landed.push(live.reconcile_events(request, lookup));
     }
     GroupFailure::Reconciled { trouble, landed }
+}
+
+/// A save uses a single transaction, so a receipt requires the complete, ordered sequence.
+async fn find_commit(
+    store: &mut SessionLogStore,
+    events: &[NewSessionLogEvent],
+) -> Result<Option<SessionLogCommitted>, SessionLogStoreError> {
+    let mut saved = Vec::with_capacity(events.len());
+    let mut history = None;
+    let mut previous: Option<u64> = None;
+    for event in events {
+        let Some((history_id, event_number)) = store.find_event(&event.event_id).await? else {
+            return Ok(None);
+        };
+        if history.as_ref().is_some_and(|id| id != &history_id)
+            || previous.is_some_and(|number| number.checked_add(1) != Some(event_number))
+        {
+            return Err(SessionLogStoreError::InvalidRow(
+                "inconsistent event receipt",
+            ));
+        }
+        previous = Some(event_number);
+        history = Some(history_id);
+        saved.push(SavedSessionLogEvent {
+            event_id: event.event_id.clone(),
+            event_number,
+        });
+    }
+    Ok(history.map(|history_id| SessionLogCommitted {
+        history_id,
+        events: saved,
+    }))
+}
+
+impl SessionLogWriter {
+    /// Look up a retry by its original event ids. Unknown outcomes also owe
+    /// live readers their events, in the same order as their durable numbers.
+    pub(crate) async fn lookup_commit(
+        &self,
+        session: &SessionLogKey,
+        events: &[NewSessionLogEvent],
+    ) -> Result<Option<SessionLogCommitted>, SessionLogReadError> {
+        self.check_ready()?;
+        let mut store = self.store.lock().await;
+        self.live.resolve_pending(&mut store, session).await?;
+        Ok(find_commit(&mut store, events).await?)
+    }
 }
 
 impl SessionLogWriter {
     /// Records how a group's force ended and that each of its requests is answered, before
     /// any answer is sent: a caller woken by its answer never reads its own work as waiting.
-    fn record_health(&self, trouble: Option<RecordingBehindReason>, group: &[WriterRequest]) {
+    fn record_health(
+        &self,
+        trouble: Option<RecordingBehindReason>,
+        group: &[WriterRequest],
+        outcomes: &[Option<SessionLogMemberOutcome>],
+    ) {
         let mut health = self.health_state();
-        health.force_ended(trouble);
-        for request in group {
-            health.work_answered(request.session(), request.queued_at());
-            for &extra in request.extra_queued_at() {
-                health.work_answered(request.session(), extra);
+        let cause = health.force_ended(trouble);
+        for (index, request) in group.iter().enumerate() {
+            let unresolved = outcomes.get(index).is_none_or(Option::is_none);
+            for queued_at in std::iter::once(request.queued_at())
+                .chain(request.extra_queued_at().iter().copied())
+            {
+                health.work_answered(request.session(), queued_at);
+                if let Some(cause) = cause
+                    && unresolved
+                {
+                    health.retry_cause(request.session(), queued_at, cause);
+                }
             }
         }
     }

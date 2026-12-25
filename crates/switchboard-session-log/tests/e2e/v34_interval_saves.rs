@@ -9,7 +9,7 @@ use switchboard_session_log::{
     SessionLogKey, SessionLogMemberOutcome, SessionLogStore,
 };
 
-use crate::crash_child::{SESSION, Snapshot, read_snapshot, run_child};
+use crate::crash_child::{SESSION, Snapshot, read_snapshot, run_child, session_log_folder};
 
 /// The child's base time; interval `n` is taken `n × 100 ms` after it.
 const AT_MS: i64 = 1_765_000_000_000;
@@ -60,7 +60,7 @@ async fn reopen(log: &std::path::Path) -> SessionLogStore {
 #[tokio::test]
 async fn a_stream_cut_mid_way_recovers_exactly_its_last_interval_save_and_numbers_nothing() {
     for step in 3..=FINISH_STEP {
-        let folder = tempfile::tempdir().expect("temp folder");
+        let folder = session_log_folder();
         let log = folder
             .path()
             .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
@@ -142,7 +142,7 @@ async fn the_end_only_and_naive_append_builds_fail_the_record() {
     let saved = intervals_saved_before(cut_step);
     let mut recovered = Vec::new();
     for build in ["v34-end-only", "v34-naive-append"] {
-        let folder = tempfile::tempdir().expect("temp folder");
+        let folder = session_log_folder();
         let log = folder
             .path()
             .join(switchboard_session_log::SESSION_LOG_FILE_NAME);

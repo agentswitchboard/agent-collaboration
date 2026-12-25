@@ -191,17 +191,14 @@ impl OwnerTransition {
 
     /// Whether a live stream observation still belongs to the current run and turn.
     fn admits_stream(&self, run: SessionGeneration, expected_turn: Option<TurnId>) -> bool {
-        self.next.cell.run_generation() == Some(run)
-            && matches!(
-                self.next.lifecycle(),
-                SessionLifecycle::Live { .. } | SessionLifecycle::Closing { .. }
-            )
-            && !expected_turn.is_some_and(|expected| match self.next.published_turn() {
-                SessionTurn::Running { turn } | SessionTurn::Cancelling { turn } => {
-                    turn != expected
-                }
-                SessionTurn::Idle => true,
-            })
+        matches!(
+            self.next.lifecycle(),
+            SessionLifecycle::Live { generation }
+                | SessionLifecycle::Closing { generation, .. } if generation == run
+        ) && !expected_turn.is_some_and(|expected| match self.next.published_turn() {
+            SessionTurn::Running { turn } | SessionTurn::Cancelling { turn } => turn != expected,
+            SessionTurn::Idle => true,
+        })
     }
 
     pub(super) fn observe_stream_item(

@@ -31,30 +31,28 @@ pub(super) fn reservation() -> (
 
 #[test]
 fn refused_reservations_preserve_both_absence_and_an_incumbent() {
-    for (state, reason) in [
-        (WriterState::Full, CancelReservationRefusal::Full),
-        (WriterState::Stopped, CancelReservationRefusal::Stopped),
-    ] {
-        let mut table = CancelWaitTable::new();
-        for existing in [false, true] {
-            if existing {
-                assert!(matches!(
-                    table.begin(key(1), 1, &mut || reservation().0),
-                    CancelWaitBegin::Waiting { .. }
-                ));
-            }
-            let mut calls = 0;
-            let result = table.begin(key(1), 2, &mut || {
-                calls += 1;
-                ReplyAdmission::Refused(state)
-            });
-            assert!(matches!(result,CancelWaitBegin::Refused(r) if r==reason));
-            assert_eq!(calls, 1);
-            assert_eq!(
-                table.pending.get(&key(1)).map(Arc::as_ref),
-                existing.then_some(&1)
-            );
+    let mut table = CancelWaitTable::new();
+    for existing in [false, true] {
+        if existing {
+            assert!(matches!(
+                table.begin(key(1), 1, &mut || reservation().0),
+                CancelWaitBegin::Waiting { .. }
+            ));
         }
+        let mut calls = 0;
+        let result = table.begin(key(1), 2, &mut || {
+            calls += 1;
+            ReplyAdmission::OwnerStopped
+        });
+        assert!(matches!(
+            result,
+            CancelWaitBegin::Refused(CancelReservationRefusal::Stopped)
+        ));
+        assert_eq!(calls, 1);
+        assert_eq!(
+            table.pending.get(&key(1)).map(Arc::as_ref),
+            existing.then_some(&1)
+        );
     }
 }
 

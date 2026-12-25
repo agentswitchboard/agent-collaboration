@@ -67,9 +67,9 @@ grid_candidates(work_kind, readable_due, below_range_due, above_range_due, attem
         -- inside the range whose live attempt waits for its next try. Each wakes Central at
         -- that try, or, when its stored time is later, at the first whole millisecond the
         -- due read takes it, never before a read can find it. An attempt whose subject has no
-        -- due entry never wakes Central. The attempts drive the read (CROSS JOIN keeps that
-        -- order) and each subject is found by its key (INDEXED BY keeps the range on the due
-        -- time off the probe), so the healthy backlog is never walked.
+        -- due entry never wakes Central. Start with the partial index of fractional times,
+        -- then look up each attempt by kind and subject. CROSS JOIN keeps this order even
+        -- when thousands of unrelated attempts are waiting.
         SELECT MIN(MAX(
             CASE WHEN typeof(a.due_at_ms) = 'integer'
                     AND a.due_at_ms BETWEEN -9223372036854 AND 9223372036854
@@ -78,12 +78,11 @@ grid_candidates(work_kind, readable_due, below_range_due, above_range_due, attem
                 + CASE WHEN d.effective_due_ms > CAST(d.effective_due_ms AS INTEGER)
                     THEN 1 ELSE 0 END
         ))
-        FROM engine_due_attempt_controls a
-        CROSS JOIN engine_due_entries d INDEXED BY engine_due_entries_kind_role_subject
-            ON d.work_kind = a.machine_kind AND d.entry_role = 'item'
-            AND d.subject_key = a.subject_key
+        FROM engine_due_entries d INDEXED BY engine_due_entries_fractional
+        CROSS JOIN engine_due_attempt_controls a
+            ON a.machine_kind = d.work_kind AND a.subject_key = d.subject_key
         WHERE k.work_kind IN ('notice_window', 'workspace_drain')
-            AND a.machine_kind = k.work_kind
+            AND d.work_kind = k.work_kind AND d.entry_role = 'item'
             AND COALESCE(a.retired, 0) = 0
             AND a.uses_subject_attempt = 1
             AND typeof(d.effective_due_ms) = 'real'

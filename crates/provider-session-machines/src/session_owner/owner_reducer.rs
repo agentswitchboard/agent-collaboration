@@ -58,8 +58,8 @@ impl SessionOwnerState {
             observed_at_ms,
             completing_prompt: None,
         };
-        if transition.next.ports.latest_batch.is_none() {
-            transition.offer_rebase()?;
+        if transition.next.ports.latest_rebase.is_none() {
+            transition.offer_rebase();
         }
         if attaching {
             transition.next.ports.address = event.owner;
@@ -109,10 +109,14 @@ impl OwnerTransition {
             OwnerEvent::Deadline(deadline) => self.port_deadline(deadline),
             OwnerEvent::RoutedTool(event) => self.routed_tool(event),
             OwnerEvent::Dispatch(result) => self.dispatch_result(result),
+            OwnerEvent::PromptRecordingBlocked {
+                authorization,
+                reason,
+            } => self.prompt_recording_blocked(&authorization, reason),
             OwnerEvent::Create(progress) => self.create_progress(progress),
             OwnerEvent::ConnectionLost => self.connection_lost(),
             OwnerEvent::ObservedActivity { run, activity } => self.observe_activity(run, activity),
-            OwnerEvent::RunLost(run) => self.run_lost(run),
+            OwnerEvent::RunLost(run) => self.run_lost(run, super::RouteRetirement::RunLost),
             OwnerEvent::ConnectionAttached => Err(OwnerRejection::IgnoredLate),
             OwnerEvent::Prepare(progress) => self.restore_preparation(progress),
             OwnerEvent::Stream {
@@ -347,9 +351,6 @@ impl OwnerTransition {
                 | super::SessionOwnerReply::ModelFastFinished { .. }),
             ) => self.effects.push(OwnerEffect::Reply(reply)),
             SessionOwnerEffect::Reply(reply) => self.record_terminal(reply),
-            SessionOwnerEffect::RetireRoute(run) => {
-                self.effects.push(OwnerEffect::RetireRoute(run))
-            }
             SessionOwnerEffect::PrepareHost { run, catalogue } => self
                 .effects
                 .push(OwnerEffect::PrepareHost { run, catalogue }),

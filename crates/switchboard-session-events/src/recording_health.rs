@@ -92,6 +92,14 @@ impl From<RecordingHealth> for NewTurnAdmission {
     }
 }
 
+/// A retry and its original reservation carry the same queue time. Only
+/// outstanding work can keep a session behind after a request fails alone.
+#[derive(Default)]
+struct UnansweredWork {
+    count: usize,
+    trouble: Option<RecordingBehindReason>,
+}
+
 /// The writer's record of how its forces are going, and of the work each session has handed
 /// it that is not yet answered.
 #[derive(Default)]
@@ -100,7 +108,7 @@ pub(crate) struct HealthState {
     /// Each session's work in the writer, queued or in a force, not yet answered: how many
     /// requests carry work whose oldest change was taken at each instant. Answered work, saved
     /// or not, leaves it; a session with none here has nothing unsaved for `Overdue` to wait on.
-    unanswered_work: BTreeMap<SessionLogKey, BTreeMap<ClockInstant, usize>>,
+    unanswered_work: BTreeMap<SessionLogKey, BTreeMap<ClockInstant, UnansweredWork>>,
     /// When the force in flight now began; `None` between forces. Time spent waiting in the
     /// queue before it is `Overdue`'s, measured against the recording budget.
     force_in_flight_since: Option<ClockInstant>,
@@ -108,8 +116,7 @@ pub(crate) struct HealthState {
 
 impl HealthState {
     /// A ready log's health for `session` at `now`: the file's trouble first, then a force
-    /// stalled past A19's allowance, then the session's own unanswered work older than
-    /// `budget`.
+    /// stalled past A19's allowance, then the session's own failed work or age limit.
     pub(crate) fn of_session(
         &self,
         session: &SessionLogKey,
@@ -125,10 +132,13 @@ impl HealthState {
         {
             return RecordingHealth::Behind(RecordingBehindReason::Stalled);
         }
-        let oldest_unanswered = self
-            .unanswered_work
-            .get(session)
-            .and_then(|work| work.keys().next());
+        let Some(work) = self.unanswered_work.get(session) else {
+            return RecordingHealth::Current;
+        };
+        if let Some(reason) = work.values().find_map(|entry| entry.trouble) {
+            return RecordingHealth::Behind(reason);
+        }
+        let oldest_unanswered = work.keys().next();
         if oldest_unanswered
             .is_some_and(|oldest| now.saturating_duration_since(*oldest) > budget.behind_after)
         {
@@ -138,19 +148,33 @@ impl HealthState {
     }
 
     /// Every save handed to the writer is answered and no force is in flight.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn is_idle(&self) -> bool {
         self.unanswered_work.is_empty() && self.force_in_flight_since.is_none()
     }
 
     /// `session` handed the writer work whose oldest change was taken at `oldest_change_at`.
     pub(crate) fn work_queued(&mut self, session: &SessionLogKey, oldest_change_at: ClockInstant) {
-        *self
-            .unanswered_work
+        self.unanswered_work
             .entry(session.clone())
             .or_default()
             .entry(oldest_change_at)
-            .or_default() += 1;
+            .or_default()
+            .count += 1;
+    }
+
+    /// A failed force only explains the work still awaiting a retry. A
+    /// completed direct request has no remaining reservation to hold open.
+    pub(crate) fn retry_cause(
+        &mut self,
+        session: &SessionLogKey,
+        queued_at: ClockInstant,
+        cause: RecordingBehindReason,
+    ) {
+        if let Some(work) = self.unanswered_work.get_mut(session)
+            && let Some(entry) = work.get_mut(&queued_at)
+        {
+            entry.trouble = Some(cause);
+        }
     }
 
     /// That work was answered, saved or not, or never reached the queue.
@@ -162,9 +186,9 @@ impl HealthState {
         let Some(work) = self.unanswered_work.get_mut(session) else {
             return;
         };
-        if let Some(count) = work.get_mut(&oldest_change_at) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
+        if let Some(entry) = work.get_mut(&oldest_change_at) {
+            entry.count = entry.count.saturating_sub(1);
+            if entry.count == 0 {
                 work.remove(&oldest_change_at);
             }
         }
@@ -178,20 +202,38 @@ impl HealthState {
         self.force_in_flight_since = Some(began);
     }
 
-    /// A group's force ended with `trouble`.
-    pub(crate) fn force_ended(&mut self, trouble: Option<RecordingBehindReason>) {
-        self.store_trouble = trouble;
+    /// Busy and Full affect the whole file. Other failures belong to the
+    /// request that failed on its own, even in a single-request group.
+    pub(crate) fn force_ended(
+        &mut self,
+        trouble: Option<RecordingBehindReason>,
+    ) -> Option<RecordingBehindReason> {
         self.force_in_flight_since = None;
+        match trouble {
+            None | Some(RecordingBehindReason::Busy | RecordingBehindReason::Full) => {
+                self.store_trouble = trouble;
+                None
+            }
+            cause => cause,
+        }
     }
 
-    /// Whether the file was busy at the last force; only then does the writer probe it.
-    pub(crate) fn is_busy(&self) -> bool {
-        self.store_trouble == Some(RecordingBehindReason::Busy)
+    pub(crate) fn store_trouble(&self) -> Option<RecordingBehindReason> {
+        self.store_trouble
     }
 
-    /// A probe could take the file's lock again: a busy file is no longer trouble.
-    pub(crate) fn busy_cleared(&mut self) {
-        if self.is_busy() {
+    /// The lock probe alone cannot prove there is space for a waiting save.
+    pub(crate) fn can_probe(&self) -> bool {
+        match self.store_trouble {
+            Some(RecordingBehindReason::Busy) => true,
+            Some(RecordingBehindReason::Full) => self.is_idle(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn probe_succeeded(&mut self) {
+        // New reservations may have arrived during the lock attempt.
+        if self.can_probe() {
             self.store_trouble = None;
         }
     }

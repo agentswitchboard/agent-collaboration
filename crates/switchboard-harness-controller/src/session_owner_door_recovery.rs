@@ -1,9 +1,10 @@
 //! Settle failed-owner callers and start the registry's successor.
 
 use super::{SessionOwnerAddress, SessionOwnerDoor};
+use crate::session_access_log::{self, TaskFailure, TaskRecovery};
 #[cfg(any(test, feature = "test-support"))]
 use crate::session_owner_preparation_fixture::ControllerPanic;
-use crate::session_owner_task::{OwnerCommandRefusal, SessionOwnerPorts, SessionOwnerTask};
+use crate::session_owner_task::{OwnerCommandRefusal, OwnerTaskError, SessionOwnerTask};
 use crate::{
     session_owner_calls::SessionOwnerCalls, session_owner_execution::SessionOwnerExecution,
     session_owner_registry::FailedOwnerSettlement, session_store_lane::SessionStoreSettlement,
@@ -22,7 +23,6 @@ use provider_session_machines::{
 use session_event_model::InputId;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::oneshot;
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
 pub(super) struct CallsStopGuard(Option<Arc<SessionOwnerCalls>>);
@@ -47,25 +47,13 @@ impl Drop for CallsStopGuard {
 
 /// Join before replacing the owner. Unpublished wakes have returned their senders by then.
 pub(super) async fn run_supervised_attempt(
-    tasks: &TaskTracker,
-    task: SessionOwnerTask,
-    ports: impl SessionOwnerPorts + Send + 'static,
-    stop: CancellationToken,
-) -> Result<(), ()> {
-    match tasks.spawn(task.run(ports, stop)).await {
+    attempt: tokio::task::JoinHandle<Result<(), OwnerTaskError>>,
+) -> Result<(), TaskFailure> {
+    match attempt.await {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(error)) => {
-            tracing::debug!(%error, "provider session owner failed");
-            Err(())
-        }
-        Err(error) => {
-            tracing::error!(
-                panicked = error.is_panic(),
-                cancelled = error.is_cancelled(),
-                "provider session owner task stopped"
-            );
-            Err(())
-        }
+        Ok(Err(OwnerTaskError::ExecutorStopped)) => Err(TaskFailure::ExecutorStopped),
+        Err(error) if error.is_panic() => Err(TaskFailure::Panicked),
+        Err(_) => Err(TaskFailure::Cancelled),
     }
 }
 
@@ -114,16 +102,21 @@ impl SessionOwnerDoor {
     ) {
         let weak = Arc::downgrade(self);
         let stop = self.shutdown.clone();
+        let intake_ended = self.intake_ended.clone();
+        let session_task = self.session_tasks.token();
         let tasks = self.tasks.clone();
         self.tasks.spawn(async move {
+            let _session_task = session_task;
             loop {
                 let mut guard = CallsStopGuard::new(&owner.calls);
-                if run_supervised_attempt(&tasks, task, ports, stop.clone())
-                    .await
-                    .is_ok()
-                {
+                let attempt =
+                    tasks.spawn(task.run_with_intake(ports, stop.clone(), intake_ended.clone()));
+                #[cfg(any(test, feature = "test-support"))]
+                let _installed = owner.task_abort.set(attempt.abort_handle());
+                let Err(failure) = run_supervised_attempt(attempt).await else {
                     return;
-                }
+                };
+                let backlog = owner.saves.status();
                 debug_assert!(
                     owner.snapshots().has_changed().is_err(),
                     "recovery requires a stopped publisher"
@@ -131,7 +124,7 @@ impl SessionOwnerDoor {
                 #[cfg(any(test, feature = "test-support"))]
                 owner.preparation_fixture.wait_before_recovery().await;
                 let Some((next_task, next_ports, next_owner)) = weak.upgrade().and_then(|door| {
-                    door.recover_session_inner(&target, &owner, work_roots.clone())
+                    door.recover_failed_task(&target, &owner, work_roots.clone(), failure, backlog)
                 }) else {
                     return;
                 };
@@ -141,6 +134,44 @@ impl SessionOwnerDoor {
                 owner = next_owner;
             }
         });
+    }
+
+    pub(super) fn recover_failed_task(
+        &self,
+        target: &SessionRef,
+        previous: &Arc<SessionOwnerAddress>,
+        work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
+        failure: TaskFailure,
+        backlog: switchboard_session_events::SaveStatus,
+    ) -> Option<(
+        SessionOwnerTask,
+        SessionOwnerExecution,
+        Arc<SessionOwnerAddress>,
+    )> {
+        let successor = self.recover_session_inner(target, previous, work_roots);
+        if self.retired.is_cancelled()
+            || self.intake_ended.is_cancelled()
+            || self.shutdown.is_cancelled()
+        {
+            return successor;
+        }
+        let outcome = if successor.is_some() {
+            TaskRecovery::Replaced
+        } else {
+            TaskRecovery::Lost
+        };
+        let snapshots = previous.snapshots();
+        let last = snapshots.borrow();
+        let turn_running = last.unattributed_running
+            || last.turn != provider_session_machines::session_turn_machine::SessionTurn::Idle;
+        session_access_log::task_recovery(
+            &target.session_id,
+            failure,
+            outcome,
+            turn_running,
+            backlog,
+        );
+        successor
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -157,7 +188,7 @@ impl SessionOwnerDoor {
         Self::recover_session_inner(self, target, previous, work_roots)
     }
 
-    pub(super) fn recover_session_inner(
+    fn recover_session_inner(
         &self,
         target: &SessionRef,
         previous: &Arc<SessionOwnerAddress>,
@@ -167,7 +198,7 @@ impl SessionOwnerDoor {
         SessionOwnerExecution,
         Arc<SessionOwnerAddress>,
     )> {
-        if self.shutdown.is_cancelled() {
+        if self.intake_ended.is_cancelled() || self.shutdown.is_cancelled() {
             return None;
         }
         #[cfg(any(test, feature = "test-support"))]

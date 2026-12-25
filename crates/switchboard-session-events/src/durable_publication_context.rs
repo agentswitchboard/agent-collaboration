@@ -2,9 +2,7 @@
 //! inbox's applied state until both the owner-stamp order and the durable coverage are proven
 //! (R34, R35, R47).
 
-use std::{sync::Arc, time::Duration};
-
-use router_clock::RuntimeClock;
+use std::sync::Arc;
 use switchboard_session_log::SessionLogKey;
 use uuid::Uuid;
 
@@ -18,10 +16,6 @@ use crate::{
     session_log_writer::SessionLogDurableCut,
 };
 
-/// How long a publisher waits for room in a full inbox, or for its session's history to stage
-/// a batch against, before it reports the batch refused.
-pub(super) const FULL_INBOX_WAIT: Duration = Duration::from_secs(10);
-
 #[derive(Clone)]
 pub(super) struct PublishContext {
     pub(super) inbox: HubSessionInbox,
@@ -32,16 +26,10 @@ pub(super) struct PublishContext {
 impl PublishContext {
     /// Offers a publication, waiting race-free for room while the inbox is full: the capacity
     /// signal is subscribed before each offer, and the exact publication is offered again.
-    /// A hub without the log keeps the in-memory hub's single offer.
     pub(super) async fn offer(
         &self,
         mut publication: HubPublication,
     ) -> Result<HubPublicationReceipt, HubPublicationRefusal> {
-        let Some(writer) = &self.writer else {
-            return self.inbox.try_offer(publication);
-        };
-        let clock: &Arc<dyn RuntimeClock> = writer.clock();
-        let deadline = clock.monotonic_now().after(FULL_INBOX_WAIT);
         loop {
             let mut capacity = self.inbox.capacity_returned();
             capacity.mark_unchanged();
@@ -49,11 +37,8 @@ impl PublishContext {
                 Ok(receipt) => return Ok(receipt),
                 Err((HubPublicationRefusal::Full, refused)) => {
                     publication = refused;
-                    let waited =
-                        router_clock::timeout_at(clock.as_ref(), deadline, capacity.changed())
-                            .await;
-                    if !matches!(waited, Ok(Ok(()))) {
-                        return Err(HubPublicationRefusal::Full);
+                    if capacity.changed().await.is_err() {
+                        return Err(HubPublicationRefusal::Closed);
                     }
                 }
                 Err((refusal, _)) => return Err(refusal),
@@ -79,7 +64,7 @@ impl PublishContext {
             refusal,
             Some(HubPublicationRefusal::Superseded | HubPublicationRefusal::Closed)
         ) {
-            return DurablePublicationOutcome::Refused;
+            return DurablePublicationOutcome::NotShown;
         }
         self.reconcile(stamp, durable_end).await
     }
@@ -97,14 +82,14 @@ impl PublishContext {
             durable_history,
         } = self.inbox.applied_state(stamp.incarnation)
         else {
-            return DurablePublicationOutcome::Refused;
+            return DurablePublicationOutcome::NotShown;
         };
         let durable_covered = durable_end.as_ref().is_none_or(|(history, end)| {
             durable_history.as_ref() == Some(history) && durable_coverage >= Some(*end)
         });
         let stamp_applied = last_applied_stamp >= Some(stamp.sequence);
         if durable_covered && stamp_applied {
-            return DurablePublicationOutcome::Applied;
+            return DurablePublicationOutcome::Shown;
         }
         if !durable_covered {
             self.repair_durable_cut(stamp.incarnation).await;
@@ -112,7 +97,7 @@ impl PublishContext {
         if !stamp_applied {
             // The owner's stamp did not apply: an earlier batch is missing. The owner's own
             // rebase restores the projection; reporting this batch applied would cancel it.
-            return DurablePublicationOutcome::Refused;
+            return DurablePublicationOutcome::NotShown;
         }
         match self.inbox.applied_state(stamp.incarnation) {
             InboxAppliedState::Live {
@@ -123,9 +108,9 @@ impl PublishContext {
                 durable_history.as_ref() == Some(history) && durable_coverage >= Some(*end)
             }) =>
             {
-                DurablePublicationOutcome::Applied
+                DurablePublicationOutcome::Shown
             }
-            _ => DurablePublicationOutcome::Refused,
+            _ => DurablePublicationOutcome::NotShown,
         }
     }
 
