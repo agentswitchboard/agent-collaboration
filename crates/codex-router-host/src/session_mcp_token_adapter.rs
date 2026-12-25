@@ -47,8 +47,8 @@ impl SessionMcpTokenCustodyPort for HostTokenCustody {
         )))
     }
 
-    fn revoke_session(&self, target: &SessionRef) {
-        self.0.revoke_session(target);
+    fn revoke_session(&self, target: &SessionRef) -> bool {
+        self.0.revoke_session(target)
     }
 
     fn revoke_all(&self) {
@@ -74,7 +74,11 @@ impl GenerationTokenLeaseGuard for SessionLeases {
         )))
     }
 
-    fn revoke_generation(&mut self, generation: u64) {
-        self.0.revoke_generation(generation);
+    fn revoke_generation(&mut self, generation: u64) -> bool {
+        self.0.revoke_generation(generation)
+    }
+
+    fn revoke_remaining(&mut self) -> bool {
+        self.0.revoke_remaining()
     }
 }

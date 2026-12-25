@@ -3,6 +3,7 @@ use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, ReadOutcome, RowExpectation, Statement,
     StatementBatch,
 };
+use collaboration_central_conformance::open_notice_fixtures as notices;
 use serde::{Deserialize, Serialize};
 use sqlx_core::migrate::{Migration, MigrationType, Migrator};
 use sqlx_core::sql_str::SqlStr;
@@ -23,6 +24,8 @@ pub(super) enum MigrationCommand {
     SeedBeforeAllowanceAudit,
     /// 0001..=0027 with two workspaces and no membership (DEL-04 V6).
     SeedBeforeWorkspaceMembers,
+    SeedBeforeOpenNoticeIndexes,
+    UpgradeOpenNoticeIndexes,
     SeedDueViews,
     UpgradeDueViews,
     SeedCurrent,
@@ -37,6 +40,8 @@ pub(super) struct Snapshot {
     production_history: Option<ReadOutcome>,
     views: ReadOutcome,
     alarm: Option<[Option<i64>; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    open_notices: Option<ReadOutcome>,
 }
 
 pub(super) async fn run(
@@ -51,7 +56,10 @@ pub(super) async fn run(
         MigrationCommand::SeedBeforeWorkspaceMembers => {
             Some(fleet_storage_schema::workspace_migrations::LAST_VERSION_BEFORE_MEMBERS)
         }
-        MigrationCommand::SeedCurrent => Some(i64::MAX),
+        MigrationCommand::SeedBeforeOpenNoticeIndexes => Some(38),
+        MigrationCommand::SeedCurrent | MigrationCommand::UpgradeOpenNoticeIndexes => {
+            Some(i64::MAX)
+        }
         MigrationCommand::Inspect | MigrationCommand::Reset => None,
     };
     if let Some(maximum_version) = maximum_version {
@@ -77,9 +85,18 @@ pub(super) async fn run(
             .map_err(|failure| failure.to_string())?;
         if !matches!(
             command,
-            MigrationCommand::UpgradeDueViews | MigrationCommand::SeedCurrent
+            MigrationCommand::UpgradeDueViews
+                | MigrationCommand::SeedCurrent
+                | MigrationCommand::UpgradeOpenNoticeIndexes
         ) {
             let seed_statements: &[(&'static str, u64)] = match command {
+                MigrationCommand::SeedBeforeOpenNoticeIndexes => &[
+                    (STAMP, 1),
+                    (notices::OPEN_WINDOW, 1),
+                    (notices::OPEN_ITEM, 1),
+                    (notices::DUE_ENTRY, 1),
+                    (notices::WAITING, 1),
+                ],
                 MigrationCommand::SeedBeforeAllowanceAudit => &[(LEGACY_AUDIT, 1)],
                 MigrationCommand::SeedBeforeWorkspaceMembers => &[(
                     fleet_storage_schema::workspace_migrations::SEED_WORKSPACES_BEFORE_MEMBERS,
@@ -122,7 +139,23 @@ pub(super) async fn run(
         "SELECT name, sql FROM sqlite_schema WHERE type='view' ORDER BY name",
     )
     .await?;
-    let alarm = if views.rows.is_empty() {
+    let open_notices = if matches!(
+        command,
+        MigrationCommand::SeedBeforeOpenNoticeIndexes | MigrationCommand::UpgradeOpenNoticeIndexes
+    ) {
+        Some(read(connection, notices::OPEN_ROWS).await?)
+    } else {
+        None
+    };
+    let alarm = if matches!(command, MigrationCommand::UpgradeOpenNoticeIndexes) {
+        let times = statement_store::engine_alarm_inputs(connection)
+            .await
+            .map_err(|failure| failure.to_string())?;
+        Some([
+            times.earliest_on_grid_due_unix_millis,
+            times.earliest_legacy_due_unix_millis,
+        ])
+    } else if views.rows.is_empty() {
         None
     } else {
         use central_storage::SqlValue;
@@ -145,6 +178,7 @@ pub(super) async fn run(
         Some([due(grid)?, due(legacy)?])
     };
     Ok(Snapshot {
+        open_notices,
         ledger,
         production_history,
         views,

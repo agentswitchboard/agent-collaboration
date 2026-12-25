@@ -304,12 +304,19 @@ impl<Host: CentralStore, Stores: WorkspaceStores> FleetRuntime<Host, Stores> {
         workspace: &WorkspaceId,
         statement: Statement,
     ) -> Result<ReadOutcome, StoreFailure> {
+        #[cfg(feature = "test-support")]
+        self.test_faults
+            .check_workspace_stage(crate::WorkspaceReadStage::Items)?;
         match self
             .stores
             .call_workspace(workspace, StoreCall::Read(statement))
             .await?
         {
-            StoreReply::Read(rows) => Ok(rows),
+            StoreReply::Read(rows) => {
+                #[cfg(feature = "test-support")]
+                self.test_faults.record_read(rows.rows.len());
+                Ok(rows)
+            }
             StoreReply::Batch(_) => Err(fleet_runtime_ports::workspace_decode_error::corrupt(
                 "store reply",
             )),

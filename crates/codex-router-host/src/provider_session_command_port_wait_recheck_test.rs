@@ -90,8 +90,8 @@ async fn mcp_waiting_mark_cannot_cross_an_owner_handover() {
         let replacement = runtime
             .preparation_fixture
             .observe_replacement_installation();
-        // Exhaust the old owner's completion capacity, then drive a real effect failure.
-        let capacity = old.hold_completion_capacity();
+        // Fail the close's store reservation after publishing the retirement.
+        let failure_guard = old.fail_next_effect_reservation();
         let failure = old
             .admit(SessionOwnerCommand::CloseWithCapability(CloseRequest {
                 run: RunAttempt {
@@ -103,7 +103,7 @@ async fn mcp_waiting_mark_cannot_cross_an_owner_handover() {
             .await
             .expect_err("old owner cannot complete the close effect");
         assert!(matches!(failure, OwnerDoorError::OwnerStopped));
-        drop(capacity);
+        drop(failure_guard);
         replacement
             .await
             .expect("registry installed a successor over the same lane");

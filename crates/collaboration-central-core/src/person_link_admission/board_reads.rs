@@ -216,8 +216,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let more = threads.len() > usize::from(limit);
         threads.truncate(usize::from(limit));
         let actors = by_actor(
-            self.person_board_actors(threads.iter().flat_map(|thread| thread.seated.clone()))
-                .await?,
+            self.person_board_actors(
+                &request.workspace_id,
+                threads.iter().flat_map(|thread| thread.seated.clone()),
+            )
+            .await?,
         );
         let summaries = threads
             .into_iter()
@@ -314,9 +317,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let more = stored.len() > usize::from(limit);
         stored.truncate(usize::from(limit));
         let actors = self
-            .person_board_actors(stored.iter().flat_map(|post| {
-                std::iter::once(post.author.clone()).chain(post.addressees.iter().cloned())
-            }))
+            .person_board_actors(
+                workspace,
+                stored.iter().flat_map(|post| {
+                    std::iter::once(post.author.clone()).chain(post.addressees.iter().cloned())
+                }),
+            )
             .await?;
         let identities = by_actor(actors.clone());
         let posts = stored

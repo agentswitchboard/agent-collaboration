@@ -9,13 +9,13 @@ use collaboration_protocol::{
     ProviderOperationKind, ProviderOperationStage, ProviderReconciliationState, SessionRef,
 };
 use serde::{Serialize, de::DeserializeOwned};
-use sqlx::{
-    Connection, SqliteConnection,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
-};
+use sqlx::{Connection, SqliteConnection};
 use std::{
     path::{Path, PathBuf},
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use switchboard_session_store_contracts::{
     ProviderOperationAdmission, ProviderOperationAdmissionResult, ProviderOperationRecord,
@@ -23,20 +23,18 @@ use switchboard_session_store_contracts::{
 };
 
 use sqlite_storage_maintenance::{
-    CommitSignal, SignaledTransaction, TransactionStart, configure_new_database_options,
-    incremental_vacuum_step, prepare_existing_database, sqlite_total_changes,
+    CommitSignal, SignaledTransaction, TransactionStart, incremental_vacuum_step,
+    sqlite_total_changes,
 };
 
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 const RETENTION_BATCH_LIMIT: i64 = 1_000;
 
 #[path = "provider_retention_cutoff.rs"]
 mod cutoff;
 use cutoff::first_retention_ms;
 pub use cutoff::{PROVIDER_OPERATION_RETENTION_MONTHS, provider_operation_retention_cutoff_ms};
-#[path = "provider_database_checks.rs"]
-mod database_checks;
-use database_checks::{scrub_dropped_credential_pages, validate_schema};
+#[path = "provider_store_schema.rs"]
+mod schema;
 
 #[path = "provider_uncertain_operations.rs"]
 mod uncertain_operations;
@@ -46,6 +44,9 @@ pub struct ProviderOperationStore {
     pub(crate) database_path: PathBuf,
     commits: CommitSignal,
     pub(crate) reported_unreadable_registrations: std::collections::BTreeSet<String>,
+    session_row_writes: Arc<AtomicU64>,
+    #[cfg(feature = "test-support")]
+    refuse_next_statement: bool,
     pub(crate) read_scope_changes: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
     pub(crate) registration_read_scope:
         Option<crate::provider_session_registration::RegistrationReadScope>,
@@ -84,8 +85,15 @@ where
         self,
         store: &mut ProviderOperationStore,
     ) -> Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error> {
+        #[cfg(feature = "test-support")]
+        let refuse = std::mem::take(&mut store.refuse_next_statement);
         let mut transaction = store.transaction(TransactionStart::Immediate).await?;
         let result = self.execute(&mut *transaction).await?;
+        #[cfg(feature = "test-support")]
+        if refuse {
+            transaction.commit_if(|| false).await?;
+            return Err(sqlx::Error::Protocol("fixture refused commit".to_owned()));
+        }
         transaction.commit().await?;
         Ok(result)
     }
@@ -111,51 +119,29 @@ struct StoredProviderOperationRow {
 
 impl ProviderOperationStore {
     pub async fn open(path: &Path) -> Result<Self, ProviderOperationStoreError> {
-        let options = configure_new_database_options(
-            SqliteConnectOptions::new()
-                .filename(path)
-                .create_if_missing(true)
-                .foreign_keys(true)
-                .journal_mode(SqliteJournalMode::Wal)
-                .synchronous(SqliteSynchronous::Full)
-                .busy_timeout(Duration::from_secs(1)),
-            path,
-        )?;
-        let mut connection = SqliteConnection::connect_with(&options).await?;
-        prepare_existing_database(&mut connection, path).await?;
-        let had_legacy_secret_column = sqlx::query_scalar::<_, i64>(
-            "SELECT 1 FROM pragma_table_info('provider_session_records')
-             WHERE name = 'central_secret_sealed'
-             LIMIT 1",
-        )
-        .fetch_optional(&mut connection)
-        .await?
-        .is_some();
-        let scrub_pending_before: i64 = sqlx::query_scalar("PRAGMA user_version")
-            .fetch_one(&mut connection)
-            .await?;
-        if had_legacy_secret_column {
-            sqlx::query("PRAGMA secure_delete = ON")
-                .execute(&mut connection)
-                .await?;
-            switchboard_credentials_store::rescue_legacy_provider_secrets_from_path(path).await?;
-        }
-        let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-        MIGRATOR.run_direct(None, &mut *transaction, false).await?;
-        if had_legacy_secret_column {
-            sqlx::query("PRAGMA user_version = 1")
-                .execute(&mut *transaction)
-                .await?;
-        }
-        transaction.commit().await?;
-        if had_legacy_secret_column || scrub_pending_before == 1 {
-            scrub_dropped_credential_pages(&mut connection).await?;
-        }
-        validate_schema(&mut connection).await?;
+        let mut connection = schema::open_migrated_connection(path).await?;
+
+        // Only a filter for commit notifications. Rolled-back writes can cost one
+        // extra read. Every new session writer connection must hook this same counter.
+        // The hook matches one table by name, so update it if that table is
+        // renamed or the list starts reading another table in this store.
+        let session_row_writes = Arc::new(AtomicU64::new(0));
+        let writes = Arc::clone(&session_row_writes);
+        connection
+            .lock_handle()
+            .await?
+            .set_update_hook(move |update| {
+                if update.table == "provider_session_records" {
+                    writes.fetch_add(1, Ordering::Relaxed);
+                }
+            });
         Ok(Self {
             connection,
             database_path: path.to_owned(),
             commits: CommitSignal::new(),
+            session_row_writes,
+            #[cfg(feature = "test-support")]
+            refuse_next_statement: false,
             read_scope_changes: std::sync::Arc::new(tokio::sync::watch::channel(0).0),
             registration_read_scope: None,
             reported_unreadable_registrations: Default::default(),
@@ -190,6 +176,16 @@ impl ProviderOperationStore {
     #[must_use]
     pub fn subscribe_commits(&self) -> tokio::sync::watch::Receiver<u64> {
         self.commits.subscribe()
+    }
+
+    #[must_use]
+    pub fn session_row_writes(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.session_row_writes)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn refuse_next_statement_commit_for_test(&mut self) {
+        self.refuse_next_statement = true;
     }
 
     /// Releases one bounded batch of free pages after provider-operation retention.

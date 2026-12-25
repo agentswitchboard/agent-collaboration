@@ -46,7 +46,11 @@ switchboard-central-link.workspace = true
 switchboard-credentials-store.workspace = true
 switchboard-outbound-tls.workspace = true
 switchboard-session-read-service.workspace = true
-switchboard-session-store.workspace = true
+switchboard-session-store = { workspace = true, features = ["test-support"] }
+switchboard-session-calls.workspace = true
+switchboard-session-events.workspace = true
+switchboard-session-log.workspace = true
+switchboard-session-ports = { workspace = true, features = ["test-support"] }
 switchboard-session-store-contracts.workspace = true
 tempfile = "3.27.0"
 

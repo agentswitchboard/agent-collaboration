@@ -1,4 +1,5 @@
 //! Central observations carry closed classifications and bounded, log-safe row IDs.
+use central_storage::StoreFailure;
 use fleet_runtime_ports::SkippedStoredRows;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -8,11 +9,59 @@ pub enum StoredList {
     RegisteredSessions,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActorDisplaySurface {
+    AgentReply,
+    RequestStatus,
+    WebBoards,
+    WebInbox,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum UnknownActorReason {
+    NoIdentity,
+    BindingGone,
+    NoDisplayForm,
+    Contradictory,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ActorDisplayFailure {
+    Unknown(UnknownActorReason),
+    LookupFailed(StoreFailure),
+}
+
+impl std::fmt::Display for ActorDisplayFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A corrupt column label is free text and must never reach either log.
+        match self {
+            Self::Unknown(reason) => write!(f, "{reason:?}"),
+            Self::LookupFailed(StoreFailure::Unavailable) => {
+                f.write_str("LookupFailed(Unavailable)")
+            }
+            Self::LookupFailed(StoreFailure::AnswerLost) => f.write_str("LookupFailed(AnswerLost)"),
+            Self::LookupFailed(StoreFailure::Corrupt { .. }) => {
+                f.write_str("LookupFailed(Corrupt)")
+            }
+            Self::LookupFailed(StoreFailure::AlarmUnpublishable { .. }) => {
+                f.write_str("LookupFailed(AlarmUnpublishable)")
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CentralObservation {
     UnreadableStoredRows {
         list: StoredList,
         skipped: SkippedStoredRows,
+    },
+    UnresolvedDisplayActors {
+        organization: fleet_identity_protocol::OrganizationId,
+        workspace: Option<workspace_model::WorkspaceId>,
+        surface: ActorDisplaySurface,
+        reason: ActorDisplayFailure,
+        count: usize,
     },
     MacCallLedgerSaturated {
         capacity: usize,
@@ -24,6 +73,13 @@ pub enum CentralObservation {
         kind: central_engine_model::MachineKind,
         key: central_engine_model::InstanceKey,
         failure: central_storage::StoreFailure,
+    },
+    /// Totals for one committed workspace page, without recipient identities.
+    WorkspaceNoticeSkips {
+        workspace: workspace_model::WorkspaceId,
+        unresolved: usize,
+        unreadable: usize,
+        expired: usize,
     },
     EngineItemFailed {
         kind: central_engine_model::MachineKind,

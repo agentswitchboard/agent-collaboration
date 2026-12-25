@@ -47,6 +47,10 @@ pub enum OwnerEvent {
     Create(CreateProgress),
     Wire(SessionWireResult),
     Dispatch(DispatchResult),
+    PromptRecordingBlocked {
+        authorization: DispatchAuthorization,
+        reason: PromptRecordingHold,
+    },
     Store(SessionStoreResult),
     Prepare(RestorePreparation),
     Publication(PublicationResult),
@@ -123,6 +127,32 @@ pub enum AuthorizedWork {
     },
 }
 
+/// Why recording prevented this prompt from starting, captured at dispatch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PromptRecordingHold {
+    StartupRecovery,
+    OverdueRecords,
+    FileBusy,
+    SaveStalled,
+    StorageFull,
+    FileDamaged,
+    FileUnavailable,
+}
+
+impl PromptRecordingHold {
+    const fn cause(self) -> &'static str {
+        match self {
+            Self::StartupRecovery => "the session log is still recovering",
+            Self::OverdueRecords => "earlier records are still waiting to be saved",
+            Self::FileBusy => "the session log file is busy",
+            Self::SaveStalled => "a save is taking too long",
+            Self::StorageFull => "the disk or session log is full",
+            Self::FileDamaged => "the session log file is damaged",
+            Self::FileUnavailable => "the session log file is unavailable",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RevokeReason {
     EarlierOutcomeUnknown { operation: Uuid },
@@ -140,6 +170,7 @@ pub enum RevokeReason {
     Cancelled,
     Closed,
     EnqueueExpired,
+    RecordingBehind(PromptRecordingHold),
     ConnectionLost,
     TurnEnded,
     NamedSteerTurnChanged { actual: TurnId },
@@ -185,6 +216,7 @@ impl RevokeReason {
             Self::Cancelled => "cancelled before sending",
             Self::Closed => "the session closed first; send again",
             Self::EnqueueExpired => "the Router couldn't send in time; send again",
+            Self::RecordingBehind(_) => "The Router cannot save session records right now",
             Self::ConnectionLost => "the provider connection ended; reconnect and send again",
             Self::TurnEnded | Self::NamedSteerTurnChanged { .. } => {
                 "the turn you steered had already ended; send again"
@@ -200,6 +232,10 @@ impl RevokeReason {
         match self {
             Self::EarlierOutcomeUnknown { operation } => format!("an earlier prompt's outcome is unknown; check the session, then run operation reconcile for {operation}").into(),
             Self::EarlierSendInFlight { operation } => earlier_send_in_flight_answer(operation).into(),
+            Self::RecordingBehind(reason) => format!(
+                "{} because {}. The session will accept prompts again when recording catches up.",
+                self.human_phrase(), reason.cause()
+            ).into(),
             _ => self.human_phrase().into(),
         }
     }
@@ -453,10 +489,17 @@ pub enum OwnerDeadline {
     CancelDrain(DispatchAuthorization),
     CancelConfirmation(DispatchAuthorization),
     SteerResult(DispatchAuthorization),
-    Publication(BatchId),
     Rebase(BatchId),
     Create(Uuid),
     CreateSetup(Uuid),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RouteRetirement {
+    RestoreFailed,
+    Closed,
+    ConnectionLost,
+    RunLost,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -518,7 +561,7 @@ pub enum OwnerEffect {
         operation: Uuid,
         outcome: CreateOutcome,
     },
-    RetireRoute(SessionGeneration),
+    RetireRoute(SessionGeneration, RouteRetirement),
     ReopenRoute(RunAttempt<CloseAttempt>),
     CancelNotSent {
         authorization: DispatchAuthorization,

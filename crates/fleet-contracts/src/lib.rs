@@ -26,7 +26,9 @@ pub use central_link_protocol::session_lifecycle_rpc::{
     AuthorizeSessionReattachmentRpc, EndFleetSessionRpc, EndedSessionsSinceRpc, ReattachSessionRpc,
     RegisterFleetSessionRpc,
 };
-pub use central_observation::{CentralObservation, StoredList};
+pub use central_observation::{
+    ActorDisplayFailure, ActorDisplaySurface, CentralObservation, StoredList, UnknownActorReason,
+};
 pub use client_id::ClientId;
 pub use event_completion::{AlarmNotPublished, AlarmResult, EventCompletion, EventCompletionHook};
 pub use fleet_identity_protocol::{AttachmentGeneration, EnrollmentId, SessionTitle};

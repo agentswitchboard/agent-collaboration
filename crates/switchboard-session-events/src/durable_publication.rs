@@ -15,13 +15,13 @@ use std::{
 };
 
 use switchboard_session_log::{
-    PLAIN_JSON_ENCODING, SESSION_LOG_FORMAT_VERSION, SessionLogEventRecord, SessionLogEventRefusal,
-    SessionLogKey, SessionLogSessionInput, StoredSessionLogEvent,
+    PLAIN_JSON_ENCODING, SESSION_LOG_FORMAT_VERSION, SessionLogEventRecord, SessionLogKey,
+    SessionLogSessionInput, StoredSessionLogEvent,
 };
 use tokio::sync::oneshot;
 
 use crate::{
-    RegistrationLookup, SessionLogCommitFailure, SessionLogCommitted, SessionLogWriter,
+    RegistrationLookup, SessionLogCommitted, SessionLogWriter,
     owner_inbox::{
         HubPublication, HubPublicationBaseline, HubPublicationFact, HubPublicationStamp,
         HubSessionInbox,
@@ -39,23 +39,8 @@ use staging_queue::{QueuedCommitInput, StageQueue};
 /// What the owner is told about one batch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DurablePublicationOutcome {
-    /// The inbox applied the batch's stamp and covers every durable event it saved.
-    Applied,
-    /// The batch did not reach readers as a whole. Its durable events, if saved, are installed
-    /// stamp-neutrally where the inbox can take them; the owner's rebase restores the rest.
-    Refused,
-    /// The log's own rules refused the batch's lasting facts (such as the end of a turn the
-    /// log never saw open), so nothing of it was saved and nothing of it reached readers
-    /// (R47). The owner's rebase restores its projection from what the log holds.
-    LogRefused(SessionLogEventRefusal),
-}
-
-/// Why a batch's save did not give it durable events to publish.
-enum BatchNotSaved {
-    /// The log refused the facts by its own rules; nothing was saved.
-    LogRefused(SessionLogEventRefusal),
-    /// The log could not save; nothing was confirmed.
-    Unsaved(String),
+    Shown,
+    NotShown,
 }
 
 /// Publishes one session owner incarnation's batches through the log to its hub inbox.
@@ -71,44 +56,6 @@ pub struct DurablePublisher {
     /// Single-flight coalesced staging and save queue: at most one save is in flight per
     /// session (`B1`), while waiting normal commits coalesce into one SQLite save.
     stage_queue: Arc<StageQueue>,
-}
-
-type SaveReceipt = Result<
-    oneshot::Receiver<Result<SessionLogCommitted, SessionLogCommitFailure>>,
-    SessionLogCommitFailure,
->;
-
-/// A batch's lasting events, submitted to the log in the owner's order.
-struct LastingSave {
-    receipt: SaveReceipt,
-    carries_registration: bool,
-}
-
-impl LastingSave {
-    /// Waits for the commit.
-    async fn committed(
-        self,
-        registration: &RegistrationLookup,
-    ) -> Result<SessionLogCommitted, BatchNotSaved> {
-        let receipt = self
-            .receipt
-            .map_err(|failure| BatchNotSaved::Unsaved(failure.to_string()))?;
-        match receipt.await {
-            Ok(Ok(committed)) => {
-                if self.carries_registration {
-                    registration.bound_by_save();
-                }
-                Ok(committed)
-            }
-            Ok(Err(SessionLogCommitFailure::Refused(refusal))) => {
-                Err(BatchNotSaved::LogRefused(refusal))
-            }
-            Ok(Err(failure)) => Err(BatchNotSaved::Unsaved(failure.to_string())),
-            Err(_) => Err(BatchNotSaved::Unsaved(
-                "the session log's writer stopped".to_owned(),
-            )),
-        }
-    }
 }
 
 /// A hub session as the session log first meets it: its key, its agent and the agent's id.
@@ -199,6 +146,24 @@ impl DurablePublisher {
         self.stage_queue.arm_after_plan_pause()
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn after_plan_for_test(&self, hook: impl FnOnce() + Send + 'static) {
+        *self
+            .stage_queue
+            .after_plan_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(hook));
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn after_submit_for_test(&self, hook: impl FnOnce() + Send + 'static) {
+        *self
+            .stage_queue
+            .after_submit_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(hook));
+    }
+
     /// The publisher a session owner incarnation offers its batches through: forced into the
     /// hub's session log first, then applied to `inbox`.
     #[must_use]
@@ -221,6 +186,11 @@ impl DurablePublisher {
             writer: self.writer.clone(),
             session: self.session.session_key.clone(),
         }
+    }
+
+    #[must_use]
+    pub fn saves(&self) -> Arc<crate::SessionSaves> {
+        self.inbox.saves()
     }
 
     #[must_use]
@@ -248,11 +218,10 @@ impl DurablePublisher {
         stamp: HubPublicationStamp,
         facts: Vec<HubPublicationFact>,
         observed_at_seconds: i64,
-    ) -> impl Future<Output = DurablePublicationOutcome> + Send + 'static {
+    ) -> impl Future<Output = DurablePublicationOutcome> + Send + 'static + use<> {
         let turn = OrderedTurn::take(&self.previous_offer);
         let context = self.context();
         let registration = Arc::clone(&self.registration);
-        let stage_queue = Arc::clone(&self.stage_queue);
         // Only a publisher with the log stages, and only a batch with something to stage or
         // save: without the log the inbox places the batch's items when it applies them, and
         // any other batch goes straight to its offer, as it always did.
@@ -262,7 +231,21 @@ impl DurablePublisher {
             // publication, through its staging and any registration lookup (R48).
             let reserved = may_save(&facts)
                 .then(|| writer.reserve_pending_work(self.session.session_key.clone()));
+            let save = reserved.as_ref().map(|_| {
+                self.saves().take(
+                    facts
+                        .iter()
+                        .any(|fact| crate::owner_inbox::lasting_log_fact(fact).is_some()),
+                )
+            });
+            let current = self.inbox.accepts_save_from(
+                stamp.incarnation,
+                registration.session(),
+                registration.hub().as_deref(),
+            );
             let ticket = self.stage_queue.enqueue_commit(QueuedCommitInput {
+                save,
+                current,
                 stamp,
                 observed_at_seconds,
                 facts,
@@ -279,10 +262,7 @@ impl DurablePublisher {
         };
         async move {
             match dispatch {
-                Ok(ticket) => stage_queue
-                    .drive_until_answered(ticket)
-                    .await
-                    .unwrap_or(DurablePublicationOutcome::Refused),
+                Ok(ticket) => ticket.await.unwrap_or(DurablePublicationOutcome::NotShown),
                 Err((mut turn, facts)) => {
                     turn.wait().await;
                     let publication = HubPublication::Commit {
@@ -320,11 +300,10 @@ impl DurablePublisher {
                 Arc::clone(&self.registration),
             )
         });
-        let stage_queue = Arc::clone(&self.stage_queue);
         let context = self.context();
         async move {
             let staged = match rebase_rx {
-                Some(rx) => match stage_queue.drive_until_answered(rx).await {
+                Some(rx) => match rx.await.ok() {
                     Some(result) => result,
                     None => Err(crate::owner_inbox::StagingRefused),
                 },
@@ -333,7 +312,7 @@ impl DurablePublisher {
             turn.wait().await;
             if staged.is_err() {
                 turn.finish();
-                return DurablePublicationOutcome::Refused;
+                return DurablePublicationOutcome::NotShown;
             }
             let publication = match context.missing_cut(stamp.incarnation).await {
                 Ok(Some(cut)) => HubPublication::DurableCutRebase {
@@ -348,17 +327,17 @@ impl DurablePublisher {
                 },
                 Err(()) => {
                     turn.finish();
-                    return DurablePublicationOutcome::Refused;
+                    return DurablePublicationOutcome::NotShown;
                 }
             };
             let offered = context.offer(publication).await;
             turn.finish();
             match offered {
                 Ok(receipt) => match receipt.await {
-                    Ok(Ok(applied)) if applied == stamp => DurablePublicationOutcome::Applied,
-                    _ => DurablePublicationOutcome::Refused,
+                    Ok(Ok(applied)) if applied == stamp => DurablePublicationOutcome::Shown,
+                    _ => DurablePublicationOutcome::NotShown,
                 },
-                Err(_) => DurablePublicationOutcome::Refused,
+                Err(_) => DurablePublicationOutcome::NotShown,
             }
         }
     }

@@ -38,8 +38,6 @@ async fn real_mixed_failure_after_take_settles_taken_unknown_never_taken_unsent_
             fixture.store.clone(),
         )),
         fixture.clock.clone(),
-        NonZeroUsize::MIN,
-        NonZeroUsize::MIN,
     );
     let connection = ConnectionEpoch(Uuid::now_v7());
     let registration = registry.get_or_insert(target.clone(), connection);

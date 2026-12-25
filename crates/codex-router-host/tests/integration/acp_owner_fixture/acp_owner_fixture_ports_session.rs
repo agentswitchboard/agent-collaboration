@@ -194,9 +194,6 @@ impl<P: AcpRequestPayloads> SessionOwnerPorts for FixturePorts<P> {
                         DispatchResult::CancelDrainFinished(authorization),
                     ))),
                     CancelDrainStart::Waiting => Ok(None),
-                    CancelDrainStart::Refused(CancelReservationRefusal::Full) => {
-                        Err(OwnerTaskError::CompletionCapacity)
-                    }
                     CancelDrainStart::Refused(CancelReservationRefusal::Stopped) => {
                         Err(OwnerTaskError::ExecutorStopped)
                     }
@@ -234,7 +231,7 @@ impl<P: AcpRequestPayloads> SessionOwnerPorts for FixturePorts<P> {
                 }
                 Ok(None)
             }
-            OwnerEffect::RetireRoute(generation) => {
+            OwnerEffect::RetireRoute(generation, _) => {
                 if let Some(stop) = self.readers.remove(&generation) {
                     stop.cancel();
                 }

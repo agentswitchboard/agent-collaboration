@@ -46,8 +46,6 @@ async fn committed_close_emits_session_closed_before_retirement_and_pending_reco
             store_fixture.store,
         )),
         store_fixture.clock,
-        NonZeroUsize::new(8).expect("cap"),
-        NonZeroUsize::new(8).expect("cap"),
     );
     registry.install_approval_binding_hook(Arc::new(
         crate::session_authority_adapters::ApprovalHooks(rig.bindings),
@@ -242,8 +240,6 @@ async fn loading_run_gets_keyed_binding_and_close_while_loading_retires_cleanly(
             store_fixture.store,
         )),
         store_fixture.clock,
-        NonZeroUsize::new(8).expect("cap"),
-        NonZeroUsize::new(8).expect("cap"),
     );
     registry.install_approval_binding_hook(Arc::new(
         crate::session_authority_adapters::ApprovalHooks(rig.bindings),

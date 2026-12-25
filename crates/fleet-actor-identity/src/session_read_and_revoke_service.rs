@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use central_engine_model::{Context, EngineTime, supported_time};
 use central_storage::StoreFailure;
 use fleet_identity_protocol::{
-    EnrollmentId, OrganizationId, SessionRecipientStanding, SessionStandingRecord,
+    DisplayStanding, EnrollmentId, OrganizationId, SessionRecipientStanding, SessionStandingRecord,
+    UnreadableStanding,
 };
 use fleet_lent_transaction::OrganizationTransaction;
 use fleet_machine_login::{
@@ -131,14 +132,15 @@ where
     pub async fn recipient_standings_by_ids(
         &mut self,
         ids: &[CentralSessionId],
-    ) -> Result<BTreeMap<CentralSessionId, SessionStandingRecord>, StoreFailure> {
+    ) -> Result<BTreeMap<CentralSessionId, DisplayStanding<SessionStandingRecord>>, StoreFailure>
+    {
         if ids.is_empty() {
             return Ok(BTreeMap::new());
         }
         let states = self.repository.by_central_ids(ids).await?;
         let enrollment_keys = states
             .values()
-            .filter_map(enrollment_key)
+            .filter_map(|state| enrollment_key(state.as_ref().ok()?))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
@@ -147,19 +149,20 @@ where
         let mut effective = BTreeMap::new();
         let mut workspace_keys = BTreeSet::new();
         for (id, state) in states {
-            let end = enrollment_key(&state)
-                .map(|pair| {
-                    enrollment_end(
+            let state = state.and_then(|state| {
+                let end = match enrollment_key(&state) {
+                    Some(pair) => enrollment_end(
                         enrollments
                             .get(&pair)
                             .copied()
-                            .unwrap_or(SessionEnrollmentStatus::Unavailable),
+                            .ok_or(UnreadableStanding)??,
                     )
-                })
-                .transpose()?
-                .flatten();
-            let state = state.read_at(end);
-            if let SessionState::Active(session) = &state {
+                    .map_err(|_| UnreadableStanding)?,
+                    None => None,
+                };
+                Ok(state.read_at(end))
+            });
+            if let Ok(SessionState::Active(session)) = &state {
                 workspace_keys.insert((
                     session.attachment.machine_id.clone(),
                     session.launch.workspace_id.clone(),
@@ -169,29 +172,28 @@ where
         }
         let pairs = workspace_keys.into_iter().collect::<Vec<_>>();
         let workspaces = read_session_workspace_standings_batch(self.repository.tx, &pairs).await?;
-        effective
+        Ok(effective
             .into_iter()
             .map(|(id, state)| {
-                let session = state
-                    .session()
-                    .ok_or_else(|| corrupt("actor_machine_sessions.central_session_id"))?;
-                let address = session.attachment.address();
-                let allowed = if let SessionState::Active(_) = state {
-                    let pair = (
-                        address.machine_id.clone(),
-                        session.launch.workspace_id.clone(),
-                    );
-                    *workspaces
-                        .get(&pair)
-                        .ok_or_else(|| corrupt("session workspace standing"))?
-                        == SessionWorkspaceStanding::Allowed
-                } else {
-                    false
-                };
-                let standing = recipient_standing_for_state(state, allowed);
-                Ok((id, SessionStandingRecord { address, standing }))
+                let record = state.and_then(|state| {
+                    let session = state.session().ok_or(UnreadableStanding)?;
+                    let address = session.attachment.address();
+                    let allowed = if let SessionState::Active(_) = state {
+                        let pair = (
+                            address.machine_id.clone(),
+                            session.launch.workspace_id.clone(),
+                        );
+                        workspaces.get(&pair).copied().ok_or(UnreadableStanding)??
+                            == SessionWorkspaceStanding::Allowed
+                    } else {
+                        false
+                    };
+                    let standing = recipient_standing_for_state(state, allowed);
+                    Ok(SessionStandingRecord { address, standing })
+                });
+                (id, record)
             })
-            .collect()
+            .collect())
     }
 
     /// List registered sessions newest first with cursor pagination (R8, R14).

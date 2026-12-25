@@ -163,6 +163,43 @@ async fn seed_active_work(connection: &mut SqliteConnection) {
 }
 
 async fn assert_query_plans(connection: &mut SqliteConnection, target: &SessionRef) {
+    let ids = serde_json::to_string(&[key(500), key(6707), key(8000)]).unwrap();
+    let by_id = indexed_inbox_rows!(receipt_answer, ids).sql();
+    let mut explain = QueryBuilder::<Sqlite>::new("EXPLAIN QUERY PLAN ");
+    explain.push(by_id.as_str());
+    let plan: Vec<String> = explain
+        .build()
+        .bind(ids)
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get("detail"))
+        .collect();
+    eprintln!("receipt_answer: {plan:?}");
+    assert!(
+        plan.iter().any(|line| line.contains(
+            "SEARCH inbox_messages USING INDEX sqlite_autoindex_inbox_messages_1 (message_id=?)"
+        )) && !plan
+            .iter()
+            .any(|line| line.contains("SCAN inbox_messages") || line.contains("USE TEMP B-TREE")),
+        "{plan:?}"
+    );
+
+    let recovery = indexed_inbox_rows!(direct_recovery).sql();
+    let mut explain = QueryBuilder::<Sqlite>::new("EXPLAIN QUERY PLAN ");
+    explain.push(recovery.as_str());
+    let plan: Vec<String> = explain
+        .build()
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get("detail"))
+        .collect();
+    eprintln!("direct_recovery: {plan:?}");
+    assert_eq!(plan, ["SCAN inbox_messages"]);
+
     let plans = [
         (
             "board_notice_handoffs",
@@ -210,6 +247,7 @@ async fn assert_query_plans(connection: &mut SqliteConnection, target: &SessionR
             .into_iter()
             .map(|row| row.get("detail"))
             .collect();
+        eprintln!("{name}: {plan:?}");
         let index = format!("USING INDEX inbox_messages_{name}");
         assert!(
             plan.iter().any(|line| line.contains(&index)
@@ -272,6 +310,29 @@ async fn mixed_inbox_uses_eight_indexes_and_preserves_custody_and_visibility() {
             .collect::<Vec<_>>(),
         [key(6704), key(6705)]
     );
+    let unfinished = store.scan_unfinished_wake_handoffs().await.unwrap();
+    assert_eq!(unfinished.healthy.len(), 1);
+    assert_eq!(unfinished.healthy.first().unwrap().message_id, key(6706));
+    // The startup scan must discard history inside SQLite, before Rust can
+    // hide over-fetching by projecting only direct writes.
+    let candidates = indexed_inbox_rows!(direct_recovery)
+        .fetch_all(&mut store.store.connection)
+        .await
+        .unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(
+        candidates.first().unwrap().message_id,
+        key(6707).as_str().as_bytes()
+    );
+    let recovery = store.scan_writing_direct_handoffs().await.unwrap();
+    assert!(recovery.healthy.is_empty());
+    let answer = store
+        .receipt_answer_rows(&[&key(500), &key(6707), &key(8000), &key(500)])
+        .await
+        .unwrap();
+    assert!(
+        matches!(answer.healthy.as_slice(), [crate::InboxReceiptRow::Direct(row)] if row.message_id == key(500))
+    );
     let wakes = store.scan_wake_handoffs().await.unwrap();
     assert_eq!(
         wakes
@@ -295,6 +356,9 @@ async fn mixed_inbox_uses_eight_indexes_and_preserves_custody_and_visibility() {
         notices.corrupt_rows,
         pending.corrupt_rows,
         waiting.corrupt_rows,
+        unfinished.corrupt_rows,
+        recovery.corrupt_rows,
+        answer.corrupt_rows,
         wakes.corrupt_rows,
         receipts.corrupt_rows,
     ] {
@@ -338,4 +402,58 @@ async fn mixed_inbox_uses_eight_indexes_and_preserves_custody_and_visibility() {
     let empty = store.direct_inbox_messages(&target, 0, now).await.unwrap();
     assert!(empty.healthy.is_empty());
     assert_eq!(empty.corrupt_rows, page.corrupt_rows[..1]);
+}
+
+#[tokio::test]
+async fn recovery_reports_unknown_handoffs_and_wake_scan_keeps_unknown_wake_states() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = InboxStore::new(
+        MachineLocalStore::open(&root.path().join("recovery.sqlite"))
+            .await
+            .unwrap(),
+    );
+    seed_history(&mut store.store.connection).await;
+    for (n, handoff) in [
+        (1, json!({"kind":"unknown"})),
+        (2, json!({"kind":"direct","state":{"kind":"unknown"}})),
+        (
+            3501,
+            json!({"kind":"boardNotice","state":{"kind":"unknown"}}),
+        ),
+        (6501, json!({"kind":"wake","state":{"kind":"unknown"}})),
+        (6502, json!({"kind":"wake","state":{}})),
+    ] {
+        sqlx::query(
+            "UPDATE inbox_messages SET delivery_state_json =
+            json_set(delivery_state_json,'$.handoff',json(?)) WHERE message_id=?",
+        )
+        .bind(handoff.to_string())
+        .bind(key(n).as_str())
+        .execute(&mut store.store.connection)
+        .await
+        .unwrap();
+    }
+    let recovery = store.scan_writing_direct_handoffs().await.unwrap();
+    let wakes = store.scan_unfinished_wake_handoffs().await.unwrap();
+    assert!(recovery.healthy.is_empty());
+    assert!(wakes.healthy.is_empty());
+    let faults = |rows: Vec<crate::RowCorruption>| {
+        rows.into_iter()
+            .map(|fault| fault.key)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(
+        faults(recovery.corrupt_rows),
+        [1, 2, 3501, 6501, 6502]
+            .into_iter()
+            .map(|n| key(n).to_string())
+            .collect()
+    );
+    assert_eq!(
+        faults(wakes.corrupt_rows),
+        [6501, 6502]
+            .into_iter()
+            .map(|n| key(n).to_string())
+            .collect()
+    );
 }
