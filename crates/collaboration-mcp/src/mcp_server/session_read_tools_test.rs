@@ -13,8 +13,8 @@ use switchboard_session_calls::{
     AuthorizedSessionEnding, FollowEnd, FollowFrame, FollowRequest, FollowStart, FrameOrdinal,
     ReadContractVersion,
 };
-use switchboard_session_ports::{GuardedSessionReadPort, VerifiedReadPrincipal};
-use switchboard_session_read_service::test_support::{OneSessionReader, next_within_turns};
+use switchboard_session_ports::{FollowFrames, GuardedSessionReadPort, VerifiedReadPrincipal};
+use switchboard_session_read_service::test_support::OneSessionReader;
 use tokio_util::sync::CancellationToken;
 
 use super::{FollowTransport, follow_stream};
@@ -149,7 +149,7 @@ async fn a_reader_that_stops_reading_is_cut_off_without_holding_up_the_writer_or
         .follow_guarded(&rig.principal, rig.request(1 << 20))
         .await;
     assert!(matches!(
-        next_within_turns(&mut other).await,
+        other.next_frame().await,
         Some(FollowFrame::Baseline { .. })
     ));
 
@@ -164,10 +164,7 @@ async fn a_reader_that_stops_reading_is_cut_off_without_holding_up_the_writer_or
     // Assert: B gets every reply.
     for place in 0..SAVED_REPLIES {
         assert!(
-            matches!(
-                next_within_turns(&mut other).await,
-                Some(FollowFrame::Event { .. })
-            ),
+            matches!(other.next_frame().await, Some(FollowFrame::Event { .. })),
             "B's reply {place}"
         );
     }
