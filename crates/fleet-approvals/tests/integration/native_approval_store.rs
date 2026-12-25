@@ -51,12 +51,14 @@ impl Clock for StoreClock {
     }
 }
 
-struct StoreFixtureIds<'fixture>(&'fixture AtomicU64);
+struct StoreFixtureIds<'fixture>(&'fixture NativeApprovalStoreFixture);
 
 impl IdSource for StoreFixtureIds<'_> {
     fn next_id(&mut self) -> uuid::Uuid {
-        let number = self.0.fetch_add(1, Ordering::Relaxed);
-        uuid::Uuid::from_u128(0x019a_c19f_aa00_7000_8000_0000_0000_0000 + u128::from(number))
+        let number = self.0.ids.fetch_add(1, Ordering::Relaxed);
+        // Match ClockIds at the epoch and during rollback. Keep the deterministic suffix.
+        let millis = u128::try_from(self.0.clock.now().unix_millis()).unwrap_or(0);
+        uuid::Uuid::from_u128((millis << 80) | 0x7000_8000_0000_0000_0000 | u128::from(number))
     }
 }
 
