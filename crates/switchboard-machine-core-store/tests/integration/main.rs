@@ -116,4 +116,5 @@ async fn opening_legacy_machine_local_rescues_enrollment_into_0600_credentials_a
 }
 
 mod pending_session_admissions;
+mod unseen_messages_upgrade;
 mod workspace_defaults;
