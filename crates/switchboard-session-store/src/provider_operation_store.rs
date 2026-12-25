@@ -122,6 +122,8 @@ impl ProviderOperationStore {
 
         // Only a filter for commit notifications. Rolled-back writes can cost one
         // extra read. Every new session writer connection must hook this same counter.
+        // The hook matches one table by name, so update it if that table is
+        // renamed or the list starts reading another table in this store.
         let session_row_writes = Arc::new(AtomicU64::new(0));
         let writes = Arc::clone(&session_row_writes);
         connection

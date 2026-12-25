@@ -100,6 +100,26 @@ impl Feed<'_> {
         .await;
     }
 
+    async fn settle_batch(&mut self) {
+        let before = self.builds();
+        // All writers have finished. With no other task using these stores,
+        // only a pending directory read can hold the session lock. Poll through
+        // every ready watch without a cooperative yield between reads.
+        tokio::task::unconstrained(poll_fn(|cx| {
+            assert!(self.run.as_mut().poll(cx).is_pending());
+            if self.fixture.sessions.try_lock().is_ok() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }))
+        .await;
+        if self.builds() != before {
+            // notify_one retains a single permit even for several publications.
+            self.fixture.await_publication().await;
+        }
+    }
+
     async fn scope_barrier(&mut self) {
         let before = self.builds();
         self.fixture.notifier.notify();
@@ -114,15 +134,115 @@ impl Feed<'_> {
     }
 }
 
+enum BatchChange {
+    Register(SessionRef, ProviderSessionBinding),
+    Admit(u32),
+    AddCredential(u32),
+    FlipScope,
+}
+
 #[derive(Default)]
-pub(super) struct WriteReach(BTreeMap<WriteKind, usize>);
+pub(super) struct WriteReach {
+    writes: BTreeMap<WriteKind, usize>,
+    all_three_ready: usize,
+    operation_after_session: usize,
+}
 
 impl WriteReach {
     pub(super) fn assert_coverage(&self) {
-        eprintln!("binding history writes: {:?}", self.0);
+        eprintln!("binding history writes: {:?}", self.writes);
+        eprintln!(
+            "batches with session, credential and scope ready together: {}, operation after session: {}",
+            self.all_three_ready, self.operation_after_session
+        );
         for kind in WriteKind::ALL {
-            assert!(self.0.contains_key(kind), "never exercised {kind:?}");
+            assert!(self.writes.contains_key(kind), "never exercised {kind:?}");
         }
+        assert!(
+            self.all_three_ready > 0,
+            "never had all three watches ready"
+        );
+        assert!(
+            self.operation_after_session > 0,
+            "no operation followed a session write in a batch"
+        );
+    }
+
+    async fn exercise_batch(&mut self, case: &hegel::TestCase, feed: &mut Feed<'_>, first: u32) {
+        let fixture = feed.fixture;
+        let mut changes = Vec::new();
+        for offset in 0..case.draw(gs::integers::<u32>().min_value(1).max_value(3)) {
+            let index = first + offset;
+            changes.push(match case.draw(gs::integers::<u8>().max_value(3)) {
+                0 => {
+                    let (target, binding) = fixture.launch_other(index).await;
+                    BatchChange::Register(target, binding)
+                }
+                1 => BatchChange::Admit(index),
+                2 => BatchChange::AddCredential(index),
+                _ => BatchChange::FlipScope,
+            });
+        }
+        // Drain prerequisites before observing the batch. Only the test drives
+        // the feed future, so no publication can interleave with these commits.
+        feed.settle_batch().await;
+        fixture.assert_fresh().await;
+        let watches = fixture.directory.subscribe_commits().await;
+        let before = feed.builds();
+        let operations_only = changes
+            .iter()
+            .all(|change| matches!(change, BatchChange::Admit(_)));
+        let mut registered = false;
+        let mut later_operation = false;
+        for change in changes {
+            match change {
+                BatchChange::Register(target, binding) => {
+                    fixture
+                        .sessions
+                        .lock()
+                        .await
+                        .save_provider_registration(&target, &fixture.attachment, &binding, 30)
+                        .await
+                        .unwrap();
+                    registered = true;
+                }
+                BatchChange::Admit(index) => {
+                    let mut store = fixture.sessions.lock().await;
+                    let commits = store.subscribe_commits();
+                    store
+                        .admit(prompt_admission(&fixture.target, index))
+                        .await
+                        .unwrap();
+                    assert!(commits.has_changed().unwrap());
+                    later_operation |= registered;
+                }
+                BatchChange::AddCredential(index) => {
+                    fixture.add_credential(index).await;
+                }
+                BatchChange::FlipScope => {
+                    fixture.allowed.fetch_xor(true, Ordering::SeqCst);
+                    fixture.notifier.notify();
+                }
+            }
+        }
+        let all_ready = registered
+            && watches.sessions.has_changed().unwrap()
+            && watches.credentials.has_changed().unwrap()
+            && watches.read_scope.has_changed().unwrap();
+        feed.settle_batch().await;
+        if operations_only {
+            assert_eq!(
+                feed.builds(),
+                before,
+                "operation-only batch rebuilt the list"
+            );
+        }
+        // The barrier's own refresh could otherwise hide a missed wake.
+        fixture.assert_fresh().await;
+        feed.scope_barrier().await;
+        fixture.assert_fresh().await;
+        self.all_three_ready += usize::from(all_ready);
+        self.operation_after_session += usize::from(later_operation);
     }
 
     // A fresh suffix after the original history (which can park its hub
@@ -130,7 +250,12 @@ impl WriteReach {
     pub(super) async fn exercise_history(&mut self, case: hegel::TestCase) {
         let fixture = BindingRuntime::prepare(true).await;
         let mut feed = fixture.drive_feed().await;
-        for index in 0..case.draw(gs::integers::<u32>().min_value(8).max_value(16)) {
+        for step in 0..case.draw(gs::integers::<u32>().min_value(8).max_value(16)) {
+            // Reserve a distinct identity for the single write and each batch slot.
+            let index = step * 4;
+            if case.draw(gs::booleans()) {
+                Box::pin(self.exercise_batch(&case, &mut feed, index + 1)).await;
+            }
             if case.draw(gs::booleans()) {
                 fixture.allowed.fetch_xor(true, Ordering::SeqCst);
                 feed.scope_barrier().await;
@@ -172,7 +297,7 @@ impl WriteReach {
                 feed.publish().await;
             }
             fixture.assert_fresh().await;
-            *self.0.entry(kind).or_default() += 1;
+            *self.writes.entry(kind).or_default() += 1;
         }
         feed.stop().await;
     }

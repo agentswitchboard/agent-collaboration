@@ -21,7 +21,9 @@ use uuid::Uuid;
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum WriteKind {
     Record,
+    RecordExisting,
     SettleOperation,
+    SettleExisting,
     Mode,
     Launch,
     Register,
@@ -48,7 +50,9 @@ pub enum WriteKind {
 impl WriteKind {
     pub const ALL: &'static [Self] = &[
         Self::Record,
+        Self::RecordExisting,
         Self::SettleOperation,
+        Self::SettleExisting,
         Self::Mode,
         Self::Launch,
         Self::Register,
@@ -75,7 +79,9 @@ impl WriteKind {
     pub fn writes_session(self) -> bool {
         match self {
             Self::Record
+            | Self::RecordExisting
             | Self::SettleOperation
+            | Self::SettleExisting
             | Self::Mode
             | Self::Launch
             | Self::Register
@@ -151,7 +157,7 @@ impl WriteCase {
     ) -> Self {
         let mut admission = prompt_admission(&target, index);
         let owner = ProviderIdentity::try_human("fixture-owner".to_owned()).expect("owner");
-        let record = ProviderSessionRecord {
+        let mut record = ProviderSessionRecord {
             target,
             working_directory: "/fixture/project".to_owned().try_into().expect("directory"),
             requested_policy: ProviderRequestedPolicy {
@@ -163,9 +169,18 @@ impl WriteCase {
             updated_at_ms: 10,
             resume: Default::default(),
         };
+        if matches!(kind, WriteKind::RecordExisting | WriteKind::SettleExisting) {
+            store
+                .record_session(&record)
+                .await
+                .expect("original session");
+            record.resume.requested_mode = Some("updated-mode".into());
+            record.updated_at_ms = 20;
+        }
         let target = &record.target;
         match kind {
             WriteKind::Record
+            | WriteKind::RecordExisting
             | WriteKind::Launch
             | WriteKind::Admit
             | WriteKind::AdmitTarget
@@ -190,6 +205,7 @@ impl WriteCase {
                 }
             }
             WriteKind::SettleOperation
+            | WriteKind::SettleExisting
             | WriteKind::Dispatch
             | WriteKind::GuardedDispatch
             | WriteKind::Unmark
@@ -201,10 +217,13 @@ impl WriteCase {
             | WriteKind::Prune => {
                 if kind == WriteKind::SettleOperation {
                     admission.operation_kind = ProviderOperationKind::ConversationCreate;
+                } else if kind == WriteKind::SettleExisting {
+                    admission.operation_kind = ProviderOperationKind::ConversationLoad;
                 }
                 let dispatched = matches!(
                     kind,
                     WriteKind::SettleOperation
+                        | WriteKind::SettleExisting
                         | WriteKind::Unmark
                         | WriteKind::Confirm
                         | WriteKind::Terminal
@@ -213,7 +232,8 @@ impl WriteCase {
                 store
                     .admit_with_target(
                         admission.clone(),
-                        (kind == WriteKind::Confirm).then_some(target),
+                        matches!(kind, WriteKind::Confirm | WriteKind::SettleExisting)
+                            .then_some(target),
                         dispatched.then_some(2),
                         None,
                         || true,
@@ -241,8 +261,10 @@ impl WriteCase {
         let central_session_id = self.binding.central_session_id.clone();
         let profile = Uuid::parse_str("019abcde-f001-7a23-8b45-6789abcdef26").expect("profile");
         match self.kind {
-            WriteKind::Record => store.record_session(&self.record).await.expect("record"),
-            WriteKind::SettleOperation => store
+            WriteKind::Record | WriteKind::RecordExisting => {
+                store.record_session(&self.record).await.expect("record")
+            }
+            WriteKind::SettleOperation | WriteKind::SettleExisting => store
                 .settle_session_operation(&id, &self.record)
                 .await
                 .expect("settle"),
@@ -369,6 +391,17 @@ impl WriteCase {
                         > 0
                 );
             }
+        }
+        if matches!(
+            self.kind,
+            WriteKind::RecordExisting | WriteKind::SettleExisting
+        ) {
+            let saved = store
+                .session_record(target)
+                .await
+                .expect("read updated session")
+                .expect("existing session");
+            assert_eq!(saved.resume.requested_mode.as_deref(), Some("updated-mode"));
         }
     }
 }
