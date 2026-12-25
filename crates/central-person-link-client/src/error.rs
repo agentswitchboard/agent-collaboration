@@ -15,8 +15,6 @@ pub enum FleetTargetError {
         "the Fleet target needs centralAdminAudience, a canonical HTTPS centralPublicOrigin, and ownerFleetCliClientId"
     )]
     MissingFleetSettings,
-    #[error("the Fleet target needs an HTTP loopback ownerCliRedirectUri for central login")]
-    InvalidRedirect,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -77,24 +75,73 @@ pub enum TokenExchangeError {
     Refused(StatusCode),
     #[error("Sign-in returned an invalid Fleet token response")]
     InvalidResponse,
-    #[error("the Fleet token does not match this audience, client and proof key")]
+    #[error("the Fleet token does not match this organization, audience, client and proof key")]
     Binding,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum FleetLoginError {
-    #[error(transparent)]
+    #[error("{0}. Check the target file and run codex-router central login again.")]
     Target(#[from] FleetTargetError),
-    #[error(transparent)]
+    #[error("{}", login_credential_message(*.0))]
     Credential(#[from] FleetCredentialError),
-    #[error("could not start the owner sign-in loopback listener")]
-    Listener,
-    #[error("could not show the owner sign-in address")]
-    ShowAddress,
-    #[error("owner sign-in refused")]
-    Refused,
-    #[error("owner sign-in reached its deadline")]
+    #[error(
+        "Could not reach Sign-in. Check your connection and run codex-router central login again."
+    )]
+    StartTransport,
+    #[error(
+        "Sign-in is busy or not available at the moment (HTTP {0}). Wait a minute and run codex-router central login again."
+    )]
+    StartUnavailable(StatusCode),
+    #[error(
+        "Sign-in refused to start login (HTTP {0}). Check the target and run codex-router central login again."
+    )]
+    StartRefused(StatusCode),
+    #[error(
+        "Sign-in returned invalid device instructions. Check the target and run codex-router central login again."
+    )]
+    InvalidDeviceResponse,
+    #[error(
+        "Could not display the sign-in instructions. Run codex-router central login again in a writable terminal."
+    )]
+    ShowInstructions,
+    #[error("You denied this sign-in. To try again, run codex-router central login.")]
+    Denied,
+    #[error(
+        "Sign-in refused this login ({0}). The approval may have been used or rejected. Run codex-router central login again."
+    )]
+    Refused(&'static str),
+    #[error(
+        "Sign-in did not accept this Mac's proof (invalid_dpop_proof). The usual reason is a wrong clock. Turn on \"Set time and date automatically\" in System Settings, then run codex-router central login again."
+    )]
+    ProofRefused,
+    #[error(
+        "The code expired after {minutes} {unit} without approval. Run codex-router central login again for a new code.", unit = if *minutes == 1 { "minute" } else { "minutes" }
+    )]
+    Expired { minutes: u64 },
+    #[error(
+        "Sign-in did not answer until the code ended after {minutes} {unit}. If you approved it, nothing was saved here. Check your connection and run codex-router central login again.",
+        unit = if *minutes == 1 { "minute" } else { "minutes" }
+    )]
+    UnreachableUntilExpiry { minutes: u64 },
+    #[error(
+        "The answer to an approved sign-in may have been lost ({0}). Run codex-router central login again for a new code."
+    )]
+    AnswerLost(&'static str),
+    #[error(
+        "Sign-in did not answer within 30 seconds. Check your connection and run codex-router central login again."
+    )]
     Deadline,
+}
+
+fn login_credential_message(error: FleetCredentialError) -> String {
+    match error {
+        FleetCredentialError::Changed => "Another command changed the Central login. The newer login was kept. To replace it, run codex-router central login again.".to_owned(),
+        FleetCredentialError::Read | FleetCredentialError::Save => format!("{error}. Unlock the Keychain and run codex-router central login again."),
+        FleetCredentialError::UnsupportedPlatform => "Saving a login requires the macOS login Keychain. Run codex-router central login on a Mac.".to_owned(),
+        FleetCredentialError::Missing | FleetCredentialError::InvalidStoredCredential | FleetCredentialError::SignInAgain(_) => error.to_string(),
+        FleetCredentialError::RefreshLock | FleetCredentialError::Proof | FleetCredentialError::Exchange(_) => format!("{error}. Run codex-router central login again."),
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -154,3 +201,7 @@ pub enum PersonLinkError {
     #[error("the person connection could not advance")]
     ConnectionState,
 }
+
+#[cfg(test)]
+#[path = "error_test.rs"]
+mod tests;

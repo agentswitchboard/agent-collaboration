@@ -130,7 +130,17 @@ impl PersonLinkClient {
 
     pub async fn login(
         &mut self,
-        show_address: impl FnOnce(&url::Url) -> io::Result<()>,
+        show_instructions: impl FnOnce(&crate::DeviceLoginInstructions) -> io::Result<()>,
+    ) -> Result<(), FleetLoginError> {
+        self.login_with_progress(|instructions, _| show_instructions(instructions), |_| {})
+            .await
+    }
+
+    /// Report delays separately so a broken progress stream cannot discard an approved login.
+    pub async fn login_with_progress(
+        &mut self,
+        show_instructions: impl FnOnce(&crate::DeviceLoginInstructions, Duration) -> io::Result<()>,
+        progress: impl FnMut(crate::DeviceLoginProgress),
     ) -> Result<(), FleetLoginError> {
         *self.connection.get_mut() = PersonConnection::default();
         fleet_login::login(
@@ -138,7 +148,8 @@ impl PersonLinkClient {
             &self.target,
             self.store.clone(),
             self.clock.as_ref(),
-            show_address,
+            show_instructions,
+            progress,
         )
         .await
     }

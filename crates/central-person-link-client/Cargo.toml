@@ -10,16 +10,17 @@ autotests = false
 workspace = true
 
 [features]
-test-support = ["axum/form", "axum/json", "axum/ws", "dep:rcgen", "dep:tokio-rustls", "dep:tokio-util"]
+test-support = ["dep:axum", "dep:rcgen", "dep:tokio-rustls", "dep:tokio-util"]
 
 [dependencies]
 approval-request-protocol.workspace = true
-axum = { workspace = true, features = ["http1", "tokio"] }
+axum = { workspace = true, optional = true, features = ["form", "http1", "json", "tokio", "ws"] }
 base64.workspace = true
 central-link-protocol.workspace = true
 fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.156" }
 fleet-rpc.workspace = true
 futures-util.workspace = true
+httpdate = "1.0.3"
 rcgen = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["json"] }
 reqwest-websocket = "=0.5.1"
@@ -57,6 +58,7 @@ collaboration-central-tokio = { path = "../collaboration-central-tokio", version
 fleet-contracts.workspace = true
 fleet-runtime = { workspace = true, features = ["test-support"] }
 outbound-tls-peer-test-support.workspace = true
+reach-test-support.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }
 switchboard-outbound-tls.workspace = true
 tempfile = "3.27.0"
