@@ -77,8 +77,6 @@ async fn adoption_is_insert_if_absent_for_the_exact_provisional_owner() {
             fixture.store,
         )),
         fixture.clock,
-        NonZeroUsize::MIN,
-        NonZeroUsize::MIN,
     );
     let attempt = OperationId::generate();
     let another = OperationId::generate();
@@ -432,8 +430,6 @@ async fn owner_dies_after_accepting_mark(steer: bool) {
             fixture.store.clone(),
         )),
         fixture.clock.clone(),
-        NonZeroUsize::new(4).expect("test mailbox capacity"),
-        NonZeroUsize::new(4).expect("test completion capacity"),
     );
     let SessionRegistration { session, launch } =
         registry.get_or_insert(target.clone(), connection());
@@ -651,8 +647,6 @@ async fn check_recovered_mark_and_caller(answer: RecoveryAnswer, unsent: bool) {
             fixture.store.clone(),
         )),
         fixture.clock.clone(),
-        NonZeroUsize::MIN,
-        NonZeroUsize::MIN,
     );
     let registration = registry.get_or_insert(target.clone(), connection());
     let (owner, lane_task) = registration.launch.expect("first owner and lane");

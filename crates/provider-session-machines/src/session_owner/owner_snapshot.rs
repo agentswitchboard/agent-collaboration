@@ -26,21 +26,6 @@ pub struct BatchId {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PublicationGap {
-    Refused,
-    Expired,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PublicationStatus {
-    Current,
-    Degraded {
-        since: BatchId,
-        reason: PublicationGap,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HistoryAvailability {
     Available,
     Unavailable,
@@ -100,7 +85,6 @@ pub struct SessionSnapshot {
     /// the owner refuses an idle-only prompt until it ends. Its end changes the snapshot
     /// even when nothing else does, since its confirmed value was published before.
     pub setting_in_progress: bool,
-    pub publication: PublicationStatus,
     pub history: HistoryAvailability,
     pub not_restored: BTreeMap<ProviderSettingKind, super::UnrestoredChoice>,
     pub last_restore: Option<RestoreResult>,
@@ -261,5 +245,4 @@ pub type AcceptedRunSettings =
 pub enum PublicationResult {
     Applied(BatchId),
     Refused(BatchId),
-    CapacityReturned,
 }

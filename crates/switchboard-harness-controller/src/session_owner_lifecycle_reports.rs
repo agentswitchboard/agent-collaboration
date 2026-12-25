@@ -107,13 +107,17 @@ impl HarnessOwnerEvents<ProviderAuthStatus> for SessionOwnerLifecycleReports {
             return CallbackAdmission::Ended;
         };
         capabilities.auth_status = status;
-        inline_admission(self.completions.reserve(self.address).map(|reply| {
-            reply.send(OwnerEvent::Stream {
-                run: generation,
-                expected_turn: None,
-                event: SessionEvent::CapabilitiesChanged { capabilities },
-            });
-        }))
+        inline_admission(
+            self.completions
+                .reserve_observation(self.address)
+                .map(|reply| {
+                    reply.send(OwnerEvent::Stream {
+                        run: generation,
+                        expected_turn: None,
+                        event: SessionEvent::CapabilitiesChanged { capabilities },
+                    });
+                }),
+        )
     }
 }
 

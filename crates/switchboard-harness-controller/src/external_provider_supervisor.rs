@@ -3,6 +3,8 @@
 pub mod account_doors;
 mod binding_reconciliation;
 pub mod harness_connection;
+mod managed_door_saves;
+pub use managed_door_saves::ManagedDoorSaves;
 #[cfg(any(test, feature = "test-support"))]
 pub mod provider_admission_policy;
 #[cfg(not(any(test, feature = "test-support")))]
@@ -121,6 +123,8 @@ test_visible! {
 test_visible! {
     pub(crate) const OPERATION_DRAIN_BUDGET: Duration = Duration::from_secs(10);
 }
+// Covers the door's 10 seconds for agent replies and the connection stop. Saves have no deadline.
+const ENDPOINT_SHUTDOWN_BUDGET: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
 pub struct ExternalProviderSupervisor {
@@ -517,7 +521,12 @@ impl SupervisorInner {
 
     pub(crate) fn revoke_session_mcp_token(&self, session: &SessionRef) {
         if let Some(tokens) = &self.mcp_tokens {
-            tokens.revoke_session(session);
+            crate::session_access_log::access_revoked(
+                &session.session_id,
+                crate::session_access_log::AccessEnd::EndedByCentral,
+                tokens.revoke_session(session),
+                &self.central_registration_stop,
+            );
         }
     }
 

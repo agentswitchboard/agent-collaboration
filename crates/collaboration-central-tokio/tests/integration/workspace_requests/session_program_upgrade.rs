@@ -7,6 +7,7 @@ use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
     StatementBatch,
 };
+use collaboration_central_conformance::open_notice_fixtures as notices;
 use collaboration_central_conformance::session_link_scenarios::{
     SESSION_WORKSPACE, session_workspace_batch,
 };
@@ -53,12 +54,27 @@ async fn upgrading_from_0_1_254_keeps_session_history_and_delegate_parents_along
     let history = old.read(list_applied_migrations()).await.unwrap();
     assert_eq!(history.rows.len(), 37);
     seed_released_sessions(&old).await;
+    // Both partial indexes must be populated during the upgrade. Central's
+    // portable row type carries text and integers, so read the fraction as text.
+    const INDEXED_NOTICE: &str = "SELECT i.window_id, i.workspace_id, i.thread_id, d.due_entry_id,
+                CAST(d.effective_due_ms AS TEXT), a.next_try_at
+         FROM mail_notification_window_items i
+         JOIN engine_due_entries d ON d.subject_key=i.window_id AND d.work_kind='notice_window'
+         JOIN engine_work_attempts a ON a.subject_key=d.subject_key AND a.machine_kind=d.work_kind
+         WHERE i.thread_id IS NOT NULL AND typeof(d.effective_due_ms)='real'";
+    let indexed_notice = || Statement {
+        sql: INDEXED_NOTICE,
+        args: vec![],
+    };
+    let before = old.read(indexed_notice()).await.unwrap();
+    assert_eq!(before.rows.len(), 1);
     old.close().await;
 
     let upgraded = ObjectStorage::new(path.clone(), Arc::new(central_migrator()));
     let applied = upgraded.read(list_applied_migrations()).await.unwrap();
     assert!(applied.rows.starts_with(&history.rows));
     assert_eq!(applied.rows.len(), central_migrator().iter().count());
+    assert_eq!(upgraded.read(indexed_notice()).await.unwrap(), before);
     upgraded.close().await;
 
     let mut connection = SqliteConnection::connect_with(
@@ -126,6 +142,15 @@ async fn seed_released_sessions(store: &ObjectStorage) {
     batch
         .statements
         .extend(session_workspace_batch(MACHINE).statements);
+    for sql in [
+        notices::OPEN_WINDOW,
+        notices::OPEN_ITEM,
+        notices::DUE_ENTRY,
+        notices::WAITING,
+        notices::FRACTIONAL,
+    ] {
+        batch.statements.push(guarded(sql, vec![]));
+    }
     // Preserve the v0.1.254 insert_machine_session.sql layout independently of today's writer.
     for (number, address, program, parent) in [
         (11, "parent", "codex", None),

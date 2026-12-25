@@ -8,7 +8,7 @@ use crate::session_owner::{
     AcceptedRunSettings, AuthorizationStatus, CloseRequest, EffectInProgress, ObservationCause,
     ObservedSetting, OwnerEffect, PreparationStage, PreparedSetup, RestoreDisposition,
     RestoreFailure, RestoreLoadReadback, RestorePhase, RestorePreparation, RestoreResult,
-    SettingEvidence, TurnMembership,
+    RouteRetirement, SettingEvidence, TurnMembership,
 };
 use crate::session_owner::{
     CloseOutcome, EffectOutcome, PendingRestore, RemoteEffect, RestoreFailureStage, RestoreWait,
@@ -547,13 +547,18 @@ impl OwnerTransition {
         };
         let effects = self.cell_move(event)?;
         self.next.restore = None;
+        let cause = if failure == RestoreFailure::Disconnected {
+            RouteRetirement::ConnectionLost
+        } else {
+            RouteRetirement::RestoreFailed
+        };
         self.reply_restore_failed(run, stage, remote, failure);
         self.tag_waiting_inputs(
             run.generation,
             super::super::RevokeReason::RestoreDidNotActivate,
         );
         self.apply_entry_effects(effects)?;
-        self.retire_generation(run.generation)?;
+        self.retire_generation(run.generation, cause)?;
         Ok(())
     }
 
@@ -672,7 +677,7 @@ impl OwnerTransition {
                 })?;
                 self.apply_entry_effects(effects)?;
                 if !self.is_live(run.generation) {
-                    self.retire_generation(run.generation)?;
+                    self.retire_generation(run.generation, RouteRetirement::Closed)?;
                     self.release(SessionOwnerEffect::Publish(SessionPublication::Unloaded(
                         run.generation,
                     )));
@@ -725,7 +730,7 @@ impl OwnerTransition {
             attempt: run.attempt,
         })?;
         self.apply_entry_effects(effects)?;
-        self.retire_generation(run.generation)?;
+        self.retire_generation(run.generation, RouteRetirement::Closed)?;
         let fact = if matches!(outcome, CloseOutcome::Confirmed | CloseOutcome::RouterOnly) {
             SessionPublication::Closed(run.generation)
         } else {
@@ -751,7 +756,11 @@ impl OwnerTransition {
         }
     }
 
-    pub(super) fn retire_generation(&mut self, generation: SessionGeneration) -> OwnerResult {
+    pub(super) fn retire_generation(
+        &mut self,
+        generation: SessionGeneration,
+        cause: RouteRetirement,
+    ) -> OwnerResult {
         self.next.ports.unattributed_running = false;
         self.retire_previous_prompts(generation);
         self.finish_retired_store_work(generation)?;
@@ -762,7 +771,8 @@ impl OwnerTransition {
             .push(OwnerEffect::CallbackMembership(TurnMembership::Retire(
                 generation,
             )));
-        self.release(SessionOwnerEffect::RetireRoute(generation));
+        self.effects
+            .push(OwnerEffect::RetireRoute(generation, cause));
         Ok(())
     }
 }

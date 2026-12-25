@@ -250,3 +250,99 @@ async fn production_upgrade_keeps_the_old_ledger_and_old_fixture_store_refuses_i
     assert_eq!(snapshot(&reopened).await.unwrap(), saved_ledger);
     reopened.close().await;
 }
+
+#[tokio::test]
+async fn open_notice_upgrade_preserves_the_window_and_its_retry() {
+    use collaboration_central_conformance::open_notice_fixtures as notices;
+    use fleet_runtime_ports::CentralStore as _;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("open-notice.sqlite");
+    // v0.1.254 shipped 0001..0037. The starting store also has the 0038 redemption tables.
+    let through_38 = Migrator::with_migrations(
+        catalog(true, true, true)
+            .iter()
+            .filter(|step| step.version <= 38)
+            .cloned()
+            .collect(),
+    );
+    let old = central(&path, through_38);
+    let seed = batch(
+        &[
+            STAMP,
+            notices::OPEN_WINDOW,
+            notices::OPEN_ITEM,
+            notices::DUE_ENTRY,
+            notices::WAITING,
+        ],
+        AlarmUpdate::Unchanged,
+    );
+    assert!(matches!(
+        old.run_batch(seed).await.unwrap(),
+        BatchOutcome::Applied { .. }
+    ));
+    let history = snapshot(&old).await.unwrap();
+    assert_eq!(history.len(), 38);
+    let open_rows = || Statement {
+        sql: notices::OPEN_ROWS,
+        args: vec![],
+    };
+    let before = old.read(open_rows()).await.unwrap();
+    assert_eq!(before.rows.len(), 1);
+    old.close().await;
+
+    let upgraded = central(&path, catalog(true, true, true));
+    let after = snapshot(&upgraded).await.unwrap();
+    assert_eq!(after.len(), 40);
+    assert_eq!(&after[..38], history);
+    assert_eq!(upgraded.read(open_rows()).await.unwrap(), before);
+    assert_eq!(
+        upgraded
+            .engine_alarm_inputs()
+            .await
+            .unwrap()
+            .earliest_on_grid_due_unix_millis,
+        Some(1_200_000)
+    );
+    upgraded.close().await;
+}
+
+#[tokio::test]
+async fn fractional_alarm_respects_retry_retirement_and_missing_attempts() {
+    use collaboration_central_conformance::open_notice_fixtures as notices;
+    use fleet_runtime_ports::CentralStore as _;
+    let root = tempfile::tempdir().unwrap();
+    let storage = central(
+        &root.path().join("fractional.sqlite"),
+        catalog(true, true, true),
+    );
+    let seed = batch(
+        &[
+            STAMP,
+            notices::OPEN_WINDOW,
+            notices::OPEN_ITEM,
+            notices::DUE_ENTRY,
+            notices::WAITING,
+        ],
+        AlarmUpdate::Unchanged,
+    );
+    assert!(matches!(
+        storage.run_batch(seed).await.unwrap(),
+        BatchOutcome::Applied { .. }
+    ));
+    for (sql, expected) in [
+        (notices::FRACTIONAL, Some(1_200_000)),
+        (notices::RETRY_BEFORE_FRACTION, Some(900_001)),
+        (notices::RETIRE, None),
+        (notices::CLEAR, Some(900_001)),
+    ] {
+        let result = storage
+            .run_batch(batch(&[sql], AlarmUpdate::Unchanged))
+            .await
+            .unwrap();
+        assert!(matches!(result, BatchOutcome::Applied { .. }), "{result:?}");
+        let actual = storage.engine_alarm_inputs().await.unwrap();
+        assert_eq!(actual.earliest_on_grid_due_unix_millis, expected, "{sql}");
+        assert_eq!(actual.earliest_legacy_due_unix_millis, None);
+    }
+    storage.close().await;
+}

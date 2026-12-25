@@ -23,6 +23,7 @@ workspace-model.workspace = true
 
 [dev-dependencies]
 central-engine-test-support = { workspace = true, features = ["sqlite-fixtures"] }
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 sqlx = { workspace = true, features = ["sqlite", "migrate", "macros"] }
 tokio.workspace = true
 uuid.workspace = true

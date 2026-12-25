@@ -3,6 +3,10 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use tokio::sync::watch;
 
 use switchboard_session_log::SessionLogKey;
@@ -55,15 +59,44 @@ pub struct BindingChanges {
     pub sessions: watch::Receiver<u64>,
     pub credentials: watch::Receiver<u64>,
     pub read_scope: watch::Receiver<u64>,
+    session_row_writes: Arc<AtomicU64>,
+    seen_writes: u64,
 }
 
 impl BindingChanges {
-    /// Every wake requires a fresh lookup, including a scope change without a write.
+    /// Subscribe under the session store lock before the first lookup.
+    #[must_use]
+    pub fn new(
+        sessions: watch::Receiver<u64>,
+        credentials: watch::Receiver<u64>,
+        read_scope: watch::Receiver<u64>,
+        session_row_writes: Arc<AtomicU64>,
+    ) -> Self {
+        let seen_writes = session_row_writes.load(Ordering::Relaxed);
+        Self {
+            sessions,
+            credentials,
+            read_scope,
+            session_row_writes,
+            seen_writes,
+        }
+    }
+
+    /// Sample before the caller reads. We can already see the next writer's
+    /// count, so every subsequent lookup must take the same store lock and
+    /// wait for that writer to finish.
     pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
-        tokio::select! {
-            result = self.sessions.changed() => result,
-            result = self.credentials.changed() => result,
-            result = self.read_scope.changed() => result,
+        loop {
+            let check_writes = tokio::select! {
+                result = self.sessions.changed() => { result?; true }
+                result = self.credentials.changed() => { result?; false }
+                result = self.read_scope.changed() => { result?; false }
+            };
+            let writes = self.session_row_writes.load(Ordering::Relaxed);
+            if !check_writes || writes != self.seen_writes {
+                self.seen_writes = writes;
+                return Ok(());
+            }
         }
     }
 }

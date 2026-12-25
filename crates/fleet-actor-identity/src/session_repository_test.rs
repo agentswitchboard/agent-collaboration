@@ -309,8 +309,8 @@ fn generated_batches_match_address_reads_on_the_same_snapshot() {
                     _ => panic!("no expected standing for fixture {i}"),
                 };
                 assert_eq!(single, expected);
-                assert_eq!(records[&session_id].standing, expected);
-                assert_eq!(records[&session_id].address, address);
+                assert_eq!(records[&session_id].as_ref().unwrap().standing, expected);
+                assert_eq!(records[&session_id].as_ref().unwrap().address, address);
                 hits[*i].fetch_add(1, Ordering::Relaxed);
             }
             if unique.len() < selected.len() {
@@ -329,7 +329,7 @@ fn generated_batches_match_address_reads_on_the_same_snapshot() {
 }
 
 #[tokio::test]
-async fn batch_rejects_missing_enrollment_and_follows_a_moved_session() {
+async fn batch_isolates_missing_enrollment_and_follows_a_moved_session() {
     let (mut db, sessions) = standing_fixture().await;
     let mut tx = Lent(&mut db);
     let mut service = crate::SessionService::in_transaction(&mut tx);
@@ -337,7 +337,12 @@ async fn batch_rejects_missing_enrollment_and_follows_a_moved_session() {
     let bad = service
         .recipient_standings_by_ids(&[id.clone(), sessions[4].launch.session_id.clone()])
         .await;
-    assert!(matches!(bad, Err(StoreFailure::Corrupt { .. })), "{bad:?}");
+    let records = bad.unwrap();
+    assert!(records[&id].is_ok());
+    assert_eq!(
+        records[&sessions[4].launch.session_id],
+        Err(fleet_identity_protocol::UnreadableStanding)
+    );
 
     let mut moved = sessions[2].clone();
     moved.attachment = sessions[0].attachment.clone();
@@ -357,12 +362,16 @@ async fn batch_rejects_missing_enrollment_and_follows_a_moved_session() {
         .recipient_standings_by_ids(&[id.clone(), sessions[0].launch.session_id.clone()])
         .await
         .unwrap();
-    assert_eq!(records[&id].address, moved.attachment.address());
     assert_eq!(
-        records[&id].standing,
+        records[&id].as_ref().unwrap().address,
+        moved.attachment.address()
+    );
+    assert_eq!(
+        records[&id].as_ref().unwrap().standing,
         fleet_identity_protocol::SessionRecipientStanding::Live { session_id: id }
     );
 }
+
 #[tokio::test]
 async fn custom_session_keeps_the_registered_identity_even_for_a_reserved_name() {
     let mut connection = migrated().await;
@@ -387,4 +396,51 @@ async fn custom_session_keeps_the_registered_identity_even_for_a_reserved_name()
         .unwrap();
     let stored = repository.by_id(&machine, &id).await.unwrap();
     assert_eq!(stored.session().unwrap().launch.agent_program, program);
+}
+
+#[tokio::test]
+async fn one_malformed_session_enrollment_or_allowance_keeps_other_standings() {
+    for sql in [
+        "UPDATE actor_machine_sessions SET creator_kind='malformed' WHERE central_session_id=?",
+        "UPDATE login_machine_approvals SET state='malformed' WHERE machine_id=?",
+        "UPDATE login_machine_allowances SET state='malformed' WHERE machine_id=?",
+    ] {
+        let (mut db, sessions) = standing_fixture().await;
+        let broken = &sessions[0];
+        let key = if sql.contains("central_session_id") {
+            broken.launch.session_id.as_str()
+        } else {
+            broken.attachment.machine_id.as_str()
+        };
+        assert_eq!(
+            sqlx::query(sql)
+                .bind(key)
+                .execute(&mut db)
+                .await
+                .unwrap()
+                .rows_affected(),
+            1
+        );
+        let mut loan = Lent(&mut db);
+        let mut service = crate::SessionService::in_transaction(&mut loan);
+        let ids = [
+            broken.launch.session_id.clone(),
+            sessions[2].launch.session_id.clone(),
+        ];
+        let records = service.recipient_standings_by_ids(&ids).await.unwrap();
+        assert_eq!(
+            records[&ids[0]],
+            Err(fleet_identity_protocol::UnreadableStanding)
+        );
+        assert_eq!(
+            records[&ids[1]].as_ref().unwrap().address,
+            sessions[2].attachment.address()
+        );
+        assert!(matches!(
+            service
+                .recipient_standing(&broken.attachment.address())
+                .await,
+            Err(StoreFailure::Corrupt { .. })
+        ));
+    }
 }

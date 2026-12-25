@@ -31,7 +31,7 @@ mod secret_filter;
 mod tls_export_tests;
 use secret_filter::{SECRET_SUPPRESSION_DIRECTIVES, secret_suppression_filter};
 
-const DEFAULT_LOG_FILTER: &str = "warn,codex_router_cli=info,codex_router_host=info,codex_router_proxy=info,opentelemetry_sdk=off,opentelemetry_otlp=off";
+const DEFAULT_LOG_FILTER: &str = "warn,session_access=info,codex_router_cli=info,codex_router_host=info,codex_router_proxy=info,opentelemetry_sdk=off,opentelemetry_otlp=off";
 const SERVICE_NAME: &str = "codex-router";
 const OTLP_ENDPOINT_ENV: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
 const OBSERVABILITY_MARKER_ENV: &str = "CODEX_ROUTER_OBSERVABILITY_MARKER";
@@ -453,6 +453,15 @@ mod tests {
         assert!(guard.completed.load(Ordering::Acquire));
         drop(guard);
         second_handle.flush_and_shutdown();
+    }
+
+    #[test]
+    fn default_filter_exports_session_access_at_info() {
+        let subscriber = tracing_subscriber::registry().with(effective_log_filter(None));
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(tracing::enabled!(target: "session_access", tracing::Level::INFO));
+            assert!(!tracing::enabled!(target: "session_access", tracing::Level::DEBUG));
+        });
     }
 
     #[test]

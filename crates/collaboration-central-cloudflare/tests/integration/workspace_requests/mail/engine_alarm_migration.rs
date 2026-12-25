@@ -87,13 +87,13 @@ async fn fresh_production_catalog_contains_machine_allowances_and_an_empty_due_t
         .unwrap();
     let ledger = catalog["ledger"]["rows"].as_array().unwrap();
     let migrations = fleet_storage_schema::workspace_migrations::central_migrator();
-    assert_eq!(ledger.len(), 39);
+    assert_eq!(ledger.len(), 40);
     let full_history = serde_json::from_value(catalog["production_history"].clone()).unwrap();
     collaboration_central_conformance::workspace_schema_fixture::check_applied_migrations(
         &full_history,
         migrations
             .iter()
-            .filter(|migration| migration.version <= 39)
+            .filter(|migration| migration.version <= 40)
             .map(|migration| {
                 (
                     migration.version,
@@ -111,4 +111,87 @@ async fn fresh_production_catalog_contains_machine_allowances_and_an_empty_due_t
     assert_eq!(tables.rows, [[zero.clone(), zero]]);
     assert_eq!(catalog["alarm"], serde_json::json!([null, null]));
     fixture.host.close().await;
+}
+
+#[tokio::test]
+async fn open_notice_upgrade_preserves_the_window_and_its_retry() {
+    let fixture = Fixture::new().await;
+    let org: OrganizationId =
+        serde_json::from_value(serde_json::json!(id::<workspace_ids::WorkspaceId>(705))).unwrap();
+    let store = fixture.host.cold_runtime(&org);
+    let snapshot = async |operation: &str| {
+        store
+            .control::<Result<Value, String>>("raw-engine-due-migration", &operation)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let before = snapshot("seedBeforeOpenNoticeIndexes").await;
+    let history = before["ledger"]["rows"].as_array().unwrap();
+    assert_eq!(history.len(), 38);
+    assert_eq!(before["open_notices"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(before["alarm"], serde_json::json!([1_200_000, null]));
+
+    let after = snapshot("upgradeOpenNoticeIndexes").await;
+    let upgraded = after["ledger"]["rows"].as_array().unwrap();
+    assert_eq!(upgraded.len(), 40);
+    assert_eq!(&upgraded[..38], history);
+    assert_eq!(after["open_notices"], before["open_notices"]);
+    assert_eq!(after["alarm"], before["alarm"]);
+    fixture.host.close().await;
+}
+
+#[tokio::test]
+async fn fractional_alarm_reads_stay_bounded_as_unrelated_attempts_grow() {
+    use super::super::engine_v2_support::{integer, raw, rows, runtime};
+    use collaboration_central_conformance::open_notice_fixtures as notices;
+    let mut measured = Vec::new();
+    for count in [100, 5000] {
+        let fixture = Fixture::new().await;
+        let store = runtime(&fixture).await;
+        for sql in [
+            notices::OPEN_WINDOW,
+            notices::OPEN_ITEM,
+            notices::DUE_ENTRY,
+            notices::WAITING,
+            notices::FRACTIONAL,
+        ] {
+            raw(&store, sql, vec![]).await;
+        }
+        raw(&store, notices::UNRELATED_FAILURES, vec![integer(count)]).await;
+        assert_eq!(
+            rows(
+                &store,
+                "SELECT count(*) FROM engine_work_attempts WHERE machine_kind='notice_window'",
+                vec![]
+            )
+            .await,
+            [[integer(count + 1)]]
+        );
+        let read = async || {
+            let (alarm, reads): (Option<i64>, Vec<u64>) =
+                store.control("indexed-alarm-reads", &()).await.unwrap();
+            let [cost] = reads.as_slice() else {
+                panic!("expected one indexed alarm read: {reads:?}")
+            };
+            (alarm, *cost)
+        };
+        let (alarm, cost) = read().await;
+        assert_eq!(alarm, Some(1_200_000));
+        eprintln!("workerd alarm attempts={count} rowsRead={cost}");
+        measured.push(cost);
+        for (sql, expected) in [
+            (notices::RETRY_BEFORE_FRACTION, Some(900_001)),
+            (notices::RETIRE, None),
+            (notices::CLEAR, Some(900_001)),
+        ] {
+            raw(&store, sql, vec![]).await;
+            assert_eq!(read().await.0, expected);
+        }
+        fixture.host.close().await;
+    }
+    assert!(
+        measured[0] > 0 && measured[1] > 0 && measured[1] < 2 * measured[0],
+        "{measured:?}"
+    );
 }

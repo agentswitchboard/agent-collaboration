@@ -171,10 +171,10 @@ async fn competing_harness_loss_reports_settle_once_and_drain_pending_neutral_po
                 == (SessionTurn::Running {
                     turn: foreground.turn,
                 })
-                && snapshot.publication == PublicationStatus::Current
         })
         .await
         .expect("publish the running turn before loss");
+    recording::wait_for_settled_publications(&owner).await;
     let before_loss = setup
         .hub
         .attach_loaded_live(&target)
@@ -192,8 +192,8 @@ async fn competing_harness_loss_reports_settle_once_and_drain_pending_neutral_po
         loss.drained,
         Decision::Answer(ApprovalPortOutcome::Cancelled)
     ));
-    // All three sends have enqueued. The owner drains its completion queue
-    // before answering this command, even when the arrivals are already late.
+    // Confirm the three queued loss reports before probing the retired run.
+    owner.drain_events_for_test().await;
     let barrier = owner
         .admit(SessionOwnerCommand::AcceptSettings {
             generation: foreground.generation,
@@ -221,12 +221,10 @@ async fn competing_harness_loss_reports_settle_once_and_drain_pending_neutral_po
     );
     owner
         .snapshots()
-        .wait_for(|snapshot| {
-            snapshot.projection.state == SessionState::Unloaded
-                && snapshot.publication == PublicationStatus::Current
-        })
+        .wait_for(|snapshot| snapshot.projection.state == SessionState::Unloaded)
         .await
         .expect("publish the one loss");
+    recording::wait_for_settled_publications(&owner).await;
     let history = setup
         .hub
         .attach_loaded_live(&target)

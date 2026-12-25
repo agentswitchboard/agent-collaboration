@@ -27,7 +27,6 @@ use router_clock::{ClockInstant, ManualClock, RuntimeClock};
 use serde_json::{Value, json};
 use session_event_model::SessionEvent;
 use std::{
-    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,

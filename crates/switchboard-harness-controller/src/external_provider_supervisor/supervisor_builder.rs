@@ -3,7 +3,6 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex as StdMutex},
-    time::Duration,
 };
 
 use collaboration_contracts::SessionTokenAtCreation;
@@ -23,10 +22,10 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 #[cfg(any(test, feature = "test-support"))]
 use super::FixtureOwnerDoorSlot;
 use super::{
-    ConnectionShutdown, ExternalProviderBinding, ExternalProviderSupervisor, LiveOperations,
-    OPERATION_DRAIN_BUDGET, PrepareProviderScratch, ProviderConversationFuture,
-    ProviderQueueOperationRegistry, SupervisorInner, UncertaintyCells, failure,
-    provider_admission_policy,
+    ConnectionShutdown, ENDPOINT_SHUTDOWN_BUDGET, ExternalProviderBinding,
+    ExternalProviderSupervisor, LiveOperations, OPERATION_DRAIN_BUDGET, PrepareProviderScratch,
+    ProviderConversationFuture, ProviderQueueOperationRegistry, SupervisorInner, UncertaintyCells,
+    failure, provider_admission_policy,
 };
 
 impl ExternalProviderSupervisor {
@@ -241,6 +240,13 @@ impl ExternalProviderSupervisor {
     }
 
     pub async fn shutdown(&self) -> Result<(), &'static str> {
+        self.shutdown_with_stop_now(&CancellationToken::new()).await
+    }
+
+    pub async fn shutdown_with_stop_now(
+        &self,
+        stop_now: &CancellationToken,
+    ) -> Result<(), &'static str> {
         self.inner.central_registration_stop.cancel();
         if let Some(tokens) = &self.inner.mcp_tokens {
             tokens.revoke_all();
@@ -249,18 +255,31 @@ impl ExternalProviderSupervisor {
         for binding in self.inner.live_doors() {
             binding.retirement.cancel();
         }
-        for entry in self.inner.endpoints.values() {
-            let shutdown = router_clock::timeout(
+        let shutdowns = self.inner.endpoints.values().map(|entry| {
+            router_clock::timeout(
                 self.inner.clock.as_ref(),
-                Duration::from_secs(10),
-                entry.shutdown(),
+                ENDPOINT_SHUTDOWN_BUDGET,
+                entry.finish_agent_work(),
             )
+        });
+        let endpoint_error = futures_util::future::join_all(shutdowns)
             .await
-            .map_err(|_| "external provider runtime shutdown timed out")?;
-            if matches!(shutdown, ConnectionShutdown::OwnerFailedToJoin) {
-                return Err("external provider runtime owner failed to join");
-            }
-        }
+            .into_iter()
+            .find_map(|result| match result {
+                Ok(ConnectionShutdown::Stopped) => None,
+                Ok(ConnectionShutdown::OwnerFailedToJoin) => {
+                    Some("external provider runtime owner failed to join")
+                }
+                Err(_) => Some("external provider runtime shutdown timed out"),
+            });
+        // A timed-out agent can still have accepted records waiting for the writer.
+        futures_util::future::join_all(
+            self.inner
+                .endpoints
+                .values()
+                .map(|entry| entry.finish_saves(stop_now)),
+        )
+        .await;
         let drain_deadline = self
             .inner
             .clock
@@ -275,7 +294,7 @@ impl ExternalProviderSupervisor {
             .map(|(_, operation)| Arc::clone(operation))
             .collect::<Vec<_>>();
         self.inner.operation_tasks.close();
-        router_clock::timeout_at(self.inner.clock.as_ref(), drain_deadline, async {
+        let drain = router_clock::timeout_at(self.inner.clock.as_ref(), drain_deadline, async {
             for operation in operations {
                 loop {
                     let changed = operation.changed.notified();
@@ -289,7 +308,8 @@ impl ExternalProviderSupervisor {
             self.inner.operation_tasks.wait().await;
         })
         .await
-        .map_err(|_| "external provider operation drain timed out")
+        .map_err(|_| "external provider operation drain timed out");
+        endpoint_error.map_or(drain, Err)
     }
 
     #[expect(
