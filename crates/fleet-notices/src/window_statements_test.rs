@@ -199,9 +199,41 @@ async fn remove_stranded_reference(db: &mut SqliteConnection, index: u32, attemp
     assert_eq!(window.rows_affected(), 1);
 }
 
-#[hegel::test(test_cases = 48)]
-fn cancellation_matches_the_old_rows_except_for_an_empty_unscheduled_member_window(
+async fn clear_comparison_rows(db: &mut SqliteConnection) {
+    sqlx::raw_sql(
+        "DELETE FROM mail_notification_window_items;
+         DELETE FROM mail_notification_windows;
+         DELETE FROM engine_due_entries;
+         DELETE FROM engine_work_attempts;",
+    )
+    .execute(&mut *db)
+    .await
+    .unwrap();
+    assert!(snapshot(db).await.iter().all(Vec::is_empty));
+}
+
+#[test]
+fn cancellation_matches_the_old_rows_except_for_an_empty_unscheduled_member_window() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut old = runtime.block_on(open_store());
+    let mut new = runtime.block_on(open_store());
+    hegel::Hegel::new(|case| {
+        runtime.block_on(compare_cancellations(case, &mut old, &mut new));
+    })
+    .settings(hegel::Settings::new().test_cases(48).database_key(concat!(
+        module_path!(),
+        "::cancellation_matches_the_old_rows_except_for_an_empty_unscheduled_member_window",
+    )))
+    .run();
+}
+
+async fn compare_cancellations(
     case: hegel::TestCase,
+    old: &mut SqliteConnection,
+    new: &mut SqliteConnection,
 ) {
     let draw = |max| case.draw(gs::integers::<u32>().min_value(0).max_value(max));
     let mut windows: Vec<_> = (0..=draw(7))
@@ -248,55 +280,65 @@ fn cancellation_matches_the_old_rows_except_for_an_empty_unscheduled_member_wind
     let workspace = key(2).parse().unwrap();
     let thread = key(10).parse().unwrap();
     let member = key(200).parse().unwrap();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            for recipient in [Some(&member), Some(&matching_member), None] {
-                let mut old = open_store().await;
-                let mut new = open_store().await;
-                seed(&mut old, &windows).await;
-                seed(&mut new, &windows).await;
-                let reached: (i64,i64) = sqlx::query_as(
-                    "SELECT
-                     (SELECT COUNT(*) FROM mail_notification_windows w
-                      JOIN engine_work_attempts a ON a.subject_key=w.window_id AND a.machine_kind='notice_window'
-                      WHERE w.recipient_actor=?1
-                        AND NOT EXISTS (SELECT 1 FROM mail_notification_window_items WHERE window_id=w.window_id)
-                        AND NOT EXISTS (SELECT 1 FROM engine_due_entries WHERE subject_key=w.window_id)),
-                     (SELECT COUNT(*) FROM mail_notification_windows w
-                      JOIN engine_work_attempts a ON a.subject_key=w.window_id AND a.machine_kind='notice_window'
-                      JOIN engine_due_entries d ON d.subject_key=w.window_id AND d.work_kind='notice_window'
-                      WHERE w.recipient_actor=?2 AND a.state='retired' AND d.effective_due_ms IS NULL)"
-                ).bind(stranded_member.to_string()).bind(matching_member.to_string()).fetch_one(&mut new).await.unwrap();
-                assert_eq!(reached,(1,1),"missing stranded or retired window");
-                let mut reference = Vec::new();
-                let mut actual = Vec::new();
-                for target in [Some(&stranded_member), recipient] {
-                    reference.extend(original_statements(&workspace, &thread, target));
-                    actual.extend(cancellation_statements(&workspace, &thread, target));
-                }
-                assert_eq!(actual.len(),10,"two five-statement cancellations in one batch");
-                apply(&mut old, &reference).await;
-                remove_stranded_reference(&mut old, stranded, stranded_attempt).await;
-                if recipient == Some(&member) && !windows[0].due && windows[0].items.is_empty() {
-                    remove_stranded_reference(&mut old, 0, windows[0].attempt).await;
-                }
-                apply(&mut new, &actual).await;
-                let orphans: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM engine_work_attempts a WHERE a.machine_kind='notice_window'
-                     AND NOT EXISTS (SELECT 1 FROM mail_notification_windows w WHERE w.window_id=a.subject_key)"
-                ).fetch_one(&mut new).await.unwrap();
-                assert_eq!(orphans,0,"a failure outlived its window");
-                assert_eq!(snapshot(&mut new).await, snapshot(&mut old).await);
-                eprintln!(
-                    "checked member={} windows={} cancellations=2 stranded={stranded_attempt:?} retired=1",
-                    recipient.is_some(),
-                    windows.len()
-                );
-            }
-        });
+    for recipient in [Some(&member), Some(&matching_member), None] {
+        clear_comparison_rows(old).await;
+        clear_comparison_rows(new).await;
+        seed(old, &windows).await;
+        seed(new, &windows).await;
+        let reached: (i64, i64) = sqlx::query_as(
+            "SELECT
+             (SELECT COUNT(*) FROM mail_notification_windows w
+              JOIN engine_work_attempts a ON a.subject_key=w.window_id AND a.machine_kind='notice_window'
+              WHERE w.recipient_actor=?1
+                AND NOT EXISTS (SELECT 1 FROM mail_notification_window_items WHERE window_id=w.window_id)
+                AND NOT EXISTS (SELECT 1 FROM engine_due_entries WHERE subject_key=w.window_id)),
+             (SELECT COUNT(*) FROM mail_notification_windows w
+              JOIN engine_work_attempts a ON a.subject_key=w.window_id AND a.machine_kind='notice_window'
+              JOIN engine_due_entries d ON d.subject_key=w.window_id AND d.work_kind='notice_window'
+              WHERE w.recipient_actor=?2 AND a.state='retired' AND d.effective_due_ms IS NULL)",
+        )
+        .bind(stranded_member.to_string())
+        .bind(matching_member.to_string())
+        .fetch_one(&mut *new)
+        .await
+        .unwrap();
+        assert_eq!(reached, (1, 1), "missing stranded or retired window");
+        let mut reference = Vec::new();
+        let mut actual = Vec::new();
+        for target in [Some(&stranded_member), recipient] {
+            reference.extend(original_statements(&workspace, &thread, target));
+            actual.extend(cancellation_statements(&workspace, &thread, target));
+        }
+        assert_eq!(
+            actual.len(),
+            10,
+            "two five-statement cancellations in one batch"
+        );
+        apply(old, &reference).await;
+        remove_stranded_reference(old, stranded, stranded_attempt).await;
+        if recipient == Some(&member)
+            && let Some(first_window) = windows.first()
+            && !first_window.due
+            && first_window.items.is_empty()
+        {
+            remove_stranded_reference(old, 0, first_window.attempt).await;
+        }
+        apply(new, &actual).await;
+        let orphans: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM engine_work_attempts a WHERE a.machine_kind='notice_window'
+             AND NOT EXISTS (SELECT 1 FROM mail_notification_windows w WHERE w.window_id=a.subject_key)",
+        )
+        .fetch_one(&mut *new)
+        .await
+        .unwrap();
+        assert_eq!(orphans, 0, "a failure outlived its window");
+        assert_eq!(snapshot(new).await, snapshot(old).await);
+        eprintln!(
+            "checked member={} windows={} cancellations=2 stranded={stranded_attempt:?} retired=1",
+            recipient.is_some(),
+            windows.len()
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
