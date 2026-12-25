@@ -1,3 +1,5 @@
+use super::{ProviderOperationStore, SERVICE_ID, TestResult};
+
 #[tokio::test]
 #[expect(
     clippy::panic_in_result_fn,

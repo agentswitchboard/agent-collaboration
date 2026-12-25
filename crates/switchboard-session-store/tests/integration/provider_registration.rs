@@ -410,7 +410,8 @@ async fn a_registered_phase_with_no_binding_is_an_invalid_record() -> TestResult
     Ok(())
 }
 
-include!("registration_secret_scrub.rs");
+#[path = "registration_secret_scrub.rs"]
+mod registration_secret_scrub;
 
 /// `mac-cutover/DEL-15` (G6): the read directory finds a session by its provider session id
 /// alone. A recorded session is found with its endpoint; a launch still waiting on Central is

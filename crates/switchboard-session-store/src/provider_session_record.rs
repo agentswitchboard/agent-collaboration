@@ -359,7 +359,7 @@ impl ProviderOperationStore {
         let mut count = 0usize;
         for row in rows {
             let stored_id = row.target_session_id.clone();
-            match self.decode_listed_session(endpoint, row) {
+            match row.decode(endpoint, self.registration_read_scope.as_ref()) {
                 Ok(Some(record)) => sessions.push(record),
                 Ok(None) => {}
                 Err(
@@ -379,44 +379,46 @@ impl ProviderOperationStore {
         }
         Ok(sessions)
     }
+}
 
-    fn decode_listed_session(
-        &self,
+impl ListedSessionRow {
+    fn decode(
+        self,
         endpoint: &EndpointRef,
-        row: ListedSessionRow,
+        scope: Option<&crate::provider_session_registration::RegistrationReadScope>,
     ) -> Result<Option<ProviderSessionRecord>, ProviderOperationStoreError> {
         let target = SessionRef {
             endpoint: endpoint.clone(),
-            session_id: SessionId::try_from(row.target_session_id)
+            session_id: SessionId::try_from(self.target_session_id)
                 .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
         };
         if !(StoredProviderRegistration {
-            registration_phase: row.registration_phase,
-            registration_attachment_json: row.registration_attachment_json,
-            registration_launch_json: row.registration_launch_json,
-            central_session_id: row.central_session_id,
-            central_settlement_json: row.central_settlement_json,
+            registration_phase: self.registration_phase,
+            registration_attachment_json: self.registration_attachment_json,
+            registration_launch_json: self.registration_launch_json,
+            central_session_id: self.central_session_id,
+            central_settlement_json: self.central_settlement_json,
         })
-        .allows_session_read(&target, self.registration_read_scope.as_ref())?
+        .allows_session_read(&target, scope)?
         {
             return Ok(None);
         }
         let record = ProviderSessionRecord {
-            antigravity_account_id: decode_pin(row.antigravity_account_id)?,
+            antigravity_account_id: decode_pin(self.antigravity_account_id)?,
             target,
-            working_directory: ProviderWorkingDirectory::try_from(row.working_directory)
+            working_directory: ProviderWorkingDirectory::try_from(self.working_directory)
                 .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-            requested_policy: serde_json::from_str(&row.requested_policy_json)
+            requested_policy: serde_json::from_str(&self.requested_policy_json)
                 .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-            created_by: serde_json::from_str(&row.created_by_json)
+            created_by: serde_json::from_str(&self.created_by_json)
                 .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-            approver: serde_json::from_str(&row.approver_json)
+            approver: serde_json::from_str(&self.approver_json)
                 .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-            updated_at_ms: row.updated_at_ms,
+            updated_at_ms: self.updated_at_ms,
             resume: StoredResumeInputs {
-                requested_mode: row.requested_mode,
-                work_roots_json: row.work_roots_json,
-                scratch_folder: row.scratch_folder,
+                requested_mode: self.requested_mode,
+                work_roots_json: self.work_roots_json,
+                scratch_folder: self.scratch_folder,
             }
             .decode()?,
         };

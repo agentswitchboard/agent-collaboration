@@ -14,6 +14,9 @@ use super::{
     },
 };
 
+#[path = "session_list_time_test.rs"]
+mod stored_time;
+
 const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
 
 fn organization_page(mode: SessionListMode, size: u16) -> ListSessionsRequest {
@@ -220,7 +223,8 @@ async fn ended_since_walks_across_consecutive_bad_pages_without_losing_the_curso
     store.dispatched_reads();
     let call = || ended_since(FIXED_TIME, None, 2);
     store.apply(call(), 20).await.unwrap();
-    let clean_reads = store.dispatched_reads().len();
+    // Three link-authority projections, one enrollment check, one page.
+    assert_eq!(store.dispatched_reads().len(), 5);
     for id in &ids[..3] {
         store
             .execute(
@@ -235,7 +239,7 @@ async fn ended_since_walks_across_consecutive_bad_pages_without_losing_the_curso
         panic!("expected refilled page")
     };
     assert_eq!(page.sessions[0].central_session_id, ids[3]);
-    assert_eq!(store.dispatched_reads().len(), clean_reads + 1);
+    assert_eq!(store.dispatched_reads().len(), 6);
 
     for index in [3, 4, 5, 6, 8, 11] {
         store

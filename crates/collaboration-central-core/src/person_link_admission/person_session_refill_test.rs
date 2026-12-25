@@ -39,17 +39,14 @@ impl CentralStore for CountedStore {
     }
 }
 
-async fn inventory(damaged: &[bool], empty_times: usize) -> CountedStore {
+const EARLY: &str = "2026-12-10T10:00:00.000Z";
+const LATE: &str = "2026-12-11T10:00:00.000Z";
+
+async fn inventory(rows: &[(bool, &str)]) -> CountedStore {
     let mut db = database(&fleet_storage_schema::workspace_migrations::central_migrator()).await;
     seed_machine_sessions(&mut db).await;
-    // Rows share a registration time so the ID tie-break is decisive.
-    for (index, &bad) in damaged.iter().enumerate() {
+    for (index, &(bad, time)) in rows.iter().enumerate() {
         let id = row_id(index);
-        let time = if index + empty_times >= damaged.len() {
-            ""
-        } else {
-            "2026-12-10T10:00:00.000Z"
-        };
         sqlx::query("INSERT INTO actor_identities(actor_id,actor_kind,created_at,updated_at) VALUES (?1,'session',?2,?2)")
             .bind(&id).bind(time).execute(&mut db).await.unwrap();
         sqlx::query("INSERT INTO actor_machine_sessions(central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at,title)
@@ -61,7 +58,7 @@ async fn inventory(damaged: &[bool], empty_times: usize) -> CountedStore {
     CountedStore {
         sqlite: SqliteCentral::from_connection(db),
         reads: AtomicUsize::new(0),
-        budget: damaged.len() + 1,
+        budget: rows.len() + 1,
     }
 }
 
@@ -70,13 +67,32 @@ fn row_id(index: usize) -> String {
 }
 
 async fn walk(damaged: &[bool], empty_times: usize, limit: u16) -> Vec<usize> {
-    let store = inventory(damaged, empty_times).await;
-    let expected: Vec<_> = damaged
+    let rows: Vec<_> = damaged
         .iter()
         .enumerate()
-        .filter(|(n, bad)| !**bad && n + empty_times < damaged.len())
-        .map(|(n, _)| row_id(n))
+        .map(|(index, &bad)| {
+            (
+                bad,
+                if index + empty_times >= damaged.len() {
+                    ""
+                } else {
+                    EARLY
+                },
+            )
+        })
         .collect();
+    walk_rows(&rows, limit).await
+}
+
+async fn walk_rows(rows: &[(bool, &str)], limit: u16) -> Vec<usize> {
+    let store = inventory(rows).await;
+    let mut expected: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, (bad, time))| !bad && !time.is_empty())
+        .map(|(index, &(_, time))| (time.to_owned(), row_id(index)))
+        .collect();
+    expected.sort_unstable_by(|a, b| b.cmp(a));
     let workspaces = [key(20).parse().unwrap()].into_iter().collect();
     let person = key(3).parse().unwrap();
     let title = "refill".parse().unwrap();
@@ -106,15 +122,21 @@ async fn walk(damaged: &[bool], empty_times: usize, limit: u16) -> Vec<usize> {
         let ids: Vec<_> = page
             .sessions
             .iter()
-            .map(|s| s.central_session_id.as_str().to_owned())
+            .map(|s| {
+                (
+                    s.registered_at.as_str().to_owned(),
+                    s.central_session_id.as_str().to_owned(),
+                )
+            })
             .collect();
         assert_eq!(ids, expected[visited.len()..end]);
         assert_eq!(page.next.is_some(), end < expected.len());
         if let Some(next) = &page.next {
-            assert_eq!(next.central_session_id.as_str(), expected[end - 1]);
+            assert_eq!(next.central_session_id.as_str(), expected[end - 1].1);
+            assert_eq!(next.registered_at.as_str(), expected[end - 1].0);
         }
         if visited.is_empty() && expected.len() <= size {
-            assert_eq!(skipped.count(), damaged.len() - expected.len());
+            assert_eq!(skipped.count(), rows.len() - expected.len());
             assert_eq!(skipped.ids().len(), skipped.count().min(20));
         }
         visited.extend(ids);
@@ -145,7 +167,7 @@ async fn full_bad_batches_cost_one_read_each_and_empty_time_never_restarts() {
 
 #[tokio::test]
 async fn refill_storage_failure_refuses_the_partial_result() {
-    let mut store = inventory(&[false, true, false], 0).await;
+    let mut store = inventory(&[(false, EARLY), (true, EARLY), (false, EARLY)]).await;
     store.budget = 1;
     let result = read_person_sessions(
         &store,
@@ -169,7 +191,14 @@ fn hegel_person_pages_match_the_readable_subsequence() {
         .enable_all()
         .build()
         .unwrap();
-    let mut reach = ReachTracker::new(&["mixed", "multiple pages", "refill"]);
+    let mut reach = ReachTracker::new(&[
+        "mixed",
+        "multiple pages",
+        "refill",
+        "empty time",
+        "different times",
+        "tied times",
+    ]);
     hegel::Hegel::new(|case: hegel::TestCase| {
         let damaged = case.draw(gs::vecs(gs::booleans()).max_size(160));
         let limit = if case.draw(gs::booleans()) {
@@ -181,7 +210,27 @@ fn hegel_person_pages_match_the_readable_subsequence() {
                     .max_value(super::PERSON_SESSION_PAGE_LIMIT),
             )
         };
-        let costs = runtime.block_on(walk(&damaged, 0, limit));
+        let rows: Vec<_> = damaged
+            .iter()
+            .map(|&bad| {
+                let time = match case.draw(gs::integers::<u8>().max_value(2)) {
+                    0 => "",
+                    1 => EARLY,
+                    _ => LATE,
+                };
+                (bad, time)
+            })
+            .collect();
+        let costs = runtime.block_on(walk_rows(&rows, limit));
+        if rows.contains(&(false, "")) {
+            reach.mark("empty time");
+        }
+        if rows.contains(&(false, EARLY)) && rows.contains(&(false, LATE)) {
+            reach.mark("different times");
+        }
+        if rows.iter().filter(|row| **row == (false, EARLY)).count() >= 2 {
+            reach.mark("tied times");
+        }
         if damaged.contains(&true) && damaged.contains(&false) {
             reach.mark("mixed");
         }

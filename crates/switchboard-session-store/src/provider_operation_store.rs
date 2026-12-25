@@ -10,7 +10,7 @@ use collaboration_protocol::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::{
-    Connection, Row, SqliteConnection,
+    Connection, SqliteConnection,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
 };
 use std::{
@@ -34,23 +34,9 @@ const RETENTION_BATCH_LIMIT: i64 = 1_000;
 mod cutoff;
 use cutoff::first_retention_ms;
 pub use cutoff::{PROVIDER_OPERATION_RETENTION_MONTHS, provider_operation_retention_cutoff_ms};
-const EXPECTED_COLUMNS: [&str; 15] = [
-    "operation_id",
-    "operation_kind",
-    "binding_json",
-    "target_service_id",
-    "target_endpoint_id",
-    "target_session_id",
-    "stage",
-    "effect",
-    "reconciliation_state",
-    "admitted_at_ms",
-    "dispatched_at_ms",
-    "terminal_at_ms",
-    "updated_at_ms",
-    "terminal_stop_reason",
-    "antigravity_account_id",
-];
+#[path = "provider_database_checks.rs"]
+mod database_checks;
+use database_checks::{scrub_dropped_credential_pages, validate_schema};
 
 #[path = "provider_uncertain_operations.rs"]
 mod uncertain_operations;
@@ -59,6 +45,7 @@ pub struct ProviderOperationStore {
     pub(crate) connection: SqliteConnection,
     pub(crate) database_path: PathBuf,
     commits: CommitSignal,
+    pub(crate) reported_unreadable_registrations: std::collections::BTreeSet<String>,
     pub(crate) read_scope_changes: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
     pub(crate) registration_read_scope:
         Option<crate::provider_session_registration::RegistrationReadScope>,
@@ -171,6 +158,7 @@ impl ProviderOperationStore {
             commits: CommitSignal::new(),
             read_scope_changes: std::sync::Arc::new(tokio::sync::watch::channel(0).0),
             registration_read_scope: None,
+            reported_unreadable_registrations: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
             terminal_write_fault: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -501,33 +489,6 @@ pub(crate) fn encode_enum<T: Serialize>(value: T) -> Result<String, ProviderOper
         .ok_or(ProviderOperationStoreError::InvalidRecord)
 }
 
-async fn scrub_dropped_credential_pages(
-    connection: &mut SqliteConnection,
-) -> Result<(), sqlx::Error> {
-    verify_wal_checkpoint_truncate(connection).await?;
-    sqlx::query("VACUUM").execute(&mut *connection).await?;
-    verify_wal_checkpoint_truncate(connection).await?;
-    sqlx::query("PRAGMA user_version = 0")
-        .execute(&mut *connection)
-        .await?;
-    Ok(())
-}
-
-async fn verify_wal_checkpoint_truncate(
-    connection: &mut SqliteConnection,
-) -> Result<(), sqlx::Error> {
-    let (busy, log, checkpointed): (i64, i64, i64) =
-        sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
-            .fetch_one(&mut *connection)
-            .await?;
-    if busy != 0 || log != checkpointed {
-        return Err(sqlx::Error::Protocol(format!(
-            "legacy credential WAL checkpoint did not complete (busy={busy}, log={log}, checkpointed={checkpointed})"
-        )));
-    }
-    Ok(())
-}
-
 fn decode_enum<T: DeserializeOwned>(value: String) -> Result<T, ProviderOperationStoreError> {
     serde_json::from_value(serde_json::Value::String(value))
         .map_err(|_| ProviderOperationStoreError::InvalidRecord)
@@ -581,24 +542,6 @@ fn validate_record(record: &ProviderOperationRecord) -> Result<(), ProviderOpera
             && record.effect == ProviderOperationEffect::Applied
     });
     if timestamps_valid && state_valid && outcome_valid {
-        Ok(())
-    } else {
-        Err(ProviderOperationStoreError::InvalidRecord)
-    }
-}
-
-async fn validate_schema(
-    connection: &mut SqliteConnection,
-) -> Result<(), ProviderOperationStoreError> {
-    // SQLite PRAGMA metadata has no stable SQLx compile-time column mapping;
-    // every state-changing and state-reading provider query is checked above.
-    let columns = sqlx::query("PRAGMA table_info(provider_operations)")
-        .fetch_all(connection)
-        .await?
-        .into_iter()
-        .map(|row| row.try_get::<String, _>("name"))
-        .collect::<Result<Vec<_>, _>>()?;
-    if columns.iter().map(String::as_str).eq(EXPECTED_COLUMNS) {
         Ok(())
     } else {
         Err(ProviderOperationStoreError::InvalidRecord)
