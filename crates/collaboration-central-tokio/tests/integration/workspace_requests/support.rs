@@ -347,7 +347,7 @@ impl Fixture {
     pub async fn set_utc(&self, utc: chrono::DateTime<chrono::Utc>) {
         self.clock.set_utc(utc).await;
     }
-    /// The one deliberate overlap (mail/engine_failure_overlap).
+    /// For a case that needs time to pass inside a batch (mail/engine_failure_overlap, notices/notice_drain).
     pub fn set_utc_while_a_batch_is_held(&self, utc: chrono::DateTime<chrono::Utc>) {
         self.clock.set_utc_while_a_batch_is_held(utc);
     }

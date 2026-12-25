@@ -28,9 +28,10 @@ mod tests;
 /// Only the pass runner can lend this authority to the units it dispatches.
 ///
 /// ```compile_fail
-/// let forged = fleet_engine::RunningPass::new();
+/// let forged = fleet_engine::RunningPass::new(chrono::DateTime::UNIX_EPOCH);
 /// ```
 pub struct RunningPass {
+    started: EngineTime,
     progressed: AtomicBool,
     more_due: AtomicBool,
     waiting: std::sync::Mutex<Vec<fleet_runtime::BusyTurn>>,
@@ -38,13 +39,20 @@ pub struct RunningPass {
 }
 
 impl RunningPass {
-    fn new() -> Self {
+    fn new(started: EngineTime) -> Self {
         Self {
+            started,
             progressed: AtomicBool::new(false),
             more_due: AtomicBool::new(false),
             waiting: Default::default(),
             central_lane: Default::default(),
         }
+    }
+    /// When this pass looked for due work. A rest that a unit leaves is due since then: it never
+    /// looks like new work to the closing check, so the four passes stay the most of one wake.
+    #[must_use]
+    pub fn started(&self) -> EngineTime {
+        self.started
     }
     /// Units of this pass take Central's turn one after another, so none finds it busy
     /// because of a sibling.
