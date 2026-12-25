@@ -8,7 +8,8 @@ use switchboard_session_events::{
     SessionLogWriter,
 };
 use switchboard_session_log::{
-    DraftPart, SearchReadScope, SessionLogEventPayload, SessionLogKey, SessionLogSessionInput,
+    DraftPart, SearchReadScope, SessionLogEventPayload, SessionLogFaultPoint, SessionLogKey,
+    SessionLogSessionInput, SessionLogStore,
 };
 use switchboard_session_payloads::{
     AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ToolAction, ToolCall,
@@ -80,27 +81,27 @@ fn append(writer: &SessionLogWriter, key: &SessionLogKey, item: &Item, from_byte
         .expect("append");
 }
 
-async fn wait_for_tick(clock: &ManualClock) {
-    // The scheduler registers the next sleep only after all submitted rows are answered.
-    clock
-        .not_due_check_now(clock.monotonic_now().after(DRAFT_SAVE_TICK))
-        .await;
-}
-
 #[tokio::test]
 async fn startup_repairs_both_streams_to_their_last_interval_save() {
     let folder = tempfile::tempdir().expect("folder");
     let path = folder.path().join("log.sqlite");
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let (writer, task) = SessionLogWriter::open(&path, clock.clone(), RecordingBudget::default())
+    let (committed, mut commits) = tokio::sync::watch::channel(());
+    let store = SessionLogStore::open(&path)
         .await
-        .expect("open");
+        .expect("open")
+        .with_probe(Box::new(move |point| {
+            if point == SessionLogFaultPoint::AfterCommit {
+                committed.send_replace(());
+            }
+        }));
+    let (writer, task) =
+        SessionLogWriter::with_store(store, clock.clone(), RecordingBudget::default());
     writer.run_startup_recovery().await.expect("startup");
     let drafts = writer.attach_draft_journal(DraftLayoutRollout::ReplaceThenAppend);
     let stop = CancellationToken::new();
     let writing = tokio::spawn(task.run(stop.clone()));
     let ticking = tokio::spawn(drafts.run(stop.clone()));
-    wait_for_tick(&clock).await;
     let key = SessionLogKey::new("stream");
     let reply = message("");
     let shell = tool(None);
@@ -133,10 +134,14 @@ async fn startup_repairs_both_streams_to_their_last_interval_save() {
         (1, 0, "draftword", "draftword"),
         (2, 9, " café", "draftword café"),
     ] {
+        commits.mark_unchanged();
         append(&writer, &key, &reply, offset, chunk);
         append(&writer, &key, &shell, offset, &chunk.to_ascii_uppercase());
+        clock
+            .not_due_check_now(clock.monotonic_now().after(DRAFT_SAVE_TICK))
+            .await;
         clock.advance(DRAFT_SAVE_TICK).expect("advance");
-        wait_for_tick(&clock).await;
+        commits.changed().await.expect("draft commit");
         for (item, part, text) in [
             (&reply, DraftPart::Text, expected.to_owned()),
             (&shell, DraftPart::ToolOutput, expected.to_ascii_uppercase()),

@@ -337,13 +337,16 @@ async fn v34_host_draft_kill_child() {
             );
         }
         let arrived = clock.utc_now().timestamp_millis();
-        clock
-            .not_due_check_now(clock.monotonic_now().after(DRAFT_SAVE_TICK))
-            .await;
+        let deadline = clock.monotonic_now().after(DRAFT_SAVE_TICK);
+        clock.not_due_check_now(deadline).await;
+        let waits = clock.active_waits();
         clock.advance(DRAFT_SAVE_TICK).expect("tick");
-        clock
-            .not_due_check_now(clock.monotonic_now().after(DRAFT_SAVE_TICK))
-            .await;
+        // On this current-thread runtime the journal submits the rows in the
+        // poll that consumes its timer. Then wait for the Host to answer them.
+        for wait in waits.into_iter().filter(|wait| wait.deadline == deadline) {
+            clock.wait_until_dropped(wait.id).await;
+        }
+        runtime.until_session_log_idle_for_test().await;
         let layout = if expected.is_empty() {
             "replace"
         } else {

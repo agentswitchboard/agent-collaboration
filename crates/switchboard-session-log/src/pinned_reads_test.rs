@@ -693,3 +693,6 @@ async fn measure_reads(
 
 #[path = "follow_cost_test.rs"]
 mod follow_cost;
+
+#[path = "request_events_cost_test.rs"]
+mod request_events_cost;

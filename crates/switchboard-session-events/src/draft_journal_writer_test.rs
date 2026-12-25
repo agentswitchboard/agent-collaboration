@@ -2,13 +2,18 @@ use std::time::Duration;
 
 use router_clock::{ManualClock, RuntimeClock};
 use sqlx::Connection as _;
-use switchboard_session_log::{SessionLogEventPayload, SessionLogSessionInput};
+use switchboard_session_log::{
+    SessionLogEventPayload, SessionLogFaultPoint, SessionLogSessionInput, SessionLogStore,
+};
 use switchboard_session_payloads::{
     AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder,
 };
 
 use super::*;
 use crate::recording_health::{RecordingBehindReason, RecordingBudget, RecordingHealth};
+
+#[path = "draft_save_window_test.rs"]
+mod save_window;
 
 struct Rig {
     writer: Arc<SessionLogWriter>,
@@ -18,6 +23,7 @@ struct Rig {
     history: SessionLogHistoryId,
     stop: CancellationToken,
     folder: tempfile::TempDir,
+    groups: tokio::sync::watch::Receiver<usize>,
 }
 
 /// Tells the scheduler `text` for the reply `id` in the rig's opening history.
@@ -29,17 +35,26 @@ impl Rig {
     async fn open() -> Self {
         let folder = tempfile::tempdir().expect("temp folder");
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-        let (writer, task) = SessionLogWriter::open(
+        let (begun, groups) = tokio::sync::watch::channel(0);
+        let store = SessionLogStore::open(
             &folder
                 .path()
                 .join(switchboard_session_log::SESSION_LOG_FILE_NAME),
+        )
+        .await
+        .expect("open writer")
+        .with_probe(Box::new(move |point| {
+            if point == SessionLogFaultPoint::GroupBegun {
+                begun.send_modify(|count| *count += 1);
+            }
+        }));
+        let (writer, task) = SessionLogWriter::with_store(
+            store,
             Arc::clone(&clock) as Arc<dyn RuntimeClock>,
             RecordingBudget {
                 behind_after: Duration::from_millis(500),
             },
-        )
-        .await
-        .expect("open writer");
+        );
         writer.run_startup_recovery().await.expect("repair");
         let stop = CancellationToken::new();
         tokio::spawn(task.run(stop.clone()));
@@ -60,6 +75,7 @@ impl Rig {
             history,
             stop,
             folder,
+            groups,
         }
     }
 
@@ -534,9 +550,10 @@ async fn text_whose_row_waits_past_the_budget_marks_the_session_behind_until_it_
 }
 
 #[tokio::test]
-async fn the_running_writer_saves_on_each_tick_of_the_injected_clock_only() {
-    let rig = Rig::open().await;
+async fn the_running_writer_saves_on_the_injected_clock_only() {
+    let mut rig = Rig::open().await;
     rig.open_reply("reply").await;
+    rig.groups.mark_unchanged();
     let drafts = Arc::new(DraftJournalWriter::new(
         Arc::clone(&rig.writer),
         DraftLayoutRollout::ReplaceOnly,
@@ -544,20 +561,15 @@ async fn the_running_writer_saves_on_each_tick_of_the_injected_clock_only() {
     let stop = CancellationToken::new();
     let running = tokio::spawn(Arc::clone(&drafts).run(stop.clone()));
     note(&drafts, &rig, "reply", 1, "ticked");
-    for _ in 0..50 {
-        tokio::task::yield_now().await;
-    }
+    rig.clock
+        .not_due_check_now(rig.clock.monotonic_now().after(DRAFT_SAVE_TICK))
+        .await;
     let before_tick = rig.saved_text("reply").await;
 
     rig.clock.advance(DRAFT_SAVE_TICK).expect("advance");
-    let mut after_tick = None;
-    for _ in 0..10_000 {
-        tokio::task::yield_now().await;
-        after_tick = rig.saved_text("reply").await;
-        if after_tick.is_some() {
-            break;
-        }
-    }
+    rig.groups.changed().await.expect("draft transaction began");
+    // The writer holds the store through commit, so this read follows the answer.
+    let after_tick = rig.saved_text("reply").await;
 
     assert_eq!(before_tick, None);
     assert_eq!(after_tick, Some((1, 1, "ticked".to_owned())));

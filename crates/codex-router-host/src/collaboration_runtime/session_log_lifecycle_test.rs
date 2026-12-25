@@ -347,19 +347,26 @@ async fn an_approval_log_effect_in_flight_at_shutdown_is_saved_before_the_writer
 async fn the_journal_ticks_and_drains_before_the_writer_is_released() {
     use router_clock::{ManualClock, RuntimeClock as _};
     use switchboard_session_events::{DRAFT_SAVE_TICK, LivePartKind, LiveTextAddition};
-    use switchboard_session_log::{SessionLogEventPayload, SessionLogKey, SessionLogSessionInput};
+    use switchboard_session_log::{
+        SessionLogEventPayload, SessionLogFaultPoint, SessionLogKey, SessionLogSessionInput,
+        SessionLogStore,
+    };
     use switchboard_session_payloads::{
         AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody,
     };
     let root = tempfile::tempdir().expect("private root");
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let (writer, task) = SessionLogWriter::open(
-        &root.path().join("log.sqlite"),
-        clock.clone(),
-        RecordingBudget::default(),
-    )
-    .await
-    .expect("writer");
+    let (committed, mut commits) = tokio::sync::watch::channel(());
+    let store = SessionLogStore::open(&root.path().join("log.sqlite"))
+        .await
+        .expect("writer")
+        .with_probe(Box::new(move |point| {
+            if point == SessionLogFaultPoint::AfterCommit {
+                committed.send_replace(());
+            }
+        }));
+    let (writer, task) =
+        SessionLogWriter::with_store(store, clock.clone(), RecordingBudget::default());
     writer.run_startup_recovery().await.expect("repair");
     let journal = writer.attach_draft_journal(DraftLayoutRollout::ReplaceThenAppend);
     let released = Arc::downgrade(&journal);
@@ -419,10 +426,9 @@ async fn the_journal_ticks_and_drains_before_the_writer_is_released() {
             .expect("before tick")
             .is_empty()
     );
+    commits.mark_unchanged();
     clock.advance(DRAFT_SAVE_TICK).expect("tick");
-    clock
-        .not_due_check_now(clock.monotonic_now().after(DRAFT_SAVE_TICK))
-        .await;
+    commits.changed().await.expect("draft commit");
     let rows = writer.draft_texts(&key, &id).await.expect("saved");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows.first().expect("draft").text, "in progress");

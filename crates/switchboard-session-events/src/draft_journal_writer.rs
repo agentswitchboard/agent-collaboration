@@ -1,8 +1,8 @@
 //! Text in progress saved at intervals (R46, A14, R48).
 //!
 //! Live text reaches readers at once; the draft journal is only what a restart can recover.
-//! Each open part keeps the whole text it was last told and the text its journal holds. Every
-//! tick saves each changed part as one row, and all of a tick's rows ride one forced group.
+//! Each open part keeps the whole text it was last told and the text its journal holds. The
+//! first change opens a save window. All changed parts share one forced group when it closes.
 //! While the rollout is `ReplaceOnly` every row is a `Replace` of the whole text; once `Append`
 //! is enabled, a row that only adds to the saved text is an `Append` of what was added. A row
 //! whose save was not confirmed may still have landed, so the part's journal is read back
@@ -21,7 +21,7 @@ use switchboard_session_log::{
     DraftLayout, DraftPart, DraftRefusal, DraftRowInput, SessionLogHistoryId, SessionLogKey,
 };
 use switchboard_session_payloads::ItemId;
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::session_log_writer::{DraftSaveFailure, SessionLogWriter};
@@ -101,6 +101,18 @@ impl PartJournal {
             },
         }
     }
+
+    fn text_changed(&mut self, now: ClockInstant) {
+        if self.in_flight {
+            self.changed_during_flight.get_or_insert(now);
+        } else if matches!(&self.journal, JournalState::Known { text, .. } if *text == self.live_text)
+        {
+            // The edit was undone before the window closed.
+            self.oldest_unsaved_at = None;
+            return;
+        }
+        self.oldest_unsaved_at.get_or_insert(now);
+    }
 }
 
 /// A row submitted this tick, and the text it makes once saved. Its answer belongs to the
@@ -119,6 +131,7 @@ pub struct DraftJournalWriter {
     writer: Arc<SessionLogWriter>,
     rollout: DraftLayoutRollout,
     parts: Mutex<BTreeMap<DraftPartKey, PartJournal>>,
+    parts_changed: Notify,
 }
 
 impl DraftJournalWriter {
@@ -128,6 +141,7 @@ impl DraftJournalWriter {
             writer,
             rollout,
             parts: Mutex::default(),
+            parts_changed: Notify::new(),
         }
     }
 
@@ -149,16 +163,17 @@ impl DraftJournalWriter {
         if attempt < part.attempt && &part.history == history {
             return;
         }
+        let was_unsaved = part.oldest_unsaved_at.is_some();
         if attempt != part.attempt || &part.history != history {
             *part = PartJournal::new(attempt, history.clone());
         }
-        if part.live_text == text_so_far {
-            return;
+        if part.live_text != text_so_far {
+            text_so_far.clone_into(&mut part.live_text);
+            part.text_changed(now);
         }
-        text_so_far.clone_into(&mut part.live_text);
-        part.oldest_unsaved_at.get_or_insert(now);
-        if part.in_flight {
-            part.changed_during_flight.get_or_insert(now);
+        if was_unsaved != part.oldest_unsaved_at.is_some() {
+            drop(parts);
+            self.parts_changed.notify_one();
         }
     }
 
@@ -193,10 +208,12 @@ impl DraftJournalWriter {
         {
             return false;
         }
+        let was_unsaved = part.oldest_unsaved_at.is_some();
         part.live_text.push_str(delta);
-        part.oldest_unsaved_at.get_or_insert(now);
-        if part.in_flight {
-            part.changed_during_flight.get_or_insert(now);
+        part.text_changed(now);
+        if was_unsaved != part.oldest_unsaved_at.is_some() {
+            drop(parts);
+            self.parts_changed.notify_one();
         }
         true
     }
@@ -204,13 +221,24 @@ impl DraftJournalWriter {
     /// The item finished or was interrupted: its finish save deletes its rows, so its parts
     /// are no longer saved.
     pub fn forget_item(&self, session_key: &SessionLogKey, item_id: &ItemId) {
-        self.lock()
-            .retain(|key, _| !(&key.session_key == session_key && &key.item_id == item_id));
+        self.forget_parts(|key| &key.session_key == session_key && &key.item_id == item_id);
     }
 
     /// A replaced history leaves no buffered text for this session, even if item ids recur.
     pub fn forget_session(&self, session_key: &SessionLogKey) {
-        self.lock().retain(|key, _| &key.session_key != session_key);
+        self.forget_parts(|key| &key.session_key == session_key);
+    }
+
+    fn forget_parts(&self, matches: impl Fn(&DraftPartKey) -> bool) {
+        let mut removed_unsaved = false;
+        self.lock().retain(|key, part| {
+            let remove = matches(key);
+            removed_unsaved |= remove && part.oldest_unsaved_at.is_some();
+            !remove
+        });
+        if removed_unsaved {
+            self.parts_changed.notify_one();
+        }
     }
 
     /// Saves every changed part as one row, all in the same forced group, and waits for the
@@ -270,15 +298,44 @@ impl DraftJournalWriter {
         report
     }
 
-    /// Saves due text every [`DRAFT_SAVE_TICK`] of the injected clock until shutdown.
+    fn has_unsaved_text(&self) -> bool {
+        self.lock()
+            .values()
+            .any(|part| part.oldest_unsaved_at.is_some())
+    }
+
+    /// Wait for the first change, then save once per window until caught up.
     pub async fn run(self: Arc<Self>, shutdown: CancellationToken) {
         loop {
             tokio::select! {
                 biased;
                 () = shutdown.cancelled() => return,
-                () = self.writer.clock().sleep_for(DRAFT_SAVE_TICK) => {}
+                () = self.wait_for_save_window() => {}
             }
             let _report = self.save_due().await;
+        }
+    }
+
+    // A notification can outlive the change that sent it. Recheck the parts before
+    // arming the clock and when a finish or history replacement can cancel the wait.
+    async fn wait_for_save_window(&self) {
+        loop {
+            while !self.has_unsaved_text() {
+                self.parts_changed.notified().await;
+            }
+            // Further changes share this deadline, even across sessions.
+            let mut window = self.writer.clock().sleep_for(DRAFT_SAVE_TICK);
+            loop {
+                tokio::select! {
+                    biased;
+                    () = &mut window => return,
+                    () = self.parts_changed.notified() => {
+                        if !self.has_unsaved_text() {
+                            break;
+                        }
+                    }
+                }
+            }
         }
     }
 

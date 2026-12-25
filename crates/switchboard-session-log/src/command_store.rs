@@ -183,9 +183,10 @@ impl SessionLogStore {
         let Some(head) = self.head(session_key).await? else {
             return Ok(Vec::new());
         };
+        // Without + SQLite reads the whole history in order instead of using session_events_by_request.
         let rows = sqlx::query(
             "SELECT event_id, event_number, format_version, encoding, event_kind, request_id, body \
-             FROM session_events WHERE history_id = ? AND request_id = ? ORDER BY event_number",
+             FROM session_events WHERE history_id = ? AND request_id = ? ORDER BY +event_number",
         )
         .bind(head.history_id.as_str())
         .bind(request_id)
