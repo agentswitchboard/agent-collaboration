@@ -159,7 +159,7 @@ async fn approval_in_the_last_second_arms_once_on_the_first_poll_after_the_hour(
 }
 
 #[tokio::test]
-async fn portal_deadlines_follow_the_approval_state_across_raise_rejoin_and_poll() {
+async fn every_portal_reply_gives_the_same_deadline_before_and_after_the_yes() {
     let world = org_world().await;
     let plane = world.plane();
     let alice = world.person_caller(ALICE, W);
@@ -196,11 +196,11 @@ async fn portal_deadlines_follow_the_approval_state_across_raise_rejoin_and_poll
     let reconnect = start(&world, &alice, tool, None, minute(62)).await;
     assert!(reconnect.raised.is_none());
 
-    for (stage, reply, deadline) in [
-        ("raise", &raised.reply, 70),
-        ("pending rejoin", &retry.reply, 70),
-        ("pending poll", &polled, 70),
-        ("approved rejoin", &reconnect.reply, 65),
+    for (stage, reply) in [
+        ("raise", &raised.reply),
+        ("pending rejoin", &retry.reply),
+        ("pending poll", &polled),
+        ("approved rejoin", &reconnect.reply),
     ] {
         let McpPortalReply::Pending {
             operation_id,
@@ -213,7 +213,7 @@ async fn portal_deadlines_follow_the_approval_state_across_raise_rejoin_and_poll
         };
         assert_eq!(operation_id, &call.operation, "{stage}");
         assert_eq!(approval_id, &call.approval, "{stage}");
-        assert_eq!(*expires_at, at(minute(deadline)), "{stage}");
+        assert_eq!(*expires_at, at(minute(70)), "{stage}");
     }
     let resumed = pending(&reconnect.reply);
     let next = plane
@@ -224,6 +224,41 @@ async fn portal_deadlines_follow_the_approval_state_across_raise_rejoin_and_poll
         matches!(next, McpPortalReply::Armed { dispatch } if dispatch.operation_id == call.operation)
     );
     assert_eq!(mcp_approvals(&world).await, 1);
+}
+
+// The tool runs inside the poll, so the caller must still listen after the last moment at which the call can start.
+#[tokio::test]
+async fn a_retry_late_in_an_early_answers_window_is_not_told_to_stop_before_the_hour() {
+    let world = org_world().await;
+    let plane = world.plane();
+    let alice = world.person_caller(ALICE, W);
+    let tool = "linear__create_issue";
+    let minute = |n: i64| 10 + n * 60_000;
+    let raised = start(&world, &alice, tool, None, minute(0)).await;
+    let call = pending(&raised.reply);
+    assert!(matches!(
+        approve(&world, &call.approval, QUINN, minute(5)).await,
+        McpPersonReply::Approval { .. }
+    ));
+
+    let retry = start(&world, &alice, tool, None, minute(14) + 40_000).await;
+    assert!(retry.raised.is_none());
+    assert!(matches!(
+        retry.reply,
+        McpPortalReply::Pending { expires_at, .. } if expires_at == at(minute(70))
+    ));
+    let joined = pending(&retry.reply);
+    let reply = plane
+        .poll_decision(&joined.operation, &joined.token, at(minute(15)))
+        .await
+        .unwrap();
+    assert_eq!(
+        reply,
+        McpPortalReply::NotDispatched {
+            operation_id: call.operation,
+            reason: McpNotDispatchedReason::Expired
+        }
+    );
 }
 
 #[tokio::test]

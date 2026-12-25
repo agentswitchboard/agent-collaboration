@@ -370,7 +370,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             }
             return Ok(Rejoined::Ended(reply));
         }
-        let poll_deadline = approval.poll_deadline()?;
+        let poll_deadline = approval.poll_deadline();
         let token = self.mint_poll_token()?;
         let rotated = rotate_poll_token(&existing, &token, now)?;
         if self.commit(vec![rotated], false).await? == Committed::Raced {
@@ -492,7 +492,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             now,
             now + chrono::Duration::milliseconds(MCP_APPROVAL_PENDING_TTL_MS),
         );
-        let poll_deadline = approval.poll_deadline()?;
+        let poll_deadline = approval.poll_deadline();
         let pending = OperationRow {
             status: McpOperationStatus::Pending {
                 approval: approval_id.clone(),

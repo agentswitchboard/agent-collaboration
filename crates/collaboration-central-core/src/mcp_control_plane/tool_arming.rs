@@ -195,7 +195,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
                 operation_id: operation.id.clone(),
                 approval_id: approval.id.clone(),
                 central_poll_token: central_poll_token.to_owned(),
-                expires_at: approval.poll_deadline()?,
+                expires_at: approval.poll_deadline(),
             }),
             McpToolApprovalStatus::ApprovedUnconsumed { .. } => {
                 self.consume_and_arm(operation, approval, now).await

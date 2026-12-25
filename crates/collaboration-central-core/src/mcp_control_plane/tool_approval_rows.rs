@@ -161,26 +161,11 @@ impl ToolApprovalRow {
         }
     }
 
-    /// Until this deadline a poll might still arm the call. While waiting for
-    /// a decision, allow for approval just before the person's window closes.
-    pub(super) fn poll_deadline(&self) -> Result<Timestamp, StoreFailure> {
-        match &self.status {
-            McpToolApprovalStatus::Pending { expires_at_ms, .. } => {
-                let latest = expires_at_ms.saturating_add(MCP_APPROVAL_CONSUME_WINDOW_MS);
-                chrono::DateTime::from_timestamp_millis(latest)
-                    .ok_or_else(|| corrupt("durable_action_approvals.expires_at"))
-            }
-            McpToolApprovalStatus::ApprovedUnconsumed {
-                consume_deadline_ms,
-                ..
-            } => chrono::DateTime::from_timestamp_millis(*consume_deadline_ms)
-                .ok_or_else(|| corrupt("mcp_tool_approval_details.consume_deadline_ms")),
-            McpToolApprovalStatus::Consumed { .. }
-            | McpToolApprovalStatus::Declined { .. }
-            | McpToolApprovalStatus::Withdrawn
-            | McpToolApprovalStatus::Expired
-            | McpToolApprovalStatus::Superseded => Err(corrupt("durable_action_approvals.state")),
-        }
+    /// A caller listens for this call until here at the latest: an answer in
+    /// the last moment of the person's window stays usable for the consume
+    /// window. An earlier answer runs out earlier; the poll itself says so.
+    pub(super) fn poll_deadline(&self) -> Timestamp {
+        self.expires_at + chrono::Duration::milliseconds(MCP_APPROVAL_CONSUME_WINDOW_MS)
     }
 
     /// Pending or approved-unconsumed at or after its deadline.
