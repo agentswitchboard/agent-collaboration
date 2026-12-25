@@ -60,6 +60,7 @@ fn thread_idle_seconds(thread: &Value) -> Result<u64, PromptExecutionError> {
 }
 
 pub struct PendingAcpPrompt {
+    approval_turn: Option<crate::CodexTurn>,
     detached: bool,
     session: AcpSessionBinding,
     settlement: PromptSettlement,
@@ -96,6 +97,7 @@ impl PendingAcpPrompt {
             return Err(PromptExecutionError::InvalidPrompt);
         }
         let mut pending = Self {
+            approval_turn: None,
             detached: false,
             session,
             settlement: PromptSettlement::new(request_id)
@@ -147,6 +149,13 @@ impl PendingAcpPrompt {
             .accepted_turn(turn_id.to_owned())
             .map_err(|_| PromptExecutionError::Projection)?;
         pending.session.materialized = true;
+        pending.approval_turn = pending.session.approvals.as_ref().and_then(|approvals| {
+            approvals.accept_turn(
+                pending.session.generation(),
+                pending.session.session_id(),
+                turn_id,
+            )
+        });
         Ok(pending)
     }
     pub async fn next_event(
@@ -157,6 +166,7 @@ impl PendingAcpPrompt {
             Ok(message) => message,
             Err(_) => {
                 self.detached = true;
+                self.reader_lost();
                 return Ok(self
                     .settlement
                     .observe_terminal(None, NativePromptTerminal::GenerationLost)
@@ -342,10 +352,21 @@ impl PendingAcpPrompt {
         id: Value,
         response: Value,
     ) -> Result<(), NativeConnectionError> {
-        self.session
+        let result = self
+            .session
             .connection
             .submit_callback_response(id, response)
-            .await
+            .await;
+        if result.is_err() {
+            self.reader_lost();
+        }
+        result
+    }
+
+    fn reader_lost(&mut self) {
+        if let Some(mut turn) = self.approval_turn.take() {
+            turn.connection_lost();
+        }
     }
 
     pub(crate) async fn cancel_after_refusal(&mut self) -> Option<Value> {

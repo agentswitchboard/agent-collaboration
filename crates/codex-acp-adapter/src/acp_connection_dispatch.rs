@@ -213,6 +213,11 @@ pub(crate) async fn route_codex_sessions(
                     }
                     let cancellation_barrier=requested_session.as_ref().and_then(|session| sessions.cancellation_barrier(session));
                     let setup=SetupTaskInputs {
+                        drain: inputs.holder.codex_approvals().map(|approvals|crate::orphan_drain::DrainContext{
+                            approvals,
+                            tasks:inputs.holder.host_tasks(),
+                            retired:inputs.retired.clone(),
+                        }),
                         cancellation_barrier,
                         known_session,
                         backend_path: inputs.backend_path.clone(),

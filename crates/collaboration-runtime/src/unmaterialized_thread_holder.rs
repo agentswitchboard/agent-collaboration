@@ -31,6 +31,7 @@ impl HeldThread {
 
 #[derive(Default)]
 pub struct UnmaterializedThreadHolder {
+    approvals: codex_acp_adapter::CodexApprovals,
     access: Option<std::sync::Arc<dyn codex_acp_adapter::CodexSessionAccess>>,
     threads: Mutex<BTreeMap<String, HeldThread>>,
     session_presence: CodexSessionPresence,
@@ -38,6 +39,10 @@ pub struct UnmaterializedThreadHolder {
 }
 
 impl UnmaterializedThreadHolder {
+    pub fn approvals(&self) -> &codex_acp_adapter::CodexApprovals {
+        &self.approvals
+    }
+
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -131,6 +136,10 @@ impl Drop for HeldBindingCleanup<'_> {
 }
 
 impl UnmaterializedBindingStore for UnmaterializedThreadHolder {
+    fn codex_approvals(&self) -> Option<codex_acp_adapter::CodexApprovals> {
+        Some(self.approvals.clone())
+    }
+
     fn session_presence(&self) -> Option<CodexSessionPresence> {
         Some(self.session_presence())
     }

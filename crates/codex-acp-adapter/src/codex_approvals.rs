@@ -1,0 +1,426 @@
+//! One reader per native turn. Admission and the end of a wait use the same outer lock.
+//! Custody can submit synchronously during either operation using only its reply slots.
+mod reply_slots;
+use collaboration_protocol::{CodexGeneration, EndpointRef, SessionRef, UuidIdentity};
+pub use reply_slots::{CodexApprovalHarness, NativeAnswerTable, NativeReply};
+use reply_slots::{ReplySlot, RequestId};
+use router_clock::RuntimeClock;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha512};
+use std::{
+    collections::HashMap,
+    num::NonZeroU64,
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+use switchboard_approval_ports::{
+    ApprovalCustodyPort, ApprovalScope, ApprovalToolCallId, ApprovalTurnId, MacWaitCause,
+    WaitingRequestId,
+};
+use tokio::sync::mpsc;
+use uuid::{Timestamp, Uuid};
+
+#[derive(Clone, Debug, Hash, Eq, PartialEq)]
+pub(crate) struct TurnKey {
+    epoch: UuidIdentity,
+    generation: u64,
+    pub thread: String,
+    pub turn: String,
+}
+
+impl TurnKey {
+    pub(crate) fn new(generation: &CodexGeneration, thread: &str, turn: &str) -> Self {
+        Self {
+            epoch: generation.service_epoch.clone(),
+            generation: generation.generation.into(),
+            thread: thread.to_owned(),
+            turn: turn.to_owned(),
+        }
+    }
+}
+
+type BindRun = Arc<dyn Fn(&SessionRef, String, NonZeroU64) + Send + Sync>;
+type RetireRun = Arc<dyn Fn(&SessionRef, &str, NonZeroU64) + Send + Sync>;
+
+#[derive(Clone)]
+pub struct CodexApprovalAttachment {
+    harness: Arc<CodexApprovalHarness>,
+    custody: Arc<dyn ApprovalCustodyPort + Send + Sync>,
+    clock: Arc<dyn RuntimeClock>,
+    bind: BindRun,
+    retire: RetireRun,
+}
+
+impl CodexApprovalAttachment {
+    pub fn new(
+        harness: Arc<CodexApprovalHarness>,
+        custody: Arc<dyn ApprovalCustodyPort + Send + Sync>,
+        clock: Arc<dyn RuntimeClock>,
+        bind: impl Fn(&SessionRef, String, NonZeroU64) + Send + Sync + 'static,
+        retire: impl Fn(&SessionRef, &str, NonZeroU64) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            harness,
+            custody,
+            clock,
+            bind: Arc::new(bind),
+            retire: Arc::new(retire),
+        }
+    }
+
+    fn nonce(&self) -> Option<workspace_ids::RequestId> {
+        let now = self.clock.utc_now();
+        let timestamp = Timestamp::from_unix(
+            uuid::NoContext,
+            u64::try_from(now.timestamp()).ok()?,
+            now.timestamp_subsec_nanos(),
+        );
+        Uuid::new_v7(timestamp).to_string().parse().ok()
+    }
+
+    fn end_wait(&self, wait: WaitingRequestId, cause: MacWaitCause) {
+        self.custody
+            .wait_ended(self.harness.values.wait_ended(wait, cause));
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct CodexApprovals(Arc<Registry>);
+
+#[derive(Default)]
+struct Registry {
+    attachment: OnceLock<(EndpointRef, CodexApprovalAttachment)>,
+    readers: Mutex<HashMap<TurnKey, Reader>>,
+}
+
+enum Reader {
+    Live {
+        run: NonZeroU64,
+        // Even after hand-over, replay on either connection must not ask again.
+        seen: HashMap<RequestId, ([u8; 64], WaitingRequestId)>,
+    },
+    Orphaned,
+    Draining,
+}
+
+impl CodexApprovals {
+    pub fn attach(
+        &self,
+        endpoint: EndpointRef,
+        attachment: CodexApprovalAttachment,
+    ) -> Result<(), &'static str> {
+        self.0
+            .attachment
+            .set((endpoint, attachment))
+            .map_err(|_| "Codex approval custody already attached")
+    }
+
+    fn readers(&self) -> MutexGuard<'_, HashMap<TurnKey, Reader>> {
+        self.0
+            .readers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn accept_turn(
+        &self,
+        generation: &CodexGeneration,
+        thread: &str,
+        turn: &str,
+    ) -> Option<CodexTurn> {
+        static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
+        let key = TurnKey::new(generation, thread, turn);
+        let mut readers = self.readers();
+        if readers.contains_key(&key) {
+            return None;
+        }
+        let run = NonZeroU64::new(NEXT_RUN.fetch_add(1, Ordering::Relaxed))?;
+        let bound = self.0.attachment.get().and_then(|(endpoint, attachment)| {
+            let session = SessionRef {
+                endpoint: endpoint.clone(),
+                session_id: thread.to_owned().try_into().ok()?,
+            };
+            let Ok(turn_id) = ApprovalTurnId::parse(turn) else {
+                tracing::warn!(
+                    thread_id = thread,
+                    turn_id = turn,
+                    "invalid Codex approval turn id"
+                );
+                return None;
+            };
+            (attachment.bind)(&session, thread.to_owned(), run);
+            let Some(binding) = attachment.harness.binding(thread) else {
+                (attachment.retire)(&session, thread, run);
+                return None;
+            };
+            Some(BoundTurn {
+                session,
+                scope: ApprovalScope::from_admitted_turn(binding, run, turn_id),
+                attachment: attachment.clone(),
+            })
+        });
+        readers.insert(
+            key.clone(),
+            Reader::Live {
+                run,
+                seen: HashMap::new(),
+            },
+        );
+        let (sender, replies) = mpsc::unbounded_channel();
+        Some(CodexTurn {
+            registry: self.clone(),
+            key,
+            run,
+            bound,
+            sender,
+            replies,
+        })
+    }
+
+    /// A second observer can recognize a wait but never receives the original writer.
+    pub fn replay(&self, generation: &CodexGeneration, callback: &Value) -> CodexAdmission {
+        let Some(request) = NativeRequest::parse(callback) else {
+            return CodexAdmission::Unrelated;
+        };
+        let key = TurnKey::new(generation, request.thread, request.turn);
+        let readers = self.readers();
+        let Some(Reader::Live { seen, .. }) = readers.get(&key) else {
+            return CodexAdmission::Unrelated;
+        };
+        seen.get(&request.id)
+            .map_or(CodexAdmission::Unrelated, |previous| {
+                request.replay(previous)
+            })
+    }
+
+    pub(crate) fn claim_drain(&self, key: &TurnKey) -> bool {
+        let mut readers = self.readers();
+        if !matches!(readers.get(key), Some(Reader::Orphaned)) {
+            return false;
+        }
+        readers.insert(key.clone(), Reader::Draining);
+        true
+    }
+
+    pub(crate) fn finish_drain(&self, key: &TurnKey, lost: bool) {
+        let mut readers = self.readers();
+        if matches!(readers.get(key), Some(Reader::Draining)) {
+            if lost {
+                readers.insert(key.clone(), Reader::Orphaned);
+            } else {
+                readers.remove(key);
+            }
+        }
+    }
+}
+
+struct BoundTurn {
+    session: SessionRef,
+    scope: ApprovalScope,
+    attachment: CodexApprovalAttachment,
+}
+
+pub struct CodexTurn {
+    registry: CodexApprovals,
+    key: TurnKey,
+    run: NonZeroU64,
+    bound: Option<BoundTurn>,
+    sender: mpsc::UnboundedSender<NativeReply>,
+    replies: mpsc::UnboundedReceiver<NativeReply>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CodexAdmission {
+    Waiting(WaitingRequestId),
+    Replay(WaitingRequestId),
+    Denied(Value),
+    Unrelated,
+}
+
+pub(crate) fn denial(method: &str) -> Option<Value> {
+    match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            Some(json!({"decision":"decline"}))
+        }
+        "item/permissions/requestApproval" => Some(json!({"permissions":{},"scope":"turn"})),
+        "item/tool/requestUserInput" => Some(json!({"answers":{}})),
+        "mcpServer/elicitation/request" => Some(json!({"action":"decline"})),
+        _ => None,
+    }
+}
+
+struct NativeRequest<'a> {
+    method: &'a str,
+    params: &'a Value,
+    thread: &'a str,
+    turn: &'a str,
+    raw_id: &'a Value,
+    id: RequestId,
+    denial: Value,
+}
+
+impl<'a> NativeRequest<'a> {
+    fn parse(callback: &'a Value) -> Option<Self> {
+        let method = callback.get("method")?.as_str()?;
+        let params = callback.get("params")?;
+        let raw_id = callback.get("id")?;
+        Some(Self {
+            method,
+            params,
+            raw_id,
+            id: RequestId::parse(raw_id)?,
+            denial: denial(method)?,
+            thread: params.get("threadId")?.as_str()?,
+            turn: params.get("turnId")?.as_str()?,
+        })
+    }
+
+    fn digest(&self) -> [u8; 64] {
+        let mut contents = json!([self.method, self.params]);
+        contents.sort_all_objects();
+        Sha512::digest(contents.to_string().as_bytes()).into()
+    }
+
+    fn replay(&self, (digest, wait): &([u8; 64], WaitingRequestId)) -> CodexAdmission {
+        if *digest == self.digest() {
+            CodexAdmission::Replay(wait.clone())
+        } else {
+            self.deny("requestContentsDiffer")
+        }
+    }
+
+    fn deny(&self, reason: &'static str) -> CodexAdmission {
+        crate::NativeRefusalLog::from_callback(self.method, self.params).warn_before_reply(
+            self.raw_id,
+            reason,
+            false,
+        );
+        CodexAdmission::Denied(self.denial.clone())
+    }
+}
+
+impl CodexTurn {
+    pub async fn next_reply(&mut self) -> Option<NativeReply> {
+        self.replies.recv().await
+    }
+
+    #[must_use]
+    pub fn admit(&mut self, callback: &Value, table: NativeAnswerTable) -> CodexAdmission {
+        let Some(request) = NativeRequest::parse(callback) else {
+            return CodexAdmission::Unrelated;
+        };
+        if request.thread != self.key.thread || request.turn != self.key.turn {
+            return CodexAdmission::Unrelated;
+        }
+        let mut order = self.registry.readers();
+        let Some(Reader::Live { run, seen }) = order.get_mut(&self.key) else {
+            return request.deny("turnStopped");
+        };
+        if *run != self.run {
+            return request.deny("turnStopped");
+        }
+        let Some(bound) = &self.bound else {
+            return request.deny("unboundTurn");
+        };
+        if let Some(previous) = seen.get(&request.id) {
+            return request.replay(previous);
+        }
+        let bridge = &bound.attachment;
+        let Some(nonce) = bridge.nonce() else {
+            return request.deny("invalidApprovalNonce");
+        };
+        let digest = request.digest();
+        let NativeRequest {
+            id, params, denial, ..
+        } = request;
+        let values = &bridge.harness.values;
+        let ask = match params
+            .get("itemId")
+            .and_then(Value::as_str)
+            .and_then(ApprovalToolCallId::from_agent)
+        {
+            Some(item) => values.admitted_tool_ask(bound.scope.clone(), nonce, table.offer, item),
+            None => values.admitted_ask(bound.scope.clone(), nonce, table.offer),
+        };
+        let wait = ask.waiting_request().clone();
+        seen.insert(id.clone(), (digest, wait.clone()));
+        bridge.harness.slots().insert(
+            wait.clone(),
+            ReplySlot {
+                turn: self.key.clone(),
+                id,
+                digest,
+                encode: table.encode,
+                denial,
+                sender: self.sender.clone(),
+                revoked: false,
+            },
+        );
+        bridge.custody.admit_ask(ask);
+        CodexAdmission::Waiting(wait)
+    }
+
+    pub fn resolved(&self, id: &Value) {
+        let order = self.registry.readers();
+        if let Some(Reader::Live { run, seen }) = order.get(&self.key)
+            && *run == self.run
+            && let Some(bound) = &self.bound
+            && let Some(id) = RequestId::parse(id)
+            && let Some((_, wait)) = seen.get(&id)
+            && bound.attachment.harness.owns_wait(wait)
+        {
+            bound
+                .attachment
+                .end_wait(wait.clone(), MacWaitCause::AgentAskWithdrawn);
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.finish(MacWaitCause::TurnStopRequested);
+    }
+    pub fn connection_lost(&mut self) {
+        self.finish(MacWaitCause::AgentConnectionLost);
+    }
+
+    fn finish(&mut self, cause: MacWaitCause) {
+        let mut readers = self.registry.readers();
+        let Some(Reader::Live { run, seen }) = readers.get(&self.key) else {
+            return;
+        };
+        if *run != self.run {
+            return;
+        }
+        if let Some(bound) = self.bound.take() {
+            let bridge = &bound.attachment;
+            for (id, (digest, wait)) in seen {
+                let waiting = bridge.harness.slots().get(wait).is_some_and(|slot| {
+                    !slot.revoked
+                        && slot.turn == self.key
+                        && slot.id == *id
+                        && slot.digest == *digest
+                });
+                if waiting {
+                    bridge.end_wait(wait.clone(), cause);
+                }
+            }
+            (bridge.retire)(&bound.session, &self.key.thread, self.run);
+        }
+        if cause == MacWaitCause::AgentConnectionLost {
+            readers.insert(self.key.clone(), Reader::Orphaned);
+        } else {
+            readers.remove(&self.key);
+        }
+    }
+}
+
+impl Drop for CodexTurn {
+    fn drop(&mut self) {
+        self.finish(MacWaitCause::AgentAskWithdrawn);
+    }
+}
+
+#[cfg(test)]
+#[path = "codex_approvals_test.rs"]
+mod tests;

@@ -6,6 +6,11 @@ mod acp_connection_router;
 mod acp_connection_transport;
 mod acp_frame_transport;
 mod assistant_text_projection;
+mod codex_approvals;
+pub use codex_approvals::{
+    CodexAdmission, CodexApprovalAttachment, CodexApprovalHarness, CodexApprovals, CodexTurn,
+    NativeAnswerTable, NativeReply,
+};
 mod connection_negotiation;
 mod conversation_operation_recorder;
 mod final_reply_selection;
@@ -16,6 +21,7 @@ mod mcp_configuration;
 pub use managed_codex_launch::{ManagedCodexLaunch, PendingCodexBinding};
 mod native_prompt_execution;
 mod native_refusal_log;
+mod orphan_drain;
 pub use native_refusal_log::NativeRefusalLog;
 mod permission_translation;
 mod prompt_connection_task;

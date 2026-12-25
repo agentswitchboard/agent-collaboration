@@ -188,10 +188,21 @@ pub(super) async fn start_message_services(
             )
             .with_interactive_sessions(Arc::downgrade(&interactive_sessions)),
     );
-    let composed_approvals = inventories.provider_supervisor.as_ref().map(|supervisor| {
+    let approval_record = inventories
+        .provider_supervisor
+        .as_ref()
+        .map(|supervisor| supervisor.approval_session_record())
+        .or_else(|| {
+            provider_store_for_warm.as_ref().map(|_| {
+                switchboard_session_registration::ApprovalSessionRecord::new(Arc::downgrade(
+                    &inventories.registration,
+                ))
+            })
+        });
+    let composed_approvals = approval_record.map(|record| {
         super::approval_startup::compose_approval_core(
             clock.clone(),
-            supervisor.approval_session_record(),
+            record,
             Arc::clone(&inventories.session_log),
             inventories.approval_log_effects.clone(),
         )
@@ -242,6 +253,18 @@ pub(super) async fn start_message_services(
         events = events.with_outbox_store(bound.store.clone());
     }
     if let Some(approvals) = &composed_approvals {
+        let endpoint = collaboration_protocol::EndpointRef {
+            service_id: service_id.clone(),
+            endpoint_id: "codex-local"
+                .to_owned()
+                .try_into()
+                .map_err(io::Error::other)?,
+        };
+        inventories
+            .unmaterialized_threads
+            .approvals()
+            .attach(endpoint, approvals.codex_attachment.clone())
+            .map_err(io::Error::other)?;
         events = events.with_approval_link(approvals.link_bridge.clone());
     }
     // The notice port reads the credentials store

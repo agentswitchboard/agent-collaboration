@@ -22,6 +22,10 @@ pub enum HeldBindingCheckout {
 
 /// Host-owned bindings survive an ACP frontend connection until the first turn starts.
 pub trait UnmaterializedBindingStore: Send + Sync {
+    fn codex_approvals(&self) -> Option<crate::CodexApprovals> {
+        None
+    }
+
     fn session_presence(&self) -> Option<crate::CodexSessionPresence> {
         None
     }
@@ -104,9 +108,10 @@ impl AcpSessionRegistry {
             SessionSlot::Detached => return Err(SessionRegistryError::NotLoaded),
             SessionSlot::Ready(_) => {}
         }
-        let SessionSlot::Ready(session) = std::mem::replace(slot, SessionSlot::Detached) else {
+        let SessionSlot::Ready(mut session) = std::mem::replace(slot, SessionSlot::Detached) else {
             return Err(SessionRegistryError::NotLoaded);
         };
+        session.approvals = self.holder.codex_approvals();
         let (sender, commands) = mpsc::channel(64);
         *slot = SessionSlot::Busy(sender);
         let output = self.output.clone();

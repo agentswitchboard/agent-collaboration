@@ -59,6 +59,7 @@ pub(crate) use session_load_adoption::{NativeThreadActivity, native_thread_activ
 mod pinned_native_tests;
 
 pub struct AcpSessionBinding {
+    pub(crate) approvals: Option<crate::CodexApprovals>,
     pub(crate) session_id: String,
     pub(crate) generation: CodexGeneration,
     // Assigned by the route admitted to this native generation.
@@ -431,6 +432,7 @@ impl AcpSessionBinding {
             ),
         };
         Ok(Self {
+            approvals: None,
             session_id,
             generation: inputs.generation,
             admission_retirement: None,
@@ -533,12 +535,13 @@ impl AcpSessionBinding {
         catalog: &mut AcpSchemaCatalog,
         inputs: SessionSetupInputs,
     ) -> Result<(Self, Vec<Value>), SessionSetupError> {
-        Self::load_existing_guarded(catalog, inputs, None).await
+        Self::load_existing_guarded(catalog, inputs, None, None).await
     }
     pub(crate) async fn load_existing_guarded(
         catalog: &mut AcpSchemaCatalog,
         inputs: SessionSetupInputs,
         barrier: Option<&crate::CancellationBarrier>,
+        drain: Option<&crate::orphan_drain::DrainContext>,
     ) -> Result<(Self, Vec<Value>), SessionSetupError> {
         if !catalog
             .validate("LoadSessionRequest", &inputs.params)
@@ -572,6 +575,7 @@ impl AcpSessionBinding {
         )
         .await?;
         let mut session = Self {
+            approvals: None,
             session_id,
             generation: inputs.generation.clone(),
             admission_retirement: None,
@@ -596,6 +600,9 @@ impl AcpSessionBinding {
         match session_load_adoption::native_thread_activity(&response) {
             session_load_adoption::NativeThreadActivity::Idle => {}
             session_load_adoption::NativeThreadActivity::Active => {
+                if let Some(drain) = drain {
+                    drain.on_busy(session, &response);
+                }
                 return Err(SessionSetupError::Busy);
             }
             session_load_adoption::NativeThreadActivity::Invalid => {
