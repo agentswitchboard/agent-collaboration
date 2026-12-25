@@ -171,11 +171,13 @@ pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompleti
                 };
             }
             Ok(Some(PromptEvent::InteractionRefused {
+                log,
                 id,
                 response,
                 refusal,
                 interrupt_turn,
             })) => {
+                log.warn_before_reply(&id, refusal.code(), interrupt_turn);
                 if let Err(error) = pending.write_callback_refusal(id, response).await {
                     return PromptTaskCompletion {
                         cancellation_barrier: Some(pending.cancellation_barrier()),
