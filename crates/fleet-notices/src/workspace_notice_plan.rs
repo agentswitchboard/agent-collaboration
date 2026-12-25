@@ -72,11 +72,12 @@ pub async fn plan_workspace_notices_held<Host: CentralStore, Stores: WorkspaceSt
                 continue;
             }
         }
-        // Old cancellations still retract queued mail. Other old activity
-        // needs neither a surviving post nor a thread to advance the cursor.
+        // Cancellations still retract queued mail regardless of age.
         let first = change
             .created_at
             .ok_or_else(|| corrupt("workspace_changes.created_at"))?;
+        // On 18 November 2026 the owner allowed notices to be dropped after 24 hours,
+        // so changes that old get no notice and the posts stay on the board.
         if first <= expired_through {
             plan.expired_changes += 1;
             continue;

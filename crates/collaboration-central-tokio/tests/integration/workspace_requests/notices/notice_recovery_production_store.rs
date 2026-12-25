@@ -1,5 +1,5 @@
-//! A workspace whose thread members lost their identity in Central migration 0025:
-//! it fails for days on its own alarm, then catches up, and tells each member once.
+//! A damaged thread row stalls the drain for two days after Central migration 0025.
+//! Once repaired, the workspace catches up despite the missing member identities.
 use super::super::engine_v2_support as engine;
 use super::*;
 use central_storage::{AlarmUpdate, GuardedStatement, RowExpectation, StatementBatch};
@@ -310,6 +310,8 @@ async fn an_upgraded_store_catches_up_and_announces_only_the_last_day() {
     ] {
         let (notices, positions) = announced(&f, actor.as_str()).await;
         eprintln!("{name}: notices={notices} items={}", positions.len());
+        // The post made during catch-up joins the same 15-minute window.
+        assert_eq!(notices, 1, "{name}");
         assert_eq!(positions, expected(&f, thread, &pages).await, "{name}");
     }
     for gone in [GONE_ONE, GONE_TWO] {
