@@ -15,9 +15,10 @@ mod native_delivery_result;
 mod provider_conversation_backend;
 mod settings_authority;
 pub use settings_authority::{
-    FULL_ACCESS_REFUSAL, FullAccessApproval, OWNER_ONLY_FULL_ACCESS_REFUSAL, SettingsAuthorityRole,
-    SettingsDecision, SettingsTransportAuthority, authorize_running_session_setting,
-    full_access_mode, is_full_access_mode,
+    FULL_ACCESS_REFUSAL, FullAccessApproval, ModeAuthority, ModePolicy,
+    OWNER_ONLY_FULL_ACCESS_REFUSAL, SettingsAuthorityRole, SettingsDecision,
+    SettingsTransportAuthority, UNAVAILABLE_AGENT, authorize_running_session_setting,
+    full_access_mode, is_full_access_mode, unlisted_mode_refusal,
 };
 mod session_command_port;
 mod session_event_hub;
@@ -33,7 +34,7 @@ pub use native_delivery_result::{
 };
 pub use provider_conversation_backend::{
     ProviderConversationBackend, ProviderConversationFuture, ProviderSessionInspectFuture,
-    ProviderSettingsFuture,
+    ProviderSettingsFuture, missing_custom_agent_message,
 };
 pub use session_command_port::{
     CommandContent, CommandFailure, CommandFuture, CreateSessionCommand, PromptSessionCommand,

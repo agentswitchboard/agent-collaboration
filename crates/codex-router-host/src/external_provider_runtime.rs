@@ -257,7 +257,10 @@ impl ExternalProviderRuntime {
                     Some(self.fixture_writer_capacity()),
                     |tasks| self.session_provider(tasks),
                     self.client.runtime_clock(),
-                    Arc::new(switchboard_session_store::SharedSessionStore::new(store)),
+                    (
+                        Arc::new(switchboard_session_store::SharedSessionStore::new(store)),
+                        Default::default(),
+                    ),
                     hub,
                     self.retirement(),
                     self.preparation_fixture.clone(),
@@ -552,18 +555,12 @@ fn test_approval_context(
         "sessionId": provider_session_id,
     }))
     .expect("test provider target");
-    ExternalProviderApprovalContext {
-        owner_scope: None,
-        requester: target.clone().into(),
-        approver: target.clone().into(),
+    ExternalProviderApprovalContext::for_test(
+        target.clone().into(),
         target,
-        operation_id: operation_id.unwrap_or_else(OperationId::generate),
-        binding_generation: serde_json::from_value(serde_json::json!({
-            "serviceEpoch": service_id, "generation": 1
-        }))
-        .expect("test generation"),
-        binding_retirement: CancellationToken::new(),
-    }
+        operation_id.unwrap_or_else(OperationId::generate),
+        CancellationToken::new(),
+    )
 }
 
 #[cfg(test)]

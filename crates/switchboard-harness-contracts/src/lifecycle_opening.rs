@@ -128,6 +128,8 @@ pub enum OpenRequest {
         via: RestoreVia,
         setup: OpenSetup,
         requested_mode: Option<String>,
+        requested_model: Option<String>,
+        requested_effort: Option<String>,
     },
 }
 
@@ -178,12 +180,20 @@ pub struct RestoreLoadReadback<Catalogue = ProviderSettingsCatalogRecord> {
     pub catalogue: Arc<Catalogue>,
     pub router_auto_requested: bool,
     pub mode: RestoredMode,
+    pub choices: RestoreChoices,
     /// Fast was read back on. This identifies the application that puts it back to off.
     pub fast_on: Option<SettingApplication>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RestoredMode {
+    Kept {
+        current: Option<SettingValueId>,
+        reason: Option<crate::PermissionModeReason>,
+    },
+    NotInSafeModes {
+        current: Option<SettingValueId>,
+    },
     Observed,
     NotOffered {
         current: Option<SettingValueId>,
@@ -259,4 +269,12 @@ impl OpeningFailure {
             }
         }
     }
+}
+
+/// Applications reserved by the harness. The owner plans each against the latest catalogue.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RestoreChoices {
+    pub model: Option<(SettingApplication, SettingValueId)>,
+    pub effort: Option<(SettingApplication, SettingValueId)>,
+    pub fast_after_change: Option<SettingApplication>,
 }

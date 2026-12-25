@@ -79,7 +79,7 @@ fn registration_call(agent_session_id: &str, execute: &ExecuteCreateSession) -> 
         body: RegisterFleetSession {
             agent_session_id: agent_session_id.parse().unwrap(),
             workspace_id: Some(execute.workspace_id.clone()),
-            agent_program: execute.agent_program.clone(),
+            agent_program: execute.agent_program.clone().into(),
             session_kind: SessionKind::Ordinary {},
             creator: SessionCreator::CentralGrant {
                 execution: fleet_identity_protocol::SessionStartExecution::new(

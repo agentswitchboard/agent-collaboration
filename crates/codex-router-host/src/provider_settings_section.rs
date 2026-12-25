@@ -50,6 +50,34 @@ impl ProviderConfigurationEntry {
     }
 }
 
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RawAgent(pub(crate) serde_json::Value);
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum CustomEntries {
+    Agents(std::collections::BTreeMap<String, RawAgent>),
+    Malformed(RawAgent),
+}
+
+impl Default for CustomEntries {
+    fn default() -> Self {
+        Self::Agents(Default::default())
+    }
+}
+
+impl CustomEntries {
+    fn is_empty(&self) -> bool {
+        matches!(self,Self::Agents(entries) if entries.is_empty())
+    }
+}
+
+impl std::fmt::Debug for RawAgent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[custom agent settings redacted]")
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderConfigurationEntries {
@@ -61,6 +89,8 @@ pub struct ProviderConfigurationEntries {
     harness_accounts_v2: bool,
     version: u8,
     providers: ProviderEntries,
+    #[serde(default, skip_serializing_if = "CustomEntries::is_empty")]
+    pub(crate) custom: CustomEntries,
     /// Where a session the Router starts in auto works without asking, on
     /// top of the agent's own global settings (D1 R18). `~/` names a folder
     /// under the owner's home and `$TMPDIR` the system temp folder; any other
@@ -97,6 +127,14 @@ struct ProviderEntries {
 }
 
 impl ProviderConfigurationEntries {
+    #[must_use]
+    pub const fn custom_error(&self) -> Option<&'static str> {
+        match self.custom {
+            CustomEntries::Agents(_) => None,
+            CustomEntries::Malformed(_) => Some("custom must be an object"),
+        }
+    }
+
     #[must_use]
     pub const fn harness_accounts_v2(&self) -> bool {
         self.harness_accounts_v2
@@ -186,6 +224,7 @@ impl Default for ProviderConfigurationEntries {
         Self {
             harness_accounts_v2: false,
             version: 1,
+            custom: Default::default(),
             providers: ProviderEntries {
                 claude: ProviderConfigurationEntry {
                     enabled: true,

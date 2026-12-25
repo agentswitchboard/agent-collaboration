@@ -67,6 +67,41 @@ for (const [label, options, reason] of [
   });
 }
 
+const antigravity = {
+  model: "gemini-4-neon",
+  effort: "low",
+  selectOnCreate: true,
+  selectOnRestore: true,
+  requiredOptions: {},
+};
+const published = (...efforts: readonly unknown[]): unknown => ({
+  target,
+  settingsCatalog: {
+    configOptions: [
+      { id: "model", category: "model", currentValue: { kind: "select", value: "gemini-4-neon" } },
+      ...efforts,
+    ],
+  },
+});
+const effort = (value: string, category = "effort"): unknown => ({
+  id: "thought_level",
+  category,
+  currentValue: { kind: "select", value },
+});
+
+test("a declared effort is read from the Router's one effort setting", () => {
+  assert.doesNotThrow(() => requireSelectedModel(published(effort("low")), target, antigravity));
+});
+for (const [label, efforts, reason] of [
+  ["another effort", [effort("high")], /current effort high differs from declared effort low/],
+  ["no effort setting", [], /no unique selected effort/],
+  ["two effort settings", [effort("low"), effort("low")], /no unique selected effort/],
+  ["the agent's raw category", [effort("low", "thought_level")], /no unique selected effort/],
+] as const)
+  test(`a declared effort refuses ${label}`, () => {
+    assert.throws(() => requireSelectedModel(published(...efforts), target, antigravity), reason);
+  });
+
 test("Claude's haiku catalog alias needs no extra required options", () => {
   assert.doesNotThrow(() =>
     requireSelectedModel(

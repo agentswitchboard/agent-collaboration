@@ -209,7 +209,7 @@ impl ManagedCodexLaunchPort for NativeLaunch {
         *self.params.get_mut("mcpServers").ok_or_else(unavailable)? = serde_json::Value::Array(
             self.servers
                 .iter()
-                .map(|server| server.codex_stdio(bridge, &token_file))
+                .map(|server| server.stdio_bridge(bridge, &token_file))
                 .collect(),
         );
         let native = self.native.insert(ManagedCodexLaunch {

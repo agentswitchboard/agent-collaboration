@@ -36,6 +36,7 @@ impl SessionOwnerPorts for RoutePreparationPorts {
         Ok(match effect {
             OwnerEffect::Store(SessionStoreRequest::ReadRestoreSetup(run)) => {
                 Some(OwnerEvent::Store(SessionStoreResult::RestoreSetup {
+                    wanted: Default::default(),
                     run,
                     outcome: EffectOutcome::Applied,
                 }))
@@ -54,6 +55,7 @@ impl SessionOwnerPorts for RoutePreparationPorts {
                         catalogue: Default::default(),
                         router_auto_requested: false,
                         mode: RestoredMode::Observed,
+                        choices: Default::default(),
                         fast_on: None,
                     }),
                 }))

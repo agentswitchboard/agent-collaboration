@@ -31,7 +31,7 @@ fn binding() -> ProviderBindingIdentity {
         endpoint,
         binding_id: ProviderBindingId::try_from("cursor-binding".to_owned()).unwrap(),
         runtime: ProviderRuntimeIdentity {
-            provider: ProviderKind::Cursor,
+            provider: ProviderKind::Cursor.into(),
             runtime_name: NonEmptyText::try_from("cursor".to_owned()).unwrap(),
             runtime_version: None,
         },

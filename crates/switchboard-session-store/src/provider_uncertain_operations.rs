@@ -18,7 +18,8 @@ fn is_legacy_unpinned_antigravity_create(
 ) -> bool {
     pin.is_none()
         && kind == ProviderOperationKind::ConversationCreate
-        && binding.runtime.provider == collaboration_protocol::ProviderKind::Antigravity
+        && binding.runtime.provider.built_in()
+            == Some(collaboration_protocol::ProviderKind::Antigravity)
 }
 
 impl ProviderOperationStore {

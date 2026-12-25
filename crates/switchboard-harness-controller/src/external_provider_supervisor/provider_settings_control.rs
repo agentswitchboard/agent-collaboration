@@ -14,6 +14,7 @@ use collaboration_protocol::{
     ProviderSettingsSetRequest, SessionRef,
 };
 use provider_session_machines::session_lifecycle_answers::state_answer;
+use provider_session_machines::session_owner::SettingSave;
 use switchboard_session_store_contracts::ProviderSessionRecord;
 
 test_visible! {
@@ -36,7 +37,7 @@ test_visible! {
         .await
         {
             Ok(result) => Ok(result),
-            Err(SettingControlFailure::Provider(error)) => Err(*error),
+            Err(SettingControlFailure::Provider(error) | SettingControlFailure::AppliedNotSaved(error)) => Err(*error),
             Err(
                 SettingControlFailure::ContextChanged(target)
                 | SettingControlFailure::Unresolved(target),
@@ -50,6 +51,7 @@ test_visible! {
 }
 
 pub(crate) enum SettingControlFailure {
+    AppliedNotSaved(Box<ProviderSettingsFailure>),
     Provider(Box<ProviderSettingsFailure>),
     ContextChanged(SessionRef),
     Unresolved(SessionRef),
@@ -57,6 +59,41 @@ pub(crate) enum SettingControlFailure {
 impl From<ProviderSettingsFailure> for SettingControlFailure {
     fn from(error: ProviderSettingsFailure) -> Self {
         Self::Provider(Box::new(error))
+    }
+}
+
+fn save_failure_message(save: SettingSave) -> Option<String> {
+    use provider_session_machines::session_owner::{SettingSavePending, SettingSaveRefusal};
+    match save {
+        SettingSave::Saved | SettingSave::NothingToSave => None,
+        SettingSave::NotSaved(reason) => {
+            let reason = match reason {
+                SettingSaveRefusal::MissingRecord => "this Mac has no saved record of the session",
+                SettingSaveRefusal::DamagedRecord => "the saved record of the session is damaged",
+                SettingSaveRefusal::ChangedRecord => "the saved record changed at the same time",
+                SettingSaveRefusal::OfferRefused => "the Router is stopping or this session was taken over",
+                SettingSaveRefusal::EarlierOutcomeUnknown => "an earlier step of this session has no known result",
+            };
+            Some(format!(
+                "the agent applied the setting, but it cannot be saved: {reason}. The earlier value returns at the next load"
+            ))
+        }
+        SettingSave::Unconfirmed(SettingSavePending::Database) => Some(
+            concat!(
+                "the agent applied the setting, but this Mac's session database did not accept the save. ",
+                "The Router keeps the choice and saves it before this session is used again. ",
+                "You do not need to repeat it. ",
+                "If the Router is killed before that, the earlier value returns at the next load"
+            ).into(),
+        ),
+        SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt) => Some(
+            concat!(
+                "the agent applied the setting, and the save is not finished yet. ",
+                "The Router goes on with it. ",
+                "You do not need to repeat it. ",
+                "If the Router is killed before that, the earlier value returns at the next load"
+            ).into(),
+        ),
     }
 }
 
@@ -179,7 +216,7 @@ pub(crate) async fn apply(
     let value = SettingValueId(request.value.clone());
     let command = match intent {
         session_event_model::SettingApplicationIntent::ExplicitChange => {
-            owner.expect_confirmed_mode(setting, request.value.clone());
+            owner.expect_confirmed_setting(setting, request.value.clone());
             SessionOwnerCommand::Set {
                 input,
                 setting,
@@ -188,6 +225,13 @@ pub(crate) async fn apply(
             }
         }
         session_event_model::SettingApplicationIntent::TurnContext => {
+            if matches!(
+                kind,
+                provider_session_machines::ProviderSettingKind::Model
+                    | provider_session_machines::ProviderSettingKind::Effort
+            ) {
+                owner.expect_confirmed_setting(setting, request.value.clone());
+            }
             SessionOwnerCommand::SetInContext {
                 input,
                 setting,
@@ -230,13 +274,15 @@ pub(crate) async fn apply(
             )
             .into(),
         })?;
-    let remote = match applied.reply {
+    let (remote, save) = match applied.reply {
         SessionOwnerReply::SettingKept { .. } => {
-            let observed = snapshot_settings(&owner.snapshots().borrow());
-            return Ok(result(request.target, record, observed));
+            let snapshot=owner.snapshots().borrow().clone();
+            let mut answer=result(request.target,record,snapshot_settings(&snapshot));
+            answer.effective_settings.mode_reason=snapshot.mode_reason.map(crate::provider_operation_settlement::provider_mode_reason);
+            return Ok(answer);
         }
-        SessionOwnerReply::SettingFinished { remote, .. } => remote,
-        SessionOwnerReply::ModelFastFinished { fast, .. } => {
+        SessionOwnerReply::SettingFinished { remote, save, .. } => (remote, save),
+        SessionOwnerReply::ModelFastFinished { fast, save, .. } => {
             use provider_session_machines::session_owner::ModelFastOutcome;
             let failure = match fast {
                 ModelFastOutcome::NotOffered => Some((
@@ -254,20 +300,25 @@ pub(crate) async fn apply(
                 ModelFastOutcome::ConfirmedOff => None,
             };
             if let Some((kind, message)) = failure {
+                let mut message = message.to_owned();
+                if let Some(warning) = save_failure_message(save) {
+                    message.push_str(". ");
+                    message.push_str(&warning);
+                }
                 return Err(ProviderSettingsFailure {
                     kind,
                     stage: Some(
                         collaboration_protocol::ConversationOperationFailureStage::Settlement,
                     ),
                     target: Some(request.target),
-                    message: message.to_owned(),
+                    message,
                     setting: Some(ProviderSettingName::Fast),
                     value: Some("off".to_owned()),
                     advertised: Vec::new(),
                 }
                 .into());
             }
-            RemoteEffect::Applied
+            (RemoteEffect::Applied, save)
         }
         SessionOwnerReply::SettingNotSent {
             refusal: SessionOwnerRefusal::SettingContextChanged,
@@ -286,7 +337,7 @@ pub(crate) async fn apply(
             &request.target,
             "setting change was not sent before the session controller restarted; send again",
         ).into()),
-        SessionOwnerReply::SettingNotSent { .. } => RemoteEffect::None,
+        SessionOwnerReply::SettingNotSent { .. } => (RemoteEffect::None, SettingSave::NothingToSave),
         _ => {
             return Err(failure(
                 ProviderSettingsFailureKind::Unavailable,
@@ -309,6 +360,19 @@ pub(crate) async fn apply(
             .into());
         }
         RemoteEffect::Applied => {}
+    }
+    if let Some(message) = save_failure_message(save) {
+        return Err(SettingControlFailure::AppliedNotSaved(Box::new(
+            ProviderSettingsFailure {
+                kind: ProviderSettingsFailureKind::Unavailable,
+                stage: Some(collaboration_protocol::ConversationOperationFailureStage::Settlement),
+                target: Some(request.target),
+                setting: Some(request.setting),
+                value: Some(request.value),
+                message,
+                advertised: Vec::new(),
+            },
+        )));
     }
     let snapshot = owner.snapshots().borrow().clone();
     if let Some(expected) = snapshot.projection.settings.as_ref()
@@ -433,7 +497,7 @@ async fn authorize_session_settings(
     let decision = authorize_running_session_setting(
         transport,
         supervisor.owner_human_id(),
-        supervisor.provider_kind_for(&target.endpoint),
+        supervisor.mode_policy(&target.endpoint),
         target,
         &record.created_by,
         &record.approver,
@@ -526,9 +590,25 @@ impl ExternalProviderSupervisor {
         .await
         .map(|_| ())
         .map_err(|error| match error {
+            SettingControlFailure::AppliedNotSaved(error) => CommandFailure::AppliedNotSaved {
+                message: error.message,
+            },
             SettingControlFailure::ContextChanged(_) => CommandFailure::SettingsContextChanged,
             SettingControlFailure::Unresolved(_) => CommandFailure::SettingsUnresolved,
             SettingControlFailure::Provider(error) => match error.kind {
+                collaboration_protocol::ProviderSettingsFailureKind::WrongActor
+                    if error.setting == Some(ProviderSettingName::Mode)
+                        && error.target.as_ref().is_some_and(|target| {
+                            matches!(
+                                self.mode_policy(&target.endpoint),
+                                collaboration_contracts::ModePolicy::Custom(_)
+                            )
+                        }) =>
+                {
+                    CommandFailure::ModeNotAllowed {
+                        message: error.message,
+                    }
+                }
                 collaboration_protocol::ProviderSettingsFailureKind::WrongActor => {
                     CommandFailure::UnauthorizedActor
                 }

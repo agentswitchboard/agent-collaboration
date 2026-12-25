@@ -20,19 +20,34 @@ use tokio::sync::Mutex;
 
 #[tokio::test]
 async fn managed_loading_owner_counts_with_or_without_a_saved_record() {
+    for custom in [false, true] {
+        check_managed_inventory(custom).await;
+    }
+}
+
+async fn check_managed_inventory(custom: bool) {
     let root = tempfile::tempdir().unwrap();
     let database_path = root.path().join("operations.sqlite");
     let store = Arc::new(Mutex::new(
         ProviderOperationStore::open(&database_path).await.unwrap(),
     ));
-    let mut inventory = managed_inventory(Some(store.clone()));
-    let record = provider_record(&inventory, 1, root.path());
+    let mut record = provider_record(&managed_inventory(Some(store.clone())), 1, root.path());
+    if custom {
+        record.target.endpoint.endpoint_id = "acp-my-agent-local".to_owned().try_into().unwrap();
+    }
     let target = record.target.clone();
     let binding = ProviderBindingIdentity {
         endpoint: target.endpoint.clone(),
         binding_id: ProviderBindingId::try_from("cursor-inventory-fixture".to_owned()).unwrap(),
         runtime: ProviderRuntimeIdentity {
-            provider: ProviderKind::Cursor,
+            provider: if custom {
+                collaboration_protocol::ProviderProgram::Custom {
+                    id: "my-agent".parse().unwrap(),
+                    name: "My agent".parse().unwrap(),
+                }
+            } else {
+                ProviderKind::Cursor.into()
+            },
             runtime_name: NonEmptyText::try_from("cursor".to_owned()).unwrap(),
             runtime_version: None,
         },
@@ -69,7 +84,13 @@ async fn managed_loading_owner_counts_with_or_without_a_saved_record() {
     .await
     .unwrap();
     let supervisor = Arc::new(supervisor);
-    inventory.supervisor = Some(supervisor.clone());
+    let inventory = super::ManagedProviderSessionInventory::new(
+        ROUTER.to_owned().try_into().unwrap(),
+        Some(store.clone()),
+        Some(supervisor.clone()),
+        std::slice::from_ref(&target.endpoint),
+    )
+    .unwrap();
     let session = session_id(SAVED);
     assert_eq!(inventory.lookup_session(&session).await, complete(0));
 

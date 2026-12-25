@@ -157,7 +157,7 @@ fn a_recorded_mode_write_alone_changes_the_snapshot_a_waiting_notice_reads() {
         &mut state,
         OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
             setting,
-            outcome: EffectOutcome::Applied,
+            save: SettingSave::Saved,
         }),
     );
 

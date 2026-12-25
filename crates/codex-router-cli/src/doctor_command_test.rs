@@ -594,3 +594,49 @@ async fn doctor_reports_permissions_settings_enrollment_and_running_host() {
         SettingsStatus::Invalid { .. }
     ));
 }
+
+#[test]
+fn doctor_includes_invalid_ids_and_disabled_custom_agents() {
+    let mut section = serde_json::to_value(ProviderConfigurationEntries::default()).unwrap();
+    section["custom"] = serde_json::json!({
+        "bad!":{"environment":{"VAR":"never-print-me"}},
+        "off":{"enabled":false,"name":"Off","executable":"agent","arguments":[]}
+    });
+    let entries = serde_json::from_value(section).unwrap();
+    let reports = inspect_providers(&entries, None, Path::new("/r"));
+    let bad = reports.iter().find(|item| item.provider == "bad!").unwrap();
+    assert!(bad.reason.as_deref().unwrap().contains("id"));
+    assert!(!format!("{reports:?}").contains("never-print-me"));
+    assert!(
+        reports
+            .iter()
+            .any(|item| item.provider == "off" && !item.enabled)
+    );
+}
+
+#[test]
+fn doctor_distinguishes_malformed_custom_entries_from_an_unreadable_provider_section() {
+    let root = tempfile::tempdir().unwrap();
+    let mut section = serde_json::to_value(ProviderConfigurationEntries::default()).unwrap();
+    section["custom"] = serde_json::json!("canary");
+    for (providers, reason) in [
+        (section, "custom must be an object"),
+        (
+            serde_json::json!({"version":99}),
+            "no custom agent can be read until the providers section is repaired",
+        ),
+    ] {
+        fs::write(
+            root.path().join("settings.jsonc"),
+            serde_json::json!({"providers":providers}).to_string(),
+        )
+        .unwrap();
+        let (report, entries) = inspect_settings(root.path());
+        let SettingsStatus::Invalid { message } = report.status else {
+            panic!("expected a settings diagnostic")
+        };
+        assert!(message.contains(reason), "{message}");
+        assert!(!message.contains("canary"));
+        assert!(entries.custom_startups(root.path()).is_empty());
+    }
+}

@@ -1,8 +1,8 @@
 //! Drain the session queue and settle writes in order.
 use super::{
-    Arc, CancellationToken, CancelledPromptIdentity, ConversationBindingIdentity, CustodyEnd,
-    LaneEntry, LaneRequest, LaneTermination, MarkStatus, MarkedInput, OperationId,
-    OwnerIncarnation, ProviderOperationEffect, ProviderOperationKind, ProviderOperationRecord,
+    CancellationToken, CancelledPromptIdentity, ConversationBindingIdentity, CustodyEnd, LaneEntry,
+    LaneRequest, LaneTermination, MarkStatus, MarkedInput, OperationId, OwnerIncarnation,
+    ProviderOperationEffect, ProviderOperationKind, ProviderOperationRecord,
     ProviderOperationStage, ProviderReconciliationState, QueuedAdmissionState, SessionStoreError,
     SessionStoreGuard, SessionStoreLaneTask, SessionStoreLaneWriter, SessionStoreSettlement,
     SessionStoreWrite, TaskTracker, UnknownRecovery,
@@ -16,7 +16,7 @@ impl SessionStoreLaneTask {
 
     pub async fn run_tracked(self, shutdown: CancellationToken, tasks: TaskTracker) {
         let _termination = self.termination;
-        let writer = Arc::new(self.writer);
+        let mut writer = self.writer;
         let mut closing = false;
         loop {
             if !closing && shutdown.is_cancelled() {
@@ -26,15 +26,21 @@ impl SessionStoreLaneTask {
             if let Some(entry) = writer.take_entry() {
                 // FIFO waits for the receipt. Stopping the runner cannot drop
                 // a write after its transaction has submitted COMMIT.
-                let writer = Arc::clone(&writer);
-                if let Err(error) = tasks
-                    .spawn(async move { writer.execute(entry).await })
+                writer = match tasks
+                    .spawn(async move {
+                        writer.execute(entry).await;
+                        writer
+                    })
                     .await
                 {
-                    tracing::error!(%error, "session store lane write task stopped");
-                    return;
-                }
+                    Ok(writer) => writer,
+                    Err(error) => {
+                        tracing::error!(%error, "session store lane write task stopped");
+                        return;
+                    }
+                };
             } else if closing {
+                // Replacement workers share this book. Only the Host waits for outstanding choices.
                 return;
             } else {
                 tokio::select! {
@@ -51,8 +57,9 @@ impl SessionStoreLaneWriter {
         self.lane.state().queue.pop_front()
     }
 
-    async fn execute(&self, entry: LaneEntry) {
+    async fn execute(&mut self, entry: LaneEntry) {
         let LaneEntry {
+            choice,
             owner,
             offered_at_ms,
             request,
@@ -60,6 +67,11 @@ impl SessionStoreLaneWriter {
             dispatch,
             reply,
         } = entry;
+        let book = &self.lane.inner.choices;
+        if choice.is_none() && book.has_pending(&self.target) {
+            let mut store = self.store.lock().await;
+            book.retry(store.as_mut(), &self.target, None, None).await;
+        }
         let operation = request.written_operation().cloned();
         #[cfg(any(test, feature = "test-support"))]
         let late_repair = matches!(
@@ -67,7 +79,7 @@ impl SessionStoreLaneWriter {
             LaneRequest::Write(SessionStoreWrite::ReconcileLateCancelledPrompt { .. })
         );
         let result = match request {
-            LaneRequest::Write(write) => self.write(owner, write, offered_at_ms).await,
+            LaneRequest::Write(write) => self.write(owner, write, offered_at_ms, choice).await,
             LaneRequest::FirstQueuedDispatch { marked, admission } => {
                 let result = self
                     .store
@@ -94,7 +106,12 @@ impl SessionStoreLaneWriter {
                 .await
                 .session_record(&self.target)
                 .await
-                .map(|setup| SessionStoreSettlement::Setup(setup.map(Box::new))),
+                .map(|setup| {
+                    SessionStoreSettlement::Setup(setup.map(|mut record| {
+                        book.overlay(&self.target, &mut record.resume, false);
+                        Box::new(record)
+                    }))
+                }),
             LaneRequest::Handover => {
                 let mut state = self.lane.state();
                 state.marks.retain(|_, mark| mark.owner != owner);
@@ -126,6 +143,7 @@ impl SessionStoreLaneWriter {
                             cancelled_input: None,
                         },
                         offered_at_ms,
+                        None,
                     )
                     .await
                 } else {
@@ -181,10 +199,11 @@ impl SessionStoreLaneWriter {
     }
 
     async fn write(
-        &self,
+        &mut self,
         owner: OwnerIncarnation,
         request: SessionStoreWrite,
         offered_at_ms: i64,
+        choice: Option<super::choices::ChoiceOffer>,
     ) -> Result<SessionStoreSettlement, SessionStoreError> {
         if let SessionStoreWrite::Terminal { operation, .. } = &request {
             let mut state = self.lane.state();
@@ -266,15 +285,23 @@ impl SessionStoreLaneWriter {
                 state.queued_admissions.remove(&operation);
                 Ok(SessionStoreSettlement::Operation(Box::new(row)))
             }
-            SessionStoreWrite::ActivatedSession { operation, record } => {
+            SessionStoreWrite::ActivatedSession {
+                operation,
+                mut record,
+            } => {
+                self.lane
+                    .inner
+                    .choices
+                    .overlay(&self.target, &mut record.resume, true);
                 store.settle_session_operation(&operation, &record).await?;
                 Ok(SessionStoreSettlement::Activated)
             }
-            SessionStoreWrite::SaveMode(requested) => {
-                store
-                    .record_session_mode(&self.target, &requested, offered_at_ms)
-                    .await?;
-                Ok(SessionStoreSettlement::ModeSaved)
+            SessionStoreWrite::SaveChoice(_) | SessionStoreWrite::SaveMode(_) => {
+                let offer = choice.ok_or(SessionStoreError::InvalidRecord)?;
+                let book = &self.lane.inner.choices;
+                book.retry(store.as_mut(), &self.target, Some(offer), None)
+                    .await;
+                book.receipt(&self.target, offer)
             }
         }
     }

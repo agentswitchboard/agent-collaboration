@@ -63,6 +63,8 @@ tempfile = { version = "3.27.0", optional = true }
 rustix.workspace = true
 
 [dev-dependencies]
+fleet-actor-identity.workspace = true
+fleet-machine-login = { workspace = true, features = ["test-support"] }
 collaboration-central-tokio = { path = ".", features = ["test-support"] }
 central-engine-model.workspace = true
 central-link-client = { path = "../central-link-client", version = "0.1.152" }

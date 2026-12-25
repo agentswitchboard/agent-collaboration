@@ -45,7 +45,12 @@ export function createArguments(
     ...(plan.cases.includes("hostAdmissionSmoke") ? { workRoots: [plan.workingDirectory] } : {}),
     access: "write-restricted",
     ...(plan.peer.kind === "provider" && plan.peer.selection.selectOnCreate
-      ? { model: plan.peer.selection.model }
+      ? {
+          model: plan.peer.selection.model,
+          ...(plan.peer.selection.effort === undefined
+            ? {}
+            : { effort: plan.peer.selection.effort }),
+        }
       : {}),
     createdBy: conversationActor(plan.actor),
     approver: conversationActor(plan.approver),

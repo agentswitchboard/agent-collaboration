@@ -124,6 +124,12 @@ pub trait SessionStoreGuard: Send {
         requested_mode: &'call str,
         updated_at_ms: i64,
     ) -> StoreFuture<'call, ()>;
+    fn record_session_choice<'call>(
+        &'call mut self,
+        target: &'call SessionRef,
+        choice: crate::ConfirmedSessionChoice,
+        updated_at_ms: i64,
+    ) -> StoreFuture<'call, ()>;
     fn session_record<'call>(
         &'call mut self,
         target: &'call SessionRef,

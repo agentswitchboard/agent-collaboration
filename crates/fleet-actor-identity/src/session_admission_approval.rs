@@ -73,6 +73,9 @@ where
         now: EngineTime,
     ) -> Result<Result<UsableAdmissionApproval, RegisterSessionRefusal>, StoreFailure> {
         let not_usable = || Ok(Err(RegisterSessionRefusal::AdmissionApprovalNotUsable {}));
+        let fleet_identity_protocol::AgentProgram::BuiltIn(harness) = &request.agent_program else {
+            return not_usable();
+        };
         let Some(approval) = self.repository.admission_approval(approval_id).await? else {
             return not_usable();
         };
@@ -97,7 +100,7 @@ where
                 &caller.machine_id,
                 &caller.enrollment_id,
                 &request.agent_session_id,
-                &request.agent_program,
+                harness,
             )
         {
             return not_usable();

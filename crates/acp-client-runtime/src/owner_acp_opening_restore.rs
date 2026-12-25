@@ -54,6 +54,8 @@ impl OwnerOpenings {
                     via,
                     setup,
                     requested_mode,
+                    requested_model,
+                    requested_effort,
                 },
             resources,
             offer,
@@ -148,11 +150,20 @@ impl OwnerOpenings {
                     accepted_mode_fallback,
                     fast_off,
                 } = session.restore_setting_plan(requested_mode.as_deref());
+                let application =
+                    || switchboard_harness_contracts::SettingApplication(uuid::Uuid::now_v7());
+                let selection = |value| (application(), SettingValueId(value));
+                let choices = switchboard_harness_contracts::RestoreChoices {
+                    model: requested_model.map(selection),
+                    effort: requested_effort.map(selection),
+                    fast_after_change: Some(application()),
+                };
                 let readback = RestoreLoadReadback {
                     catalogue: session.catalog().clone().into_record(),
                     router_auto_requested: requested_mode.as_deref()
                         == Some(crate::AUTO_PERMISSION_MODE),
                     mode,
+                    choices,
                     fast_on: fast_off,
                 };
                 let reported_fallback = accepted_mode_fallback.clone().map(SettingValueId);

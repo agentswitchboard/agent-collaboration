@@ -295,6 +295,12 @@
       "EffectiveProviderSettings": {
         "type": "object",
         "properties": {
+          "notRestored": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/ProviderSettingNotRestored"
+            }
+          },
           "requestedPolicy": {
             "$ref": "#/$defs/ProviderRequestedPolicy"
           },
@@ -379,6 +385,49 @@
           "requestedPolicy",
           "mappingStatus",
           "authentication"
+        ]
+      },
+      "ProviderSettingNotRestored": {
+        "type": "object",
+        "properties": {
+          "setting": {
+            "$ref": "#/$defs/ProviderSettingName"
+          },
+          "wanted": {
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/$defs/ProviderRestoreReason"
+          }
+        },
+        "additionalProperties": {
+          "not": {}
+        },
+        "required": [
+          "setting",
+          "wanted",
+          "reason"
+        ]
+      },
+      "ProviderSettingName": {
+        "type": "string",
+        "enum": [
+          "mode",
+          "model",
+          "effort",
+          "fast"
+        ]
+      },
+      "ProviderRestoreReason": {
+        "type": "string",
+        "enum": [
+          "notOffered",
+          "refused",
+          "reportedOther",
+          "unconfirmed",
+          "noAnswer",
+          "notInSafeModes",
+          "agentFellBack"
         ]
       },
       "ProviderRequestedPolicy": {

@@ -50,7 +50,9 @@ impl OpeningAdapter for AcpOpening {
             &ProviderSettingsCatalog::from_record(attempt.catalogue),
             attempt.setting.kind,
             attempt.value.0,
-            accepted_mode_fallback,
+            accepted_mode_fallback.filter(|_| {
+                attempt.setting.kind == provider_session_machines::ProviderSettingKind::Mode
+            }),
         )
         .map_err(restore_setting_refusal)
     }

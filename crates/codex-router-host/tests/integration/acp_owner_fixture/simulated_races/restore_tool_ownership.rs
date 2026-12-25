@@ -65,6 +65,7 @@ impl InteractionPort for CountApprovals {
         _turn: acp_client_runtime::FixtureCancellation,
         _agent: acp_client_runtime::FixtureCancellation,
     ) -> InteractionFuture<'_, session_event_model::QuestionResponse> {
+        self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { session_event_model::QuestionResponse::Cancelled })
     }
 
@@ -92,7 +93,9 @@ async fn a_shared_tool_callback_stays_ambiguous_after_one_session_retires() {
         agent_task,
         approvals.clone(),
         observations.clone(),
-        Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+        Arc::new(acp_client_runtime::test_behavior::WithQuestions(
+            acp_provider_adapters::CursorAcpBehavior,
+        )),
         restore_clock(),
     )
     .await
@@ -136,25 +139,28 @@ async fn a_shared_tool_callback_stays_ambiguous_after_one_session_retires() {
     let control = agent
         .request_callback(
             "unique-plan",
-            "cursor/create_plan",
+            "cursor/ask_question",
             json!({
-                "toolCallId": "unique-control", "name": "unique plan", "plan": "control"
+                "toolCallId": "unique-control", "questions":[{"id":"pick","prompt":"Choose","options":[{"id":"one","label":"One"}]}]
             }),
         )
         .await;
-    assert_eq!(control.get("result"), Some(&json!({"outcome":"cancelled"})));
+    assert_eq!(
+        control.get("result"),
+        Some(&json!({"outcome":{"outcome":"cancelled"}}))
+    );
     assert_eq!(approvals.0.load(Ordering::SeqCst), 1);
 
     client
         .close_session(first)
         .await
         .expect("retire A while B is running");
-    let late_plan = agent
+    let late_question = agent
         .request_callback(
             "shared-plan",
-            "cursor/create_plan",
+            "cursor/ask_question",
             json!({
-                "toolCallId": shared, "name": "ambiguous callback plan", "plan": "do not publish"
+                "toolCallId": shared, "questions":[{"id":"pick","prompt":"Choose","options":[{"id":"one","label":"One"}]}]
             }),
         )
         .await;
@@ -166,10 +172,10 @@ async fn a_shared_tool_callback_stays_ambiguous_after_one_session_retires() {
     input.await.expect("B completes its original input");
 
     assert_eq!(
-        late_plan.get("result"),
-        Some(&json!({"outcome":"cancelled"}))
+        late_question.get("result"),
+        Some(&json!({"outcome":{"outcome":"cancelled"}}))
     );
-    assert_eq!(late_todo.get("result"), Some(&json!({})));
+    assert_eq!(late_todo["error"]["code"], -32601);
     assert_eq!(
         approvals.0.load(Ordering::SeqCst),
         1,
@@ -227,7 +233,9 @@ async fn an_idle_resume_drops_the_expired_restores_tool_frames_before_input() {
     let observations = Arc::new(RestoreObservations::default());
     let (client, agent, session) = closed_session_with_sink(
         clock.clone(),
-        Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+        Arc::new(acp_client_runtime::test_behavior::WithQuestions(
+            acp_provider_adapters::CursorAcpBehavior,
+        )),
         observations.clone(),
     )
     .await;
@@ -283,7 +291,9 @@ async fn replay_after_a_resume_refreshes_the_tool_owner_through_its_next_turn() 
     let observations = Arc::new(RestoreObservations::default());
     let (client, agent, session) = closed_session_with_sink(
         clock,
-        Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+        Arc::new(acp_client_runtime::test_behavior::WithQuestions(
+            acp_provider_adapters::CursorAcpBehavior,
+        )),
         observations.clone(),
     )
     .await;

@@ -41,15 +41,10 @@ pub const fn classify_close(outcome: CloseOutcome) -> CloseSettlementEvidence {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Only reopened stores exercise the recovery classifier in production"
-    )
-)]
 pub(crate) enum RestoreCloseEvidence {
+    #[cfg(test)]
     RunStillPresent,
+    #[cfg(test)]
     ExactRunRetired,
     ReopenedStore,
 }
@@ -69,10 +64,16 @@ pub(crate) const fn classify_restore_uncertainty(
     local: RestoreCloseEvidence,
 ) -> RestoreUncertainty {
     match (row.kind, row.stage, local) {
+        #[cfg(test)]
         (
             ProviderOperationKind::ConversationClose,
             ProviderOperationStage::MayHaveDispatched | ProviderOperationStage::Terminal,
-            RestoreCloseEvidence::ExactRunRetired | RestoreCloseEvidence::ReopenedStore,
+            RestoreCloseEvidence::ExactRunRetired,
+        ) => RestoreUncertainty::EarlierCloseIncomplete,
+        (
+            ProviderOperationKind::ConversationClose,
+            ProviderOperationStage::MayHaveDispatched | ProviderOperationStage::Terminal,
+            RestoreCloseEvidence::ReopenedStore,
         ) => RestoreUncertainty::EarlierCloseIncomplete,
         (kind, ProviderOperationStage::Terminal, _) if kind.is_restore() => {
             RestoreUncertainty::EarlierRestoreRetired

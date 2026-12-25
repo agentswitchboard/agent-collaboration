@@ -22,6 +22,9 @@ pub(super) fn configured_provider_inputs(
     let configuration = load_or_create_provider_settings(router_root);
     match configuration {
         Ok(configuration) => {
+            if let Some(reason) = configuration.custom_error() {
+                tracing::warn!("{reason}");
+            }
             // The work roots sessions started in auto use (D1 R18), expanded
             // under this Host's home and system temp folder.
             let home = std::env::var_os("HOME")
@@ -52,9 +55,17 @@ pub(super) fn configured_provider_inputs(
                 }
                 startups.push(startup.with_work_roots(&work_roots));
             }
+            for (id, startup) in configuration.custom_startups(router_root) {
+                match startup {
+                    Ok(Some(startup)) => startups.push(startup.with_work_roots(&work_roots)),
+                    Ok(None) => {}
+                    Err(reason) => tracing::warn!(?id, %reason, "invalid custom agent id"),
+                }
+            }
             Ok((startups, configuration.harness_accounts_v2()))
         }
         Err(error) => {
+            tracing::warn!("no custom agent can be read until the providers section is repaired");
             let reason = error.to_string();
             let fix = format!(
                 "correct the \"providers\" section of {} and restart the Host",
@@ -68,7 +79,7 @@ pub(super) fn configured_provider_inputs(
             // only an explicit flag for this start says it was.
             if explicit_launches
                 .iter()
-                .any(|binding| binding.provider() == ProviderKind::Antigravity)
+                .any(|binding| binding.provider() == Some(ProviderKind::Antigravity))
             {
                 startups.push(unavailable(ProviderKind::Antigravity, reason, fix)?);
             }
@@ -85,7 +96,7 @@ fn opted_in_antigravity(
 ) -> Result<Option<ExternalProviderStartup>, HostCommandError> {
     let explicit = explicit_launches
         .iter()
-        .any(|binding| binding.provider() == ProviderKind::Antigravity);
+        .any(|binding| binding.provider() == Some(ProviderKind::Antigravity));
     match entry {
         Some(entry) => {
             configured_provider(ProviderKind::Antigravity, entry, explicit_launches).map(Some)
@@ -136,7 +147,7 @@ fn configured_provider(
 ) -> Result<ExternalProviderStartup, HostCommandError> {
     if let Some(explicit) = explicit_launches
         .iter()
-        .find(|binding| binding.provider() == provider)
+        .find(|binding| binding.provider() == Some(provider))
     {
         return Ok(ExternalProviderStartup::Launch(with_entry_cache_warm(
             explicit.clone(),
@@ -183,7 +194,10 @@ fn with_entry_cache_warm(
     binding: ExternalProviderLaunchBinding,
     entry: &ProviderConfigurationEntry,
 ) -> ExternalProviderLaunchBinding {
-    match binding.provider() {
+    let Some(kind) = binding.provider() else {
+        return binding;
+    };
+    match kind {
         ProviderKind::ClaudeCode => binding.with_cache_warm(entry.effective_cache_warm()),
         ProviderKind::Antigravity => {
             binding.with_cache_warm(entry.effective_antigravity_cache_warm())

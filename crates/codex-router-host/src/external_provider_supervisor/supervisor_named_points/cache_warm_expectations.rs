@@ -28,7 +28,7 @@ pub(super) fn identity() -> ProviderBindingIdentity {
             .try_into()
             .expect("binding"),
         runtime: ProviderRuntimeIdentity {
-            provider: ProviderKind::Antigravity,
+            provider: ProviderKind::Antigravity.into(),
             runtime_name: "mock-antigravity".to_owned().try_into().expect("runtime"),
             runtime_version: None,
         },

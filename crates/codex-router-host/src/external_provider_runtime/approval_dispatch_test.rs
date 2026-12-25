@@ -55,7 +55,9 @@ fn ready_script() -> AcpFixtureScript {
 async fn start_scripted_provider(script: AcpFixtureScript) -> ExternalProviderRuntime {
     let runtime = ExternalProviderRuntime::initialize(
         script.launch(),
-        Arc::new(acp_provider_adapters::StandardAcpBehavior),
+        Arc::new(acp_client_runtime::test_behavior::WithQuestions(
+            acp_provider_adapters::CursorAcpBehavior,
+        )),
         crate::external_provider_runtime::acp_scripted_fixture::manual_clock(),
     )
     .await
@@ -87,12 +89,6 @@ async fn exercise_managed_acp_callbacks(duplicate_in_flight: bool) {
             json!({"mode":"form","sessionId":"session-a","message":"Confirm",
                 "requestedSchema":{"type":"object","properties":{"answer":{"type":"string"}}}}),
             json!({"action":"cancel"}),
-        ),
-        (
-            "cursor/create_plan",
-            json!({"toolCallId":"interaction-tool","name":"Plan","overview":"Overview","plan":"# Plan",
-                "todos":[{"id":"one","content":"Step","status":"pending"}]}),
-            json!({"outcome":"cancelled"}),
         ),
     ] {
         let runtime = start_scripted_provider(interaction_script(
@@ -291,4 +287,19 @@ async fn managed_cursor_question_is_refused_and_cancelled_before_answer_model() 
         json!({"outcome":{"outcome":"cancelled"}}),
     )
     .await;
+}
+
+#[tokio::test]
+async fn retired_plan_is_not_offered_and_does_not_cancel_the_prompt() {
+    let script=ready_script().expect_request("first","session/prompt",json!({"sessionId":"session-a"}))
+    .send(json!({"jsonrpc":"2.0","id":"plan","method":"cursor/create_plan","params":{"sessionId":"session-a","toolCallId":"interaction-tool","name":"Plan","plan":"# Plan","todos":[]}}))
+    .expect_message(json!({"jsonrpc":"2.0","id":"plan","error":{"code":-32601}}))
+    .respond("first",json!({"stopReason":"end_turn"}));
+    let runtime = start_scripted_provider(script).await;
+    let reply = runtime
+        .prompt("session-a".into(), "request".into())
+        .await
+        .expect("completed prompt");
+    assert_eq!(reply.stop_reason, ProviderPromptStopReason::EndTurn);
+    runtime.shutdown().await;
 }

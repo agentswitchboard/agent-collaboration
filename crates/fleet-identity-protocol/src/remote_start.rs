@@ -34,6 +34,20 @@ pub enum HarnessKind {
     Cursor,
     Antigravity,
 }
+
+impl HarnessKind {
+    pub const ALL: [Self; 4] = [Self::Codex, Self::Claude, Self::Cursor, Self::Antigravity];
+
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude",
+            Self::Cursor => "Cursor",
+            Self::Antigravity => "Antigravity",
+        }
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RemoteLaunchPolicy {

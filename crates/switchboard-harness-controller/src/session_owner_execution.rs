@@ -22,8 +22,8 @@ use provider_session_machines::{
         DispatchAuthorization, DispatchResult, OwnerAddress, OwnerEffect, OwnerEvent, OwnerInput,
         PreparationStage, PublicationBatch, PublicationFact, RefusedWorkMove, ReplyAdmission,
         ReservedWorkReply, RestorePreparation, SessionOwnerReply, SessionWireRequest,
-        SessionWireResult, SettingOffer, SteerIdlePolicy, SteerOrigin, TakeBackRefusal,
-        TurnDispatchMark, TurnMembership, WorkOfferRefusal,
+        SessionWireResult, SettingOffer, SettingOrigin, SteerIdlePolicy, SteerOrigin,
+        TakeBackRefusal, TurnDispatchMark, TurnMembership, WorkOfferRefusal,
     },
     session_setting_machine::SettingValueId,
 };
@@ -149,7 +149,11 @@ impl SessionOwnerExecution {
             None
         };
         let setting_operation = match &work {
-            AuthorizedWork::Setting { setting, .. } => Some(setting.change.attempt.0),
+            AuthorizedWork::Setting {
+                setting,
+                origin: SettingOrigin::Caller,
+                ..
+            } => Some(setting.change.attempt.0),
             _ => None,
         };
         let offered = match work {
@@ -222,7 +226,9 @@ impl SessionOwnerExecution {
                 )
             }
             AuthorizedWork::Setting { setting, value, .. } => {
-                if !self.calls.settlement_requested(setting.change.attempt.0) {
+                if setting_operation
+                    .is_some_and(|operation| !self.calls.settlement_requested(operation))
+                {
                     return Ok(Some(definitely_unsent(authorization)));
                 }
                 match self.binding.offer_setting(
@@ -342,7 +348,7 @@ impl SessionOwnerPorts for SessionOwnerExecution {
             OwnerEffect::Wire(SessionWireRequest::Restore { run, via }) => {
                 self.restore(owner, run, via, completions)
             }
-            OwnerEffect::Wire(SessionWireRequest::RestoreMode {
+            OwnerEffect::Wire(SessionWireRequest::RestoreSelection {
                 run,
                 setting,
                 value,

@@ -48,6 +48,7 @@ impl ProviderConversationBackend for RecordingBackend {
             let target = request.target.clone();
             calls.lock().await.push(("providerInspect", json!(request)));
             Ok(ProviderSessionInspectResult {
+                not_restored: Vec::new(),
                 target,
                 state: collaboration_protocol::ProviderSessionState::Unloaded,
                 capabilities: session_event_model::CapabilityReport::default(),
@@ -156,6 +157,7 @@ fn settings_result(target: collaboration_protocol::SessionRef) -> ProviderSettin
     ProviderSettingsResult {
         target,
         effective_settings: collaboration_protocol::EffectiveProviderSettings {
+            not_restored: Vec::new(),
             requested_policy: collaboration_protocol::ProviderRequestedPolicy {
                 access: collaboration_protocol::RouterAccess::WorkspaceWrite,
             },
@@ -837,4 +839,25 @@ fn ensure(condition: bool, message: String) -> TestResult {
     } else {
         Err(message.into())
     }
+}
+
+#[tokio::test]
+async fn missing_custom_binding_gives_the_caller_a_doctor_command() -> TestResult {
+    let (fixture, backend) = initialized_fixture()?;
+    let mut target = session("missing-agent-session");
+    target["endpoint"]["endpointId"] = json!("acp-atlas-local");
+    let response=call(&fixture,"conversation/load",json!({
+        "operationId":operation_id(),"target":target,"workingDirectory":"/tmp/provider-work",
+        "requestedBy":actor("caller"),"approver":actor("approver"),"requestedPolicy":{"access":"workspace-write"}
+    })).await?;
+    ensure(
+        response["error"]["data"]["message"]
+            == "no custom agent with this id is running on this Mac; `codex-router doctor` lists the configured agents and why one is not running",
+        format!("missing custom endpoint: {response}"),
+    )?;
+    ensure(
+        backend.calls.lock().await.is_empty(),
+        "missing endpoint reached backend".to_owned(),
+    )?;
+    Ok(())
 }

@@ -98,7 +98,7 @@ pub fn mock_binding() -> ProviderBindingIdentity {
         binding_id: ProviderBindingId::try_from("fixture-cursor-binding".to_owned())
             .expect("binding"),
         runtime: ProviderRuntimeIdentity {
-            provider: ProviderKind::Cursor,
+            provider: ProviderKind::Cursor.into(),
             runtime_name: NonEmptyText::try_from("cursor".to_owned()).expect("runtime"),
             runtime_version: None,
         },

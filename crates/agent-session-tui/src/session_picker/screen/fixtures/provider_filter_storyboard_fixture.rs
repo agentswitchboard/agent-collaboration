@@ -312,7 +312,7 @@ fn provider_endpoint(
                 .map_err(std::io::Error::other)?,
             binding_generation: 1_u64.try_into().map_err(std::io::Error::other)?,
             runtime: ProviderRuntimeIdentity {
-                provider,
+                provider: provider.into(),
                 runtime_name: "storyboard-input"
                     .to_owned()
                     .try_into()

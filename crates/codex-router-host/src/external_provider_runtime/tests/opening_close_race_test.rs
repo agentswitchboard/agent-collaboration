@@ -315,6 +315,8 @@ async fn resume_cannot_offer_a_held_move_before_the_reader_is_installed() {
                 session,
                 via: RestoreVia::Resume,
                 requested_mode: None,
+                requested_model: None,
+                requested_effort: None,
             },
             Box::new(Reply(reply)),
             Arc::new(AcceptEvents),

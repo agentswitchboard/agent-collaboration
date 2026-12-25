@@ -3,7 +3,7 @@ use acp_client_runtime::{
 };
 use session_event_model::{PromptContent, ProviderSubmission, SkillSourceError, SkillView};
 
-/// Explicit direct-runtime control; configured Host providers use their own behavior.
+/// Standard ACP semantics shared by direct runtimes and configured custom agents.
 pub struct StandardAcpBehavior;
 
 impl ProviderBehavior for StandardAcpBehavior {

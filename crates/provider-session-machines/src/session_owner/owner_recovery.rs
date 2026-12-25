@@ -118,6 +118,8 @@ pub fn owner_input_proved_unsent(evidence: Option<&OwnerInputEvidence>) -> bool 
 #[must_use]
 pub fn retired_restore(attempt: RunAttempt<LoadAttempt>) -> RestoreResult {
     RestoreResult {
+        mode_reason: None,
+        not_restored: Default::default(),
         attempt,
         phase: RestorePhase::Attempted,
         disposition: RestoreDisposition::Retired {
@@ -147,7 +149,7 @@ pub fn failed_owner_non_input_reply(
                 Some(SessionOwnerReply::SettingFinished {
                     setting: *setting,
                     remote: RemoteEffect::Unknown,
-                    saved: false,
+                    save: super::SettingSave::NothingToSave,
                 })
             }
         }

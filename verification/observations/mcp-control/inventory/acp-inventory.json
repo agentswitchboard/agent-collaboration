@@ -611,20 +611,20 @@
       "kind": "extension",
       "direction": "agentToClient",
       "gate": null,
-      "disposition": "represented",
-      "tools": ["events_observe"],
+      "disposition": "unsupported",
+      "tools": [],
       "proof": null,
-      "note": "plan item."
+      "note": "Not offered (D83): answered with -32601."
     },
     {
       "name": "cursor/update_todos",
       "kind": "extension",
       "direction": "agentToClient",
       "gate": null,
-      "disposition": "represented",
-      "tools": ["events_observe"],
+      "disposition": "unsupported",
+      "tools": [],
       "proof": null,
-      "note": "plan item."
+      "note": "Not offered (D83): answered with -32601."
     },
     {
       "name": "cursor/ask_question",

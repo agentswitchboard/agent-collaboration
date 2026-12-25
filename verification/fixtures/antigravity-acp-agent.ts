@@ -68,6 +68,8 @@ function methodNotFound(agent: AcpExchange, request: Record<string, unknown>): v
 
 /** The running turn of one session: its outstanding prompt RPCs and tool. */
 interface RunningTurn {
+  original: string;
+  steering: string[];
   outstanding: Record<string, unknown>[];
   toolCallId: string;
 }
@@ -251,6 +253,7 @@ class AntigravityAgent {
       // A steer: the earlier RPC is answered at once while the tool runs on.
       const earlier = turn.outstanding.pop();
       turn.outstanding.push(request);
+      turn.steering.push(text ?? "");
       if (earlier !== undefined) this.agent.endTurn(earlier, "end_turn");
       return;
     }
@@ -264,7 +267,12 @@ class AntigravityAgent {
     this.promptedSessions.add(sessionId);
     this.tools += 1;
     const toolCallId = `call_fixture_${this.tools}`;
-    this.running.set(sessionId, { outstanding: [request], toolCallId });
+    this.running.set(sessionId, {
+      outstanding: [request],
+      toolCallId,
+      original: text ?? "",
+      steering: [],
+    });
     this.agent.update(
       {
         sessionUpdate: "tool_call",
@@ -294,7 +302,23 @@ class AntigravityAgent {
     if (last === undefined) return;
     if (stopReason !== "cancelled")
       this.agent.update(
-        { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done" } },
+        {
+          sessionUpdate: "agent_message_chunk",
+          content: {
+            type: "text",
+            text:
+              turn.steering.length === 0
+                ? "done"
+                : [
+                    "[original]",
+                    turn.original,
+                    "[/original]",
+                    "[steer]",
+                    ...turn.steering,
+                    "[/steer]",
+                  ].join("\n"),
+          },
+        },
         sessionId,
       );
     this.agent.endTurn(last, stopReason);

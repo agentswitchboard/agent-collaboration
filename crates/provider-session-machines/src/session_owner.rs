@@ -188,7 +188,7 @@ pub enum SessionWireResult {
         run: RunAttempt<LoadAttempt>,
         failure: RestoreFailure,
     },
-    RestoreMode {
+    RestoreSelection {
         run: RunAttempt<LoadAttempt>,
         setting: OwnerSetting,
         outcome: RestoreModeOutcome,
@@ -208,6 +208,30 @@ pub enum EffectOutcome {
     Unknown,
 }
 
+/// Durability of a setting, independent of the agent's answer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingSave {
+    Saved,
+    NothingToSave,
+    NotSaved(SettingSaveRefusal),
+    Unconfirmed(SettingSavePending),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingSaveRefusal {
+    MissingRecord,
+    DamagedRecord,
+    ChangedRecord,
+    OfferRefused,
+    EarlierOutcomeUnknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingSavePending {
+    Database,
+    AwaitingReceipt,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SessionStoreResult {
     Terminal {
@@ -215,6 +239,7 @@ pub enum SessionStoreResult {
         outcome: EffectOutcome,
     },
     RestoreSetup {
+        wanted: BTreeMap<ProviderSettingKind, SettingValueId>,
         run: RunAttempt<LoadAttempt>,
         outcome: EffectOutcome,
     },
@@ -252,7 +277,7 @@ pub enum SessionStoreResult {
     },
     ConfirmedSetting {
         setting: OwnerSetting,
-        outcome: EffectOutcome,
+        save: SettingSave,
     },
 }
 
@@ -275,6 +300,8 @@ pub(in crate::session_owner) enum RestoreWait {
     Setup,
     Wire,
     Mode,
+    Model,
+    Effort,
     FastOff,
     Preparation,
 }
@@ -327,7 +354,7 @@ pub enum SessionWireRequest {
         run: RunAttempt<LoadAttempt>,
         via: RestoreVia,
     },
-    RestoreMode {
+    RestoreSelection {
         run: RunAttempt<LoadAttempt>,
         setting: OwnerSetting,
         value: SettingValueId,
@@ -503,7 +530,7 @@ pub enum SessionOwnerReply {
     SettingFinished {
         setting: OwnerSetting,
         remote: RemoteEffect,
-        saved: bool,
+        save: SettingSave,
     },
     SettingKept {
         setting: OwnerSetting,
@@ -511,6 +538,7 @@ pub enum SessionOwnerReply {
     ModelFastFinished {
         setting: OwnerSetting,
         fast: ModelFastOutcome,
+        save: SettingSave,
     },
     SettingNotSent {
         setting: OwnerSetting,
@@ -628,6 +656,14 @@ pub(in crate::session_owner) enum PendingRestore {
         via: RestoreVia,
     },
     Mode {
+        run: RunAttempt<LoadAttempt>,
+        via: RestoreVia,
+    },
+    Model {
+        run: RunAttempt<LoadAttempt>,
+        via: RestoreVia,
+    },
+    Effort {
         run: RunAttempt<LoadAttempt>,
         via: RestoreVia,
     },

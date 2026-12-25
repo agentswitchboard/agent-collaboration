@@ -22,6 +22,9 @@ fn full_access_input(
     target: &FullAccessTargetRequest,
     note: Option<&String>,
 ) -> Result<FullAccessApprovalInput, String> {
+    if collaboration_protocol::CustomAgentId::from_endpoint_id(harness).is_some() {
+        return Err("one-time full-access approvals are not offered for custom agents".to_owned());
+    }
     let harness = InteractiveHarness::parse(harness).map_err(|refused| refused.to_string())?;
     let Some(provider) = harness.provider_kind() else {
         return Err(format!(

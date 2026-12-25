@@ -25,7 +25,7 @@ fn queued_restore_settings_use_the_existing_local_unsent_transition() {
         },
         kind: ProviderSettingKind::Fast,
     };
-    let expected_mode = OwnerEvent::Wire(SessionWireResult::RestoreMode {
+    let expected_mode = OwnerEvent::Wire(SessionWireResult::RestoreSelection {
         run,
         setting: mode,
         outcome: RestoreModeOutcome::Unconfirmed,

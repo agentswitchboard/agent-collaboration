@@ -49,6 +49,7 @@ name = "acp-provider-adapters"
 version = "0.1.255"
 dependencies = [
  "acp-client-runtime",
+ "approval-request-protocol",
  "chrono",
  "codex-router-test-support",
  "hex",
@@ -58,6 +59,7 @@ dependencies = [
  "serde_json",
  "session-event-model",
  "sqlx",
+ "switchboard-approval-ports",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -1462,6 +1464,7 @@ name = "codex-router-debug-hosts"
 version = "0.1.255"
 dependencies = [
  "acp-client-runtime",
+ "acp-provider-adapters",
  "axum",
  "central-link-protocol",
  "central-storage",
@@ -2026,10 +2029,12 @@ dependencies = [
  "collaboration-central-conformance",
  "collaboration-central-core",
  "collaboration-central-tokio",
+ "fleet-actor-identity",
  "fleet-contracts",
  "fleet-engine",
  "fleet-identity-protocol",
  "fleet-lent-transaction",
+ "fleet-machine-login",
  "fleet-mail",
  "fleet-rpc",
  "fleet-runtime",
@@ -3124,6 +3129,7 @@ version = "0.1.255"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "icu_properties",
  "jsonschema",
  "message-board",
  "schemars 1.2.2",

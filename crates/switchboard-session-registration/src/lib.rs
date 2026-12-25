@@ -179,6 +179,11 @@ pub struct AdmittedProviderStart {
 }
 
 impl AdmittedProviderStart {
+    #[must_use]
+    pub fn request(&self) -> &ConversationCreateRequest {
+        &self.request
+    }
+
     pub fn operation_id(&self) -> &collaboration_protocol::OperationId {
         &self.request.operation_id
     }

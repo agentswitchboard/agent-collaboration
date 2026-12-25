@@ -5,6 +5,9 @@ use acp_client_runtime::{
     CompactionTrigger, PreparedCompact, ProviderBehavior, ProviderCommand, ProviderCompactionHint,
     ProviderError, ProviderFacts, ProviderUpdate,
 };
+use serde::Deserialize;
+use serde_json::Value;
+use session_event_model::ProviderAuthStatus;
 use session_event_model::{
     PromptContent, ProviderSkill, ProviderSkillScope, ProviderSubmission, SkillInvocationName,
     SkillRowError, SkillRowErrorReason, SkillSourceError, SkillView,
@@ -27,6 +30,23 @@ impl ClaudeAcpBehavior {
 }
 
 impl ProviderBehavior for ClaudeAcpBehavior {
+    fn decode_connection_auth_status(
+        &self,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Option<session_event_model::ProviderAuthStatus> {
+        if method != "_auth/status_update" {
+            return None;
+        }
+        match decode_auth_notification(params.clone()) {
+            Ok(status) => Some(status),
+            Err(_) => {
+                tracing::warn!("malformed provider auth status update");
+                None
+            }
+        }
+    }
+
     fn initialization_authentication(
         &self,
     ) -> acp_client_runtime::ProviderInitializationAuthentication {
@@ -272,6 +292,50 @@ fn router_annotation(
         },
         Some(_) => Err(()),
     }
+}
+
+/// Decode the connection-scoped Claude notification at the back door. Extra
+/// account details are intentionally ignored and never enter the model.
+fn decode_auth_notification(value: Value) -> Result<ProviderAuthStatus, serde_json::Error> {
+    let notification: AuthStatusNotification = serde_json::from_value(value)?;
+    let status = match notification.auth_status.kind {
+        AuthStatusKind::None => ProviderAuthStatus::LoggedOut,
+        AuthStatusKind::Account => ProviderAuthStatus::Account {
+            label: notification.auth_status.label,
+        },
+        AuthStatusKind::ApiKey => ProviderAuthStatus::ApiKey {
+            label: notification.auth_status.label,
+        },
+        AuthStatusKind::Gateway => ProviderAuthStatus::Gateway {
+            label: notification.auth_status.label,
+        },
+        AuthStatusKind::External => ProviderAuthStatus::External {
+            label: notification.auth_status.label,
+        },
+    };
+    Ok(status)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthStatusNotification {
+    auth_status: AuthStatusFields,
+}
+
+#[derive(Deserialize)]
+struct AuthStatusFields {
+    kind: AuthStatusKind,
+    label: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AuthStatusKind {
+    None,
+    Account,
+    ApiKey,
+    Gateway,
+    External,
 }
 
 #[cfg(test)]

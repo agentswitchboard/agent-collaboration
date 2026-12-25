@@ -205,3 +205,16 @@ async fn every_command_keeps_the_typed_actor() {
         RecordedCommand::SetSetting(command) => command.actor == actor,
     }));
 }
+
+#[test]
+fn refused_mode_keeps_the_diagnostic_for_command_clients() {
+    let message = crate::unlisted_mode_refusal("trust");
+    let refusal = super::CommandFailure::ModeNotAllowed {
+        message: message.clone(),
+    };
+    assert_eq!(refusal.to_string(), message);
+    assert!(matches!(
+        refusal.classification().as_ref(),
+        super::CommandFailure::UnauthorizedActor
+    ));
+}

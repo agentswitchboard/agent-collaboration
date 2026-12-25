@@ -11,7 +11,8 @@
 //! steer is refused before anything is sent, so nothing runs in its place.
 //!
 //! "Injected" here means handed over: ACP v1 gives no reply that says a later
-//! prompt was merged into a running turn, and Antigravity sends none. The
+//! prompt was merged into a running turn. If the first reply is in flight,
+//! a peer may start a new turn before we observe that reply. The
 //! only signal is the earlier RPC settling with an ordinary stop reason while
 //! the later one is outstanding. A settle that is an error or `cancelled`
 //! hands nothing over, so it confirms no steer; each such steer then takes

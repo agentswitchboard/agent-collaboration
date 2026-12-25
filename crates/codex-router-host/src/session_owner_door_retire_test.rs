@@ -127,7 +127,7 @@ async fn check_retirement(route: usize, id: u32) {
         None,
         crate::session_owner_scripted_harness_test::harness_refusing_first_activation,
         fixture.clock.clone(),
-        store,
+        (store, Default::default()),
         hub.clone(),
         CancellationToken::new(),
         Default::default(),

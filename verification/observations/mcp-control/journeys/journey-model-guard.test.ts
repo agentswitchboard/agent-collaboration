@@ -1,14 +1,11 @@
 // Real case wiring and MCP reads against the existing stand-in; no real provider input.
 import assert from "node:assert/strict";
-import { decode } from "../../../exact-json.ts";
-import { z } from "zod";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
   startStandIn,
   STAND_IN_SERVICE,
-  STAND_IN_OWNER,
   type StandInOptions,
 } from "../test-support/journey-stand-in.ts";
 import { standInPlan } from "../test-support/journey-stand-in-plan.ts";
@@ -41,7 +38,6 @@ async function runModelCase(
   readonly createModel: unknown;
   readonly createModelPresent: boolean;
   readonly evidence: string;
-  readonly settingsRequests: readonly Readonly<Record<string, unknown>>[];
 }> {
   const standIn = await startStandIn(options);
   try {
@@ -69,9 +65,6 @@ async function runModelCase(
             {},
           "model",
         ),
-        settingsRequests: standIn.requests
-          .filter((request) => request.name === "conversation_settings_set")
-          .map((request) => request.arguments),
         evidence: readFileSync(join(plan.evidence, "exchanges.jsonl"), "utf8"),
       };
     } finally {
@@ -230,114 +223,42 @@ for (const [label, configOptions, reason] of [
   }
 }
 
-const exchangeSchema = z.looseObject({
-  step: z.string(),
-  tool: z.string().optional(),
-  arguments: z.record(z.string(), z.unknown()).optional(),
-  outcome: z.unknown().optional(),
-});
-
-test("restored Claude is reselected once after each settled restore, inspected afresh and then prompted", async () => {
-  const observed = await runModelCase({
-    modelAfterResume: "opus",
-    modelAfterLoad: "opus",
-    restoreSettingsGate: true,
-  });
+test("a restore that keeps the model qualifies with no caller setting call", async () => {
+  const observed = await runModelCase({});
   assert.equal(observed.result.verdict.kind, "qualified");
-  assert.equal(observed.settingsRequests.length, 2);
-  assert.equal(observed.calls.includes("conversation_settings_accept"), false);
-  const entries = observed.evidence
-    .trim()
-    .split("\n")
-    .map((line) => exchangeSchema.parse(decode(line)));
-  for (const tool of ["conversation_resume", "conversation_load"] as const) {
-    const restore = entries.findIndex((entry) => entry.tool === tool);
-    const set = entries.findIndex(
-      (entry, index) => index > restore && entry.tool === "conversation_settings_set",
-    );
-    assert.ok(set > restore);
-    const settlement = entries[set - 1];
-    assert.equal(settlement?.step, `reattach-${tool}-settlement`);
-    const retained = z
-      .looseObject({
-        value: z.looseObject({
-          output: z.looseObject({
-            kind: z.literal("available"),
-            settlement: z.looseObject({ kind: z.enum(["resumed", "loaded"]) }),
-          }),
-        }),
-      })
-      .parse(settlement?.outcome);
-    assert.equal(
-      retained.value.output.settlement.kind,
-      tool === "conversation_resume" ? "resumed" : "loaded",
-    );
-    const request = entries[set]?.arguments;
-    assert.deepEqual(request, {
-      target: observed.result.target,
-      actor: { humanId: STAND_IN_OWNER },
-      setting: "model",
-      value: "haiku",
-    });
-    assert.equal(entries[set + 1]?.tool, "provider_session_inspect");
-    assert.equal(entries[set + 1]?.step, `reattach-${tool}-model-inspect`);
-    const prompt = entries.findIndex(
-      (entry, index) => index > set && entry.tool === "conversation_prompt",
-    );
-    assert.ok(prompt > set);
-    assert.equal(
-      entries.slice(set + 1, prompt).some((entry) => entry.tool === "conversation_settings_set"),
-      false,
-    );
-    assert.equal(entries[prompt - 1]?.tool, "provider_session_inspect");
-  }
+  assert.equal(
+    observed.calls.some((name) => name.startsWith("conversation_settings_")),
+    false,
+  );
+  for (const tool of ["conversation_resume", "conversation_load"])
+    assert.ok(observed.evidence.includes(`"step":"reattach-${tool}-model-inspect"`));
 });
 
 for (const phase of ["resume", "load"] as const) {
   const drift: StandInOptions =
     phase === "resume" ? { modelAfterResume: "opus" } : { modelAfterLoad: "opus" };
   const priorPrompts = phase === "resume" ? 1 : 2;
-  test(`selectOnRestore false leaves the ${phase} default unchanged and sends no next prompt`, async () => {
-    const observed = await runModelCase(drift, { ...CLAUDE_SELECTION, selectOnRestore: false });
-    assert.equal(observed.result.verdict.kind, "failed");
-    assert.match(
-      observed.result.verdict.kind === "failed" ? observed.result.verdict.reason : "",
-      /current model opus differs/,
-    );
-    assert.equal(observed.settingsRequests.length, 0);
-    assert.equal(
-      observed.calls.filter((name) => name === "conversation_prompt").length,
-      priorPrompts,
-    );
-  });
-  for (const [label, options, reason] of [
-    ["provider rejected", { settingsSetOutcome: "providerRejected" }, /refused/],
-    ["ambiguous", { settingsSetOutcome: "outcomeUnknown" }, /refused/],
-    ["malformed success", { settingsSetOutcome: "malformed" }, /effectiveSettings/],
-    ["foreign target", { settingsSetOutcome: "foreignTarget" }, /another Session/],
-    ["inspect still opus", { settingsSetKeepsModel: true }, /current model opus differs/],
-  ] as const) {
-    test(`${phase} reselect stops with no prompt: ${label}`, async () => {
-      const observed = await runModelCase(
-        { ...drift, ...options, settingsSetPhase: phase },
-        CLAUDE_SELECTION,
-      );
+  for (const selectOnRestore of [true, false]) {
+    test(`a model lost on ${phase} fails the run and is never set back: selectOnRestore ${selectOnRestore}`, async () => {
+      const observed = await runModelCase(drift, { ...CLAUDE_SELECTION, selectOnRestore });
       assert.equal(observed.result.verdict.kind, "failed");
       assert.match(
         observed.result.verdict.kind === "failed" ? observed.result.verdict.reason : "",
-        reason,
+        /current model opus differs from declared model haiku/,
       );
-      const restore = observed.calls.lastIndexOf(
-        phase === "resume" ? "conversation_resume" : "conversation_load",
-      );
-      assert.ok(restore >= 0);
-      assert.equal(observed.calls.slice(restore + 1).includes("conversation_prompt"), false);
       assert.equal(
-        observed.calls.slice(restore + 1).filter((name) => name === "conversation_settings_set")
-          .length,
-        1,
+        observed.calls.some((name) => name.startsWith("conversation_settings_")),
+        false,
       );
-      assert.equal(observed.calls.includes("conversation_settings_accept"), false);
+      assert.equal(
+        observed.calls.filter((name) => name === "conversation_prompt").length,
+        priorPrompts,
+      );
+      // With the flag the restore itself is judged, before any later step reads the Session.
+      assert.equal(
+        observed.evidence.includes(`"step":"reattach-conversation_${phase}-model-inspect"`),
+        selectOnRestore,
+      );
     });
   }
 }

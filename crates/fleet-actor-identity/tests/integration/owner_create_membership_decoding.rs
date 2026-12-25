@@ -77,7 +77,7 @@ async fn a_damaged_owner_membership_fails_the_grant_registration_loudly() {
                 RegisterFleetSession {
                     agent_session_id: "owner-damaged".parse().unwrap(),
                     workspace_id: Some(workspace(WORKSPACE)),
-                    agent_program: HarnessKind::Claude,
+                    agent_program: HarnessKind::Claude.into(),
                     session_kind: SessionKind::Ordinary {},
                     creator: SessionCreator::CentralGrant {
                         grant,

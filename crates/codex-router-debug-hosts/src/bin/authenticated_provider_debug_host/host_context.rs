@@ -44,6 +44,10 @@ pub(super) struct HostContext {
     machine_id: workspace_ids::MachineId,
     organization_id: String,
     claude_provider: Option<ProviderCommand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    antigravity_provider: Option<ProviderCommand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    antigravity_profile_home: Option<PathBuf>,
     cursor_provider: Option<ProviderCommand>,
 }
 impl HostContext {
@@ -57,16 +61,19 @@ impl HostContext {
             workspace: run.join("agent-workspace"),
             session_bearer_token_path: InteractiveSessionTokenFiles::new(&root).path_for(PARENT),
             router_root: root,
-            proxy_root: options.proxy.as_ref().map(|proxy| proxy.root.clone()),
-            port: options.proxy.as_ref().map(|proxy| proxy.port),
+            proxy_root: options.proxy().map(|proxy| proxy.root.clone()),
+            port: options.proxy().map(|proxy| proxy.port),
             host_pid: std::process::id(),
             parent_session_id: PARENT.into(),
             parent_endpoint_id: format!("{}-local", options.harness()),
             workspace_id: SESSION_WORKSPACE.into(),
             machine_id: enrollment.machine_id.clone(),
             organization_id: signin_fixtures::ORGANIZATION.into(),
-            claude_provider: options.proxy.as_ref().map(|_| options.provider.clone()),
-            cursor_provider: options.proxy.is_none().then(|| options.provider.clone()),
+            claude_provider: options.proxy().map(|_| options.provider.clone()),
+            antigravity_profile_home: options.antigravity_home().map(Path::to_owned),
+            antigravity_provider: (options.harness() == "antigravity")
+                .then(|| options.provider.clone()),
+            cursor_provider: (options.harness() == "cursor").then(|| options.provider.clone()),
         }
     }
     pub fn publish(&self) -> HostResult<()> {
@@ -75,7 +82,7 @@ impl HostContext {
         Ok(())
     }
 }
-fn private_directory(path: &Path) -> HostResult<()> {
+pub(super) fn private_directory(path: &Path) -> HostResult<()> {
     let metadata = path.symlink_metadata()?;
     if !metadata.is_dir()
         || metadata.uid() != rustix::process::geteuid().as_raw()

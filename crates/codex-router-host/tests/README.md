@@ -1,5 +1,7 @@
 # Host tests
 
+The `joined_remote_create_stack::custom_acp_journey` integration case reads two configured agents from settings, uses the local Central and the signed-in session list, and restarts the Host over its saved state. The agent and the positive Cursor control in `joined_approval_stack` send the same question fixture. HTTP goes directly to the Host. The second agent drives the Rust stdio bridge through a test socket, so this case does not start the compiled CLI bridge command.
+
 The `acp_owner_fixture` integration modules run provider lifecycle, settings, permissions, replay, approval, node taps, and simulated races through the session controller and ACP client together. Host dev dependencies enable the observation hooks, including the picker and approval lifetime cases.
 
 Run the package with nextest:

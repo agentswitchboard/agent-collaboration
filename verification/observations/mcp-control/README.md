@@ -1,7 +1,8 @@
 # MCP control observations
 
-`run.ts` is the only entry: `node verification/observations/mcp-control/run.ts PLAN.json [--check]`.
+`run.ts` drives a Host that is already running: `node verification/observations/mcp-control/run.ts PLAN.json [--check]`.
 The recipe is `.agents/skills/verify-codex-router/references/mcp-control-journeys.md`.
+`route-a.ts` starts an isolated authenticated Host and runs one journey on it; `route-a-antigravity.ts` holds what is Antigravity's own, and `antigravity-launcher.ts` is the executable its Host runs in place of `agy`.
 
 | Folder          | Owns                                                                                    |
 | --------------- | --------------------------------------------------------------------------------------- |

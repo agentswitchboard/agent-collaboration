@@ -56,6 +56,7 @@ pub enum SessionStoreWrite {
         record: Box<ProviderSessionRecord>,
     },
     SaveMode(String),
+    SaveChoice(switchboard_session_store_contracts::ConfirmedSessionChoice),
 }
 
 #[derive(Debug)]
@@ -63,6 +64,7 @@ pub enum SessionStoreSettlement {
     Operation(Box<ProviderOperationRecord>),
     Setup(Option<Box<ProviderSessionRecord>>),
     ModeSaved,
+    ChoiceSaved,
     Activated,
     MarkNeverWritten,
     HandedOver,
@@ -143,6 +145,10 @@ pub struct SessionStoreLaneTask {
 
 struct LaneTermination(SessionStoreLane);
 
+#[path = "session_store_choices.rs"]
+mod choices;
+pub use choices::UnsavedChoiceBook;
+
 struct SessionStoreLaneWriter {
     lane: SessionStoreLane,
     target: SessionRef,
@@ -150,6 +156,7 @@ struct SessionStoreLaneWriter {
 }
 
 struct LaneQueue {
+    choices: UnsavedChoiceBook,
     state: Mutex<LaneState>,
     target: SessionRef,
     binding: Arc<std::sync::OnceLock<Arc<BindingUncertainty>>>,
@@ -217,6 +224,7 @@ impl LaneRequest {
             ) => Some(operation),
             Self::Write(
                 SessionStoreWrite::SaveMode(_)
+                | SessionStoreWrite::SaveChoice(_)
                 | SessionStoreWrite::ReconcileLateCancelledPrompt { .. },
             )
             | Self::ReadSetup
@@ -226,6 +234,7 @@ impl LaneRequest {
 }
 
 struct LaneEntry {
+    choice: Option<choices::ChoiceOffer>,
     owner: OwnerIncarnation,
     offered_at_ms: i64,
     request: LaneRequest,
@@ -242,7 +251,18 @@ impl SessionStoreLane {
         store: Arc<dyn SessionStore>,
         clock: Arc<dyn RuntimeClock>,
     ) -> (Self, SessionStoreLaneTask) {
-        Self::with_binding(owner, target, store, clock, Arc::default())
+        Self::with_choices(Default::default(), owner, target, store, clock)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_choices(
+        choices: UnsavedChoiceBook,
+        owner: OwnerIncarnation,
+        target: SessionRef,
+        store: Arc<dyn SessionStore>,
+        clock: Arc<dyn RuntimeClock>,
+    ) -> (Self, SessionStoreLaneTask) {
+        Self::with_binding(owner, target, store, clock, Arc::default(), choices)
     }
 
     pub(crate) fn with_binding(
@@ -251,9 +271,11 @@ impl SessionStoreLane {
         store: Arc<dyn SessionStore>,
         clock: Arc<dyn RuntimeClock>,
         binding: Arc<std::sync::OnceLock<Arc<BindingUncertainty>>>,
+        choices: UnsavedChoiceBook,
     ) -> (Self, SessionStoreLaneTask) {
         let lane = Self {
             inner: Arc::new(LaneQueue {
+                choices,
                 state: Mutex::new(LaneState {
                     owner,
                     closed: false,
@@ -278,6 +300,10 @@ impl SessionStoreLane {
             },
         };
         (lane, task)
+    }
+
+    pub(crate) fn session_id(&self) -> &collaboration_protocol::SessionId {
+        &self.inner.target.session_id
     }
 
     fn state(&self) -> MutexGuard<'_, LaneState> {
@@ -447,6 +473,10 @@ impl SessionStoreLane {
                 input: (**input).clone(),
             });
         }
+        entry.choice =
+            self.inner
+                .choices
+                .offer(&self.inner.target, &entry.request, entry.offered_at_ms);
         state.queue.push_back(entry);
         drop(outcomes);
         self.inner.ready.notify_one();
@@ -540,6 +570,7 @@ impl SessionStoreLane {
         let (reply, receiver) = oneshot::channel();
         (
             LaneEntry {
+                choice: None,
                 owner,
                 offered_at_ms,
                 request,

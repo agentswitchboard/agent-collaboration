@@ -459,7 +459,13 @@ impl CacheWarmFixture {
 
 impl ExternalProviderSupervisor {
     pub fn set_cache_warm_test_work_roots(&self, endpoint: &EndpointRef, roots: Vec<PathBuf>) {
-        self.set_work_roots(endpoint, ProviderWorkRoots { roots });
+        self.set_work_roots(
+            endpoint,
+            ProviderWorkRoots {
+                roots,
+                custom_safe_modes: None,
+            },
+        );
     }
 
     pub fn observe_cache_warm_test_owners(

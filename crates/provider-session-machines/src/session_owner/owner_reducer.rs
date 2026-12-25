@@ -16,6 +16,7 @@ mod input_effects;
 mod lifecycle_effects;
 mod provider_started_turn;
 mod queued_dispatch;
+mod restore_settings;
 pub(super) use provider_started_turn::PreviousPromptSettlement;
 mod publication_effects;
 mod publication_projection;
@@ -266,7 +267,7 @@ impl OwnerTransition {
             SessionWireResult::RestoreFailed { run, failure } => {
                 self.restore_failed_on_wire(run, failure)
             }
-            SessionWireResult::RestoreMode {
+            SessionWireResult::RestoreSelection {
                 run,
                 setting,
                 outcome,
@@ -282,9 +283,11 @@ impl OwnerTransition {
             SessionStoreResult::Terminal { write, outcome } => {
                 self.terminal_recorded(write, outcome)
             }
-            SessionStoreResult::RestoreSetup { run, outcome } => {
-                self.restore_setup_read(run, outcome)
-            }
+            SessionStoreResult::RestoreSetup {
+                run,
+                outcome,
+                wanted,
+            } => self.restore_setup_read(run, outcome, wanted),
             SessionStoreResult::Dispatch { input, outcome } => {
                 self.dispatch_marked(&input, outcome)
             }
@@ -309,8 +312,8 @@ impl OwnerTransition {
             SessionStoreResult::LateCancelledPromptReconciled { input, outcome } => {
                 self.late_cancelled_prompt_reconciled(&input, outcome)
             }
-            SessionStoreResult::ConfirmedSetting { setting, outcome } => {
-                self.setting_recorded(setting, outcome)
+            SessionStoreResult::ConfirmedSetting { setting, save } => {
+                self.setting_recorded(setting, save)
             }
         }
     }

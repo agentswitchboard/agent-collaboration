@@ -159,6 +159,7 @@ impl Ledger {
     }
 
     fn observe(state: &SessionState) -> Self {
+        use fleet_identity_protocol::AgentProgram;
         let registration = |session: &crate::RegisteredSession| {
             let secret = (0..=u8::MAX)
                 .find(|candidate| {
@@ -173,10 +174,11 @@ impl Ledger {
                 .unwrap();
             Registration {
                 id,
-                program: match session.launch.agent_program {
-                    HarnessKind::Codex => Program::Codex,
-                    HarnessKind::Claude => Program::Claude,
-                    HarnessKind::Cursor | HarnessKind::Antigravity => {
+                program: match &session.launch.agent_program {
+                    AgentProgram::BuiltIn(HarnessKind::Codex) => Program::Codex,
+                    AgentProgram::BuiltIn(HarnessKind::Claude) => Program::Claude,
+                    AgentProgram::BuiltIn(HarnessKind::Cursor | HarnessKind::Antigravity)
+                    | AgentProgram::Custom { .. } => {
                         panic!("histories launch only Codex and Claude")
                     }
                 },
@@ -206,7 +208,8 @@ impl Action {
                 sent.agent_program = match program {
                     Program::Codex => HarnessKind::Codex,
                     Program::Claude => HarnessKind::Claude,
-                };
+                }
+                .into();
                 SessionEvent::Register {
                     launch: sent,
                     mode: RegisterMode::CrashRecovery {},

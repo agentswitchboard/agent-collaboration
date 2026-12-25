@@ -16,17 +16,22 @@ pub(super) fn provider_startup_failure_reason(
 
 pub(super) fn unavailable_endpoint(
     service_id: &UuidIdentity,
-    provider: ProviderKind,
+    provider: &crate::LaunchProvider,
     reason: NonEmptyText,
     fix: NonEmptyText,
     clock: &dyn router_clock::RuntimeClock,
 ) -> io::Result<EndpointDescription> {
-    let profile = built_in_provider_profile(provider);
-    let (endpoint_id, label) = (provider.canonical_endpoint_id(), profile.label);
+    let (endpoint_id, label) = match provider {
+        crate::LaunchProvider::BuiltIn(kind) => (
+            kind.canonical_endpoint_id().to_owned(),
+            built_in_provider_profile(*kind).label,
+        ),
+        crate::LaunchProvider::Custom { id, name, .. } => (id.endpoint_id(), name.as_str()),
+    };
     Ok(EndpointDescription {
         endpoint: EndpointRef {
             service_id: service_id.clone(),
-            endpoint_id: EndpointId::try_from(endpoint_id.to_owned()).map_err(io::Error::other)?,
+            endpoint_id: EndpointId::try_from(endpoint_id).map_err(io::Error::other)?,
         },
         label: text(label)?,
         availability: EndpointAvailability::Unavailable {

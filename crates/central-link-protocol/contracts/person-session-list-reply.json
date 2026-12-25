@@ -1,0 +1,51 @@
+{
+  "correlationId": "019f0000-0000-7000-8000-00000000d203",
+  "kind": "centralCallReply",
+  "result": {
+    "kind": "answered",
+    "reply": {
+      "call": "listPersonSessions",
+      "envelope": {
+        "body": {
+          "next": null,
+          "sessions": [
+            {
+              "agentProgram": {
+                "custom": {
+                  "id": "my-agent",
+                  "name": "My agent"
+                }
+              },
+              "attachmentGeneration": 1,
+              "centralSessionId": "01890f2e-7b4c-7cc0-98c4-0000000000f2",
+              "readAddress": {
+                "machineId": "01890f2e-7b4c-7cc0-98c4-0000000000f5",
+                "sessionId": "custom-session"
+              },
+              "registeredAt": "2030-03-17T17:00:01.000Z",
+              "sessionState": "active",
+              "settledAt": null,
+              "title": "Custom session",
+              "workspaceId": "01890f2e-7b4c-7cc0-98c4-0000000000a1"
+            },
+            {
+              "agentProgram": "claude",
+              "attachmentGeneration": 1,
+              "centralSessionId": "01890f2e-7b4c-7cc0-98c4-0000000000f1",
+              "readAddress": {
+                "machineId": "01890f2e-7b4c-7cc0-98c4-0000000000f5",
+                "sessionId": "built-in-session"
+              },
+              "registeredAt": "2030-03-17T17:00:00.000Z",
+              "sessionState": "active",
+              "settledAt": null,
+              "title": null,
+              "workspaceId": "01890f2e-7b4c-7cc0-98c4-0000000000a1"
+            }
+          ]
+        },
+        "target": "019f0000-0000-7000-8000-00000000d201"
+      }
+    }
+  }
+}

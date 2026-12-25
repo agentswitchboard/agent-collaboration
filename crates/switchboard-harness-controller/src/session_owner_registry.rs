@@ -6,7 +6,7 @@ use crate::session_owner_task::{
     OwnerApprovalLifecycleEvent, SessionOwnerHandle, SessionOwnerTask,
 };
 use crate::session_store_lane::{
-    MarkedInput, SessionStoreLane, SessionStoreLaneTask, SessionStoreOfferError, StoreLaneHandover,
+    SessionStoreLane, SessionStoreLaneTask, SessionStoreOfferError, StoreLaneHandover,
 };
 use collaboration_protocol::{OperationId, SessionRef};
 use provider_session_machines::session_owner::{
@@ -57,20 +57,15 @@ pub struct FailedOwnerSettlement<Evidence = OwnerEvidence> {
     pub replacement: OwnerTaskLaunch,
     pub handover: StoreLaneHandover,
     pub slot_evidence: Evidence,
-    #[cfg_attr(
-        not(any(test, feature = "test-support")),
-        expect(
-            dead_code,
-            reason = "Recovery fixtures inspect the inputs carried by this settlement"
-        )
-    )]
+    #[cfg(any(test, feature = "test-support"))]
     pub inputs: Vec<FailedOwnerInput>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Eq, PartialEq)]
 pub enum FailedOwnerInput {
-    KnownUnsent(MarkedInput),
-    PotentiallyApplied(MarkedInput),
+    KnownUnsent(crate::session_store_lane::MarkedInput),
+    PotentiallyApplied(crate::session_store_lane::MarkedInput),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -101,6 +96,7 @@ struct RegistryEntries {
 }
 
 pub struct SessionOwnerRegistry {
+    choices: crate::session_store_lane::UnsavedChoiceBook,
     entries: Mutex<RegistryEntries>,
     binding: Arc<std::sync::OnceLock<Arc<BindingUncertainty>>>,
     approval_bindings: Arc<std::sync::OnceLock<Arc<dyn SessionApprovalHookPort>>>,
@@ -109,8 +105,18 @@ pub struct SessionOwnerRegistry {
 }
 
 impl SessionOwnerRegistry {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(store: Arc<dyn SessionStore>, clock: Arc<dyn RuntimeClock>) -> Self {
+        Self::with_choices(store, clock, Default::default())
+    }
+
+    pub(crate) fn with_choices(
+        store: Arc<dyn SessionStore>,
+        clock: Arc<dyn RuntimeClock>,
+        choices: crate::session_store_lane::UnsavedChoiceBook,
+    ) -> Self {
         Self {
+            choices,
             entries: Mutex::default(),
             binding: Arc::default(),
             approval_bindings: Arc::default(),
@@ -333,12 +339,15 @@ impl SessionOwnerRegistry {
         asked_inputs.extend(accepted_marks.iter().map(|marked| marked.input.clone()));
         let slot_evidence = give_up_owner(failed, &asked_inputs);
         let mut cleanups = Vec::new();
+        #[cfg(any(test, feature = "test-support"))]
         let mut inputs = Vec::new();
         for marked in accepted_marks {
             if owner_proved_unsent(slot_evidence.get(&marked.input)) {
                 cleanups.push(marked.clone());
+                #[cfg(any(test, feature = "test-support"))]
                 inputs.push(FailedOwnerInput::KnownUnsent(marked));
             } else {
+                #[cfg(any(test, feature = "test-support"))]
                 inputs.push(FailedOwnerInput::PotentiallyApplied(marked));
             }
         }
@@ -355,6 +364,7 @@ impl SessionOwnerRegistry {
             replacement,
             handover,
             slot_evidence,
+            #[cfg(any(test, feature = "test-support"))]
             inputs,
         })
     }
@@ -410,6 +420,7 @@ impl SessionOwnerRegistry {
             Arc::clone(&self.store),
             Arc::clone(&self.clock),
             Arc::clone(&self.binding),
+            self.choices.clone(),
         )
     }
 }

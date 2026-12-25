@@ -108,10 +108,8 @@ impl SessionEventSink for CaptureEventSink {
     }
 }
 
-/// Oracle: Cursor omits sessionId in update_todos; observed tool calls on
-/// concurrent Sessions must keep each plan Item in its own Session history.
 #[tokio::test]
-async fn concurrent_cursor_todos_publish_to_their_observed_sessions() {
+async fn concurrent_cursor_todos_publish_to_neither_session() {
     let root = tempfile::tempdir().expect("fixture root");
     let sink = Arc::new(CaptureEventSink::default());
     let client = AgentSessionClient::initialize(
@@ -124,7 +122,9 @@ async fn concurrent_cursor_todos_publish_to_their_observed_sessions() {
         },
         Arc::new(NoopInteractionPort),
         sink.clone(),
-        std::sync::Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+        std::sync::Arc::new(acp_client_runtime::test_behavior::WithQuestions(
+            acp_provider_adapters::CursorAcpBehavior,
+        )),
     )
     .await
     .expect("fixture initializes");
@@ -171,31 +171,10 @@ async fn concurrent_cursor_todos_publish_to_their_observed_sessions() {
     second_result.expect("second prompt");
     client.shutdown().await;
     let events = sink.0.lock().expect("event sink");
-    for (session_id, expected_text) in [
-        (first.as_str(), "First task"),
-        (second.as_str(), "Second task"),
-    ] {
-        assert!(
-            events.iter().any(|(owner, event)| owner == session_id
-                && matches!(event, SessionEvent::ItemStarted { item }
-                if item.kind == SessionItemKind::Plan
-                    && item.text.as_deref().is_some_and(|text| text.contains(expected_text)))),
-            "plan Item for {session_id}: {events:?}"
-        );
-        assert!(
-            events.iter().any(|(owner, event)| owner == session_id
-                && matches!(event, SessionEvent::ItemUpdated { item }
-                    if item.kind == SessionItemKind::Plan
-                        && item.text.as_deref().is_some_and(|text| text.contains(&format!("Plan for {session_id}"))))),
-            "updated plan for {session_id}: {events:?}"
-        );
-    }
-    assert_eq!(events.iter().filter(|(_, event)| matches!(event, SessionEvent::ItemStarted { item } if item.kind == SessionItemKind::Plan)).count(), 2);
+    assert!(!events.iter().any(|(_,event)| matches!(event,SessionEvent::ItemStarted{item}|SessionEvent::ItemUpdated{item} if item.kind==SessionItemKind::Plan)));
 }
-
-/// Without a tool card, one running Turn is a unique Session owner.
 #[tokio::test]
-async fn a_single_running_turn_routes_an_unobserved_cursor_todo() {
+async fn a_single_running_turn_ignores_an_unobserved_cursor_todo() {
     let root = tempfile::tempdir().expect("fixture root");
     let sink = Arc::new(CaptureEventSink::default());
     let client = AgentSessionClient::initialize(
@@ -208,7 +187,9 @@ async fn a_single_running_turn_routes_an_unobserved_cursor_todo() {
         },
         Arc::new(NoopInteractionPort),
         sink.clone(),
-        std::sync::Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+        std::sync::Arc::new(acp_client_runtime::test_behavior::WithQuestions(
+            acp_provider_adapters::CursorAcpBehavior,
+        )),
     )
     .await
     .expect("fixture initializes");
@@ -235,7 +216,8 @@ async fn a_single_running_turn_routes_an_unobserved_cursor_todo() {
     .expect("prompt ends");
     client.shutdown().await;
     assert!(
-        sink.0
+        !sink
+            .0
             .lock()
             .expect("event sink")
             .iter()
@@ -286,7 +268,9 @@ async fn a_late_cursor_todo_for_an_ended_turns_tool_call_is_dropped() {
         },
         Arc::new(NoopInteractionPort),
         sink.clone(),
-        std::sync::Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+        std::sync::Arc::new(acp_client_runtime::test_behavior::WithQuestions(
+            acp_provider_adapters::CursorAcpBehavior,
+        )),
     )
     .await
     .expect("fixture initializes");

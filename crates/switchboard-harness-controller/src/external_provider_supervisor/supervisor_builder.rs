@@ -42,6 +42,9 @@ impl ExternalProviderSupervisor {
         work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
     ) {
         if let Some(entry) = self.inner.endpoints.get(endpoint) {
+            if let Some(modes) = &work_roots.custom_safe_modes {
+                let _ = entry.custom_safe_modes.set(Arc::clone(modes));
+            }
             entry.install_attachment(|hooks| hooks.work_roots = work_roots);
         }
     }
@@ -59,15 +62,30 @@ impl ExternalProviderSupervisor {
         }
     }
 
-    /// The provider a binding runs, for checks made before anything reaches it.
-    pub(crate) fn provider_kind_for(
-        &self,
-        endpoint: &EndpointRef,
-    ) -> Option<collaboration_protocol::ProviderKind> {
-        self.inner
+    pub fn custom_endpoints(&self) -> Vec<EndpointRef> {
+        let mut endpoints: Vec<_> = self
+            .inner
             .endpoints
-            .get(endpoint)
-            .map(|entry| entry.identity.runtime.provider)
+            .iter()
+            .filter(|(_, entry)| entry.identity.runtime.provider.built_in().is_none())
+            .map(|(endpoint, _)| endpoint.clone())
+            .collect();
+        endpoints.sort_by_key(|endpoint| String::from(endpoint.endpoint_id.clone()));
+        endpoints
+    }
+
+    pub fn mode_policy(&self, endpoint: &EndpointRef) -> collaboration_contracts::ModePolicy<'_> {
+        use collaboration_contracts::ModePolicy;
+        let Some(entry) = self.inner.endpoints.get(endpoint) else {
+            return ModePolicy::Unknown;
+        };
+        match entry.identity.runtime.provider.built_in() {
+            Some(kind) => ModePolicy::BuiltIn(kind),
+            None => entry
+                .custom_safe_modes
+                .get()
+                .map_or(ModePolicy::Unknown, |allowed| ModePolicy::Custom(allowed)),
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -262,6 +280,14 @@ impl ExternalProviderSupervisor {
                 .map(|entry| entry.finish_saves(stop_now)),
         )
         .await;
+        self.inner
+            .choices
+            .finish_saves(
+                self.inner.store.as_ref(),
+                self.inner.clock.as_ref(),
+                stop_now,
+            )
+            .await;
         let drain_deadline = self
             .inner
             .clock
@@ -384,6 +410,7 @@ impl ExternalProviderSupervisorBuilder {
         };
         let uncertainty = UncertaintyCells::default();
         let settings_catalogs = Arc::new(Mutex::new(HashMap::new()));
+        let choices = crate::session_store_lane::UnsavedChoiceBook::default();
         for mut binding in bindings {
             let endpoint = binding.identity.endpoint.clone();
             if endpoints.contains_key(&endpoint) && binding.boot.is_none() {
@@ -458,7 +485,7 @@ impl ExternalProviderSupervisorBuilder {
             let runtime = super::account_doors::compose_door(
                 binding,
                 &clock,
-                &store,
+                (&store, &choices),
                 &owner_hub,
                 &mcp_tokens,
                 sequence.clone(),
@@ -478,6 +505,7 @@ impl ExternalProviderSupervisorBuilder {
         }
         let supervisor = ExternalProviderSupervisor {
             inner: Arc::new(SupervisorInner {
+                choices,
                 endpoints,
                 store,
                 clock,

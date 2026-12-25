@@ -134,7 +134,7 @@ fn validate_harness(
     launch: &ProviderRegistrationLaunch,
     endpoint: &ManagedEndpoint,
 ) -> Result<(), ProviderOperationStoreError> {
-    if launch.agent_program == endpoint.expected_harness() {
+    if endpoint.matches_harness(&launch.agent_program) {
         Ok(())
     } else {
         Err(ProviderOperationStoreError::InvalidRecord)

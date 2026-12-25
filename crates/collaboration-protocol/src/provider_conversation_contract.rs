@@ -42,8 +42,35 @@ impl ProviderKind {
 
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum ProviderProgram {
+    Custom {
+        id: crate::CustomAgentId,
+        name: crate::CustomAgentName,
+    },
+    #[serde(untagged)]
+    BuiltIn(ProviderKind),
+}
+
+impl From<ProviderKind> for ProviderProgram {
+    fn from(kind: ProviderKind) -> Self {
+        Self::BuiltIn(kind)
+    }
+}
+
+impl ProviderProgram {
+    #[must_use]
+    pub fn built_in(&self) -> Option<ProviderKind> {
+        match self {
+            Self::BuiltIn(kind) => Some(*kind),
+            Self::Custom { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderRuntimeIdentity {
-    pub provider: ProviderKind,
+    pub provider: ProviderProgram,
     pub runtime_name: NonEmptyText,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime_version: Option<NonEmptyText>,
@@ -321,6 +348,8 @@ pub enum ProviderPermissionOutcome {
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EffectiveProviderSettings {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_restored: Vec<crate::ProviderSettingNotRestored>,
     pub requested_policy: ProviderRequestedPolicy,
     pub mapping_status: ProviderSettingsMappingStatus,
     pub authentication: ProviderAuthenticationState,
@@ -386,6 +415,7 @@ impl CodexPermissionModeReport {
     #[must_use]
     pub fn effective_settings(&self) -> EffectiveProviderSettings {
         EffectiveProviderSettings {
+            not_restored: Vec::new(),
             requested_policy: ProviderRequestedPolicy {
                 access: self.access,
             },

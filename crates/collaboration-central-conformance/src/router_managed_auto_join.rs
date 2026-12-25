@@ -101,7 +101,7 @@ pub async fn check_auto_join(
             "auto".into(),
             RemoteSessionAccess::WorkspaceWrite,
         )?,
-        agent_program: HarnessKind::Claude,
+        agent_program: HarnessKind::Claude.into(),
         authority: StartAuthority::RouterOperator {},
         workspace_id: SESSION_WORKSPACE.parse()?,
     };

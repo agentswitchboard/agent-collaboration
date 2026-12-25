@@ -411,11 +411,12 @@ async fn a_refused_explicit_mode_change_leaves_the_recorded_mode() -> TestResult
     Ok(())
 }
 
-/// An unoffered auto leaves the named record untouched. The same session
-/// accepts input, then a confirmed change survives reopening the store.
+/// An unoffered auto reaches no wire, and the caller hears success. So it is
+/// the saved choice, or the next load would silently bring the old mode back.
+/// The same session accepts input, then a confirmed change replaces it.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_no_wire_mode_change_keeps_the_saved_mode_and_allows_input() -> TestResult {
+async fn a_kept_auto_is_saved_without_a_wire_change_and_allows_input() -> TestResult {
     let fixture = ModeFixture::start(
         "claude",
         &[
@@ -479,7 +480,7 @@ async fn a_no_wire_mode_change_keeps_the_saved_mode_and_allows_input() -> TestRe
     ));
     ensure_eq!(agent["prompts"], json!([target.session_id]));
     let after_confirmed = fixture.recorded_mode(&target).await?;
-    ensure_eq!(before_confirmed.as_deref(), Some("acceptEdits"));
+    ensure_eq!(before_confirmed.as_deref(), Some("auto"));
     ensure_eq!(mode_sets_before_confirmed, ["acceptEdits"]);
     repaired.map_err(|error| format!("advertised repair failed: {error}"))?;
     ensure_eq!(after_confirmed.as_deref(), Some("plan"));
@@ -616,7 +617,13 @@ async fn a_restore_waits_for_an_applied_mode_change_still_being_recorded() -> Te
         .backend
         .pause_explicit_mode_record_of(&target, "plan");
 
-    let change_a = fixture.set_mode(&target, "plan");
+    let change_a = fixture.backend.settings_set(ProviderSettingsSetRequest {
+        target: target.clone(),
+        actor: fixture.creator.clone().into(),
+        setting: ProviderSettingName::Mode,
+        full_access_approval_id: None,
+        value: "plan".into(),
+    });
     tokio::pin!(change_a);
     tokio::select! {
         biased;
@@ -641,9 +648,23 @@ async fn a_restore_waits_for_an_applied_mode_change_still_being_recorded() -> Te
     let live = fixture.live_mode(&target).await?;
     fixture.backend.shutdown().await.map_err(str::to_owned)?;
 
-    if let Err(error) = ended_a {
-        return Err(format!("the agent applied A: {error}").into());
-    }
+    let Err(failure) = ended_a else {
+        return Err("retirement cannot confirm the pending mode save".into());
+    };
+    ensure_eq!(
+        failure.kind,
+        collaboration_protocol::ProviderSettingsFailureKind::Unavailable
+    );
+    ensure_eq!(
+        failure.stage,
+        Some(collaboration_protocol::ConversationOperationFailureStage::Settlement)
+    );
+    ensure_eq!(failure.setting, Some(ProviderSettingName::Mode));
+    ensure_eq!(failure.value.as_deref(), Some("plan"));
+    ensure_eq!(
+        failure.message,
+        "the agent applied the setting, and the save is not finished yet. The Router goes on with it. You do not need to repeat it. If the Router is killed before that, the earlier value returns at the next load"
+    );
     ensure!(matches!(
         reloaded,
         ConversationOperationWaitOutput::Available { .. }

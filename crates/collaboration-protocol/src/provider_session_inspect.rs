@@ -18,9 +18,31 @@ pub enum ProviderHistoryAvailability {
     HistoryUnavailable,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderRestoreReason {
+    NotOffered,
+    Refused,
+    ReportedOther,
+    Unconfirmed,
+    NoAnswer,
+    NotInSafeModes,
+    AgentFellBack,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderSettingNotRestored {
+    pub setting: ProviderSettingName,
+    pub wanted: String,
+    pub reason: ProviderRestoreReason,
+}
+
 #[derive(Clone, Debug, JsonSchema, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderSessionInspectResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_restored: Vec<ProviderSettingNotRestored>,
     pub target: SessionRef,
     pub state: ProviderSessionState,
     pub capabilities: CapabilityReport,

@@ -1,4 +1,6 @@
 //! Isolated Route A launcher. Only the Claude proxy uses an existing debug root.
+#[path = "authenticated_provider_debug_host/antigravity_enrollment.rs"]
+mod antigravity_enrollment;
 #[path = "authenticated_provider_debug_host/fixture_keychain.rs"]
 mod fixture_keychain;
 #[path = "authenticated_provider_debug_host/host_context.rs"]
@@ -36,7 +38,13 @@ fn launch_provider(
     options: &LaunchOptions,
 ) -> HostResult<(ExternalProviderLaunchBinding, Option<Child>)> {
     let command = &options.provider;
-    let Some(proxy) = &options.proxy else {
+    let Some(proxy) = options.proxy() else {
+        if options.antigravity_home().is_some() {
+            let mut binding =
+                ExternalProviderLaunchBinding::antigravity(command.executable.clone(), Vec::new())?;
+            binding.antigravity_root = Some(options.router_root());
+            return Ok((binding, None));
+        }
         return Ok((
             ExternalProviderLaunchBinding::cursor(
                 command.executable.clone(),
@@ -156,13 +164,13 @@ async fn serve(options: LaunchOptions) -> HostResult<()> {
         LaunchMode::Resume => Some(host_context::read_enrollment(&options)?),
         LaunchMode::Fresh => None,
     };
+    antigravity_enrollment::prepare_profile(&options, clock.as_ref()).await?;
     instance
         .clear_stale_endpoint_sockets(&options.run.join("agent-communication"))
         .await?;
     // Keep the existing proxy database exclusive without creating or rewriting shared files.
     let _proxy_lock = options
-        .proxy
-        .as_ref()
+        .proxy()
         .map(|proxy| -> HostResult<_> {
             let lock = host_context::private_file(&proxy.root.join("host.lock"))?;
             lock.try_lock()?;

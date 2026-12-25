@@ -104,30 +104,38 @@ async fn permission_question_and_optional_form_roundtrip_over_real_central_ws_li
     );
     JoinedApprovalStack::wait_approval_received_by_holder(&mut person, &perm_id).await;
 
-    // 2. Cursor question -> real Central -> person decides -> DeliverEnding over real WS -> agent receives exact JSON!
+    // Central holds the question's write lock until release. The next person read follows it.
+    let central = stack
+        .central
+        .host
+        .central(&stack.central.organization_id)
+        .await
+        .unwrap();
+    let mut question_commit = central
+        .runtime()
+        .statement_host()
+        .hold_before_approval_commit();
     stack
         .agent
-        .send(json!({
-            "jsonrpc": "2.0",
-            "id": 1002,
-            "method": "cursor/ask_question",
-            "params": {
-                "toolCallId": "tool-e2e-1",
-                "title": "Pick target",
-                "questions": [{
-                    "id": "q-env",
-                    "prompt": "Environment?",
-                    "options": [
-                        {"id": "opt-a", "label": "Alpha"},
-                        {"id": "opt-b", "label": "Beta"}
-                    ],
-                    "allowMultiple": false
-                }]
-            }
-        }))
+        .send(
+            serde_json::from_str(include_str!("../support/custom-acp-question.json"))
+                .expect("shared Cursor question"),
+        )
         .await;
-    let waiting = JoinedApprovalStack::wait_pending_approvals(&mut person, 1).await;
-    let q_id = waiting[0].request_id.clone();
+    router_clock::timeout(
+        stack.clock.as_ref(),
+        std::time::Duration::from_secs(30),
+        question_commit.until_held(),
+    )
+    .await
+    .expect("Cursor question reached Central");
+    question_commit.release();
+    let ApprovalListReply::Page { items, .. } = person
+        .list_approvals(ApprovalListFilter::Waiting)
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 1);
+    let q_id = items.first().unwrap().request_id().clone();
     let op_2: RequestId = "019f0000-0000-7000-8000-00000000e202".parse().unwrap();
     let outcome = person
         .decide_approval(

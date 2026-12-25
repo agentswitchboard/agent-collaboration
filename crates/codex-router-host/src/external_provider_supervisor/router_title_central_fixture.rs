@@ -267,7 +267,7 @@ impl TitleCentral {
                 RegisterFleetSession {
                     agent_session_id: agent_session.parse().unwrap(),
                     workspace_id: Some(attachment.workspace_id.clone()),
-                    agent_program: HarnessKind::Claude,
+                    agent_program: HarnessKind::Claude.into(),
                     session_kind: SessionKind::Ordinary {},
                     creator: SessionCreator::RouterOperator {},
                     mode: RegisterMode::Initial {},

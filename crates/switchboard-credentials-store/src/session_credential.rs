@@ -27,6 +27,7 @@ pub enum StoredCredentialHarness {
     Claude,
     Cursor,
     Antigravity,
+    Custom,
 }
 
 impl StoredCredentialHarness {
@@ -37,6 +38,7 @@ impl StoredCredentialHarness {
             Self::Claude => "claude",
             Self::Cursor => "cursor",
             Self::Antigravity => "antigravity",
+            Self::Custom => "custom",
         }
     }
 
@@ -46,6 +48,7 @@ impl StoredCredentialHarness {
             "claude" => Ok(Self::Claude),
             "cursor" => Ok(Self::Cursor),
             "antigravity" => Ok(Self::Antigravity),
+            "custom" => Ok(Self::Custom),
             _ => Err(SessionCredentialStoreError::InvalidRecord),
         }
     }

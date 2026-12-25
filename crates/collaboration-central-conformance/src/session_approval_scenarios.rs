@@ -136,7 +136,7 @@ fn admitted_register(chat: &str, approval: &SessionApprovalId) -> Result<Registe
     Ok(RegisterFleetSession {
         agent_session_id: chat.parse()?,
         workspace_id: Some(SESSION_WORKSPACE.parse()?),
-        agent_program: HarnessKind::Codex,
+        agent_program: HarnessKind::Codex.into(),
         session_kind: SessionKind::Ordinary {},
         creator: SessionCreator::SessionAdmissionApproval {
             approval_id: approval.clone(),

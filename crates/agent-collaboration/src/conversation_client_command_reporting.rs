@@ -421,6 +421,17 @@ pub(super) fn emit_operation_outcome(
     {
         writeln!(io::stderr(), "{follow_up}")?;
     }
+    if !json_output
+        && let ConversationOperationResult::Completed { settlement, .. } = outcome
+        && let collaboration_client::ConversationSettlementDetail::ProviderLoad {
+            output: collaboration_client::ProviderLoadOutput::Available { effective_settings },
+        } = &settlement.detail
+    {
+        crate::provider_conversation_commands::write_restore_warnings(
+            io::stderr(),
+            &effective_settings.not_restored,
+        )?;
+    }
     let encoded = if json_output {
         serde_json::to_string(outcome)
     } else {

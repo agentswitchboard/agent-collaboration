@@ -138,6 +138,8 @@ pub enum CommandFailure {
     NoActiveTurn,
     #[error("expected active turn id `{expected}` but found `{actual}`")]
     SteerTurnMismatch { expected: String, actual: String },
+    #[error("{message}")]
+    AppliedNotSaved { message: String },
     #[error("session settings are unresolved")]
     SettingsUnresolved,
     #[error("setting context changed")]
@@ -148,6 +150,8 @@ pub enum CommandFailure {
     InvalidSetting { advertised: Vec<String> },
     #[error("actor is not authorized")]
     UnauthorizedActor,
+    #[error("{message}")]
+    ModeNotAllowed { message: String },
     #[error("provider command failed")]
     ProviderFailure,
     #[error("{reason}")]
@@ -171,6 +175,9 @@ impl CommandFailure {
 
     /// Classify an operation failure for command control flow and protocol error codes.
     pub fn classification(&self) -> Cow<'_, Self> {
+        if matches!(self, Self::ModeNotAllowed { .. }) {
+            return Cow::Owned(Self::UnauthorizedActor);
+        }
         let Some(failure) = self.operation_failure() else {
             return Cow::Borrowed(self);
         };

@@ -94,7 +94,7 @@ impl AdmittedCreator {
 struct GrantStart<'a> {
     grant: &'a fleet_identity_protocol::SessionCreateGrant,
     execution: &'a fleet_identity_protocol::SessionStartExecution,
-    program: &'a fleet_identity_protocol::HarnessKind,
+    program: &'a fleet_identity_protocol::AgentProgram,
     kind: &'a SessionKind,
     workspace: Option<&'a WorkspaceId>,
     mode: &'a RegisterMode,
@@ -573,7 +573,9 @@ where
                 RegisterFleetSessionReply::Refused { reason },
             ))
         };
-        if start.program != &binding.agent_program || start.execution != &binding.execution {
+        if !matches!(start.program, fleet_identity_protocol::AgentProgram::BuiltIn(kind) if kind == &binding.agent_program)
+            || start.execution != &binding.execution
+        {
             return denied(RegisterSessionRefusal::CreatorNotAllowed {});
         }
         match binding.authority.clone() {

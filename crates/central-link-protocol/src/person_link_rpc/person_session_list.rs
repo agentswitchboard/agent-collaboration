@@ -9,7 +9,7 @@
 //! `next` only ever names a session the page carried.
 
 use fleet_identity_protocol::{
-    AttachmentGeneration, HarnessKind, OrganizationId, SessionTime, SessionTitle,
+    AgentProgram, AttachmentGeneration, OrganizationId, SessionTime, SessionTitle,
 };
 use fleet_rpc::{IndependentReplyRpc, Rpc};
 use schemars::JsonSchema;
@@ -31,11 +31,16 @@ impl Rpc for ListPersonSessionsRpc {
 /// `titleContains`, `after` and `limit` may be omitted; an omitted limit is
 /// 100. A title filter matches sessions whose title contains it, ASCII letters
 /// compared without case; a session without a title never matches one.
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListPersonSessions {
     pub title_contains: Option<SessionTitle>,
     pub after: Option<PersonSessionCursor>,
+    #[serde(default)]
     pub limit: PersonSessionPageLimit,
 }
 
@@ -64,6 +69,10 @@ impl<'de> Deserialize<'de> for ListPersonSessions {
     }
 }
 
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "u16", into = "u16")]
 pub struct PersonSessionPageLimit(#[schemars(range(min = 1, max = PERSON_SESSION_PAGE_LIMIT))] u16);
@@ -103,6 +112,10 @@ impl From<PersonSessionPageLimit> for u16 {
 }
 
 /// Where the next page starts: after this session in the walk.
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersonSessionCursor {
@@ -129,10 +142,15 @@ impl<'de> Deserialize<'de> for PersonSessionCursor {
     }
 }
 
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersonSessionPage {
     pub sessions: Vec<PersonSessionSummary>,
+    #[cfg_attr(all(feature = "wire-export",not(target_arch = "wasm32")),specta(type = Option<PersonSessionCursor>))]
     #[serde(deserialize_with = "Option::deserialize")]
     pub next: Option<PersonSessionCursor>,
 }
@@ -143,6 +161,10 @@ pub struct PersonSessionPage {
 /// reattached session apart from its earlier attachment at the same address;
 /// `gw/DEL-08` introduces a reader to that machine. Central holds no session
 /// text.
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersonSessionSummary {
@@ -150,15 +172,21 @@ pub struct PersonSessionSummary {
     pub read_address: SessionRef,
     pub attachment_generation: AttachmentGeneration,
     pub workspace_id: WorkspaceId,
-    pub agent_program: HarnessKind,
+    pub agent_program: AgentProgram,
+    #[cfg_attr(all(feature = "wire-export",not(target_arch = "wasm32")),specta(type = Option<SessionTitle>))]
     #[serde(deserialize_with = "Option::deserialize")]
     pub title: Option<SessionTitle>,
     pub session_state: PersonSessionState,
     pub registered_at: SessionTime,
+    #[cfg_attr(all(feature = "wire-export",not(target_arch = "wasm32")),specta(type = Option<SessionTime>))]
     #[serde(deserialize_with = "Option::deserialize")]
     pub settled_at: Option<SessionTime>,
 }
 
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum PersonSessionState {

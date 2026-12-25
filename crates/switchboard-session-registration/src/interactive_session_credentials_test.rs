@@ -38,13 +38,17 @@ fn each_admissible_harness_names_its_endpoint_central_program_and_stored_tag() {
         assert_eq!(harness.endpoint_id(), endpoint_id);
         assert_eq!(harness.harness_kind(), program);
         assert_eq!(harness.stored(), stored);
-        assert_eq!(InteractiveHarness::from_stored(stored), harness);
+        assert_eq!(InteractiveHarness::from_stored(stored), Some(harness));
     }
 }
 
 #[test]
 fn other_harness_names_are_refused() {
-    for unknown in ["", "Claude", "claude-local", "gemini", "codex "] {
+    assert_eq!(
+        InteractiveHarness::from_stored(StoredCredentialHarness::parse("custom").unwrap()),
+        None
+    );
+    for unknown in ["custom", "", "Claude", "claude-local", "gemini", "codex "] {
         assert_eq!(
             InteractiveHarness::parse(unknown),
             Err(UnknownInteractiveHarness(unknown.to_owned()))

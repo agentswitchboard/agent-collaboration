@@ -42,20 +42,8 @@ impl ExternalProviderSupervisor {
         creator: AuthenticatedSessionCreator,
         workspace: Option<WorkspaceId>,
     ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
-        let is_full_access = self.controller.active_identity(&request.endpoint)
-            .and_then(|entry| {
-                request
-                    .settings
-                    .as_ref()
-                    .and_then(|settings| settings.mode.as_deref())
-                    .map(|mode| {
-                        super::provider_full_access_guard::is_full_access_mode(
-                            entry.runtime.provider,
-                            mode,
-                        )
-                    })
-            })
-            .unwrap_or(false)
+        let is_full_access = request.settings.as_ref().and_then(|s|s.mode.as_deref()).is_some_and(|mode|
+            self.controller.mode_policy(&request.endpoint).classify(mode)==collaboration_contracts::ModeAuthority::ApprovalPossible)
             // With an approval, the create path uses it at Central instead.
             && request.full_access_approval_id.is_none();
         let admitted =
@@ -107,7 +95,35 @@ impl ExternalProviderSupervisor {
             .central_start_admission
             .get()
             .ok_or(switchboard_session_registration::RegistrationFailure::LinkChanged)?;
-        let (request, registration) = registrar.prepare_start(admitted).await?;
+        let start = admitted.request();
+        let policy = self.controller.mode_policy(&start.endpoint);
+        if matches!(policy, collaboration_contracts::ModePolicy::Unknown) {
+            return Err(switchboard_session_registration::RegistrationFailure::AgentUnavailable);
+        }
+        if let Some(mode) = start.settings.as_ref().and_then(|s| s.mode.as_deref())
+            && policy.classify(mode) == collaboration_contracts::ModeAuthority::OwnerSocketOnly
+        {
+            return Err(
+                switchboard_session_registration::RegistrationFailure::UnlistedMode(
+                    collaboration_contracts::unlisted_mode_refusal(mode),
+                ),
+            );
+        }
+        let configured = self
+            .controller
+            .active_identity(&start.endpoint)
+            .and_then(|identity| match &identity.runtime.provider {
+                collaboration_protocol::ProviderProgram::Custom { id, name } => {
+                    Some(switchboard_session_store_contracts::StoredHarness::Custom {
+                        id: id.clone(),
+                        name: name.clone(),
+                    })
+                }
+                collaboration_protocol::ProviderProgram::BuiltIn(_) => None,
+            });
+        let (request, registration) = registrar
+            .prepare_configured_start(admitted, configured)
+            .await?;
         Ok(self
             .intake
             .submit(request, Box::new(RegisteredStart(registration))))

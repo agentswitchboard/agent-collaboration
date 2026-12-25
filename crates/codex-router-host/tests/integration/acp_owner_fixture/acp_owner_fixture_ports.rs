@@ -202,6 +202,7 @@ impl<P: AcpRequestPayloads> FixturePorts<P> {
                                 router_auto_requested: setup.requested_mode.as_deref()
                                     == Some(acp_client_runtime::AUTO_PERMISSION_MODE),
                                 mode: planned.mode,
+                                choices: Default::default(),
                                 fast_on: planned.fast_off,
                             }),
                         }
@@ -369,7 +370,7 @@ impl<P: AcpRequestPayloads> FixturePorts<P> {
                         },
                     })
                 } else {
-                    OwnerEvent::Wire(SessionWireResult::RestoreMode {
+                    OwnerEvent::Wire(SessionWireResult::RestoreSelection {
                         run, setting, outcome: provider_session_machines::session_owner::RestoreModeOutcome::Unconfirmed, catalogue: None,
                     })
                 };

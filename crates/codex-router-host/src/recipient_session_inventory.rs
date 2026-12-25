@@ -21,9 +21,9 @@ const fn complete(at_least: usize) -> SessionInventoryAnswer {
     SessionInventoryAnswer::Complete(at_least)
 }
 
-/// The managed sessions of every built-in agent endpoint on this Host.
+/// The managed sessions of every configured agent endpoint on this Host.
 pub struct ManagedProviderSessionInventory {
-    /// Each built-in endpoint, with the source its evidence is reported as.
+    /// Each configured endpoint, with the source its evidence is reported as.
     endpoints: Vec<(EndpointRef, SessionInventorySource)>,
     store: Option<Arc<Mutex<ProviderOperationStore>>>,
     supervisor: Option<Arc<ExternalProviderSupervisor>>,
@@ -34,8 +34,9 @@ impl ManagedProviderSessionInventory {
         service_id: UuidIdentity,
         store: Option<Arc<Mutex<ProviderOperationStore>>>,
         supervisor: Option<Arc<ExternalProviderSupervisor>>,
+        published: &[EndpointRef],
     ) -> Result<Self, collaboration_protocol::IdentityError> {
-        let endpoints = ProviderKind::ALL
+        let mut endpoints = ProviderKind::ALL
             .into_iter()
             .map(|provider| {
                 let endpoint = EndpointRef {
@@ -50,6 +51,18 @@ impl ManagedProviderSessionInventory {
                 Ok((endpoint, source))
             })
             .collect::<Result<Vec<_>, collaboration_protocol::IdentityError>>()?;
+        endpoints.extend(
+            published
+                .iter()
+                .filter(|endpoint| {
+                    collaboration_protocol::CustomAgentId::from_endpoint_id(&String::from(
+                        endpoint.endpoint_id.clone(),
+                    ))
+                    .is_some()
+                })
+                .cloned()
+                .map(|endpoint| (endpoint, SessionInventorySource::Independent)),
+        );
         Ok(Self {
             endpoints,
             store,

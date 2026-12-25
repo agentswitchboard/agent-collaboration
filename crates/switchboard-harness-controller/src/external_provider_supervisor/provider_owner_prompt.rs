@@ -177,7 +177,7 @@ impl ExternalProviderSupervisor {
                     let operation = request.operation_id.clone();
                     let input = request.input_id.clone();
                     match backend
-                        .start_admitted_prompt(request, &binding, &runtime, named_turn)
+                        .start_admitted_prompt(request, &runtime, named_turn)
                         .await
                     {
                         Ok(receipt) => {
@@ -266,7 +266,6 @@ impl ExternalProviderSupervisor {
     async fn start_admitted_prompt(
         &self,
         request: ProviderPromptContentsRequest,
-        binding: &collaboration_protocol::ProviderBindingIdentity,
         runtime: &super::RuntimeBinding,
         named_turn: Option<TurnId>,
     ) -> Result<crate::session_owner_door::OwnerDeliveryHandle, ConversationOperationFailure> {
@@ -364,11 +363,9 @@ impl ExternalProviderSupervisor {
             input.input.clone(),
             crate::ExternalProviderApprovalContext {
                 owner_scope: None,
-                requester: request.requested_by,
                 approver: request.approver,
                 target: target.clone(),
                 operation_id: operation.clone(),
-                binding_generation: binding.generation.clone(),
                 binding_retirement: runtime.retirement.clone(),
             },
         );

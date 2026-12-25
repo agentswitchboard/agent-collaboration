@@ -551,7 +551,7 @@ async fn managed_antigravity_startup_prunes_stale_router_mcp_cache() {
     fs::write(user_cache.join("cache.json"), b"fixture").unwrap();
     let mut binding = crate::external_provider_supervisor::tests::binding();
     binding.endpoint.endpoint_id = "antigravity-local".to_owned().try_into().unwrap();
-    binding.runtime.provider = collaboration_protocol::ProviderKind::Antigravity;
+    binding.runtime.provider = collaboration_protocol::ProviderKind::Antigravity.into();
 
     let rig = SupervisorRig::open(&root, binding).await;
     rig.supervisor.shutdown().await.unwrap();

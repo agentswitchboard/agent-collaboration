@@ -143,3 +143,103 @@ pub fn check_skip_reports(lines: &[String], ids: &[CentralSessionId; 2]) -> Resu
     }
     Ok(())
 }
+
+/// A reserved display name is legal in stored history. Missing half the identity is not.
+pub async fn run_damaged_custom_session(
+    fixture: &impl PortableSessionFixture,
+) -> Result<CentralSessionId> {
+    use fleet_identity_protocol::AgentProgram;
+
+    let org = fixture.organization_id()?;
+    let workspace = fixture.workspace_id()?;
+    let machine = fixture.machine_a()?;
+    install_owner_and_member_floors(fixture, 1, 1).await?;
+    let mut person = fixture
+        .connect_person(
+            &owner_with_fresh_2fa(&org, fixture.now_seconds())?,
+            300,
+            600,
+        )
+        .await?;
+    let mut link = fixture.connect_machine(&machine.bearer, &[]).await?;
+    let mut ids = Vec::new();
+    let mut statements = Vec::new();
+    for (index, name) in [(0, Some("Atlas")), (1, None), (2, Some("Claude"))] {
+        let registered = register_ordinary(
+            &mut link,
+            &org,
+            &workspace,
+            &machine,
+            &format!("custom-list-{index}"),
+            0x6300 + index,
+        )
+        .await?;
+        let id = registered.central_session_id;
+        statements.push(GuardedStatement {
+            statement: Statement {
+                sql: "UPDATE actor_machine_sessions SET registered_at=?,agent_program='custom',
+                    custom_agent_id='atlas',custom_agent_name=? WHERE central_session_id=?",
+                args: vec![
+                    text(&format!("2026-01-01T00:00:0{index}.000Z")),
+                    name.map_or(SqlValue::Null, text),
+                    text(id.as_str()),
+                ],
+            },
+            expect: RowExpectation::Exactly(1),
+        });
+        ids.push(id);
+    }
+    fixture
+        .write(StatementBatch {
+            statements,
+            alarm: AlarmUpdate::Unchanged,
+        })
+        .await?;
+
+    let page = super::list(&mut person, &org, None, None, 2, 0x6310).await?;
+    let [oldest, damaged, newest] = ids.as_slice() else {
+        return Err("expected three registered sessions".into());
+    };
+    let listed: Vec<_> = page
+        .sessions
+        .iter()
+        .map(|row| (&row.central_session_id, &row.agent_program))
+        .collect();
+    let expected = |name: &str| -> Result<AgentProgram> {
+        Ok(AgentProgram::Custom {
+            id: "atlas".parse()?,
+            name: name.parse()?,
+        })
+    };
+    if listed
+        != [
+            (newest, &expected("Claude")?),
+            (oldest, &expected("Atlas")?),
+        ]
+        || page.next.is_some()
+    {
+        return Err(
+            format!("unexpected custom session list {listed:?} or spurious continuation").into(),
+        );
+    }
+    Ok(damaged.clone())
+}
+
+pub fn check_damaged_custom_session_report(
+    lines: &[String],
+    damaged: &CentralSessionId,
+) -> Result<()> {
+    let reports: Vec<_> = lines
+        .iter()
+        .filter(|line| line.contains("unreadable stored rows"))
+        .collect();
+    if !matches!(
+        reports.as_slice(),
+        [line] if line.contains("list=PersonSessions")
+            && line.contains("count=1 ")
+            && line.contains(damaged.as_str())
+    ) {
+        return Err("expected one PersonSessions report for the damaged custom session".into());
+    }
+    Ok(())
+}

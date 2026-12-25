@@ -28,6 +28,14 @@ impl ProviderSessionRegistration {
         &self,
         admitted: AdmittedProviderStart,
     ) -> Result<(ConversationCreateRequest, PreparedRegistration), RegistrationFailure> {
+        self.prepare_configured_start(admitted, None).await
+    }
+
+    pub async fn prepare_configured_start(
+        &self,
+        admitted: AdmittedProviderStart,
+        configured: Option<StoredHarness>,
+    ) -> Result<(ConversationCreateRequest, PreparedRegistration), RegistrationFailure> {
         let AdmittedProviderStart {
             request,
             authority,
@@ -39,7 +47,10 @@ impl ProviderSessionRegistration {
         let endpoint_id = String::from(request.endpoint.endpoint_id.clone());
         let endpoint =
             ManagedEndpoint::parse(&endpoint_id).ok_or(RegistrationFailure::UnsupportedProgram)?;
-        let agent_program = endpoint.expected_harness();
+        let agent_program = configured
+            .or_else(|| endpoint.built_in_harness())
+            .filter(|program| endpoint.matches_harness(program))
+            .ok_or(RegistrationFailure::UnsupportedProgram)?;
         let WorkStartFacts {
             workspace,
             creator,
@@ -61,12 +72,7 @@ impl ProviderSessionRegistration {
         };
         if let Some(authority) = authority {
             let execution = execution_for_endpoint(&request, &endpoint)?;
-            let agent_program = match agent_program {
-                StoredHarness::Claude => fleet_identity_protocol::HarnessKind::Claude,
-                StoredHarness::Antigravity => fleet_identity_protocol::HarnessKind::Antigravity,
-                StoredHarness::Cursor => fleet_identity_protocol::HarnessKind::Cursor,
-                StoredHarness::Codex => fleet_identity_protocol::HarnessKind::Codex,
-            };
+            let agent_program = agent_program.clone().into();
             self.check_start(
                 &link,
                 CheckSessionStartEligibility {
@@ -299,7 +305,7 @@ fn execution_for_endpoint(
         .and_then(|settings| settings.mode.clone());
     let mode = match (requested_mode, endpoint) {
         (Some(mode), _) => mode,
-        (None, ManagedEndpoint::CodexLocal) => "auto".to_owned(),
+        (None, ManagedEndpoint::CodexLocal | ManagedEndpoint::Custom(_)) => "auto".to_owned(),
         (None, ManagedEndpoint::Provider(_)) => return Err(RegistrationFailure::Authority),
     };
     let access = match request.requested_policy.access {

@@ -30,7 +30,7 @@ pub(crate) async fn configure_claude_provider_launches(
     secret_root: Option<&Path>,
 ) -> io::Result<Vec<ExternalProviderStartup>> {
     let has_claude_launch = startups.iter().any(|startup| {
-        matches!(startup, ExternalProviderStartup::Launch(binding) if binding.provider() == ProviderKind::ClaudeCode)
+        matches!(startup, ExternalProviderStartup::Launch(binding) if binding.provider() == Some(ProviderKind::ClaudeCode))
     });
     if !has_claude_launch {
         return Ok(startups);
@@ -52,7 +52,7 @@ pub(crate) async fn configure_claude_provider_launches(
         .into_iter()
         .map(|startup| match startup {
             ExternalProviderStartup::Launch(mut binding)
-                if binding.provider() == ProviderKind::ClaudeCode =>
+                if binding.provider() == Some(ProviderKind::ClaudeCode) =>
             {
                 match &local_token {
                     Ok(token) => {

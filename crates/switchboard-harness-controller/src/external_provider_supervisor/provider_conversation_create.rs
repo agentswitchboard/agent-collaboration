@@ -70,11 +70,18 @@ impl ExternalProviderSupervisor {
                 .settings
                 .as_ref()
                 .and_then(|settings| settings.mode.as_deref())
-                && collaboration_contracts::is_full_access_mode(
-                    binding.runtime.provider,
-                    mode,
-                )
-            {
+                {
+                match backend.mode_policy(&request.endpoint).classify(mode) {
+                    collaboration_contracts::ModeAuthority::OwnerSocketOnly => return Err(failure(
+                        ConversationOperationFailureKind::InvalidSetting,
+                        ConversationOperationFailureStage::Validation,
+                        ProviderOperationEffect::None,
+                        &collaboration_contracts::unlisted_mode_refusal(mode),
+                        request.operation_id.clone(),
+                        None,
+                    )),
+                    collaboration_contracts::ModeAuthority::Safe => {},
+                    collaboration_contracts::ModeAuthority::ApprovalPossible => {
                 // Full access only with the Mac owner's approval, used once at
                 // Central before anything launches (D119, P1).
                 backend.inner.authority.use_create_approval(
@@ -82,6 +89,8 @@ impl ExternalProviderSupervisor {
                     registration.as_ref().map(|start| start.workspace_id()),
                     mode,
                 ).await?;
+                }
+                }
             }
             let model = request.settings.as_ref().and_then(|settings| settings.model.clone());
             let (runtime, reserved, seat) = if let Some(pool) = entry.pool() {
@@ -191,7 +200,13 @@ impl ExternalProviderSupervisor {
                             };
                         let cwd = PathBuf::from(String::from(working_directory.clone()));
                         let work_roots = crate::provider_session_setup::session_work_roots(&configured_roots, &cwd, &named_roots, auto);
-                        let resume = crate::provider_operation_settlement::created_session_resume_inputs(requested_settings.mode.clone(), named_work_roots, scratch_folder.as_deref());
+                        let resume = crate::provider_operation_settlement::created_session_resume_inputs(
+                            requested_settings.mode.clone(),
+                            requested_settings.model.clone(),
+                            requested_settings.effort.clone(),
+                            named_work_roots,
+                            scratch_folder.as_deref(),
+                        );
                         let owner_door = runtime.owners.clone();
                         let registration = registration.map(|registration| {
                             let (cwd, policy, creator, approver, resume) = (working_directory.clone(), requested_policy.clone(), created_by.clone(), approver.clone(), resume.clone());

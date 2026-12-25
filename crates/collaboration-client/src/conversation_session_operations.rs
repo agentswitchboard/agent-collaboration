@@ -87,13 +87,13 @@ impl ConversationClient {
                 Ok(ConversationOperationResult::Completed {
                     target: loaded.clone(),
                     operation_id: None,
-                    settlement: ConversationSettlement {
+                    settlement: Box::new(ConversationSettlement {
                         target: loaded,
                         stop_reason: None,
                         detail: ConversationSettlementDetail::CodexLoad {
                             permission_differences: acp.permission_differences.clone(),
                         },
-                    },
+                    }),
                 })
             }
             Self::ExternalProvider(provider) => {
@@ -247,7 +247,7 @@ impl ConversationClient {
                 Ok(ConversationOperationResult::Completed {
                     target: prompted.target.clone(),
                     operation_id: None,
-                    settlement: ConversationSettlement {
+                    settlement: Box::new(ConversationSettlement {
                         target: prompted.target,
                         stop_reason: Some(stop_reason),
                         detail: ConversationSettlementDetail::CodexPrompt {
@@ -255,7 +255,7 @@ impl ConversationClient {
                             permission_required: prompted.permission_required,
                             result: prompted.result,
                         },
-                    },
+                    }),
                 })
             }
             Self::ExternalProvider(provider) => {
@@ -525,7 +525,7 @@ pub(crate) fn provider_operation_result(
         return Ok(ConversationOperationResult::Completed {
             target,
             operation_id: Some(operation_id),
-            settlement,
+            settlement: Box::new(settlement),
         });
     }
     if waited.operation.stage == ProviderOperationStage::Terminal {

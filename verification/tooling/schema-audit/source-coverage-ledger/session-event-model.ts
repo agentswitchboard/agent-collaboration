@@ -59,7 +59,7 @@ export const section: LedgerSection = {
         kind: "defines",
         owners: ["router-extension", "claude-extra", "cursor-extra", "router-vocabulary"],
       },
-      note: "the versioned Router ACP profile: method table _session/steering, queue/add, queue/list, queue/cancel, state (23-27), ProfileAdvertisement (42), InitializeProfileMetadata (71), PromptContentWire parser/encoder (129-250), steering/queue/state request and result types (253-440), RouterIdentityMetadata (489), choice metadata encode (520, hand-built serde_json::Map with literal effect/scope names) and decode (540, via ChoiceMetadataWire 504); StateNotification hand Serialize/Deserialize to StateNotificationWire (447-485) and ProfileTurn (394, open-string stop_reason/reason), ProfileSessionMetadata (557); Claude authStatus decoder decode_connection_auth_status (572); Cursor plan/todo edges ProviderEdge, CursorTodo, translate_provider_edge (619-699)",
+      note: "the versioned Router ACP profile: method table _session/steering, queue/add, queue/list, queue/cancel, state (23-27), ProfileAdvertisement (42), InitializeProfileMetadata (71), PromptContentWire parser/encoder (129-250), steering/queue/state request and result types (253-440), RouterIdentityMetadata (489), choice metadata encode (520, hand-built serde_json::Map with literal effect/scope names) and decode (540, via ChoiceMetadataWire 504); StateNotification hand Serialize/Deserialize to StateNotificationWire (447-485) and ProfileTurn (394, open-string stop_reason/reason), ProfileSessionMetadata (557)",
     },
     {
       file: "crates/session-event-model/src/session_profile_codec/approval_metadata.rs",

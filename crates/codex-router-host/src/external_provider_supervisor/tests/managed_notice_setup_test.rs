@@ -12,7 +12,7 @@ async fn managed_notice_fixture(
     let root = tempfile::tempdir().unwrap();
     let receipt = root.path().join("wire.json");
     let mut identity = binding();
-    identity.runtime.provider = provider;
+    identity.runtime.provider = provider.into();
     let endpoint_name = provider.canonical_endpoint_id();
     identity.endpoint.endpoint_id =
         collaboration_protocol::EndpointId::try_from(endpoint_name.to_owned()).unwrap();
@@ -231,7 +231,13 @@ async fn managed_notice_fixture(
         identity,
         script.launch(),
         Arc::new(Mutex::new(store)),
-        Arc::new(acp_provider_adapters::StandardAcpBehavior),
+        if matches!(notices, NoticeScript::DirectWithLoggedOutReport) {
+            Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
+                acp_provider_adapters::ClaudeSkillSource::Annotated,
+            ))
+        } else {
+            Arc::new(acp_provider_adapters::StandardAcpBehavior)
+        },
         clock,
     )
     .await

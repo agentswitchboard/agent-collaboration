@@ -371,3 +371,170 @@ async fn available_provider_start_and_retirement_use_distinct_host_timestamps() 
         "retirement inventory uses the advanced Host clock",
     );
 }
+
+#[tokio::test]
+async fn invalid_agent_display_text_does_not_prevent_the_next_agent_starting() {
+    let root = tempfile::tempdir().unwrap();
+    let clock = crate::external_provider_runtime::acp_scripted_fixture::manual_clock();
+    let identity = new_service_uuid().unwrap();
+    let log = switchboard_session_events::SessionLogWriter::open_running_for_test(
+        &root
+            .path()
+            .join(switchboard_session_events::SESSION_LOG_FILE_NAME),
+        clock.clone(),
+    )
+    .await
+    .unwrap();
+    let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+        .await
+        .unwrap();
+    let custom = |id: &str, name: &str, version: &str| {
+        let launch=crate::provider_test_support::AcpFixtureScript::new()
+            .expect_request("init","initialize",serde_json::json!({"protocolVersion":1}))
+            .respond("init",serde_json::json!({"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":name,"version":version}})).launch();
+        ExternalProviderStartup::Launch(ExternalProviderLaunchBinding {
+            fixture_principal: None,
+            antigravity_root: None,
+            endpoint_id: format!("acp-{id}-local").try_into().unwrap(),
+            label: text(id).unwrap(),
+            provider: crate::LaunchProvider::Custom {
+                id: id.parse().unwrap(),
+                name: id.parse().unwrap(),
+                safe_modes: Default::default(),
+                extras: Default::default(),
+            },
+            launch,
+            cache_warm: None,
+            work_roots: Vec::new(),
+            mcp_stdio_bridge: None,
+        })
+    };
+    let startup = compose_provider_startup(
+        vec![
+            custom("atlas", "", "bad\0version"),
+            custom("next", "Valid", "1"),
+        ],
+        None,
+        None,
+        log,
+        Some(Arc::new(Mutex::new(store))),
+        &identity,
+        &identity,
+        &[],
+        None,
+        Arc::new(collaboration_service::SessionMcpTokenRegistry::new()),
+        clock,
+    )
+    .await
+    .unwrap();
+    assert_eq!(startup.endpoints.len(), 2);
+    for (description, (name, version)) in startup
+        .endpoints
+        .iter()
+        .zip([("atlas", None), ("Valid", Some("1"))])
+    {
+        let [ChannelDescription::ExternalProvider { runtime, .. }] =
+            description.channels.as_slice()
+        else {
+            panic!("agent did not start")
+        };
+        assert_eq!(String::from(runtime.runtime_name.clone()), name);
+        assert_eq!(
+            runtime.runtime_version.clone().map(String::from).as_deref(),
+            version
+        );
+    }
+    startup.supervisor.unwrap().shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn malformed_custom_configuration_keeps_both_built_in_workers_available() {
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    let mut providers =
+        serde_json::to_value(crate::ProviderConfigurationEntries::default()).unwrap();
+    providers["custom"] = json!(false);
+    let claude = crate::provider_test_support::AcpFixtureScript::new()
+        .expect_request("initialize", "initialize", json!({"protocolVersion":1}))
+        .respond(
+            "initialize",
+            json!({"protocolVersion":1,"agentCapabilities":{}}),
+        )
+        .launch();
+    providers["providers"]["claude"]["executable"] = json!(claude.executable);
+    providers["providers"]["claude"]["arguments"] = json!(claude.arguments);
+    providers["providers"]["cursor"]["executable"] = json!("node");
+    providers["providers"]["cursor"]["arguments"] = json!([
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../acp-client-runtime/tests/support/behavior-agent.ts"
+        ),
+        root.path().join("models.jsonl"),
+        "settings",
+        "cursor_login"
+    ]);
+    std::fs::write(
+        crate::router_settings_path(root.path()),
+        json!({"providers":providers}).to_string(),
+    )
+    .unwrap();
+    let entries = crate::load_or_create_provider_settings(root.path()).unwrap();
+    assert_eq!(entries.custom_error(), Some("custom must be an object"));
+    assert!(entries.custom_startups(root.path()).is_empty());
+    let mut starts = Vec::new();
+    for (kind, entry) in [
+        (ProviderKind::ClaudeCode, entries.claude()),
+        (ProviderKind::Cursor, entries.cursor()),
+    ] {
+        assert!(entry.enabled);
+        let mut binding = ExternalProviderLaunchBinding::built_in(
+            kind,
+            entry.executable.clone().unwrap(),
+            entry.arguments.clone(),
+        )
+        .unwrap();
+        if kind == ProviderKind::ClaudeCode {
+            binding.launch = claude.clone();
+            codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
+                root.path(),
+                &mut binding.launch.environment,
+            )
+            .unwrap();
+        }
+        starts.push(ExternalProviderStartup::Launch(binding));
+    }
+    let clock = crate::external_provider_runtime::acp_scripted_fixture::manual_clock();
+    let identity = new_service_uuid().unwrap();
+    let log = switchboard_session_events::SessionLogWriter::open_running_for_test(
+        &root
+            .path()
+            .join(switchboard_session_events::SESSION_LOG_FILE_NAME),
+        clock.clone(),
+    )
+    .await
+    .unwrap();
+    let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+        .await
+        .unwrap();
+    let startup = compose_provider_startup(
+        starts,
+        None,
+        None,
+        log,
+        Some(Arc::new(Mutex::new(store))),
+        &identity,
+        &identity,
+        &[],
+        None,
+        Arc::new(collaboration_service::SessionMcpTokenRegistry::new()),
+        clock,
+    )
+    .await
+    .unwrap();
+    assert_eq!(startup.endpoints.len(), 2);
+    assert!(startup.endpoints.iter().all(|description| matches!(
+        description.availability,
+        EndpointAvailability::Available { .. }
+    )));
+    startup.supervisor.unwrap().shutdown().await.unwrap();
+}

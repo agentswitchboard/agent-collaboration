@@ -76,6 +76,8 @@ fn expected_sessions() -> TestResult<[ProviderSessionRecord; 2]> {
             )?,
             updated_at_ms: 1_795_000_000_010,
             resume: ProviderSessionResumeInputs {
+                requested_model: None,
+                requested_effort: None,
                 requested_mode: Some("auto".into()),
                 work_roots: Some(vec![
                     "/v5-historical/project-a".to_owned().try_into()?,
@@ -95,6 +97,8 @@ fn expected_sessions() -> TestResult<[ProviderSessionRecord; 2]> {
             approver: session_ref("codex-local", "historical-approver")?.into(),
             updated_at_ms: 1_795_000_000_044,
             resume: ProviderSessionResumeInputs {
+                requested_model: None,
+                requested_effort: None,
                 requested_mode: None,
                 work_roots: None,
                 scratch_folder: None,
@@ -186,7 +190,7 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
         (existing_file.dev(), existing_file.ino()),
         "the store must open the existing file",
     );
-    assert_eq!(after.len(), before.len() + 5);
+    assert_eq!(after.len(), before.len() + 6);
     let (original_history, added) = after.split_at(before.len());
     assert_eq!(
         added
@@ -198,7 +202,8 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
             (202612040001, true),
             (202612110001, true),
             (202612220001, true),
-            (202612230001, true)
+            (202612230001, true),
+            (202612240002, true)
         ]
     );
     assert_eq!(

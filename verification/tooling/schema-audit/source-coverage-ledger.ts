@@ -98,6 +98,17 @@ export const LEDGER_BASE = {
 
 /** Current locations of historical entries whose ownership moved or split. */
 export const LEDGER_RELOCATIONS = new Map<string, readonly string[]>([
+  // D83 retires the proprietary plan methods and splits the question codec from dispatch.
+  ["crates/acp-client-runtime/src/agent_session_client/provider_cursor_create_plan.rs", []],
+  ["crates/acp-client-runtime/src/provider_cursor_plan_items.rs", []],
+  [
+    "crates/acp-client-runtime/src/agent_session_client/provider_cursor_question.rs",
+    [
+      "crates/acp-client-runtime/src/agent_session_client/provider_extension_question.rs",
+      "crates/acp-provider-adapters/src/cursor_question_extension.rs",
+      "crates/acp-client-runtime/src/approval_bridge/translate_question.rs",
+    ],
+  ],
   [
     "crates/codex-router-host/src/external_provider_supervisor.rs",
     [

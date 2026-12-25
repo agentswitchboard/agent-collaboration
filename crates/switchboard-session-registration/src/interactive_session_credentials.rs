@@ -381,6 +381,9 @@ impl InteractiveSessionCredentials {
         let enrollment = self.active_enrollment().await?;
         let mut stored = StoredInteractiveSessions::default();
         for row in rows {
+            let Some(harness) = InteractiveHarness::from_stored(row.agent_program) else {
+                continue;
+            };
             // A row with no valid Router address can never prove: every proof path needs one.
             let Some(session) = stored_session_ref(&row) else {
                 continue;
@@ -397,7 +400,7 @@ impl InteractiveSessionCredentials {
                     machine_id: row.machine_id,
                     central_session_id: row.central_session_id,
                     workspace_id: row.workspace_id,
-                    harness: InteractiveHarness::from_stored(row.agent_program),
+                    harness,
                     disposition: InteractiveAdmissionDisposition::AlreadyAdmitted,
                 });
             } else {
@@ -412,7 +415,7 @@ impl InteractiveSessionCredentials {
         request: &InteractiveAdmissionRequest,
         existing: &StoredSessionCredential,
     ) -> Result<AdmittedInteractiveSession, InteractiveAdmissionFailure> {
-        if InteractiveHarness::from_stored(existing.agent_program) != request.harness
+        if InteractiveHarness::from_stored(existing.agent_program) != Some(request.harness)
             || existing.endpoint_service_id
                 != String::from(request.session.endpoint.service_id.clone())
             || existing.endpoint_id != String::from(request.session.endpoint.endpoint_id.clone())
@@ -438,7 +441,7 @@ impl InteractiveSessionCredentials {
             machine_id: existing.machine_id.clone(),
             central_session_id: existing.central_session_id.clone(),
             workspace_id: existing.workspace_id.clone(),
-            harness: InteractiveHarness::from_stored(existing.agent_program),
+            harness: request.harness,
             disposition: InteractiveAdmissionDisposition::AlreadyAdmitted,
         })
     }

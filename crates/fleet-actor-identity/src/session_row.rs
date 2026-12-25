@@ -5,7 +5,8 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use central_engine_model::{EngineTime, supported_time};
 use central_storage::{CorruptReason, StoreFailure};
 use fleet_identity_protocol::{
-    AttachmentGeneration, EndedSessionCause, EnrollmentId, HarnessKind, SessionKind, SessionTime,
+    AgentProgram, AttachmentGeneration, EndedSessionCause, EnrollmentId, HarnessKind, SessionKind,
+    SessionTime,
 };
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use workspace_ids::{CentralSessionId, MachineId, SessionId, WorkspaceId};
@@ -27,6 +28,8 @@ pub(crate) struct StoredSessionRow {
     pub(super) attachment_generation: i64,
     pub(super) workspace_id: String,
     pub(super) agent_program: String,
+    pub(super) custom_agent_id: Option<String>,
+    pub(super) custom_agent_name: Option<String>,
     pub(super) session_kind: String,
     pub(super) creator_kind: String,
     pub(super) creator_actor_id: Option<String>,
@@ -93,7 +96,11 @@ impl StoredSessionRow {
             )?,
             workspace_id: parse::<WorkspaceId>(&self.workspace_id, "workspace_id")?,
             creator,
-            agent_program: decode_program(&self.agent_program)?,
+            agent_program: decode_agent_program(
+                &self.agent_program,
+                self.custom_agent_id.as_deref(),
+                self.custom_agent_name.as_deref(),
+            )?,
             kind,
         };
         let attachment = SessionAttachment {
@@ -174,22 +181,38 @@ fn unknown(column: &str) -> StoreFailure {
     }
 }
 
-fn decode_program(raw: &str) -> Result<HarnessKind, StoreFailure> {
-    match raw {
-        "codex" => Ok(HarnessKind::Codex),
-        "claude" => Ok(HarnessKind::Claude),
-        "cursor" => Ok(HarnessKind::Cursor),
-        "antigravity" => Ok(HarnessKind::Antigravity),
-        _ => Err(unknown("agent_program")),
-    }
+/// All Central projections use the same invariant for a stored program.
+fn decode_agent_program(
+    tag: &str,
+    id: Option<&str>,
+    name: Option<&str>,
+) -> Result<AgentProgram, StoreFailure> {
+    use fleet_identity_protocol::{InvalidAgentProgram, InvalidCustomAgent};
+    AgentProgram::from_parts(tag, id, name).map_err(|error| match error {
+        InvalidAgentProgram::Unknown => unknown("agent_program"),
+        InvalidAgentProgram::Inconsistent => corrupt("actor_machine_sessions.agent_program"),
+        InvalidAgentProgram::InvalidCustom(InvalidCustomAgent::Id) => corrupt("custom_agent_id"),
+        InvalidAgentProgram::InvalidCustom(InvalidCustomAgent::Name) => {
+            corrupt("custom_agent_name")
+        }
+    })
 }
 
-pub(crate) fn program_name(program: &HarnessKind) -> &'static str {
+pub(crate) fn program_columns(
+    program: &AgentProgram,
+) -> (&'static str, Option<&str>, Option<&str>) {
     match program {
-        HarnessKind::Codex => "codex",
-        HarnessKind::Claude => "claude",
-        HarnessKind::Cursor => "cursor",
-        HarnessKind::Antigravity => "antigravity",
+        AgentProgram::Custom { id, name } => ("custom", Some(id.as_str()), Some(name.as_str())),
+        AgentProgram::BuiltIn(kind) => (
+            match kind {
+                HarnessKind::Codex => "codex",
+                HarnessKind::Claude => "claude",
+                HarnessKind::Cursor => "cursor",
+                HarnessKind::Antigravity => "antigravity",
+            },
+            None,
+            None,
+        ),
     }
 }
 
@@ -219,3 +242,6 @@ pub(crate) fn end_name(cause: &EndedSessionCause) -> &'static str {
         EndedSessionCause::MachineRevoked {} => "machine_revoked",
     }
 }
+#[cfg(test)]
+#[path = "session_row_test.rs"]
+mod tests;

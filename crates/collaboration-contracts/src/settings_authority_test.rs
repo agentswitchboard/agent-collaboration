@@ -32,7 +32,7 @@ fn d76_requires_owner_socket_and_configured_owner_for_human_and_full_access() {
     let role = authorize_running_session_setting(
         SettingsTransportAuthority::OwnerSocket,
         Some(&owner_id),
-        Some(ProviderKind::ClaudeCode),
+        ModePolicy::BuiltIn(ProviderKind::ClaudeCode),
         &delegate,
         &created_by_parent,
         &created_by_parent,
@@ -47,7 +47,7 @@ fn d76_requires_owner_socket_and_configured_owner_for_human_and_full_access() {
     let tcp_bypass = authorize_running_session_setting(
         SettingsTransportAuthority::ModelTcp,
         Some(&owner_id),
-        Some(ProviderKind::ClaudeCode),
+        ModePolicy::BuiltIn(ProviderKind::ClaudeCode),
         &delegate,
         &created_by_parent,
         &created_by_parent,
@@ -61,7 +61,7 @@ fn d76_requires_owner_socket_and_configured_owner_for_human_and_full_access() {
     let tcp_safe = authorize_running_session_setting(
         SettingsTransportAuthority::ModelTcp,
         Some(&owner_id),
-        Some(ProviderKind::ClaudeCode),
+        ModePolicy::BuiltIn(ProviderKind::ClaudeCode),
         &delegate,
         &created_by_parent,
         &created_by_parent,
@@ -77,7 +77,7 @@ fn d76_requires_owner_socket_and_configured_owner_for_human_and_full_access() {
         let err = authorize_running_session_setting(
             SettingsTransportAuthority::OwnerSocket,
             configured,
-            Some(ProviderKind::ClaudeCode),
+            ModePolicy::BuiltIn(ProviderKind::ClaudeCode),
             &delegate,
             &other_human_actor,
             &other_human_actor,
@@ -95,7 +95,7 @@ fn d76_requires_owner_socket_and_configured_owner_for_human_and_full_access() {
         let ok = authorize_running_session_setting(
             SettingsTransportAuthority::ModelTcp,
             Some(&owner_id),
-            Some(ProviderKind::ClaudeCode),
+            ModePolicy::BuiltIn(ProviderKind::ClaudeCode),
             &delegate,
             &created_by_parent,
             &created_by_parent,
@@ -112,7 +112,7 @@ fn d76_requires_owner_socket_and_configured_owner_for_human_and_full_access() {
         let refused = authorize_running_session_setting(
             SettingsTransportAuthority::OwnerSocket,
             Some(&owner_id),
-            Some(ProviderKind::ClaudeCode),
+            ModePolicy::BuiltIn(ProviderKind::ClaudeCode),
             &delegate,
             &created_by_parent,
             &created_by_parent,
@@ -129,7 +129,7 @@ fn d76_requires_owner_socket_and_configured_owner_for_human_and_full_access() {
     let unrelated = authorize_running_session_setting(
         SettingsTransportAuthority::OwnerSocket,
         Some(&owner_id),
-        Some(ProviderKind::ClaudeCode),
+        ModePolicy::BuiltIn(ProviderKind::ClaudeCode),
         &delegate,
         &created_by_parent,
         &created_by_parent,
@@ -157,7 +157,7 @@ fn a_presented_full_access_approval_must_be_used_first_and_admits_no_stranger() 
         authorize_running_session_setting(
             transport,
             Some(&owner_id),
-            Some(ProviderKind::ClaudeCode),
+            ModePolicy::BuiltIn(ProviderKind::ClaudeCode),
             &delegate,
             &created_by_parent,
             &created_by_parent,
@@ -223,4 +223,105 @@ fn full_access_mode_recognizes_only_claude_bypass_permissions() {
         ProviderKind::Antigravity,
         "bypassPermissions"
     ));
+}
+
+#[test]
+fn custom_unlisted_modes_never_consume_approvals() {
+    let owner = HumanId::try_from("owner".to_owned()).unwrap();
+    let target = session_ref("child");
+    let parent = ProviderIdentity::Session(session_ref("parent"));
+    let human = ProviderIdentity::Human {
+        human_id: owner.clone(),
+    };
+    let safe = ["plan".to_owned()].into_iter().collect();
+    let policy = ModePolicy::Custom(&safe);
+    assert_eq!(policy.classify("auto"), ModeAuthority::Safe);
+    assert_eq!(policy.classify("plan"), ModeAuthority::Safe);
+    assert_eq!(policy.classify("trust"), ModeAuthority::OwnerSocketOnly);
+    assert_eq!(
+        ModePolicy::Unknown.classify("plan"),
+        ModeAuthority::OwnerSocketOnly
+    );
+    for approval in [
+        FullAccessApproval::NotPresented,
+        FullAccessApproval::Presented,
+    ] {
+        let decide = |actor, transport, mode| {
+            authorize_running_session_setting(
+                transport,
+                Some(&owner),
+                policy,
+                &target,
+                &parent,
+                &parent,
+                actor,
+                Some((ProviderSettingName::Mode, mode)),
+                approval,
+            )
+            .map_err(Box::new)
+        };
+        for mode in ["auto", "plan"] {
+            assert_eq!(
+                decide(&parent, SettingsTransportAuthority::ModelTcp, mode).unwrap(),
+                SettingsDecision::Apply(SettingsAuthorityRole::ParentOrDelegate)
+            );
+        }
+        let refusal = decide(&parent, SettingsTransportAuthority::ModelTcp, "trust").unwrap_err();
+        assert!(refusal.message.contains("trust") && refusal.message.contains("safeModes"));
+        assert_eq!(
+            decide(&human, SettingsTransportAuthority::OwnerSocket, "trust").unwrap(),
+            SettingsDecision::Apply(SettingsAuthorityRole::Owner)
+        );
+        assert!(decide(&human, SettingsTransportAuthority::ModelTcp, "trust").is_err());
+    }
+}
+
+#[test]
+fn unavailable_claude_session_reports_missing_binding_for_a_safe_mode() {
+    let target = session_ref("unavailable");
+    let parent = ProviderIdentity::Session(session_ref("parent"));
+    for approval in [
+        FullAccessApproval::NotPresented,
+        FullAccessApproval::Presented,
+    ] {
+        let failure = authorize_running_session_setting(
+            SettingsTransportAuthority::ModelTcp,
+            None,
+            ModePolicy::Unknown,
+            &target,
+            &parent,
+            &parent,
+            &parent,
+            Some((ProviderSettingName::Mode, "plan")),
+            approval,
+        )
+        .unwrap_err();
+        assert_eq!(failure.kind, ProviderSettingsFailureKind::Unavailable);
+        assert!(failure.message.contains("not available on this Mac"));
+        assert!(!failure.message.contains("safeModes"));
+    }
+}
+
+#[test]
+fn unknown_custom_mode_policy_names_the_diagnostic_command() {
+    let mut target = session_ref("custom");
+    target.endpoint.endpoint_id = "acp-atlas-local".to_owned().try_into().unwrap();
+    let actor = ProviderIdentity::Session(target.clone());
+    let refusal = authorize_running_session_setting(
+        SettingsTransportAuthority::ModelTcp,
+        None,
+        ModePolicy::Unknown,
+        &target,
+        &actor,
+        &actor,
+        &actor,
+        Some((ProviderSettingName::Mode, "plan")),
+        FullAccessApproval::NotPresented,
+    )
+    .unwrap_err();
+    assert_eq!(refusal.kind, ProviderSettingsFailureKind::Unavailable);
+    assert_eq!(
+        refusal.message,
+        "no custom agent with this id is running on this Mac; `codex-router doctor` lists the configured agents and why one is not running"
+    );
 }

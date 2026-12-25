@@ -23,8 +23,7 @@ use endpoint_description::{
 };
 pub use launch_inputs::ExternalProviderStartup;
 pub(crate) use launch_inputs::resolve_account_cli_paths;
-#[cfg(test)]
-use launch_inputs::resolve_account_executable;
+pub(crate) use launch_inputs::resolve_account_executable;
 use std::{io, sync::Arc};
 use switchboard_session_events::ProviderSessionEventHub;
 use switchboard_session_store::ProviderOperationStore;
@@ -94,6 +93,11 @@ pub(crate) async fn compose_provider_startup(
     let mut retirements = Vec::new();
     let mut cache_warm_endpoints = Vec::new();
     let mut work_roots = Vec::new();
+    let mut custom_generation = ProviderKind::ALL
+        .into_iter()
+        .map(|kind| built_in_provider_profile(kind).generation_ordinal)
+        .max()
+        .unwrap_or_default();
     for mut provider in configured {
         if harness_accounts.is_some() {
             provider.resolve_managed_cursor()?;
@@ -106,7 +110,7 @@ pub(crate) async fn compose_provider_startup(
             } => {
                 endpoints.push(unavailable_endpoint(
                     service_id,
-                    provider,
+                    &provider,
                     reason,
                     fix,
                     clock.as_ref(),
@@ -115,7 +119,7 @@ pub(crate) async fn compose_provider_startup(
             ExternalProviderStartup::Launch(binding) if store.is_none() => {
                 endpoints.push(unavailable_endpoint(
                     service_id,
-                    binding.provider,
+                    &binding.provider,
                     text("provider operation storage unavailable")?,
                     text("repair the router root storage and restart the Host")?,
                     clock.as_ref(),
@@ -124,14 +128,14 @@ pub(crate) async fn compose_provider_startup(
             ExternalProviderStartup::Launch(binding) => {
                 let executable = binding.launch.executable.display().to_string();
                 let mut launch = binding.launch.clone();
-                if binding.provider == ProviderKind::ClaudeCode
+                if binding.provider() == Some(ProviderKind::ClaudeCode)
                     && !crate::global_claude_executable::bind_global_claude_executable(
                         &mut launch.environment,
                     )
                 {
                     endpoints.push(unavailable_endpoint(
                         service_id,
-                        binding.provider,
+                        &binding.provider,
                         text("global Claude executable is unavailable on the Host launch PATH")?,
                         text("install Claude Code globally, ensure claude is on the Host PATH, then restart the Host")?,
                         clock.as_ref(),
@@ -143,7 +147,7 @@ pub(crate) async fn compose_provider_startup(
                 let claude_template_launch = launch.clone();
                 // With accounts on, Claude starts only under one of the owner's
                 // managed profiles, never on the Host's ambient environment.
-                let claude_account = if binding.provider == ProviderKind::ClaudeCode
+                let claude_account = if binding.provider() == Some(ProviderKind::ClaudeCode)
                     && let Some(accounts) = &harness_accounts
                 {
                     match crate::claude_account_startup::start_claude_under_account(
@@ -157,7 +161,7 @@ pub(crate) async fn compose_provider_startup(
                         Err(reason) => {
                             endpoints.push(unavailable_endpoint(
                                 service_id,
-                                binding.provider,
+                                &binding.provider,
                                 text(&format!("No usable managed Claude account: {reason}"))?,
                                 text("Sign in to an isolated Claude profile owned by this Mac's enrolled owner, then restart the Host")?,
                                 clock.as_ref(),
@@ -168,19 +172,33 @@ pub(crate) async fn compose_provider_startup(
                 } else {
                     None
                 };
-                let profile = built_in_provider_profile(binding.provider);
-                launch.persistence_target = profile.persistence_target;
+                let profile = binding.provider().map(built_in_provider_profile);
+                let persistence_target = profile.map_or(
+                    acp_client_runtime::ProviderPersistenceTarget::Unspecified,
+                    |p| p.persistence_target,
+                );
+                let install_fix = profile
+                    .map_or("check the executable setting for this custom agent", |p| {
+                        p.install_fix
+                    });
+                launch.persistence_target = persistence_target;
                 let endpoint = EndpointRef {
                     service_id: service_id.clone(),
                     endpoint_id: binding.endpoint_id.clone(),
                 };
-                let behavior: Arc<dyn acp_client_runtime::ProviderBehavior> = match binding.provider
+                let behavior: Arc<dyn acp_client_runtime::ProviderBehavior> = match &binding
+                    .provider
                 {
-                    ProviderKind::Cursor => Arc::new(acp_provider_adapters::CursorAcpBehavior),
-                    ProviderKind::Antigravity => {
+                    crate::LaunchProvider::Custom { extras, .. } => {
+                        Arc::new(acp_provider_adapters::CustomAcpBehavior(extras.clone()))
+                    }
+                    crate::LaunchProvider::BuiltIn(ProviderKind::Cursor) => {
+                        Arc::new(acp_provider_adapters::CursorAcpBehavior)
+                    }
+                    crate::LaunchProvider::BuiltIn(ProviderKind::Antigravity) => {
                         Arc::new(acp_provider_adapters::AntigravityAcpBehavior)
                     }
-                    ProviderKind::ClaudeCode => {
+                    crate::LaunchProvider::BuiltIn(ProviderKind::ClaudeCode) => {
                         let prepared =
                             acp_provider_adapters::prepare_claude_launch(launch, |budget| {
                                 clock.sleep_for(budget)
@@ -231,7 +249,7 @@ pub(crate) async fn compose_provider_startup(
                 );
                 let claude_template = claude_account.as_ref().map(|_| {
                     let mut launch = claude_template_launch.clone();
-                    launch.persistence_target = profile.persistence_target;
+                    launch.persistence_target = persistence_target;
                     crate::claude_managed_workers::ClaudeWorkerTemplate {
                         launch,
                         servers: servers.clone(),
@@ -241,8 +259,8 @@ pub(crate) async fn compose_provider_startup(
                         endpoint_id: String::from(binding.endpoint_id.clone()),
                     }
                 });
-                let cursor_start = if let (ProviderKind::Cursor, Some(runtime)) =
-                    (binding.provider, harness_accounts.as_ref())
+                let cursor_start = if let (Some(ProviderKind::Cursor), Some(runtime)) =
+                    (binding.provider(), harness_accounts.as_ref())
                 {
                     let spec = match &account_owner {
                         Some(person) => runtime
@@ -254,7 +272,7 @@ pub(crate) async fn compose_provider_startup(
                     let Some(spec) = spec else {
                         endpoints.push(unavailable_endpoint(
                             service_id,
-                            binding.provider,
+                            &binding.provider,
                             text("No eligible managed Cursor account")?,
                             text("Sign in to an isolated Cursor profile for this machine owner")?,
                             clock.as_ref(),
@@ -266,7 +284,7 @@ pub(crate) async fn compose_provider_startup(
                 } else {
                     None
                 };
-                let pending_door = if binding.provider == ProviderKind::Antigravity
+                let pending_door = if binding.provider() == Some(ProviderKind::Antigravity)
                     && let Some(accounts) = &harness_accounts
                 {
                     match PendingAntigravityDoor::prepare(
@@ -280,7 +298,7 @@ pub(crate) async fn compose_provider_startup(
                         Err(reason) => {
                             endpoints.push(unavailable_endpoint(
                                 service_id,
-                                binding.provider,
+                                &binding.provider,
                                 text(reason)?,
                                 text("Check the configured Antigravity executable and sign in to a managed profile, then restart the Host")?,
                                 clock.as_ref(),
@@ -293,7 +311,7 @@ pub(crate) async fn compose_provider_startup(
                 };
                 let mut accounts = Vec::new();
                 let mut first = None;
-                let runtime = if binding.provider == ProviderKind::Antigravity
+                let runtime = if binding.provider() == Some(ProviderKind::Antigravity)
                     && harness_accounts.is_none()
                 {
                     let operations = store
@@ -316,7 +334,7 @@ pub(crate) async fn compose_provider_startup(
                         }
                     }
                     let Some((runtime, profile)) = accounts.pop() else {
-                        endpoints.push(unavailable_endpoint(service_id,binding.provider,text("No signed-in Antigravity account is available")?,text("Run codex-router account antigravity add --label <name> or sign in again, then restart the Host")?,clock.as_ref())?);
+                        endpoints.push(unavailable_endpoint(service_id,&binding.provider,text("No signed-in Antigravity account is available")?,text("Run codex-router account antigravity add --label <name> or sign in again, then restart the Host")?,clock.as_ref())?);
                         continue;
                     };
                     first = Some(profile);
@@ -324,7 +342,9 @@ pub(crate) async fn compose_provider_startup(
                 } else {
                     ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
                         launch,
-                        profile.model_picker,
+                        profile.map_or(acp_client_runtime::ProviderModelPicker::Standard, |p| {
+                            p.model_picker
+                        }),
                         servers,
                         event_hub,
                         hub_endpoint,
@@ -341,7 +361,7 @@ pub(crate) async fn compose_provider_startup(
                                 tracing::warn!(%error,"Antigravity account startup confirmation failed");
                                 endpoints.push(unavailable_endpoint(
                                     service_id,
-                                    binding.provider,
+                                    &binding.provider,
                                     text("Antigravity worker confirmation failed")?,
                                     text("Restart the Host")?,
                                     clock.as_ref(),
@@ -353,9 +373,9 @@ pub(crate) async fn compose_provider_startup(
                             drop(door);
                             endpoints.push(unavailable_endpoint(
                                 service_id,
-                                binding.provider,
+                                &binding.provider,
                                 text("Managed Antigravity worker failed to initialize")?,
-                                text(profile.install_fix)?,
+                                text(install_fix)?,
                                 clock.as_ref(),
                             )?);
                             continue;
@@ -382,7 +402,7 @@ pub(crate) async fn compose_provider_startup(
                         if runtime.is_ok() {
                             endpoints.push(unavailable_endpoint(
                                 service_id,
-                                binding.provider,
+                                &binding.provider,
                                 text(&format!(
                                     "Claude account door did not become ready: {reason}"
                                 ))?,
@@ -417,7 +437,7 @@ pub(crate) async fn compose_provider_startup(
                         if runtime.is_ok() {
                             endpoints.push(unavailable_endpoint(
                                 service_id,
-                                binding.provider,
+                                &binding.provider,
                                 text("Cursor account initialization expired")?,
                                 text("Restart the Host")?,
                                 clock.as_ref(),
@@ -434,22 +454,47 @@ pub(crate) async fn compose_provider_startup(
                         runtime
                             .set_endpoint_id(String::from(binding.endpoint_id.clone()))
                             .await;
-                        let generation_number = generation_number(binding.provider)?;
-                        let runtime_name = runtime
-                            .admission()
+                        let generation_number = match &binding.provider {
+                            crate::LaunchProvider::BuiltIn(kind) => generation_number(*kind)?,
+                            crate::LaunchProvider::Custom { .. } => {
+                                custom_generation += 1;
+                                collaboration_protocol::GenerationNumber::try_from(
+                                    custom_generation,
+                                )
+                                .map_err(io::Error::other)?
+                            }
+                        };
+                        let admission = runtime.admission();
+                        let name = admission
                             .runtime_name
                             .clone()
-                            .unwrap_or_else(|| profile.fallback_runtime_name.to_owned());
+                            .map(NonEmptyText::try_from)
+                            .transpose();
+                        let version = admission
+                            .runtime_version
+                            .clone()
+                            .map(NonEmptyText::try_from)
+                            .transpose();
+                        if name.is_err() || version.is_err() {
+                            tracing::warn!(
+                                endpoint = %String::from(binding.endpoint_id.clone()),
+                                invalid_name = name.is_err(),
+                                invalid_version = version.is_err(),
+                                "agent reported invalid display metadata"
+                            );
+                        }
+                        let runtime_name = match name {
+                            Ok(Some(name)) => name,
+                            Ok(None) => match profile {
+                                Some(profile) => text(profile.fallback_runtime_name)?,
+                                None => binding.label.clone(),
+                            },
+                            Err(_) => binding.label.clone(),
+                        };
                         let runtime_identity = ProviderRuntimeIdentity {
-                            provider: binding.provider,
-                            runtime_name: text(&runtime_name)?,
-                            runtime_version: runtime
-                                .admission()
-                                .runtime_version
-                                .clone()
-                                .map(NonEmptyText::try_from)
-                                .transpose()
-                                .map_err(io::Error::other)?,
+                            provider: binding.provider.program(),
+                            runtime_name,
+                            runtime_version: version.ok().flatten(),
                         };
                         let capabilities = provider_capabilities(
                             runtime.admission().supports_load,
@@ -488,17 +533,23 @@ pub(crate) async fn compose_provider_startup(
                                 auto_realization: Some(auto_realization),
                             }],
                         };
-                        // Every provider has a keep-warm harness; whether it warms
-                        // is Central's policy, or its local setting without Central.
-                        cache_warm_endpoints.push((
-                            binding.provider,
-                            description.endpoint.clone(),
-                            binding.cache_warm,
-                        ));
+                        if let Some(kind) = binding.provider.built_in() {
+                            cache_warm_endpoints.push((
+                                kind,
+                                description.endpoint.clone(),
+                                binding.cache_warm,
+                            ));
+                        }
                         work_roots.push((
                             description.endpoint.clone(),
                             crate::provider_session_setup::session_work_roots::ProviderWorkRoots {
                                 roots: binding.work_roots.clone(),
+                                custom_safe_modes: match &binding.provider {
+                                    crate::LaunchProvider::Custom { safe_modes, .. } => {
+                                        Some(Arc::new(safe_modes.clone()))
+                                    }
+                                    crate::LaunchProvider::BuiltIn(_) => None,
+                                },
                             },
                         ));
                         let retirement = first.as_ref().map_or_else(
@@ -536,9 +587,9 @@ pub(crate) async fn compose_provider_startup(
                     Err(error) => {
                         endpoints.push(unavailable_endpoint(
                             service_id,
-                            binding.provider,
+                            &binding.provider,
                             text(&provider_startup_failure_reason(&executable, &error))?,
-                            text(profile.install_fix)?,
+                            text(install_fix)?,
                             clock.as_ref(),
                         )?);
                     }

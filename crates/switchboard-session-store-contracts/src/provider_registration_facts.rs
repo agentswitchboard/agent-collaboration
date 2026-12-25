@@ -2,7 +2,9 @@
 
 use crate::SessionStoreError;
 use chrono::{DateTime, SecondsFormat, Utc};
-use collaboration_protocol::ProviderKind;
+use collaboration_protocol::{
+    AgentProgram, CustomAgentId, CustomAgentName, HarnessKind, ProviderKind,
+};
 use serde::{Deserialize, Serialize, de::Visitor};
 use uuid::{Uuid, Variant};
 use workspace_ids::CentralSessionId;
@@ -46,13 +48,41 @@ macro_rules! registration_ids {
 
 registration_ids!(RegistrationOrganizationId, RegistrationEnrollmentId);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(from = "AgentProgram", into = "AgentProgram")]
 pub enum StoredHarness {
     Codex,
     Claude,
     Cursor,
     Antigravity,
+    Custom {
+        id: CustomAgentId,
+        name: CustomAgentName,
+    },
+}
+
+impl From<AgentProgram> for StoredHarness {
+    fn from(program: AgentProgram) -> Self {
+        match program {
+            AgentProgram::BuiltIn(HarnessKind::Codex) => Self::Codex,
+            AgentProgram::BuiltIn(HarnessKind::Claude) => Self::Claude,
+            AgentProgram::BuiltIn(HarnessKind::Cursor) => Self::Cursor,
+            AgentProgram::BuiltIn(HarnessKind::Antigravity) => Self::Antigravity,
+            AgentProgram::Custom { id, name } => Self::Custom { id, name },
+        }
+    }
+}
+
+impl From<StoredHarness> for AgentProgram {
+    fn from(program: StoredHarness) -> Self {
+        match program {
+            StoredHarness::Codex => HarnessKind::Codex.into(),
+            StoredHarness::Claude => HarnessKind::Claude.into(),
+            StoredHarness::Cursor => HarnessKind::Cursor.into(),
+            StoredHarness::Antigravity => HarnessKind::Antigravity.into(),
+            StoredHarness::Custom { id, name } => Self::Custom { id, name },
+        }
+    }
 }
 
 /// The endpoints that can own a durable Router-managed session.
@@ -60,33 +90,50 @@ pub enum StoredHarness {
 pub enum ManagedEndpoint {
     Provider(ProviderKind),
     CodexLocal,
+    Custom(CustomAgentId),
 }
 
 impl ManagedEndpoint {
     #[must_use]
     pub fn parse(endpoint_id: &str) -> Option<Self> {
-        if endpoint_id == Self::CodexLocal.as_str() {
+        if endpoint_id == "codex-local" {
             Some(Self::CodexLocal)
         } else {
-            ProviderKind::from_canonical_endpoint_id(endpoint_id).map(Self::Provider)
+            ProviderKind::from_canonical_endpoint_id(endpoint_id)
+                .map(Self::Provider)
+                .or_else(|| CustomAgentId::from_endpoint_id(endpoint_id).map(Self::Custom))
         }
     }
 
     #[must_use]
-    pub const fn as_str(&self) -> &'static str {
+    pub fn as_str(&self) -> std::borrow::Cow<'static, str> {
         match self {
-            Self::Provider(provider) => provider.canonical_endpoint_id(),
-            Self::CodexLocal => "codex-local",
+            Self::Provider(provider) => provider.canonical_endpoint_id().into(),
+            Self::CodexLocal => "codex-local".into(),
+            Self::Custom(id) => id.endpoint_id().into(),
         }
     }
 
     #[must_use]
-    pub const fn expected_harness(&self) -> StoredHarness {
+    pub fn built_in_harness(&self) -> Option<StoredHarness> {
         match self {
-            Self::Provider(ProviderKind::ClaudeCode) => StoredHarness::Claude,
-            Self::Provider(ProviderKind::Cursor) => StoredHarness::Cursor,
-            Self::Provider(ProviderKind::Antigravity) => StoredHarness::Antigravity,
-            Self::CodexLocal => StoredHarness::Codex,
+            Self::Provider(ProviderKind::ClaudeCode) => Some(StoredHarness::Claude),
+            Self::Provider(ProviderKind::Cursor) => Some(StoredHarness::Cursor),
+            Self::Provider(ProviderKind::Antigravity) => Some(StoredHarness::Antigravity),
+            Self::CodexLocal => Some(StoredHarness::Codex),
+            Self::Custom(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn matches_harness(&self, program: &StoredHarness) -> bool {
+        match self {
+            Self::Custom(expected) => {
+                matches!(program, StoredHarness::Custom { id,.. } if expected==id)
+            }
+            Self::Provider(_) | Self::CodexLocal => {
+                self.built_in_harness().as_ref() == Some(program)
+            }
         }
     }
 }

@@ -115,6 +115,9 @@ impl SessionEventSink for NoopSink {
 
 pub(crate) struct PlainBehavior;
 impl ProviderBehavior for PlainBehavior {
+    fn question_extension(&self) -> Option<&dyn acp_client_runtime::ProviderQuestionExtension> {
+        acp_provider_adapters::CursorAcpBehavior.question_extension()
+    }
     fn initialization_authentication(&self) -> ProviderInitializationAuthentication {
         ProviderInitializationAuthentication::NotRequested
     }

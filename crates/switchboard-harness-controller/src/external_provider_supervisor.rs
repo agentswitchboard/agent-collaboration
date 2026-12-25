@@ -135,6 +135,7 @@ test_visible! {
     pub(crate) struct SupervisorInner {
         pub endpoints: HashMap<EndpointRef, account_doors::EndpointEntry>,
         pub store: Arc<dyn SessionStore>,
+        pub choices: crate::session_store_lane::UnsavedChoiceBook,
         pub clock: Arc<dyn router_clock::RuntimeClock>,
         pub(crate) authority: Arc<dyn controller_ports::FullAccessGuardPort>,
         pub(crate) titles: Arc<dyn controller_ports::SessionTitleSinkPort>,
@@ -238,7 +239,8 @@ impl ExternalProviderSupervisor {
                 ConversationOperationFailureKind::NotFound,
                 ConversationOperationFailureStage::Binding,
                 ProviderOperationEffect::None,
-                "external provider binding was not found",
+                collaboration_contracts::missing_custom_agent_message(endpoint)
+                    .unwrap_or("external provider binding was not found"),
                 operation.clone(),
                 None,
             )
@@ -252,7 +254,7 @@ impl ExternalProviderSupervisor {
                 ConversationOperationFailureKind::Unavailable,
                 ConversationOperationFailureStage::Binding,
                 ProviderOperationEffect::None,
-                &message,
+                collaboration_contracts::missing_custom_agent_message(endpoint).unwrap_or(&message),
                 operation.clone(),
                 None,
             ));
@@ -275,7 +277,8 @@ impl ExternalProviderSupervisor {
                     ConversationOperationFailureKind::NotFound,
                     ConversationOperationFailureStage::Binding,
                     ProviderOperationEffect::None,
-                    "external provider binding was not found",
+                    collaboration_contracts::missing_custom_agent_message(endpoint)
+                        .unwrap_or("external provider binding was not found"),
                     operation_id.clone(),
                     target.clone(),
                 )
@@ -289,7 +292,8 @@ impl ExternalProviderSupervisor {
                     ConversationOperationFailureKind::Unavailable,
                     ConversationOperationFailureStage::Binding,
                     ProviderOperationEffect::None,
-                    "external provider binding is retired",
+                    collaboration_contracts::missing_custom_agent_message(endpoint)
+                        .unwrap_or("external provider binding is retired"),
                     operation_id.clone(),
                     target,
                 )

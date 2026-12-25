@@ -76,7 +76,7 @@ async fn crash_window_with_committed_credential_and_launched_registration_rotate
             RegisterFleetSession {
                 agent_session_id: "crash-window-sess".parse().unwrap(),
                 workspace_id: Some(SESSION_WORKSPACE.parse().unwrap()),
-                agent_program: HarnessKind::Claude,
+                agent_program: HarnessKind::Claude.into(),
                 session_kind: SessionKind::Ordinary {},
                 creator: SessionCreator::RouterOperator {},
                 mode: RegisterMode::Initial {},

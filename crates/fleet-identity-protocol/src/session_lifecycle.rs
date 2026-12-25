@@ -6,9 +6,10 @@
 //! never from the request.
 
 use crate::{
-    AttachmentGeneration, HarnessKind, SessionCreateGrant, SessionSecret, SessionTime, SessionTitle,
+    AgentProgram, AttachmentGeneration, SessionCreateGrant, SessionSecret, SessionTime,
+    SessionTitle,
 };
-use serde::{Deserialize, Deserializer, de::value::StrDeserializer};
+use serde::{Deserialize, Deserializer};
 use workspace_ids::{CentralSessionId, SessionApprovalId, SessionId, SessionRef, WorkspaceId};
 
 /// The ordered reasons a session proof may be refused.
@@ -51,7 +52,7 @@ pub struct RegisterFleetSession {
     /// Required for an ordinary session; a delegate that names none (omitted
     /// or `null`) works in its parent's workspace.
     pub workspace_id: Option<WorkspaceId>,
-    pub agent_program: HarnessKind,
+    pub agent_program: AgentProgram,
     pub session_kind: SessionKind,
     pub creator: SessionCreator,
     pub mode: RegisterMode,
@@ -74,8 +75,7 @@ impl<'de> Deserialize<'de> for RegisterFleetSession {
             agent_session_id: SessionId,
             #[serde(default)]
             workspace_id: Option<WorkspaceId>,
-            #[serde(deserialize_with = "deserialize_agent_program")]
-            agent_program: HarnessKind,
+            agent_program: AgentProgram,
             session_kind: SessionKind,
             creator: SessionCreator,
             mode: RegisterMode,
@@ -84,13 +84,6 @@ impl<'de> Deserialize<'de> for RegisterFleetSession {
         }
         RegisterFields::deserialize(crate::named_wire_record::NamedMap(decoder))
     }
-}
-
-fn deserialize_agent_program<'de, Decoder: Deserializer<'de>>(
-    decoder: Decoder,
-) -> Result<HarnessKind, Decoder::Error> {
-    let spelling = String::deserialize(decoder)?;
-    HarnessKind::deserialize(StrDeserializer::new(&spelling))
 }
 
 named_wire_record! {

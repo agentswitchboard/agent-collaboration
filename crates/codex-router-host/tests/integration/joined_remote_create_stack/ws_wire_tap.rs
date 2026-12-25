@@ -53,6 +53,13 @@ pub(in super::super) struct WireLog {
 }
 
 impl WireLog {
+    pub(in super::super) fn start_and_mode_calls(&self) -> usize {
+        self.frames.iter().filter(|wire|matches!(&wire.frame,
+            LinkFrame::Data(DataFrame::CallCentral{request,..}) if matches!(request.as_ref(),
+            CentralCall::CheckSessionStartEligibility(_) | CentralCall::RegisterFleetSession(_) | CentralCall::SessionActionApproval(_))
+        )).count()
+    }
+
     /// Count the unspent approvals already returned on the shared Mac link.
     pub(in super::super) fn approved_reads(&self, id: &str) -> usize {
         use central_link_protocol::{

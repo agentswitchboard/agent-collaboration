@@ -26,7 +26,7 @@ fn binding() -> ProviderBindingIdentity {
         },
         binding_id: "fixture-anti".to_owned().try_into().unwrap(),
         runtime: ProviderRuntimeIdentity {
-            provider: ProviderKind::Antigravity,
+            provider: ProviderKind::Antigravity.into(),
             runtime_name: "fixture".to_owned().try_into().unwrap(),
             runtime_version: None,
         },

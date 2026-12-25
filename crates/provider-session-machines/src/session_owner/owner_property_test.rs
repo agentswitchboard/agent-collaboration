@@ -30,6 +30,19 @@ impl Mailbox {
         let fences = sent_settings(&self.owner);
         let restore_fences = self.owner.ports.restore_setting_fences.clone();
         if let Ok(commit) = decide(&self.owner, event.clone()) {
+            if let OwnerEvent::Store(SessionStoreResult::ConfirmedSetting { setting, save }) =
+                &event
+            {
+                // This peer replies without a companion Fast change. Every accepted
+                // receipt must settle exactly its caller with the original outcome.
+                assert!(commit.effects.effects.contains(&OwnerEffect::Reply(
+                    SessionOwnerReply::SettingFinished {
+                        setting: *setting,
+                        remote: RemoteEffect::Applied,
+                        save: *save,
+                    }
+                )));
+            }
             self.owner = commit.next;
             assert_live_commit(before, self.owner.snapshot().lifecycle, &event);
             for effect in commit.effects.effects {
@@ -52,7 +65,7 @@ impl Mailbox {
             if self.owner.ports.restore_setting_fences.get(&kind) != Some(&(run, setting)) {
                 assert!(
                     matches!(event, OwnerEvent::ConnectionLost)
-                        || matches!(event, OwnerEvent::Wire(SessionWireResult::RestoreMode { run: reply_run, setting: reply_setting, .. })
+                        || matches!(event, OwnerEvent::Wire(SessionWireResult::RestoreSelection { run: reply_run, setting: reply_setting, .. })
                         | OwnerEvent::Prepare(RestorePreparation::FastOff { run: reply_run, setting: reply_setting, .. })
                         if reply_run == run && reply_setting == setting),
                     "I8 a restore setting lost its fence before exact correlation or connection loss"
@@ -109,6 +122,7 @@ impl Mailbox {
                             application: SettingApplication(run.attempt.0),
                             value: SettingValueId("auto".into()),
                         },
+                        choices: Default::default(),
                         fast_on: None,
                     }),
                 }),
@@ -117,9 +131,9 @@ impl Mailbox {
                     failure: RestoreFailure::Disconnected,
                 }),
             ]),
-            OwnerEffect::Wire(SessionWireRequest::RestoreMode { run, setting, .. }) => self
+            OwnerEffect::Wire(SessionWireRequest::RestoreSelection { run, setting, .. }) => self
                 .arrivals
-                .push(OwnerEvent::Wire(SessionWireResult::RestoreMode {
+                .push(OwnerEvent::Wire(SessionWireResult::RestoreSelection {
                     run,
                     setting,
                     outcome: RestoreModeOutcome::Confirmed(SettingValueId("auto".into())),
@@ -279,9 +293,11 @@ impl Mailbox {
                     write: *write,
                     outcome,
                 },
-                SessionStoreRequest::ReadRestoreSetup(run) => {
-                    SessionStoreResult::RestoreSetup { run: *run, outcome }
-                }
+                SessionStoreRequest::ReadRestoreSetup(run) => SessionStoreResult::RestoreSetup {
+                    wanted: Default::default(),
+                    run: *run,
+                    outcome,
+                },
                 SessionStoreRequest::MarkDispatch(TurnDispatchMark { input, .. })
                 | SessionStoreRequest::MarkQueuedDispatch(input) => SessionStoreResult::Dispatch {
                     input: input.clone(),
@@ -306,7 +322,15 @@ impl Mailbox {
                 SessionStoreRequest::RecordConfirmedSetting { setting, .. } => {
                     SessionStoreResult::ConfirmedSetting {
                         setting: *setting,
-                        outcome,
+                        save: match outcome {
+                            EffectOutcome::Applied => SettingSave::Saved,
+                            EffectOutcome::Failed => {
+                                SettingSave::NotSaved(SettingSaveRefusal::MissingRecord)
+                            }
+                            EffectOutcome::Unknown => {
+                                SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt)
+                            }
+                        },
                     }
                 }
             };
@@ -369,6 +393,8 @@ fn pending(
             PendingRestore::Setup { run, .. } => OwnerDeadline::ReadSetup(run),
             PendingRestore::Wire { run, .. } => OwnerDeadline::RestoreWire(run),
             PendingRestore::Mode { run, .. } => OwnerDeadline::RestoreMode(run),
+            PendingRestore::Model { run, .. } => OwnerDeadline::RestoreModel(run),
+            PendingRestore::Effort { run, .. } => OwnerDeadline::RestoreEffort(run),
             PendingRestore::FastOff { run, .. } => OwnerDeadline::RestoreFastOff(run),
             PendingRestore::Preparing { run, .. } | PendingRestore::Activating { run, .. } => {
                 OwnerDeadline::HostPrepare(run)
@@ -760,6 +786,9 @@ fn queued_mark_busy_keeps_the_exact_head_and_acknowledgement(case: hegel::TestCa
 
 #[hegel::test]
 fn generated_orders_check_i1_i3_i7_and_i8(case: hegel::TestCase) {
+    for deadline in [false, true] {
+        turn_starts_during_model_save(deadline);
+    }
     let mut mailbox = Mailbox::new();
     let first = RunAttempt {
         generation: SessionGeneration::from_number(1),
@@ -770,6 +799,7 @@ fn generated_orders_check_i1_i3_i7_and_i8(case: hegel::TestCase) {
         via: RestoreVia::Load,
     }));
     mailbox.deliver(OwnerEvent::Store(SessionStoreResult::RestoreSetup {
+        wanted: Default::default(),
         run: first,
         outcome: EffectOutcome::Applied,
     }));
@@ -792,6 +822,40 @@ fn generated_orders_check_i1_i3_i7_and_i8(case: hegel::TestCase) {
     mailbox.deliver(OwnerEvent::Prepare(RestorePreparation::RouteReady(first)));
     mailbox.deliver(activated(first, Ok(())));
     exercise_cancel_confirmation(mailbox.clone(), &case, first.generation);
+    // Exercise every save outcome in each history, even when later draws never set a value.
+    let mut saving = mailbox.clone();
+    let choice = OwnerSetting {
+        change: RunAttempt {
+            generation: first.generation,
+            attempt: SettingApplication(uuid(888)),
+        },
+        kind: ProviderSettingKind::Model,
+    };
+    let key = setting_authorized(&mut saving.owner, choice, 888);
+    let effects = apply(
+        &mut saving.owner,
+        OwnerEvent::Dispatch(DispatchResult::SettingFinished {
+            authorization: key,
+            observation: SettingObservation::Applied(SettingValueId("off".into())),
+        }),
+    );
+    for effect in effects {
+        saving.observe(effect);
+    }
+    for save in [
+        SettingSave::Saved,
+        SettingSave::NotSaved(SettingSaveRefusal::MissingRecord),
+        SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt),
+    ] {
+        let answer = OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
+            setting: choice,
+            save,
+        });
+        assert!(saving.arrivals.contains(&answer));
+        let mut branch = saving.clone();
+        branch.deliver(answer);
+        assert!(!branch.owner.snapshot().setting_in_progress);
+    }
     let setting = OwnerSetting {
         change: RunAttempt {
             generation: first.generation,
@@ -885,4 +949,47 @@ fn generated_orders_check_i1_i3_i7_and_i8(case: hegel::TestCase) {
             "an old timeout cannot retire healthy stable state"
         );
     }
+}
+
+fn turn_starts_during_model_save(deadline: bool) {
+    let mut state = fresh();
+    command(
+        &mut state,
+        SessionOwnerCommand::SeedKeepFastOff {
+            attempt: SettingApplication(uuid(10)),
+        },
+    );
+    let setting = super::super::setting_hold_recovery_test::apply_confirmed_model(&mut state, true);
+    apply(
+        &mut state,
+        OwnerEvent::ObservedActivity {
+            run: setting.change.generation,
+            activity: ObservedRunActivity::Running,
+        },
+    );
+    let (event, save) = if deadline {
+        (
+            OwnerEvent::Deadline(OwnerDeadline::SettingStore(setting)),
+            SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt),
+        )
+    } else {
+        (
+            OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
+                setting,
+                save: SettingSave::Saved,
+            }),
+            SettingSave::Saved,
+        )
+    };
+    let effects = apply(&mut state, event);
+    assert!(
+        effects.contains(&OwnerEffect::Reply(SessionOwnerReply::ModelFastFinished {
+            setting,
+            fast: ModelFastOutcome::Unconfirmed,
+            save
+        }))
+    );
+    assert!(!state.snapshot().setting_in_progress);
+    assert!(state.snapshot().keep_fast_off);
+    assert!(state.ports.model_fast_after.is_none());
 }

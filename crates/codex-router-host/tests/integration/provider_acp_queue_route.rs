@@ -112,7 +112,7 @@ async fn idle_explicit_queue_is_accepted_and_drains_for_both_providers() {
             generation: GenerationNumber::try_from(1).expect("generation"),
         };
         let runtime_identity = ProviderRuntimeIdentity {
-            provider,
+            provider: provider.into(),
             runtime_name: NonEmptyText::try_from("queue-fixture".to_owned()).expect("runtime"),
             runtime_version: None,
         };

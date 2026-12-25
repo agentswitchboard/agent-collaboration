@@ -257,25 +257,14 @@ export const rows: InventoryRow[] = [
     disposition: "boundary-encoding",
   },
   {
-    file: "crates/session-event-model/src/session_profile_codec.rs",
-    line: 441,
+    file: "crates/acp-provider-adapters/src/claude_behavior.rs",
+    line: 298,
     owner: "claude-extra",
     kind: "rust-type",
     defines:
-      "decode_connection_auth_status with AuthStatusNotification, AuthStatusFields and AuthStatusKind (463-483): decodes the Claude connection-scoped authStatus notification and maps AuthStatusKind none/account/api_key/gateway/external to ProviderAuthStatus LoggedOut/Account/ApiKey/Gateway/External (445-459), dropping other account fields",
+      "decode_auth_notification with AuthStatusNotification, AuthStatusFields and AuthStatusKind (463-483): decodes the Claude connection-scoped authStatus notification and maps AuthStatusKind none/account/api_key/gateway/external to ProviderAuthStatus LoggedOut/Account/ApiKey/Gateway/External (445-459), dropping other account fields",
     usedBy: [{ part: "N6" }],
     duplicateGroup: "claude-extras",
-    disposition: "boundary-encoding",
-  },
-  {
-    file: "crates/session-event-model/src/session_profile_codec.rs",
-    line: 488,
-    owner: "cursor-extra",
-    kind: "rust-type",
-    defines:
-      "ProviderEdge (488), CursorTodo (502), CursorTodoStatus (510, snake_case) and translate_provider_edge into TranslatedPlanChange (526) with PlanChangeMode (518, no serde) for cursor plan and todo extension updates",
-    usedBy: [{ part: "N6" }],
-    duplicateGroup: "cursor-extras",
     disposition: "boundary-encoding",
   },
   {

@@ -7,17 +7,18 @@ use crate::session_owner::OwnerSetting;
 use crate::session_owner::{
     AcceptedRunSettings, AuthorizationStatus, CloseRequest, EffectInProgress, ObservationCause,
     ObservedSetting, OwnerEffect, PreparationStage, PreparedSetup, RestoreDisposition,
-    RestoreFailure, RestoreLoadReadback, RestoreModeOutcome, RestorePhase, RestorePreparation,
-    RestoreResult, RouteRetirement, SettingEvidence, TurnMembership,
+    RestoreFailure, RestoreLoadReadback, RestorePhase, RestorePreparation, RestoreResult,
+    RouteRetirement, SettingEvidence, TurnMembership,
 };
 use crate::session_owner::{
     CloseOutcome, EffectOutcome, PendingRestore, RemoteEffect, RestoreFailureStage, RestoreWait,
     RestoredMode, RunAttempt, SessionDeadline, SessionOwnerEffect, SessionOwnerRefusal,
     SessionOwnerReply, SessionPublication, SessionStoreRequest, SessionWireRequest, WireOutcome,
 };
-use crate::session_setting_machine::{SessionSettingEvent, SettingValueId};
+use crate::session_setting_machine::SettingValueId;
+
 use crate::session_turn_machine::{SessionTurn, SessionTurnEffect};
-use crate::{ProviderSettingKind, ProviderSettingsCatalog, SessionGeneration};
+use crate::{ProviderSettingKind, SessionGeneration};
 use std::sync::Arc;
 use switchboard_harness_contracts::ReplayCompleteness;
 
@@ -26,6 +27,8 @@ impl PendingRestore {
         match self {
             Self::Setup { run, .. }
             | Self::Wire { run, .. }
+            | Self::Model { run, .. }
+            | Self::Effort { run, .. }
             | Self::Mode { run, .. }
             | Self::FastOff { run, .. }
             | Self::Preparing { run, .. }
@@ -37,6 +40,8 @@ impl PendingRestore {
         match self {
             Self::Setup { .. } => RestoreWait::Setup,
             Self::Wire { .. } => RestoreWait::Wire,
+            Self::Model { .. } => RestoreWait::Model,
+            Self::Effort { .. } => RestoreWait::Effort,
             Self::Mode { .. } => RestoreWait::Mode,
             Self::FastOff { .. } => RestoreWait::FastOff,
             Self::Preparing { .. } | Self::Activating { .. } => RestoreWait::Preparation,
@@ -47,7 +52,9 @@ impl PendingRestore {
         match self {
             Self::Setup { .. } => RemoteEffect::None,
             Self::Wire { .. } => RemoteEffect::Unknown,
-            Self::Mode { .. }
+            Self::Model { .. }
+            | Self::Effort { .. }
+            | Self::Mode { .. }
             | Self::FastOff { .. }
             | Self::Preparing { .. }
             | Self::Activating { .. } => RemoteEffect::Applied,
@@ -139,6 +146,7 @@ impl OwnerTransition {
         &mut self,
         run: RunAttempt<LoadAttempt>,
         outcome: EffectOutcome,
+        wanted: std::collections::BTreeMap<ProviderSettingKind, SettingValueId>,
     ) -> OwnerResult {
         let Some(PendingRestore::Setup {
             run: pending,
@@ -152,6 +160,7 @@ impl OwnerTransition {
             return Err(OwnerRejection::IgnoredLate);
         }
         if outcome == EffectOutcome::Applied {
+            self.next.ports.restore_wanted = wanted;
             self.release(SessionOwnerEffect::Wire(SessionWireRequest::Restore {
                 run,
                 via,
@@ -179,6 +188,7 @@ impl OwnerTransition {
             catalogue,
             router_auto_requested,
             mode,
+            choices,
             fast_on,
         } = match outcome {
             WireOutcome::Confirmed(readback) => readback,
@@ -195,6 +205,7 @@ impl OwnerTransition {
         self.next.ports.replay_completeness = replay;
         self.next.ports.settings_catalogue = Some(Arc::clone(&catalogue));
         self.next.ports.router_auto_requested = router_auto_requested;
+        self.next.ports.restore_choices = choices;
         self.next.ports.fast_reapply = fast_on.map(|application| OwnerSetting {
             change: RunAttempt {
                 generation: run.generation,
@@ -203,7 +214,16 @@ impl OwnerTransition {
             kind: ProviderSettingKind::Fast,
         });
         match mode {
+            RestoredMode::Kept { current, reason } => {
+                self.next.ports.mode_reason = reason;
+                self.record_restore_mode(current, None);
+                self.after_restore_mode(run, via, true)
+            }
             RestoredMode::Observed => self.after_restore_mode(run, via, true),
+            RestoredMode::NotInSafeModes { current } => {
+                self.record_restore_mode(current, Some(ObservationCause::NotInSafeModes));
+                self.after_restore_mode(run, via, false)
+            }
             RestoredMode::NotOffered { current } => {
                 self.record_restore_mode(current, Some(ObservationCause::NotOffered));
                 self.after_restore_mode(run, via, false)
@@ -225,188 +245,18 @@ impl OwnerTransition {
                     .restore_setting_fences
                     .insert(setting.kind, (run, setting));
                 self.next.ports.latest_setting.insert(setting.kind, setting);
-                self.release(SessionOwnerEffect::Wire(SessionWireRequest::RestoreMode {
-                    run,
-                    setting,
-                    value,
-                    catalogue,
-                }));
+                self.release(SessionOwnerEffect::Wire(
+                    SessionWireRequest::RestoreSelection {
+                        run,
+                        setting,
+                        value,
+                        catalogue,
+                    },
+                ));
                 self.wait_for_restore(PendingRestore::Mode { run, via });
                 Ok(())
             }
         }
-    }
-
-    pub(super) fn restore_mode_on_wire(
-        &mut self,
-        run: RunAttempt<LoadAttempt>,
-        setting: OwnerSetting,
-        outcome: RestoreModeOutcome,
-        catalogue: Option<Arc<ProviderSettingsCatalog>>,
-    ) -> OwnerResult {
-        self.release_restore_fence(run, setting, ProviderSettingKind::Mode)?;
-        match self.next.restore {
-            Some(PendingRestore::Mode { run: pending, via }) if pending == run => {
-                if let Some(catalogue) = catalogue {
-                    self.next.ports.settings_catalogue = Some(catalogue);
-                }
-                let (current, cause) = match outcome {
-                    RestoreModeOutcome::Confirmed(value) => (Some(value), None),
-                    RestoreModeOutcome::Refused { current } => {
-                        (current, Some(ObservationCause::Refused))
-                    }
-                    RestoreModeOutcome::ReportedOther(value) => {
-                        (Some(value), Some(ObservationCause::ReportedOther))
-                    }
-                    RestoreModeOutcome::FellBack(value) => {
-                        (Some(value), Some(ObservationCause::FellBack))
-                    }
-                    RestoreModeOutcome::Unconfirmed => (None, Some(ObservationCause::Unconfirmed)),
-                };
-                let confirmed = current.is_some();
-                self.record_restore_mode(current, cause);
-                self.after_restore_mode(run, via, confirmed)
-            }
-            _ => match outcome {
-                RestoreModeOutcome::Confirmed(value)
-                | RestoreModeOutcome::ReportedOther(value)
-                | RestoreModeOutcome::FellBack(value) => {
-                    self.observe_late_restore_setting(run, setting, value, catalogue)
-                }
-                RestoreModeOutcome::Refused { .. } | RestoreModeOutcome::Unconfirmed => Ok(()),
-            },
-        }
-    }
-
-    fn after_restore_mode(
-        &mut self,
-        run: RunAttempt<LoadAttempt>,
-        via: RestoreVia,
-        mode_confirmed: bool,
-    ) -> OwnerResult {
-        if !mode_confirmed {
-            self.next
-                .ports
-                .observed
-                .entry(crate::ProviderSettingKind::Mode)
-                .or_insert(SettingEvidence {
-                    value: ObservedSetting::Unknown,
-                    cause: Some(ObservationCause::Unconfirmed),
-                });
-        }
-        if self.next.cell.keep_fast_off
-            && let Some(setting) = self.next.ports.fast_reapply.take()
-        {
-            if self.setting_fenced(ProviderSettingKind::Fast) {
-                return self.finish_fast_off(
-                    run,
-                    setting,
-                    via,
-                    SettingEvidence {
-                        value: ObservedSetting::Unknown,
-                        cause: Some(ObservationCause::Unconfirmed),
-                    },
-                );
-            }
-            self.next
-                .ports
-                .restore_setting_fences
-                .insert(setting.kind, (run, setting));
-            self.release(SessionOwnerEffect::Wire(
-                SessionWireRequest::RestoreFastOff {
-                    run,
-                    setting,
-                    catalogue: self.restore_catalogue()?,
-                },
-            ));
-            self.wait_for_restore(PendingRestore::FastOff { run, setting, via });
-            Ok(())
-        } else {
-            self.begin_host_prepare(run, via)
-        }
-    }
-
-    fn restore_catalogue(&self) -> Result<Arc<ProviderSettingsCatalog>, OwnerRejection> {
-        self.next
-            .ports
-            .settings_catalogue
-            .clone()
-            .ok_or(OwnerRejection::IgnoredLate)
-    }
-
-    fn record_restore_mode(
-        &mut self,
-        current: Option<SettingValueId>,
-        cause: Option<ObservationCause>,
-    ) {
-        if cause == Some(ObservationCause::FellBack) {
-            self.next.ports.mode_reason = Some(super::super::PermissionModeReason::AgentFellBack);
-        }
-        self.next.ports.observed.insert(
-            ProviderSettingKind::Mode,
-            SettingEvidence {
-                value: current.map_or(ObservedSetting::Unknown, ObservedSetting::Confirmed),
-                cause,
-            },
-        );
-    }
-
-    fn release_restore_fence(
-        &mut self,
-        run: RunAttempt<LoadAttempt>,
-        setting: OwnerSetting,
-        kind: ProviderSettingKind,
-    ) -> OwnerResult {
-        if self.next.ports.restore_setting_fences.get(&kind) != Some(&(run, setting)) {
-            return Err(OwnerRejection::IgnoredLate);
-        }
-        self.next.ports.restore_setting_fences.remove(&kind);
-        Ok(())
-    }
-
-    fn finish_fast_off(
-        &mut self,
-        run: RunAttempt<LoadAttempt>,
-        setting: OwnerSetting,
-        via: RestoreVia,
-        observation: SettingEvidence,
-    ) -> OwnerResult {
-        if matches!(observation.value, ObservedSetting::Unknown)
-            && matches!(
-                observation.cause,
-                Some(ObservationCause::NoAnswer | ObservationCause::Unconfirmed)
-            )
-        {
-            let application = setting.change.attempt;
-            self.cell_move(SessionCellEvent::Setting {
-                kind: ProviderSettingKind::Fast,
-                event: SessionSettingEvent::SetRequested {
-                    to: SettingValueId("off".to_owned()),
-                    application,
-                },
-            })?;
-            self.cell_move(SessionCellEvent::Setting {
-                kind: ProviderSettingKind::Fast,
-                event: SessionSettingEvent::OutcomeUnknown { application },
-            })?;
-            self.next
-                .ports
-                .latest_setting
-                .insert(ProviderSettingKind::Fast, setting);
-        }
-        self.next
-            .ports
-            .observed
-            .insert(ProviderSettingKind::Fast, observation);
-        self.begin_host_prepare(run, via)
-    }
-
-    fn begin_host_prepare(&mut self, run: RunAttempt<LoadAttempt>, via: RestoreVia) -> OwnerResult {
-        let catalogue = self.restore_catalogue()?;
-        self.effects.push(OwnerEffect::PrepareRoute(run));
-        self.release(SessionOwnerEffect::PrepareHost { run, catalogue });
-        self.wait_for_restore(PendingRestore::Preparing { run, via });
-        Ok(())
     }
 
     pub(super) fn restore_preparation(&mut self, progress: RestorePreparation) -> OwnerResult {
@@ -507,6 +357,8 @@ impl OwnerTransition {
             },
             (
                 PendingRestore::Preparing { .. }
+                | PendingRestore::Model { .. }
+                | PendingRestore::Effort { .. }
                 | PendingRestore::Mode { .. }
                 | PendingRestore::FastOff { .. },
                 RestorePreparation::Failed { stage, .. },
@@ -541,7 +393,20 @@ impl OwnerTransition {
             via,
         }));
         let replay = self.next.ports.replay_completeness.take();
+        let wanted = self.next.ports.restore_wanted.clone();
+        self.next.ports.not_restored = wanted
+            .into_iter()
+            .filter_map(|(kind, wanted)| {
+                let cause = self.next.ports.observed.get(&kind)?.cause?;
+                Some((
+                    kind,
+                    crate::session_owner::UnrestoredChoice { wanted, cause },
+                ))
+            })
+            .collect();
         self.settle_restore(RestoreResult {
+            mode_reason: self.next.ports.mode_reason,
+            not_restored: self.next.ports.not_restored.clone(),
             attempt: run,
             phase: RestorePhase::Attempted,
             disposition: RestoreDisposition::Restored {
@@ -557,7 +422,7 @@ impl OwnerTransition {
         self.drive_prompt_line()
     }
 
-    fn wait_for_restore(&mut self, pending: PendingRestore) {
+    pub(super) fn wait_for_restore(&mut self, pending: PendingRestore) {
         self.next.restore = Some(pending);
         self.release(SessionOwnerEffect::ArmDeadline(SessionDeadline::Restore {
             run: pending.run(),
@@ -586,6 +451,12 @@ impl OwnerTransition {
             PendingRestore::Mode { via, .. } => {
                 self.record_restore_mode(None, Some(ObservationCause::NoAnswer));
                 self.after_restore_mode(run, via, false)
+            }
+            PendingRestore::Model { via, .. } => {
+                self.choice_timed_out(run, via, ProviderSettingKind::Model)
+            }
+            PendingRestore::Effort { via, .. } => {
+                self.choice_timed_out(run, via, ProviderSettingKind::Effort)
             }
             PendingRestore::FastOff { setting, via, .. } => self.finish_fast_off(
                 run,
@@ -704,7 +575,10 @@ impl OwnerTransition {
         remote: RemoteEffect,
         failure: RestoreFailure,
     ) {
+        self.next.ports.restore_wanted.clear();
         self.settle_restore(RestoreResult {
+            mode_reason: self.next.ports.mode_reason,
+            not_restored: Default::default(),
             attempt: run,
             phase: if stage == RestoreFailureStage::Setup || failure == RestoreFailure::NotEnqueued
             {

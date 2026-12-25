@@ -47,7 +47,7 @@ fn codex_prompt_tool_result_exposes_final_reply_without_stream_updates() {
             collaboration_client::ConversationOperationResult::Completed {
                 target: target.clone(),
                 operation_id: None,
-                settlement: collaboration_client::ConversationSettlement {
+                settlement: Box::new(collaboration_client::ConversationSettlement {
                     target,
                     stop_reason: Some(collaboration_client::ConversationStopReason::Completed),
                     detail: collaboration_client::ConversationSettlementDetail::CodexPrompt {
@@ -62,7 +62,7 @@ fn codex_prompt_tool_result_exposes_final_reply_without_stream_updates() {
                         permission_required: false,
                         result: Some(serde_json::json!({"stopReason":"end_turn"})),
                     },
-                },
+                }),
             },
         ),
         None,

@@ -558,6 +558,7 @@ async fn turn_methods_forward_input_and_actor_to_the_port() -> Result<(), Box<dy
         backend.endpoint.clone(),
         actor.clone(),
         &[],
+        &mut Vec::new(),
     )
     .await?;
     assert_eq!(turn["turn"]["id"], "turn-1");
@@ -585,6 +586,7 @@ async fn turn_methods_forward_input_and_actor_to_the_port() -> Result<(), Box<dy
         backend.endpoint.clone(),
         actor.clone(),
         &[],
+        &mut Vec::new(),
     )
     .await?;
     assert_eq!(steered, json!({"turnId":"turn-1"}));
@@ -602,6 +604,7 @@ async fn turn_methods_forward_input_and_actor_to_the_port() -> Result<(), Box<dy
         backend.endpoint.clone(),
         actor.clone(),
         &[],
+        &mut Vec::new(),
     )
     .await?;
     assert_eq!(interrupted, json!({}));

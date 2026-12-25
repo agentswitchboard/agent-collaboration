@@ -7,7 +7,7 @@ import { savedSetupSchema } from "../evidence/role-readback.ts";
 import { sessionRefSchema } from "../observations/observation-models.ts";
 import {
   createSession,
-  restoreDeclaredModel,
+  requireModelAfterRestore,
   type CaseInputs,
   type CaseResult,
 } from "./journey-cases.ts";
@@ -177,7 +177,7 @@ export async function savedModeRestartCase(inputs: CaseInputs): Promise<CaseResu
     (actual !== config.savedMode && reason === undefined)
   )
     throw new Error("the restored mode differs or is unconfirmed with no reason");
-  await restoreDeclaredModel(inputs, target, "saved-mode-restored");
+  await requireModelAfterRestore(inputs, target, "saved-mode-restored");
   if (config.observeSilentRestorePrompt) {
     const failure = await observeRestoredCursorPrompt(inputs, target);
     if (failure !== null)

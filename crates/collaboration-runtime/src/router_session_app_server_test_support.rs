@@ -78,6 +78,7 @@ pub(super) struct ScriptedSessionBackend {
     pub(super) create_gates: Mutex<std::collections::VecDeque<Option<Arc<Notify>>>>,
     pub(super) load_commands: Mutex<Vec<SessionTargetCommand>>,
     pub(super) load_failure: Mutex<Option<CommandFailure>>,
+    pub(super) prompt_failure: Mutex<Option<CommandFailure>>,
     pub(super) prompt_commands: Mutex<Vec<PromptSessionCommand>>,
     pub(super) steer_commands: Mutex<Vec<SteerSessionCommand>>,
     pub(super) publish_user_receipts: std::sync::atomic::AtomicBool,
@@ -130,6 +131,7 @@ impl ScriptedSessionBackend {
             create_gates: Mutex::new(std::collections::VecDeque::new()),
             load_commands: Mutex::new(Vec::new()),
             load_failure: Mutex::new(None),
+            prompt_failure: Mutex::new(None),
             prompt_commands: Mutex::new(Vec::new()),
             steer_commands: Mutex::new(Vec::new()),
             publish_user_receipts: false.into(),
@@ -287,6 +289,9 @@ impl SessionCommandPort for ScriptedSessionBackend {
             .lock()
             .expect("test lock")
             .push(command);
+        if let Some(failure) = self.prompt_failure.lock().unwrap().clone() {
+            return Box::pin(async move { Err(failure) });
+        }
         self.live_states
             .lock()
             .expect("test lock")

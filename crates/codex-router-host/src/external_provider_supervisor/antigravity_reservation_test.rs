@@ -37,7 +37,7 @@ async fn two_accounts(root: &Path) -> SupervisorRig {
     registry.close().await.unwrap();
     let mut binding = crate::external_provider_supervisor::tests::binding();
     binding.endpoint.endpoint_id = "antigravity-local".to_owned().try_into().unwrap();
-    binding.runtime.provider = ProviderKind::Antigravity;
+    binding.runtime.provider = ProviderKind::Antigravity.into();
     SupervisorRig::open(root, binding).await
 }
 

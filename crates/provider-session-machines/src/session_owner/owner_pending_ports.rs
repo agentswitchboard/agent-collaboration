@@ -2,7 +2,7 @@
 //! published and is waiting on at each port, between one mailbox event and the next.
 
 use super::super::{
-    InputId, LastLiveTurn, OwnerInput, OwnerSetting, RunAttempt, SessionOwnerReply,
+    InputId, LastLiveTurn, OwnerInput, OwnerSetting, RunAttempt, SessionOwnerReply, SettingSave,
 };
 use super::{
     AuthorizedWork, BatchId, DeliveryPlacement, DeliveryPlacementKind, DispatchAuthorization,
@@ -95,6 +95,8 @@ pub(in crate::session_owner) struct PendingPorts {
     pub latest_rebase: Option<BatchId>,
     pub retry_rebase_for: Option<BatchId>,
     pub history: HistoryAvailability,
+    pub restore_wanted: BTreeMap<ProviderSettingKind, SettingValueId>,
+    pub not_restored: BTreeMap<ProviderSettingKind, super::UnrestoredChoice>,
     pub last_restore: Option<RestoreResult>,
     /// The load's history, events and typed item changes in harness order, released at
     /// activation in that order.
@@ -112,9 +114,14 @@ pub(in crate::session_owner) struct PendingPorts {
     pub route_ready: bool,
     pub latest_setting: BTreeMap<ProviderSettingKind, OwnerSetting>,
     pub queued_settings: VecDeque<QueuedSetting>,
-    pub model_fast_after: Option<(OwnerSetting, OwnerSetting)>,
+    pub kept_mode: Option<OwnerSetting>,
+    pub unchanged_context: Option<OwnerSetting>,
+    pub fast_after_save: Option<(OwnerSetting, crate::session_owner::FastReadback)>,
+    pub unsaved_choices: BTreeSet<ProviderSettingKind>,
+    pub model_fast_after: Option<(OwnerSetting, OwnerSetting, SettingSave)>,
     pub restore_setting_fences:
         BTreeMap<ProviderSettingKind, (RunAttempt<LoadAttempt>, OwnerSetting)>,
+    pub restore_choices: switchboard_harness_contracts::RestoreChoices,
     pub fast_reapply: Option<OwnerSetting>,
     pub close_support: Option<(RunAttempt<CloseAttempt>, bool)>,
     pub steer_replacement: Option<OwnerInput>,
@@ -142,6 +149,8 @@ impl PendingPorts {
             latest_rebase: None,
             retry_rebase_for: None,
             history: HistoryAvailability::Unavailable,
+            restore_wanted: BTreeMap::new(),
+            not_restored: BTreeMap::new(),
             last_restore: None,
             replay: Vec::new(),
             replay_completeness: None,
@@ -157,8 +166,13 @@ impl PendingPorts {
             route_ready: false,
             latest_setting: BTreeMap::new(),
             queued_settings: VecDeque::new(),
+            kept_mode: None,
+            unchanged_context: None,
+            fast_after_save: None,
+            unsaved_choices: BTreeSet::new(),
             model_fast_after: None,
             restore_setting_fences: BTreeMap::new(),
+            restore_choices: Default::default(),
             fast_reapply: None,
             close_support: None,
             steer_replacement: None,

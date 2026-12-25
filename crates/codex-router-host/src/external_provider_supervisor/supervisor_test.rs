@@ -139,7 +139,7 @@ pub(crate) fn binding() -> ProviderBindingIdentity {
         endpoint: endpoint(),
         binding_id: ProviderBindingId::try_from("cursor-binding".to_owned()).expect("binding ID"),
         runtime: ProviderRuntimeIdentity {
-            provider: ProviderKind::Cursor,
+            provider: ProviderKind::Cursor.into(),
             runtime_name: NonEmptyText::try_from("cursor".to_owned()).expect("runtime name"),
             runtime_version: None,
         },

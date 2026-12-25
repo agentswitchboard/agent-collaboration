@@ -7,7 +7,7 @@ use acp_client_runtime::{AcpRequestPayloads, ProviderPromptDispatchObservation};
 use provider_session_machines::session_owner::{
     ActivationRefusal, CreateProgress, DispatchResult, EffectOutcome, OwnerAddress, OwnerEffect,
     OwnerEvent, RemoteEffect, RestorePreparation, SessionOwnerReply, SessionStoreRequest,
-    SessionStoreResult, SessionWireRequest, SessionWireResult, TurnMembership,
+    SessionStoreResult, SessionWireRequest, SessionWireResult, SettingSave, TurnMembership,
 };
 use switchboard_harness_contracts::{
     CancelDrainStart, CancelDrainWait, CancelReservationRefusal, HarnessBinding,
@@ -62,7 +62,7 @@ impl<P: AcpRequestPayloads> SessionOwnerPorts for FixturePorts<P> {
             OwnerEffect::Wire(SessionWireRequest::Restore { run, via }) => {
                 self.restore(address, run, via, completions)
             }
-            OwnerEffect::Wire(SessionWireRequest::RestoreMode {
+            OwnerEffect::Wire(SessionWireRequest::RestoreSelection {
                 run,
                 setting,
                 value,
@@ -95,6 +95,7 @@ impl<P: AcpRequestPayloads> SessionOwnerPorts for FixturePorts<P> {
             }
             OwnerEffect::Store(request) => Ok(Some(OwnerEvent::Store(match request {
                 SessionStoreRequest::ReadRestoreSetup(run) => SessionStoreResult::RestoreSetup {
+                    wanted: Default::default(),
                     run,
                     outcome: EffectOutcome::Applied,
                 },
@@ -134,7 +135,7 @@ impl<P: AcpRequestPayloads> SessionOwnerPorts for FixturePorts<P> {
                 SessionStoreRequest::RecordConfirmedSetting { setting, .. } => {
                     SessionStoreResult::ConfirmedSetting {
                         setting,
-                        outcome: EffectOutcome::Applied,
+                        save: SettingSave::Saved,
                     }
                 }
                 SessionStoreRequest::RecordTerminal { write, .. } => SessionStoreResult::Terminal {

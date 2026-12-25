@@ -44,7 +44,7 @@ async fn an_already_loaded_session_accepts_delivery_despite_a_mode_difference() 
         collaboration_protocol::EndpointId::try_from("claude-local".to_owned())
             .expect("Claude endpoint");
     let mut binding = provider_binding(&target);
-    binding.runtime.provider = collaboration_protocol::ProviderKind::ClaudeCode;
+    binding.runtime.provider = collaboration_protocol::ProviderKind::ClaudeCode.into();
     let store = Arc::new(tokio::sync::Mutex::new(
         ProviderOperationStore::open(&root.path().join("operations.sqlite"))
             .await

@@ -204,7 +204,7 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
     .expect("provider");
     let mut binding = test_binding();
     binding.endpoint.endpoint_id = EndpointId::try_from("claude-local".to_owned()).expect("ep");
-    binding.runtime.provider = ProviderKind::ClaudeCode;
+    binding.runtime.provider = ProviderKind::ClaudeCode.into();
     let store = Arc::new(Mutex::new(
         ProviderOperationStore::open(&host_root.path().join("provider.sqlite"))
             .await

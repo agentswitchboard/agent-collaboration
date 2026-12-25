@@ -41,6 +41,9 @@ import { unansweredReopenCase } from "./journeys/unanswered-reopen.ts";
 import { unansweredCloseCase } from "./journeys/unanswered-close.ts";
 import { cancelRestartCase, unconfirmedCancelCase } from "./journeys/unconfirmed-cancel.ts";
 import { cancelQueuedCase, refusedSteerCase } from "./journeys/held-turn-controls.ts";
+import { concurrentSteerCase, idleSteerCase } from "./journeys/concurrent-steer.ts";
+import { routerMcpReachCase } from "./journeys/router-mcp-reach.ts";
+import { settingsReloadCase } from "./journeys/settings-reload.ts";
 import {
   liveQueueCase,
   liveSteerCase,
@@ -69,6 +72,10 @@ const CASES: Readonly<Record<ControlCase, (inputs: CaseInputs) => Promise<CaseRe
   liveSteer: liveSteerCase,
   liveOtherSession: liveOtherSessionCase,
   liveQueueClose: liveQueueCloseCase,
+  settingsReload: settingsReloadCase,
+  concurrentSteer: concurrentSteerCase,
+  idleSteer: idleSteerCase,
+  routerMcpReach: routerMcpReachCase,
 };
 
 async function discover(context: JourneyContext, plan: ControlPlan): Promise<readonly string[]> {
@@ -101,7 +108,7 @@ function sessionControlTools(plan: ControlPlan): string[] {
   if (plan.cases.includes("hostAdmissionSmoke")) {
     return plan.sessionControl?.restart?.phase === "seed"
       ? [...common, "events_observe", "conversation_cancel", "conversation_close"]
-      : [...common, "conversation_load", "conversation_settings_set"];
+      : [...common, "conversation_load"];
   }
   if (
     plan.cases.includes("liveQueue") ||
@@ -109,10 +116,24 @@ function sessionControlTools(plan: ControlPlan): string[] {
     plan.cases.includes("liveOtherSession")
   )
     return common;
-  if (plan.cases.includes("liveQueueClose")) return [...common, "conversation_close"];
+  if (plan.cases.includes("liveQueueClose") || plan.cases.includes("idleSteer"))
+    return [...common, "conversation_close"];
+  if (plan.cases.includes("settingsReload"))
+    return plan.sessionControl?.restart?.phase === "seed"
+      ? common
+      : [
+          ...common,
+          "conversation_load",
+          ...(plan.sessionControl?.closeAndLoad ? ["conversation_close"] : []),
+        ];
   if (plan.cases.includes("cancelQueued"))
     return [...common, "events_observe", "conversation_cancel"];
-  if (plan.cases.includes("refusedSteer")) return [...common, "events_observe"];
+  if (
+    plan.cases.includes("refusedSteer") ||
+    plan.cases.includes("concurrentSteer") ||
+    plan.cases.includes("routerMcpReach")
+  )
+    return [...common, "events_observe"];
   if (plan.cases.includes("unconfirmedCancel") || plan.cases.includes("cancelRestart"))
     return [
       ...common,
@@ -121,9 +142,6 @@ function sessionControlTools(plan: ControlPlan): string[] {
       "conversation_close",
       "conversation_operation_reconcile",
       "conversation_" + plan.sessionControl?.restore,
-      ...(plan.peer.kind === "provider" && plan.peer.selection.selectOnRestore
-        ? ["conversation_settings_set"]
-        : []),
     ];
   if (plan.sessionControl?.observeSilentRestorePrompt)
     common.push("events_observe", "conversation_cancel");
@@ -132,9 +150,6 @@ function sessionControlTools(plan: ControlPlan): string[] {
     ...common,
     restore,
     ...(plan.cases.includes("savedModeRestart") ? [] : ["conversation_close"]),
-    ...(plan.peer.kind === "provider" && plan.peer.selection.selectOnRestore
-      ? ["conversation_settings_set"]
-      : []),
   ];
 }
 

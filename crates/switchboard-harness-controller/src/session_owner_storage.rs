@@ -15,7 +15,7 @@ use provider_session_machines::{
     session_owner::{
         EffectOutcome, OwnerAddress, OwnerEvent, OwnerInput, OwnerSetting, RemoteEffect,
         RestoreDisposition, SessionOwnerReply, SessionSnapshot, SessionStoreRequest,
-        SessionStoreResult,
+        SessionStoreResult, SettingSave, SettingSavePending, SettingSaveRefusal,
     },
     session_setting_machine::SettingApplication,
 };
@@ -37,7 +37,7 @@ pub struct SessionOwnerStorage {
     setup_reads: Arc<Mutex<HashMap<LoadAttempt, Box<ProviderSessionRecord>>>>,
     explicit_setups: Arc<Mutex<HashMap<LoadAttempt, Box<ProviderSessionRecord>>>>,
     delivery_restores: Arc<Mutex<HashSet<LoadAttempt>>>,
-    explicit_modes: Arc<Mutex<HashMap<SettingApplication, String>>>,
+    requested_settings: Arc<Mutex<HashMap<SettingApplication, String>>>,
     parked_dispatches: Arc<Mutex<HashMap<uuid::Uuid, CancellationToken>>>,
 }
 
@@ -64,7 +64,7 @@ impl SessionOwnerStorage {
             setup_reads: Arc::default(),
             explicit_setups: Arc::default(),
             delivery_restores: Arc::default(),
-            explicit_modes: Arc::default(),
+            requested_settings: Arc::default(),
             parked_dispatches: Arc::default(),
         }
     }
@@ -126,14 +126,14 @@ impl SessionOwnerStorage {
         lock(&self.delivery_restores).insert(attempt);
     }
 
-    pub(crate) fn expect_confirmed_mode(&self, setting: OwnerSetting, asked: String) {
-        if setting.kind == ProviderSettingKind::Mode {
-            lock(&self.explicit_modes).insert(setting.change.attempt, asked);
+    pub(crate) fn expect_confirmed_setting(&self, setting: OwnerSetting, asked: String) {
+        if setting.kind != ProviderSettingKind::Fast {
+            lock(&self.requested_settings).insert(setting.change.attempt, asked);
         }
     }
 
     pub(crate) fn forget_setting(&self, setting: OwnerSetting) {
-        lock(&self.explicit_modes).remove(&setting.change.attempt);
+        lock(&self.requested_settings).remove(&setting.change.attempt);
     }
 
     pub(crate) fn defer_queued_admission(
@@ -174,8 +174,10 @@ impl SessionOwnerStorage {
                     || self.lane.read_setup(owner),
                     completions,
                     move |receipt| {
+                        let mut wanted = std::collections::BTreeMap::new();
                         let outcome = match receipt {
                             Ok(SessionStoreSettlement::Setup(Some(setup))) => {
+                                wanted = restore_selections(&setup);
                                 if let Some(explicit) = lock(&explicit_setups).get_mut(&run.attempt)
                                 {
                                     explicit.resume = setup.resume.clone();
@@ -186,6 +188,7 @@ impl SessionOwnerStorage {
                             Ok(SessionStoreSettlement::Setup(None)) => {
                                 let explicit = lock(&explicit_setups).get(&run.attempt).cloned();
                                 if let Some(explicit) = explicit {
+                                    wanted = restore_selections(&explicit);
                                     lock(&setup_reads).insert(run.attempt, explicit);
                                     EffectOutcome::Applied
                                 } else {
@@ -195,7 +198,11 @@ impl SessionOwnerStorage {
                             Ok(_) => EffectOutcome::Failed,
                             Err(error) => store_error(&error),
                         };
-                        SessionStoreResult::RestoreSetup { run, outcome }
+                        SessionStoreResult::RestoreSetup {
+                            run,
+                            outcome,
+                            wanted,
+                        }
                     },
                 )
             }
@@ -302,24 +309,27 @@ impl SessionOwnerStorage {
                 )
             }
             SessionStoreRequest::RecordConfirmedSetting { setting, value } => {
-                let asked = lock(&self.explicit_modes).remove(&setting.change.attempt);
-                if setting.kind == ProviderSettingKind::Mode
-                    && asked.as_deref() == Some(value.0.as_str())
+                let asked = lock(&self.requested_settings).remove(&setting.change.attempt);
+                use switchboard_session_store_contracts::ConfirmedSessionChoice;
+                let write = match setting.kind {
+                    ProviderSettingKind::Mode => Some(SessionStoreWrite::SaveMode(value.0.clone())),
+                    ProviderSettingKind::Model => Some(SessionStoreWrite::SaveChoice(
+                        ConfirmedSessionChoice::Model(value.0.clone()),
+                    )),
+                    ProviderSettingKind::Effort => Some(SessionStoreWrite::SaveChoice(
+                        ConfirmedSessionChoice::Effort(value.0.clone()),
+                    )),
+                    ProviderSettingKind::Fast => None,
+                };
+                if asked.as_deref() == Some(value.0.as_str())
+                    && let Some(write) = write
                 {
-                    self.report(
-                        address,
-                        || self.lane.offer(owner, SessionStoreWrite::SaveMode(value.0)),
-                        completions,
-                        move |receipt| SessionStoreResult::ConfirmedSetting {
-                            setting,
-                            outcome: store_effect(receipt),
-                        },
-                    )
+                    self.report_setting_save(address, setting, write, completions)
                 } else {
                     Ok(Some(OwnerEvent::Store(
                         SessionStoreResult::ConfirmedSetting {
                             setting,
-                            outcome: EffectOutcome::Failed,
+                            save: SettingSave::NothingToSave,
                         },
                     )))
                 }
@@ -341,6 +351,44 @@ impl SessionOwnerStorage {
             Some(deadline),
             completions,
         )
+    }
+
+    fn report_setting_save(
+        &self,
+        address: OwnerAddress,
+        setting: OwnerSetting,
+        write: SessionStoreWrite,
+        completions: &OwnerCompletionPort,
+    ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
+        let completion = completions.reserve(address)?;
+        let session_id = self.lane.session_id().clone();
+        let event =
+            move |save| OwnerEvent::Store(SessionStoreResult::ConfirmedSetting { setting, save });
+        // A refused offer never entered the lane. A lost ticket reply can follow a commit.
+        let ticket = match self.lane.offer(address.incarnation, write) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                let store_error = match error {
+                    SessionStoreOfferError::Stopped => "Stopped",
+                    SessionStoreOfferError::Replaced => "Replaced",
+                    SessionStoreOfferError::DispatchBusy { .. } => "DispatchBusy",
+                    SessionStoreOfferError::EarlierOutcomeUnknown { .. } => "EarlierOutcomeUnknown",
+                };
+                warn_unsaved_choice(session_id, setting.kind, "not_saved", store_error);
+                let reason = match error {
+                    SessionStoreOfferError::EarlierOutcomeUnknown { .. } => {
+                        SettingSaveRefusal::EarlierOutcomeUnknown
+                    }
+                    _ => SettingSaveRefusal::OfferRefused,
+                };
+                return Ok(Some(event(SettingSave::NotSaved(reason))));
+            }
+        };
+        self.tasks.spawn(async move {
+            let save = setting_save_receipt(session_id, setting.kind, ticket.settlement().await);
+            completion.send(event(save));
+        });
+        Ok(None)
     }
 
     fn report(
@@ -385,6 +433,84 @@ fn lock<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn operation_id(id: uuid::Uuid) -> Result<OperationId, OwnerTaskError> {
     OperationId::try_from(id.to_string()).map_err(|_| OwnerTaskError::ExecutorStopped)
+}
+
+fn restore_selections(
+    record: &ProviderSessionRecord,
+) -> std::collections::BTreeMap<
+    ProviderSettingKind,
+    provider_session_machines::session_setting_machine::SettingValueId,
+> {
+    use provider_session_machines::session_setting_machine::SettingValueId;
+    let resume = &record.resume;
+    [
+        (ProviderSettingKind::Mode, &resume.requested_mode),
+        (ProviderSettingKind::Model, &resume.requested_model),
+        (ProviderSettingKind::Effort, &resume.requested_effort),
+    ]
+    .into_iter()
+    .filter_map(|(kind, value)| Some((kind, SettingValueId(value.clone()?))))
+    .collect()
+}
+
+fn setting_save_receipt(
+    session_id: collaboration_protocol::SessionId,
+    kind: ProviderSettingKind,
+    receipt: Result<SessionStoreSettlement, SessionStoreWaitError>,
+) -> SettingSave {
+    let Err(error) = receipt else {
+        return SettingSave::Saved;
+    };
+    use switchboard_session_store_contracts::SessionStoreError;
+    let save = match &error {
+        SessionStoreWaitError::Elapsed | SessionStoreWaitError::Stopped => {
+            SettingSave::Unconfirmed(SettingSavePending::AwaitingReceipt)
+        }
+        SessionStoreWaitError::Store(SessionStoreError::CommitOutcomeUnknown) => {
+            SettingSave::Unconfirmed(SettingSavePending::Database)
+        }
+        SessionStoreWaitError::EarlierOutcomeUnknown { .. } => {
+            SettingSave::NotSaved(SettingSaveRefusal::EarlierOutcomeUnknown)
+        }
+        SessionStoreWaitError::Store(SessionStoreError::NotFound) => {
+            SettingSave::NotSaved(SettingSaveRefusal::MissingRecord)
+        }
+        SessionStoreWaitError::Store(
+            SessionStoreError::InvalidIdentity | SessionStoreError::InvalidRecord,
+        ) => SettingSave::NotSaved(SettingSaveRefusal::DamagedRecord),
+        SessionStoreWaitError::Store(
+            SessionStoreError::TransitionConflict | SessionStoreError::SessionIdCollision,
+        ) => SettingSave::NotSaved(SettingSaveRefusal::ChangedRecord),
+    };
+    let outcome = if matches!(save, SettingSave::Unconfirmed(_)) {
+        "unconfirmed"
+    } else {
+        "not_saved"
+    };
+    let store_error = match error {
+        SessionStoreWaitError::Store(kind) => format!("{kind:?}"),
+        SessionStoreWaitError::Elapsed => "Elapsed".into(),
+        SessionStoreWaitError::Stopped => "Stopped".into(),
+        SessionStoreWaitError::EarlierOutcomeUnknown { .. } => "EarlierOutcomeUnknown".into(),
+    };
+    warn_unsaved_choice(session_id, kind, outcome, &store_error);
+    save
+}
+
+fn warn_unsaved_choice(
+    session_id: collaboration_protocol::SessionId,
+    kind: ProviderSettingKind,
+    outcome: &str,
+    store_error: &str,
+) {
+    tracing::warn!(
+        name: "session_choice_not_saved",
+        session_id = %String::from(session_id),
+        setting = kind.as_str(),
+        outcome,
+        store_error,
+        "session_choice_not_saved"
+    );
 }
 
 fn store_effect(result: Result<SessionStoreSettlement, SessionStoreWaitError>) -> EffectOutcome {
@@ -514,3 +640,7 @@ pub(crate) fn stop_reason(reason: &StopReason) -> ProviderPromptStopReason {
         StopReason::Unknown(reason) => ProviderPromptStopReason::Unknown(reason.clone()),
     }
 }
+
+#[cfg(test)]
+#[path = "session_owner_storage_test.rs"]
+mod tests;

@@ -17,7 +17,7 @@ fn session(n: u64, id_bytes: usize, title: Option<String>) -> PersonSessionSumma
         },
         attachment_generation: AttachmentGeneration::try_from(n + 1).unwrap(),
         workspace_id: id(0x8002, n % 2).parse().unwrap(),
-        agent_program: HarnessKind::Codex,
+        agent_program: fleet_identity_protocol::HarnessKind::Codex.into(),
         title: title.map(|title| SessionTitle::try_from(title).unwrap()),
         session_state: PersonSessionState::Active,
         registered_at: "2030-03-17T17:00:00.000Z".to_owned().try_into().unwrap(),
@@ -62,6 +62,10 @@ fn request_reads_strictly_with_defaults_and_bounds() {
 #[test]
 fn page_and_summary_round_trip_and_name_every_field() {
     let mut ended = session(1, 4096, Some("\u{1}".repeat(1024)));
+    ended.agent_program = AgentProgram::Custom {
+        id: "my-agent".parse().unwrap(),
+        name: "My agent".parse().unwrap(),
+    };
     ended.session_state = PersonSessionState::Ended;
     ended.settled_at = Some("2030-03-17T17:00:01.000Z".to_owned().try_into().unwrap());
     let page = PersonSessionPage {
@@ -69,6 +73,10 @@ fn page_and_summary_round_trip_and_name_every_field() {
         next: Some(session(2, 8, None).cursor()),
     };
     let encoded = serde_json::to_value(&page).unwrap();
+    assert_eq!(
+        encoded["sessions"][0]["agentProgram"],
+        json!({"custom":{"id":"my-agent","name":"My agent"}})
+    );
     assert_eq!(
         encoded["sessions"][1],
         json!({

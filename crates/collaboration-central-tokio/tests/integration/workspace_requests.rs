@@ -490,6 +490,7 @@ mod remaining_operations;
 mod request_status;
 mod role_and_graph_races;
 mod roles_dependencies;
+mod session_program_upgrade;
 mod turns_and_ledger;
 mod workspace_boundaries;
 

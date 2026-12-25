@@ -74,7 +74,7 @@ async fn startup_recovers_a_launched_codex_session_and_validates_existing_bindin
                 let CentralCall::CheckSessionStartEligibility(call) = call else {
                     panic!("expected start eligibility");
                 };
-                assert_eq!(call.body.agent_program, HarnessKind::Codex);
+                assert_eq!(call.body.agent_program, HarnessKind::Codex.into());
                 assert_eq!(call.body.execution.mode.as_str(), "auto");
                 CentralCallReply::CheckSessionStartEligibility(Envelope {
                     target: call.target.clone(),
@@ -244,7 +244,7 @@ fn registered_reply(
         panic!("expected registration for {session}");
     };
     assert_eq!(call.body.mode, mode);
-    assert_eq!(call.body.agent_program, HarnessKind::Codex);
+    assert_eq!(call.body.agent_program, HarnessKind::Codex.into());
     assert_eq!(call.body.agent_session_id.as_str(), session);
     CentralCallReply::RegisterFleetSession(Envelope {
         target: call.target.clone(),

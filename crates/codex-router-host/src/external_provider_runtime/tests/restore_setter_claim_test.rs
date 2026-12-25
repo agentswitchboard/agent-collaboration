@@ -72,7 +72,7 @@ pub(super) async fn exercise_setter(reenter: bool) {
         );
     } else {
         result.expect("the declared held setter must reach the writer");
-        let SettingFact::Mode {
+        let SettingFact::Selection {
             restore,
             setting: exact,
             outcome: RestoreModeOutcome::Confirmed(value),
@@ -170,7 +170,7 @@ pub(super) async fn setter_take_schedule(taken: bool) {
     if taken {
         assert_eq!(result, Ok(()));
         assert!(
-            matches!(received.await.expect("one original write result"), SettingFact::Mode { restore, outcome: RestoreModeOutcome::Confirmed(_), .. } if restore == run)
+            matches!(received.await.expect("one original write result"), SettingFact::Selection { restore, outcome: RestoreModeOutcome::Confirmed(_), .. } if restore == run)
         );
     } else {
         assert_eq!(

@@ -1,6 +1,5 @@
 //! A permission request for one of the Router's own MCP tools is answered
-//! Allow Once without asking a person (D84: "we need our Router's tools
-//! allowed in Antigravity").
+//! Allow Once without asking a person (D84).
 //!
 //! The runtime checks the offer and limits matching to this connection's
 //! injected catalog. The provider knows how its agent encodes the server

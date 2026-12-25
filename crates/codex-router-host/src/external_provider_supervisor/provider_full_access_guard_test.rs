@@ -1,4 +1,4 @@
-use super::is_full_access_mode;
+use collaboration_contracts::is_full_access_mode;
 use collaboration_protocol::ProviderKind;
 
 /// Oracle: D1 R19, "Claude's bypassPermissions ... refused"; every other

@@ -4,7 +4,7 @@ use super::*;
 fn only_cursor_requests_parameterized_model_picker() {
     for provider in ProviderKind::ALL {
         let expected = match provider {
-            ProviderKind::Cursor => acp_client_runtime::ProviderModelPicker::CursorParameterized,
+            ProviderKind::Cursor => acp_client_runtime::ProviderModelPicker::Parameterized,
             ProviderKind::ClaudeCode | ProviderKind::Antigravity => {
                 acp_client_runtime::ProviderModelPicker::Standard
             }

@@ -65,7 +65,14 @@ impl OwnerOpenedSession {
                     )
                 }
                 Ok(PermissionModePlan::Set { .. }) => (RestoredMode::Observed, None),
-                Ok(PermissionModePlan::Keep { .. }) | Err(_) => (
+                Ok(PermissionModePlan::Keep { reason, .. }) => (
+                    RestoredMode::Kept {
+                        current: current.map(SettingValueId),
+                        reason,
+                    },
+                    None,
+                ),
+                Err(_) => (
                     RestoredMode::NotOffered {
                         current: current.map(SettingValueId),
                     },
@@ -113,7 +120,7 @@ pub(crate) enum SettingCorrelation {
         authorization: DispatchAuthorization,
         completion: ReservedWorkReply,
     },
-    RestoreMode {
+    RestoreSelection {
         run: RunAttempt<LoadAttempt>,
         setting: OwnerSetting,
         completion: LifecycleReply<SettingFact>,
@@ -246,7 +253,7 @@ impl CorrelatedSetting {
                     authorization,
                 )));
             }
-            SettingCorrelation::RestoreMode {
+            SettingCorrelation::RestoreSelection {
                 run,
                 setting,
                 completion,
@@ -367,7 +374,7 @@ impl CorrelatedSetting {
                     observation,
                 }));
             }
-            SettingCorrelation::RestoreMode {
+            SettingCorrelation::RestoreSelection {
                 run,
                 setting,
                 completion,
@@ -383,7 +390,7 @@ impl CorrelatedSetting {
                     },
                     None => RestoreModeOutcome::Unconfirmed,
                 };
-                completion.send(SettingFact::Mode {
+                completion.send(SettingFact::Selection {
                     restore: run,
                     setting,
                     outcome,

@@ -159,7 +159,9 @@ async fn assert_cancel_order(kind: &str, expired: bool) {
             permit: permit.clone(),
         }),
         Arc::new(NoopEventSink),
-        std::sync::Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+        std::sync::Arc::new(acp_client_runtime::test_behavior::WithQuestions(
+            acp_provider_adapters::CursorAcpBehavior,
+        )),
         clock.clone(),
     )
     .await
@@ -262,7 +264,7 @@ async fn assert_cancel_order(kind: &str, expired: bool) {
     let expected_reply = match kind {
         "form" => serde_json::json!({"action":"cancel"}),
         "question" => serde_json::json!({"outcome":{"outcome":"cancelled"}}),
-        "plan" => serde_json::json!({"outcome":"cancelled"}),
+        "permission" => serde_json::json!({"outcome":{"outcome":"cancelled"}}),
         _ => serde_json::Value::Null,
     };
     assert_eq!(first.get("result"), Some(&expected_reply));
@@ -284,8 +286,8 @@ async fn cursor_question_reply_precedes_session_cancel() {
 }
 
 #[tokio::test]
-async fn cursor_plan_reply_precedes_session_cancel() {
-    assert_cancel_order("plan", false).await;
+async fn permission_reply_precedes_session_cancel() {
+    assert_cancel_order("permission", false).await;
 }
 
 #[tokio::test]

@@ -223,7 +223,7 @@ pub async fn run_person_session_list_parity_and_revocation(
         || listed.attachment_generation != moved_generation
         || listed.title.as_ref().map(SessionTitle::as_str) != Some("Alpha moved 50%_done")
         || listed.session_state != PersonSessionState::Active
-        || listed.agent_program != HarnessKind::Codex
+        || listed.agent_program != HarnessKind::Codex.into()
         || listed.workspace_id != ws
         || page.next.is_some()
     {
@@ -346,7 +346,7 @@ pub(super) async fn register_titled(
         RegisterFleetSession {
             agent_session_id: agent_session.parse()?,
             workspace_id: Some(workspace.clone()),
-            agent_program: HarnessKind::Codex,
+            agent_program: HarnessKind::Codex.into(),
             session_kind: SessionKind::Ordinary {},
             creator: SessionCreator::RouterOperator {},
             mode: RegisterMode::Initial {},

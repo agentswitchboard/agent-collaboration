@@ -85,9 +85,12 @@ async fn scripted_create_adopts_the_same_binding_through_the_production_door() {
             script
         },
         fixture.clock.clone(),
-        std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
-            fixture.store.clone(),
-        )),
+        (
+            std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                fixture.store.clone(),
+            )),
+            Default::default(),
+        ),
         hub.clone(),
         CancellationToken::new(),
         Default::default(),
@@ -200,9 +203,12 @@ impl ScriptedSession {
                 script
             },
             fixture.clock.clone(),
-            std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
-                fixture.store.clone(),
-            )),
+            (
+                std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                    fixture.store.clone(),
+                )),
+                Default::default(),
+            ),
             hub.clone(),
             CancellationToken::new(),
             preparation,

@@ -3,7 +3,7 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use central_engine_model::{EngineTime, EventTag, RefusalTag, StateTag};
 use fleet_identity_protocol::{
-    AttachmentGeneration, EndFleetSessionReply, EndedSessionCause, EnrollmentId, HarnessKind,
+    AgentProgram, AttachmentGeneration, EndFleetSessionReply, EndedSessionCause, EnrollmentId,
     ReattachSessionReply, RegisterFleetSessionReply, RegisterMode, RouterEndCause, SessionKind,
     SessionSecret, SessionSettlement,
 };
@@ -75,7 +75,7 @@ pub struct SessionLaunch {
     pub agent_session_id: SessionId,
     pub workspace_id: WorkspaceId,
     pub creator: RecordedSessionCreator,
-    pub agent_program: HarnessKind,
+    pub agent_program: AgentProgram,
     pub kind: SessionKind,
 }
 
@@ -296,7 +296,7 @@ pub struct RegisteredSessionRecord {
     pub enrollment_id: EnrollmentId,
     pub attachment_generation: AttachmentGeneration,
     pub workspace_id: WorkspaceId,
-    pub agent_program: HarnessKind,
+    pub agent_program: AgentProgram,
     pub kind: SessionKind,
     pub creator: RecordedSessionCreator,
     pub state: RegisteredSessionState,

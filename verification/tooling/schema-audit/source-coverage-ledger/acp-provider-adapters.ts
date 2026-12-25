@@ -6,9 +6,14 @@ export const section: LedgerSection = {
   root: "crates/acp-provider-adapters",
   files: [
     {
+      file: "crates/acp-provider-adapters/src/cursor_question_extension.rs",
+      disposition: { kind: "defines", owners: ["cursor-extra"] },
+      note: "cursor/ask_question decoding and the shared reply encoder for custody and direct answers.",
+    },
+    {
       file: `${R}claude_behavior.rs`,
       disposition: { kind: "converts", owners: ["claude-extra", "router-extension"] },
-      note: "reads _meta.codexRouter.skillStatus and .kind (:179, :201, :247) and _meta.contextCompaction (:93-110) into Router SkillView and compaction hints; auto permission realized by mode acceptEdits (:51-62); /<skill> and /compact prompt text (:117-168); model decode delegates to model_reasoning_metadata.rs",
+      note: "Decodes _auth/status_update and reads _meta.codexRouter.skillStatus and .kind (:179, :201, :247) and _meta.contextCompaction (:93-110) into Router SkillView and compaction hints; auto permission realized by mode acceptEdits (:51-62); /<skill> and /compact prompt text (:117-168); model decode delegates to model_reasoning_metadata.rs",
     },
     {
       file: `${R}claude_launch.rs`,

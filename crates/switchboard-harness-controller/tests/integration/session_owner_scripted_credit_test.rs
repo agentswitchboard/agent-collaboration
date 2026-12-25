@@ -274,15 +274,12 @@ async fn scripted_unattributed_running_keeps_queued_and_offered_requests_uncredi
                 generation: run,
             },
         },
-        context: ExternalProviderApprovalContext {
-            requester: actor.clone(),
-            approver: actor,
-            target: setup.target.clone(),
-            operation_id: OperationId::try_from(Uuid::now_v7().to_string()).unwrap(),
-            binding_generation: setup.fixture.binding.generation.clone(),
-            binding_retirement: CancellationToken::new(),
-            owner_scope: None,
-        },
+        context: ExternalProviderApprovalContext::for_test(
+            actor,
+            setup.target.clone(),
+            OperationId::try_from(Uuid::now_v7().to_string()).unwrap(),
+            CancellationToken::new(),
+        ),
     })
     .await;
     replay_after_stream_marker(&setup.hub, &board, &events, run).await;

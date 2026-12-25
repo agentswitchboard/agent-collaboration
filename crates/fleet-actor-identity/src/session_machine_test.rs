@@ -33,7 +33,7 @@ fn launch(session_id: &str) -> SessionLaunch {
         agent_session_id: "agent-session".parse().unwrap(),
         workspace_id: "019ac1b0-0000-7000-8000-000000000005".parse().unwrap(),
         creator: RecordedSessionCreator::Operator,
-        agent_program: HarnessKind::Codex,
+        agent_program: HarnessKind::Codex.into(),
         kind: SessionKind::Ordinary {},
     }
 }

@@ -553,6 +553,20 @@ fn assert_usable_with_mode_delta(
 
 #[test]
 fn t4_unoffered_saved_mode_still_commits_with_not_offered_delta() {
+    let current = Some(SettingValueId("default".into()));
+    check_skipped_mode(
+        RestoredMode::NotOffered {
+            current: current.clone(),
+        },
+        ObservationCause::NotOffered,
+    );
+    check_skipped_mode(
+        RestoredMode::NotInSafeModes { current },
+        ObservationCause::NotInSafeModes,
+    );
+}
+
+fn check_skipped_mode(mode: RestoredMode, cause: ObservationCause) {
     let mut state = fresh();
     let run = open_wire(&mut state, 1);
     let prepare = apply(
@@ -563,18 +577,17 @@ fn t4_unoffered_saved_mode_still_commits_with_not_offered_delta() {
             outcome: WireOutcome::Confirmed(RestoreLoadReadback {
                 catalogue: Arc::default(),
                 router_auto_requested: false,
-                mode: RestoredMode::NotOffered {
-                    current: Some(SettingValueId("default".into())),
-                },
+                mode,
+                choices: Default::default(),
                 fast_on: None,
             }),
         }),
     );
     assert!(!prepare.iter().any(|effect| matches!(
         effect,
-        OwnerEffect::Wire(SessionWireRequest::RestoreMode { .. })
+        OwnerEffect::Wire(SessionWireRequest::RestoreSelection { .. })
     )));
-    assert_usable_with_mode_delta(&mut state, run, "default", ObservationCause::NotOffered);
+    assert_usable_with_mode_delta(&mut state, run, "default", cause);
 }
 
 fn report_restore_mode(
@@ -595,6 +608,7 @@ fn report_restore_mode(
                     application,
                     value: SettingValueId("auto".into()),
                 },
+                choices: Default::default(),
                 fast_on: None,
             }),
         }),
@@ -602,13 +616,15 @@ fn report_restore_mode(
     let setting = authorized
         .into_iter()
         .find_map(|effect| match effect {
-            OwnerEffect::Wire(SessionWireRequest::RestoreMode { setting, .. }) => Some(setting),
+            OwnerEffect::Wire(SessionWireRequest::RestoreSelection { setting, .. }) => {
+                Some(setting)
+            }
             _ => None,
         })
         .expect("exact setting application");
     apply(
         state,
-        OwnerEvent::Wire(SessionWireResult::RestoreMode {
+        OwnerEvent::Wire(SessionWireResult::RestoreSelection {
             run,
             setting,
             outcome: observation,

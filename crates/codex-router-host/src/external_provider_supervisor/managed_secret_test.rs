@@ -128,7 +128,7 @@ async fn exercise_missing_session_key(carrier: MissingKeyCarrier) {
             RegisterFleetSession {
                 agent_session_id: agent_id.parse().unwrap(),
                 workspace_id: Some(workspace.clone()),
-                agent_program: HarnessKind::Claude,
+                agent_program: HarnessKind::Claude.into(),
                 session_kind: SessionKind::Ordinary {},
                 creator: SessionCreator::RouterOperator {},
                 mode: RegisterMode::Initial {},

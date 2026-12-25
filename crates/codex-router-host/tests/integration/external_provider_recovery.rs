@@ -67,7 +67,7 @@ fn binding() -> TestResult<ProviderBindingIdentity> {
         endpoint: endpoint()?,
         binding_id: ProviderBindingId::try_from("claude-recovery-binding".to_owned())?,
         runtime: ProviderRuntimeIdentity {
-            provider: ProviderKind::ClaudeCode,
+            provider: ProviderKind::ClaudeCode.into(),
             runtime_name: NonEmptyText::try_from("recovery-fixture".to_owned())?,
             runtime_version: Some(NonEmptyText::try_from("1".to_owned())?),
         },

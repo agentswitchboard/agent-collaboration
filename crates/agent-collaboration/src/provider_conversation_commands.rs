@@ -89,3 +89,55 @@ fn report_typed_failure(failure: &ConversationOperationFailure, json_output: boo
     };
     exit
 }
+
+pub(crate) fn write_wait_warnings(
+    result: &collaboration_client::protocol::ConversationOperationWaitResult,
+) -> std::io::Result<()> {
+    use collaboration_client::protocol::{
+        ConversationOperationSettlement, ConversationOperationWaitOutput,
+    };
+    if let ConversationOperationWaitOutput::Available {
+        settlement:
+            ConversationOperationSettlement::Loaded {
+                effective_settings, ..
+            }
+            | ConversationOperationSettlement::Resumed {
+                effective_settings, ..
+            },
+    } = &result.output
+    {
+        write_restore_warnings(std::io::stderr(), &effective_settings.not_restored)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_restore_warnings(
+    mut output: impl Write,
+    choices: &[collaboration_client::protocol::ProviderSettingNotRestored],
+) -> std::io::Result<()> {
+    use collaboration_client::protocol::{ProviderRestoreReason, ProviderSettingName};
+    for choice in choices {
+        let setting = match choice.setting {
+            ProviderSettingName::Mode => "mode",
+            ProviderSettingName::Model => "model",
+            ProviderSettingName::Effort => "effort",
+            ProviderSettingName::Fast => "fast",
+        };
+        let reason = match choice.reason {
+            ProviderRestoreReason::NotOffered => "the agent does not offer it",
+            ProviderRestoreReason::Refused => "the agent refused it",
+            ProviderRestoreReason::ReportedOther => "the agent reported another value",
+            ProviderRestoreReason::Unconfirmed => "the agent did not confirm it",
+            ProviderRestoreReason::NoAnswer => "the agent did not answer",
+            ProviderRestoreReason::NotInSafeModes => "the mode is outside the allowed safe modes",
+            ProviderRestoreReason::AgentFellBack => "the agent fell back to another mode",
+        };
+        let wanted = choice.wanted.replace(char::is_control, " ");
+        writeln!(output, "{setting} {wanted} was not restored: {reason}")?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "provider_conversation_commands_test.rs"]
+mod tests;

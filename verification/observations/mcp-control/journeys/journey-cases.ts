@@ -6,11 +6,7 @@ import { initialObservationPosition } from "../observations/observation-ledger.t
 import { z } from "zod";
 import { requireSelectedModel } from "../observations/declared-model.ts";
 import { reattachSettlement } from "../observations/operation-settlement.ts";
-import {
-  sameSession,
-  sessionRefSchema,
-  type SessionRef,
-} from "../observations/observation-models.ts";
+import { sessionRefSchema, type SessionRef } from "../observations/observation-models.ts";
 import type { ObservationRead } from "../observations/observation-ledger.ts";
 import { foldObservationReads } from "../observations/observation-ledger.ts";
 import {
@@ -265,39 +261,19 @@ export async function requireDeclaredModel(
   );
 }
 
-const restoredSettingsSchema = z.looseObject({
-  target: sessionRefSchema,
-  effectiveSettings: z.looseObject({ model: z.string() }),
-});
-
-/** The caller explicitly reselects after restore; the Router does not persist the selection. */
-export async function restoreDeclaredModel(
+/**
+ * After a restore the Session must still report the declared model with no caller action: the
+ * Router saves the requested settings and re-applies them (R43, V10). This only reads. A driver
+ * that set the model here would hide a Router that lost it. `selectOnRestore: false` declares a
+ * selection that comes from the launch, which the check before each prompt reads instead.
+ */
+export async function requireModelAfterRestore(
   inputs: CaseInputs,
   target: SessionRef,
   step: string,
 ): Promise<void> {
   const peer = inputs.plan.peer;
   if (peer.kind !== "provider" || !peer.selection.selectOnRestore) return;
-  const selected = restoredSettingsSchema.parse(
-    answered(
-      await callTool(
-        inputs.context,
-        `${step}-model-set`,
-        "conversation_settings_set",
-        {
-          target,
-          actor: requests.providerIdentity(inputs.plan.actor),
-          setting: "model",
-          value: peer.selection.model,
-        },
-        { timeoutMs: 30_000 },
-      ),
-      `${step} model set`,
-    ),
-  );
-  if (!sameSession(selected.target, target)) throw new Error("model set names another Session");
-  if (selected.effectiveSettings.model !== peer.selection.model)
-    throw new Error("model set did not confirm the declared model");
   await requireDeclaredModel(inputs, target, step);
 }
 

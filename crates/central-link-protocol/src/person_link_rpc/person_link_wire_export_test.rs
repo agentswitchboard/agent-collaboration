@@ -8,11 +8,11 @@ use super::closed_wire_test_support::{OPERATION, PERSON, WORKSPACE};
 use super::{
     CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult, DecidePersonApproval,
     FetchPersonInbox, ListOrganizationMachines, ListOrganizationWorkspaces, ListPersonApprovals,
-    ListThreadPosts, ListWorkspaceThreads, LookupOrganizationWorkspace,
+    ListPersonSessions, ListThreadPosts, ListWorkspaceThreads, LookupOrganizationWorkspace,
     LookupOrganizationWorkspaceResult, OrganizationMachinePage, OrganizationTicketSigningKeysReply,
     OrganizationTicketSigningKeysRequest, OrganizationWorkspacePage, PersonBoardPostPage,
     PersonBoardThreadPage, PersonDirectNudgeReply, PersonInboxPage, PersonPostToThreadReply,
-    PersonSessionApprovalOp, PersonSessionApprovalReply, PostToThread,
+    PersonSessionApprovalOp, PersonSessionApprovalReply, PersonSessionPage, PostToThread,
     ReadOrganizationChangeRecords, ReadOrganizationChangeRecordsResult, ReadPersonApproval,
     RevokeOrganizationMachineEnrollment, RevokeOrganizationMachineEnrollmentResult,
     SendPersonDirectNudge, SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult,
@@ -66,13 +66,14 @@ macro_rules! person_link_calls {
             $($call(PersonLinkBody<Box<$reply>>)),+
         }
 
-        const RPC_ROOTS: [(&str, &str); 19] = [
+        const RPC_ROOTS: [(&str, &str); 20] = [
             $((stringify!($request), stringify!($reply))),+
         ];
     };
 }
 
 person_link_calls! {
+    ListPersonSessions => (ListPersonSessions, PersonSessionPage),
     ListOrganizationWorkspaces => (ListOrganizationWorkspaces, OrganizationWorkspacePage),
     CreateOrganizationWorkspace => (CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult),
     LookupOrganizationWorkspace => (LookupOrganizationWorkspace, LookupOrganizationWorkspaceResult),
@@ -261,6 +262,20 @@ fn rpc_fixtures() -> [(&'static str, Value, Value); RPC_ROOTS.len()] {
     inbox_item["read"] = json!(false);
     [
         (
+            "listPersonSessions",
+            json!({"titleContains":null, "after":null, "limit":5}),
+            json!({"sessions":[
+                {"centralSessionId":POST,"workspaceId":WORKSPACE,"attachmentGeneration":1,
+                 "readAddress":{"machineId":MACHINE,"sessionId":"custom-session"},
+                 "agentProgram":{"custom":{"id":"my-agent","name":"My agent"}},
+                 "title":"Custom session","sessionState":"active","registeredAt":"2030-03-17T17:00:01.000Z","settledAt":null},
+                {"centralSessionId":THREAD,"workspaceId":WORKSPACE,"attachmentGeneration":1,
+                 "readAddress":{"machineId":MACHINE,"sessionId":"built-in-session"},
+                 "agentProgram":"claude","title":null,"sessionState":"active",
+                 "registeredAt":"2030-03-17T17:00:00.000Z","settledAt":null}
+            ],"next":null}),
+        ),
+        (
             "listOrganizationWorkspaces",
             json!({"operationId":OPERATION, "after":null, "limit":5}),
             json!({"workspaces":[{"workspace":workspace, "callerMembership":"activeManager"}], "next":null}),
@@ -381,6 +396,7 @@ const IMPORT: &str = "import type * as Wire from './central-person-link.js';\n";
 fn canonical_person_link_fixtures_typecheck_in_typescript() {
     let declarations = exported_typescript();
     let mut assignments = String::from(IMPORT);
+    assignments.push_str("({} satisfies Wire.ListPersonSessions_Deserialize);\n");
     let mut covered = BTreeSet::new();
     for (call, request, reply) in rpc_fixtures() {
         assert!(covered.insert(call), "duplicate fixture for {call}");
@@ -395,6 +411,15 @@ fn canonical_person_link_fixtures_typecheck_in_typescript() {
                     "envelope":{"target":ORGANIZATION,"body":reply}}}}),
             FrameDirection::ToRouter,
         );
+        if call == "listPersonSessions" {
+            let artifact = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("contracts/person-session-list-reply.json");
+            let generated = serde_json::to_string_pretty(&reply_frame).unwrap() + "\n";
+            if std::env::var("UPDATE_CENTRAL_PERSON_LINK_TYPES").as_deref() == Ok("1") {
+                fs::write(&artifact, &generated).unwrap();
+            }
+            assert_eq!(fs::read_to_string(artifact).unwrap(), generated);
+        }
         writeln!(
             assignments,
             "({request_frame} satisfies Wire.PersonLinkCallEnvelope_Deserialize);"

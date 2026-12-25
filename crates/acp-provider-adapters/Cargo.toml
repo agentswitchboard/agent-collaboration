@@ -41,6 +41,8 @@ tracing.workspace = true
 vendor-protocol.workspace = true
 
 [dev-dependencies]
+approval-request-protocol.workspace = true
+switchboard-approval-ports.workspace = true
 hex = "0.4.3"
 acp-client-runtime = { path = "../acp-client-runtime", version = "0.1.114", features = ["test-support"] }
 codex-router-test-support = { path = "../codex-router-test-support", version = "0.1.4", default-features = false }

@@ -138,7 +138,9 @@ impl InteractiveSessionAdmissionService {
             .registered_link()
             .map_err(|error| Failure::Selection(link_error(error.status)))?;
         let enrollment = link.enrollment();
-        let harness = InteractiveHarness::from_stored(row.harness);
+        let Some(harness) = InteractiveHarness::from_stored(row.harness) else {
+            return Ok(ClaimDisposition::Remove);
+        };
         let session = self.session_ref(harness, row.agent_session_id.as_str())?;
         if row.machine_id != enrollment.machine_id
             || row.enrollment_id != enrollment.enrollment_id.as_str()

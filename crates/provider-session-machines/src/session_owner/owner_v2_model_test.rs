@@ -510,10 +510,10 @@ fn setting_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
         },
         kind: ProviderSettingKind::Mode,
     };
-    assert!(effects.iter().any(|effect| matches!(effect, OwnerEffect::Wire(SessionWireRequest::RestoreMode { run: exact, setting: offered, value, .. }) if *exact == run && *offered == setting && value == &mode)));
+    assert!(effects.iter().any(|effect| matches!(effect, OwnerEffect::Wire(SessionWireRequest::RestoreSelection { run: exact, setting: offered, value, .. }) if *exact == run && *offered == setting && value == &mode)));
     let (resolution, mode_evidence, restore_label) = if confirmed {
         (
-            OwnerEvent::Wire(SessionWireResult::RestoreMode {
+            OwnerEvent::Wire(SessionWireResult::RestoreSelection {
                 run,
                 setting,
                 outcome: RestoreModeOutcome::Confirmed(mode.clone()),
@@ -567,7 +567,7 @@ fn setting_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
         &deliver(&mut owner, unknown),
         setting,
         UnknownRemoteEffect,
-        false,
+        SettingSave::NothingToSave,
     );
     let probe = owner_input(run.generation, serial + 4);
     let auto = PromptAdmission::Auto {
@@ -636,13 +636,23 @@ fn setting_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
             &mut owner,
             Store(SessionStoreResult::ConfirmedSetting {
                 setting: recovery,
-                outcome: Applied,
+                save: SettingSave::Saved,
             }),
         );
-        check_setting_reply(&persisted, recovery, RemoteEffect::Applied, true);
+        check_setting_reply(
+            &persisted,
+            recovery,
+            RemoteEffect::Applied,
+            SettingSave::Saved,
+        );
         (requested, None, "live_setting_applied_allows_prompt")
     } else {
-        check_setting_reply(&effects, recovery, NoRemoteEffect, false);
+        check_setting_reply(
+            &effects,
+            recovery,
+            NoRemoteEffect,
+            SettingSave::NothingToSave,
+        );
         (
             readback,
             Some(ObservationCause::Refused),

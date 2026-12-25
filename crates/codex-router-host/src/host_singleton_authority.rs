@@ -40,8 +40,24 @@ impl HostInstance {
             let endpoint_id = provider.canonical_endpoint_id();
             clear_refused_socket(&provider_directory.join(format!("{endpoint_id}.sock"))).await?;
         }
-        Ok(())
+        clear_custom_sockets(&provider_directory).await
     }
+}
+
+async fn clear_custom_sockets(directory: &Path) -> std::io::Result<()> {
+    let mut entries = tokio::fs::read_dir(directory).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(|file| file.strip_suffix(".sock"))
+            .and_then(collaboration_protocol::CustomAgentId::from_endpoint_id)
+            .is_some()
+        {
+            clear_refused_socket(&entry.path()).await?;
+        }
+    }
+    Ok(())
 }
 
 impl HostInstanceLock {

@@ -251,3 +251,71 @@ async fn settings_update_settles_before_dependent_turn_on_the_same_socket()
     server.await??;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_refused_prompt_preserves_the_earlier_unsaved_model_warning() {
+    use collaboration_contracts::CommandFailure;
+    let root = tempfile::tempdir().unwrap();
+    let socket = root.path().join("warning.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let backend = ScriptedSessionBackend::new().unwrap();
+    backend.setting_failures.lock().unwrap().insert(
+        "model".into(),
+        CommandFailure::AppliedNotSaved {
+            message: "model save pending".into(),
+        },
+    );
+    *backend.prompt_failure.lock().unwrap() = Some(CommandFailure::Busy);
+    let catalog =
+        vec![super::test_support::qualified_model("new", "New", &["low"], "low").unwrap()];
+    let context = Arc::new(RouterSessionAppServerContext::new(
+        backend.endpoint.clone(),
+        ScriptedSessionBackend::actor().unwrap(),
+        backend.clone(),
+        backend.clone(),
+        super::test_support::model_catalog(tokio::sync::watch::channel(catalog).1),
+    ));
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        serve_router_session_app_server_connection(stream, context)
+            .await
+            .unwrap();
+    });
+    let (mut client, _) = client_async(
+        "ws://localhost/rpc",
+        UnixStream::connect(&socket).await.unwrap(),
+    )
+    .await
+    .unwrap();
+    client
+        .send(Message::Text(
+            json!({"id":1,"method":"thread/start","params":{"cwd":root.path()}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let created = receive_reply(&mut client, 1).await.unwrap();
+    let thread = &created["result"]["thread"]["id"];
+    client
+        .send(Message::Text(
+            json!({"id":2,"method":"turn/start","params":{
+                "threadId":thread,"model":"new","input":[{"type":"text","text":"try this turn"}]
+            }})
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let refused = receive_reply(&mut client, 2).await.unwrap();
+    assert_eq!(refused["error"]["code"], -32600);
+    assert_eq!(backend.prompt_commands.lock().unwrap().len(), 1);
+    let frame = client.next().await.unwrap().unwrap();
+    let warning: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+    assert_eq!(
+        warning,
+        json!({"method":"warning","params":{"threadId":thread,"message":"model save pending"}})
+    );
+    client.close(None).await.unwrap();
+    server.await.unwrap();
+}

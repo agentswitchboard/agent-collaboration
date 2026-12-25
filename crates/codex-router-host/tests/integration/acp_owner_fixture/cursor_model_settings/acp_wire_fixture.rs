@@ -211,7 +211,7 @@ impl AcpWireFixture {
             ClientInitialization::CursorWithMcp => {
                 AgentSessionClient::initialize_with_mcp_http(
                     launch,
-                    acp_client_runtime::ProviderModelPicker::CursorParameterized,
+                    acp_client_runtime::ProviderModelPicker::Parameterized,
                     vec![acp_client_runtime::McpHttpServer::new(
                         "fixture",
                         "http://127.0.0.1:1/mcp",
@@ -235,7 +235,7 @@ impl AcpWireFixture {
             ClientInitialization::CursorWithoutMcp => {
                 AgentSessionClient::initialize_with_model_picker(
                     launch,
-                    acp_client_runtime::ProviderModelPicker::CursorParameterized,
+                    acp_client_runtime::ProviderModelPicker::Parameterized,
                     Arc::new(NoopInteractionPort),
                     sink.clone(),
                     behavior,

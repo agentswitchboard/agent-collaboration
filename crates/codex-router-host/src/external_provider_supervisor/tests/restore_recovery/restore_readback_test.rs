@@ -7,7 +7,10 @@ use acp_provider_adapters::{CursorAcpBehavior, StandardAcpBehavior};
 
 use collaboration_protocol::ProviderSessionInspectRequest;
 use provider_session_machines::ModelReasoningMetadata;
-use provider_session_machines::{ProviderSettingKind, session_owner::ObservationCause};
+use provider_session_machines::{
+    ProviderSettingKind,
+    session_owner::{ObservationCause, SettingSave},
+};
 use session_event_model::{PromptContent, ProviderSubmission};
 use std::{
     path::PathBuf,
@@ -261,15 +264,21 @@ async fn assert_restore_mode_reply(timing: RestoreModeReplyTiming) {
         Some("agent"),
         "the same live run accepts its still-current mode observation",
     );
-    assert!(matches!(
-        host.wait(wait_request(restore))
-            .await
-            .expect("the Host publishes restore settlement")
-            .output,
-        ConversationOperationWaitOutput::Available {
-            settlement: ConversationOperationSettlement::Loaded { .. }
-        }
-    ));
+    let ConversationOperationWaitOutput::Available {
+        settlement:
+            ConversationOperationSettlement::Loaded {
+                effective_settings, ..
+            },
+    } = host
+        .wait(wait_request(restore))
+        .await
+        .expect("the Host publishes restore settlement")
+        .output
+    else {
+        panic!("expected a loaded session")
+    };
+    let reported = serde_json::json!(effective_settings);
+    assert!(reported.get("notRestored").is_none());
     let edit = serde_json::json!({"kind":"edit","locations":[{"path":scratch.join("note.txt")}]});
     let input = OperationId::generate();
     host.prompt(rig.prompt_request(input.clone(), &edit.to_string()))
@@ -371,12 +380,19 @@ async fn a_restore_mode_deadline_publishes_load_catalogue_before_the_late_reply(
     };
     rig.clock.not_due_check_now(deadline).await;
     rig.clock.advance(Duration::from_secs(30)).unwrap();
-    assert!(matches!(
-        settlement.await.unwrap().output,
-        ConversationOperationWaitOutput::Available {
-            settlement: ConversationOperationSettlement::Loaded { .. }
-        }
-    ));
+    let ConversationOperationWaitOutput::Available {
+        settlement:
+            ConversationOperationSettlement::Loaded {
+                effective_settings, ..
+            },
+    } = settlement.await.unwrap().output
+    else {
+        panic!("expected a loaded session")
+    };
+    assert_eq!(
+        json!(effective_settings)["notRestored"],
+        json!([{"setting":"mode","wanted":"auto","reason":"noAnswer"}])
+    );
     let owner = host.session_owner_for(&rig.target).expect("restored owner");
     let mut snapshots = owner.snapshots();
     let restored = snapshots
@@ -667,7 +683,7 @@ async fn late_mode_answer_for_retired_and_replaced_run_through_moved_path_frees_
         .await
         .expect("the old reply releases its fence");
     assert!(matches!(released.reply,
-        SessionOwnerReply::SettingFinished { setting: exact, remote: RemoteEffect::Applied, saved: false } if exact == setting));
+        SessionOwnerReply::SettingFinished { setting: exact, remote: RemoteEffect::Applied, save: SettingSave::NothingToSave } if exact == setting));
     assert_eq!(*snapshots.borrow(), replacement);
     assert_eq!(
         owner.catalog().await.expect("same live catalogue"),

@@ -72,3 +72,22 @@ fn registration_facts_preserve_canonical_values_and_refuse_noncanonical_time() {
         Err(crate::SessionStoreError::InvalidRecord)
     );
 }
+
+#[test]
+fn custom_endpoints_match_only_the_saved_custom_id() {
+    use super::{ManagedEndpoint, StoredHarness};
+    let agent: StoredHarness =
+        serde_json::from_str(r#"{"custom":{"id":"my-agent","name":"Claude"}}"#).unwrap();
+    let endpoint = ManagedEndpoint::parse("acp-my-agent-local").unwrap();
+    assert_eq!(endpoint.as_str(), "acp-my-agent-local");
+    assert!(endpoint.matches_harness(&agent));
+    assert!(!endpoint.matches_harness(&StoredHarness::Claude));
+    for other in ["claude-local", "acp-other-local"] {
+        assert!(
+            !ManagedEndpoint::parse(other)
+                .unwrap()
+                .matches_harness(&agent)
+        );
+    }
+    assert!(ManagedEndpoint::parse("acp--bad-local").is_none());
+}

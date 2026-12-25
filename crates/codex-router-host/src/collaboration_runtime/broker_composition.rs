@@ -31,6 +31,7 @@ pub(super) async fn bind_broker(
     root: &Path,
     enrollment: &super::session_read_composition::ReadEnrollment,
     service_id: &UuidIdentity,
+    custom: Vec<collaboration_protocol::EndpointRef>,
     clock: Arc<dyn RuntimeClock>,
 ) -> io::Result<Option<BoundBroker>> {
     let Some(person) = enrollment.owner.as_ref() else {
@@ -85,7 +86,11 @@ pub(super) async fn bind_broker(
         service_id: String::from(service_id.clone())
             .parse()
             .map_err(io::Error::other)?,
-        endpoint_ids: canonical_endpoint_ids(),
+        endpoint_ids: canonical_endpoint_ids(
+            custom
+                .into_iter()
+                .map(|endpoint| String::from(endpoint.endpoint_id)),
+        ),
         person_link_url: mint.person_link_url().map(str::to_owned),
     };
     let server = BrokerServer::bind(

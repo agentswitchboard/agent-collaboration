@@ -28,7 +28,7 @@ async fn cursor_effort_setting_reports_adjusted_catalog_without_public_api_expan
         .extend(["adjusted".into(), receipt.to_string_lossy().into_owned()]);
     let runtime = ExternalProviderRuntime::initialize_with_mcp_http(
         provider_launch,
-        acp_client_runtime::ProviderModelPicker::CursorParameterized,
+        acp_client_runtime::ProviderModelPicker::Parameterized,
         vec![acp_client_runtime::McpHttpServer::new(
             "fixture",
             "http://127.0.0.1:1/mcp",

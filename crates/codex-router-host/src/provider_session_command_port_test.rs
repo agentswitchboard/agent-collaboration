@@ -48,7 +48,7 @@ fn binding(target: &SessionRef) -> ProviderBindingIdentity {
         endpoint: target.endpoint.clone(),
         binding_id: ProviderBindingId::try_from("queued-binding".to_owned()).expect("binding"),
         runtime: ProviderRuntimeIdentity {
-            provider: ProviderKind::Cursor,
+            provider: ProviderKind::Cursor.into(),
             runtime_name: NonEmptyText::try_from("queued-fixture".to_owned()).expect("name"),
             runtime_version: None,
         },

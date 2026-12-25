@@ -138,21 +138,23 @@ impl SessionOwnerDoor {
             >,
             build_provider: impl FnOnce(TaskTracker) -> Arc<SessionHarnessProvider>,
             clock: Arc<dyn RuntimeClock>,
-            store: Arc<dyn SessionStore>,
+            storage: (Arc<dyn SessionStore>,crate::session_store_lane::UnsavedChoiceBook),
             hub: Arc<ProviderSessionEventHub>,
             retired: CancellationToken,
             #[cfg(any(test, feature = "test-support"))] preparation_fixture: Arc<
                 crate::session_owner_preparation_fixture::PreparationFixture,
             >,
         ) -> Self {
+            let (store,choices)=storage;
             let tasks = TaskTracker::new();
             let provider = build_provider(tasks.clone());
             let shutdown = CancellationToken::new();
             Self {
                 store: store.clone(),
-                registry: Arc::new(SessionOwnerRegistry::new(
+                registry: Arc::new(SessionOwnerRegistry::with_choices(
                     store,
                     clock.clone(),
+                    choices,
                 )),
                 clock,
                 hub,

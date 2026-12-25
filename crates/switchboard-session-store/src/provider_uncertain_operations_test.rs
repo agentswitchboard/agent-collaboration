@@ -107,3 +107,43 @@ async fn unpinned_create_is_excluded_only_from_recovery_and_only_if_otherwise_va
     }
     store.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_reserved_custom_name_remains_readable_in_operation_recovery() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+        .await
+        .unwrap();
+    let binding: ProviderBindingIdentity = serde_json::from_value(json!({
+        "endpoint": {"endpointId":"acp-example-local","serviceId":"019abcde-f001-7a23-8b45-6789abcdef20"},
+        "bindingId":"fixture-binding",
+        "runtime":{"provider":{"custom":{"id":"example","name":"Claude"}},"runtimeName":"fixture","runtimeVersion":"1"},
+        "transport":"stdioAcp",
+        "generation":{"serviceEpoch":"019abcde-f001-7a23-8b45-6789abcdef21","generation":1},
+        "capabilities":[{"name":"prompt","status":"supported","evidence":"advertised"}]
+    })).unwrap();
+    let admission = |id: &str| ProviderOperationAdmission {
+        operation_id: id.to_owned().try_into().unwrap(),
+        operation_kind: ProviderOperationKind::ConversationCreate,
+        binding: ConversationBindingIdentity::ExternalProvider {
+            binding: binding.clone(),
+        },
+        admitted_at_ms: 1,
+    };
+    let first = admission("019abcde-f001-7a23-8b45-6789abcdef22");
+
+    store
+        .admit_with_target(first.clone(), None, Some(2), None, || true)
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+    let mut reopened = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+        .await
+        .unwrap();
+    let rows = reopened
+        .stored_uncertain_operations(&binding)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].operation, first.operation_id);
+}

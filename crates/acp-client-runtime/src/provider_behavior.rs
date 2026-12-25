@@ -26,6 +26,17 @@ pub enum ModelMetadataSource {
 }
 
 pub trait ProviderBehavior: Send + Sync {
+    fn question_extension(&self) -> Option<&dyn ProviderQuestionExtension> {
+        None
+    }
+    fn decode_connection_auth_status(
+        &self,
+        _method: &str,
+        _params: &serde_json::Value,
+    ) -> Option<session_event_model::ProviderAuthStatus> {
+        None
+    }
+
     fn initialization_authentication(&self) -> ProviderInitializationAuthentication;
     fn can_reuse_setting_confirmation(
         &self,
@@ -111,8 +122,7 @@ pub enum McpToolSchemaPatterns {
     /// JSON Schema's ECMA-262: the Router's schemas as served.
     Ecma262,
     /// Go's RE2, which lacks `\uHHHH` escapes and lookaround. The Router serves
-    /// compatible patterns over HTTP on request, and its stdio bridge rewrites them
-    /// (docs/upstream-workarounds/uw-20-antigravity-re2-tool-schema-patterns.md).
+    /// compatible patterns over HTTP on request, and its stdio bridge rewrites them.
     Re2,
 }
 
@@ -213,6 +223,27 @@ pub enum ProviderError {
     SourceUnavailable,
     #[error("provider metadata is malformed")]
     MalformedMetadata,
+}
+
+pub trait ProviderQuestionExtension: Send + Sync {
+    fn method(&self) -> &'static str;
+    fn decode_request(&self, params: &serde_json::Value) -> Option<ExtensionQuestion>;
+}
+
+/// The runtime supplies the request identity after resolving the tool to a session.
+pub struct QuestionContent {
+    pub prompt: String,
+    pub fields: session_event_model::QuestionFields,
+}
+
+pub struct ExtensionQuestion {
+    pub tool_call_id: String,
+    pub request: Option<QuestionContent>,
+    pub encoder: std::sync::Arc<dyn QuestionReplyEncoder>,
+}
+
+pub trait QuestionReplyEncoder: Send + Sync {
+    fn encode(&self, response: session_event_model::QuestionResponse) -> serde_json::Value;
 }
 
 #[cfg(test)]

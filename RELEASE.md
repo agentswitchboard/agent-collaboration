@@ -96,6 +96,21 @@ Because `switchboard` decodes Central person-link replies with `z.strictObject` 
    - Check D1 migrations (`packages/sign-in-core/drizzle/`), Central DO SQLite migrations (`0001..N`), new Durable Object classes (additive `new_sqlite_classes` migrations only; never drop/rename live DO classes), and required Wrangler `compatibility_date` / `compatibility_flags` (e.g., `webcrypto_modern_algorithms`).
    - Check new fail-closed authorization or standing rules against **existing production data** (for example, pre-existing workspaces or enrollments that predate a new membership table) and document any required operator action or backfill before deploying. Data from `0.1.125` is never migrated or backfilled.
 
+### Custom ACP agents and session lists
+
+Before **each staging or production Central deployment**, record the candidate Router commit and the exact running commits of both clients, `agentswitchboard-tui` (gateway) and `switchboard`. Merge the Router contract first. Deploy both clients before Central. An unknown running revision blocks deployment. Take running revisions from deployment receipts. A local branch tip cannot establish what is running.
+
+Run both clients’ permanent session-list tests against the candidate’s `crates/central-link-protocol/contracts/person-session-list-reply.json`. Each must show both sessions and mark the custom one. From the Router checkout run the contract check with full commit hashes and paths to the two client repositories.
+
+```sh
+node verification/tooling/check-custom-agent-contract.ts \
+  --router "$CENTRAL_CANDIDATE" \
+  --gatewayDir "$GATEWAY_REPO" --gateway "$RUNNING_GATEWAY_COMMIT" \
+  --switchboardDir "$SWITCHBOARD_REPO" --switchboard "$RUNNING_SWITCHBOARD_COMMIT"
+```
+
+Retain the output and test receipts. The checker reads committed files, including the Router revision pinned by the gateway. Missing objects, unrecognized pins and session contracts without the custom form block deployment. The wire-parity audit still covers unrelated calls. It does not inspect live processes. Keep the client tests and deployment receipts alongside its result.
+
 ### 1.5 Code-derived required secrets and release receipt
 
 Under `D-PH-1` (Owner Review `47554f68`), for each Worker and target
@@ -363,7 +378,7 @@ candidate, the deploy action at that Worker's step is
 
 ### 4.4 Immediate Rollback Rule
 
-If any post-deploy smoke, inventory invariant, or real-browser check fails, halt remaining deploys immediately and roll back the affected Worker to its prior active Version ID captured in `before-full.json`.
+If any post-deploy smoke, inventory invariant, or real-browser check fails, halt remaining deploys immediately. **Once any custom agent session has registered, roll Central forward only.** Earlier Central code treats those rows as corrupt and rejects the entire session list, including after the custom session ends. Keep both clients compatible with those rows. Where that restriction does not apply, roll back the affected Worker to its prior active Version ID captured in `before-full.json`.
 
 ---
 

@@ -337,11 +337,15 @@ impl ScriptedLineAgent {
         let todo = self.request_callback("stale-todo", "cursor/update_todos", json!({
             "toolCallId":tool_id,"todos":[{"id":"stale","content":"expired restore todo sentinel","status":"pending"}],"merge":false,
         })).await;
-        assert_eq!(todo.get("result"), Some(&json!({})));
-        let plan = self.request_callback("stale-plan", "cursor/create_plan", json!({
-            "toolCallId":tool_id,"name":"expired restore plan sentinel","plan":"do not apply",
+        assert_eq!(todo.pointer("/error/code"), Some(&json!(-32601)));
+        let question = self.request_callback("stale-question", "cursor/ask_question", json!({
+            "toolCallId":tool_id,"title":"expired restore plan sentinel",
+            "questions":[{"id":"pick","prompt":"expired restore plan sentinel","options":[{"id":"one","label":"One"}]}],
         })).await;
-        assert_eq!(plan.get("result"), Some(&json!({"outcome":"cancelled"})));
+        assert_eq!(
+            question.get("result"),
+            Some(&json!({"outcome":{"outcome":"cancelled"}}))
+        );
     }
 
     async fn send_frame(&self, frame: &Value) {

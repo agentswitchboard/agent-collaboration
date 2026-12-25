@@ -145,7 +145,9 @@ async fn auth_update_before_first_session_is_shared_without_private_fields() {
         },
         Arc::new(NoopInteractionPort),
         Arc::new(NoopEventSink),
-        std::sync::Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+        std::sync::Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
+            acp_provider_adapters::ClaudeSkillSource::Annotated,
+        )),
     )
     .await
     .expect("fixture initializes");
@@ -182,7 +184,9 @@ async fn later_auth_change_publishes_capabilities_and_logged_out_status() {
         },
         Arc::new(NoopInteractionPort),
         Arc::new(CaptureEventSink(sender)),
-        std::sync::Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+        std::sync::Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
+            acp_provider_adapters::ClaudeSkillSource::Annotated,
+        )),
     )
     .await
     .expect("fixture initializes");

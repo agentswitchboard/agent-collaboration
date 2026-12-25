@@ -467,6 +467,19 @@ async fn workerd_unreadable_session_lists() -> Result<()> {
     check_skip_reports(&lines, &outcome?)
 }
 
+#[tokio::test]
+async fn workerd_damaged_custom_session_is_skipped() -> Result<()> {
+    use collaboration_central_conformance::portable_session_scenarios::person_session_list::unreadable_session_lists::{check_damaged_custom_session_report, run_damaged_custom_session};
+    let fixture = WorkerdPortableFixture::start().await?;
+    let outcome = run_damaged_custom_session(&fixture).await;
+    if outcome.is_ok() {
+        fixture.inner.host.until_log("list=PersonSessions").await;
+    }
+    let lines = fixture.inner.host.captured_logs();
+    fixture.close().await?;
+    check_damaged_custom_session_report(&lines, &outcome?)
+}
+
 /// `sessions/DEL-22` V21 on Cloudflare workerd.
 #[tokio::test]
 async fn workerd_person_session_list_parity_and_revocation() -> Result<()> {

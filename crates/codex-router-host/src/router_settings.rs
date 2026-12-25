@@ -189,6 +189,12 @@ fn create_default_settings(router_root: &Path, path: &Path) -> Result<(), Router
     let contents = format!(
         "// Router settings, edited by hand and read at each Host start.\n\
          // Sections: \"providers\" and \"ports\".\n\
+         // providers.custom maps each locally chosen ACP id to name, enabled, executable and arguments.\n\
+         // Optional environment overrides apply to the Host environment without caller identity or the Host lock.\n\
+         // List only trusted modes in safeModes. Router auto leaves the agent mode unchanged.\n\
+         // extras.steer = secondPrompt assumes a second prompt joins the running turn. If the agent does not join it, it can start a second turn.\n\
+         // extras.compactCommand names a slash command. extras.toolSchemaPatterns accepts re2.\n\
+         // Check arguments, variables and wrappers yourself. They can disable the agent's own checks.\n\
          // Use codex-router session default-workspace set <workspace-id> to set the Mac default.\n\
          {{\n  \"providers\": {providers}\n}}\n"
     );

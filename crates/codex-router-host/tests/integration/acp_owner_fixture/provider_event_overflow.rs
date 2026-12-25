@@ -175,7 +175,9 @@ async fn run_fixture(
         },
         Arc::new(NoopInteractionPort),
         Arc::clone(&sink) as Arc<dyn SessionEventSink>,
-        std::sync::Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+        std::sync::Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
+            acp_provider_adapters::ClaudeSkillSource::Annotated,
+        )),
     )
     .await
     .expect("fixture initializes");

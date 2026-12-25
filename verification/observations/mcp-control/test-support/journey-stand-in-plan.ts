@@ -102,7 +102,7 @@ export function writeHostContext(
 
 /** A plan for the driver's case entry against `standIn`; schema-level checks are control-plan.ts's. */
 export function standInPlan(
-  standIn: StandIn,
+  standIn: Pick<StandIn, "root" | "receipt">,
   cases: readonly string[],
   extra: Readonly<Record<string, unknown>> = {},
 ): ControlPlan {

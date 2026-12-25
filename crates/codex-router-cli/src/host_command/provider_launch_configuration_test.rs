@@ -52,7 +52,7 @@ fn antigravity_full_access_flag_is_refused_from_settings_and_flags() {
             _,
             _,
             ExternalProviderStartup::Unavailable {
-                provider: ProviderKind::Antigravity,
+                provider: codex_router_host::LaunchProvider::BuiltIn(ProviderKind::Antigravity),
                 reason,
                 ..
             },
@@ -230,7 +230,7 @@ fn antigravity_starts_only_when_opted_in() {
 
     assert!(startups.iter().all(|startup| !matches!(
         startup,
-        ExternalProviderStartup::Launch(binding) if binding.provider() == ProviderKind::Antigravity
+        ExternalProviderStartup::Launch(binding) if binding.provider() == Some(ProviderKind::Antigravity)
     )));
     assert_eq!(startups.len(), 2);
 }
@@ -246,7 +246,7 @@ fn an_antigravity_entry_without_executable_starts_agy_acp_under_its_endpoint() {
     let [_, _, ExternalProviderStartup::Launch(antigravity)] = startups.as_slice() else {
         panic!("Antigravity should launch third: {startups:?}")
     };
-    assert_eq!(antigravity.provider(), ProviderKind::Antigravity);
+    assert_eq!(antigravity.provider(), Some(ProviderKind::Antigravity));
     assert_eq!(
         String::from(antigravity.endpoint_id.clone()),
         "antigravity-local"
@@ -313,7 +313,7 @@ fn a_disabled_antigravity_entry_is_published_unavailable() {
                 _,
                 _,
                 ExternalProviderStartup::Unavailable {
-                    provider: ProviderKind::Antigravity,
+                    provider: codex_router_host::LaunchProvider::BuiltIn(ProviderKind::Antigravity),
                     ..
                 }
             ]
@@ -362,7 +362,7 @@ fn a_broken_section_marks_antigravity_unavailable_only_when_flagged() {
                 _,
                 _,
                 ExternalProviderStartup::Unavailable {
-                    provider: ProviderKind::Antigravity,
+                    provider: codex_router_host::LaunchProvider::BuiltIn(ProviderKind::Antigravity),
                     ..
                 }
             ]
@@ -393,4 +393,67 @@ fn claude_without_the_setting_carries_the_default_on_55_and_4_and_cursor_stays_o
         })
     );
     assert_eq!(cursor.cache_warm, None, "Cursor is off unless configured");
+}
+
+#[test]
+fn custom_settings_only_launch_in_id_order_without_displacing_the_built_ins() {
+    let root = tempfile::Builder::new()
+        .prefix("cfg")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let entry = |name: &str| serde_json::json!({"name":name,"enabled":true,"executable":"/opt/test/node","arguments":["acp"]});
+    let mut section =
+        serde_json::to_value(codex_router_host::ProviderConfigurationEntries::default()).unwrap();
+    section["workRoots"] = serde_json::json!(["/work"]);
+    let mut disabled = entry("Disabled");
+    disabled["enabled"] = serde_json::json!(false);
+    section["custom"] = serde_json::json!({"z":entry("Last"),"a":entry("First"),"bad":entry("Codex"),"off":disabled});
+    std::fs::write(
+        router_settings_path(root.path()),
+        serde_json::json!({"providers":section}).to_string(),
+    )
+    .unwrap();
+    let configured = configured_provider_startups(root.path(), &[]).unwrap();
+    let bridged = with_router_mcp_stdio_bridge(configured, Some("/opt/bin/codex-router".into()));
+    let ids: Vec<_> = bridged
+        .iter()
+        .filter_map(|startup| match startup {
+            ExternalProviderStartup::Launch(binding) => {
+                assert_eq!(binding.work_roots, vec![PathBuf::from("/work")]);
+                assert!(binding.mcp_stdio_bridge.is_some());
+                Some(String::from(binding.endpoint_id.clone()))
+            }
+            ExternalProviderStartup::Unavailable { reason, .. } => {
+                assert!(String::from(reason.clone()).contains("reserved"));
+                None
+            }
+        })
+        .collect();
+    assert_eq!(bridged.len(), 5);
+    assert_eq!(
+        ids,
+        ["claude-local", "cursor-local", "acp-a-local", "acp-z-local"]
+    );
+}
+
+#[test]
+fn malformed_custom_section_still_launches_both_built_ins() {
+    let root = tempfile::tempdir().unwrap();
+    let mut section =
+        serde_json::to_value(codex_router_host::ProviderConfigurationEntries::default()).unwrap();
+    section["custom"] = serde_json::json!(["private-canary"]);
+    std::fs::write(
+        router_settings_path(root.path()),
+        serde_json::json!({"providers":section}).to_string(),
+    )
+    .unwrap();
+    let starts = configured_provider_startups(root.path(), &[]).unwrap();
+    let agents: Vec<_> = starts
+        .iter()
+        .map(|start| match start {
+            ExternalProviderStartup::Launch(binding) => binding.provider().unwrap(),
+            ExternalProviderStartup::Unavailable { .. } => panic!("expected the built-in to start"),
+        })
+        .collect();
+    assert_eq!(agents, [ProviderKind::ClaudeCode, ProviderKind::Cursor]);
 }

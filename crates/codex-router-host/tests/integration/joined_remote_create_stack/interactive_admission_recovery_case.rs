@@ -58,7 +58,7 @@ async fn a_lost_approved_registration_recovers_with_the_same_approval_and_admits
             RegisterFleetSession {
                 agent_session_id: CHAT.parse().unwrap(),
                 workspace_id: Some(stack.workspace_a.clone()),
-                agent_program: HarnessKind::Claude,
+                agent_program: HarnessKind::Claude.into(),
                 session_kind: SessionKind::Ordinary {},
                 creator: SessionCreator::SessionAdmissionApproval {
                     approval_id: approval_id.parse().unwrap(),

@@ -1,3 +1,4 @@
+import { field } from "../exact-json.ts";
 import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { requireArgument } from "./acp-stdio.ts";
@@ -89,7 +90,9 @@ if (request !== undefined) {
           merge: false,
         },
       });
-      assert.equal((await agent.read()).id, "late-replay-todo");
+      const reply = await agent.read();
+      assert.equal(reply.id, "late-replay-todo");
+      assert.equal(field(reply, "error", "code"), -32601n);
       agent.endTurn(nextPrompt);
     }
   }

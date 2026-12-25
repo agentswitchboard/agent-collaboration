@@ -23,13 +23,7 @@ pub enum SettledEffect {
 pub enum Reconciliation {
     Unresolved,
     Confirmed,
-    #[cfg_attr(
-        not(any(test, feature = "test-support")),
-        expect(
-            dead_code,
-            reason = "The transition table covers this state even when the current driver never constructs it"
-        )
-    )]
+    #[cfg(test)]
     NotReconcilable,
 }
 
@@ -71,13 +65,7 @@ pub(crate) enum OperationRecordEvent {
     DurableInserted,
     DurableConflict,
     DurableInsertFailed,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "The transition table covers this state even when the current driver never constructs it"
-        )
-    )]
+    #[cfg(test)]
     Queued,
     DispatchMarked {
         attempt: DispatchAttempt,
@@ -93,13 +81,7 @@ pub(crate) enum OperationRecordEvent {
     UncertaintyRecorded {
         attempt: DispatchAttempt,
     },
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "The transition table covers this state even when the current driver never constructs it"
-        )
-    )]
+    #[cfg(test)]
     Reconciled {
         reconciliation: Reconciliation,
     },
@@ -116,6 +98,7 @@ pub(crate) enum OperationRecordEffect {
     /// Write the terminal row (the runner owns the write and its overlay).
     WriteTerminal(SettledEffect),
     /// Reconciliation committed: clear it from the uncertainty cell.
+    #[cfg(test)]
     ClearUncertainty,
 }
 
@@ -151,9 +134,14 @@ impl StateTag for OperationRecord {
 
     fn is_terminal(&self) -> bool {
         match self {
+            #[cfg(test)]
+            Self::Settled {
+                reconciliation: Reconciliation::NotReconcilable,
+                ..
+            } => true,
             Self::Dropped
             | Self::Settled {
-                reconciliation: Reconciliation::Confirmed | Reconciliation::NotReconcilable,
+                reconciliation: Reconciliation::Confirmed,
                 ..
             } => true,
             Self::Reserving
@@ -174,12 +162,14 @@ impl EventTag for OperationRecordEvent {
             Self::DurableInserted => "durable_inserted",
             Self::DurableConflict => "durable_conflict",
             Self::DurableInsertFailed => "durable_insert_failed",
+            #[cfg(test)]
             Self::Queued => "queued",
             Self::DispatchMarked { .. } => "dispatch_marked",
             Self::Undispatched { .. } => "undispatched",
             Self::NotSent => "not_sent",
             Self::Completed { .. } => "completed",
             Self::UncertaintyRecorded { .. } => "uncertainty_recorded",
+            #[cfg(test)]
             Self::Reconciled { .. } => "reconciled",
         }
     }
@@ -203,8 +193,10 @@ const TRANSITIONS: &[Transition] = &[
     edge("reserving", "durable_inserted", "admitted", false),
     edge("reserving", "durable_conflict", "dropped", true),
     edge("reserving", "durable_insert_failed", "dropped", true),
+    #[cfg(test)]
     edge("admitted", "queued", "admitted_queued", false),
     edge("admitted", "dispatch_marked", "may_have_dispatched", false),
+    #[cfg(test)]
     edge(
         "admitted_queued",
         "dispatch_marked",
@@ -213,6 +205,7 @@ const TRANSITIONS: &[Transition] = &[
     ),
     edge("may_have_dispatched", "undispatched", "admitted", false),
     edge("admitted", "not_sent", "settled", true),
+    #[cfg(test)]
     edge("admitted_queued", "not_sent", "settled", true),
     edge("may_have_dispatched", "completed", "settled", true),
     edge(
@@ -227,6 +220,7 @@ const TRANSITIONS: &[Transition] = &[
         "settled_unresolved",
         false,
     ),
+    #[cfg(test)]
     edge("settled_unresolved", "reconciled", "settled", true),
 ];
 
@@ -255,6 +249,7 @@ impl StateMachine for OperationRecordMachine {
             }
             (S::Reserving, V::DurableConflict) => Ok((S::Dropped, vec![E::AnswerFromExistingRow])),
             (S::Reserving, V::DurableInsertFailed) => Ok((S::Dropped, vec![E::AnswerNotRecorded])),
+            #[cfg(test)]
             (S::Admitted { queued: false }, V::Queued) => {
                 Ok((S::Admitted { queued: true }, Vec::new()))
             }
@@ -310,6 +305,7 @@ impl StateMachine for OperationRecordMachine {
                     vec![E::WriteTerminal(SettledEffect::Unknown)],
                 ))
             }
+            #[cfg(test)]
             (
                 S::Settled {
                     effect,
@@ -323,18 +319,31 @@ impl StateMachine for OperationRecordMachine {
                 },
                 vec![E::ClearUncertainty],
             )),
+            #[cfg(test)]
+            (S::Settled { .. } | S::Dropped, V::Queued | V::Reconciled { .. }) => {
+                Err(TransitionError::Domain(OperationRecordRefusal::Settled))
+            }
+            #[cfg(test)]
+            (
+                S::Reserving
+                | S::Admitted { .. }
+                | S::MayHaveDispatched { .. }
+                | S::SettlingUnknown { .. },
+                V::Queued | V::Reconciled { .. },
+            ) => Err(TransitionError::NotAllowed {
+                state: state.state_tag(),
+                event: event.event_tag(),
+            }),
             (
                 S::Settled { .. } | S::Dropped,
                 V::DurableInserted
                 | V::DurableConflict
                 | V::DurableInsertFailed
-                | V::Queued
                 | V::DispatchMarked { .. }
                 | V::Undispatched { .. }
                 | V::NotSent
                 | V::Completed { .. }
-                | V::UncertaintyRecorded { .. }
-                | V::Reconciled { .. },
+                | V::UncertaintyRecorded { .. },
             ) => Err(TransitionError::Domain(OperationRecordRefusal::Settled)),
             (
                 S::Reserving
@@ -351,10 +360,8 @@ impl StateMachine for OperationRecordMachine {
                 V::DurableInserted
                 | V::DurableConflict
                 | V::DurableInsertFailed
-                | V::Queued
                 | V::DispatchMarked { .. }
-                | V::NotSent
-                | V::Reconciled { .. },
+                | V::NotSent,
             ) => Err(TransitionError::NotAllowed {
                 state: state.state_tag(),
                 event: event.event_tag(),

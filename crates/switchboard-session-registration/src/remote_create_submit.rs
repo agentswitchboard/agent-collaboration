@@ -84,7 +84,13 @@ impl ProviderSessionRegistration {
             None => {
                 return Err(remote_failure(
                     ConversationOperationFailureKind::UnsupportedCapability,
-                    "remote session creation supports Claude, Cursor, and Antigravity provider endpoints",
+                    if collaboration_protocol::CustomAgentId::from_endpoint_id(&endpoint_str)
+                        .is_some()
+                    {
+                        "start this custom agent on the Mac where it is configured"
+                    } else {
+                        "remote session creation supports Claude, Cursor, and Antigravity provider endpoints"
+                    },
                     op_id,
                     endpoint,
                 ));

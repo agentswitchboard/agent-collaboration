@@ -137,6 +137,26 @@ pub(crate) fn session_work_roots(
     SessionWorkRoots { roots, router_auto }
 }
 
+pub(crate) fn restore_mode(
+    safe: Option<&std::collections::BTreeSet<String>>,
+    mode: provider_session_machines::session_owner::RestoredMode,
+    current: Option<String>,
+) -> provider_session_machines::session_owner::RestoredMode {
+    use provider_session_machines::{
+        session_owner::RestoredMode, session_setting_machine::SettingValueId,
+    };
+    match (safe, mode) {
+        (Some(allowed), RestoredMode::Reapply { value, .. })
+            if value.0 != "auto" && !allowed.contains(&value.0) =>
+        {
+            RestoredMode::NotInSafeModes {
+                current: current.map(SettingValueId),
+            }
+        }
+        (_, other) => other,
+    }
+}
+
 #[cfg(test)]
 #[path = "provider_session_setup_test.rs"]
 mod tests;

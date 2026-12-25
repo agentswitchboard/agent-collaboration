@@ -74,9 +74,12 @@ impl ScriptedSession {
                 script
             },
             fixture.clock.clone(),
-            std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
-                fixture.store.clone(),
-            )),
+            (
+                std::sync::Arc::new(switchboard_session_store::SharedSessionStore::new(
+                    fixture.store.clone(),
+                )),
+                Default::default(),
+            ),
             hub.clone(),
             CancellationToken::new(),
             preparation.clone(),
@@ -175,15 +178,12 @@ impl ScriptedSession {
         let actor = ProviderIdentity::from(self.target.clone());
         owner.remember_approval(
             input.input.clone(),
-            ExternalProviderApprovalContext {
-                requester: actor.clone(),
-                approver: actor,
-                target: self.target.clone(),
-                operation_id: operation_id.clone(),
-                binding_generation: self.fixture.binding.generation.clone(),
-                binding_retirement: CancellationToken::new(),
-                owner_scope: None,
-            },
+            ExternalProviderApprovalContext::for_test(
+                actor,
+                self.target.clone(),
+                operation_id.clone(),
+                CancellationToken::new(),
+            ),
         );
         operation_id
     }
