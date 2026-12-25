@@ -1,4 +1,4 @@
-//! Keep a startup launch in custody when its first recovery carrier retires before submission.
+//! Managed registration recovery across supervisor restarts and link replacement.
 
 use std::{sync::Arc, time::Duration};
 
@@ -29,10 +29,22 @@ use switchboard_session_store_contracts::{
 use workspace_ids::CentralSessionId;
 
 use super::super::tests::start_cut_before_register_wire_tap;
+use super::super::{
+    authenticated_create_intake_fixture::endpoint_description,
+    managed_workspace_tests::start_created,
+};
 use super::{
     HostConversationFixture, fixture_session_key_custody, read_central_session_rows,
     resume_central_after_backoff,
 };
+use collaboration_contracts::ProviderConversationBackend;
+use collaboration_protocol::{
+    ConversationLoadRequest, ConversationOperationSettlement, ConversationOperationWaitOutput,
+    ConversationOperationWaitRequest, ConversationPromptRequest, MessageContent, MessageDelivery,
+    NativeSessionScope, NativeSessionSource, NativeSessionView, OperationId,
+    ProviderSessionListParams,
+};
+use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
 
 #[tokio::test]
 async fn host_retries_startup_recovery_when_the_selected_carrier_retires_before_register() {
@@ -357,4 +369,204 @@ async fn read_secret_hash(
         .await
         .unwrap()
         .rows
+}
+
+#[tokio::test]
+async fn restarted_host_lists_and_prompts_the_neighbor_of_an_incomplete_registration() {
+    use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
+    let central = start_session_link_fixture(clock.clone()).await.unwrap();
+    let central_ref = &central;
+    let enrolled = EnrolledFixtureMac::enroll(
+        central.root_path(),
+        "host-mixed-restart",
+        clock.clone(),
+        central.organization_id.as_str().parse().unwrap(),
+        |machine| async move {
+            let (enrollment, token) = central_ref
+                .grant_machine(machine.as_str(), "019f0000-0000-7000-8000-00000000cf62")
+                .await
+                .unwrap();
+            (
+                enrollment.parse().unwrap(),
+                SecretValue::new(token).unwrap(),
+            )
+        },
+    )
+    .await;
+    central
+        .allow_session_workspace(enrolled.address.machine_id.as_str())
+        .await
+        .unwrap();
+    let address = switchboard_central_link::DialAddress::test_loopback(
+        &central
+            .url(central.organization_id.as_str())
+            .replacen("http://", "ws://", 1),
+    )
+    .unwrap();
+    let mac = enrolled
+        .start(
+            address,
+            clock.clone(),
+            Arc::new(KnownRecipient(enrolled.address.session_id.clone())),
+            None,
+        )
+        .await;
+    let root = tempfile::tempdir().unwrap();
+    let custody = fixture_session_key_custody(enrolled.root());
+    let host =
+        HostConversationFixture::start(root.path(), &mac.system, clock.clone(), custody.clone())
+            .await;
+    host.supervisor
+        .start_central_registration_reconciliation(mac.system.status())
+        .await;
+    let authority = || ProviderStartAuthority::Operator {
+        workspace: OperatorWorkspaceSelection::Named(SESSION_WORKSPACE.parse().unwrap()),
+    };
+    let damaged = start_created(&host, root.path(), authority()).await;
+    let good = start_created(&host, root.path(), authority()).await;
+    assert_ne!(good, damaged);
+    host.supervisor.shutdown().await.unwrap();
+    drop(host);
+
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(root.path().join("provider.sqlite")),
+    )
+    .await
+    .unwrap();
+    let changed = sqlx::query("UPDATE provider_session_records SET central_session_id=NULL WHERE target_session_id=? AND registration_phase='registered' AND central_session_id IS NOT NULL")
+        .bind(String::from(damaged.session_id.clone())).execute(&mut db).await.unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    db.close().await.unwrap();
+
+    let receipt = root.path().join("restarted-provider.json");
+    let launch = crate::external_provider_runtime::acp_scripted_fixture::launch_fixture_agent(
+        "permission-mode-agent.ts",
+        vec![
+            receipt.display().to_string(),
+            "claude".into(),
+            "grants-directories".into(),
+            "advertise-restore".into(),
+            "plain-prompts".into(),
+        ],
+    );
+    let host = HostConversationFixture::start_with_launch(
+        root.path(),
+        &mac.system,
+        clock.clone(),
+        custody,
+        launch,
+    )
+    .await;
+    let mut scope = host.store.lock().await.subscribe_read_scope_changes();
+    host.supervisor
+        .start_central_registration_reconciliation(mac.system.status())
+        .await;
+    let application = collaboration_service::ApplicationFixture::new(
+        &String::from(host.binding.endpoint.service_id.clone()),
+        &String::from(host.binding.generation.service_epoch.clone()),
+    )
+    .unwrap()
+    .with_clock(clock)
+    .with_endpoints(vec![endpoint_description(&host.binding)])
+    .unwrap()
+    .with_provider_operation_store(host.store.clone())
+    .with_provider_conversation_backend(host.supervisor.clone())
+    .build();
+    let request = ProviderSessionListParams {
+        endpoint: host.binding.endpoint.clone(),
+        view: NativeSessionView::Stored,
+        scope: NativeSessionScope::Any,
+        source: NativeSessionSource::All,
+        query: None,
+        page_size: 10,
+        cursor: None,
+    };
+    let listed = loop {
+        scope.borrow_and_update();
+        let page = application
+            .sessions()
+            .provider_session_list(
+                request.clone(),
+                collaboration_service::ResultByteBudget::new(1_048_576, 0),
+            )
+            .await
+            .unwrap();
+        if !page.sessions.is_empty() {
+            break page;
+        }
+        scope.changed().await.unwrap();
+    };
+    assert_eq!(listed.skipped_records, None);
+    assert!(listed.next_cursor.is_none());
+    let [only] = listed.sessions.as_slice() else {
+        panic!("expected exactly the readable neighbor")
+    };
+    assert_eq!(only.target(), &good);
+    prompt_reopened_session(&host, only.target(), root.path()).await;
+    let observed: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(receipt).unwrap()).unwrap();
+    assert_eq!(observed["prompts"], serde_json::json!([good.session_id]));
+
+    drop(application);
+    host.supervisor.shutdown().await.unwrap();
+    drop(host);
+    assert_eq!(mac.system.close().await, CloseReport::Closed);
+    central.close().await.unwrap();
+}
+
+async fn prompt_reopened_session(
+    host: &HostConversationFixture,
+    target: &SessionRef,
+    root: &std::path::Path,
+) {
+    let caller = ProviderIdentity::try_human("admitted-workspace-operator".to_owned()).unwrap();
+    let wait = |operation_id| ConversationOperationWaitRequest {
+        operation_id,
+        timeout_seconds: 30.try_into().unwrap(),
+    };
+    let load = OperationId::generate();
+    host.supervisor
+        .load(ConversationLoadRequest {
+            operation_id: load.clone(),
+            target: target.clone(),
+            generation: None,
+            working_directory: root.display().to_string().try_into().unwrap(),
+            requested_by: caller.clone(),
+            approver: caller.clone(),
+            requested_policy: ProviderRequestedPolicy {
+                access: RouterAccess::WriteRestricted,
+            },
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        host.supervisor.wait(wait(load)).await.unwrap().output,
+        ConversationOperationWaitOutput::Available {
+            settlement: ConversationOperationSettlement::Loaded { .. }
+        }
+    ));
+    let prompt = OperationId::generate();
+    host.supervisor
+        .prompt(ConversationPromptRequest {
+            operation_id: prompt.clone(),
+            target: target.clone(),
+            generation: None,
+            requested_by: caller.clone(),
+            approver: caller,
+            delivery: MessageDelivery::Auto,
+            input_id: None,
+            prompt: MessageContent::HumanUser {
+                text: "After restart".to_owned().try_into().unwrap(),
+            },
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(host.supervisor.wait(wait(prompt)).await.unwrap().output,
+        ConversationOperationWaitOutput::Available {
+            settlement: ConversationOperationSettlement::PromptCompleted { target: returned, .. }
+        } if &returned == target)
+    );
 }

@@ -43,6 +43,7 @@ pub struct ProviderOperationStore {
     pub(crate) connection: SqliteConnection,
     pub(crate) database_path: PathBuf,
     commits: CommitSignal,
+    pub(crate) reported_unreadable_registrations: std::collections::BTreeSet<String>,
     session_row_writes: Arc<AtomicU64>,
     #[cfg(feature = "test-support")]
     refuse_next_statement: bool,
@@ -143,6 +144,7 @@ impl ProviderOperationStore {
             refuse_next_statement: false,
             read_scope_changes: std::sync::Arc::new(tokio::sync::watch::channel(0).0),
             registration_read_scope: None,
+            reported_unreadable_registrations: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
             terminal_write_fault: None,
             #[cfg(any(test, feature = "test-support"))]

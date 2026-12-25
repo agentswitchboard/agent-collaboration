@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT target_session_id,working_directory,requested_policy_json,\n                    created_by_json,approver_json,updated_at_ms,\n                    requested_mode,work_roots_json,scratch_folder,antigravity_account_id,\n                    registration_phase,registration_attachment_json,registration_launch_json,\n                    central_session_id,central_settlement_json\n             FROM provider_session_records\n             WHERE target_service_id=? AND target_endpoint_id=?\n             ORDER BY updated_at_ms DESC,target_session_id ASC",
+  "query": "SELECT target_session_id,working_directory,requested_policy_json,\n                    created_by_json,approver_json,updated_at_ms,\n                    requested_mode,work_roots_json,scratch_folder,antigravity_account_id,account_profile_id,\n                    registration_phase,registration_attachment_json,registration_launch_json,\n                    central_session_id,central_settlement_json\n             FROM provider_session_records\n             WHERE target_service_id=? AND target_endpoint_id=?\n             ORDER BY updated_at_ms DESC,target_session_id ASC",
   "describe": {
     "columns": [
       {
@@ -114,8 +114,19 @@
         }
       },
       {
-        "name": "registration_phase",
+        "name": "account_profile_id",
         "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "account_profile_id"
+          }
+        }
+      },
+      {
+        "name": "registration_phase",
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -126,7 +137,7 @@
       },
       {
         "name": "registration_attachment_json",
-        "ordinal": 11,
+        "ordinal": 12,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -137,7 +148,7 @@
       },
       {
         "name": "registration_launch_json",
-        "ordinal": 12,
+        "ordinal": 13,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -148,7 +159,7 @@
       },
       {
         "name": "central_session_id",
-        "ordinal": 13,
+        "ordinal": 14,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -159,7 +170,7 @@
       },
       {
         "name": "central_settlement_json",
-        "ordinal": 14,
+        "ordinal": 15,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -187,8 +198,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "c3f62d58ae702ae038b1b5ccbe140f35bd9036b52dccf4e1b9bbd62ce4ef16ad"
+  "hash": "92645a49049628184950799e895eee5e54a4702117bf7dbae1b0a6775f3927e5"
 }

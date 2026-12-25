@@ -93,6 +93,7 @@ impl CentralObject {
                 clock.clone(),
                 self.link_ids.clone(),
                 fill_session_secret,
+                Arc::new(crate::signin_observation::observe_signin),
             )
             .with_remote_create_transport(remote_create_transport.clone()),
         );

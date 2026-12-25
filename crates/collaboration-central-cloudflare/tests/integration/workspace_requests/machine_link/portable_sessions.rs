@@ -450,6 +450,23 @@ async fn workerd_portable_session_post_issuance_standing_changes() -> Result<()>
     outcome
 }
 
+#[tokio::test]
+async fn workerd_unreadable_session_lists() -> Result<()> {
+    use collaboration_central_conformance::portable_session_scenarios::person_session_list::unreadable_session_lists::{check_skip_reports, run_unreadable_session_lists};
+    let fixture = WorkerdPortableFixture::start().await?;
+    let outcome = run_unreadable_session_lists(&fixture).await;
+    if outcome.is_ok() {
+        fixture
+            .inner
+            .host
+            .until_log("list=EndedSessionsSince")
+            .await;
+    }
+    let lines = fixture.inner.host.captured_logs();
+    fixture.close().await?;
+    check_skip_reports(&lines, &outcome?)
+}
+
 /// `sessions/DEL-22` V21 on Cloudflare workerd.
 #[tokio::test]
 async fn workerd_person_session_list_parity_and_revocation() -> Result<()> {

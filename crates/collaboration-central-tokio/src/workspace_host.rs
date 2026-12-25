@@ -398,6 +398,7 @@ impl TokioWorkspaceHost {
                 clock.clone(),
                 ids,
                 fill_session_secret,
+                Arc::new(crate::native_logging::observe),
             )
             .with_remote_create_transport(machine_transport),
         );
