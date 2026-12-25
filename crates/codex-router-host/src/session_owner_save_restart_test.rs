@@ -1,4 +1,4 @@
-//! Exercise the stop deadline with one submitted save and more waiting behind it.
+//! A second stop request with one submitted save and more waiting behind it.
 use super::*;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -103,7 +103,8 @@ async fn stop_with_backlog(root: PathBuf) -> ! {
     }
     mailbox_barrier(&owner, &input).await;
     wait_for_writer_backlog(&log).await;
-    let mut shutdown = Box::pin(setup.door.shutdown());
+    let stop_now = CancellationToken::new();
+    let mut shutdown = Box::pin(setup.door.shutdown_with_stop_now(&stop_now));
     assert!(futures_util::poll!(&mut shutdown).is_pending());
     setup
         .fixture
@@ -111,10 +112,11 @@ async fn stop_with_backlog(root: PathBuf) -> ! {
         .advance(Duration::from_millis(9_999))
         .unwrap();
     assert!(futures_util::poll!(&mut shutdown).is_pending());
+    assert!(!setup.door.intake_ended_token_for_test().is_cancelled());
     assert!(!setup.door.shutdown_token_for_test().is_cancelled());
     assert!(
         lines.try_recv().is_err(),
-        "no warning before the stop budget expires"
+        "no warning before the reply budget expires"
     );
     script::assert_pending(&mut caller.terminal);
     setup
@@ -126,7 +128,21 @@ async fn stop_with_backlog(root: PathBuf) -> ! {
         futures_util::poll!(&mut shutdown).is_pending(),
         "the submitted save must still be joined"
     );
-    assert!(setup.door.shutdown_token_for_test().is_cancelled());
+    assert!(setup.door.intake_ended_token_for_test().is_cancelled());
+    assert!(!setup.door.shutdown_token_for_test().is_cancelled());
+    assert!(inbox.is_incarnation_current(incarnation.0));
+    assert!(
+        lines.try_recv().is_err(),
+        "ending intake must not report lost saves"
+    );
+    stop_now.cancel();
+    within_steps(250_000, "second request ends the save wait", async {
+        while !setup.door.shutdown_token_for_test().is_cancelled() {
+            assert!(futures_util::poll!(&mut shutdown).is_pending());
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     let warnings = std::iter::from_fn(|| lines.try_recv().ok())
         .filter(|(_, fields)| fields.contains("session stopped with unsaved records"))
         .collect::<Vec<_>>();
@@ -143,6 +159,7 @@ async fn stop_with_backlog(root: PathBuf) -> ! {
         "{fields}"
     );
     assert!(fields.contains("oldest_unsaved_ms=10000 "), "{fields}");
+    assert!(fields.contains("refused_publications=0 "), "{fields}");
     assert_eq!(
         log.durable_cut(&key, 0).await.unwrap().unwrap().events,
         prefix
@@ -195,23 +212,22 @@ async fn stop_with_backlog(root: PathBuf) -> ! {
 }
 
 #[tokio::test]
-async fn restart_during_held_publications_preserves_only_the_saved_prefix() {
-    within_steps(
-        2_000_000,
-        "child checkpoint and restart",
-        restart_during_hold(),
-    )
-    .await;
-}
-
-async fn restart_during_hold() {
+async fn restart_after_a_second_stop_preserves_the_saved_prefix_and_submitted_write() {
     if let Some(root) = std::env::var_os(CHILD) {
-        stop_with_backlog(root.into()).await;
+        within_steps(
+            2_000_000,
+            "child checkpoint",
+            stop_with_backlog(root.into()),
+        )
+        .await;
     }
+    // The child runs its own scheduler guard. Counting the parent's yields
+    // during its I/O would reintroduce a disk-speed limit.
     let root = tempfile::tempdir().unwrap();
     let module = module_path!().split_once("::").unwrap().1;
-    let selector =
-        format!("{module}::restart_during_held_publications_preserves_only_the_saved_prefix");
+    let selector = format!(
+        "{module}::restart_after_a_second_stop_preserves_the_saved_prefix_and_submitted_write"
+    );
     let stopped = tokio::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &selector, "--nocapture"])
         .env(CHILD, root.path())
@@ -226,15 +242,23 @@ async fn restart_during_hold() {
         "child did not reach the hold: {}",
         String::from_utf8_lossy(&stopped.stderr)
     );
+    within_steps(
+        2_000_000,
+        "restart from checkpoint",
+        restart_from_checkpoint(root.path()),
+    )
+    .await;
+}
+
+async fn restart_from_checkpoint(root: &std::path::Path) {
     let before: BeforeStop =
-        serde_json::from_slice(&std::fs::read(root.path().join("before-stop.json")).unwrap())
-            .unwrap();
+        serde_json::from_slice(&std::fs::read(root.join("before-stop.json")).unwrap()).unwrap();
     assert!(
         before
             .path
             .canonicalize()
             .unwrap()
-            .starts_with(root.path().canonicalize().unwrap())
+            .starts_with(root.canonicalize().unwrap())
     );
     let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
     clock.advance(Duration::from_secs(12)).unwrap();
@@ -304,10 +328,20 @@ async fn stopping_an_idle_session_needs_no_clock_step_or_unsaved_warning() {
         let (setup, _log, _) = load_with_session_log(ScriptControls::default()).await;
         let _reader = attach_after_load(&setup).await;
         setup.door.shutdown().await;
-        assert!(
-            std::iter::from_fn(|| lines.try_recv().ok())
-                .all(|(_, fields)| !fields.contains("session stopped with unsaved records"))
-        );
+        for (_, fields) in std::iter::from_fn(|| lines.try_recv().ok()) {
+            assert!(
+                !fields.contains("session stopped with unsaved records"),
+                "{fields}"
+            );
+            assert!(
+                !fields.contains("session stop waits for unsaved records"),
+                "{fields}"
+            );
+            assert!(
+                !fields.contains("session saved its waiting records"),
+                "{fields}"
+            );
+        }
     })
     .await;
 }

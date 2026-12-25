@@ -108,6 +108,10 @@ fn recording_door(
     log: &Arc<SessionLogWriter>,
     controls: ScriptControls,
 ) -> RecordingDoor {
+    // Nested waits and the outer scenario share this writer, including after restart.
+    let _outside_step_limit = STEP_WRITER.try_with(|state| {
+        state.borrow_mut().log = Arc::downgrade(log);
+    });
     let hub = Arc::new(
         ProviderSessionEventHub::new(
             clock.clone(),
@@ -329,23 +333,65 @@ async fn v25_store_faults_a_behind_log_refuses_new_turns_before_the_harness_and_
     setup.door.shutdown().await;
 }
 
-// Limit the whole scenario as well as waits whose failure needs a specific diagnosis.
+#[derive(Default)]
+struct StepWriter {
+    log: std::sync::Weak<SessionLogWriter>,
+    deliberate_hold: std::sync::Weak<()>,
+}
+
+tokio::task_local! {
+    static STEP_WRITER: std::cell::RefCell<StepWriter>;
+}
+
+// A fixture holding the writer or history must still detect a stuck owner.
+// A reservation exists even when the gate prevents the writer doing any I/O.
+fn held_by_test<T>(resource: T) -> (T, Arc<()>) {
+    let hold = STEP_WRITER.with(|state| {
+        let mut state = state.borrow_mut();
+        let hold = state.deliberate_hold.upgrade().unwrap_or_default();
+        state.deliberate_hold = Arc::downgrade(&hold);
+        hold
+    });
+    (resource, hold)
+}
+
+fn count_scheduler_step() -> bool {
+    STEP_WRITER.with(|state| {
+        let state = state.borrow();
+        state.deliberate_hold.strong_count() != 0
+            || state.log.upgrade().is_none_or(|log| log.is_idle())
+    })
+}
+
+// Each scenario has one writer shared by all its sessions. Its nested limits
+// must also stop counting scheduler turns while the real writer is busy.
 pub(super) async fn within_steps<T>(
     steps: usize,
     stage: &str,
     work: impl std::future::Future<Output = T>,
 ) -> T {
-    tokio::select! {
-        biased;
-        result = work => result,
-        () = async {
-            for _ in 0..steps {
-                tokio::task::yield_now().await;
-            }
-        } => {
-            eprintln!("scheduler step limit {steps} reached: {stage}");
-            panic!("no result within {steps} scheduler steps: {stage}");
-        },
+    let bounded = async {
+        tokio::select! {
+          biased;
+          result = work => result,
+          () = async {
+              let mut remaining = steps;
+              while remaining != 0 {
+                  tokio::task::yield_now().await;
+                  if count_scheduler_step() {
+                      remaining -= 1;
+                  }
+              }
+          } => {
+              eprintln!("scheduler step limit {steps} reached: {stage}");
+              panic!("no result within {steps} scheduler steps: {stage}");
+          },
+        }
+    };
+    if STEP_WRITER.try_with(|_| ()).is_ok() {
+        bounded.await
+    } else {
+        STEP_WRITER.scope(Default::default(), bounded).await
     }
 }
 
@@ -640,7 +686,7 @@ fn answer_item(input: &OwnerInput, index: usize) -> SessionLifecycleFact {
     }
 }
 
-fn assert_saved_turn(
+fn assert_saved_items(
     cut: &switchboard_session_events::SessionLogDurableCut,
     input: &OwnerInput,
     items: usize,
@@ -661,6 +707,20 @@ fn assert_saved_turn(
         } if text.text() == format!("answer-{index}"))
         );
     }
+}
+
+fn assert_saved_turn(
+    cut: &switchboard_session_events::SessionLogDurableCut,
+    input: &OwnerInput,
+    items: usize,
+) {
+    assert_saved_items(cut, input, items);
+    let turn = input.turn.0.to_string();
+    let mut facts = cut
+        .events
+        .iter()
+        .skip(1 + items)
+        .map(|saved| &saved.record.payload);
     assert!(
         matches!(facts.next(), Some(SessionLogEventPayload::TurnEnded {
         turn_id, outcome: switchboard_session_log::TurnEndOutcome::Ended
@@ -669,6 +729,8 @@ fn assert_saved_turn(
     assert_eq!(facts.next(), None);
 }
 
+#[path = "session_owner_intake_stop_test.rs"]
+mod intake_stop;
 #[path = "session_owner_record_gap_test.rs"]
 mod record_gap;
 #[path = "session_owner_replacement_log_test.rs"]

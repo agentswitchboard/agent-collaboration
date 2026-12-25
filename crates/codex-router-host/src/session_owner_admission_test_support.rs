@@ -73,10 +73,17 @@ impl ExternalProviderBinding {
     pub(crate) fn for_fixture_door(
         fixture: &StoreFixture<router_clock::ManualClock>,
         owner_door_slot: crate::external_provider_supervisor::FixtureOwnerDoorSlot,
+        shutdown_started: CancellationToken,
+        shutdown_release: CancellationToken,
+        shutdown_finished: CancellationToken,
     ) -> Self {
         Self::new(
             fixture.binding.clone(),
-            Arc::new(AdmissionConnection),
+            Arc::new(AdmissionConnection {
+                shutdown_started,
+                shutdown_release,
+                shutdown_finished,
+            }),
             CancellationToken::new(),
             Arc::default(),
             HarnessConnectionTestSupport {
@@ -94,7 +101,15 @@ impl AdmissionFixture {
         let root = fixture.path.parent().expect("fixture directory");
         let clock = fixture.clock.clone();
         let door_slot = Arc::new(std::sync::OnceLock::new());
-        let binding = ExternalProviderBinding::for_fixture_door(fixture, door_slot.clone());
+        let release = CancellationToken::new();
+        release.cancel();
+        let binding = ExternalProviderBinding::for_fixture_door(
+            fixture,
+            door_slot.clone(),
+            CancellationToken::new(),
+            release,
+            CancellationToken::new(),
+        );
         let supervisor =
             ExternalProviderSupervisor::new(vec![binding], fixture.store.clone(), clock.clone())
                 .expect("registered endpoint");
@@ -287,7 +302,11 @@ fn prompt_request(target: &SessionRef, operation_id: OperationId) -> Conversatio
 }
 
 // A missing endpoint would also return NotFound, but before session admission.
-struct AdmissionConnection;
+struct AdmissionConnection {
+    shutdown_started: CancellationToken,
+    shutdown_release: CancellationToken,
+    shutdown_finished: CancellationToken,
+}
 
 impl HarnessConnection for AdmissionConnection {
     fn session_provider(&self, tasks: TaskTracker) -> Arc<SessionHarnessProvider> {
@@ -326,7 +345,12 @@ impl HarnessConnection for AdmissionConnection {
         false
     }
     fn shutdown(&self) -> RequestFuture<'_, ConnectionShutdown> {
-        Box::pin(async { ConnectionShutdown::Stopped })
+        Box::pin(async {
+            self.shutdown_started.cancel();
+            self.shutdown_release.cancelled().await;
+            self.shutdown_finished.cancel();
+            ConnectionShutdown::Stopped
+        })
     }
 }
 

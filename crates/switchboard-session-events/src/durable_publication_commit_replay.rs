@@ -54,6 +54,8 @@ pub(super) fn spawn_commit_offer(
     mut hub_facts: Vec<HubPublicationFact>,
     durable: Option<Vec<StoredSessionLogEvent>>,
 ) {
+    // A pure stream needs no write. Every other offer follows a confirmed commit.
+    entry.context.save.set_pending(false);
     let StagedEntry {
         mut turn,
         context,
@@ -212,6 +214,7 @@ pub(super) async fn replay_individually(
                 PlannedCommit::unstaged(std::mem::take(&mut entry.raw_facts)),
             ),
         };
+        entry.context.save.set_pending(!planned.events.is_empty());
         if planned.events.is_empty() {
             drop(lock);
             drop(replay_reserved);

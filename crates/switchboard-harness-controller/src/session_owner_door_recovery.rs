@@ -115,12 +115,16 @@ impl SessionOwnerDoor {
     ) {
         let weak = Arc::downgrade(self);
         let stop = self.shutdown.clone();
+        let intake_ended = self.intake_ended.clone();
+        let session_task = self.session_tasks.token();
         let clock = self.clock.clone();
         let tasks = self.tasks.clone();
         self.tasks.spawn(async move {
+            let _session_task = session_task;
             loop {
                 let mut guard = CallsStopGuard::new(&owner.calls);
-                let attempt = tasks.spawn(task.run(ports, stop.clone()));
+                let attempt =
+                    tasks.spawn(task.run_with_intake(ports, stop.clone(), intake_ended.clone()));
                 #[cfg(any(test, feature = "test-support"))]
                 let _installed = owner.task_abort.set(attempt.abort_handle());
                 let Err(failure) = run_supervised_attempt(attempt).await else {
@@ -171,7 +175,7 @@ impl SessionOwnerDoor {
         SessionOwnerExecution,
         Arc<SessionOwnerAddress>,
     )> {
-        if self.shutdown.is_cancelled() {
+        if self.intake_ended.is_cancelled() || self.shutdown.is_cancelled() {
             return None;
         }
         #[cfg(any(test, feature = "test-support"))]

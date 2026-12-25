@@ -314,7 +314,7 @@ async fn b5_next_item_place_error_refuses_staging_and_router_placement_without_z
     // 1. Staging path fails closed promptly when `next_item_place` errors: arm the post-plan
     // pause hook so a bypassed B5 guard (mutant `m16`) trips `entered_after_plan` immediately
     // before blocking on startup recovery, while valid code fails closed in `lock_staging_history`
-    // and resolves to `Refused` without any fixed yield count or wall-clock sleep.
+    // and resolves to `NotSaved` without any fixed yield count or wall-clock sleep.
     let (entered_after_plan, release_after_plan) = pub_handle.arm_after_plan_pause_for_test();
     let staged_task = tokio::spawn(pub_handle.publish_commit(
         mk_stamp(1),
@@ -332,7 +332,7 @@ async fn b5_next_item_place_error_refuses_staging_and_router_placement_without_z
         tokio::task::yield_now().await;
     }
     let staged_outcome = staged_task.await.expect("staged task");
-    assert_eq!(staged_outcome, DurablePublicationOutcome::Refused);
+    assert_eq!(staged_outcome, DurablePublicationOutcome::NotSaved);
     assert!(
         writer.is_idle(),
         "refused staging before startup recovery must release its save reservation and leave writer idle"
@@ -370,6 +370,12 @@ async fn b5_next_item_place_error_refuses_staging_and_router_placement_without_z
 
     // 3. Once startup recovery completes, both paths seed >= FIRST_ITEM_PLACE (1, never 0).
     writer.run_startup_recovery().await.expect("repair");
+    assert!(
+        super::recovery::saved_payload_kinds(&writer, pub_handle.session_key())
+            .await
+            .is_empty(),
+        "neither refused placement wrote an event before startup recovery"
+    );
     assert_eq!(
         pub_handle.publish_rebase(mk_stamp(2), baseline()).await,
         DurablePublicationOutcome::Applied

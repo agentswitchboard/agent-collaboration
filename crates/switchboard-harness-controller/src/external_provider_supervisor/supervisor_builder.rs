@@ -222,6 +222,13 @@ impl ExternalProviderSupervisor {
     }
 
     pub async fn shutdown(&self) -> Result<(), &'static str> {
+        self.shutdown_with_stop_now(&CancellationToken::new()).await
+    }
+
+    pub async fn shutdown_with_stop_now(
+        &self,
+        stop_now: &CancellationToken,
+    ) -> Result<(), &'static str> {
         self.inner.central_registration_stop.cancel();
         if let Some(tokens) = &self.inner.mcp_tokens {
             tokens.revoke_all();
@@ -234,7 +241,7 @@ impl ExternalProviderSupervisor {
             router_clock::timeout(
                 self.inner.clock.as_ref(),
                 ENDPOINT_SHUTDOWN_BUDGET,
-                entry.shutdown(),
+                entry.finish_agent_work(),
             )
         });
         let endpoint_error = futures_util::future::join_all(shutdowns)
@@ -247,6 +254,14 @@ impl ExternalProviderSupervisor {
                 }
                 Err(_) => Some("external provider runtime shutdown timed out"),
             });
+        // A timed-out agent can still have accepted records waiting for the writer.
+        futures_util::future::join_all(
+            self.inner
+                .endpoints
+                .values()
+                .map(|entry| entry.finish_saves(stop_now)),
+        )
+        .await;
         let drain_deadline = self
             .inner
             .clock

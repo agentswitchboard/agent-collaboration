@@ -104,11 +104,7 @@ fn publisher(fixture: &Fixture) -> DurablePublisher {
 }
 
 fn context(fixture: &Fixture) -> PublishContext {
-    PublishContext {
-        inbox: fixture.inbox.clone(),
-        writer: Some(Arc::clone(&fixture.writer)),
-        session: log_key(),
-    }
+    publisher(fixture).context()
 }
 
 fn stamp(fixture: &Fixture, sequence: u64) -> HubPublicationStamp {
@@ -568,12 +564,13 @@ async fn a_superseded_incarnation_stops_publishing_and_saved_events_stay_as_they
         .publish_rebase(fixture.stamp(1), baseline())
         .await;
     let (entered, release) = fixture.arm_group_begun();
-    let in_flight = tokio::spawn(fixture.publisher.publish_commit(
-        fixture.stamp(2),
-        vec![started("turn-1")],
-        0,
-    ));
+    let (save, publication) =
+        fixture
+            .publisher
+            .publish_tracked_commit(fixture.stamp(2), vec![started("turn-1")], 0);
+    let in_flight = tokio::spawn(publication);
     closure::wait_gate(entered).await;
+    assert!(save.is_pending());
 
     // Supersede AFTER the save is already in flight: the forced save completes and stays in
     // SQLite while the inbox refuses the superseded offer; any later commit is fenced pre-save.
@@ -586,6 +583,10 @@ async fn a_superseded_incarnation_stops_publishing_and_saved_events_stay_as_they
     assert_eq!(
         in_flight.await.expect("in-flight commit"),
         DurablePublicationOutcome::Refused
+    );
+    assert!(
+        !save.is_pending(),
+        "reader refusal cannot undo the committed save"
     );
     assert_eq!(
         fixture.read_events().await.len(),
@@ -605,7 +606,7 @@ async fn a_superseded_incarnation_stops_publishing_and_saved_events_stay_as_they
         .publisher
         .publish_commit(fixture.stamp(3), vec![ended("turn-1")], 0)
         .await;
-    assert_eq!(fenced, DurablePublicationOutcome::Refused);
+    assert_eq!(fenced, DurablePublicationOutcome::NotSaved);
     assert_eq!(
         fixture.read_events().await.len(),
         1,
@@ -630,7 +631,8 @@ async fn a_batch_the_log_could_not_save_reaches_no_reader() {
         .publish_commit(stamp(&fixture, 2), vec![started("turn-1")], 0)
         .await;
 
-    assert_eq!(outcome, DurablePublicationOutcome::Refused);
+    assert_eq!(outcome, DurablePublicationOutcome::NotSaved);
+    assert_eq!(saved_numbers(&fixture).await, 0, "no turn start in SQLite");
     assert_eq!(last_applied(&fixture), Some(1), "zero hub emission");
     assert!(durable_numbers(&fixture).await.is_empty());
 }

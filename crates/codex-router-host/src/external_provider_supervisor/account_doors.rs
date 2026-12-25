@@ -1,5 +1,6 @@
 use super::claude_managed_doors::{ClaudeManagedTopology, ClaudeSpawner};
 use super::harness_connection::{AccountDoorStarter, ApprovalInstaller, ProfileLaunch};
+use super::managed_door_saves::ManagedDoorSaves;
 use super::{
     ConnectionShutdown, ConversationOperationFailure, ConversationOperationFailureKind,
     ConversationOperationFailureStage, OperationId, ProviderOperationEffect, RuntimeBinding,
@@ -20,9 +21,11 @@ use switchboard_harness_controller::external_provider_supervisor::account_doors:
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
+
 pub(super) type DoorTable = AccountSlotTable<RuntimeBinding, EndpointAttachments>;
 pub(super) struct ManagedDoors {
     topology: EndpointTopology,
+    saves: Arc<ManagedDoorSaves>,
     approvals: ApprovalInstaller,
     store: Arc<dyn super::SessionStore>,
 }
@@ -45,24 +48,20 @@ impl ManagedDoors {
         approvals: ApprovalInstaller,
         store: Arc<dyn super::SessionStore>,
     ) -> Result<Self, &'static str> {
+        let saves = Arc::new(ManagedDoorSaves::default());
         let topology = if let Some(profile) = &launch {
             let join_failed = Arc::new(AtomicBool::new(false));
             let failed = join_failed.clone();
+            let saves = saves.clone();
             let table = Arc::new(DoorTable::new(
                 profile.pool.clone(),
                 EndpointAttachments::default(),
                 apply_attachments_to_door,
                 move |door| {
                     let failed = failed.clone();
+                    let saves = saves.clone();
                     async move {
-                        door.retirement.cancel();
-                        door.owners.shutdown().await;
-                        if matches!(
-                            door.connection.shutdown().await,
-                            super::ConnectionShutdown::OwnerFailedToJoin
-                        ) {
-                            failed.store(true, Ordering::Release);
-                        }
+                        saves.retire(door, &failed).await;
                     }
                 },
             ));
@@ -74,12 +73,17 @@ impl ManagedDoors {
                 exit_watchers: TaskTracker::new(),
             }
         } else if let Some(boot) = &claude {
-            EndpointTopology::ClaudeManaged(ClaudeManagedTopology::new(boot, door.clone()))
+            EndpointTopology::ClaudeManaged(ClaudeManagedTopology::new(
+                boot,
+                door.clone(),
+                saves.clone(),
+            ))
         } else {
             return Err("expected a managed endpoint");
         };
         let pool = Self {
             topology,
+            saves,
             approvals,
             store,
         };
@@ -109,6 +113,7 @@ impl ManagedDoors {
         let epoch = table
             .install_boot(id, profile.revision, door.clone())
             .map_err(|_| "invalid account slot")?;
+        self.saves.register(&door);
         watch_door_exit(
             exit_watchers,
             Arc::downgrade(table),
@@ -166,7 +171,8 @@ impl ManagedDoors {
             EndpointTopology::ClaudeManaged(topology) => topology.pool.with_attachments(read),
         }
     }
-    pub(super) async fn shutdown(&self) -> super::ConnectionShutdown {
+    async fn finish_agent_work(&self) -> ConnectionShutdown {
+        self.saves.begin_endpoint_stop();
         match &self.topology {
             EndpointTopology::MultiAccount {
                 table,
@@ -183,7 +189,7 @@ impl ManagedDoors {
                     super::ConnectionShutdown::Stopped
                 }
             }
-            EndpointTopology::ClaudeManaged(topology) => topology.shutdown().await,
+            EndpointTopology::ClaudeManaged(topology) => topology.finish_agent_work().await,
         }
     }
 
@@ -264,13 +270,16 @@ impl ManagedDoors {
         };
         let identity = builder.identity.clone();
         let approvals = self.approvals.clone();
+        let saves = self.saves.clone();
         table
             .ensure_door_for_revision(id, lease, move |epoch| async move {
                 let started = profile.starter.start_account_door(id, epoch).await?;
                 let mut binding = started(identity);
                 watch_door_exit(&watchers, weak, id, epoch, binding.retirement.clone());
                 binding.profile = Some(profile);
-                Ok(builder.build(binding.into_controller(approvals, None)))
+                let door = builder.build(binding.into_controller(approvals, None));
+                saves.register(&door);
+                Ok(door)
             })
             .await
     }
@@ -305,8 +314,11 @@ impl EndpointDoorPoolPort for ManagedDoors {
     fn attachments(&self) -> EndpointAttachments {
         self.with_hooks(Clone::clone)
     }
-    fn shutdown(&self) -> BoxFuture<'_, ConnectionShutdown> {
-        Box::pin(self.shutdown())
+    fn finish_agent_work(&self) -> BoxFuture<'_, ConnectionShutdown> {
+        Box::pin(self.finish_agent_work())
+    }
+    fn finish_saves<'a>(&'a self, stop_now: &'a CancellationToken) -> BoxFuture<'a, ()> {
+        Box::pin(self.saves.finish_saves(stop_now))
     }
     fn select<'a>(
         &'a self,

@@ -11,7 +11,10 @@
 
 use std::{
     future::Future,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use switchboard_session_log::{
@@ -41,13 +44,34 @@ use staging_queue::{QueuedCommitInput, StageQueue};
 pub enum DurablePublicationOutcome {
     /// The inbox applied the batch's stamp and covers every durable event it saved.
     Applied,
-    /// The batch did not reach readers as a whole. Its durable events, if saved, are installed
-    /// stamp-neutrally where the inbox can take them; the owner's rebase restores the rest.
+    /// The batch did not reach readers as a whole. Its records were saved, or it had none.
     Refused,
+    /// Staging or writing failed before the log confirmed this batch's lasting facts.
+    NotSaved,
     /// The log's own rules refused the batch's lasting facts (such as the end of a turn the
     /// log never saw open), so nothing of it was saved and nothing of it reached readers
     /// (R47). The owner's rebase restores its projection from what the log holds.
     LogRefused(SessionLogEventRefusal),
+}
+
+/// A stop can arrive while an already saved batch is still waiting for readers.
+/// Only the staging and commit code can change whether the batch still needs a save.
+#[derive(Clone, Default)]
+pub struct PublicationSave(Option<Arc<AtomicBool>>);
+
+impl PublicationSave {
+    #[must_use]
+    pub fn is_pending(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|pending| pending.load(Ordering::Acquire))
+    }
+
+    fn set_pending(&self, pending: bool) {
+        if let Some(state) = &self.0 {
+            state.store(pending, Ordering::Release);
+        }
+    }
 }
 
 /// Why a batch's save did not give it durable events to publish.
@@ -217,6 +241,7 @@ impl DurablePublisher {
 
     fn context(&self) -> PublishContext {
         PublishContext {
+            save: PublicationSave::default(),
             inbox: self.inbox.clone(),
             writer: self.writer.clone(),
             session: self.session.session_key.clone(),
@@ -249,8 +274,22 @@ impl DurablePublisher {
         facts: Vec<HubPublicationFact>,
         observed_at_seconds: i64,
     ) -> impl Future<Output = DurablePublicationOutcome> + Send + 'static {
+        self.publish_tracked_commit(stamp, facts, observed_at_seconds)
+            .1
+    }
+
+    /// Exposes the save separately from completion of the hub offer.
+    pub fn publish_tracked_commit(
+        &self,
+        stamp: HubPublicationStamp,
+        facts: Vec<HubPublicationFact>,
+        observed_at_seconds: i64,
+    ) -> (
+        PublicationSave,
+        impl Future<Output = DurablePublicationOutcome> + Send + 'static,
+    ) {
         let turn = OrderedTurn::take(&self.previous_offer);
-        let context = self.context();
+        let mut context = self.context();
         let registration = Arc::clone(&self.registration);
         let stage_queue = Arc::clone(&self.stage_queue);
         // Only a publisher with the log stages, and only a batch with something to stage or
@@ -262,6 +301,9 @@ impl DurablePublisher {
             // publication, through its staging and any registration lookup (R48).
             let reserved = may_save(&facts)
                 .then(|| writer.reserve_pending_work(self.session.session_key.clone()));
+            if reserved.is_some() {
+                context.save = PublicationSave(Some(Arc::new(AtomicBool::new(true))));
+            }
             let ticket = self.stage_queue.enqueue_commit(QueuedCommitInput {
                 stamp,
                 observed_at_seconds,
@@ -277,8 +319,9 @@ impl DurablePublisher {
         } else {
             Err((turn, facts))
         };
-        async move {
-            match dispatch {
+        let save = context.save.clone();
+        let publication = async move {
+            let outcome = match dispatch {
                 Ok(ticket) => stage_queue
                     .drive_until_answered(ticket)
                     .await
@@ -298,8 +341,15 @@ impl DurablePublisher {
                     }
                     outcome
                 }
+            };
+            match outcome {
+                DurablePublicationOutcome::Refused if context.save.is_pending() => {
+                    DurablePublicationOutcome::NotSaved
+                }
+                other => other,
             }
-        }
+        };
+        (save, publication)
     }
 
     /// Offers the owner's rebase with the log's committed durable cut, so a deadline rebase

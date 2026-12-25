@@ -9,10 +9,10 @@ pub(super) struct WriterGate {
 impl WriterGate {
     // These fixtures all run on a current-thread runtime. The biased select
     // checks for a hold before the writer can take its next request.
-    pub(super) fn hold(&self) -> oneshot::Sender<()> {
+    pub(super) fn hold(&self) -> (oneshot::Sender<()>, Arc<()>) {
         let (release, wait) = oneshot::channel();
         self.holds.send(wait).expect("writer task is running");
-        release
+        held_by_test(release)
     }
 
     pub(super) async fn finish(self) {
@@ -72,6 +72,37 @@ pub(super) async fn wait_for_writer_backlog(log: &SessionLogWriter) {
         while log.is_idle() {
             tokio::task::yield_now().await;
         }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn scheduler_limits_pause_for_real_saves_but_still_detect_a_stalled_owner_under_hold() {
+    within_steps(500_000, "writer step accounting", async {
+        let (setup, log, gate) = load_with_writer_gate(ScriptControls::default()).await;
+        let _reader = attach_after_load(&setup).await;
+        assert!(log.is_idle());
+        assert!(count_scheduler_step());
+        let held = gate.hold();
+        let mut write = Box::pin(probe_save(&log, "step-accounting"));
+        assert!(futures_util::poll!(&mut write).is_pending());
+        assert!(!log.is_idle());
+        assert!(
+            count_scheduler_step(),
+            "an intentional gate cannot hide a deadlock"
+        );
+        drop(held);
+        // No yield since releasing the gate, so the writer still has work.
+        assert!(!count_scheduler_step());
+        within_steps(250_000, "nested writer limit", async {
+            assert!(!count_scheduler_step());
+            write.await.unwrap();
+        })
+        .await;
+        assert!(log.is_idle());
+        assert!(count_scheduler_step());
+        setup.door.shutdown().await;
+        gate.finish().await;
     })
     .await;
 }

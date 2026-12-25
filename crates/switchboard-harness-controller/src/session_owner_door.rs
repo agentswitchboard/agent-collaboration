@@ -64,6 +64,8 @@ pub struct SessionOwnerDoor {
     work_observer: Option<Arc<dyn WorkObservationSink>>,
     connection: ConnectionEpoch,
     retired: CancellationToken,
+    intake_ended: CancellationToken,
+    session_tasks: TaskTracker,
     shutdown: CancellationToken,
     tasks: TaskTracker,
     publications: TaskTracker,
@@ -103,7 +105,7 @@ pub trait SessionOwnerSnapshotObserver: Send + Sync + 'static {
 pub type HoldProviderWriterCapacity = dyn Fn() -> Box<dyn Send> + Send + Sync;
 
 pub struct SessionOwnerAddress {
-    pending: crate::session_owner_publication::PendingPublications,
+    pending: Arc<crate::session_owner_publication::PendingPublications>,
     #[cfg(any(test, feature = "test-support"))]
     task_abort: std::sync::OnceLock<tokio::task::AbortHandle>,
     pub(crate) owner: RegisteredOwner,
@@ -159,6 +161,8 @@ impl SessionOwnerDoor {
                 work_observer: None,
                 connection: ConnectionEpoch(Uuid::now_v7()),
                 retired,
+                intake_ended: CancellationToken::new(),
+                session_tasks: TaskTracker::new(),
                 shutdown: CancellationToken::new(),
                 tasks,
                 publications: TaskTracker::new(),
@@ -221,13 +225,13 @@ impl SessionOwnerDoor {
             target: SessionRef,
             work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
         ) -> Result<Arc<SessionOwnerAddress>, OwnerDoorError> {
-            if self.retired.is_cancelled() {
-                return Err(OwnerDoorError::Unavailable);
-            }
             let mut sessions = self
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.retired.is_cancelled() {
+                return Err(OwnerDoorError::Unavailable);
+            }
             if let Some(owner) = sessions.get(&target) {
                 return Ok(Arc::clone(owner));
             }
@@ -324,6 +328,9 @@ impl SessionOwnerDoor {
             self.publications.clone(),
         );
         let pending = publisher.pending.clone();
+        if self.retired.is_cancelled() {
+            pending.begin_stop();
+        }
         let ports = SessionOwnerExecution::new(
             target,
             bound.binding,
@@ -363,51 +370,6 @@ impl SessionOwnerDoor {
             preparation_fixture: self.preparation_fixture.clone(),
         });
         Ok((session, ports))
-    }
-    pub async fn shutdown(&self) {
-        if !self.shutdown.is_cancelled() {
-            self.retired.cancel();
-            let owners: Vec<_> = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .values()
-                .map(|session| Arc::clone(&session.calls))
-                .collect();
-            let replies =
-                futures_util::future::join_all(owners.iter().map(|calls| calls.wait_for_replies()));
-            let _drained = router_clock::timeout(
-                self.clock.as_ref(),
-                std::time::Duration::from_secs(10),
-                async {
-                    replies.await;
-                    // An answer can leave its final publication waiting for the writer.
-                    self.publications.close();
-                    self.publications.wait().await;
-                },
-            )
-            .await;
-            let unsaved: Vec<_> = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter()
-                .filter_map(|(target, session)| {
-                    let backlog = session.pending.at_stop(self.clock.as_ref());
-                    if backlog.waiting_publications == 0 {
-                        None
-                    } else {
-                        Some((target.session_id.clone(), backlog))
-                    }
-                })
-                .collect();
-            for (session_id, backlog) in unsaved {
-                crate::session_access_log::stopped_with_unsaved_records(session_id, backlog);
-            }
-        }
-        self.shutdown.cancel();
-        self.tasks.close();
-        self.tasks.wait().await;
     }
 
     pub(crate) async fn cancel_waiting_inputs(&self) {
@@ -589,6 +551,9 @@ test_visible! { pub(crate) use creation::{OwnerCreateFailure, OwnerCreateReport}
 
 #[path = "session_owner_door_recovery.rs"]
 mod recovery;
+
+#[path = "session_owner_door_shutdown.rs"]
+mod shutdown;
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "door_observation_fixture.rs"]

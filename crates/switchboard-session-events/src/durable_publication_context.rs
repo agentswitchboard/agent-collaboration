@@ -24,6 +24,7 @@ pub(super) const FULL_INBOX_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 pub(super) struct PublishContext {
+    pub(super) save: super::PublicationSave,
     pub(super) inbox: HubSessionInbox,
     pub(super) writer: Option<Arc<SessionLogWriter>>,
     pub(super) session: SessionLogKey,

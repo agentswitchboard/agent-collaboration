@@ -5,6 +5,7 @@ use crate::{
 };
 use router_clock::RuntimeClock as _;
 use std::{io, path::PathBuf, sync::Arc};
+use tokio_util::sync::CancellationToken;
 
 pub(super) struct CollaborationLifecycle {
     owner_human_id: Option<message_board::HumanId>,
@@ -25,10 +26,16 @@ pub(super) struct CollaborationLifecycle {
     router_executable_check: std::sync::Arc<dyn collaboration_mcp::RouterExecutableCheck>,
     clock: Arc<router_clock::SystemRuntimeClock>,
     runtime: Option<CollaborationRuntime>,
+    stop_requested: CancellationToken,
+    stop_now: CancellationToken,
     published_child: Option<u32>,
     schema_digest: Option<[u8; 32]>,
 }
 impl CollaborationLifecycle {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Runtime creation and retirement share the foreground Host's stop signals."
+    )]
     pub(super) async fn start(
         config: &HostConfig,
         instance: &HostInstance,
@@ -37,6 +44,7 @@ impl CollaborationLifecycle {
         router_executable_check: std::sync::Arc<dyn collaboration_mcp::RouterExecutableCheck>,
         clock: Arc<router_clock::SystemRuntimeClock>,
         session_read_facts: crate::collaboration_runtime::session_read_composition::SessionReadHostFacts,
+        stop_signals: &super::stop_signals::HostStopSignals,
     ) -> io::Result<Option<Self>> {
         let Some(directory) = config.collaboration_directory() else {
             return Ok(None);
@@ -95,6 +103,8 @@ impl CollaborationLifecycle {
             router_executable_check,
             clock,
             runtime: None,
+            stop_requested: stop_signals.stop_requested.clone(),
+            stop_now: stop_signals.stop_now.clone(),
             published_child: None,
             schema_digest: None,
         };
@@ -142,6 +152,10 @@ impl CollaborationLifecycle {
             // a runtime; a changed native schema starts a new one.
             before_runtime_retirement();
             self.shutdown().await?;
+            // A stop during retirement must not start another set of agent programs.
+            if self.stop_requested.is_cancelled() {
+                return Ok(());
+            }
         }
         if self.runtime.is_none() {
             let inputs_started_at = self.clock.monotonic_now();
@@ -187,6 +201,7 @@ impl CollaborationLifecycle {
                 self.external_provider_startups.clone(),
                 std::sync::Arc::clone(&self.router_executable_check),
                 self.clock.clone(),
+                &self.stop_now,
                 #[cfg(test)]
                 None,
             )
@@ -251,7 +266,7 @@ impl CollaborationLifecycle {
     pub(super) async fn shutdown(&mut self) -> io::Result<()> {
         self.published_child = None;
         if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown().await?;
+            runtime.shutdown_with_stop_now(&self.stop_now).await?;
         }
         Ok(())
     }

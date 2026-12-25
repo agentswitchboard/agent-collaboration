@@ -19,7 +19,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use switchboard_session_events::{
-    DurablePublicationOutcome, DurablePublisher, NewTurnAdmission,
+    DurablePublicationOutcome, DurablePublisher, NewTurnAdmission, PublicationSave,
     owner_inbox::{
         HubHistoryAvailability, HubPublicationBaseline, HubPublicationFact, HubPublicationStamp,
     },
@@ -28,39 +28,128 @@ use tokio_util::task::TaskTracker;
 
 /// Tracks actual outstanding work even after an owner deadline has expired.
 /// Only replacement and shutdown diagnostics consume the count and age.
-#[derive(Clone, Default)]
-pub(crate) struct PendingPublications(Arc<Mutex<BTreeMap<BatchId, ClockInstant>>>);
+#[derive(Default)]
+pub(crate) struct PendingPublications {
+    state: Mutex<PublicationState>,
+    pub(crate) settled: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct PublicationState {
+    batches: BTreeMap<BatchId, (ClockInstant, PublicationSave)>,
+    refused_during_stop: Option<usize>,
+}
+
+/// Registered before spawning so even an unpolled or panicking task settles its slot.
+struct PublicationGuard {
+    pending: Arc<PendingPublications>,
+    id: BatchId,
+    outcome: Option<DurablePublicationOutcome>,
+}
+
+impl PublicationGuard {
+    fn settle(mut self, outcome: DurablePublicationOutcome) -> PublicationResult {
+        self.outcome = Some(outcome);
+        match outcome {
+            DurablePublicationOutcome::Applied => PublicationResult::Applied(self.id),
+            DurablePublicationOutcome::Refused
+            | DurablePublicationOutcome::NotSaved
+            | DurablePublicationOutcome::LogRefused(_) => PublicationResult::Refused(self.id),
+        }
+    }
+}
+
+impl Drop for PublicationGuard {
+    fn drop(&mut self) {
+        self.pending.finish(self.id, self.outcome);
+    }
+}
 
 impl PendingPublications {
-    fn batches(&self) -> std::sync::MutexGuard<'_, BTreeMap<BatchId, ClockInstant>> {
-        self.0
+    fn state(&self) -> std::sync::MutexGuard<'_, PublicationState> {
+        self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn begin_stop(&self) {
+        self.state().refused_during_stop.get_or_insert(0);
+    }
+
+    fn track(
+        self: &Arc<Self>,
+        id: BatchId,
+        started: ClockInstant,
+        save: PublicationSave,
+    ) -> PublicationGuard {
+        self.state().batches.insert(id, (started, save));
+        PublicationGuard {
+            pending: self.clone(),
+            id,
+            outcome: None,
+        }
+    }
+
+    fn finish(&self, id: BatchId, outcome: Option<DurablePublicationOutcome>) {
+        let mut state = self.state();
+        let Some((_, save)) = state.batches.remove(&id) else {
+            return;
+        };
+        if let Some(refused) = &mut state.refused_during_stop {
+            let unsaved = match outcome {
+                None => save.is_pending(),
+                Some(
+                    DurablePublicationOutcome::NotSaved | DurablePublicationOutcome::LogRefused(_),
+                ) => true,
+                Some(DurablePublicationOutcome::Applied | DurablePublicationOutcome::Refused) => {
+                    false
+                }
+            };
+            if unsaved {
+                *refused += 1;
+            }
+            if state.batches.is_empty() {
+                drop(state);
+                self.settled.notify_waiters();
+            }
+        }
     }
 
     pub(crate) fn at_stop(
         &self,
         clock: &dyn RuntimeClock,
     ) -> crate::session_access_log::PublicationBacklog {
-        let pending = self.batches();
-        let oldest_ms = pending.values().min().map_or(0, |start| {
-            let age = clock.monotonic_now().saturating_duration_since(*start);
+        let state = self.state();
+        // Replacement reports all outstanding publications. A stop reports only
+        // the ones whose log writes are still unconfirmed, never reader lag.
+        let mut waiting_publications = 0;
+        let oldest = state
+            .batches
+            .values()
+            .filter(|(_, save)| state.refused_during_stop.is_none() || save.is_pending())
+            .map(|(start, _)| {
+                waiting_publications += 1;
+                *start
+            })
+            .min();
+        let oldest_ms = oldest.map_or(0, |start| {
+            let age = clock.monotonic_now().saturating_duration_since(start);
             u64::try_from(age.as_millis()).unwrap_or(u64::MAX)
         });
         crate::session_access_log::PublicationBacklog {
-            waiting_publications: pending.len(),
+            waiting_publications,
+            refused_publications: state.refused_during_stop.unwrap_or_default(),
             oldest_unsaved_ms: oldest_ms,
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn is_empty(&self) -> bool {
-        self.batches().is_empty()
+        self.state().batches.is_empty()
     }
 }
 
 pub struct SessionOwnerPublisher {
-    pub(crate) pending: PendingPublications,
+    pub(crate) pending: Arc<PendingPublications>,
     publisher: DurablePublisher,
     clock: Arc<dyn RuntimeClock>,
     tasks: TaskTracker,
@@ -75,7 +164,7 @@ impl SessionOwnerPublisher {
         publications: TaskTracker,
     ) -> Self {
         Self {
-            pending: PendingPublications::default(),
+            pending: Arc::default(),
             publisher,
             clock,
             tasks,
@@ -96,39 +185,28 @@ impl SessionOwnerPublisher {
     ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
         let completion = completions.reserve_observation(owner)?;
         let started = self.clock.monotonic_now();
-        let (id, published) = match adapt_batch(batch, self.clock.utc_now().timestamp()) {
+        let (id, save, published) = match adapt_batch(batch, self.clock.utc_now().timestamp()) {
             AdaptedBatch::Commit {
                 id,
                 facts,
                 observed_at_seconds,
-            } => (
-                id,
-                futures_util::future::Either::Left(self.publisher.publish_commit(
-                    stamp(id),
-                    facts,
-                    observed_at_seconds,
-                )),
-            ),
+            } => {
+                let (save, publication) =
+                    self.publisher
+                        .publish_tracked_commit(stamp(id), facts, observed_at_seconds);
+                (id, save, futures_util::future::Either::Left(publication))
+            }
             AdaptedBatch::Rebase { id, baseline } => (
                 id,
+                PublicationSave::default(),
                 futures_util::future::Either::Right(
                     self.publisher.publish_rebase(stamp(id), *baseline),
                 ),
             ),
         };
-        let pending = self.pending.clone();
-        pending.batches().insert(id, started);
+        let guard = self.pending.track(id, started, save);
         self.tasks.spawn(self.publications.track_future(async move {
-            let outcome = published.await;
-            pending.batches().remove(&id);
-            let result = match outcome {
-                DurablePublicationOutcome::Applied => PublicationResult::Applied(id),
-                // Either way the batch reached no reader; the owner's rebase restores its
-                // projection from what the log holds.
-                DurablePublicationOutcome::Refused | DurablePublicationOutcome::LogRefused(_) => {
-                    PublicationResult::Refused(id)
-                }
-            };
+            let result = guard.settle(published.await);
             completion.send(OwnerEvent::Publication(result));
         }));
         Ok(None)
@@ -317,3 +395,7 @@ fn adapt_fact(fact: PublicationFact, hub: &mut Vec<HubPublicationFact>) {
     };
     hub.push(HubPublicationFact::Event(event));
 }
+
+#[cfg(test)]
+#[path = "session_owner_publication_test.rs"]
+mod tests;

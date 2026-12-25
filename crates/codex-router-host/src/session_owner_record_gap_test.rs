@@ -40,7 +40,9 @@ async fn observe_gap(hold_history: bool) {
     );
 
     let held = if hold_history {
-        Some(setup.hub.hold_history_for_test(board.clone()).await)
+        Some(held_by_test(
+            setup.hub.hold_history_for_test(board.clone()).await,
+        ))
     } else {
         log.commit_events(
             key.clone(),

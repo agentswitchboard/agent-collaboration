@@ -28,8 +28,12 @@ impl HostStopOutcome {
 
 #[derive(Debug, Error)]
 pub enum HostStopError {
-    #[error("Host did not exit within its shutdown deadline; no forced termination was sent")]
+    #[error("The Host is still saving and will stop on its own. No forced termination was sent.")]
     Deadline,
+    #[error(
+        "The stop request timed out before delivery was confirmed. No forced termination was sent."
+    )]
+    RequestDeadline,
     #[error("Host lock is still held; shutdown could not be confirmed")]
     LockHeld,
     #[error("Host operator peer has no verifiable same-owner process identity")]
@@ -88,7 +92,7 @@ pub(super) async fn stop_host(
         Ok(Some(exit))
     })
     .await
-    .map_err(|_| HostStopError::Deadline)??;
+    .map_err(|_| HostStopError::RequestDeadline)??;
     let Some(exit) = exit else {
         return Ok(HostStopOutcome::NotRunning);
     };

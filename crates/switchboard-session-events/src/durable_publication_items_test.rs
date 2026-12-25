@@ -413,7 +413,12 @@ async fn an_item_of_a_batch_the_log_did_not_save_is_never_shown() {
     }
 
     assert!(matches!(refused, DurablePublicationOutcome::LogRefused(_)));
-    assert_eq!(unsaved, DurablePublicationOutcome::Refused);
+    assert_eq!(unsaved, DurablePublicationOutcome::NotSaved);
+    assert_eq!(
+        saved_numbers(&fixture).await,
+        0,
+        "SQLite retained neither batch"
+    );
     assert!(
         shown_after_refusal.items.is_empty(),
         "{shown_after_refusal:?}"

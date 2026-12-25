@@ -52,4 +52,7 @@ impl SessionOwnerDoor {
     pub fn shutdown_token_for_test(&self) -> CancellationToken {
         self.shutdown.clone()
     }
+    pub fn intake_ended_token_for_test(&self) -> CancellationToken {
+        self.intake_ended.clone()
+    }
 }

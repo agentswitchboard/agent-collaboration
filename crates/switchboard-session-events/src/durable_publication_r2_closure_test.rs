@@ -491,7 +491,7 @@ async fn f5_superseded_owner_held_at_lookup_or_rollback_never_corrupts_replaceme
 
     assert_eq!(
         old_end.await.expect("old end"),
-        DurablePublicationOutcome::Refused
+        DurablePublicationOutcome::NotSaved
     );
     assert_eq!(
         new_rebase.await.expect("new rebase"),
@@ -502,6 +502,14 @@ async fn f5_superseded_owner_held_at_lookup_or_rollback_never_corrupts_replaceme
         DurablePublicationOutcome::Applied
     );
     let events1 = fx1.read_events().await;
+    assert_eq!(
+        events1
+            .iter()
+            .map(|event| event.record.payload.kind())
+            .collect::<Vec<_>>(),
+        ["turnStarted", "itemOpened"],
+        "the superseded turn end never reached SQLite"
+    );
     let Some(SessionLogEventPayload::ItemOpened { item }) =
         events1.last().map(|ev| &ev.record.payload)
     else {
@@ -568,11 +576,11 @@ async fn f5_superseded_owner_held_at_lookup_or_rollback_never_corrupts_replaceme
 
     assert_eq!(
         old_bad.await.expect("old bad"),
-        DurablePublicationOutcome::Refused
+        DurablePublicationOutcome::NotSaved
     );
     assert_eq!(
         old_sib.await.expect("old sib"),
-        DurablePublicationOutcome::Refused
+        DurablePublicationOutcome::NotSaved
     );
     assert_eq!(
         new_rebase2.await.expect("new rebase 2"),
@@ -583,6 +591,20 @@ async fn f5_superseded_owner_held_at_lookup_or_rollback_never_corrupts_replaceme
         DurablePublicationOutcome::Applied
     );
     let events2 = fx2.read_events().await;
+    assert_eq!(
+        events2
+            .iter()
+            .map(|event| event.record.payload.kind())
+            .collect::<Vec<_>>(),
+        [
+            "turnStarted",
+            "itemFinished",
+            "turnEnded",
+            "turnStarted",
+            "itemOpened"
+        ],
+        "SQLite retained neither the rolled-back turn end nor its sibling draft"
+    );
     let Some(SessionLogEventPayload::ItemOpened { item: succ }) =
         events2.last().map(|ev| &ev.record.payload)
     else {

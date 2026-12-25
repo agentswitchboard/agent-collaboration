@@ -49,6 +49,11 @@ pub struct CarrierReceiver<Address, Message> {
 }
 
 impl<Address, Message> CarrierReceiver<Address, Message> {
+    /// Refuse further sends while keeping the accepted FIFO available to drain.
+    pub fn close(&mut self) {
+        self.receiver.close();
+    }
+
     pub async fn recv(&mut self) -> Option<StampedMessage<Address, Message>> {
         self.receiver.recv().await
     }

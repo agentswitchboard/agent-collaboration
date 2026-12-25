@@ -17,6 +17,20 @@ pub(crate) enum TaskFailure {
 pub(crate) struct PublicationBacklog {
     pub(crate) waiting_publications: usize,
     pub(crate) oldest_unsaved_ms: u64,
+    pub(crate) refused_publications: usize,
+}
+
+pub(crate) fn waiting_for_records(session: &SessionId, backlog: PublicationBacklog) {
+    let session_id = String::from(session.clone());
+    tracing::warn!(target: "session_access", session_id,
+        waiting_publications = backlog.waiting_publications,
+        oldest_unsaved_ms = backlog.oldest_unsaved_ms,
+        "session stop waits for unsaved records");
+}
+
+pub(crate) fn saved_waiting_records(session: SessionId) {
+    let session_id = String::from(session);
+    tracing::info!(target: "session_access", session_id, "session saved its waiting records");
 }
 
 pub(crate) fn stopped_with_unsaved_records(
@@ -24,10 +38,11 @@ pub(crate) fn stopped_with_unsaved_records(
     PublicationBacklog {
         waiting_publications,
         oldest_unsaved_ms,
+        refused_publications,
     }: PublicationBacklog,
 ) {
     let session_id = String::from(session);
-    tracing::warn!(target: "session_access", session_id, waiting_publications, oldest_unsaved_ms, "session stopped with unsaved records");
+    tracing::warn!(target: "session_access", session_id, waiting_publications, refused_publications, oldest_unsaved_ms, "session stopped with unsaved records");
 }
 
 pub(crate) fn task_replaced(
@@ -37,6 +52,7 @@ pub(crate) fn task_replaced(
     PublicationBacklog {
         waiting_publications,
         oldest_unsaved_ms,
+        ..
     }: PublicationBacklog,
 ) {
     let session_id = String::from(session.clone());

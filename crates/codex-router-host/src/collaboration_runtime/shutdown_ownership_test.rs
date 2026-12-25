@@ -236,6 +236,7 @@ async fn start_cursor_host() -> (
             None,
             None,
             false,
+            &CancellationToken::new(),
         ),
     )
     .await

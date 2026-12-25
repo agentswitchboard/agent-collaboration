@@ -121,12 +121,14 @@ impl SessionOwnerHandle {
 #[derive(Clone)]
 pub struct OwnerCompletionPort {
     carrier: CarrierSender<OwnerAddress, OwnerEvent>,
+    // Set only on the task's own port after it closes external intake.
+    draining: bool,
     #[cfg(any(test, feature = "test-support"))]
     next_effect_failure: Arc<std::sync::Mutex<std::sync::Weak<()>>>,
 }
 
 pub struct OwnerCompletion {
-    reply: CarrierReply<OwnerAddress, OwnerEvent>,
+    reply: Option<CarrierReply<OwnerAddress, OwnerEvent>>,
 }
 
 const _: fn() = {
@@ -149,10 +151,13 @@ impl OwnerCompletionPort {
         &self,
         address: OwnerAddress,
     ) -> Result<OwnerCompletion, OwnerTaskError> {
-        self.carrier
-            .reserve_inline(address)
-            .map(|reply| OwnerCompletion { reply })
-            .ok_or(OwnerTaskError::ExecutorStopped)
+        // An already accepted event must still issue its effects, including a save.
+        // No asynchronous result can re-enter the owner once the FIFO is closed.
+        let reply = self.carrier.reserve_inline(address);
+        if reply.is_none() && !self.draining {
+            return Err(OwnerTaskError::ExecutorStopped);
+        }
+        Ok(OwnerCompletion { reply })
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -175,11 +180,10 @@ impl OwnerCompletionPort {
     }
 
     pub fn reserve_work_reply(&self, address: OwnerAddress) -> ReplyAdmission<WorkReply> {
-        #[cfg(any(test, feature = "test-support"))]
-        if self.take_effect_failure() {
-            return ReplyAdmission::OwnerStopped;
+        match self.reserve(address) {
+            Ok(completion) => ReplyAdmission::Reserved(completion.map(owner_event_for_work_reply)),
+            Err(OwnerTaskError::ExecutorStopped) => ReplyAdmission::OwnerStopped,
         }
-        self.carrier.reserve(address, owner_event_for_work_reply)
     }
 
     /// A run's SDK reader can yield for its own completion channel and stop
@@ -210,7 +214,9 @@ impl OwnerCompletionPort {
 
 impl OwnerCompletion {
     pub fn send(self, event: OwnerEvent) {
-        self.reply.send(event);
+        if let Some(reply) = self.reply {
+            reply.send(event);
+        }
     }
 
     pub fn map<Reply>(
@@ -392,6 +398,7 @@ impl SessionOwnerTask {
         let (carrier, completions) = reply_carrier(event_limit);
         let completion_port = OwnerCompletionPort {
             carrier,
+            draining: false,
             #[cfg(any(test, feature = "test-support"))]
             next_effect_failure: Arc::default(),
         };
@@ -435,9 +442,19 @@ impl SessionOwnerTask {
     }
 
     pub async fn run(
+        self,
+        ports: impl SessionOwnerPorts,
+        shutdown: CancellationToken,
+    ) -> Result<(), OwnerTaskError> {
+        self.run_with_intake(ports, shutdown, CancellationToken::new())
+            .await
+    }
+
+    pub(crate) async fn run_with_intake(
         mut self,
         mut ports: impl SessionOwnerPorts,
         shutdown: CancellationToken,
+        intake_ended: CancellationToken,
     ) -> Result<(), OwnerTaskError> {
         let mut accepting_commands = true;
         loop {
@@ -446,6 +463,17 @@ impl SessionOwnerTask {
             tokio::select! {
                 biased;
                 () = shutdown.cancelled() => return Ok(()),
+                () = intake_ended.cancelled() => {
+                    self.commands.close();
+                    self.completions.close();
+                    self.completion_port.draining = true;
+                    while let Some(message) = self.completions.recv().await {
+                        message.process(|owner, event| {
+                            self.process(OwnerMailboxEvent { owner, event }, None, &mut ports)
+                        })?;
+                    }
+                    return Ok(());
+                }
                 () = wait_for_deadline(clock.as_ref(), next_due) => {
                     if let Some(alarm) = self.pop_deadline() {
                         self.process(OwnerMailboxEvent {

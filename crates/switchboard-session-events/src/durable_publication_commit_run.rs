@@ -274,6 +274,7 @@ pub(super) async fn drive_commit_run(
                 None => PlannedCommit::unstaged(commit.facts),
             };
             let event_count = planned.events.len();
+            commit.context.save.set_pending(event_count != 0);
             append_events_and_records(
                 &writer,
                 planned.events.iter().cloned(),

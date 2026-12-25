@@ -4,12 +4,18 @@ use crate::{ExternalProviderBinding, ExternalProviderSupervisor};
 use std::time::Duration;
 use tracing_subscriber::layer::SubscriberExt;
 
+#[path = "session_owner_managed_stop_test.rs"]
+mod managed_stop;
+
 const TIMEOUT: &str = "external provider runtime shutdown timed out";
 
 struct RecordedTurn {
     session: ScriptedSession,
     input: OwnerInput,
     items: usize,
+    connection_stopping: CancellationToken,
+    release_connection: CancellationToken,
+    connection_stopped: CancellationToken,
 }
 
 impl RecordedTurn {
@@ -38,6 +44,9 @@ impl RecordedTurn {
                 session,
                 input,
                 items,
+                connection_stopping: CancellationToken::new(),
+                release_connection: CancellationToken::new(),
+                connection_stopped: CancellationToken::new(),
             },
             caller.terminal,
         )
@@ -69,7 +78,7 @@ struct StopFixture {
     turns: [RecordedTurn; 2],
     log: Arc<SessionLogWriter>,
     gate: writer_gate::WriterGate,
-    held: oneshot::Sender<()>,
+    held: (oneshot::Sender<()>, Arc<()>),
     clock: Arc<router_clock::ManualClock>,
 }
 
@@ -87,7 +96,13 @@ async fn two_endpoints() -> StopFixture {
         .iter()
         .map(|turn| {
             let slot = Arc::new(std::sync::OnceLock::from(turn.session.door.clone()));
-            ExternalProviderBinding::for_fixture_door(&turn.session.fixture, slot)
+            ExternalProviderBinding::for_fixture_door(
+                &turn.session.fixture,
+                slot,
+                turn.connection_stopping.clone(),
+                turn.release_connection.clone(),
+                turn.connection_stopped.clone(),
+            )
         })
         .collect();
     let supervisor = ExternalProviderSupervisor::new(
@@ -105,6 +120,7 @@ async fn two_endpoints() -> StopFixture {
     if endpoints.keys().next() != Some(&turns[0].session.target.endpoint) {
         turns.swap(0, 1);
     }
+    turns[1].release_connection.cancel();
     StopFixture {
         supervisor,
         turns,
@@ -115,119 +131,79 @@ async fn two_endpoints() -> StopFixture {
     }
 }
 
-fn stop_warnings(lines: &mut mpsc::UnboundedReceiver<(tracing::Level, String)>) -> Vec<String> {
+const WAITING: &str = "session stop waits for unsaved records";
+const SAVED: &str = "session saved its waiting records";
+const LOST: &str = "session stopped with unsaved records";
+
+type StopLines = mpsc::UnboundedReceiver<(tracing::Level, String)>;
+
+fn stop_lines(lines: &mut StopLines) -> Vec<(tracing::Level, String)> {
     std::iter::from_fn(|| lines.try_recv().ok())
-        .filter(|(_, fields)| fields.contains("session stopped with unsaved records"))
-        .map(|(level, fields)| {
-            assert_eq!(level, tracing::Level::WARN);
-            fields
+        .filter(|(_, fields)| {
+            [WAITING, SAVED, LOST]
+                .iter()
+                .any(|message| fields.contains(*message))
         })
         .collect()
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn supervisor_stop_warns_for_both_endpoints_then_drains_operations_after_timeout() {
+fn assert_backlogs(lines: &mut StopLines, message: &str, turns: &[RecordedTurn; 2], age_ms: u64) {
+    let warnings = stop_lines(lines);
+    assert_eq!(warnings.len(), 2, "at {age_ms} ms: {warnings:?}");
+    for turn in turns {
+        let backlog = format!("waiting_publications={} ", turn.items + 1);
+        assert!(
+            warnings.iter().any(|(level, line)| {
+                *level == tracing::Level::WARN
+                    && line.contains(message)
+                    && line.contains(&format!("session_id={SCRIPTED_SESSION:?} "))
+                    && line.contains(&backlog)
+                    && (message != LOST || line.contains("refused_publications=0 "))
+                    && line.contains(&format!("oldest_unsaved_ms={age_ms} "))
+            }),
+            "expected {message} for {backlog}at {age_ms} ms, got {warnings:?}"
+        );
+    }
+}
+
+async fn wait_for_both_doors(
+    clock: &router_clock::ManualClock,
+    stop: &mut (impl Future<Output = Result<(), &'static str>> + Unpin),
+) {
+    // The session tasks must have time to finish before the first clock step.
+    let checkpoint = clock.wait_checkpoint();
+    let due = router_clock::ClockInstant::ZERO.after(Duration::from_secs(10));
     within_steps(
-        2_000_000,
-        "held writer across both endpoint deadlines",
+        250_000,
+        "both doors registered their ten-second waits",
         async {
-            let (sender, mut lines) = mpsc::unbounded_channel();
-            let _subscriber = tracing::subscriber::set_default(
-                tracing_subscriber::registry().with(RecordEvents(sender)),
-            );
-            let StopFixture {
-                supervisor,
-                turns,
-                gate,
-                held,
-                clock,
-                ..
-            } = two_endpoints().await;
-            let tasks = supervisor.tracked_operation_tasks_for_test();
-            let operation = tasks.token();
-            let mut stop = Box::pin(supervisor.shutdown());
-            assert!(futures_util::poll!(&mut stop).is_pending());
-            clock.advance(Duration::from_millis(9_999)).unwrap();
-            assert!(futures_util::poll!(&mut stop).is_pending());
-            assert!(stop_warnings(&mut lines).is_empty());
-            clock.advance(Duration::from_millis(1)).unwrap();
-            let at_ten = futures_util::poll!(&mut stop);
-            let warnings = stop_warnings(&mut lines);
-            assert_eq!(
-                warnings.len(),
-                2,
-                "at ten seconds: {at_ten:?}, {warnings:?}"
-            );
-            for turn in &turns {
-                assert!(turn.session.door.shutdown_token_for_test().is_cancelled());
-                let backlog = format!("waiting_publications={} ", turn.items + 1);
-                assert!(
-                    warnings.iter().any(|line| {
-                        line.contains(&format!("session_id={SCRIPTED_SESSION:?} "))
-                            && line.contains(&backlog)
-                            && line.contains("oldest_unsaved_ms=10000 ")
-                    }),
-                    "{warnings:?}"
-                );
+            loop {
+                assert!(futures_util::poll!(&mut *stop).is_pending());
+                if clock
+                    .active_waits()
+                    .iter()
+                    .filter(|wait| {
+                        wait.id >= checkpoint
+                            && wait.deadline == due
+                            && wait.first_polled_at.is_some()
+                    })
+                    .count()
+                    >= 2
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
             }
-            assert!(at_ten.is_pending());
-            clock.advance(Duration::from_millis(4_999)).unwrap();
-            assert!(futures_util::poll!(&mut stop).is_pending());
-            assert!(!tasks.is_closed());
-            clock.advance(Duration::from_millis(1)).unwrap();
-            assert!(futures_util::poll!(&mut stop).is_pending());
-            assert!(tasks.is_closed(), "operation drain starts at 15 seconds");
-            // Expire the operation wait too. The endpoint failure must still win.
-            clock.advance(Duration::from_secs(10)).unwrap();
-            assert_eq!(stop.await, Err(TIMEOUT));
-            drop(operation);
-            drop(held);
-            gate.finish().await;
-            assert!(stop_warnings(&mut lines).is_empty());
         },
     )
     .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn supervisor_stop_saves_the_second_endpoint_while_the_first_is_blocked() {
-    within_steps(2_000_000, "first endpoint blocked in map order", async {
-        let StopFixture {
-            supervisor,
-            turns: [blocked, free],
-            log,
-            gate,
-            held,
-            clock,
-        } = two_endpoints().await;
-        let (release, wait) = oneshot::channel::<()>();
-        blocked.session.door.spawn_observer_for_test(async move {
-            wait.await.unwrap();
-        });
-        let free_owner = free.session.owner();
-        let mut stop = Box::pin(supervisor.shutdown());
-        drop(held);
-        assert!(futures_util::poll!(&mut stop).is_pending());
-        wait_for_settled_publications(&free_owner).await;
-        assert!(futures_util::poll!(&mut stop).is_pending());
-        free.assert_saved(&log).await;
-        assert!(
-            free.session.door.shutdown_token_for_test().is_cancelled(),
-            "second endpoint was never stopped while the first was blocked"
-        );
-        clock.advance(Duration::from_secs(15)).unwrap();
-        assert_eq!(stop.await, Err(TIMEOUT));
-        release.send(()).unwrap();
-        gate.finish().await;
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn supervisor_stop_saves_both_complete_turns_when_the_writer_resumes_after_four_seconds() {
+async fn supervisor_stop_saves_both_complete_turns_after_five_minutes_of_waiting() {
     within_steps(
         2_000_000,
-        "writer resumes before either door deadline",
+        "writer held across thirty progress reports",
         async {
             let (sender, mut lines) = mpsc::unbounded_channel();
             let _subscriber = tracing::subscriber::set_default(
@@ -241,8 +217,276 @@ async fn supervisor_stop_saves_both_complete_turns_when_the_writer_resumes_after
                 held,
                 clock,
             } = two_endpoints().await;
+            turns[0].release_connection.cancel();
             let mut stop = Box::pin(supervisor.shutdown());
+            wait_for_both_doors(&clock, &mut stop).await;
+            for interval in 1..=30 {
+                clock.advance(Duration::from_millis(9_999)).unwrap();
+                assert!(futures_util::poll!(&mut stop).is_pending());
+                assert!(stop_lines(&mut lines).is_empty());
+                clock.advance(Duration::from_millis(1)).unwrap();
+                assert!(futures_util::poll!(&mut stop).is_pending());
+                assert_backlogs(&mut lines, WAITING, &turns, interval * 10_000);
+                for turn in &turns {
+                    assert!(!turn.session.door.shutdown_token_for_test().is_cancelled());
+                }
+                tokio::task::yield_now().await;
+            }
+            drop(held);
+            assert_eq!(stop.await, Ok(()));
+            gate.finish().await;
+            for turn in &turns {
+                turn.assert_saved(&log).await;
+            }
+            let saved = stop_lines(&mut lines);
+            assert_eq!(saved.len(), 2, "{saved:?}");
+            assert!(
+                saved.iter().all(|(level, line)| {
+                    *level == tracing::Level::INFO
+                        && line.contains(SAVED)
+                        && line.contains(&format!("session_id={SCRIPTED_SESSION:?} "))
+                }),
+                "{saved:?}"
+            );
+        },
+    )
+    .await;
+}
+
+async fn wait_for_connections(
+    turns: &[RecordedTurn; 2],
+    stop: &mut (impl Future<Output = Result<(), &'static str>> + Unpin),
+) {
+    tokio::select! {
+        result = stop => panic!("stop ended before both connections were reached: {result:?}"),
+        () = async {
+            for turn in turns {
+                turn.connection_stopping.cancelled().await;
+            }
+        } => {}
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn supervisor_stop_saves_the_second_endpoint_while_the_first_is_blocked() {
+    within_steps(2_000_000, "first connection blocked in map order", async {
+        let StopFixture {
+            supervisor,
+            turns,
+            log,
+            gate,
+            held,
+            clock,
+        } = two_endpoints().await;
+        let free_owner = turns[1].session.owner();
+        let mut stop = Box::pin(supervisor.shutdown());
+        drop(held);
+        wait_for_connections(&turns, &mut stop).await;
+        wait_for_settled_publications(&free_owner).await;
+        wait_for_settled_publications(&turns[0].session.owner()).await;
+        turns[1].assert_saved(&log).await;
+        assert!(turns[1].connection_stopped.is_cancelled());
+        assert!(!turns[0].connection_stopped.is_cancelled());
+        clock.advance(Duration::from_millis(14_999)).unwrap();
+        assert!(futures_util::poll!(&mut stop).is_pending());
+        clock.advance(Duration::from_millis(1)).unwrap();
+        assert_eq!(stop.await, Err(TIMEOUT));
+        gate.finish().await;
+        turns[0].assert_saved(&log).await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn supervisor_stop_after_connection_timeout_saves_both_turns_before_draining_operations() {
+    within_steps(2_000_000, "stuck connection and held writer", async {
+        let (sender, mut lines) = mpsc::unbounded_channel();
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(RecordEvents(sender)),
+        );
+        let StopFixture {
+            supervisor,
+            turns,
+            log,
+            gate,
+            held,
+            clock,
+        } = two_endpoints().await;
+        let tasks = supervisor.tracked_operation_tasks_for_test();
+        let operation = tasks.token();
+        let mut stop = Box::pin(supervisor.shutdown());
+        wait_for_connections(&turns, &mut stop).await;
+        clock.advance(Duration::from_secs(15)).unwrap();
+        assert!(futures_util::poll!(&mut stop).is_pending());
+        assert!(stop_lines(&mut lines).is_empty());
+        clock.advance(Duration::from_secs(10)).unwrap();
+        assert!(futures_util::poll!(&mut stop).is_pending());
+        assert_backlogs(&mut lines, WAITING, &turns, 25_000);
+        assert!(!tasks.is_closed(), "operation drain must follow the saves");
+        drop(held);
+        while !tasks.is_closed() {
             assert!(futures_util::poll!(&mut stop).is_pending());
+            tokio::task::yield_now().await;
+        }
+        for turn in &turns {
+            turn.assert_saved(&log).await;
+        }
+        // Even if the operation wait times out too, report the endpoint error.
+        clock.advance(Duration::from_millis(9_999)).unwrap();
+        assert!(futures_util::poll!(&mut stop).is_pending());
+        clock.advance(Duration::from_millis(1)).unwrap();
+        assert_eq!(stop.await, Err(TIMEOUT));
+        drop(operation);
+        gate.finish().await;
+        let saved = stop_lines(&mut lines);
+        assert_eq!(saved.len(), 2, "{saved:?}");
+        assert!(
+            saved
+                .iter()
+                .all(|(level, line)| *level == tracing::Level::INFO && line.contains(SAVED))
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn supervisor_stop_second_request_during_saves_reports_each_remaining_backlog_once() {
+    within_steps(2_000_000, "second stop during saves", second_stop(false)).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn supervisor_stop_early_second_request_still_stops_both_agents_and_reports_each_backlog() {
+    within_steps(
+        2_000_000,
+        "second request already present",
+        second_stop(true),
+    )
+    .await;
+}
+
+async fn second_stop(already_requested: bool) {
+    let (sender, mut lines) = mpsc::unbounded_channel();
+    let _subscriber =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(RecordEvents(sender)));
+    let StopFixture {
+        supervisor,
+        turns,
+        gate,
+        held,
+        clock,
+        ..
+    } = two_endpoints().await;
+    let stop_now = CancellationToken::new();
+    if already_requested {
+        stop_now.cancel();
+    }
+    let mut stop = Box::pin(supervisor.shutdown_with_stop_now(&stop_now));
+    if already_requested {
+        wait_for_connections(&turns, &mut stop).await;
+        assert!(!turns[0].connection_stopped.is_cancelled());
+        assert!(stop_lines(&mut lines).is_empty());
+    }
+    turns[0].release_connection.cancel();
+    if !already_requested {
+        wait_for_both_doors(&clock, &mut stop).await;
+        clock.advance(Duration::from_secs(10)).unwrap();
+        assert!(futures_util::poll!(&mut stop).is_pending());
+        assert_backlogs(&mut lines, WAITING, &turns, 10_000);
+        clock.advance(Duration::from_secs(1)).unwrap();
+        stop_now.cancel();
+    }
+    while turns
+        .iter()
+        .any(|turn| !turn.session.door.shutdown_token_for_test().is_cancelled())
+    {
+        assert!(futures_util::poll!(&mut stop).is_pending());
+        tokio::task::yield_now().await;
+    }
+    for turn in &turns {
+        assert!(
+            turn.connection_stopped.is_cancelled(),
+            "save wait ended before connection shutdown completed"
+        );
+    }
+    let age = if already_requested { 0 } else { 11_000 };
+    assert_backlogs(&mut lines, LOST, &turns, age);
+    drop(held);
+    assert_eq!(stop.await, Ok(()));
+    gate.finish().await;
+    assert!(stop_lines(&mut lines).is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn supervisor_stop_refused_turn_end_is_reported_as_lost_and_never_saved() {
+    within_steps(2_000_000, "history lock refuses a waiting turn end", async {
+        let (sender, mut lines) = mpsc::unbounded_channel();
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(RecordEvents(sender)),
+        );
+        let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let fixture = StoreFixture::new(clock.clone()).await;
+        let (log, gate) = writer_gate::open_gated_writer(&fixture).await;
+        let (turn, terminal) = RecordedTurn::start(fixture, &log, 0).await;
+        let board = ProviderIdentity::session_to_board(&turn.session.target).unwrap();
+        let key = switchboard_session_events::session_log_key(&board);
+        let history = held_by_test(turn.session.hub.hold_history_for_test(board).await);
+        let checkpoint = clock.wait_checkpoint();
+        turn.queue_answer(terminal).await;
+        // Both the owner and staging must have armed their deadlines.
+        let due = router_clock::ClockInstant::ZERO.after(Duration::from_secs(10));
+        while clock.active_waits().iter().filter(|wait| {
+            wait.id >= checkpoint && wait.deadline == due && wait.first_polled_at.is_some()
+        }).count() < 2 {
+            tokio::task::yield_now().await;
+        }
+        turn.session.door.finish_agent_work().await;
+        let stop_now = CancellationToken::new();
+        let mut wait = Box::pin(turn.session.door.finish_saves(&stop_now));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        clock.advance(Duration::from_secs(10)).unwrap();
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        let waiting = stop_lines(&mut lines);
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        assert!(waiting[0].1.contains(WAITING));
+        wait_for_settled_publications(&turn.session.owner()).await;
+        drop(history);
+        wait.await;
+        gate.finish().await;
+        let cut = log.durable_cut(&key, 0).await.unwrap().unwrap();
+        assert_eq!(cut.events.len(), 1);
+        assert!(matches!(&cut.events[0].record.payload, SessionLogEventPayload::TurnStarted { turn_id } if turn_id.as_str() == turn.input.turn.0.to_string()));
+        let result = stop_lines(&mut lines);
+        assert_eq!(result.len(), 1, "{result:?}");
+        let (level, line) = &result[0];
+        assert_eq!(*level, tracing::Level::WARN);
+        assert!(line.contains(LOST)
+            && line.contains(&format!("session_id={SCRIPTED_SESSION:?} "))
+            && line.contains("waiting_publications=0 ")
+            && line.contains("refused_publications=1 "), "{line}");
+    }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn supervisor_stop_saves_both_complete_turns_when_the_writer_resumes_after_four_seconds() {
+    within_steps(
+        2_000_000,
+        "writer resumes before either door reports waiting",
+        async {
+            let (sender, mut lines) = mpsc::unbounded_channel();
+            let _subscriber = tracing::subscriber::set_default(
+                tracing_subscriber::registry().with(RecordEvents(sender)),
+            );
+            let StopFixture {
+                supervisor,
+                turns,
+                log,
+                gate,
+                held,
+                clock,
+            } = two_endpoints().await;
+            turns[0].release_connection.cancel();
+            let mut stop = Box::pin(supervisor.shutdown());
+            wait_for_both_doors(&clock, &mut stop).await;
             clock.advance(Duration::from_secs(4)).unwrap();
             assert!(futures_util::poll!(&mut stop).is_pending());
             drop(held);
@@ -251,7 +495,7 @@ async fn supervisor_stop_saves_both_complete_turns_when_the_writer_resumes_after
             for turn in &turns {
                 turn.assert_saved(&log).await;
             }
-            assert!(stop_warnings(&mut lines).is_empty());
+            assert!(stop_lines(&mut lines).is_empty());
         },
     )
     .await;
