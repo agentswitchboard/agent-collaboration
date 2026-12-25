@@ -371,6 +371,50 @@ async fn a_hundred_operations_do_not_rebuild_a_thousand_session_feed() {
 }
 
 #[tokio::test]
+async fn operation_during_a_failed_read_backoff_preserves_the_retry_deadline() {
+    let fixture = BindingRuntime::prepare(true).await;
+    fixture.write_credential(1).await;
+    fixture.register_session().await;
+    let mut feed = fixture.drive_feed().await;
+    let mut original = fixture.connect(1, Some(1));
+
+    fixture.overwrite_stored_generation(0).await;
+    fixture.notifier.notify();
+    feed.settle_batch().await;
+    fixture.assert_fenced(&mut original).await;
+    fixture.assert_retry_deadline(Duration::from_secs(1));
+    let builds = feed.builds();
+
+    // Repair without signalling. A retry restarted by this operation would
+    // now fall half a second later than the original deadline.
+    let half = Duration::from_millis(500);
+    fixture.clock.advance(half).unwrap();
+    let commits = fixture.directory.subscribe_commits().await;
+    fixture.overwrite_stored_generation(2).await;
+    assert_no_store_commits(&commits);
+    fixture
+        .sessions
+        .lock()
+        .await
+        .admit(prompt_admission(&fixture.target, 1))
+        .await
+        .unwrap();
+    assert!(commits.sessions.has_changed().unwrap());
+    feed.poll_once().await;
+    assert_eq!(feed.builds(), builds);
+    fixture.assert_retry_deadline(half);
+    fixture.assert_fenced(&mut original).await;
+
+    fixture.clock.advance(half).unwrap();
+    feed.settle_batch().await;
+    assert_eq!(feed.builds(), builds + 1);
+    fixture.connect(2, Some(2));
+    fixture.assert_fresh().await;
+    assert!(fixture.clock.active_waits().is_empty());
+    feed.stop().await;
+}
+
+#[tokio::test]
 async fn cancelled_registration_after_commit_still_publishes() {
     let fixture = BindingRuntime::prepare(true).await;
     fixture.write_credential(1).await;

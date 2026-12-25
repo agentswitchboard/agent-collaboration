@@ -173,8 +173,18 @@ impl CredentialsStore {
         &mut self,
         start: TransactionStart,
     ) -> Result<SignaledTransaction<'_, sqlx::Sqlite>, sqlx::Error> {
+        let (transaction, _) = self.transaction_with_signal(start).await?;
+        Ok(transaction)
+    }
+
+    pub(crate) async fn transaction_with_signal(
+        &mut self,
+        start: TransactionStart,
+    ) -> Result<(SignaledTransaction<'_, sqlx::Sqlite>, &CommitSignal), sqlx::Error> {
         let transaction = self.connection.begin_with(start.statement()).await?;
-        SignaledTransaction::counting(transaction, sqlite_total_changes, &self.commits).await
+        let transaction =
+            SignaledTransaction::counting(transaction, sqlite_total_changes, &self.commits).await?;
+        Ok((transaction, &self.commits))
     }
 
     #[must_use]

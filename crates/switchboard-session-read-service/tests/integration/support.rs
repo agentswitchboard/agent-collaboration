@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use router_clock::{ManualClock, RuntimeClock};
@@ -112,9 +113,34 @@ pub struct MapDirectory {
 }
 
 pub struct DirectorySignals {
-    pub sessions: tokio::sync::watch::Sender<u64>,
+    sessions: tokio::sync::watch::Sender<u64>,
+    session_row_writes: Arc<AtomicU64>,
     pub credentials: tokio::sync::watch::Sender<u64>,
     pub read_scope: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for DirectorySignals {
+    fn default() -> Self {
+        Self {
+            sessions: tokio::sync::watch::channel(0).0,
+            session_row_writes: Arc::default(),
+            credentials: tokio::sync::watch::channel(0).0,
+            read_scope: tokio::sync::watch::channel(0).0,
+        }
+    }
+}
+
+impl DirectorySignals {
+    pub fn notify_session_change(&self) {
+        self.sessions.send_modify(|revision| {
+            *revision = revision.wrapping_add(1);
+            self.session_row_writes.store(*revision, Ordering::Relaxed);
+        });
+    }
+
+    pub fn session_revision(&self) -> u64 {
+        *self.sessions.borrow()
+    }
 }
 
 impl MapDirectory {
@@ -142,7 +168,7 @@ impl ReadSessionDirectory for MapDirectory {
                 signals.sessions.subscribe(),
                 signals.credentials.subscribe(),
                 signals.read_scope.subscribe(),
-                Arc::default(),
+                Arc::clone(&signals.session_row_writes),
             ))
         })
     }
