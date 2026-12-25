@@ -1,11 +1,13 @@
 //! One reader per native turn. Admission and the end of a wait use the same outer lock.
 //! Custody can submit synchronously during either operation using only its reply slots.
 mod reply_slots;
+use crate::permission_translation::FileChange;
 use collaboration_protocol::{CodexGeneration, EndpointRef, SessionRef, UuidIdentity};
 pub(crate) use reply_slots::NativeAnswerTable;
 pub use reply_slots::{CodexApprovalHarness, NativeReply};
 use reply_slots::{ReplySlot, RequestId};
 use router_clock::RuntimeClock;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha512};
 use std::{
@@ -189,6 +191,7 @@ impl CodexApprovals {
             bound,
             sender,
             replies,
+            file_changes: HashMap::new(),
         })
     }
 
@@ -198,13 +201,14 @@ impl CodexApprovals {
             return CodexAdmission::Unrelated;
         };
         let key = TurnKey::new(generation, request.thread, request.turn);
+        let digest = request.digest();
         let readers = self.readers();
         let Some(Reader::Live { seen, .. }) = readers.get(&key) else {
             return CodexAdmission::Unrelated;
         };
         seen.get(&request.id)
             .map_or(CodexAdmission::Unrelated, |previous| {
-                request.replay(previous)
+                request.replay(previous, &digest)
             })
     }
 
@@ -242,6 +246,7 @@ pub struct CodexTurn {
     bound: Option<BoundTurn>,
     sender: mpsc::UnboundedSender<NativeReply>,
     replies: mpsc::UnboundedReceiver<NativeReply>,
+    file_changes: HashMap<String, Vec<FileChange>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -297,8 +302,12 @@ impl<'a> NativeRequest<'a> {
         Sha512::digest(contents.to_string().as_bytes()).into()
     }
 
-    fn replay(&self, (digest, wait): &([u8; 64], WaitingRequestId)) -> CodexAdmission {
-        if *digest == self.digest() {
+    fn replay(
+        &self,
+        (digest, wait): &([u8; 64], WaitingRequestId),
+        incoming: &[u8; 64],
+    ) -> CodexAdmission {
+        if digest == incoming {
             CodexAdmission::Replay(wait.clone())
         } else {
             self.deny("Codex request content changed")
@@ -316,6 +325,31 @@ impl<'a> NativeRequest<'a> {
 }
 
 impl CodexTurn {
+    /// File approvals carry only an item ID. Keep its preview local to this live turn.
+    pub fn observe_file_change(&mut self, message: &Value) {
+        let Some(method @ ("item/started" | "item/completed")) =
+            message.get("method").and_then(Value::as_str)
+        else {
+            return;
+        };
+        if message.pointer("/params/threadId").and_then(Value::as_str) != Some(&self.key.thread)
+            || message.pointer("/params/turnId").and_then(Value::as_str) != Some(&self.key.turn)
+            || message.pointer("/params/item/type").and_then(Value::as_str) != Some("fileChange")
+        {
+            return;
+        }
+        let Some(id) = message.pointer("/params/item/id").and_then(Value::as_str) else {
+            return;
+        };
+        self.file_changes.remove(id);
+        if method == "item/started"
+            && let Some(changes) = message.pointer("/params/item/changes")
+            && let Ok(files) = Vec::<FileChange>::deserialize(changes)
+        {
+            self.file_changes.insert(id.to_owned(), files);
+        }
+    }
+
     pub async fn next_reply(&mut self) -> Option<NativeReply> {
         self.replies.recv().await
     }
@@ -328,6 +362,17 @@ impl CodexTurn {
         if request.thread != self.key.thread || request.turn != self.key.turn {
             return CodexAdmission::Unrelated;
         }
+        // A large patch must not block other turns' admissions or cancellations.
+        let changes = request
+            .params
+            .get("itemId")
+            .and_then(Value::as_str)
+            .and_then(|id| self.file_changes.get(id))
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let translation =
+            crate::permission_translation::translate(request.method, request.params, changes);
+        let digest = request.digest();
         let mut order = self.registry.readers();
         let Some(Reader::Live { run, seen }) = order.get_mut(&self.key) else {
             return request.deny("Approval turn has stopped");
@@ -337,9 +382,9 @@ impl CodexTurn {
         }
 
         if let Some(previous) = seen.get(&request.id) {
-            return request.replay(previous);
+            return request.replay(previous, &digest);
         }
-        let table = match crate::permission_translation::translate(request.method, request.params) {
+        let table = match translation {
             Ok(table) => table,
             Err(reason) => return request.deny(reason),
         };
@@ -350,7 +395,6 @@ impl CodexTurn {
         let Some(nonce) = bridge.nonce() else {
             return request.deny("Approval request identity unavailable");
         };
-        let digest = request.digest();
         let NativeRequest {
             id, params, method, ..
         } = request;
@@ -462,6 +506,7 @@ impl CodexTurn {
     }
 
     fn finish(&mut self, cause: MacWaitCause) {
+        self.file_changes.clear();
         let mut readers = self.registry.readers();
         let Some(Reader::Live { run, seen }) = readers.get(&self.key) else {
             return;

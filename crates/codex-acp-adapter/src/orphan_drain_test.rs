@@ -260,6 +260,72 @@ async fn an_external_answer_does_not_stop_the_drain_from_handling_later_requests
 }
 
 #[tokio::test]
+async fn orphan_answers_a_dynamic_call_and_turnless_forms_but_never_another_turn() {
+    use std::io::Seek as _;
+    let output = Arc::new(tempfile::tempfile().unwrap());
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .without_time()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(output.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let ctx = context();
+    orphan(&ctx);
+    let mut wire = load(&ctx, Some(TURN)).await;
+    let dynamic = json!({"method":"item/tool/call","id":42,"params":{
+        "threadId":THREAD,"turnId":TURN,"callId":"tool","tool":"dynamic","arguments":{}
+    }});
+    let mut other = dynamic.clone();
+    other["id"] = json!(40);
+    other["params"]["turnId"] = json!(OTHER);
+    send(&mut wire, other).await;
+    let mut other_thread = dynamic.clone();
+    other_thread["id"] = json!(41);
+    other_thread["params"]["threadId"] = json!(OTHER);
+    send(&mut wire, other_thread).await;
+    let form = json!({"method":"mcpServer/elicitation/request","id":"form","params":{
+        "threadId":THREAD,"serverName":"external","mode":"form","message":"Choose",
+        "requestedSchema":{"type":"object","properties":{"note":{"type":"string"}}}
+    }});
+    let mut null_turn = form.clone();
+    null_turn["id"] = json!("null-turn");
+    null_turn["params"]["turnId"] = Value::Null;
+    for request in [dynamic, form, null_turn] {
+        let id = request["id"].clone();
+        send(&mut wire, request).await;
+        assert_eq!(
+            read(&mut wire).await,
+            json!({"id":id,"error":{"code":-32000,"message":"The original Codex connection was lost"}})
+        );
+    }
+    complete(&ctx, &mut wire).await;
+    let mut reader = output.as_ref();
+    reader.rewind().unwrap();
+    let log = std::io::read_to_string(reader).unwrap();
+    let warnings: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(warnings.len(), 3);
+    for (event, (method, turn, id)) in warnings.iter().zip([
+        ("item/tool/call", TURN, json!(42)),
+        ("mcpServer/elicitation/request", "none", json!("form")),
+        ("mcpServer/elicitation/request", "none", json!("null-turn")),
+    ]) {
+        assert_eq!(event["level"], "WARN");
+        let fields = &event["fields"];
+        assert_eq!(fields["method"], method);
+        assert_eq!(fields["thread_id"], THREAD);
+        assert_eq!(fields["turn_id"], turn);
+        assert_eq!(fields["request_id"], id.to_string());
+        assert_eq!(fields["reason"], "The original Codex connection was lost");
+        assert_eq!(fields["interrupt_turn"], false);
+    }
+    assert!(!log.contains("Choose"));
+}
+
+#[tokio::test]
 async fn two_loads_leave_one_drain_and_a_lost_drain_can_be_replaced() {
     let ctx = context();
     orphan(&ctx);

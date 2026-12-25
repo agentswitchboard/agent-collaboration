@@ -209,6 +209,9 @@ impl PendingAcpPrompt {
                 "serverMessageSchema",
             ));
         }
+        if let Some(reader) = &mut self.approval_turn {
+            reader.observe_file_change(&message);
+        }
         if !self.settlement.is_settled()
             && let Some(turn_id) = self.settlement.turn_id().map(str::to_owned)
         {

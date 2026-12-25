@@ -113,6 +113,77 @@ fn native_choices_preserve_order_and_never_add_an_allowance() {
 }
 
 #[test]
+fn a_long_command_keeps_network_and_extra_permissions_visible() {
+    let (_, _, ask) = pending(
+        COMMAND,
+        json!({
+            "command":"x".repeat(3000),
+            "networkApprovalContext":{"host":"example.test"},
+            "additionalPermissions":{"fileSystem":{"write":["/work/output"]}},
+            "grantRoot":"/work",
+            "reason":"Build",
+            "cwd":"/repo",
+            "environmentId":"local"
+        }),
+    );
+    let offer = NativeApprovalPeer::approval_offer(&ask).unwrap();
+    let text = offer.description.as_ref().unwrap().as_str();
+    assert!(text.starts_with("Network request:"));
+    let mut remaining = text;
+    for expected in [
+        "example.test",
+        "Additional permissions:",
+        "/work/output",
+        "Requested write root: /work",
+        "Reason: Build",
+        "Working directory: /repo",
+        "Environment: local",
+        "Command: xxx",
+    ] {
+        remaining = remaining.split_once(expected).expect("display order").1;
+    }
+    assert_eq!(text.chars().count(), 2_000);
+    assert!(text.ends_with('…'));
+}
+
+#[test]
+fn file_preview_is_scoped_to_the_item_and_turn_and_never_changes_replay_identity() {
+    let (mut turn, mut peer) = reader();
+    let mut item = json!({"method":"item/started","params":{"threadId":THREAD,"turnId":TURN,
+        "item":{"type":"fileChange","id":"tool","changes":[{"path":"original","kind":{"type":"add"},"diff":"+first"}]}}});
+    turn.observe_file_change(&item);
+    for field in ["threadId", "turnId"] {
+        let mut foreign = item.clone();
+        foreign["params"][field] = json!("another");
+        foreign["params"]["item"]["changes"][0]["path"] = json!("foreign");
+        turn.observe_file_change(&foreign);
+    }
+    let mut request = callback(FILE, json!({}));
+    let CodexAdmission::Waiting(wait) = turn.admit(&request) else {
+        panic!("file approval missing")
+    };
+    let first = peer.asks.try_recv().unwrap();
+    let offer = NativeApprovalPeer::approval_offer(&first).unwrap();
+    assert_eq!(offer.subject.as_ref().unwrap().as_str(), "original");
+    assert_eq!(
+        offer.description.as_ref().unwrap().as_str(),
+        "original added\n\nDiff for original\n+first"
+    );
+    item["method"] = json!("item/completed");
+    turn.observe_file_change(&item);
+    assert_eq!(turn.admit(&request), CodexAdmission::Replay(wait));
+    assert!(peer.asks.try_recv().is_err());
+    request["id"] = json!(2);
+    assert!(matches!(turn.admit(&request), CodexAdmission::Waiting(_)));
+    let next = peer.asks.try_recv().unwrap();
+    let offer = NativeApprovalPeer::approval_offer(&next).unwrap();
+    assert_eq!(
+        offer.description.as_ref().unwrap().as_str(),
+        "Codex did not say which files"
+    );
+}
+
+#[test]
 fn file_and_command_offers_use_verified_session_lifetimes() {
     for method in [FILE, COMMAND] {
         for (option, name) in [(1, "accept"), (2, "acceptForSession"), (3, "decline")] {

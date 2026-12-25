@@ -5,15 +5,32 @@ use approval_request_protocol::{
     OfferedOptions, OptionEffect, OptionLifetime, SUBJECT_MAX_CHARACTERS, Subject,
     TITLE_MAX_CHARACTERS, Title, TransientOptionStorage,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
+use std::fmt::Write as _;
 
 type Translation = Result<NativeAnswerTable, &'static str>;
 const UNSUPPORTED: &str = "Approval request cannot be represented exactly";
 
-pub(crate) fn translate(method: &str, params: &Value) -> Translation {
+#[derive(Deserialize)]
+pub(crate) struct FileChange {
+    path: String,
+    kind: PatchChangeKind,
+    diff: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum PatchChangeKind {
+    Add,
+    Delete,
+    Update { move_path: Option<String> },
+}
+
+pub(crate) fn translate(method: &str, params: &Value, changes: &[FileChange]) -> Translation {
     match method {
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-            operation(method, params)
+            operation(method, params, changes)
         }
         "item/permissions/requestApproval" => permissions(params),
         "item/tool/requestUserInput" => crate::question_translation::questions(params)
@@ -127,7 +144,49 @@ fn approval(
     NativeAnswerTable::approval(offer, responses).ok_or(UNSUPPORTED)
 }
 
-fn operation(method: &str, params: &Value) -> Translation {
+fn file_change_display(params: &Value, changes: &[FileChange]) -> (String, String) {
+    let mut description = details(
+        params,
+        &[("reason", "Reason"), ("grantRoot", "Requested write root")],
+    );
+    if !description.is_empty() {
+        description.push('\n');
+    }
+    let Some((first, rest)) = changes.split_first() else {
+        description.push_str("Codex did not say which files");
+        return (description, "Apply file changes".to_owned());
+    };
+    let subject = if rest.is_empty() {
+        first.path.clone()
+    } else {
+        format!("{} and {} more", first.path, rest.len())
+    };
+    // Finish the path list before a single long diff can fill the display budget.
+    for change in changes {
+        let path = &change.path;
+        let _ = match &change.kind {
+            PatchChangeKind::Add => writeln!(description, "{path} added"),
+            PatchChangeKind::Delete => writeln!(description, "{path} deleted"),
+            PatchChangeKind::Update { move_path: None } => writeln!(description, "{path} changed"),
+            PatchChangeKind::Update {
+                move_path: Some(to),
+            } => writeln!(description, "{path} moved to {to}"),
+        };
+    }
+    // One extra character lets the shared clipper distinguish an exact fit from a cut.
+    let remaining = (DESCRIPTION_MAX_CHARACTERS + 1).saturating_sub(description.chars().count());
+    let diffs = changes.iter().flat_map(|change| {
+        "\nDiff for "
+            .chars()
+            .chain(change.path.chars())
+            .chain(['\n'])
+            .chain(change.diff.chars())
+    });
+    description.extend(diffs.take(remaining));
+    (description, subject)
+}
+
+fn operation(method: &str, params: &Value, changes: &[FileChange]) -> Translation {
     let kind = params.get("kind").and_then(Value::as_str);
     if kind == Some("humanCommand") {
         return Err("A human decision is required");
@@ -139,23 +198,29 @@ fn operation(method: &str, params: &Value) -> Translation {
     } else {
         "Execute command"
     };
-    let subject = params
-        .get("command")
-        .or_else(|| params.get("grantRoot"))
-        .and_then(Value::as_str)
-        .unwrap_or(title);
-    let description = details(
-        params,
-        &[
-            ("command", "Command"),
-            ("cwd", "Working directory"),
-            ("grantRoot", "Requested write root"),
-            ("networkApprovalContext", "Network request"),
-            ("additionalPermissions", "Additional permissions"),
-            ("environmentId", "Environment"),
-            ("reason", "Reason"),
-        ],
-    );
+    let (description, subject) = if method == "item/fileChange/requestApproval" {
+        file_change_display(params, changes)
+    } else {
+        let description = details(
+            params,
+            &[
+                ("networkApprovalContext", "Network request"),
+                ("additionalPermissions", "Additional permissions"),
+                ("grantRoot", "Requested write root"),
+                ("reason", "Reason"),
+                ("cwd", "Working directory"),
+                ("environmentId", "Environment"),
+                ("command", "Command"),
+            ],
+        );
+        let subject = params
+            .get("command")
+            .or_else(|| params.get("grantRoot"))
+            .and_then(Value::as_str)
+            .unwrap_or(title)
+            .to_owned();
+        (description, subject)
+    };
     let defaults = [json!("accept"), json!("acceptForSession"), json!("decline")];
     let decisions = match params.get("availableDecisions") {
         None | Some(Value::Null) => defaults.as_slice(),
@@ -184,7 +249,7 @@ fn operation(method: &str, params: &Value) -> Translation {
         };
         choices.push(choice);
     }
-    approval(title.into(), description, subject.into(), choices)
+    approval(title.into(), description, subject, choices)
 }
 
 fn permissions(params: &Value) -> Translation {

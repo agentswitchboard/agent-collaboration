@@ -358,6 +358,9 @@ impl Attempt<'_> {
             } else if msg.get("id").is_some() {
                 Event::ServerCallback
             } else {
+                if let Some(owner) = &mut reader {
+                    owner.observe_file_change(&msg);
+                }
                 match msg.get("method").and_then(Value::as_str) {
                     Some("serverRequest/resolved") => Event::ServerRequestResolved,
                     Some("turn/completed")

@@ -6,13 +6,16 @@
         reason = "invalid fixture values must fail test-support consumers immediately"
     )
 )]
-use approval_request_protocol::{DecidedBy, HolderEnding, OfferedOptionId, QuestionAnswer};
+use approval_request_protocol::{
+    ApprovalOffer, DecidedBy, HolderEnding, OfferedOptionId, QuestionAnswer,
+};
 use codex_acp_adapter::{CodexApprovalAttachment, CodexApprovalHarness, CodexApprovals};
 use std::sync::Arc;
 use switchboard_approval_ports::{
     ApprovalAsk, ApprovalCustodyPort, ApprovalHarnessPort, CustodyApprovalValues,
-    LocalApprovalRefusal, MacWaitCause, MacWaitEnded, ProviderAskEnding, ReplyHandleUnavailable,
-    ReplyKind, ReplySubmissionKind, ReplyableStopCause, WaitingRequestId, approval_value_builders,
+    LocalApprovalRefusal, MacWaitCause, MacWaitEnded, ProviderAskEnding, ProviderAskOffer,
+    ReplyHandleUnavailable, ReplyKind, ReplySubmissionKind, ReplyableStopCause, WaitingRequestId,
+    approval_value_builders,
 };
 use tokio::sync::mpsc;
 
@@ -60,6 +63,13 @@ impl ApprovalCustodyPort for PeerCustody {
     }
 }
 impl NativeApprovalPeer {
+    pub fn approval_offer(ask: &ApprovalAsk) -> Option<&ApprovalOffer> {
+        match ask.offer() {
+            ProviderAskOffer::ProviderApproval { offer } => Some(offer),
+            ProviderAskOffer::ProviderQuestion { .. } => None,
+        }
+    }
+
     pub fn attach(registry: &CodexApprovals, clock: Arc<dyn router_clock::RuntimeClock>) -> Self {
         let (harness, values, owner) = approval_value_builders();
         let harness = Arc::new(CodexApprovalHarness::new(Arc::new(harness)));

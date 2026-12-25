@@ -26,7 +26,7 @@ async fn codex_session_offer_and_exact_reply_cross_the_joined_stack() {
     let allow = OfferedOptionId::new(1).unwrap();
     let offer = ApprovalOffer {
         title: Title::new("Execute command").unwrap(),
-        description: Some(Description::new("Command: echo ok").unwrap()),
+        description: Some(Description::new("Reason: Check output\nWorking directory: /work\nEnvironment: local\nCommand: echo ok").unwrap()),
         subject: Some(Subject::new("echo ok").unwrap()),
         options: OfferedOptions::new(vec![
             OfferedOption {
@@ -45,7 +45,8 @@ async fn codex_session_offer_and_exact_reply_cross_the_joined_stack() {
         .unwrap(),
     };
     let callback = json!({"method":"item/commandExecution/requestApproval","id":71,
-        "params":{"threadId":thread,"turnId":turn,"itemId":"cmd-1","command":"echo ok","availableDecisions":["accept","cancel"]}});
+        "params":{"threadId":thread,"turnId":turn,"itemId":"cmd-1","command":"echo ok",
+            "reason":"Check output","cwd":"/work","environmentId":"local","availableDecisions":["accept","cancel"]}});
     assert!(matches!(
         reader.admit(&callback),
         CodexAdmission::Waiting(_)

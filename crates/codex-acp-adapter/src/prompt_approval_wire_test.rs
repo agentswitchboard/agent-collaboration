@@ -13,6 +13,7 @@ const SENT: ReplySubmissionKind =
     ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection);
 struct Prompt {
     wire: Wire,
+    frames: mpsc::Receiver<crate::QueuedAcpFrame>,
     peer: NativeApprovalPeer,
     commands: mpsc::Sender<PromptCommand>,
     task: JoinHandle<PromptTaskCompletion>,
@@ -30,7 +31,7 @@ async fn start() -> Prompt {
     let mut session = session.unwrap();
     session.approvals = Some(ctx.approvals);
     let (commands, receiver) = mpsc::channel(1);
-    let (output, _frames) = crate::bounded_acp_output(CancellationToken::new());
+    let (output, frames) = crate::bounded_acp_output(CancellationToken::new());
     let task = tokio::spawn(run_prompt_task(PromptTaskInputs {
         session,
         request_id: json!("prompt"),
@@ -55,6 +56,7 @@ async fn start() -> Prompt {
     .await;
     Prompt {
         wire,
+        frames,
         peer,
         commands,
         task,
@@ -70,6 +72,57 @@ async fn final_read(wire: &mut Wire) -> Value {
 
 async fn receipt(wire: &mut Wire, id: Value) {
     send(wire,json!({"id":id,"result":{"thread":{"id":THREAD,"model":"fixture","reasoningEffort":"medium","createdAt":1,"updatedAt":1}}})).await;
+}
+
+#[tokio::test]
+async fn file_approval_lists_every_path_before_a_long_diff_and_keeps_unknown_items_separate() {
+    let mut p = start().await;
+    send(
+        &mut p.wire,
+        json!({"method":"item/started","params":{"threadId":THREAD,"turnId":TURN,
+        "item":{"type":"fileChange","id":"patch","status":"inProgress","changes":[
+            {"path":"a.rs","kind":{"type":"add"},"diff":"+".repeat(3000)},
+            {"path":"b.rs","kind":{"type":"update","move_path":null},"diff":"-old\n+new"},
+            {"path":"c.rs","kind":{"type":"delete"},"diff":"-old"},
+            {"path":"d.rs","kind":{"type":"update","move_path":"e.rs"},"diff":""}
+        ]}}}),
+    )
+    .await;
+    let update = p.frames.recv().await.unwrap();
+    assert_eq!(update["params"]["update"]["toolCallId"], "patch");
+    for (id, item) in [(1, "other"), (2, "patch")] {
+        send(&mut p.wire,json!({"id":id,"method":"item/fileChange/requestApproval","params":{
+            "threadId":THREAD,"turnId":TURN,"itemId":item,"reason":"Apply patch","grantRoot":"/work"
+        }})).await;
+        let ask = p.peer.asks.recv().await.unwrap();
+        let offer = NativeApprovalPeer::approval_offer(&ask).unwrap();
+        let description = offer.description.as_ref().unwrap().as_str();
+        if item == "patch" {
+            assert_eq!(offer.subject.as_ref().unwrap().as_str(), "a.rs and 3 more");
+            assert!(description.starts_with(concat!(
+                "Reason: Apply patch\nRequested write root: /work\n",
+                "a.rs added\nb.rs changed\nc.rs deleted\nd.rs moved to e.rs\n\nDiff for a.rs\n+++"
+            )));
+            assert_eq!(description.chars().count(), 2000);
+            assert!(description.ends_with('…'));
+        } else {
+            assert_eq!(
+                description,
+                "Reason: Apply patch\nRequested write root: /work\nCodex did not say which files"
+            );
+        }
+        assert_eq!(p.peer.decide(&ask, 3), SENT);
+        assert_eq!(
+            read(&mut p.wire).await,
+            json!({"id":id,"result":{"decision":"decline"}})
+        );
+    }
+    let id = final_read(&mut p.wire).await;
+    receipt(&mut p.wire, id).await;
+    assert_eq!(
+        p.task.await.unwrap().terminal.unwrap()["result"]["stopReason"],
+        "end_turn"
+    );
 }
 
 #[tokio::test]

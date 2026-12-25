@@ -13,6 +13,8 @@ use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
+#[path = "scheduled_file_approval_test.rs"]
+mod file_approval;
 #[path = "scheduled_refusal_warning_test.rs"]
 mod refusal_warning;
 

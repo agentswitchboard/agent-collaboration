@@ -1,8 +1,5 @@
 //! Only a Router-started turn whose native reader was lost can leave a drain on reload.
-use crate::{
-    AcpSessionBinding, CodexApprovals, NativeRefusalLog,
-    codex_approvals::{TurnKey, managed_method},
-};
+use crate::{AcpSessionBinding, CodexApprovals, NativeRefusalLog, codex_approvals::TurnKey};
 use serde_json::Value;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -64,14 +61,15 @@ async fn drain(
         {
             return Ok(());
         }
-        if message.pointer("/params/turnId").and_then(Value::as_str) != Some(key.turn.as_str()) {
+        if message
+            .pointer("/params/turnId")
+            .is_some_and(|turn| !turn.is_null() && turn.as_str() != Some(key.turn.as_str()))
+        {
             continue;
         }
-        if let (Some(id), Some(params), true) = (
-            message.get("id"),
-            message.get("params"),
-            managed_method(method),
-        ) {
+        if let Some(id) = message.get("id").filter(|id| !id.is_null())
+            && let Some(params) = message.get("params")
+        {
             NativeRefusalLog::from_callback(method, params).warn_before_reply(
                 id,
                 "The original Codex connection was lost",
