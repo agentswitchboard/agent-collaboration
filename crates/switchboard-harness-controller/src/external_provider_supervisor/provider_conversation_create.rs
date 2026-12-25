@@ -29,7 +29,6 @@ impl ExternalProviderSupervisor {
         registration: Option<Box<dyn super::controller_ports::PreparedStart>>,
     ) -> ProviderConversationFuture<'static, ConversationOperationSubmission> {
         let operation_id = request.operation_id.clone();
-        let deadline = self.admission_deadline();
         let backend = self.clone();
         self.retain_operation(operation_id, None, async move {
             let entry = backend.endpoint_identity(&request.endpoint, &request.operation_id)?;
@@ -85,16 +84,11 @@ impl ExternalProviderSupervisor {
             }
             let model = request.settings.as_ref().and_then(|settings| settings.model.clone());
             let (runtime, reserved, seat) = if let Some(pool) = entry.pool() {
-                let selection = backend.within_admission(
-                    deadline,
+                let selection = pool.select(
+                    backend.inner.door_builder(entry),
+                    model.as_deref(),
                     &request.operation_id,
-                    None,
-                    pool.select(
-                        backend.inner.door_builder(entry),
-                        model.as_deref(),
-                        &request.operation_id,
-                    ),
-                ).await??;
+                ).await?;
                 match selection {
                     super::account_doors::CreateSeat::Reserved { reservation, start } => {
                         (start.await?, Some(reservation), None)

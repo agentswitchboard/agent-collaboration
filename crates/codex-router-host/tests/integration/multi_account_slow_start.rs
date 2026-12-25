@@ -19,17 +19,20 @@ enum FirstRequest {
     Resume,
     Prompt,
     Create,
+    /// A create on programs that already run, which first checks every account.
+    CreateAccountCheck,
     /// A delivery on a session's planned run. It is sent only to a program that already runs,
     /// so what it waits for is that program's account check.
     QueuedDelivery,
 }
 
 impl FirstRequest {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Load,
         Self::Resume,
         Self::Prompt,
         Self::Create,
+        Self::CreateAccountCheck,
         Self::QueuedDelivery,
     ];
 
@@ -37,7 +40,7 @@ impl FirstRequest {
         match self {
             Self::Load | Self::Resume | Self::Prompt | Self::Create => 60_000,
             // The account check itself ends at twelve seconds.
-            Self::QueuedDelivery => 11_999,
+            Self::CreateAccountCheck | Self::QueuedDelivery => 11_999,
         }
     }
 
@@ -51,6 +54,8 @@ impl FirstRequest {
             (Self::Prompt, true) => "prompt over ten seconds",
             (Self::Create, false) => "create within ten seconds",
             (Self::Create, true) => "create over ten seconds",
+            (Self::CreateAccountCheck, false) => "create account check within ten seconds",
+            (Self::CreateAccountCheck, true) => "create account check over ten seconds",
             (Self::QueuedDelivery, false) => "delivery within ten seconds",
             (Self::QueuedDelivery, true) => "delivery over ten seconds",
         }
@@ -63,7 +68,7 @@ impl FirstRequest {
             Self::Load => &["session/load"],
             Self::Resume => &["session/resume"],
             Self::Prompt | Self::QueuedDelivery => &["session/load", "session/prompt"],
-            Self::Create => &[],
+            Self::Create | Self::CreateAccountCheck => &[],
         }
     }
 
@@ -75,7 +80,9 @@ impl FirstRequest {
                 settlement,
                 ConversationOperationSettlement::PromptCompleted { .. }
             ),
-            Self::Create => matches!(settlement, ConversationOperationSettlement::Created { .. }),
+            Self::Create | Self::CreateAccountCheck => {
+                matches!(settlement, ConversationOperationSettlement::Created { .. })
+            }
         }
     }
 }
@@ -146,7 +153,7 @@ async fn request_reaches_the_agent_once_after(request: FirstRequest, wait: Durat
     let accounts_to_start = match request {
         FirstRequest::Load | FirstRequest::Resume | FirstRequest::Prompt => 1,
         FirstRequest::Create => history.accounts.len(),
-        FirstRequest::QueuedDelivery => 0,
+        FirstRequest::CreateAccountCheck | FirstRequest::QueuedDelivery => 0,
     };
     for account in history.accounts.iter().take(accounts_to_start) {
         history.reauth(*account).await;
@@ -160,7 +167,7 @@ async fn request_reaches_the_agent_once_after(request: FirstRequest, wait: Durat
     let created = history.host.created_session_count();
 
     let operation = OperationId::generate();
-    let slow_program = if request == FirstRequest::QueuedDelivery {
+    let slow_program = if accounts_to_start == 0 {
         history.pause_next_account_check()
     } else {
         let started = history.host.pause_next_child_start();
@@ -188,7 +195,7 @@ async fn request_reaches_the_agent_once_after(request: FirstRequest, wait: Durat
                 .prompt(prompt_request(id, session))
                 .await
                 .map(drop),
-            FirstRequest::Create => {
+            FirstRequest::Create | FirstRequest::CreateAccountCheck => {
                 let mut create = history.create_request();
                 create.operation_id = id;
                 supervisor.create(create).await.map(drop)
@@ -229,11 +236,14 @@ async fn request_reaches_the_agent_once_after(request: FirstRequest, wait: Durat
     );
     assert_eq!(
         history.host.created_session_count() - created,
-        usize::from(request == FirstRequest::Create)
+        usize::from(matches!(
+            request,
+            FirstRequest::Create | FirstRequest::CreateAccountCheck
+        ))
     );
     assert_eq!(
         history.host.spawn_count() - starts,
-        usize::from(request != FirstRequest::QueuedDelivery),
+        usize::from(accounts_to_start > 0),
         "{request:?} starts its account's program once"
     );
     history.host.shutdown().await;

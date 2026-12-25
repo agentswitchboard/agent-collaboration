@@ -337,11 +337,10 @@ async fn a_closed_delegates_parent_hears_nothing_of_a_later_exhaustion() {
     boot.runtime.shutdown().await.unwrap();
 }
 
-/// Known find of T-0152: a create that must start its profile's worker waits for that start
-/// inside the Router's own ten seconds, so a slower start is refused as busy. Those ten
-/// seconds are today the only end of the start's Keychain read, which has no limit of its own.
+/// A create waits for the worker it has to start past the Router's own ten seconds, and a
+/// worker that never answers ends it at the handshake's fifteen, with that start's error.
 #[tokio::test]
-async fn a_create_whose_new_worker_starts_too_slowly_is_refused_as_busy() {
+async fn a_create_waits_for_its_new_worker_until_the_handshake_ends() {
     let (first, second) = pair();
     let boot = boot(
         true,
@@ -351,40 +350,48 @@ async fn a_create_whose_new_worker_starts_too_slowly_is_refused_as_busy() {
     )
     .await;
     set_status(&boot, &first, ProfileAdminStatus::Disabled).await;
-    let started = boot.root.join("slow-worker-started");
-    // It never answers the handshake, and ends when the Host closes its input.
+    let started = boot.root.join("silent-worker-started");
+    // It never answers the handshake. The shell keeps its output open, and ends with `cat` when
+    // the Host closes its input.
     std::fs::write(
         boot.root.join("claude-agent-acp"),
-        format!(
-            "#!/bin/sh\n: > '{}'\nexec cat > /dev/null\n",
-            started.display()
-        ),
+        format!("#!/bin/sh\n: > '{}'\ncat > /dev/null\n", started.display()),
     )
     .unwrap();
 
     let request = claude_create_request(&boot, human()).await;
-    let (refused, ()) = tokio::join!(
-        crate::provider_conversation_submission::create_provider_conversation(
-            &boot.client,
-            request,
-        ),
+    let answered = std::cell::Cell::new(false);
+    let (refused, waited_past_ten_seconds) = tokio::join!(
+        async {
+            let answer = crate::provider_conversation_submission::create_provider_conversation(
+                &boot.client,
+                request,
+            )
+            .await;
+            answered.set(true);
+            answer
+        },
         async {
             wait_for_account_state("the second profile's worker to start", async || {
                 started.exists()
             })
             .await;
             boot.clock.advance(Duration::from_secs(10)).unwrap();
+            // A whole request to the same Host gives a refusal at ten seconds time to arrive.
+            boot.client.list_endpoints().await.unwrap();
+            let still_waiting = !answered.get();
+            boot.clock.advance(Duration::from_secs(5)).unwrap();
+            still_waiting
         }
     );
 
     let refusal = format!("{:?}", refused.unwrap_err());
     assert!(
-        refusal.contains("the Router was busy and nothing was sent"),
+        refusal.contains("provider ACP initialization timed out"),
         "{refusal}"
     );
+    assert!(waited_past_ten_seconds, "{refusal}");
     assert_eq!(active(&boot, &second), 0);
     assert!(turns_under(&boot, &second).is_empty());
-    // The handshake's own fifteen seconds end what is left of the worker.
-    boot.clock.advance(Duration::from_secs(5)).unwrap();
     boot.runtime.shutdown().await.unwrap();
 }
