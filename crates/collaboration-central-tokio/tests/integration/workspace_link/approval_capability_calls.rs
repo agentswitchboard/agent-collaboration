@@ -52,6 +52,7 @@ fn native_mac_event(event: MacDeliveryEvent) -> LedgerPause {
         MacDeliveryEvent::AfterEndingOffer => LedgerPause::AfterMacEndingOffer,
         MacDeliveryEvent::BeforeNoticeOffer => LedgerPause::BeforeMacNoticeOffer,
         MacDeliveryEvent::AfterNoticeOffer => LedgerPause::AfterMacNoticeOffer,
+        MacDeliveryEvent::EndingRecoveryStarted => LedgerPause::MacEndingRecoveryStarted,
         MacDeliveryEvent::EndingRecoveryFinished => LedgerPause::MacEndingRecoveryFinished,
         MacDeliveryEvent::RegistrationRecoveryScheduled => {
             LedgerPause::MacEndingRegistrationRecoveryScheduled
@@ -121,6 +122,188 @@ async fn ledger_fixture() -> Result<NativeApprovalFixture> {
 async fn tokio_live_and_recovered_mac_calls_share_one_attempt() -> Result<()> {
     let fixture = ledger_fixture().await?;
     let observed = both_live_and_recovered_items_have_one_attempt(&fixture, 1002).await;
+    fixture.link.close().await?;
+    observed
+}
+
+use collaboration_central_conformance::approval_link_scenarios::ApprovalLinkFixture;
+use collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::{
+    FirstReply, idle_renewal, interrupted_offer, missed_write, offered_ending,
+};
+
+#[tokio::test]
+async fn tokio_an_unwritten_ending_reaches_the_same_socket_after_the_deadline() -> Result<()> {
+    let fixture = ledger_fixture().await?;
+    let observed = missed_write(&fixture).await;
+    fixture.link.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn tokio_an_unanswered_ending_is_offered_again_after_the_answer_deadline() -> Result<()> {
+    let fixture = ledger_fixture().await?;
+    let observed = offered_ending(&fixture, FirstReply::AnswerDeadline).await;
+    fixture.link.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn tokio_a_receipted_ending_is_not_repeated_after_renewal_and_mail() -> Result<()> {
+    let fixture = ledger_fixture().await?;
+    let observed = offered_ending(&fixture, FirstReply::Received).await;
+    fixture.link.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn tokio_a_holder_that_was_not_ready_gets_its_ending_on_the_same_socket() -> Result<()> {
+    let fixture = ledger_fixture().await?;
+    let observed = offered_ending(&fixture, FirstReply::HolderNotReady).await;
+    fixture.link.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn tokio_an_ending_survives_unavailable_storage_during_socket_selection() -> Result<()> {
+    let fixture = ledger_fixture().await?;
+    let runtime = fixture
+        .link
+        .host
+        .central(&fixture.link.organization_id)
+        .await?;
+    let attachment = runtime
+        .admit_machine_connection(&fixture.link.token)
+        .await?
+        .map_err(|_| "fixture admission refused")?
+        .attachment();
+    let point = MacDeliveryEvent::BeforeEndingOffer;
+    let observed = interrupted_offer(
+        &fixture,
+        "storage unavailable after claim",
+        point,
+        async || {
+            // The selector claims the debt on this socket before restoring its authority.
+            runtime.fail_machine_restore_after(0, central_storage::StoreFailure::Unavailable);
+            fixture.release_mac_event(point).await
+        },
+        async || {
+            // An unused one-shot fault would fail this first restore after the
+            // completed offer. No other socket work runs between the two.
+            assert!(
+                matches!(
+                    runtime.restore_machine_connection(&attachment).await,
+                    Ok(Ok(_))
+                ),
+                "selection did not consume the restore fault before renewal"
+            );
+            Ok(())
+        },
+    )
+    .await;
+    fixture.link.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn tokio_an_ending_survives_another_machines_renewal_holding_the_turn() -> Result<()> {
+    let fixture = ledger_fixture().await?;
+    let point = MacDeliveryEvent::BeforeEndingSocketWrite;
+    let observed = interrupted_offer(
+        &fixture,
+        "another machine held the turn",
+        point,
+        async || hold_turn_across_write_deadline(&fixture).await,
+        async || Ok(()),
+    )
+    .await;
+    fixture.link.close().await?;
+    observed
+}
+
+async fn hold_turn_across_write_deadline(fixture: &NativeApprovalFixture) -> Result<()> {
+    use super::super::fixture::{OTHER_MACHINE, receive, send};
+    use central_link_protocol::{CorrelationId, DataFrame, LinkFrame, TokenRenewalResult};
+    use reqwest_websocket::{CloseCode, RequestBuilderExt};
+
+    // A second machine gets its own physical link. Connecting again as
+    // the holder would retire the very socket whose delivery we measure.
+    let link = &fixture.link;
+    let (enrollment, initial) = link
+        .grant_machine(OTHER_MACHINE, "019f0000-0000-7000-8000-00000000ce71")
+        .await?;
+    let mut other = link
+        .client()?
+        .get(link.url(link.organization_id.as_str()))
+        .bearer_auth(initial)
+        .upgrade()
+        .send()
+        .await?
+        .into_websocket()
+        .await?;
+    assert!(matches!(
+        receive(&mut other).await?,
+        LinkFrame::Data(DataFrame::Welcome { .. })
+    ));
+    let token = link.grant_machine_token(OTHER_MACHINE, &enrollment).await?;
+    let runtime = link.host.central(&link.organization_id).await?;
+    let mut applying = link.hold_next_machine_renewal().await?;
+    let correlation: CorrelationId = "019f0000-0000-7000-8000-00000000ce72".parse()?;
+    send(
+        &mut other,
+        &LinkFrame::Data(DataFrame::RenewMachineToken {
+            correlation_id: correlation.clone(),
+            token: token.try_into()?,
+        }),
+    )
+    .await?;
+    tokio::select! {
+        () = applying.until_held() => {}
+        early = receive(&mut other) => {
+            return Err(format!("renewal answered before holding the turn: {:?}", early?).into());
+        }
+    }
+    assert_eq!(runtime.runtime().admission_waiting_now(), 0);
+    fixture
+        .release_mac_event(MacDeliveryEvent::BeforeEndingSocketWrite)
+        .await?;
+    runtime.runtime().until_admission_waiting(1).await;
+    fixture.advance(6).await?;
+    applying.release();
+    assert!(
+        matches!(receive(&mut other).await?, LinkFrame::Data(DataFrame::MachineTokenRenewal {
+        correlation_id, result: TokenRenewalResult::Renewed { .. },
+    }) if correlation_id == correlation)
+    );
+    other.close(CloseCode::Normal, None).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn tokio_idle_renewal_leaves_approval_storage_and_alarm_untouched() -> Result<()> {
+    let fixture = ledger_fixture().await?;
+    let runtime = fixture
+        .link
+        .host
+        .central(&fixture.link.organization_id)
+        .await?;
+    let store = runtime.runtime().statement_host();
+    let observed = idle_renewal(
+        &fixture,
+        async || {
+            store.approval_write_probe().arm(None);
+            Ok(store.subscribe_alarm())
+        },
+        async |alarm: tokio::sync::watch::Receiver<Option<runtime_primitives::SyncTime>>| {
+            let trace = store.approval_write_probe().trace();
+            let published = alarm.has_changed()?;
+            let writes = trace.as_ref().map_or(0, Vec::len);
+            eprintln!("idle Tokio renewal: approval writes={writes}, alarm published={published}");
+            assert_eq!(writes, 0, "{trace:?}");
+            assert!(!published, "idle renewal republished the alarm");
+            Ok(())
+        },
+    )
+    .await;
     fixture.link.close().await?;
     observed
 }

@@ -29,6 +29,7 @@ pub enum MacDeliveryEvent {
     AfterEndingOffer,
     BeforeNoticeOffer,
     AfterNoticeOffer,
+    EndingRecoveryStarted,
     EndingRecoveryFinished,
     RegistrationRecoveryScheduled,
 }
@@ -41,6 +42,7 @@ impl MacDeliveryEvent {
             Self::AfterEndingOffer => "afterMacEndingOffer",
             Self::BeforeNoticeOffer => "beforeMacNoticeOffer",
             Self::AfterNoticeOffer => "afterMacNoticeOffer",
+            Self::EndingRecoveryStarted => "macEndingRecoveryStarted",
             Self::EndingRecoveryFinished => "macEndingRecoveryFinished",
             Self::RegistrationRecoveryScheduled => "macEndingRegistrationRecoveryScheduled",
         }
@@ -75,7 +77,7 @@ pub(crate) async fn wait_without_frame(
     }
 }
 
-async fn register(socket: &mut WebSocket, holder: &ApprovalHolderTarget) -> Result<()> {
+pub(super) async fn register(socket: &mut WebSocket, holder: &ApprovalHolderTarget) -> Result<()> {
     assert_eq!(
         register_run(socket, &holder.organization_id, &holder.router_run).await?,
         RegisterRunReply::Registered {},

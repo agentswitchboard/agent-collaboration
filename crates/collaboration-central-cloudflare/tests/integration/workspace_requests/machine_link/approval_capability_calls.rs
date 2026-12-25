@@ -85,6 +85,178 @@ async fn workerd_live_and_recovered_mac_calls_share_one_attempt() -> Result<()> 
     observed
 }
 
+use collaboration_central_conformance::approval_link_scenarios::ApprovalLinkFixture;
+use collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::{
+    FirstReply, idle_renewal, interrupted_offer, missed_write, offered_ending,
+};
+
+#[tokio::test]
+async fn workerd_an_unwritten_ending_reaches_the_same_socket_after_the_deadline() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = missed_write(&fixture).await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn workerd_an_unanswered_ending_is_offered_again_after_the_answer_deadline() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = offered_ending(&fixture, FirstReply::AnswerDeadline).await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn workerd_a_receipted_ending_is_not_repeated_after_renewal_and_mail() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = offered_ending(&fixture, FirstReply::Received).await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn workerd_a_holder_that_was_not_ready_gets_its_ending_on_the_same_socket() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = offered_ending(&fixture, FirstReply::HolderNotReady).await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn workerd_an_ending_survives_another_machines_renewal_holding_the_turn() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = interrupted_offer(
+        &fixture,
+        "another machine held the turn",
+        MacDeliveryEvent::BeforeEndingSocketWrite,
+        async || hold_turn_across_write_deadline(&fixture).await,
+        async || Ok(()),
+    )
+    .await;
+    fixture.close().await?;
+    observed
+}
+
+async fn hold_turn_across_write_deadline(fixture: &Fixture) -> Result<()> {
+    use super::super::{
+        fixture::{approve_machine, grant, receive, send},
+        link_boundary::OTHER_MACHINE,
+    };
+    use central_link_protocol::{CorrelationId, DataFrame, TokenRenewalResult};
+    use collaboration_central_conformance::signin_fixtures as signed;
+    use fleet_contracts::MachineTokenDecision;
+    use reqwest_websocket::{CloseCode, RequestBuilderExt};
+
+    let enrollment = approve_machine(
+        &fixture.host,
+        &fixture.client,
+        OTHER_MACHINE,
+        "019f0000-0000-7000-8000-00000000ce71",
+        fixture.now_seconds(),
+    )
+    .await?;
+    let fresh = async || -> Result<String> {
+        let MachineTokenDecision::Grant {
+            decided_at,
+            grant_expires_at,
+            ..
+        } = grant(&fixture.host, &fixture.client, &enrollment).await?
+        else {
+            return Err("second machine grant refused".into());
+        };
+        signed::machine_token(
+            fixture.organization.as_str(),
+            OTHER_MACHINE,
+            enrollment.as_str(),
+            decided_at.0,
+            grant_expires_at.0,
+        )
+    };
+    let mut other = fixture
+        .client
+        .get(fixture.link_url(fixture.organization.as_str()))
+        .bearer_auth(fresh().await?)
+        .upgrade()
+        .send()
+        .await?
+        .into_websocket()
+        .await?;
+    assert!(
+        matches!(receive(&mut other).await?, DataFrame::Welcome {machine_id,..} if machine_id.as_str() == OTHER_MACHINE)
+    );
+    let token = fresh().await?;
+    let runtime = fixture.runtime();
+    let point = "beforeRenewalApplyingSample";
+    assert!(runtime.control::<bool>("hold-central", &point).await?);
+    let correlation: CorrelationId = "019f0000-0000-7000-8000-00000000ce72".parse()?;
+    send(
+        &mut other,
+        &DataFrame::RenewMachineToken {
+            correlation_id: correlation.clone(),
+            token: token.try_into()?,
+        },
+    )
+    .await?;
+    tokio::select! {
+        held = runtime.control::<bool>("until-held-central", &point) => assert!(held?),
+        early = receive(&mut other) => {
+            return Err(format!("renewal answered before holding the turn: {:?}", early?).into());
+        }
+    }
+    assert_eq!(runtime.control::<usize>("admission-waiting", &()).await?, 0);
+    fixture
+        .release_mac_event(MacDeliveryEvent::BeforeEndingSocketWrite)
+        .await?;
+    assert!(
+        runtime
+            .control::<bool>("until-admission-waiting", &1_usize)
+            .await?
+    );
+    fixture.advance(6).await?;
+    assert!(runtime.control::<bool>("release-central", &point).await?);
+    assert!(
+        matches!(receive(&mut other).await?, DataFrame::MachineTokenRenewal {
+        correlation_id, result: TokenRenewalResult::Renewed { .. },
+    } if correlation_id == correlation)
+    );
+    other.close(CloseCode::Normal, None).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn workerd_idle_renewal_leaves_approval_storage_and_retained_alarm_unchanged() -> Result<()> {
+    use collaboration_central_conformance::approval_dispatch_rollback::ApprovalWriteTrace;
+
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let runtime = fixture.runtime();
+    // A publication that writes back the same deadline is invisible here.
+    let alarm = async || -> Result<(Option<i64>, u64)> {
+        Ok((
+            runtime.control("raw-alarm-time", &()).await?,
+            runtime.control("raw-alarm-count", &()).await?,
+        ))
+    };
+    let observed = idle_renewal(
+        &fixture,
+        async || {
+            let no_fault = None::<std::num::NonZeroUsize>;
+            assert!(runtime.control::<bool>("approval-write-probe-arm", &no_fault).await?);
+            alarm().await
+        },
+        async |before| {
+            let trace = runtime.control::<Option<ApprovalWriteTrace>>("approval-write-probe-trace", &()).await?;
+            let after = alarm().await?;
+            let writes = trace.as_ref().map_or(0, Vec::len);
+            eprintln!("idle workerd renewal: approval writes={writes}, (alarm, callbacks) {before:?} -> {after:?}");
+            assert_eq!(writes, 0, "{trace:?}");
+            assert_eq!(after, before);
+            Ok(())
+        },
+    ).await;
+    fixture.close().await?;
+    observed
+}
+
 #[tokio::test]
 async fn workerd_full_mac_call_ledger_recovers_after_a_committed_read() -> Result<()> {
     let fixture = Fixture::with_production_dispatcher().await?;
