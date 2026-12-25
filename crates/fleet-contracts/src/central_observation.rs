@@ -14,6 +14,13 @@ pub enum CentralObservation {
         key: central_engine_model::InstanceKey,
         failure: central_storage::StoreFailure,
     },
+    /// Totals for one committed workspace page, without recipient identities.
+    WorkspaceNoticeSkips {
+        workspace: workspace_model::WorkspaceId,
+        unresolved: usize,
+        unreadable: usize,
+        expired: usize,
+    },
     EngineItemFailed {
         kind: central_engine_model::MachineKind,
         key: central_engine_model::InstanceKey,

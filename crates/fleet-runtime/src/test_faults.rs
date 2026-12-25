@@ -15,12 +15,61 @@ use std::sync::{
 pub struct TestFaults {
     commit: Mutex<Option<EngineCommitFault>>,
     read: Mutex<Option<EngineReadFault>>,
+    notice_read: Mutex<Option<(NoticeRead, StoreFailure)>>,
+    rows: Mutex<(u64, u64)>,
+    notice_cutoff: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
     alarm_batch: Mutex<Option<StoreFailure>>,
     alarm_publication: Mutex<Option<AlarmPublicationFailure>>,
     lost_provisioning_reply: AtomicBool,
 }
 
+/// Recipient reads exercised by the workspace drain on both hosts.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum NoticeRead {
+    Identity,
+    Admission,
+    Cadence,
+}
+
 impl TestFaults {
+    pub fn arm_notice_read(&self, point: NoticeRead, failure: StoreFailure) {
+        *self
+            .notice_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((point, failure));
+    }
+
+    /// Compare a historical backlog with the same planner starting at the epoch.
+    pub fn set_notice_cutoff(&self, at: chrono::DateTime<chrono::Utc>) {
+        *self
+            .notice_cutoff
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(at);
+    }
+
+    pub fn notice_cutoff(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        *self
+            .notice_cutoff
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Logical rows returned to the caller and affected by committed statements.
+    pub fn row_counts(&self) -> (u64, u64) {
+        *self.rows.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn record_read(&self, count: usize) {
+        self.rows.lock().unwrap_or_else(PoisonError::into_inner).0 += count as u64;
+    }
+
+    pub fn record_batch(&self, outcome: &BatchOutcome) {
+        if let BatchOutcome::Applied { rows_affected, .. } = outcome {
+            self.rows.lock().unwrap_or_else(PoisonError::into_inner).1 +=
+                rows_affected.iter().sum::<u64>();
+        }
+    }
+
     pub fn arm_lost_provisioning_reply(&self) {
         self.lost_provisioning_reply.store(true, Ordering::SeqCst);
     }
@@ -72,6 +121,24 @@ impl TestFaults {
     }
 
     pub fn take_read_failure(&self, statement: &Statement) -> Option<StoreFailure> {
+        let mut armed = self
+            .notice_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if armed.as_ref().is_some_and(|(point, _)| match point {
+            NoticeRead::Identity => {
+                statement.sql.starts_with("WITH requested(actor_id)")
+                    && statement.sql.contains("JOIN actor_persons")
+            }
+            NoticeRead::Admission => statement
+                .sql
+                .starts_with("SELECT workspace_id\nFROM actor_machine_sessions"),
+            NoticeRead::Cadence => statement
+                .sql
+                .starts_with("SELECT notice_cadence FROM actor_identities"),
+        }) {
+            return armed.take().map(|(_, failure)| failure);
+        }
         self.take_read_failure_matching(|fault| fault.matches_sql(statement.sql))
     }
 
