@@ -10,6 +10,12 @@ pub(super) type MachineWriter = SplitSink<WebSocket, Message>;
 pub(super) type Incoming = Result<Message, axum::Error>;
 pub(super) const MAX_DEFERRED_FRAMES: usize = 16;
 
+/// What the socket's reader hands to the ordered dispatch.
+pub(super) struct MachineReads {
+    pub incoming: mpsc::Receiver<Incoming>,
+    pub closed: tokio_util::sync::CancellationToken,
+}
+
 pub(super) async fn read_machine_frames(
     mut socket: impl Stream<Item = Incoming> + Unpin,
     pending: mpsc::Sender<Incoming>,

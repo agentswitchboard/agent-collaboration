@@ -178,6 +178,10 @@ async fn tokio_reply_save_rollback() -> Result<()> {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "The checks run inside closures of this test."
+)]
 async fn tokio_lost_commit_reply_is_followed_by_a_read_and_no_second_answer() -> Result<()> {
     use collaboration_central_conformance::parent_approval_scenarios::missed_ending_offer_scenarios::reply_save_fault;
     let fixture = ledger_fixture().await?;
@@ -265,6 +269,10 @@ async fn tokio_a_holder_that_was_not_ready_gets_its_ending_on_the_same_socket() 
 }
 
 #[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "The checks run inside closures of this test."
+)]
 async fn tokio_an_ending_survives_unavailable_storage_during_socket_selection() -> Result<()> {
     let fixture = ledger_fixture().await?;
     let runtime = fixture
@@ -398,6 +406,10 @@ async fn hold_other_renewal(
 }
 
 #[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "The checks run inside closures of this test."
+)]
 async fn tokio_idle_renewal_leaves_approval_storage_and_alarm_untouched() -> Result<()> {
     let fixture = ledger_fixture().await?;
     let runtime = fixture

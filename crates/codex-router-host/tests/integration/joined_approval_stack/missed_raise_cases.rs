@@ -1,4 +1,10 @@
 //! A waiting agent's unanswered Raise on a link that stays registered and carries mail.
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "A broken journey step must fail its test."
+)]
+
 use std::{sync::Arc, time::Duration};
 
 use approval_request_protocol::{OfferView, Raise};
@@ -268,7 +274,11 @@ async fn deliver_mail_to_mac(stack: &mut JoinedApprovalStack) {
                 break;
             }
             CustodyTaskEvent::Flush(_) => {}
-            other => panic!("unexpected custody event for {message}: {other:?}"),
+            other @ (CustodyTaskEvent::Receipt(_)
+            | CustodyTaskEvent::Operator(_)
+            | CustodyTaskEvent::Failed(_)) => {
+                panic!("unexpected custody event for {message}: {other:?}")
+            }
         }
     }
     let runtime = stack

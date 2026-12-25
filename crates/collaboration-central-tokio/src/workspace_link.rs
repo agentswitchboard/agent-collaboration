@@ -141,29 +141,35 @@ async fn serve_link(
     let replies = registration.outbound_calls.reply_inbox();
     let read = link_reader::read_machine_frames(reader, tx, replies, state.host.link_clock());
     let read_closed = CancellationToken::new();
-    let dispatch = dispatch_machine_frames(
+    let reads = link_reader::MachineReads {
+        incoming: rx,
+        closed: read_closed.clone(),
+    };
+    let dispatch = Box::pin(dispatch_machine_frames(
         writer,
-        rx,
+        reads,
         &state,
         runtime,
         connection,
         welcome,
         registration,
-        read_closed.clone(),
-    );
+    ));
     link_reader::drain_on_close(read, dispatch, read_closed).await;
 }
 
 async fn dispatch_machine_frames(
     mut socket: MachineWriter,
-    mut incoming: mpsc::Receiver<link_reader::Incoming>,
+    reads: link_reader::MachineReads,
     state: &Arc<LinkState>,
     runtime: Arc<Runtime>,
     mut connection: ValidatedMachineConnection,
     welcome: LinkFrame,
     mut registration: crate::machine_push_registry::MachinePushRegistration,
-    read_closed: CancellationToken,
 ) {
+    let link_reader::MachineReads {
+        mut incoming,
+        closed: read_closed,
+    } = reads;
     let writes = LinkWrites {
         stop: &state.stop,
         replaced: &registration.replaced,
