@@ -122,7 +122,8 @@ pub async fn idle_hour(host: &impl NoticeHost, include_history: bool) -> Result<
         "hour include_history={include_history} tries={} rows_returned={} rows_affected={} alarms={} through={through}",
         totals.0, totals.1, totals.2, totals.3
     );
-    assert_eq!(pages, [1189, 1439, 1689]);
+    // The first alarm drains all three pages, one after another.
+    assert_eq!(pages, [1689]);
     assert_eq!(totals.0, 3);
     assert!(attempt(host).await.is_empty());
     let from = if include_history { 940 } else { 1650 };
@@ -229,8 +230,8 @@ pub async fn waiting_without_timer(host: &impl NoticeHost) -> Result<()> {
         assert!(queued(host).await.is_empty());
     }
 
-    // The post's event completion can run another due page before returning.
-    // Observe the first commit while the request still holds its turn.
+    // The post drains one page itself, observed while it still holds its turn.
+    // The work after its reply drains the other three.
     let due = integer(end.timestamp_millis())?;
     let posted = host
         .post_observing_first_page(&thread, 9907, async || {
@@ -239,16 +240,9 @@ pub async fn waiting_without_timer(host: &impl NoticeHost) -> Result<()> {
         })
         .await;
     assert_eq!(posted, 1690);
-    let mut through = cursor(host).await?;
-    assert!(matches!(through, 1189 | 1439));
-    let before_timer = host.counters().await.0;
-    while through < posted {
-        dispatch_next_alarm(host).await?;
-        let next = cursor(host).await?;
-        assert_eq!(next, (through + 250).min(posted));
-        through = next;
-    }
-    assert!(host.counters().await.0 > before_timer);
+    host.settle().await;
+    assert_eq!(cursor(host).await?, posted);
+    assert_eq!(host.counters().await.0, tries + 3);
     assert!(drain_entries(host).await.is_empty());
     assert!(attempt(host).await.is_empty());
     dispatch_next_alarm(host).await?;

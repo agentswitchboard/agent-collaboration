@@ -176,9 +176,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .test_faults()
             .notice_cutoff()
             .unwrap_or(expired_through);
+        let rest_due = pass.map_or(now, fleet_engine::RunningPass::started);
         let page_max = rows.changes.iter().map(|change| change.position).max();
         let (next_through, next_due) =
-            plan_drain_cursor_advance(through, rows.high_water, page_max, now)?;
+            plan_drain_cursor_advance(through, rows.high_water, page_max, rest_due)?;
         let _lane = match pass {
             None => None,
             Some(pass) => Some(pass.central_lane().await),
@@ -252,6 +253,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .run_batch(statements.finish(pass))
                 .await,
         )?;
+        if let (Some(pass), Some(_)) = (pass, next_due) {
+            pass.next_page_is_due();
+        }
         if unresolved_recipients != 0 || unreadable_recipients != 0 || expired_changes != 0 {
             self.execution
                 .observe(fleet_contracts::CentralObservation::WorkspaceNoticeSkips {

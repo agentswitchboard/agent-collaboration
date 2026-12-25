@@ -152,7 +152,7 @@ fn attempt_refresh_defers_publication_only_under_the_running_pass() {
         )
         .unwrap()
     };
-    let running = super::RunningPass::new();
+    let running = super::RunningPass::new(central_engine_model::EngineTime::UNIX_EPOCH);
     let unit = plan().finish(Some(&running));
     let request = plan().finish(None);
     assert_eq!(unit.alarm, AlarmUpdate::Unchanged);

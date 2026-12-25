@@ -9,6 +9,8 @@ pub(super) async fn exercise_refusals(f: &Fixture, target: &workspace_ids::Sessi
         ),
         args: vec![],
     };
+    // Work after an earlier reply may still set the alarm.
+    runtime.runtime().until_reply_drains_settle().await;
     let before = runtime
         .runtime()
         .statement_host()

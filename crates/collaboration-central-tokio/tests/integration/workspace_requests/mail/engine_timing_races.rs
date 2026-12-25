@@ -2,7 +2,10 @@
 use super::super::support::*;
 use super::engine_event_support::*;
 use super::engine_probe_support::*;
-use central_storage::{AlarmPublication, CorruptReason, StoreCall, StoreFailure, StoreReply};
+use central_storage::{
+    AlarmPublication, AlarmUpdate, BatchOutcome, CorruptReason, EngineAlarmPlan, StatementBatch,
+    StoreCall, StoreFailure, StoreReply,
+};
 use collaboration_central_core::{WorkspaceRuntime, engine_probe::ProbeEvent};
 use collaboration_central_tokio::{NativeDirectMessageStore, ObjectStorage};
 use fleet_contracts::AlarmNotPublished;
@@ -262,9 +265,17 @@ async fn an_alarm_waits_for_another_publication_between_decision_and_write() {
         "A decided with the 10:04:00 start"
     );
     fixture.set_utc(at(start, 4, 58, 0)).await;
-    let event_b = tokio::spawn({
-        let central_service = central_service.clone();
-        async move { central_service.after_event().await }
+    // An event reads before it publishes, and that read waits too. B is the publication alone.
+    let publication_b = tokio::spawn({
+        let central = central.clone();
+        async move {
+            central
+                .run_batch(StatementBatch {
+                    statements: vec![],
+                    alarm: AlarmUpdate::Engine(EngineAlarmPlan::Recompute),
+                })
+                .await
+        }
     });
 
     central.until_batch_waiting().await;
@@ -275,10 +286,13 @@ async fn an_alarm_waits_for_another_publication_between_decision_and_write() {
         event_a.await.unwrap().unwrap().publication,
         set(at(start, 5, 0, 0))
     );
+    let BatchOutcome::Applied { publication, .. } = publication_b.await.unwrap().unwrap() else {
+        panic!("B was not applied");
+    };
     assert_eq!(
-        event_b.await.unwrap().unwrap().publication,
+        publication,
         set(at(start, 5, 0, 0)),
-        "B rechecked cover before discovery"
+        "B decided after A had written"
     );
     assert!(due_batches.batch_starts().len() >= 2);
     assert!(

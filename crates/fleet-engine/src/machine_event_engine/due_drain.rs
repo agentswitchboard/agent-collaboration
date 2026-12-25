@@ -336,7 +336,7 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                     let event = match self.discovery().await {
                         Ok(Some((now, horizon))) => {
                             last_pass_start = Some(now);
-                            let pass = RunningPass::new();
+                            let pass = RunningPass::new(now);
                             let (done, event) = FleetEngine(self.0, Some(&pass))
                                 .run_due_batch(now, horizon, &pass, permit)
                                 .await;
