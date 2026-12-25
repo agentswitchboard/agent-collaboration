@@ -24,6 +24,13 @@ use crate::{
     },
 };
 
+pub(crate) const HEAD_SQL: &str = "SELECT headers.session_log_id, headers.current_history_id, histories.newest_event_number, \
+            headers.workspace_id, headers.central_session_id, histories.start_may_be_missing, \
+            histories.next_item_place \
+     FROM session_headers AS headers \
+     JOIN session_histories AS histories ON histories.history_id = headers.current_history_id \
+     WHERE headers.session_key = ?";
+
 /// The log file's single writer connection and everything that reads through it.
 pub struct SessionLogStore {
     pub(crate) connection: WriterConnection,
@@ -32,6 +39,21 @@ pub struct SessionLogStore {
     pub(crate) draft_bounds: DraftBounds,
     #[cfg(feature = "test-support")]
     pub(crate) probe: Option<crate::session_log_probe::SessionLogProbe>,
+    #[cfg(feature = "test-support")]
+    lost_answer: Option<LostAnswer>,
+}
+
+#[cfg(feature = "test-support")]
+enum LostAnswer {
+    Armed(std::sync::Arc<std::sync::atomic::AtomicBool>),
+    FirstLookup,
+}
+
+#[cfg(feature = "test-support")]
+fn injected_io_failure() -> SessionLogStoreError {
+    SessionLogStoreError::from_sqlx(sqlx::Error::Io(std::io::Error::other(
+        "injected receipt failure",
+    )))
 }
 
 /// A session's current history and newest saved number.
@@ -40,6 +62,7 @@ pub struct SessionLogHead {
     pub session_log_id: String,
     pub history_id: SessionLogHistoryId,
     pub newest_event_number: u64,
+    pub last_item_place: u64,
     pub workspace_id: Option<WorkspaceId>,
     pub central_session_id: Option<CentralSessionId>,
     pub start_may_be_missing: bool,
@@ -77,13 +100,22 @@ pub struct StoredApprovalWait {
 impl SessionLogStore {
     /// Opens or creates the log at `path` with its forced-write settings and schema.
     pub async fn open(path: &Path) -> Result<Self, SessionLogStoreError> {
+        Self::open_with_migrator(path, &crate::schema::MIGRATOR).await
+    }
+
+    pub(crate) async fn open_with_migrator(
+        path: &Path,
+        migrator: &sqlx::migrate::Migrator,
+    ) -> Result<Self, SessionLogStoreError> {
         Ok(Self {
-            connection: WriterConnection::open(path).await?,
+            connection: WriterConnection::open(path, migrator).await?,
             codec: SessionLogCodec::production(),
             ids: SessionLogIdMint::new(),
             draft_bounds: DraftBounds::default(),
             #[cfg(feature = "test-support")]
             probe: None,
+            #[cfg(feature = "test-support")]
+            lost_answer: None,
         })
     }
 
@@ -220,22 +252,23 @@ impl SessionLogStore {
         &mut self,
         session_key: &SessionLogKey,
     ) -> Result<Option<SessionLogHead>, SessionLogStoreError> {
-        let row = sqlx::query(
-            "SELECT headers.session_log_id, headers.current_history_id, histories.newest_event_number, \
-                    headers.workspace_id, headers.central_session_id, histories.start_may_be_missing \
-             FROM session_headers AS headers \
-             JOIN session_histories AS histories ON histories.history_id = headers.current_history_id \
-             WHERE headers.session_key = ?",
-        )
-        .bind(session_key.as_str())
-        .fetch_optional(self.connection.get().await?)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+        let row = sqlx::query(HEAD_SQL)
+            .bind(session_key.as_str())
+            .fetch_optional(self.connection.get().await?)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
         row.map(|row| {
             Ok(SessionLogHead {
                 session_log_id: row.get(0),
                 history_id: SessionLogHistoryId::from_stored(row.get(1))?,
                 newest_event_number: stored_count(row.get(2), "newest_event_number")?,
+                last_item_place: stored_count(
+                    row.try_get("next_item_place")
+                        .map_err(|_| SessionLogStoreError::InvalidRow("next_item_place"))?,
+                    "next_item_place",
+                )?
+                .checked_sub(1)
+                .ok_or(SessionLogStoreError::InvalidRow("next_item_place"))?,
                 workspace_id: row
                     .get::<Option<String>, _>(3)
                     .map(WorkspaceId::try_from)
@@ -318,6 +351,11 @@ impl SessionLogStore {
         &mut self,
         event_id: &SessionLogEventId,
     ) -> Result<Option<(SessionLogHistoryId, u64)>, SessionLogStoreError> {
+        #[cfg(feature = "test-support")]
+        if matches!(self.lost_answer, Some(LostAnswer::FirstLookup)) {
+            self.lost_answer = None;
+            return Err(injected_io_failure());
+        }
         let row =
             sqlx::query("SELECT history_id, event_number FROM session_events WHERE event_id = ?")
                 .bind(event_id.as_str())
@@ -444,18 +482,18 @@ impl SessionLogStore {
         search_index::search(self.connection.get().await?, query, scope, limit).await
     }
 
-    /// The items of `history_id` as of saved event `as_of`, inside `window` (R52).
+    /// The items of `history_id` at `cut`, inside `window` (R52).
     pub async fn items_as_of(
         &mut self,
         history_id: &SessionLogHistoryId,
-        as_of: u64,
+        cut: crate::ItemCut,
         window: PlaceWindow,
     ) -> Result<Vec<ItemAsOf>, SessionLogStoreError> {
         pinned_reads::items_as_of(
             self.connection.get().await?,
             &self.codec,
             history_id,
-            as_of,
+            cut,
             window,
         )
         .await
@@ -541,7 +579,29 @@ impl SessionLogStore {
             .save_scope()
             .await
             .map_err(SessionLogGroupError::NotSaved)?;
-        session_log_commit::commit_group(scope, members, at_ms).await
+        let outcomes = session_log_commit::commit_group(scope, members, at_ms).await?;
+        #[cfg(feature = "test-support")]
+        if let Some(LostAnswer::Armed(trigger)) = &self.lost_answer
+            && outcomes
+                .iter()
+                .any(|o| matches!(o, SessionLogMemberOutcome::EventsSaved { .. }))
+            && trigger.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.lost_answer = Some(LostAnswer::FirstLookup);
+            return Err(SessionLogGroupError::Uncertain(injected_io_failure()));
+        }
+        Ok(outcomes)
+    }
+
+    /// Once armed, lose one committed event group's answer and its first event lookup.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_lost_answer_for_test(
+        mut self,
+        trigger: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.lost_answer = Some(LostAnswer::Armed(trigger));
+        self
     }
 
     /// Closes every open turn, item and approval wait, one history per forced save.

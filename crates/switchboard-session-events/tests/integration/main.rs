@@ -9,3 +9,4 @@ mod hub_stand;
 mod reload_item_identity;
 mod v19_stamped_item_bounds;
 mod v25_writer_faults;
+mod v34_live_drafts;

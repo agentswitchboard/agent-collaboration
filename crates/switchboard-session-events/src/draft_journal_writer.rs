@@ -1,8 +1,8 @@
 //! Text in progress saved at intervals (R46, A14, R48).
 //!
 //! Live text reaches readers at once; the draft journal is only what a restart can recover.
-//! Each open part keeps the whole text it was last told and the text its journal holds. Every
-//! tick saves each changed part as one row, and all of a tick's rows ride one forced group.
+//! Each open part keeps the whole text it was last told and the text its journal holds. The
+//! first change opens a save window. All changed parts share one forced group when it closes.
 //! While the rollout is `ReplaceOnly` every row is a `Replace` of the whole text; once `Append`
 //! is enabled, a row that only adds to the saved text is an `Append` of what was added. A row
 //! whose save was not confirmed may still have landed, so the part's journal is read back
@@ -21,10 +21,11 @@ use switchboard_session_log::{
     DraftLayout, DraftPart, DraftRefusal, DraftRowInput, SessionLogHistoryId, SessionLogKey,
 };
 use switchboard_session_payloads::ItemId;
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::session_log_writer::{DraftSaveFailure, SessionLogWriter};
+use crate::session_saves::RetryDelay;
 
 /// The target interval between draft saves (A14: a target, measured by A12, not a promise).
 pub const DRAFT_SAVE_TICK: Duration = Duration::from_millis(100);
@@ -55,7 +56,7 @@ pub struct DraftTickReport {
     /// Parts whose row the journal refused; a refused part's journal is read back next tick,
     /// or the part is dropped when its item is no longer open or its attempt is old.
     pub refused: Vec<(DraftPartKey, DraftRefusal)>,
-    /// Parts whose row was not confirmed; their text waits for the next tick.
+    /// Parts whose save or journal read-back failed. Their text waits for the next retry.
     pub not_saved: Vec<DraftPartKey>,
 }
 
@@ -101,6 +102,18 @@ impl PartJournal {
             },
         }
     }
+
+    fn text_changed(&mut self, now: ClockInstant) {
+        if self.in_flight {
+            self.changed_during_flight.get_or_insert(now);
+        } else if matches!(&self.journal, JournalState::Known { text, .. } if *text == self.live_text)
+        {
+            // The edit was undone before the window closed.
+            self.oldest_unsaved_at = None;
+            return;
+        }
+        self.oldest_unsaved_at.get_or_insert(now);
+    }
 }
 
 /// A row submitted this tick, and the text it makes once saved. Its answer belongs to the
@@ -119,6 +132,7 @@ pub struct DraftJournalWriter {
     writer: Arc<SessionLogWriter>,
     rollout: DraftLayoutRollout,
     parts: Mutex<BTreeMap<DraftPartKey, PartJournal>>,
+    parts_changed: Notify,
 }
 
 impl DraftJournalWriter {
@@ -128,6 +142,7 @@ impl DraftJournalWriter {
             writer,
             rollout,
             parts: Mutex::default(),
+            parts_changed: Notify::new(),
         }
     }
 
@@ -149,32 +164,90 @@ impl DraftJournalWriter {
         if attempt < part.attempt && &part.history == history {
             return;
         }
+        let was_unsaved = part.oldest_unsaved_at.is_some();
         if attempt != part.attempt || &part.history != history {
             *part = PartJournal::new(attempt, history.clone());
         }
-        if part.live_text == text_so_far {
-            return;
+        if part.live_text != text_so_far {
+            text_so_far.clone_into(&mut part.live_text);
+            part.text_changed(now);
         }
-        text_so_far.clone_into(&mut part.live_text);
-        part.oldest_unsaved_at.get_or_insert(now);
-        if part.in_flight {
-            part.changed_during_flight.get_or_insert(now);
+        if was_unsaved != part.oldest_unsaved_at.is_some() {
+            drop(parts);
+            self.parts_changed.notify_one();
         }
+    }
+
+    /// Returns false if the live publisher needs to supply a fresh full prefix.
+    pub(crate) fn append_text(
+        &self,
+        key: DraftPartKey,
+        history: &SessionLogHistoryId,
+        attempt: u32,
+        from_byte: usize,
+        delta: &str,
+    ) -> bool {
+        if delta.is_empty() {
+            return true;
+        }
+        let now = self.writer.clock().monotonic_now();
+        let mut parts = self.lock();
+        let part = if from_byte == 0 {
+            let part = parts
+                .entry(key)
+                .or_insert_with(|| PartJournal::new(attempt, history.clone()));
+            if &part.history != history || attempt > part.attempt {
+                *part = PartJournal::new(attempt, history.clone());
+            }
+            part
+        } else if let Some(part) = parts.get_mut(&key) {
+            part
+        } else {
+            return false;
+        };
+        if &part.history != history || part.attempt != attempt || part.live_text.len() != from_byte
+        {
+            return false;
+        }
+        let was_unsaved = part.oldest_unsaved_at.is_some();
+        part.live_text.push_str(delta);
+        part.text_changed(now);
+        if was_unsaved != part.oldest_unsaved_at.is_some() {
+            drop(parts);
+            self.parts_changed.notify_one();
+        }
+        true
     }
 
     /// The item finished or was interrupted: its finish save deletes its rows, so its parts
     /// are no longer saved.
     pub fn forget_item(&self, session_key: &SessionLogKey, item_id: &ItemId) {
-        self.lock()
-            .retain(|key, _| !(&key.session_key == session_key && &key.item_id == item_id));
+        self.forget_parts(|key| &key.session_key == session_key && &key.item_id == item_id);
+    }
+
+    /// A replaced history leaves no buffered text for this session, even if item ids recur.
+    pub fn forget_session(&self, session_key: &SessionLogKey) {
+        self.forget_parts(|key| &key.session_key == session_key);
+    }
+
+    fn forget_parts(&self, matches: impl Fn(&DraftPartKey) -> bool) {
+        let mut removed_unsaved = false;
+        self.lock().retain(|key, part| {
+            let remove = matches(key);
+            removed_unsaved |= remove && part.oldest_unsaved_at.is_some();
+            !remove
+        });
+        if removed_unsaved {
+            self.parts_changed.notify_one();
+        }
     }
 
     /// Saves every changed part as one row, all in the same forced group, and waits for the
     /// answers.
     pub async fn save_due(&self) -> DraftTickReport {
-        self.read_back_unknown_journals().await;
-        let rows = self.submit_changed_parts();
         let mut report = DraftTickReport::default();
+        self.read_back_unknown_journals(&mut report).await;
+        let rows = self.submit_changed_parts();
         for row in rows {
             let answer = row
                 .answer
@@ -226,35 +299,85 @@ impl DraftJournalWriter {
         report
     }
 
-    /// Saves due text every [`DRAFT_SAVE_TICK`] of the injected clock until shutdown.
+    fn has_unsaved_text(&self) -> bool {
+        self.lock()
+            .values()
+            .any(|part| part.oldest_unsaved_at.is_some())
+    }
+
+    /// Wait for the first change, then save once per window until caught up.
     pub async fn run(self: Arc<Self>, shutdown: CancellationToken) {
+        let mut retry = RetryDelay::default();
+        let mut window = DRAFT_SAVE_TICK;
         loop {
             tokio::select! {
                 biased;
                 () = shutdown.cancelled() => return,
-                () = self.writer.clock().sleep_for(DRAFT_SAVE_TICK) => {}
+                () = self.wait_for_save_window(window) => {}
             }
-            let _report = self.save_due().await;
+            let report = self.save_due().await;
+            // Any confirmed write shows the disk is accepting rows again. A
+            // refusal concerns the part's state and says nothing about the disk.
+            if !report.saved.is_empty() {
+                retry = RetryDelay::default();
+                window = DRAFT_SAVE_TICK;
+            } else if !report.not_saved.is_empty() {
+                window = retry.next_pause().max(DRAFT_SAVE_TICK);
+            }
+        }
+    }
+
+    // A notification can outlive the change that sent it. Recheck the parts before
+    // arming the clock and when a finish or history replacement can cancel the wait.
+    async fn wait_for_save_window(&self, delay: Duration) {
+        loop {
+            while !self.has_unsaved_text() {
+                self.parts_changed.notified().await;
+            }
+            // Further changes share this deadline, even across sessions.
+            let mut window = self.writer.clock().sleep_for(delay);
+            loop {
+                tokio::select! {
+                    biased;
+                    () = &mut window => return,
+                    () = self.parts_changed.notified() => {
+                        if !self.has_unsaved_text() {
+                            break;
+                        }
+                    }
+                }
+            }
         }
     }
 
     /// Reads back each journal whose last save was not confirmed.
-    async fn read_back_unknown_journals(&self) {
-        let unknown: Vec<(DraftPartKey, u32)> = self
+    async fn read_back_unknown_journals(&self, report: &mut DraftTickReport) {
+        let unknown: Vec<_> = self
             .lock()
             .iter()
             .filter(|(_, part)| part.journal == JournalState::Unknown && !part.in_flight)
-            .map(|(key, part)| (key.clone(), part.attempt))
+            .map(|(key, part)| (key.clone(), part.history.clone(), part.attempt))
             .collect();
-        for (key, attempt) in unknown {
-            let Ok(texts) = self
+        for (key, history, attempt) in unknown {
+            let result = self
                 .writer
                 .draft_texts(&key.session_key, &key.item_id)
-                .await
-            else {
+                .await;
+            let mut parts = self.lock();
+            let Some(part) = parts.get_mut(&key) else {
                 continue;
             };
-            let journal = texts
+            if part.history != history
+                || part.attempt != attempt
+                || part.journal != JournalState::Unknown
+            {
+                continue;
+            }
+            let Ok(texts) = result else {
+                report.not_saved.push(key);
+                continue;
+            };
+            part.journal = texts
                 .into_iter()
                 .find(|draft| draft.part == key.part && draft.attempt == attempt)
                 .map_or(
@@ -272,12 +395,6 @@ impl DraftJournalWriter {
                         },
                     },
                 );
-            if let Some(part) = self.lock().get_mut(&key)
-                && part.attempt == attempt
-                && part.journal == JournalState::Unknown
-            {
-                part.journal = journal;
-            }
         }
     }
 

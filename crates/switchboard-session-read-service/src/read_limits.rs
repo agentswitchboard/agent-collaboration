@@ -1,15 +1,22 @@
 //! The read service's bounds. Every one is a number the composition root may set; the
 //! defaults are the design's figures where it names one.
 
-use std::time::Duration;
+use std::{num::NonZeroU32, time::Duration};
+
+const DEFAULT_PAGE_ITEMS: NonZeroU32 = NonZeroU32::MIN.saturating_add(64 - 1);
+const DEFAULT_PAGE_BYTES: NonZeroU32 = NonZeroU32::MIN.saturating_add(512 * 1024 - 1);
 
 /// The bounds one read service holds every reader to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReadLimits {
     /// Pins one connection may hold at once; the next is refused (A17: 8).
     pub pins_per_connection: usize,
-    /// Pins the whole Router may hold at once, across connections (A17).
+    /// Pins the whole Router may hold at once, across connections (A23: 64).
     pub pins_total: usize,
+    /// The most items one page may return (A15: 64).
+    pub page_item_cap: NonZeroU32,
+    /// The most encoded bytes one page reply may carry (A15: 512 KiB).
+    pub page_byte_cap: NonZeroU32,
     /// How long a pin lasts from when it was taken: five minutes (A16). Using it never
     /// extends it.
     pub pin_lifetime: Duration,
@@ -35,7 +42,9 @@ impl Default for ReadLimits {
     fn default() -> Self {
         Self {
             pins_per_connection: 8,
-            pins_total: 512,
+            pins_total: 64,
+            page_item_cap: DEFAULT_PAGE_ITEMS,
+            page_byte_cap: DEFAULT_PAGE_BYTES,
             pin_lifetime: Duration::from_secs(300),
             search_hit_cap: 2_000,
             search_page_hits: 50,
@@ -48,3 +57,7 @@ impl Default for ReadLimits {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "read_limits_test.rs"]
+mod tests;

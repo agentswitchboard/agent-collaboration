@@ -39,7 +39,7 @@ pub use router_user_message::{PlacedRouterUserMessage, RouterUserMessage};
 mod typed_items;
 use typed_items::TypedItemView;
 pub use typed_items::{
-    ITEM_LIMIT_BYTES, TypedItemChange, TypedItemsAttachment, TypedItemsSnapshot,
+    ITEM_LIMIT_BYTES, TypedItemChange, TypedItemsAttachment, TypedItemsSnapshot, item_within_limit,
 };
 
 pub struct ProviderSessionEventHub {

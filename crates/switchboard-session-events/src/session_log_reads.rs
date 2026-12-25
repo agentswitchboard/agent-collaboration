@@ -3,8 +3,8 @@
 //! connection, between forced saves.
 
 use switchboard_session_log::{
-    HistoryStanding, ItemAsOf, PlaceWindow, SearchHit, SearchReadScope, SessionLogHead,
-    SessionLogHistoryId, SessionLogKey, StoredSessionLogEvent,
+    CapturedPosition, HistoryStanding, ItemAsOf, ItemCut, PlaceWindow, SearchHit, SearchReadScope,
+    SessionLogHead, SessionLogHistoryId, SessionLogKey, StoredSessionLogEvent,
 };
 
 use super::{SessionLogDurableCut, SessionLogReadError, SessionLogWriter};
@@ -75,11 +75,30 @@ impl SessionLogWriter {
             .await?)
     }
 
-    /// The items of `history_id` as of saved event `as_of`, inside `window`.
+    /// Every save holds this lock through commit, so the event number, last item place
+    /// and waiting queue describe the same moment.
+    pub async fn capture_position(
+        &self,
+        session: &SessionLogKey,
+    ) -> Result<Option<CapturedPosition>, SessionLogReadError> {
+        self.check_ready()?;
+        let capture = self.store.lock().await.capture_position(session).await;
+        capture.map_err(|error| {
+            tracing::warn!(
+                session_key = session.as_str(),
+                detail = error.safe_log_detail(),
+                reason = ?error.trouble(),
+                "session log capture failed"
+            );
+            SessionLogReadError::from(error)
+        })
+    }
+
+    /// The items of `history_id` at `cut`, inside `window`.
     pub async fn items_as_of(
         &self,
         history_id: &SessionLogHistoryId,
-        as_of: u64,
+        cut: ItemCut,
         window: PlaceWindow,
     ) -> Result<Vec<ItemAsOf>, SessionLogReadError> {
         self.check_ready()?;
@@ -87,7 +106,7 @@ impl SessionLogWriter {
             .store
             .lock()
             .await
-            .items_as_of(history_id, as_of, window)
+            .items_as_of(history_id, cut, window)
             .await?)
     }
 

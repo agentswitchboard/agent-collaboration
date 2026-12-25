@@ -376,3 +376,201 @@ async fn replacing_the_history_tells_joined_readers_to_start_again() {
         }
     );
 }
+
+#[tokio::test]
+async fn held_text_reaches_the_journal_only_after_open_and_stops_at_close() {
+    let rig = rig().await;
+    let drafts = rig
+        .writer
+        .attach_draft_journal(crate::DraftLayoutRollout::ReplaceOnly);
+    for (id, interrupted) in [("finished", false), ("interrupted", true)] {
+        let (item_id, _) = part_of(id);
+        rig.begin(id, 3).expect("held part");
+        rig.writer
+            .append_live_text(&rig.session, rig.addition(id, 3, 0, "held"))
+            .expect("held");
+        assert_eq!(drafts.save_due().await, crate::DraftTickReport::default());
+
+        rig.save(SessionLogEventPayload::ItemOpened {
+            item: reply(id, 1, ""),
+        })
+        .await;
+        assert_eq!(drafts.save_due().await.saved.len(), 1);
+        let saved = rig
+            .writer
+            .draft_texts(&rig.session, &item_id)
+            .await
+            .expect("journal");
+        assert_eq!(saved.len(), 1);
+        assert_eq!((saved[0].attempt, saved[0].text.as_str()), (3, "held"));
+        rig.writer
+            .append_live_text(&rig.session, rig.addition(id, 3, 4, " pending"))
+            .expect("dirty");
+        let item = reply(id, 1, "final");
+        rig.save(if interrupted {
+            SessionLogEventPayload::ItemInterrupted { item }
+        } else {
+            SessionLogEventPayload::ItemFinished { item }
+        })
+        .await;
+        assert_eq!(
+            drafts.save_due().await,
+            crate::DraftTickReport::default(),
+            "no stale save or refusal"
+        );
+        assert!(
+            rig.writer
+                .draft_texts(&rig.session, &item_id)
+                .await
+                .expect("clean")
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_replaced_history_forgets_pending_text_before_the_next_tick() {
+    let rig = rig().await;
+    let drafts = rig
+        .writer
+        .attach_draft_journal(crate::DraftLayoutRollout::ReplaceOnly);
+    rig.save(SessionLogEventPayload::ItemOpened {
+        item: reply("reply", 1, ""),
+    })
+    .await;
+    rig.begin("reply", 1).expect("part");
+    rig.writer
+        .append_live_text(&rig.session, rig.addition("reply", 1, 0, "old"))
+        .expect("dirty");
+    rig.writer
+        .replace_history(&rig.session, false)
+        .await
+        .expect("replace");
+    rig.save(SessionLogEventPayload::ItemOpened {
+        item: reply("reply", 1, ""),
+    })
+    .await;
+    assert_eq!(
+        drafts.save_due().await,
+        crate::DraftTickReport::default(),
+        "not even a stale attempt"
+    );
+    let (item_id, _) = part_of("reply");
+    assert!(
+        rig.writer
+            .draft_texts(&rig.session, &item_id)
+            .await
+            .expect("new history")
+            .is_empty()
+    );
+    rig.begin("reply", 1).expect("fresh part");
+    rig.writer
+        .append_live_text(&rig.session, rig.addition("reply", 1, 0, "new"))
+        .expect("new");
+    assert_eq!(drafts.save_due().await.saved.len(), 1);
+    assert_eq!(
+        rig.writer
+            .draft_texts(&rig.session, &item_id)
+            .await
+            .expect("saved")[0]
+            .text,
+        "new"
+    );
+}
+
+#[tokio::test]
+async fn the_attached_journal_is_shared_but_does_not_keep_the_writer_alive_after_shutdown() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (writer, task) = SessionLogWriter::open(
+        &folder.path().join("log.sqlite"),
+        Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        crate::RecordingBudget::default(),
+    )
+    .await
+    .expect("writer");
+    writer.run_startup_recovery().await.expect("repair");
+    let stop = CancellationToken::new();
+    let running = tokio::spawn(task.run(stop.clone()));
+    let drafts = writer.attach_draft_journal(crate::DraftLayoutRollout::ReplaceOnly);
+    assert!(Arc::ptr_eq(
+        &drafts,
+        &writer.attach_draft_journal(crate::DraftLayoutRollout::ReplaceThenAppend)
+    ));
+    let old = Arc::downgrade(&drafts);
+    drop(drafts);
+    assert!(old.upgrade().is_none());
+    let fresh = writer.attach_draft_journal(crate::DraftLayoutRollout::ReplaceThenAppend);
+    assert!(!old.ptr_eq(&Arc::downgrade(&fresh)));
+    drop(fresh);
+    stop.cancel();
+    running.await.expect("stopped");
+    assert_eq!(Arc::strong_count(&writer), 1);
+    assert_eq!(Arc::strong_count(&writer.store), 1);
+    let released = Arc::downgrade(&writer);
+    writer.close_when_last().await.expect("SQLite close");
+    assert!(released.upgrade().is_none());
+}
+
+#[tokio::test]
+async fn only_the_first_chunk_carries_the_whole_prefix_to_the_journal() {
+    let rig = rig().await;
+    rig.save(SessionLogEventPayload::ItemOpened {
+        item: reply("reply", 1, ""),
+    })
+    .await;
+    rig.begin("reply", 1).expect("part");
+    let mut actions = Vec::new();
+    let mut drafts = super::DraftChanges {
+        session: &rig.session,
+        actions: &mut actions,
+        current_gen: Some(1),
+    };
+    let mut sessions = rig.writer.live.sessions();
+    let live = sessions.get_mut(&rig.session).expect("live");
+    for offset in 0..128 {
+        live.append_text(rig.addition("reply", 1, offset, "x"), &mut drafts)
+            .expect("append");
+    }
+    drop(sessions);
+    let changes = actions;
+    assert_eq!(changes.len(), 128);
+    let full_notes = changes
+        .iter()
+        .filter(|action| matches!(action, super::DraftSyncAction::Note { .. }))
+        .count();
+    assert_eq!(full_notes, 1, "a growing prefix per chunk is quadratic");
+    for (offset, action) in changes.iter().enumerate().skip(1) {
+        assert!(
+            matches!(action,super::DraftSyncAction::Append{from_byte,delta,..} if *from_byte==offset && delta=="x")
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_next_append_restores_a_forgotten_journal_part_before_the_next_save() {
+    let rig = rig().await;
+    rig.save(SessionLogEventPayload::ItemOpened {
+        item: reply("reply", 1, ""),
+    })
+    .await;
+    let drafts = rig
+        .writer
+        .attach_draft_journal(crate::DraftLayoutRollout::ReplaceThenAppend);
+    let (id, _) = part_of("reply");
+    rig.begin("reply", 1).expect("part");
+    rig.writer
+        .append_live_text(&rig.session, rig.addition("reply", 1, 0, "prefix"))
+        .expect("first chunk");
+    drafts.forget_item(&rig.session, &id);
+    rig.writer
+        .append_live_text(&rig.session, rig.addition("reply", 1, 6, " suffix"))
+        .expect("next chunk");
+    assert_eq!(drafts.save_due().await.saved.len(), 1);
+    let saved = rig
+        .writer
+        .draft_texts(&rig.session, &id)
+        .await
+        .expect("journal");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].text, "prefix suffix");
+}
