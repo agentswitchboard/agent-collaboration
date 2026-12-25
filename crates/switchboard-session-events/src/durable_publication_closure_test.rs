@@ -56,6 +56,7 @@ pub(super) struct ClosureFixture {
     pub(super) key: SessionLogKey,
     pub(super) incarnation: uuid::Uuid,
     pub(super) group_begun_count: Arc<AtomicUsize>,
+    inbox_task: tokio::task::JoinHandle<()>,
     gate: Arc<Mutex<Option<FaultGate>>>,
     stop: CancellationToken,
     writer_thread: Option<std::thread::JoinHandle<()>>,
@@ -131,7 +132,7 @@ impl ClosureFixture {
             hub.owner_inbox(session.clone(), NonZeroUsize::new(16).expect("cap"));
         let incarnation = fixed_v7(seed + 2);
         inbox.install_incarnation(None, incarnation).expect("owner");
-        tokio::spawn(inbox_task.expect("inbox").run(stop.clone()));
+        let inbox_task = tokio::spawn(inbox_task.expect("inbox").run(stop.clone()));
         let key = session_log_key(&session);
         let publisher = DurablePublisher::for_hub_session(&hub, &session, inbox.clone());
         Self {
@@ -146,6 +147,7 @@ impl ClosureFixture {
             key,
             incarnation,
             group_begun_count,
+            inbox_task,
             gate,
             stop,
             writer_thread,
@@ -230,6 +232,157 @@ pub(super) async fn wait_gate(rx: std::sync::mpsc::Receiver<()>) {
         .await
         .expect("gate task")
         .expect("gate entered");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn same_queue_reopened_inbox_keeps_the_waiting_answer_on_its_original_turn() {
+    let mut fixture = ClosureFixture::new(310).await;
+    fixture.rebase_and_start("turn-1").await;
+    let history = fixture
+        .hub
+        .hold_history_for_test(fixture.session.clone())
+        .await;
+    // Hold the old save just before its history lock. An independent rebase
+    // could otherwise happen to queue second on the mutex and hide the bug.
+    let lookup = fixture.scope_lookup.hold_lookup().await;
+    let message = named(ItemFamily::AgentMessage, "last-answer");
+    let save = fixture.publisher.publish_commit(
+        fixture.stamp(3),
+        vec![
+            drafted(&message, reply("before replacement")),
+            completed(&message),
+        ],
+        0,
+    );
+    assert_eq!(fixture.publisher.saves().status().unsaved, 1);
+    fixture.inbox_task.abort();
+    assert!((&mut fixture.inbox_task).await.unwrap_err().is_cancelled());
+    assert_eq!(
+        fixture.inbox.applied_state(fixture.incarnation),
+        InboxAppliedState::Closed
+    );
+
+    let (inbox, worker) = fixture
+        .hub
+        .owner_inbox(fixture.session.clone(), NonZeroUsize::MIN);
+    let incarnation = fixed_v7(313);
+    inbox.install_incarnation(None, incarnation).unwrap();
+    tokio::spawn(
+        worker
+            .expect("replacement worker")
+            .run(fixture.stop.clone()),
+    );
+    let next = DurablePublisher::for_hub_session(&fixture.hub, &fixture.session, inbox.clone());
+    let stamp = |sequence| HubPublicationStamp {
+        incarnation,
+        sequence,
+    };
+    let rebase = next.publish_rebase(stamp(1), baseline());
+    assert_eq!(next.saves().status().unsaved, 1);
+    assert_eq!(fixture.read_events().await.len(), 1);
+    drop(lookup);
+    drop(history);
+
+    let (old, rebased) = super::within_steps("reopen behind the answer", async {
+        tokio::join!(save, rebase)
+    })
+    .await;
+    assert_eq!(old, DurablePublicationOutcome::NotShown);
+    assert_eq!(rebased, DurablePublicationOutcome::Shown);
+    let events = fixture.read_events().await;
+    let [start, answer] = events.as_slice() else {
+        panic!("expected the old turn and its answer: {events:?}");
+    };
+    let SessionLogEventPayload::TurnStarted { turn_id } = &start.record.payload else {
+        panic!("missing turn start");
+    };
+    assert_eq!(turn_id.as_str(), "turn-1");
+    let SessionLogEventPayload::ItemFinished { item } = &answer.record.payload else {
+        panic!("missing finished answer");
+    };
+    assert!(matches!(&item.body, ItemBody::Assistant {
+        body: AssistantBody::Message { text }, ..
+    } if text.text() == "before replacement"));
+    assert_eq!(
+        item.turn.as_ref(),
+        Some(turn_id),
+        "the successor cleared the waiting answer's turn"
+    );
+    assert!(matches!(
+        inbox.applied_state(incarnation),
+        InboxAppliedState::Live {
+            last_applied_stamp: Some(1),
+            durable_coverage: Some(2),
+            ..
+        }
+    ));
+    assert_eq!(
+        next.publish_commit(stamp(2), vec![finished("turn-1")], 0)
+            .await,
+        DurablePublicationOutcome::Shown
+    );
+    let complete = fixture.read_events().await;
+    assert_eq!(complete.len(), 3);
+    assert_eq!(&complete[..2], events.as_slice());
+    assert!(
+        matches!(&complete[2].record.payload, SessionLogEventPayload::TurnEnded {
+        turn_id: ended, outcome: TurnEndOutcome::Ended
+    } if ended == turn_id)
+    );
+    assert_eq!(next.saves().status(), Default::default());
+    assert_eq!(fixture.publisher.saves().status(), Default::default());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn same_queue_first_inboxes_of_distinct_sessions_save_independently() {
+    let fixture = ClosureFixture::new(320).await;
+    fixture.rebase_and_start("turn-1").await;
+    let history = fixture
+        .hub
+        .hold_history_for_test(fixture.session.clone())
+        .await;
+    let blocked = fixture
+        .publisher
+        .publish_commit(fixture.stamp(3), vec![finished("turn-1")], 0);
+
+    let mut other = fixture.session.clone();
+    other.session_id = fixed_v7(323).to_string().try_into().unwrap();
+    let (inbox, worker) = fixture.hub.owner_inbox(other.clone(), NonZeroUsize::MIN);
+    let incarnation = fixed_v7(324);
+    inbox.install_incarnation(None, incarnation).unwrap();
+    tokio::spawn(
+        worker
+            .expect("other session worker")
+            .run(fixture.stop.clone()),
+    );
+    let publisher = DurablePublisher::for_hub_session(&fixture.hub, &other, inbox);
+    let stamp = |sequence| HubPublicationStamp {
+        incarnation,
+        sequence,
+    };
+    super::within_steps("another session saves while history stays held", async {
+        assert_eq!(
+            publisher.publish_rebase(stamp(1), baseline()).await,
+            DurablePublicationOutcome::Shown
+        );
+        assert_eq!(
+            publisher
+                .publish_commit(stamp(2), vec![started("other-turn")], 0)
+                .await,
+            DurablePublicationOutcome::Shown
+        );
+    })
+    .await;
+    assert_eq!(
+        saved_payload_kinds(&fixture.writer, publisher.session_key()).await,
+        ["turnStarted"]
+    );
+    assert_eq!(publisher.saves().status(), Default::default());
+    assert_eq!(fixture.publisher.saves().status().unsaved, 1);
+    assert_eq!(fixture.read_events().await.len(), 1);
+    drop(history);
+    assert_eq!(blocked.await, DurablePublicationOutcome::Shown);
+    assert_eq!(fixture.publisher.saves().status(), Default::default());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

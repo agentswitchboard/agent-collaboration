@@ -154,15 +154,17 @@ pub struct HubSessionInbox {
     inner: Arc<InboxInner>,
 }
 
+// Type erasure keeps the hub independent of durable_publication (F5).
+type StageQueueSlot = Arc<Mutex<Option<Arc<dyn std::any::Any + Send + Sync>>>>;
+
 struct InboxInner {
     saves: Arc<crate::SessionSaves>,
     state: Mutex<InboxState>,
     ready: Notify,
     capacity: usize,
     capacity_returned: watch::Sender<()>,
-    /// Per-session staging queue slot shared across owner replacements without introducing a
-    /// `provider_session_event_hub -> durable_publication` module cycle (F5).
-    stage_queue: Mutex<Option<Arc<dyn std::any::Any + Send + Sync>>>,
+    /// Saves and rebases keep one order across owner and inbox replacements for this session.
+    stage_queue: StageQueueSlot,
     #[cfg(test)]
     apply_gate: Mutex<Option<(oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     #[cfg(test)]
@@ -220,6 +222,10 @@ impl ProviderSessionEventHub {
         match inboxes.entry(session.clone()) {
             Entry::Occupied(entry) => (entry.get().clone(), None),
             Entry::Vacant(entry) => {
+                let stage_queue = previous
+                    .as_ref()
+                    .map(|inbox| Arc::clone(&inbox.inner.stage_queue))
+                    .unwrap_or_default();
                 let inbox = HubSessionInbox {
                     inner: Arc::new(InboxInner {
                         saves: previous.map(|inbox| inbox.saves()).unwrap_or_else(|| {
@@ -232,7 +238,7 @@ impl ProviderSessionEventHub {
                         ready: Notify::new(),
                         capacity: capacity.get(),
                         capacity_returned: watch::channel(()).0,
-                        stage_queue: Mutex::default(),
+                        stage_queue,
                         #[cfg(test)]
                         apply_gate: Mutex::default(),
                         #[cfg(test)]
