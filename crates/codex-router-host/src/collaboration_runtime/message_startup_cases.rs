@@ -342,6 +342,7 @@ async fn shipping_host_refuses_wake_for_unknown_legacy_provisional_and_ended_cal
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             antigravity_account_id: None,
             target: session.clone(),
             working_directory: root

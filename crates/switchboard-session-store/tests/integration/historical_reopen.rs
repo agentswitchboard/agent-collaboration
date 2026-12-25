@@ -66,6 +66,7 @@ fn expected_sessions() -> TestResult<[ProviderSessionRecord; 2]> {
     };
     Ok([
         ProviderSessionRecord {
+            account_profile_id: None,
             antigravity_account_id: None,
             target: session_ref("claude-local", "saved-with-setup")?,
             working_directory: "/v5-historical/project-a".to_owned().try_into()?,
@@ -85,6 +86,7 @@ fn expected_sessions() -> TestResult<[ProviderSessionRecord; 2]> {
             },
         },
         ProviderSessionRecord {
+            account_profile_id: None,
             antigravity_account_id: None,
             target: session_ref("claude-local", "saved-without-setup")?,
             working_directory: "/v5-historical/project-b".to_owned().try_into()?,

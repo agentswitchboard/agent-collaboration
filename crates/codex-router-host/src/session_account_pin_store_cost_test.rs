@@ -69,6 +69,7 @@ struct Seeded {
 fn record(target: ProviderRef) -> ProviderSessionRecord {
     let human = ProviderIdentity::try_human("fixture".into()).unwrap();
     ProviderSessionRecord {
+        account_profile_id: None,
         target,
         antigravity_account_id: None,
         working_directory: "/fixture".to_owned().try_into().unwrap(),

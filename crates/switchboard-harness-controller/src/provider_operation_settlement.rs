@@ -164,6 +164,7 @@ test_visible! {
         updated_at_ms: i64,
     ) -> ProviderSessionRecord {
         ProviderSessionRecord {
+            account_profile_id: None,
             antigravity_account_id,
             target,
             working_directory,

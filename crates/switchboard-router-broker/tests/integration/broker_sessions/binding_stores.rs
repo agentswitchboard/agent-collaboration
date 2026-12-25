@@ -56,6 +56,7 @@ impl BindingStores {
         .unwrap();
         let owner = ProviderIdentity::try_human("fixture-owner".to_owned()).unwrap();
         let record = ProviderSessionRecord {
+            account_profile_id: None,
             target: target.clone(),
             working_directory: "/fixture/project".to_owned().try_into().unwrap(),
             requested_policy: ProviderRequestedPolicy {

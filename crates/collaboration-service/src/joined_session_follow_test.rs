@@ -37,6 +37,7 @@ async fn record(store: &tokio::sync::Mutex<ProviderOperationStore>, session: &Se
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             antigravity_account_id: None,
             target: to_stored_session(session).expect("stored session"),
             working_directory: ProviderWorkingDirectory::try_from("/tmp/follow".to_owned())

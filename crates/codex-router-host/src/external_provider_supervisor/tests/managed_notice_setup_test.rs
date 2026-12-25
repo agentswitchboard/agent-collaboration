@@ -24,6 +24,7 @@ async fn managed_notice_fixture(
         .await
         .unwrap();
     let record = ProviderSessionRecord {
+        account_profile_id: None,
         antigravity_account_id: None,
         target: target.clone(),
         working_directory: ProviderWorkingDirectory::try_from(root.path().display().to_string())

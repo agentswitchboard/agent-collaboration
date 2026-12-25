@@ -22,6 +22,7 @@ use workspace_ids::{PersonId, SessionRef};
 
 /// What every worker of the endpoint shares: the launch before any account
 /// configuration, and the endpoint's MCP servers, event hub and clock.
+#[derive(Clone)]
 pub(crate) struct ClaudeWorkerTemplate {
     pub(crate) launch: crate::ExternalProviderLaunch,
     pub(crate) servers: Vec<acp_client_runtime::McpHttpServer>,
@@ -29,6 +30,33 @@ pub(crate) struct ClaudeWorkerTemplate {
     pub(crate) hub_endpoint: message_board::SessionEndpointRef,
     pub(crate) clock: Arc<dyn router_clock::RuntimeClock>,
     pub(crate) endpoint_id: String,
+}
+
+impl ClaudeWorkerTemplate {
+    async fn initialize(
+        &self,
+        launch: crate::ExternalProviderLaunch,
+    ) -> Result<ExternalProviderRuntime, String> {
+        let clock = self.clock.clone();
+        let prepared =
+            acp_provider_adapters::prepare_claude_launch(launch, |budget| clock.sleep_for(budget))
+                .await;
+        let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
+            prepared.launch,
+            built_in_provider_profile(ProviderKind::ClaudeCode).model_picker,
+            self.servers.clone(),
+            self.hub.clone(),
+            self.hub_endpoint.clone(),
+            Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
+                prepared.skill_source,
+            )),
+            self.clock.clone(),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        runtime.set_endpoint_id(self.endpoint_id.clone()).await;
+        Ok(runtime)
+    }
 }
 
 struct ClaudeManagedWorkers {
@@ -62,32 +90,13 @@ impl ClaudeManagedWorkers {
             self.fail_start(&spec);
             return Err(error.into());
         }
-        let clock = self.template.clock.clone();
-        let prepared =
-            acp_provider_adapters::prepare_claude_launch(launch, |budget| clock.sleep_for(budget))
-                .await;
-        let runtime = match ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
-            prepared.launch,
-            built_in_provider_profile(ProviderKind::ClaudeCode).model_picker,
-            self.template.servers.clone(),
-            self.template.hub.clone(),
-            self.template.hub_endpoint.clone(),
-            Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-                prepared.skill_source,
-            )),
-            self.template.clock.clone(),
-        )
-        .await
-        {
+        let runtime = match self.template.initialize(launch).await {
             Ok(runtime) => runtime,
             Err(error) => {
                 self.fail_start(&spec);
                 return Err(refused(error));
             }
         };
-        runtime
-            .set_endpoint_id(self.template.endpoint_id.clone())
-            .await;
         if let Err(error) = self.accounts.confirm_claude_startup_door_ready(&spec) {
             self.fail_start(&spec);
             let _stopped =
@@ -184,6 +193,7 @@ pub(crate) fn managed_claude_endpoint(
     owner: PersonId,
     spec: &ClaudeLaunchSpec,
     template: ClaudeWorkerTemplate,
+    older_launch: Result<crate::ExternalProviderLaunch, String>,
 ) -> (Option<ClaudeUsageFeed>, ClaudeManagedBoot) {
     let usage = ClaudeUsageFeed::install(
         accounts,
@@ -191,12 +201,36 @@ pub(crate) fn managed_claude_endpoint(
         &template.hub,
         template.endpoint_id.clone(),
     );
+    let older = older_launch.map(|launch| {
+        Arc::new(ClaudeWorkerTemplate {
+            launch,
+            ..template.clone()
+        })
+    });
     let workers = Arc::new(ClaudeManagedWorkers {
         accounts: accounts.clone(),
         owner,
         template,
     });
     let boot = ClaudeManagedBoot {
+        clock: workers.template.clock.clone(),
+        older: older.map(|template| {
+            let start = Arc::new(
+                move |identity| -> futures_util::future::BoxFuture<
+                    'static,
+                    Result<ExternalProviderBinding, String>,
+                > {
+                    let template = template.clone();
+                    Box::pin(async move {
+                        Ok(template
+                            .initialize(template.launch.clone())
+                            .await?
+                            .into_binding(identity))
+                    })
+                },
+            );
+            start as _
+        }),
         accounts: workers.clone(),
         fences: accounts.claude.fences(),
         plugins: crate::claude_workspace_plugins::ClaudeWorkspacePlugins {

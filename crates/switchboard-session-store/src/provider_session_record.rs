@@ -138,8 +138,8 @@ impl ProviderOperationStore {
             "INSERT INTO provider_session_records (
                 target_service_id,target_endpoint_id,target_session_id,
                 working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                requested_mode,work_roots_json,scratch_folder,antigravity_account_id
-            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?
+                requested_mode,work_roots_json,scratch_folder,antigravity_account_id,account_profile_id
+            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?
             WHERE NOT EXISTS (
                 SELECT 1 FROM provider_session_records
                 WHERE target_session_id=? AND registration_phase IS NOT NULL
@@ -168,6 +168,7 @@ impl ProviderOperationStore {
             resume.work_roots_json,
             resume.scratch_folder,
             record.antigravity_account_id.map(|id|id.to_string()),
+            record.account_profile_id.map(String::from),
             target_session_id,
             target_service_id,
             target_endpoint_id,
@@ -199,8 +200,8 @@ impl ProviderOperationStore {
             "INSERT INTO provider_session_records (
                 target_service_id,target_endpoint_id,target_session_id,
                 working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                requested_mode,work_roots_json,scratch_folder,antigravity_account_id
-            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?
+                requested_mode,work_roots_json,scratch_folder,antigravity_account_id,account_profile_id
+            ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?
             WHERE NOT EXISTS (
                 SELECT 1 FROM provider_session_records
                 WHERE target_session_id=? AND registration_phase IS NOT NULL
@@ -227,6 +228,7 @@ impl ProviderOperationStore {
             resume.work_roots_json,
             resume.scratch_folder,
             record.antigravity_account_id.map(|id|id.to_string()),
+            record.account_profile_id.map(String::from),
             target_session_id,
         )
         .execute_as_transaction(self)
@@ -278,7 +280,7 @@ impl ProviderOperationStore {
         let target_session_id = String::from(target.session_id.clone());
         let row = sqlx::query!(
             "SELECT working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
-                    requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
+                    requested_mode,work_roots_json,scratch_folder,antigravity_account_id,account_profile_id,
                     registration_phase,registration_attachment_json,registration_launch_json,
                     central_session_id,central_settlement_json
              FROM provider_session_records
@@ -311,6 +313,7 @@ impl ProviderOperationStore {
             let approver = serde_json::from_str(&row.approver_json)
                 .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
             let record = ProviderSessionRecord {
+                account_profile_id: decode_profile(row.account_profile_id)?,
                 antigravity_account_id: decode_pin(row.antigravity_account_id)?,
                 target: target.clone(),
                 working_directory,
@@ -342,7 +345,7 @@ impl ProviderOperationStore {
         let rows = sqlx::query!(
             "SELECT target_session_id,working_directory,requested_policy_json,
                     created_by_json,approver_json,updated_at_ms,
-                    requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
+                    requested_mode,work_roots_json,scratch_folder,antigravity_account_id,account_profile_id,
                     registration_phase,registration_attachment_json,registration_launch_json,
                     central_session_id,central_settlement_json
              FROM provider_session_records
@@ -371,7 +374,12 @@ impl ProviderOperationStore {
             {
                 continue;
             }
+            let Ok(account_profile_id) = decode_profile(row.account_profile_id) else {
+                tracing::warn!(session = %String::from(target.session_id.clone()), "omitting session with an invalid account profile");
+                continue;
+            };
             let record = ProviderSessionRecord {
+                account_profile_id,
                 antigravity_account_id: decode_pin(row.antigravity_account_id)?,
                 target,
                 working_directory: ProviderWorkingDirectory::try_from(row.working_directory)
@@ -400,6 +408,18 @@ impl ProviderOperationStore {
         }
         Ok(sessions)
     }
+}
+
+fn decode_profile(
+    value: Option<String>,
+) -> Result<
+    Option<switchboard_session_store_contracts::RecordedAccountProfileId>,
+    ProviderOperationStoreError,
+> {
+    value
+        .map(TryInto::try_into)
+        .transpose()
+        .map_err(|_| ProviderOperationStoreError::InvalidRecord)
 }
 
 fn encode_json(value: &impl Serialize) -> Result<String, ProviderOperationStoreError> {

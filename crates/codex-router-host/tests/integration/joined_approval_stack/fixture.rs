@@ -437,6 +437,7 @@ impl JoinedApprovalStack {
             .expect("prepare start");
         let launch_reg =
             prepared.with_record(move |session_target, updated_at_ms| ProviderSessionRecord {
+                account_profile_id: None,
                 antigravity_account_id: None,
                 target: session_target,
                 working_directory: "/fixture/del12".to_owned().try_into().unwrap(),

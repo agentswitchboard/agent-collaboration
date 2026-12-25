@@ -3,69 +3,102 @@ use super::{
     AccountLink, Arc, CancellationToken, HarnessAccountsRuntime, Kind, ProviderRegistrationState,
     ProviderSessionEventHub, SessionCommandListObserver, SessionPinStorePort, SessionRef, Weak, io,
 };
-use std::collections::VecDeque;
+use collaboration_protocol::SessionRef as Target;
+use std::{collections::BTreeMap, sync::atomic::Ordering};
+use switchboard_account_contracts::AccountProfileId;
+use switchboard_session_store_contracts::SavedSessionPath;
 use tokio::sync::mpsc;
 
 enum Update {
-    List(String, Vec<String>),
+    List(Target, Vec<String>),
+    RowsChanged,
     Settled(String),
 }
 struct Commands(mpsc::UnboundedSender<Update>);
 impl SessionCommandListObserver for Commands {
     fn commands_observed(&self, session: &message_board::SessionRef, names: &[String]) {
         if session.endpoint.endpoint_id.as_str() == Kind::Claude.canonical_endpoint_id() {
-            let _ = self.0.send(Update::List(
-                session.session_id.as_str().to_owned(),
-                names.to_vec(),
-            ));
+            let (Ok(service_id), Ok(endpoint_id), Ok(session_id)) = (
+                session.endpoint.service_id.as_str().to_owned().try_into(),
+                session.endpoint.endpoint_id.as_str().to_owned().try_into(),
+                session.session_id.as_str().to_owned().try_into(),
+            ) else {
+                return;
+            };
+            let target = Target {
+                endpoint: collaboration_protocol::EndpointRef {
+                    service_id,
+                    endpoint_id,
+                },
+                session_id,
+            };
+            let _ = self.0.send(Update::List(target, names.to_vec()));
         }
     }
 }
 
 #[derive(Default)]
-struct Unplaced(VecDeque<(String, Vec<String>)>);
+struct Unplaced(BTreeMap<String, (Target, Vec<String>)>);
 impl Unplaced {
-    fn take(&mut self, id: &str) -> Option<Vec<String>> {
-        let index = self.0.iter().position(|(session, _)| session == id)?;
-        self.0.remove(index).map(|(_, names)| names)
+    fn take(&mut self, id: &str) -> Option<(Target, Vec<String>)> {
+        self.0.remove(id)
     }
-    fn retain_latest(&mut self, id: String, names: Vec<String>) {
-        self.take(&id);
-        if self.0.len() >= 64 {
-            self.0.pop_front();
-        }
-        self.0.push_back((id, names));
+    fn retain_latest(&mut self, target: Target, names: Vec<String>) {
+        self.0
+            .insert(String::from(target.session_id.clone()), (target, names));
     }
 }
 
-async fn placement(
-    runtime: &HarnessAccountsRuntime,
-    id: &str,
-) -> Option<(
-    switchboard_account_contracts::AccountProfileId,
-    workspace_ids::WorkspaceId,
-)> {
+enum Placement {
+    Waiting,
+    Discard,
+    Placed(AccountProfileId, workspace_ids::WorkspaceId),
+}
+
+async fn placement(runtime: &HarnessAccountsRuntime, target: &Target) -> Placement {
     let pins = &runtime.pins;
-    let address = SessionRef {
-        machine_id: pins.machine.clone(),
-        session_id: id.parse().ok()?,
+    let mut store = pins.store.lock().await;
+    let profile = match store.saved_session_path(target).await {
+        Ok(Some(SavedSessionPath::Account(recorded))) => {
+            // As unavailable as a failed read, and never another account.
+            let Ok(profile) = AccountProfileId::from_uuid(recorded.as_uuid()) else {
+                return Placement::Waiting;
+            };
+            profile
+        }
+        Ok(Some(SavedSessionPath::BeforeAccounts)) => return Placement::Discard,
+        Ok(None) | Err(_) => return Placement::Waiting,
     };
-    let target = pins.target(&address).await.ok()?;
-    if String::from(target.endpoint.endpoint_id.clone()) != Kind::Claude.canonical_endpoint_id() {
-        return None;
+    match store.provider_registration_state(target).await {
+        Ok(Some(ProviderRegistrationState::Registered { attachment, .. }))
+            if attachment.machine_id == pins.machine =>
+        {
+            // A registration may be withheld from the current enrollment.
+            drop(store);
+            let Ok(session_id) = String::from(target.session_id.clone()).parse() else {
+                return Placement::Discard;
+            };
+            let address = SessionRef {
+                machine_id: pins.machine.clone(),
+                session_id,
+            };
+            if pins.target(&address).await.as_ref().ok() == Some(target)
+                && pins.pinned_profile(&address).await == Ok(Some(profile))
+            {
+                Placement::Placed(profile, attachment.workspace_id)
+            } else {
+                Placement::Discard
+            }
+        }
+        Ok(Some(ProviderRegistrationState::Launched { .. })) | Ok(None) | Err(_) => {
+            Placement::Waiting
+        }
+        Ok(Some(
+            ProviderRegistrationState::Legacy
+            | ProviderRegistrationState::Ended { .. }
+            | ProviderRegistrationState::Registered { .. },
+        )) => Placement::Discard,
     }
-    let profile = pins.pinned_profile(&address).await.ok()??;
-    let Some(ProviderRegistrationState::Registered { attachment, .. }) = pins
-        .store
-        .lock()
-        .await
-        .provider_registration_state(&target)
-        .await
-        .ok()?
-    else {
-        return None;
-    };
-    (attachment.machine_id == pins.machine).then_some((profile, attachment.workspace_id))
 }
 
 pub(super) fn install_commands(
@@ -87,32 +120,47 @@ pub(super) fn install_commands(
         .map_err(|_| io::Error::other("duplicate create observer"))?;
     tasks.spawn(async move {
         let mut pending = Unplaced::default();
-        while let Some(event) = tokio::select! {
+        let (mut commits,writes) = {
+            let db=runtime.pins.store.lock().await;
+            (db.subscribe_commits(),db.session_row_writes())
+        };
+        let mut last_write=writes.load(Ordering::Relaxed);
+        loop {
+            let event = tokio::select! {
             biased;
             () = stop.cancelled() => None,
             event = rx.recv() => event,
-        } {
-            let (id, names, settled) = match event {
-                Update::List(id, names) => {
-                    pending.take(&id);
-                    (id, names, false)
+            changed = commits.changed(), if !pending.0.is_empty() => changed.ok().map(|()|Update::RowsChanged),
+            };
+            let Some(event) = event else { break };
+            #[cfg(feature = "runtime-test-support")]
+            let observed=matches!(&event,Update::List(..));
+            let updates=match event {
+                Update::List(target,names)=>{
+                    pending.take(&String::from(target.session_id.clone()));
+                    vec![(target,names)]
                 }
-                Update::Settled(id) => {
-                    let Some(names) = pending.take(&id) else {
-                        continue;
-                    };
-                    (id, names, true)
+                Update::Settled(id)=>pending.take(&id).into_iter().collect(),
+                Update::RowsChanged=>{
+                    let now=writes.load(Ordering::Relaxed);
+                    if now==last_write {continue}
+                    last_write=now;
+                    std::mem::take(&mut pending.0).into_values().collect()
                 }
             };
-            if let Some((profile, workspace)) = placement(&runtime, &id).await {
-                let Some(link) = link.upgrade() else { break };
-                link.commands(profile, workspace, names);
-            } else if !settled {
-                pending.retain_latest(id, names);
-                #[cfg(feature = "runtime-test-support")]
-                if let Some(gate) = runtime.wait_for_unplaced_commands.get() {
-                    gate.notify_one();
+            for (target,names) in updates {
+                match placement(&runtime,&target).await {
+                    Placement::Placed(profile,workspace)=>{
+                        let Some(link)=link.upgrade() else {return Ok(())};
+                        link.commands(profile,workspace,names);
+                    }
+                    Placement::Waiting=>pending.retain_latest(target,names),
+                    Placement::Discard=>{}
                 }
+            }
+            #[cfg(feature = "runtime-test-support")]
+            if observed && let Some(gate) = runtime.wait_for_unplaced_commands.get() {
+                gate.notify_one();
             }
         }
         Ok(())

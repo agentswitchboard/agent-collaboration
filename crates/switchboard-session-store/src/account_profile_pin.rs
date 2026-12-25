@@ -53,25 +53,45 @@ fn checked_uuid(id: Uuid) -> Result<String, Error> {
         .ok_or(Error::InvalidRecord)
 }
 
+pub(crate) async fn read_path(
+    connection: &mut SqliteConnection,
+    target: &SessionRef,
+) -> Result<Option<switchboard_session_store_contracts::SavedSessionPath>, Error> {
+    let service = String::from(target.endpoint.service_id.clone());
+    let endpoint = String::from(target.endpoint.endpoint_id.clone());
+    let session = String::from(target.session_id.clone());
+    sqlx::query!(
+        "SELECT account_profile_id FROM provider_session_records
+                 WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
+        service,
+        endpoint,
+        session
+    )
+    .fetch_optional(connection)
+    .await?
+    .map(|row| {
+        row.account_profile_id
+            .map(switchboard_session_store_contracts::RecordedAccountProfileId::try_from)
+            .transpose()
+            .map(Into::into)
+            .map_err(|_| Error::InvalidRecord)
+    })
+    .transpose()
+}
+
 pub(crate) async fn read_pin(
     connection: &mut SqliteConnection,
     address: Address<'_>,
 ) -> Result<Option<Uuid>, Error> {
     let raw = match address {
         Address::Provider(target) => {
-            let service = String::from(target.endpoint.service_id.clone());
-            let endpoint = String::from(target.endpoint.endpoint_id.clone());
-            let session = String::from(target.session_id.clone());
-            sqlx::query!(
-                "SELECT account_profile_id FROM provider_session_records
-                 WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
-                service,
-                endpoint,
-                session
-            )
-            .fetch_optional(connection)
-            .await?
-            .and_then(|row| row.account_profile_id)
+            return Ok(match read_path(connection, target).await? {
+                Some(switchboard_session_store_contracts::SavedSessionPath::Account(id)) => {
+                    Some(id.as_uuid())
+                }
+                Some(switchboard_session_store_contracts::SavedSessionPath::BeforeAccounts)
+                | None => None,
+            });
         }
         Address::Central(id) => {
             let central = checked_uuid(id)?;

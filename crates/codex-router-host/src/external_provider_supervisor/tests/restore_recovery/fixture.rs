@@ -71,6 +71,7 @@ impl RestoreRig {
         self.store()
             .await
             .record_session(&ProviderSessionRecord {
+                account_profile_id: None,
                 antigravity_account_id: None,
                 target: self.target.clone(),
                 working_directory: self.working_directory(),

@@ -18,6 +18,7 @@ pub(super) enum Agent {
     /// resets at `RATE_LIMIT_RESET_SECONDS`.
     RejectsUsage,
     HoldsUsageReport,
+    History,
 }
 
 /// The reset the usage agent reports: 201 s, 200.9 s after the fixture clock's start.
@@ -27,7 +28,7 @@ const HELD_REPORT: &str = "held-usage-report";
 /// A Host's directories and clock, which outlive any one run of it.
 pub(super) struct HostHome {
     _root: tempfile::TempDir,
-    service: tempfile::TempDir,
+    pub(super) service: tempfile::TempDir,
     pub(super) root: PathBuf,
     pub(super) clock: Arc<ManualClock>,
 }
@@ -45,7 +46,7 @@ impl HostHome {
 }
 
 pub(super) struct Boot {
-    home: HostHome,
+    pub(super) home: HostHome,
     pub(super) root: PathBuf,
     pub(super) clock: Arc<ManualClock>,
     pub(super) client: collaboration_client::CollaborationClient,
@@ -88,6 +89,7 @@ pub(super) fn claude_profile(seed: u8, owner: PersonId) -> AccountProfile {
 fn recording_agent(root: &Path, agent: Agent) -> PathBuf {
     let fixture = root.join("fixture-agent.ts");
     let (program, configuration) = match agent {
+        Agent::History => return super::older_sessions::recording_agent(root),
         Agent::Starts => (
             "host-composition-agent.ts",
             serde_json::json!({ "mode": "startup" }),
@@ -194,6 +196,18 @@ pub(super) async fn boot_in(
         ),
         ("ANTHROPIC_AUTH_TOKEN".to_owned(), "proxy-canary".to_owned()),
     ]);
+    if matches!(agent, Agent::History) {
+        binding
+            .launch
+            .environment
+            .push(("HOME".into(), root.display().to_string()));
+        if root.join("missing-token").exists() {
+            binding
+                .launch
+                .environment
+                .retain(|(name, _)| name != "ANTHROPIC_AUTH_TOKEN");
+        }
+    }
     let mut runtime = CollaborationRuntime::start_with_account_providers(
         CollaborationRuntimeInputs {
             mcp_stdio_bridge: None,
@@ -421,6 +435,19 @@ pub(super) async fn create_claude_session_by(
     boot: &Boot,
     creator: collaboration_protocol::ProviderIdentity,
 ) -> (collaboration_protocol::SessionRef, SessionRef) {
+    let target = create_target(boot, creator).await;
+    let accounts = boot.runtime.harness_accounts().unwrap();
+    let session = SessionRef {
+        machine_id: accounts.enrolled_machine_for_test().clone(),
+        session_id: String::from(target.session_id.clone()).parse().unwrap(),
+    };
+    (target, session)
+}
+
+pub(super) async fn create_target(
+    boot: &Boot,
+    creator: collaboration_protocol::ProviderIdentity,
+) -> collaboration_protocol::SessionRef {
     let endpoint = boot
         .client
         .list_endpoints()
@@ -455,7 +482,7 @@ pub(super) async fn create_claude_session_by(
     .await
     .unwrap();
     // A create that did not settle names no session; the unwrap fails the test.
-    let target = match created {
+    match created {
         collaboration_protocol::ConversationCreateOutcome::Created { target, .. }
         | collaboration_protocol::ConversationCreateOutcome::CreatedWithoutSettings {
             target,
@@ -463,13 +490,7 @@ pub(super) async fn create_claude_session_by(
         } => Some(target),
         collaboration_protocol::ConversationCreateOutcome::Pending { .. } => None,
     }
-    .unwrap();
-    let accounts = boot.runtime.harness_accounts().unwrap();
-    let session = SessionRef {
-        machine_id: accounts.enrolled_machine_for_test().clone(),
-        session_id: String::from(target.session_id.clone()).parse().unwrap(),
-    };
-    (target, session)
+    .unwrap()
 }
 
 fn claude_scope(boot: &Boot, owner: &PersonId) -> ExhaustionScope {

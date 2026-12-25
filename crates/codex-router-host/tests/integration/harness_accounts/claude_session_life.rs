@@ -67,14 +67,22 @@ fn starts(boot: &Boot, profile: &AccountProfile) -> Vec<String> {
         .collect()
 }
 
-async fn load(boot: &Boot, target: &Target) -> Result<(), String> {
+pub(super) async fn load(boot: &Boot, target: &Target) -> Result<(), String> {
+    load_from(&boot.client, &boot.root, target).await
+}
+
+pub(super) async fn load_from(
+    client: &collaboration_client::CollaborationClient,
+    root: &std::path::Path,
+    target: &Target,
+) -> Result<(), String> {
     let loaded = crate::provider_conversation_submission::submit_provider_load(
-        &boot.client,
+        client,
         ConversationLoadRequest {
             operation_id: OperationId::generate(),
             target: target.clone(),
             generation: None,
-            working_directory: boot.root.to_str().unwrap().to_owned().try_into().unwrap(),
+            working_directory: root.to_str().unwrap().to_owned().try_into().unwrap(),
             requested_by: human(),
             approver: human(),
             requested_policy: ProviderRequestedPolicy {

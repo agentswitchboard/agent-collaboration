@@ -30,6 +30,7 @@ mod delivery;
 mod five_harness_conformance;
 mod legacy_failure_modes;
 mod managed_profiles;
+mod older_sessions;
 mod warm_scope;
 
 /// A worker can answer on a later scheduler turn. The runner bounds a stalled case.
@@ -248,6 +249,7 @@ impl Fixture {
             .lock()
             .await
             .record_session(&ProviderSessionRecord {
+                account_profile_id: None,
                 target: target(name),
                 // Antigravity records require a provider account. Keep it distinct from
                 // the initially empty account_profile_id that selection must fill.

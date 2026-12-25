@@ -10,22 +10,10 @@ const ANTHROPIC_BASE_URL_ENV: &str = "ANTHROPIC_BASE_URL";
 const ANTHROPIC_AUTH_TOKEN_ENV: &str = "ANTHROPIC_AUTH_TOKEN";
 const LOCAL_ROUTER_TOKEN_KEY: &str = "local_router_token";
 
-/// Harness accounts give each Claude session its own profile environment, so the
-/// legacy loopback proxy pair is configured only while they are off.
+/// Prepare the proxy launch for shared or older sessions. Managed accounts can run without it.
 pub(crate) async fn provider_launches_for_accounts_mode(
     startups: Vec<ExternalProviderStartup>,
     harness_accounts_v2: bool,
-    router_endpoint: SocketAddr,
-    secret_root: Option<&Path>,
-) -> io::Result<Vec<ExternalProviderStartup>> {
-    if harness_accounts_v2 {
-        return Ok(startups);
-    }
-    configure_claude_provider_launches(startups, router_endpoint, secret_root).await
-}
-
-pub(crate) async fn configure_claude_provider_launches(
-    startups: Vec<ExternalProviderStartup>,
     router_endpoint: SocketAddr,
     secret_root: Option<&Path>,
 ) -> io::Result<Vec<ExternalProviderStartup>> {
@@ -68,6 +56,10 @@ pub(crate) async fn configure_claude_provider_launches(
                         );
                         Ok(ExternalProviderStartup::Launch(binding))
                     }
+                    Err(_) if harness_accounts_v2 => {
+                        remove_proxy_pair(&mut binding.launch.environment);
+                        Ok(ExternalProviderStartup::Launch(binding))
+                    }
                     Err(error) => ExternalProviderStartup::unavailable(
                         ProviderKind::ClaudeCode,
                         format!("local Router token required for Claude ACP launch: {error}"),
@@ -79,6 +71,36 @@ pub(crate) async fn configure_claude_provider_launches(
             unchanged => Ok(unchanged),
         })
         .collect()
+}
+
+fn remove_proxy_pair(environment: &mut Vec<(String, String)>) {
+    environment.retain(|(key, _)| key != ANTHROPIC_BASE_URL_ENV && key != ANTHROPIC_AUTH_TOKEN_ENV);
+}
+
+/// Separate the proxy launch before making any template for account workers.
+pub(crate) fn take_older_session_launch(
+    launch: &mut crate::ExternalProviderLaunch,
+) -> Result<crate::ExternalProviderLaunch, String> {
+    let configured = [ANTHROPIC_BASE_URL_ENV, ANTHROPIC_AUTH_TOKEN_ENV]
+        .into_iter()
+        .all(|name| {
+            launch
+                .environment
+                .iter()
+                .any(|(key, value)| key == name && !value.is_empty())
+        });
+    let older = configured.then(|| launch.clone());
+    remove_proxy_pair(&mut launch.environment);
+    older.ok_or_else(|| "The local Router token required for older Claude sessions is unavailable. Start Router with Claude routing enabled to provision the token, then restart Host.".to_owned())
+}
+
+#[cfg(test)]
+pub(crate) async fn configure_claude_provider_launches(
+    startups: Vec<ExternalProviderStartup>,
+    router_endpoint: SocketAddr,
+    secret_root: Option<&Path>,
+) -> io::Result<Vec<ExternalProviderStartup>> {
+    provider_launches_for_accounts_mode(startups, false, router_endpoint, secret_root).await
 }
 
 fn read_local_router_token(secret_root: &Path) -> Result<SecretString, String> {

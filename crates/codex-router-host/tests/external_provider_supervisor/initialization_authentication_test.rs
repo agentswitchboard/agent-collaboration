@@ -71,6 +71,7 @@ async fn initialization_authentication_precedes_models_and_is_once_per_connectio
             .await
             .record_session(
                 &switchboard_session_store_contracts::ProviderSessionRecord {
+                    account_profile_id: None,
                     antigravity_account_id: None,
                     target: target.clone(),
                     working_directory: ProviderWorkingDirectory::try_from(

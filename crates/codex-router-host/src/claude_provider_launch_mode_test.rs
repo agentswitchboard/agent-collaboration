@@ -54,3 +54,45 @@ async fn default_mode_keeps_the_legacy_proxy_configuration() {
     };
     assert!(String::from((*reason).clone()).contains("local Router token required"));
 }
+
+#[tokio::test]
+async fn older_claude_proxy_launch_matches_accounts_off_and_is_removed_from_the_managed_template() {
+    let secrets = tempdir().unwrap();
+    let store = FileSecretStore::open(secrets.path()).unwrap();
+    let key = SecretKey::new(LOCAL_ROUTER_TOKEN_KEY).unwrap();
+    store
+        .write_secret(&key, &SecretString::new("proxy-canary"))
+        .unwrap();
+    let endpoint = "127.0.0.1:18787".parse().unwrap();
+    let mut configured = provider_launches_for_accounts_mode(
+        vec![claude_startup()],
+        true,
+        endpoint,
+        Some(secrets.path()),
+    )
+    .await
+    .unwrap();
+    let off = provider_launches_for_accounts_mode(
+        vec![claude_startup()],
+        false,
+        endpoint,
+        Some(secrets.path()),
+    )
+    .await
+    .unwrap();
+    let ExternalProviderStartup::Launch(managed) = &mut configured[0] else {
+        panic!("expected managed launch")
+    };
+    let ExternalProviderStartup::Launch(single) = &off[0] else {
+        panic!("expected single launch")
+    };
+    let older = take_older_session_launch(&mut managed.launch).unwrap();
+    assert!(older.environment == single.launch.environment);
+    assert!(
+        managed
+            .launch
+            .environment
+            .iter()
+            .all(|(key, _)| key != ANTHROPIC_BASE_URL_ENV && key != ANTHROPIC_AUTH_TOKEN_ENV)
+    );
+}

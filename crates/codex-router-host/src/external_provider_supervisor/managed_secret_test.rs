@@ -218,6 +218,7 @@ async fn exercise_missing_session_key(carrier: MissingKeyCarrier) {
     before_restart
         .record_provider_launch(
             &ProviderSessionRecord {
+                account_profile_id: None,
                 antigravity_account_id: None,
                 target: target.clone(),
                 working_directory: host_root.path().display().to_string().try_into().unwrap(),

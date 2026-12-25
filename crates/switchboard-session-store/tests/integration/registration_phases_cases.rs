@@ -5,6 +5,7 @@ fn record(endpoint: &str, agent_session_id: &str) -> TestResult<ProviderSessionR
     }))?;
     let authority: ProviderIdentity = serde_json::from_value(json!({"humanId": "fixture-owner"}))?;
     Ok(ProviderSessionRecord {
+        account_profile_id: None,
         antigravity_account_id: None,
         target,
         working_directory: "/fixture/project".to_owned().try_into()?,
@@ -342,5 +343,87 @@ async fn central_and_provider_pins_share_one_winner_across_reopen() -> TestResul
             .await,
         Err(ProviderOperationStoreError::InvalidRecord)
     ));
+    Ok(())
+}
+
+#[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Assertions check the stored account while fixture errors propagate."
+)]
+async fn saved_session_path_on_a_filled_254_store_is_never_guessed() -> TestResult {
+    use switchboard_session_store_contracts::SavedSessionPath;
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("provider-operations.sqlite");
+    let options = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true);
+    let mut db = SqliteConnection::connect_with(&options).await?;
+    let shipped = sqlx::migrate::Migrator::with_migrations(
+        sqlx::migrate!("./migrations")
+            .iter()
+            .filter(|m| m.version <= 202612230001)
+            .cloned()
+            .collect(),
+    );
+    shipped.run_direct(None, &mut db, false).await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM _sqlx_migrations WHERE success=1")
+            .fetch_one(&mut db)
+            .await?,
+        10
+    );
+    let old = record("claude-local", "from-254")?;
+    sqlx::query(
+        "INSERT INTO provider_session_records (
+        target_service_id,target_endpoint_id,target_session_id,working_directory,
+        requested_policy_json,created_by_json,approver_json,updated_at_ms,
+        requested_mode,work_roots_json,scratch_folder,antigravity_account_id
+    ) VALUES(?,?,?,?,?,?,?,?,NULL,NULL,NULL,NULL)",
+    )
+    .bind(SERVICE_ID)
+    .bind("claude-local")
+    .bind("from-254")
+    .bind("/fixture/project")
+    .bind(serde_json::to_string(&old.requested_policy)?)
+    .bind(serde_json::to_string(&old.created_by)?)
+    .bind(serde_json::to_string(&old.approver)?)
+    .bind(old.updated_at_ms)
+    .execute(&mut db)
+    .await?;
+    db.close().await?;
+    let mut store = ProviderOperationStore::open(&path).await?;
+    assert_eq!(
+        store.session_record(&old.target).await?.as_ref(),
+        Some(&old)
+    );
+    assert_eq!(
+        store.saved_session_path(&old.target).await?,
+        Some(SavedSessionPath::BeforeAccounts)
+    );
+    let mut update = old.clone();
+    update.account_profile_id = Some("019abcde-f001-7a23-8b45-6789abcdef31".to_owned().try_into()?);
+    store.record_session(&update).await?;
+    assert_eq!(
+        store.saved_session_path(&old.target).await?,
+        Some(SavedSessionPath::BeforeAccounts)
+    );
+    let damaged = record("claude-local", "bad-pin")?;
+    store.record_session(&damaged).await?;
+    let mut db = SqliteConnection::connect_with(&options).await?;
+    sqlx::query("UPDATE provider_session_records SET account_profile_id='invalid' WHERE target_session_id='bad-pin'").execute(&mut db).await?;
+    assert!(store.saved_session_path(&damaged.target).await.is_err());
+    assert!(store.session_record(&damaged.target).await.is_err());
+    assert_eq!(
+        store.list_sessions(&old.target.endpoint).await?.as_slice(),
+        std::slice::from_ref(&old)
+    );
+    sqlx::query(
+        "ALTER TABLE provider_session_records RENAME COLUMN account_profile_id TO unreadable",
+    )
+    .execute(&mut db)
+    .await?;
+    assert!(store.saved_session_path(&old.target).await.is_err());
+    store.close().await?;
     Ok(())
 }

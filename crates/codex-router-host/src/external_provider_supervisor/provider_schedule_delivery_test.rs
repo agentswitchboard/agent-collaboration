@@ -53,6 +53,7 @@ async fn stored_session(
         .unwrap();
     store
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             antigravity_account_id: None,
             target: target.clone(),
             working_directory: root.path().display().to_string().try_into().unwrap(),

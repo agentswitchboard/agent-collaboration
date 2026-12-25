@@ -40,6 +40,7 @@ async fn fallback_hub_uses_the_injected_time_for_activity() {
     let requester = ProviderIdentity::from(target.clone());
     store
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             antigravity_account_id: None,
             target: target.clone(),
             working_directory: directory

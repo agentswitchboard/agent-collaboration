@@ -17,6 +17,7 @@ async fn provider_fixture() -> Result<ProviderFixture, Box<dyn std::error::Error
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from(

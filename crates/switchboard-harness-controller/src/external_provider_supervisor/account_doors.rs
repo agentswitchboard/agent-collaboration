@@ -41,7 +41,11 @@ pub enum CreateSeat<'a> {
         reservation: Arc<dyn ReservationHandle>,
         start: BoxFuture<'a, DoorResult<Door>>,
     },
-    Selected(Door, Box<dyn CreateSeatTicket>),
+    Selected {
+        door: Door,
+        profile: switchboard_session_store_contracts::RecordedAccountProfileId,
+        ticket: Box<dyn CreateSeatTicket>,
+    },
 }
 
 pub trait EndpointDoorPoolPort: Send + Sync {

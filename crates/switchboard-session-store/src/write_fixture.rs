@@ -158,6 +158,7 @@ impl WriteCase {
         let mut admission = prompt_admission(&target, index);
         let owner = ProviderIdentity::try_human("fixture-owner".to_owned()).expect("owner");
         let mut record = ProviderSessionRecord {
+            account_profile_id: None,
             target,
             working_directory: "/fixture/project".to_owned().try_into().expect("directory"),
             requested_policy: ProviderRequestedPolicy {

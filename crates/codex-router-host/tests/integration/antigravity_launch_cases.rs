@@ -228,6 +228,7 @@ async fn unknown_non_null_pin_still_fails_profile_startup_closed() {
     let mut store = rig.store().await;
     store
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             target: SessionRef {
                 endpoint: running.endpoint.clone(),
                 session_id: new_identity(rig.clock.utc_now())

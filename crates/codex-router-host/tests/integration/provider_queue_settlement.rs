@@ -73,6 +73,7 @@ async fn a_queued_message_commits_only_after_the_previous_settlement_is_written(
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from(

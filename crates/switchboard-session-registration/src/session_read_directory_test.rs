@@ -80,6 +80,7 @@ impl Rig {
         let authority: ProviderIdentity =
             serde_json::from_value(json!({"humanId": "fixture-owner"})).expect("identity");
         ProviderSessionRecord {
+            account_profile_id: None,
             antigravity_account_id: None,
             target,
             working_directory: "/fixture/project".to_owned().try_into().expect("dir"),

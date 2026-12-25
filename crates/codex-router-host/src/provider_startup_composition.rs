@@ -127,6 +127,13 @@ pub(crate) async fn compose_provider_startup(
                     )?);
                     continue;
                 }
+                let older_launch = (binding.provider == ProviderKind::ClaudeCode
+                    && harness_accounts.is_some())
+                .then(|| {
+                    crate::claude_provider_launch_environment::take_older_session_launch(
+                        &mut launch,
+                    )
+                });
                 // Every further managed Claude worker starts from this same launch,
                 // before any account configuration is applied to it.
                 let claude_template_launch = launch.clone();
@@ -242,17 +249,24 @@ pub(crate) async fn compose_provider_startup(
                     hub.as_ref()
                         .ok_or_else(|| io::Error::other("provider session hub unavailable"))?,
                 );
-                let claude_template = claude_account.as_ref().map(|_| {
+                let claude_template = older_launch.map(|older| {
                     let mut launch = claude_template_launch.clone();
                     launch.persistence_target = profile.persistence_target;
-                    crate::claude_managed_workers::ClaudeWorkerTemplate {
+                    let template = crate::claude_managed_workers::ClaudeWorkerTemplate {
                         launch,
                         servers: servers.clone(),
                         hub: event_hub.clone(),
                         hub_endpoint: hub_endpoint.clone(),
                         clock: clock.clone(),
                         endpoint_id: String::from(binding.endpoint_id.clone()),
-                    }
+                    };
+                    (
+                        template,
+                        older.map(|mut launch| {
+                            launch.persistence_target = profile.persistence_target;
+                            launch
+                        }),
+                    )
                 });
                 let mut accounts = Vec::new();
                 let mut first = None;
@@ -354,12 +368,12 @@ pub(crate) async fn compose_provider_startup(
                             )?);
                             continue;
                         }
-                    } else if let (Some(owner), Some(template)) =
+                    } else if let (Some(owner), Some((template, older))) =
                         (account_owner.clone(), claude_template)
                     {
                         claude_managed =
                             Some(crate::claude_managed_workers::managed_claude_endpoint(
-                                accounts, owner, spec, template,
+                                accounts, owner, spec, template, older,
                             ));
                     }
                 }

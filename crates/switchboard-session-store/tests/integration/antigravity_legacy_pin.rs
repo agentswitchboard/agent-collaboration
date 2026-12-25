@@ -16,6 +16,7 @@ async fn listing_skips_only_otherwise_valid_unpinned_antigravity_sessions()
     let mut store = ProviderOperationStore::open(&path).await?;
     let owner: ProviderIdentity = serde_json::from_value(json!({"humanId": "fixture-owner"}))?;
     let pinned = ProviderSessionRecord {
+        account_profile_id: None,
         target: serde_json::from_value(json!({
             "endpoint": {
                 "endpointId": "antigravity-local",
