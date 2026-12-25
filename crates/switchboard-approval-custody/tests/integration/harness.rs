@@ -194,7 +194,7 @@ impl ScriptedLink {
 
 impl ApprovalLinkPort for ScriptedLink {
     fn retry_now(&self) -> router_clock::ClockInstant {
-        *self.now.lock().unwrap()
+        *self.now.lock().expect("lock")
     }
     type Enrollment = String;
     type Connection = u64;

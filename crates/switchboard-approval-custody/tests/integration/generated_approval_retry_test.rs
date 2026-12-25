@@ -78,7 +78,7 @@ impl Wait {
             self.stops = Some(StopRequest::Provider {
                 request_id: self.request.request_id().clone(),
                 router_run: self.request.router_run().clone(),
-                contents_digest: self.request.contents_digest().unwrap(),
+                contents_digest: self.request.contents_digest().expect("digest"),
                 cause,
             });
             Duty::Stop
@@ -163,8 +163,8 @@ impl Driver {
     }
 
     fn compare(&mut self) {
-        let raises = std::mem::take(&mut *self.rig.link.raises.lock().unwrap());
-        let stops = std::mem::take(&mut *self.rig.link.stops.lock().unwrap());
+        let raises = std::mem::take(&mut *self.rig.link.raises.lock().expect("lock"));
+        let stops = std::mem::take(&mut *self.rig.link.stops.lock().expect("lock"));
         let mut expected = 0;
         for wait in &mut self.waits {
             if wait.open.is_some()
@@ -179,11 +179,14 @@ impl Driver {
                 let send = raises
                     .iter()
                     .find(|r| r.waiting_request == wait.id)
-                    .unwrap();
+                    .expect("the raise was sent");
                 assert_eq!(wait.request, send.request);
                 &send.call
             } else {
-                let send = stops.iter().find(|r| r.waiting_request == wait.id).unwrap();
+                let send = stops
+                    .iter()
+                    .find(|r| r.waiting_request == wait.id)
+                    .expect("the stop was sent");
                 assert_eq!(wait.stops.as_ref(), Some(&send.request));
                 &send.call
             };
@@ -242,7 +245,7 @@ impl Driver {
                 self.lane_full = matches!(step, Step::Full);
                 let attempt = self.rig.service.next_call_attempt();
                 if self.lane_full {
-                    *self.rig.link.next_raise_dispatch.lock().unwrap() =
+                    *self.rig.link.next_raise_dispatch.lock().expect("lock") =
                         Some(LinkDispatch::CapacityFull);
                 }
                 let title = format!("ask {}", self.waits.len());
@@ -254,9 +257,11 @@ impl Driver {
                 .expect("scripted approval ask");
                 // The fixture's sequential mint starts at run_seed * 10_000 + 1.
                 let request = Raise::ProviderApproval {
-                    request_id: uuid_v7(810_001 + u64::try_from(self.waits.len()).unwrap())
-                        .parse()
-                        .unwrap(),
+                    request_id: uuid_v7(
+                        810_001 + u64::try_from(self.waits.len()).expect("small count"),
+                    )
+                    .parse()
+                    .expect("request id"),
                     holder: ProviderHolder {
                         session_id: central_session(500),
                         router_run: router_run(81),
@@ -304,7 +309,7 @@ impl Driver {
                 }
                 let attempt = self.rig.service.next_call_attempt();
                 if full {
-                    *self.rig.link.next_stop_dispatch.lock().unwrap() =
+                    *self.rig.link.next_stop_dispatch.lock().expect("lock") =
                         Some(LinkDispatch::CapacityFull);
                     self.lane_full = true;
                 }
@@ -361,7 +366,7 @@ impl Driver {
                         wait.due = None;
                     }
                 }
-                *self.rig.link.now.lock().unwrap() =
+                *self.rig.link.now.lock().expect("lock") =
                     ClockInstant::ZERO.after(Duration::from_secs(self.now));
                 self.rig.service.pump_due_calls();
                 if matches!(step, Step::Due) {

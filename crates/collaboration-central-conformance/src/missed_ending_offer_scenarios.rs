@@ -61,12 +61,18 @@ struct EndingReader {
 
 impl EndingReader {
     fn check(&self, offered: DeliverEndingRequest) -> Result<()> {
-        assert_eq!(offered.request_id(), self.request.request_id());
-        assert_eq!(offered.contents_digest(), &self.request.contents_digest()?);
-        assert_eq!(
-            offered.into_ending(),
-            seeded_decided(FIXTURE_DECIDER.parse()?)?
-        );
+        let request = self.request.request_id();
+        if offered.request_id() != request
+            || offered.contents_digest() != &self.request.contents_digest()?
+        {
+            return Err(
+                format!("another request was offered in place of {request}: {offered:?}").into(),
+            );
+        }
+        let ending = offered.into_ending();
+        if ending != seeded_decided(FIXTURE_DECIDER.parse()?)? {
+            return Err(format!("another ending was offered for {request}: {ending:?}").into());
+        }
         Ok(())
     }
 
@@ -78,11 +84,9 @@ impl EndingReader {
             Some(&correlation),
             "reused the first call"
         );
-        assert!(
-            self.received.is_none(),
-            "duplicate ending for {}",
-            self.request.request_id()
-        );
+        if self.received.is_some() {
+            return Err(format!("duplicate ending for {}", self.request.request_id()).into());
+        }
         answer_ending(
             socket,
             self.target.clone(),

@@ -370,7 +370,7 @@ pub async fn full_mac_call_ledger_recovers_on_committed_read(
     observe_received(fixture, &ending).await?;
     heartbeat(&mut socket).await?;
 
-    let evicted = &oldest[0];
+    let evicted = oldest.first().ok_or("no request was sent")?;
     assert_eq!(
         first_read(fixture, &parent.session_id, evicted.request_id()).await?,
         [[SqlValue::Null]]
