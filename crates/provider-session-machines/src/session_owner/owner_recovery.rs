@@ -147,7 +147,7 @@ pub fn failed_owner_non_input_reply(
                 Some(SessionOwnerReply::SettingFinished {
                     setting: *setting,
                     remote: RemoteEffect::Unknown,
-                    saved: false,
+                    save: super::SettingSave::NothingToSave,
                 })
             }
         }

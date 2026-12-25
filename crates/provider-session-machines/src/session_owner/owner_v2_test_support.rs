@@ -150,7 +150,7 @@ pub(super) fn check_setting_reply(
     effects: &[OwnerEffect],
     setting: OwnerSetting,
     remote: RemoteEffect,
-    saved: bool,
+    save: SettingSave,
 ) {
     let replies: Vec<_> = effects
         .iter()
@@ -164,7 +164,7 @@ pub(super) fn check_setting_reply(
         [SessionOwnerReply::SettingFinished {
             setting,
             remote,
-            saved
+            save
         }]
     );
 }

@@ -14,6 +14,7 @@ use collaboration_protocol::{
     ProviderSettingsSetRequest, SessionRef,
 };
 use provider_session_machines::session_lifecycle_answers::state_answer;
+use provider_session_machines::session_owner::SettingSave;
 use switchboard_session_store_contracts::ProviderSessionRecord;
 
 test_visible! {
@@ -57,6 +58,18 @@ pub(crate) enum SettingControlFailure {
 impl From<ProviderSettingsFailure> for SettingControlFailure {
     fn from(error: ProviderSettingsFailure) -> Self {
         Self::Provider(Box::new(error))
+    }
+}
+
+fn save_failure_message(save: SettingSave) -> Option<&'static str> {
+    match save {
+        SettingSave::Saved | SettingSave::NothingToSave => None,
+        SettingSave::NotSaved => Some(
+            "the agent applied the setting, but the Router could not save it; the earlier value may return when the session is loaded again",
+        ),
+        SettingSave::Unconfirmed => Some(
+            "the agent applied the setting, but the Router could not confirm that it was saved; the earlier value may return when the session is loaded again",
+        ),
     }
 }
 
@@ -237,13 +250,13 @@ pub(crate) async fn apply(
             )
             .into(),
         })?;
-    let remote = match applied.reply {
+    let (remote, save) = match applied.reply {
         SessionOwnerReply::SettingKept { .. } => {
             let observed = snapshot_settings(&owner.snapshots().borrow());
             return Ok(result(request.target, record, observed));
         }
-        SessionOwnerReply::SettingFinished { remote, .. } => remote,
-        SessionOwnerReply::ModelFastFinished { fast, .. } => {
+        SessionOwnerReply::SettingFinished { remote, save, .. } => (remote, save),
+        SessionOwnerReply::ModelFastFinished { fast, save, .. } => {
             use provider_session_machines::session_owner::ModelFastOutcome;
             let failure = match fast {
                 ModelFastOutcome::NotOffered => Some((
@@ -261,20 +274,25 @@ pub(crate) async fn apply(
                 ModelFastOutcome::ConfirmedOff => None,
             };
             if let Some((kind, message)) = failure {
+                let mut message = message.to_owned();
+                if let Some(warning) = save_failure_message(save) {
+                    message.push_str(". ");
+                    message.push_str(warning);
+                }
                 return Err(ProviderSettingsFailure {
                     kind,
                     stage: Some(
                         collaboration_protocol::ConversationOperationFailureStage::Settlement,
                     ),
                     target: Some(request.target),
-                    message: message.to_owned(),
+                    message,
                     setting: Some(ProviderSettingName::Fast),
                     value: Some("off".to_owned()),
                     advertised: Vec::new(),
                 }
                 .into());
             }
-            RemoteEffect::Applied
+            (RemoteEffect::Applied, save)
         }
         SessionOwnerReply::SettingNotSent {
             refusal: SessionOwnerRefusal::SettingContextChanged,
@@ -293,7 +311,7 @@ pub(crate) async fn apply(
             &request.target,
             "setting change was not sent before the session controller restarted; send again",
         ).into()),
-        SessionOwnerReply::SettingNotSent { .. } => RemoteEffect::None,
+        SessionOwnerReply::SettingNotSent { .. } => (RemoteEffect::None, SettingSave::NothingToSave),
         _ => {
             return Err(failure(
                 ProviderSettingsFailureKind::Unavailable,
@@ -316,6 +334,18 @@ pub(crate) async fn apply(
             .into());
         }
         RemoteEffect::Applied => {}
+    }
+    if let Some(message) = save_failure_message(save) {
+        return Err(ProviderSettingsFailure {
+            kind: ProviderSettingsFailureKind::Unavailable,
+            stage: Some(collaboration_protocol::ConversationOperationFailureStage::Settlement),
+            target: Some(request.target),
+            setting: Some(request.setting),
+            value: Some(request.value),
+            message: message.to_owned(),
+            advertised: Vec::new(),
+        }
+        .into());
     }
     let snapshot = owner.snapshots().borrow().clone();
     if let Some(expected) = snapshot.projection.settings.as_ref()

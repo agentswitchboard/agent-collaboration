@@ -117,7 +117,7 @@ fn queued_explicit_settings_wait_for_confirmed_storage_and_cancel_known_unsent()
         vec![OwnerEffect::Reply(SessionOwnerReply::SettingFinished {
             setting: cancelled,
             remote: RemoteEffect::None,
-            saved: false,
+            save: SettingSave::NothingToSave,
         })]
     );
     let confirmed = apply(
@@ -140,11 +140,11 @@ fn queued_explicit_settings_wait_for_confirmed_storage_and_cancel_known_unsent()
         &mut state,
         OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
             setting: first,
-            outcome: EffectOutcome::Applied,
+            save: SettingSave::Saved,
         }),
     );
     let terminal = saved.iter().position(|effect| matches!(effect,
-        OwnerEffect::Reply(SessionOwnerReply::SettingFinished { setting, saved: true, .. }) if *setting == first
+        OwnerEffect::Reply(SessionOwnerReply::SettingFinished { setting, save: SettingSave::Saved, .. }) if *setting == first
     )).expect("the first write settles");
     let next = saved.iter().position(|effect| matches!(effect,
         OwnerEffect::Authorize { work: AuthorizedWork::Setting { setting, .. }, .. } if *setting == successor
@@ -185,14 +185,14 @@ fn setting_deadline_releases_a_waiter_without_passing_an_unanswered_same_kind_fe
         expired.contains(&OwnerEffect::Reply(SessionOwnerReply::SettingFinished {
             setting: first,
             remote: RemoteEffect::Unknown,
-            saved: false,
+            save: SettingSave::NothingToSave,
         }))
     );
     assert!(
         expired.contains(&OwnerEffect::Reply(SessionOwnerReply::SettingFinished {
             setting: second,
             remote: RemoteEffect::None,
-            saved: false,
+            save: SettingSave::NothingToSave,
         }))
     );
     assert!(!expired.iter().any(|effect| matches!(
@@ -242,7 +242,7 @@ fn late_setting_readback_keeps_the_previously_published_catalogue() {
         &mut state,
         OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
             setting: first,
-            outcome: EffectOutcome::Applied,
+            save: SettingSave::Saved,
         }),
     );
 
@@ -593,7 +593,7 @@ fn definite_fast_retry_without_readback_preserves_the_previous_unknown_write() {
         &mut state,
         OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
             setting: fast(5),
-            outcome: EffectOutcome::Applied,
+            save: SettingSave::NothingToSave,
         }),
     );
     send_prompt(&mut state, &input(run.generation, 6));

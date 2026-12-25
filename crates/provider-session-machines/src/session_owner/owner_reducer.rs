@@ -306,8 +306,8 @@ impl OwnerTransition {
             SessionStoreResult::LateCancelledPromptReconciled { input, outcome } => {
                 self.late_cancelled_prompt_reconciled(&input, outcome)
             }
-            SessionStoreResult::ConfirmedSetting { setting, outcome } => {
-                self.setting_recorded(setting, outcome)
+            SessionStoreResult::ConfirmedSetting { setting, save } => {
+                self.setting_recorded(setting, save)
             }
         }
     }

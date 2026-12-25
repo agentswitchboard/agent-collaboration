@@ -2,7 +2,7 @@
 //! published and is waiting on at each port, between one mailbox event and the next.
 
 use super::super::{
-    InputId, LastLiveTurn, OwnerInput, OwnerSetting, RunAttempt, SessionOwnerReply,
+    InputId, LastLiveTurn, OwnerInput, OwnerSetting, RunAttempt, SessionOwnerReply, SettingSave,
 };
 use super::{
     AuthorizedWork, BatchId, DeliveryPlacement, DeliveryPlacementKind, DispatchAuthorization,
@@ -115,7 +115,8 @@ pub(in crate::session_owner) struct PendingPorts {
     pub queued_settings: VecDeque<QueuedSetting>,
     pub unchanged_context: Option<OwnerSetting>,
     pub fast_after_save: Option<(OwnerSetting, crate::session_owner::FastReadback)>,
-    pub model_fast_after: Option<(OwnerSetting, OwnerSetting)>,
+    pub unsaved_choices: BTreeSet<ProviderSettingKind>,
+    pub model_fast_after: Option<(OwnerSetting, OwnerSetting, SettingSave)>,
     pub restore_setting_fences:
         BTreeMap<ProviderSettingKind, (RunAttempt<LoadAttempt>, OwnerSetting)>,
     pub restore_choices: switchboard_harness_contracts::RestoreChoices,
@@ -165,6 +166,7 @@ impl PendingPorts {
             queued_settings: VecDeque::new(),
             unchanged_context: None,
             fast_after_save: None,
+            unsaved_choices: BTreeSet::new(),
             model_fast_after: None,
             restore_setting_fences: BTreeMap::new(),
             restore_choices: Default::default(),

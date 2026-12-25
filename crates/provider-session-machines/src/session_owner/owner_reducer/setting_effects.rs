@@ -2,12 +2,11 @@ use super::{OwnerRejection, OwnerResult, OwnerTransition};
 use crate::session_cell_machine::SessionCellEvent;
 use crate::session_lifecycle_machine::{LoadAttempt, SessionLifecycle};
 use crate::session_owner::{
-    AuthorizationStatus, AuthorizedWork, EffectInProgress, EffectOutcome, FastReadback,
-    ModelFastOutcome, ObservationCause, ObservedSetting, OwnerEffect, OwnerSetting, QueuedSetting,
-    RemoteEffect, RevokeReason, RunAttempt, SessionDeadline, SessionOwnerEffect,
-    SessionOwnerRefusal, SessionOwnerReply, SessionPublication, SessionStoreRequest,
-    SettingEffectInProgress, SettingEvidence, SettingObservation, SettingOrigin, SettingReadback,
-    SettingWait,
+    AuthorizationStatus, AuthorizedWork, EffectInProgress, FastReadback, ModelFastOutcome,
+    ObservationCause, ObservedSetting, OwnerEffect, OwnerSetting, QueuedSetting, RemoteEffect,
+    RevokeReason, RunAttempt, SessionDeadline, SessionOwnerEffect, SessionOwnerRefusal,
+    SessionOwnerReply, SessionPublication, SessionStoreRequest, SettingEffectInProgress,
+    SettingEvidence, SettingObservation, SettingOrigin, SettingReadback, SettingSave, SettingWait,
 };
 use crate::session_setting_machine::{
     SessionSettingEvent, SettingApplication, SettingValueId, UnresolvedCause,
@@ -86,22 +85,25 @@ impl OwnerTransition {
         }) {
             return Err(SessionOwnerRefusal::SettingContextChanged.into());
         }
-        if context.as_ref().is_some_and(|context| context.reuse_confirmed)
+        // Compare at dequeue, after the previous change and its save have settled.
+        let unchanged = context.is_some()
+            && !self.next.ports.unsaved_choices.contains(&setting.kind)
+            && self.next.ports.observed.get(&setting.kind).is_some_and(|evidence|
+                matches!(&evidence.value, ObservedSetting::Confirmed(current) if current == &value));
+        if unchanged
+            && context.is_some_and(|context| context.reuse_confirmed)
             && !self.setting_fenced(setting.kind)
-            && self.next.ports.observed.get(&setting.kind).is_some_and(|evidence| {
-                matches!(&evidence.value, ObservedSetting::Confirmed(current) if current == &value)
-            })
         {
-            self.release(SessionOwnerEffect::Reply(SessionOwnerReply::SettingFinished {
-                setting, remote: RemoteEffect::Applied, saved: false,
-            }));
+            self.release(SessionOwnerEffect::Reply(
+                SessionOwnerReply::SettingFinished {
+                    setting,
+                    remote: RemoteEffect::Applied,
+                    save: SettingSave::NothingToSave,
+                },
+            ));
             return Ok(());
         }
-        // Compare when this queued request starts, after earlier changes settled.
-        self.next.ports.unchanged_context = (context.is_some()
-            && self.next.ports.observed.get(&setting.kind).is_some_and(|evidence|
-                matches!(&evidence.value, ObservedSetting::Confirmed(current) if current == &value)))
-            .then_some(setting);
+        self.next.ports.unchanged_context = unchanged.then_some(setting);
         self.start_setting(input, setting, value, SettingOrigin::Caller)
     }
 
@@ -211,7 +213,7 @@ impl OwnerTransition {
                     },
                 )?;
             }
-            self.reply_setting(setting, RemoteEffect::None, false);
+            self.reply_setting(setting, RemoteEffect::None, SettingSave::NothingToSave);
         }
         self.drive_after_setting()
     }
@@ -355,7 +357,7 @@ impl OwnerTransition {
                     },
                 ));
                 if self.next.ports.unchanged_context == Some(setting) {
-                    self.reply_setting(setting, RemoteEffect::Applied, false);
+                    self.reply_setting(setting, RemoteEffect::Applied, SettingSave::NothingToSave);
                     return self.drive_after_setting();
                 }
                 self.release(SessionOwnerEffect::Store(
@@ -399,7 +401,7 @@ impl OwnerTransition {
                 if let Some(catalogue) = catalogue {
                     self.publish_late_setting_readback(setting, &catalogue);
                 }
-                self.reply_setting(setting, RemoteEffect::None, false);
+                self.reply_setting(setting, RemoteEffect::None, SettingSave::NothingToSave);
             }
             SettingObservation::Unknown => {
                 let evidence =
@@ -416,7 +418,7 @@ impl OwnerTransition {
                 }
                 evidence.cause = Some(ObservationCause::Unconfirmed);
                 self.apply_setting(setting, SessionSettingEvent::OutcomeUnknown { application })?;
-                self.reply_setting(setting, RemoteEffect::Unknown, false);
+                self.reply_setting(setting, RemoteEffect::Unknown, SettingSave::NothingToSave);
             }
         }
         if self.next.cell.settings_held() {
@@ -479,9 +481,9 @@ impl OwnerTransition {
             ));
             self.wait_for_setting(setting, SettingWait::Store);
         } else if follow_fast {
-            self.finish_model_with_fast(setting, fast)?;
+            self.finish_model_with_fast(setting, fast, SettingSave::NothingToSave)?;
         } else {
-            self.reply_setting(setting, RemoteEffect::Applied, false);
+            self.reply_setting(setting, RemoteEffect::Applied, SettingSave::NothingToSave);
         }
         Ok(())
     }
@@ -514,13 +516,20 @@ impl OwnerTransition {
         );
     }
 
-    fn finish_model_with_fast(&mut self, model: OwnerSetting, fast: FastReadback) -> OwnerResult {
+    fn finish_model_with_fast(
+        &mut self,
+        model: OwnerSetting,
+        fast: FastReadback,
+        save: SettingSave,
+    ) -> OwnerResult {
         match fast {
-            FastReadback::NotOffered => self.reply_model_fast(model, ModelFastOutcome::NotOffered),
-            FastReadback::Off => self.reply_model_fast(model, ModelFastOutcome::ConfirmedOff),
+            FastReadback::NotOffered => {
+                self.reply_model_fast(model, ModelFastOutcome::NotOffered, save)
+            }
+            FastReadback::Off => self.reply_model_fast(model, ModelFastOutcome::ConfirmedOff, save),
             FastReadback::On { application, input } => {
                 if self.setting_fenced(ProviderSettingKind::Fast) {
-                    self.reply_model_fast(model, ModelFastOutcome::Unconfirmed);
+                    self.reply_model_fast(model, ModelFastOutcome::Unconfirmed, save);
                 } else {
                     let setting = OwnerSetting {
                         change: crate::session_owner::RunAttempt {
@@ -530,7 +539,7 @@ impl OwnerTransition {
                         kind: ProviderSettingKind::Fast,
                     };
                     self.next.setting = None;
-                    self.next.ports.model_fast_after = Some((model, setting));
+                    self.next.ports.model_fast_after = Some((model, setting, save));
                     self.start_setting(
                         input,
                         setting,
@@ -543,14 +552,32 @@ impl OwnerTransition {
         Ok(())
     }
 
+    fn remember_setting_save(&mut self, kind: ProviderSettingKind, save: SettingSave) {
+        let unsaved = &mut self.next.ports.unsaved_choices;
+        match save {
+            SettingSave::Saved => {
+                unsaved.remove(&kind);
+            }
+            SettingSave::NotSaved | SettingSave::Unconfirmed => {
+                unsaved.insert(kind);
+            }
+            SettingSave::NothingToSave => return,
+        }
+        // An effort from the previous model is no longer a choice for this model.
+        if kind == ProviderSettingKind::Model {
+            unsaved.remove(&ProviderSettingKind::Effort);
+        }
+    }
+
     pub(super) fn setting_recorded(
         &mut self,
         setting: OwnerSetting,
-        outcome: EffectOutcome,
+        save: SettingSave,
     ) -> OwnerResult {
         if self.next.setting != Some((setting, SettingWait::Store)) {
             return Err(OwnerRejection::IgnoredLate);
         }
+        self.remember_setting_save(setting.kind, save);
         if let Some((_, fast)) = self
             .next
             .ports
@@ -558,14 +585,10 @@ impl OwnerTransition {
             .take_if(|(model, _)| *model == setting)
         {
             self.next.setting = None;
-            self.finish_model_with_fast(setting, fast)?;
+            self.finish_model_with_fast(setting, fast, save)?;
             return self.drive_after_setting();
         }
-        self.reply_setting(
-            setting,
-            RemoteEffect::Applied,
-            outcome == EffectOutcome::Applied,
-        );
+        self.reply_setting(setting, RemoteEffect::Applied, save);
         self.drive_after_setting()
     }
 
@@ -580,14 +603,14 @@ impl OwnerTransition {
         match wait {
             SettingWait::Enqueue => Err(OwnerRejection::IgnoredLate),
             SettingWait::Wire => self.setting_on_wire(setting, SettingObservation::Unknown, None),
-            SettingWait::Store => self.setting_recorded(setting, EffectOutcome::Unknown),
+            SettingWait::Store => self.setting_recorded(setting, SettingSave::Unconfirmed),
         }
     }
 
     pub(super) fn discontinue_setting(&mut self) -> OwnerResult {
         self.next.ports.fast_after_save = None;
         if let Some((setting, wait)) = self.next.setting {
-            let remote = match wait {
+            let (remote, save) = match wait {
                 SettingWait::Enqueue => return Ok(()),
                 SettingWait::Wire => {
                     // A refused close may leave this same run usable. Resolve
@@ -600,11 +623,14 @@ impl OwnerTransition {
                             },
                         )?;
                     }
-                    RemoteEffect::Unknown
+                    (RemoteEffect::Unknown, SettingSave::NothingToSave)
                 }
-                SettingWait::Store => RemoteEffect::Applied,
+                SettingWait::Store => {
+                    self.remember_setting_save(setting.kind, SettingSave::Unconfirmed);
+                    (RemoteEffect::Applied, SettingSave::Unconfirmed)
+                }
             };
-            self.reply_setting(setting, remote, false);
+            self.reply_setting(setting, remote, save);
         }
         Ok(())
     }
@@ -654,7 +680,7 @@ impl OwnerTransition {
             SessionOwnerReply::SettingFinished {
                 setting,
                 remote: RemoteEffect::None,
-                saved: false,
+                save: SettingSave::NothingToSave,
             },
         ));
     }
@@ -675,19 +701,19 @@ impl OwnerTransition {
         }));
     }
 
-    fn reply_setting(&mut self, setting: OwnerSetting, remote: RemoteEffect, saved: bool) {
-        if let Some((model, _)) = self
+    fn reply_setting(&mut self, setting: OwnerSetting, remote: RemoteEffect, save: SettingSave) {
+        if let Some((model, _, model_save)) = self
             .next
             .ports
             .model_fast_after
-            .take_if(|(_, fast)| *fast == setting)
+            .take_if(|(_, fast, _)| *fast == setting)
         {
             let fast = match remote {
                 RemoteEffect::Applied => ModelFastOutcome::ConfirmedOff,
                 RemoteEffect::None => ModelFastOutcome::Refused,
                 RemoteEffect::Unknown => ModelFastOutcome::Unconfirmed,
             };
-            self.reply_model_fast(model, fast);
+            self.reply_model_fast(model, fast, model_save);
             return;
         }
         self.next.setting = None;
@@ -695,15 +721,24 @@ impl OwnerTransition {
             SessionOwnerReply::SettingFinished {
                 setting,
                 remote,
-                saved,
+                save,
             },
         ));
     }
 
-    fn reply_model_fast(&mut self, setting: OwnerSetting, fast: ModelFastOutcome) {
+    fn reply_model_fast(
+        &mut self,
+        setting: OwnerSetting,
+        fast: ModelFastOutcome,
+        save: SettingSave,
+    ) {
         self.next.setting = None;
         self.release(SessionOwnerEffect::Reply(
-            SessionOwnerReply::ModelFastFinished { setting, fast },
+            SessionOwnerReply::ModelFastFinished {
+                setting,
+                fast,
+                save,
+            },
         ));
     }
 }

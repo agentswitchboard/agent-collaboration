@@ -283,6 +283,10 @@ impl SessionStoreLane {
         (lane, task)
     }
 
+    pub(crate) fn session_id(&self) -> &collaboration_protocol::SessionId {
+        &self.inner.target.session_id
+    }
+
     fn state(&self) -> MutexGuard<'_, LaneState> {
         self.inner
             .state

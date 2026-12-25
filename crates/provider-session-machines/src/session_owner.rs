@@ -208,6 +208,15 @@ pub enum EffectOutcome {
     Unknown,
 }
 
+/// Durability of a setting, independent of the agent's answer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingSave {
+    Saved,
+    NothingToSave,
+    NotSaved,
+    Unconfirmed,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SessionStoreResult {
     Terminal {
@@ -252,7 +261,7 @@ pub enum SessionStoreResult {
     },
     ConfirmedSetting {
         setting: OwnerSetting,
-        outcome: EffectOutcome,
+        save: SettingSave,
     },
 }
 
@@ -505,7 +514,7 @@ pub enum SessionOwnerReply {
     SettingFinished {
         setting: OwnerSetting,
         remote: RemoteEffect,
-        saved: bool,
+        save: SettingSave,
     },
     SettingKept {
         setting: OwnerSetting,
@@ -513,6 +522,7 @@ pub enum SessionOwnerReply {
     ModelFastFinished {
         setting: OwnerSetting,
         fast: ModelFastOutcome,
+        save: SettingSave,
     },
     SettingNotSent {
         setting: OwnerSetting,

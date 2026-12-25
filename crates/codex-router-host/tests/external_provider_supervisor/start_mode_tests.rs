@@ -616,7 +616,13 @@ async fn a_restore_waits_for_an_applied_mode_change_still_being_recorded() -> Te
         .backend
         .pause_explicit_mode_record_of(&target, "plan");
 
-    let change_a = fixture.set_mode(&target, "plan");
+    let change_a = fixture.backend.settings_set(ProviderSettingsSetRequest {
+        target: target.clone(),
+        actor: fixture.creator.clone().into(),
+        setting: ProviderSettingName::Mode,
+        full_access_approval_id: None,
+        value: "plan".into(),
+    });
     tokio::pin!(change_a);
     tokio::select! {
         biased;
@@ -641,9 +647,23 @@ async fn a_restore_waits_for_an_applied_mode_change_still_being_recorded() -> Te
     let live = fixture.live_mode(&target).await?;
     fixture.backend.shutdown().await.map_err(str::to_owned)?;
 
-    if let Err(error) = ended_a {
-        return Err(format!("the agent applied A: {error}").into());
-    }
+    let Err(failure) = ended_a else {
+        return Err("retirement cannot confirm the pending mode save".into());
+    };
+    ensure_eq!(
+        failure.kind,
+        collaboration_protocol::ProviderSettingsFailureKind::Unavailable
+    );
+    ensure_eq!(
+        failure.stage,
+        Some(collaboration_protocol::ConversationOperationFailureStage::Settlement)
+    );
+    ensure_eq!(failure.setting, Some(ProviderSettingName::Mode));
+    ensure_eq!(failure.value.as_deref(), Some("plan"));
+    ensure_eq!(
+        failure.message,
+        "the agent applied the setting, but the Router could not confirm that it was saved; the earlier value may return when the session is loaded again"
+    );
     ensure!(matches!(
         reloaded,
         ConversationOperationWaitOutput::Available { .. }

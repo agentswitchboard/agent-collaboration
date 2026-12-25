@@ -246,7 +246,7 @@ fn only_positive_unsent_evidence_permits_a_not_sent_answer() {
             SessionOwnerReply::SettingFinished {
                 setting,
                 remote: RemoteEffect::Unknown,
-                saved: false,
+                save: SettingSave::NothingToSave,
             }
         };
         assert_eq!(

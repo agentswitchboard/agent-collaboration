@@ -25,11 +25,15 @@ fn catalogue(model: &str, effort: &str, fast: &str) -> Value {
 }
 
 fn load_script() -> AcpFixtureScript {
+    load_with_catalogue(catalogue(NEON, "high", "off"))
+}
+
+fn load_with_catalogue(initial: Value) -> AcpFixtureScript {
     AcpFixtureScript::new()
         .expect_request("init","initialize",json!({"protocolVersion":1}))
         .respond("init",json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true}}}))
         .expect_request("load","session/load",json!({"sessionId":SESSION}))
-        .respond("load",catalogue(NEON,"high","off"))
+        .respond("load",initial)
 }
 
 fn setter(script: AcpFixtureScript, id: &str, value: &str) -> AcpFixtureScript {
@@ -42,6 +46,7 @@ fn setter(script: AcpFixtureScript, id: &str, value: &str) -> AcpFixtureScript {
 
 struct Rig {
     _root: tempfile::TempDir,
+    clock: Arc<ManualClock>,
     supervisor: ExternalProviderSupervisor,
     store: Arc<Mutex<ProviderOperationStore>>,
     target: SessionRef,
@@ -81,6 +86,7 @@ impl Rig {
             .await
             .unwrap();
         let store = Arc::new(Mutex::new(store));
+        let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
         let (supervisor, _hub) = crate::provider_test_support::bind_scripted_provider(
             identity,
             script
@@ -88,7 +94,7 @@ impl Rig {
                 .launch(),
             store.clone(),
             Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
-            Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+            clock.clone(),
         )
         .await
         .unwrap();
@@ -113,6 +119,7 @@ impl Rig {
         );
         Self {
             _root: root,
+            clock,
             supervisor,
             store,
             target,
@@ -382,5 +389,199 @@ async fn fast_off_refusal_does_not_undo_the_confirmed_model() {
     assert_eq!(failed.kind, ProviderSettingsFailureKind::ProviderRejected);
     assert_eq!(failed.setting, Some(ProviderSettingName::Fast));
     assert_eq!(rig.saved().await.requested_model.as_deref(), Some(OTHER));
+    rig.supervisor.shutdown().await.unwrap();
+}
+
+const NOT_SAVED: &str = "the agent applied the setting, but the Router could not save it; the earlier value may return when the session is loaded again";
+const UNCONFIRMED: &str = "the agent applied the setting, but the Router could not confirm that it was saved; the earlier value may return when the session is loaded again";
+
+fn mode_catalogue(mode: &str) -> Value {
+    json!({"configOptions":[{
+        "id":"mode","name":"Mode","category":"mode","type":"select","currentValue":mode,
+        "options":[{"value":"ask","name":"Ask"},{"value":"plan","name":"Plan"}]
+    }]})
+}
+
+impl Rig {
+    fn request(&self, setting: ProviderSettingName, value: &str) -> ProviderSettingsSetRequest {
+        ProviderSettingsSetRequest {
+            target: self.target.clone(),
+            actor: self.target.clone().into(),
+            setting,
+            value: value.into(),
+            full_access_approval_id: None,
+        }
+    }
+
+    async fn reopen_choices(&self) -> ProviderSessionResumeInputs {
+        self.supervisor.shutdown().await.unwrap();
+        let mut reopened = ProviderOperationStore::open(&self._root.path().join("choices.sqlite"))
+            .await
+            .unwrap();
+        reopened
+            .session_record(&self.target)
+            .await
+            .unwrap()
+            .unwrap()
+            .resume
+    }
+
+    async fn refuse_choice_writes(&self) -> sqlx::SqliteConnection {
+        use sqlx::Connection as _;
+        let mut db = sqlx::SqliteConnection::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(self._root.path().join("choices.sqlite")),
+        )
+        .await
+        .unwrap();
+        // A skipped update affects zero rows, which the real writer reports as NotFound.
+        sqlx::query("CREATE TRIGGER refuse_choice BEFORE UPDATE OF requested_mode,requested_model,requested_effort
+            ON provider_session_records BEGIN SELECT RAISE(IGNORE); END")
+            .execute(&mut db).await.unwrap();
+        db
+    }
+}
+
+fn assert_unsaved(
+    failure: ProviderSettingsFailure,
+    request: &ProviderSettingsSetRequest,
+    message: &str,
+) {
+    assert_eq!(failure.kind, ProviderSettingsFailureKind::Unavailable);
+    assert_eq!(
+        failure.stage,
+        Some(ConversationOperationFailureStage::Settlement)
+    );
+    assert_eq!(failure.target.as_ref(), Some(&request.target));
+    assert_eq!(failure.setting, Some(request.setting));
+    assert_eq!(failure.value.as_ref(), Some(&request.value));
+    assert_eq!(failure.message, message);
+}
+
+#[tokio::test]
+async fn refused_choice_write_reports_applied_and_a_repeat_survives_reopen() {
+    use ProviderSettingName::{Effort, Mode, Model};
+    for (name, kind, id, value, initial, applied) in [
+        (
+            Mode,
+            ProviderSettingKind::Mode,
+            "mode",
+            "plan",
+            mode_catalogue("ask"),
+            mode_catalogue("plan"),
+        ),
+        (
+            Model,
+            ProviderSettingKind::Model,
+            "model",
+            OTHER,
+            catalogue(NEON, "high", "off"),
+            catalogue(OTHER, "high", "off"),
+        ),
+        (
+            Effort,
+            ProviderSettingKind::Effort,
+            "thought_level",
+            "low",
+            catalogue(NEON, "high", "off"),
+            catalogue(NEON, "low", "off"),
+        ),
+    ] {
+        let script = setter(load_with_catalogue(initial), id, value).respond(id, applied.clone());
+        let script = setter(script, id, value).respond(id, applied);
+        let rig = Rig::open(Default::default(), script).await;
+        let mut db = rig.refuse_choice_writes().await;
+        let request = rig.request(name, value);
+        let failure = set(
+            &rig.supervisor,
+            request.clone(),
+            SettingsTransportAuthority::OwnerSocket,
+        )
+        .await
+        .unwrap_err();
+        assert_unsaved(failure, &request, NOT_SAVED);
+        let owner = rig.supervisor.session_owner_for(&rig.target).unwrap();
+        let snapshot = owner.snapshots().borrow().clone();
+        assert!(
+            matches!(&snapshot.settings[&kind].value,ObservedSetting::Confirmed(current) if current.0==value)
+        );
+        assert_eq!(rig.saved().await, ProviderSessionResumeInputs::default());
+        sqlx::query("DROP TRIGGER refuse_choice")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        drop(db);
+        let intent = if name == Mode {
+            ExplicitChange
+        } else {
+            TurnContext
+        };
+        rig.change(name, value, intent).await;
+        let reopened = rig.reopen_choices().await;
+        let choice = match name {
+            Mode => reopened.requested_mode,
+            Model => reopened.requested_model,
+            Effort => reopened.requested_effort,
+            ProviderSettingName::Fast => panic!("Fast is not a saved choice"),
+        };
+        assert_eq!(choice.as_deref(), Some(value));
+    }
+}
+
+#[tokio::test]
+async fn mode_save_deadline_is_unconfirmed_even_when_the_late_write_commits() {
+    use switchboard_harness_controller::session_store_lane::STORE_WAIT;
+    let script = setter(load_with_catalogue(mode_catalogue("ask")), "mode", "plan")
+        .respond("mode", mode_catalogue("plan"));
+    let rig = Rig::open(Default::default(), script).await;
+    let (entered, release) = rig
+        .supervisor
+        .pause_explicit_mode_record_of(&rig.target, "plan");
+    let request = rig.request(ProviderSettingName::Mode, "plan");
+    let change = set(
+        &rig.supervisor,
+        request.clone(),
+        SettingsTransportAuthority::OwnerSocket,
+    );
+    tokio::pin!(change);
+    tokio::select! {
+        held=entered=>held.unwrap(),
+        result=&mut change=>panic!("settled before store pause: {result:?}"),
+    }
+    rig.clock.advance(STORE_WAIT).unwrap();
+    let failure = change.await.unwrap_err();
+    assert_unsaved(failure, &request, UNCONFIRMED);
+    assert_eq!(rig.saved().await.requested_mode, None);
+    let mut commits = rig.store.lock().await.subscribe_commits();
+    release.send(()).unwrap();
+    commits.changed().await.expect("held write committed");
+    assert_eq!(
+        rig.reopen_choices().await.requested_mode.as_deref(),
+        Some("plan")
+    );
+}
+
+#[tokio::test]
+async fn fast_refusal_keeps_priority_and_reports_the_model_save_failure() {
+    let script =
+        setter(load_script(), "model", OTHER).respond("model", catalogue(OTHER, "high", "on"));
+    let script = setter(script, "fast", "off").respond_error("fast", -32602);
+    let rig = Rig::restore(Default::default(), script, true).await;
+    let _db = rig.refuse_choice_writes().await;
+    let failure = set(
+        &rig.supervisor,
+        rig.request(ProviderSettingName::Model, OTHER),
+        SettingsTransportAuthority::OwnerSocket,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failure.kind, ProviderSettingsFailureKind::ProviderRejected);
+    assert_eq!(failure.setting, Some(ProviderSettingName::Fast));
+    assert_eq!(failure.value.as_deref(), Some("off"));
+    assert_eq!(
+        failure.message,
+        format!("the provider refused fast off after the model change. {NOT_SAVED}")
+    );
+    assert_eq!(rig.saved().await.requested_model, None);
     rig.supervisor.shutdown().await.unwrap();
 }

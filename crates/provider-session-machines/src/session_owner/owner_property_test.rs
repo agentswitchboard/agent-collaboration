@@ -30,6 +30,19 @@ impl Mailbox {
         let fences = sent_settings(&self.owner);
         let restore_fences = self.owner.ports.restore_setting_fences.clone();
         if let Ok(commit) = decide(&self.owner, event.clone()) {
+            if let OwnerEvent::Store(SessionStoreResult::ConfirmedSetting { setting, save }) =
+                &event
+            {
+                // This peer replies without a companion Fast change. Every accepted
+                // receipt must settle exactly its caller with the original outcome.
+                assert!(commit.effects.effects.contains(&OwnerEffect::Reply(
+                    SessionOwnerReply::SettingFinished {
+                        setting: *setting,
+                        remote: RemoteEffect::Applied,
+                        save: *save,
+                    }
+                )));
+            }
             self.owner = commit.next;
             assert_live_commit(before, self.owner.snapshot().lifecycle, &event);
             for effect in commit.effects.effects {
@@ -302,7 +315,11 @@ impl Mailbox {
                 SessionStoreRequest::RecordConfirmedSetting { setting, .. } => {
                     SessionStoreResult::ConfirmedSetting {
                         setting: *setting,
-                        outcome,
+                        save: match outcome {
+                            EffectOutcome::Applied => SettingSave::Saved,
+                            EffectOutcome::Failed => SettingSave::NotSaved,
+                            EffectOutcome::Unknown => SettingSave::Unconfirmed,
+                        },
                     }
                 }
             };
@@ -798,6 +815,40 @@ fn generated_orders_check_i1_i3_i7_and_i8(case: hegel::TestCase) {
     mailbox.deliver(OwnerEvent::Prepare(RestorePreparation::RouteReady(first)));
     mailbox.deliver(activated(first, Ok(())));
     exercise_cancel_confirmation(mailbox.clone(), &case, first.generation);
+    // Exercise every save outcome in each history, even when later draws never set a value.
+    let mut saving = mailbox.clone();
+    let choice = OwnerSetting {
+        change: RunAttempt {
+            generation: first.generation,
+            attempt: SettingApplication(uuid(888)),
+        },
+        kind: ProviderSettingKind::Model,
+    };
+    let key = setting_authorized(&mut saving.owner, choice, 888);
+    let effects = apply(
+        &mut saving.owner,
+        OwnerEvent::Dispatch(DispatchResult::SettingFinished {
+            authorization: key,
+            observation: SettingObservation::Applied(SettingValueId("off".into())),
+        }),
+    );
+    for effect in effects {
+        saving.observe(effect);
+    }
+    for save in [
+        SettingSave::Saved,
+        SettingSave::NotSaved,
+        SettingSave::Unconfirmed,
+    ] {
+        let answer = OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
+            setting: choice,
+            save,
+        });
+        assert!(saving.arrivals.contains(&answer));
+        let mut branch = saving.clone();
+        branch.deliver(answer);
+        assert!(!branch.owner.snapshot().setting_in_progress);
+    }
     let setting = OwnerSetting {
         change: RunAttempt {
             generation: first.generation,

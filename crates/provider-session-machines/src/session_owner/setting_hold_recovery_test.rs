@@ -184,7 +184,7 @@ fn unknown_fast_hold_overlaps_restore_fast_off_until_explicit_change() {
         &mut state,
         OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
             setting,
-            outcome: EffectOutcome::Applied,
+            save: SettingSave::NothingToSave,
         }),
     );
     assert!(state.snapshot().unresolved_settings.is_empty());
@@ -225,7 +225,7 @@ fn companion_fast_change_is_visible_even_without_its_own_caller() {
         &mut state,
         OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
             setting: model,
-            outcome: EffectOutcome::Applied,
+            save: SettingSave::Saved,
         }),
     );
     assert!(effects.iter().any(|effect|matches!(effect,
@@ -267,5 +267,230 @@ fn closing_refuses_both_recovery_seeds() {
         },
     ] {
         assert_refusal(&state, request, SessionOwnerRefusal::GenerationChanged);
+    }
+}
+
+fn apply_confirmed_model(state: &mut SessionOwnerState, with_fast: bool) -> OwnerSetting {
+    let generation = restore_live(state, 1).generation;
+    let value = SettingValueId("second".into());
+    let (setting, authorization) =
+        v2_test_support::send_setting(state, input(generation, 2), &value);
+    let fast = if with_fast {
+        FastReadback::On {
+            application: SettingApplication(uuid(3)),
+            input: input(generation, 3).input,
+        }
+    } else {
+        FastReadback::Off
+    };
+    let effects = apply(
+        state,
+        OwnerEvent::Dispatch(DispatchResult::SettingFinished {
+            authorization,
+            observation: SettingObservation::AppliedWithReadback(Box::new(SettingReadback {
+                value: value.clone(),
+                catalogue: Arc::default(),
+                mode_reason: None,
+                fast,
+            })),
+        }),
+    );
+    assert!(effects.contains(&OwnerEffect::Store(
+        SessionStoreRequest::RecordConfirmedSetting { setting, value }
+    )));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, OwnerEffect::Reply(_)))
+    );
+    setting
+}
+
+#[test]
+fn model_save_survives_both_plain_and_companion_fast_replies() {
+    for save in [
+        SettingSave::Saved,
+        SettingSave::NothingToSave,
+        SettingSave::NotSaved,
+        SettingSave::Unconfirmed,
+    ] {
+        for with_fast in [false, true] {
+            let mut state = fresh();
+            if with_fast {
+                command(
+                    &mut state,
+                    SessionOwnerCommand::SeedKeepFastOff {
+                        attempt: SettingApplication(uuid(10)),
+                    },
+                );
+            }
+            let setting = apply_confirmed_model(&mut state, with_fast);
+            let effects = apply(
+                &mut state,
+                OwnerEvent::Store(SessionStoreResult::ConfirmedSetting { setting, save }),
+            );
+            if !with_fast {
+                v2_test_support::check_setting_reply(
+                    &effects,
+                    setting,
+                    RemoteEffect::Applied,
+                    save,
+                );
+                continue;
+            }
+            let key = authorization(&effects);
+            apply(
+                &mut state,
+                OwnerEvent::Dispatch(DispatchResult::Taken(key.clone())),
+            );
+            let replied = apply(
+                &mut state,
+                OwnerEvent::Dispatch(DispatchResult::SettingFinished {
+                    authorization: key,
+                    observation: SettingObservation::AppliedWithReadback(Box::new(
+                        SettingReadback {
+                            value: SettingValueId("off".into()),
+                            catalogue: Arc::default(),
+                            mode_reason: None,
+                            fast: FastReadback::Off,
+                        },
+                    )),
+                }),
+            );
+            assert!(
+                replied.contains(&OwnerEffect::Reply(SessionOwnerReply::ModelFastFinished {
+                    setting,
+                    fast: ModelFastOutcome::ConfirmedOff,
+                    save,
+                }))
+            );
+        }
+    }
+}
+
+#[test]
+fn store_deadline_or_retirement_never_confirms_a_pending_model_save() {
+    for retire in [false, true] {
+        let mut state = fresh();
+        if retire {
+            command(
+                &mut state,
+                SessionOwnerCommand::SeedKeepFastOff {
+                    attempt: SettingApplication(uuid(10)),
+                },
+            );
+        }
+        let setting = apply_confirmed_model(&mut state, retire);
+        let event = if retire {
+            OwnerEvent::RunLost(setting.change.generation)
+        } else {
+            OwnerEvent::Deadline(OwnerDeadline::SettingStore(setting))
+        };
+        let effects = apply(&mut state, event);
+        v2_test_support::check_setting_reply(
+            &effects,
+            setting,
+            RemoteEffect::Applied,
+            SettingSave::Unconfirmed,
+        );
+        super::tests::assert_late(
+            &state,
+            OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
+                setting,
+                save: SettingSave::Saved,
+            }),
+        );
+    }
+}
+
+#[test]
+fn repeated_turn_choice_retries_a_missing_save_once_even_when_reuse_is_allowed() {
+    for missing in [SettingSave::NotSaved, SettingSave::Unconfirmed] {
+        for reuse_confirmed in [true, false] {
+            let mut state = fresh();
+            let setting = apply_confirmed_model(&mut state, false);
+            apply(
+                &mut state,
+                OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
+                    setting,
+                    save: missing,
+                }),
+            );
+            let generation = setting.change.generation;
+            let value = SettingValueId("second".into());
+            for number in [4, 5] {
+                let repeated = OwnerSetting {
+                    kind: ProviderSettingKind::Model,
+                    change: RunAttempt {
+                        generation,
+                        attempt: SettingApplication(uuid(number)),
+                    },
+                };
+                let effects = command(
+                    &mut state,
+                    SessionOwnerCommand::SetInContext {
+                        setting: repeated,
+                        input: input(generation, number).input,
+                        value: value.clone(),
+                        expected_model: None,
+                        reuse_confirmed,
+                    },
+                );
+                let answered = if number == 5 && reuse_confirmed {
+                    assert!(
+                        !effects
+                            .iter()
+                            .any(|effect| matches!(effect, OwnerEffect::Authorize { .. }))
+                    );
+                    effects
+                } else {
+                    let key = authorization(&effects);
+                    apply(
+                        &mut state,
+                        OwnerEvent::Dispatch(DispatchResult::Taken(key.clone())),
+                    );
+                    apply(
+                        &mut state,
+                        OwnerEvent::Dispatch(DispatchResult::SettingFinished {
+                            authorization: key,
+                            observation: SettingObservation::Applied(value.clone()),
+                        }),
+                    )
+                };
+                if number == 4 {
+                    assert!(answered.contains(&OwnerEffect::Store(
+                        SessionStoreRequest::RecordConfirmedSetting {
+                            setting: repeated,
+                            value: value.clone()
+                        }
+                    )));
+                    let saved = apply(
+                        &mut state,
+                        OwnerEvent::Store(SessionStoreResult::ConfirmedSetting {
+                            setting: repeated,
+                            save: SettingSave::Saved,
+                        }),
+                    );
+                    v2_test_support::check_setting_reply(
+                        &saved,
+                        repeated,
+                        RemoteEffect::Applied,
+                        SettingSave::Saved,
+                    );
+                } else {
+                    assert!(
+                        !answered
+                            .iter()
+                            .any(|effect| matches!(effect, OwnerEffect::Store(_)))
+                    );
+                    v2_test_support::check_setting_reply(
+                        &answered,
+                        repeated,
+                        RemoteEffect::Applied,
+                        SettingSave::NothingToSave,
+                    );
+                }
+            }
+        }
     }
 }

@@ -7,7 +7,10 @@ use acp_provider_adapters::{CursorAcpBehavior, StandardAcpBehavior};
 
 use collaboration_protocol::ProviderSessionInspectRequest;
 use provider_session_machines::ModelReasoningMetadata;
-use provider_session_machines::{ProviderSettingKind, session_owner::ObservationCause};
+use provider_session_machines::{
+    ProviderSettingKind,
+    session_owner::{ObservationCause, SettingSave},
+};
 use session_event_model::{PromptContent, ProviderSubmission};
 use std::{
     path::PathBuf,
@@ -534,7 +537,7 @@ async fn late_mode_answer_for_retired_and_replaced_run_through_moved_path_frees_
         .await
         .expect("the old reply releases its fence");
     assert!(matches!(released.reply,
-        SessionOwnerReply::SettingFinished { setting: exact, remote: RemoteEffect::Applied, saved: false } if exact == setting));
+        SessionOwnerReply::SettingFinished { setting: exact, remote: RemoteEffect::Applied, save: SettingSave::NothingToSave } if exact == setting));
     assert_eq!(*snapshots.borrow(), replacement);
     assert_eq!(
         owner.catalog().await.expect("same live catalogue"),

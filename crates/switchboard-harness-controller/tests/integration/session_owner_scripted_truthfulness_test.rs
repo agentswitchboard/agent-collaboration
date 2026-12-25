@@ -7,7 +7,7 @@ use provider_session_machines::{
     session_owner::{
         ApprovalContext, CancelDrainReport, CloseRequest, DispatchAuthorization, EffectInProgress,
         ExactScope, OwnerEvent, OwnerSetting, SessionOwnerRefusal, SessionOwnerRejection,
-        SessionSnapshot, SettingEffectInProgress,
+        SessionSnapshot, SettingEffectInProgress, SettingSave,
     },
     session_setting_machine::{SettingApplication, SettingValueId},
 };
@@ -80,7 +80,7 @@ async fn scripted_unknown_setting_never_reports_applied_and_holds_prompts() {
         SessionOwnerReply::SettingFinished {
             setting,
             remote: RemoteEffect::Unknown,
-            saved: false
+            save: SettingSave::NothingToSave
         }
     );
     let input = setup.input(&owner, TurnId(Uuid::now_v7())).await;

@@ -15,7 +15,7 @@ use provider_session_machines::{
     session_owner::{
         EffectOutcome, OwnerAddress, OwnerEvent, OwnerInput, OwnerSetting, RemoteEffect,
         RestoreDisposition, SessionOwnerReply, SessionSnapshot, SessionStoreRequest,
-        SessionStoreResult,
+        SessionStoreResult, SettingSave,
     },
     session_setting_machine::SettingApplication,
 };
@@ -317,20 +317,12 @@ impl SessionOwnerStorage {
                 if asked.as_deref() == Some(value.0.as_str())
                     && let Some(write) = write
                 {
-                    self.report(
-                        address,
-                        || self.lane.offer(owner, write),
-                        completions,
-                        move |receipt| SessionStoreResult::ConfirmedSetting {
-                            setting,
-                            outcome: store_effect(receipt),
-                        },
-                    )
+                    self.report_setting_save(address, setting, write, completions)
                 } else {
                     Ok(Some(OwnerEvent::Store(
                         SessionStoreResult::ConfirmedSetting {
                             setting,
-                            outcome: EffectOutcome::Failed,
+                            save: SettingSave::NothingToSave,
                         },
                     )))
                 }
@@ -352,6 +344,38 @@ impl SessionOwnerStorage {
             Some(deadline),
             completions,
         )
+    }
+
+    fn report_setting_save(
+        &self,
+        address: OwnerAddress,
+        setting: OwnerSetting,
+        write: SessionStoreWrite,
+        completions: &OwnerCompletionPort,
+    ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
+        let completion = completions.reserve(address)?;
+        let session_id = self.lane.session_id().clone();
+        let event =
+            move |save| OwnerEvent::Store(SessionStoreResult::ConfirmedSetting { setting, save });
+        // A refused offer never entered the lane. A lost ticket reply can follow a commit.
+        let ticket = match self.lane.offer(address.incarnation, write) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                let store_error = match error {
+                    SessionStoreOfferError::Stopped => "Stopped",
+                    SessionStoreOfferError::Replaced => "Replaced",
+                    SessionStoreOfferError::DispatchBusy { .. } => "DispatchBusy",
+                    SessionStoreOfferError::EarlierOutcomeUnknown { .. } => "EarlierOutcomeUnknown",
+                };
+                warn_unsaved_choice(session_id, setting.kind, "not_saved", store_error);
+                return Ok(Some(event(SettingSave::NotSaved)));
+            }
+        };
+        self.tasks.spawn(async move {
+            let save = setting_save_receipt(session_id, setting.kind, ticket.settlement().await);
+            completion.send(event(save));
+        });
+        Ok(None)
     }
 
     fn report(
@@ -396,6 +420,50 @@ fn lock<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn operation_id(id: uuid::Uuid) -> Result<OperationId, OwnerTaskError> {
     OperationId::try_from(id.to_string()).map_err(|_| OwnerTaskError::ExecutorStopped)
+}
+
+fn setting_save_receipt(
+    session_id: collaboration_protocol::SessionId,
+    kind: ProviderSettingKind,
+    receipt: Result<SessionStoreSettlement, SessionStoreWaitError>,
+) -> SettingSave {
+    let Err(error) = receipt else {
+        return SettingSave::Saved;
+    };
+    let (save, outcome) = match &error {
+        SessionStoreWaitError::Elapsed
+        | SessionStoreWaitError::Stopped
+        | SessionStoreWaitError::Store(
+            switchboard_session_store_contracts::SessionStoreError::CommitOutcomeUnknown,
+        ) => (SettingSave::Unconfirmed, "unconfirmed"),
+        SessionStoreWaitError::EarlierOutcomeUnknown { .. } | SessionStoreWaitError::Store(_) => {
+            (SettingSave::NotSaved, "not_saved")
+        }
+    };
+    let store_error = match error {
+        SessionStoreWaitError::Store(kind) => format!("{kind:?}"),
+        SessionStoreWaitError::Elapsed => "Elapsed".into(),
+        SessionStoreWaitError::Stopped => "Stopped".into(),
+        SessionStoreWaitError::EarlierOutcomeUnknown { .. } => "EarlierOutcomeUnknown".into(),
+    };
+    warn_unsaved_choice(session_id, kind, outcome, &store_error);
+    save
+}
+
+fn warn_unsaved_choice(
+    session_id: collaboration_protocol::SessionId,
+    kind: ProviderSettingKind,
+    outcome: &str,
+    store_error: &str,
+) {
+    tracing::warn!(
+        name: "session_choice_not_saved",
+        session_id = %String::from(session_id),
+        setting = kind.as_str(),
+        outcome,
+        store_error,
+        "session_choice_not_saved"
+    );
 }
 
 fn store_effect(result: Result<SessionStoreSettlement, SessionStoreWaitError>) -> EffectOutcome {
@@ -525,3 +593,7 @@ pub(crate) fn stop_reason(reason: &StopReason) -> ProviderPromptStopReason {
         StopReason::Unknown(reason) => ProviderPromptStopReason::Unknown(reason.clone()),
     }
 }
+
+#[cfg(test)]
+#[path = "session_owner_storage_test.rs"]
+mod tests;
