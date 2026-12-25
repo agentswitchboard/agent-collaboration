@@ -52,7 +52,10 @@ fn refused_flight_transition_logs_the_tags_and_still_rechecks() {
                 FlightPhase::Dispatch,
                 RenewalEvent::DispatchChecked { fenced: true },
             ),
-            advance_flight(FlightPhase::Dispatch, RenewalEvent::RetryElapsed),
+            advance_flight(
+                FlightPhase::Dispatch,
+                RenewalEvent::RetryElapsed { fenced: false },
+            ),
         )
     });
 
@@ -199,7 +202,7 @@ fn renewal_table_covers_each_edge_and_rejects_missing_and_unwitnessed_edges() {
         ),
         (
             Flight(Phase::Writing),
-            Event::WriteAdmitted(WriteAdmission::BudgetElapsed),
+            Event::WriteAdmitted(WriteAdmission::LockTimedOut),
         ),
         (
             Flight(Phase::Writing),
@@ -212,7 +215,22 @@ fn renewal_table_covers_each_edge_and_rejects_missing_and_unwitnessed_edges() {
         ),
         (Flight(Phase::Reconciling), read(None)),
         (Flight(Phase::Reconciling), read(Some(&prior))),
-        (Flight(Phase::BackingOff), Event::RetryElapsed),
+        (
+            Flight(Phase::Reconciling),
+            read(Some(&KeyedEnrollment::DifferentEnrollment)),
+        ),
+        (
+            Flight(Phase::BackingOff(RetryTarget::Write)),
+            Event::RetryElapsed { fenced: false },
+        ),
+        (
+            Flight(Phase::BackingOff(RetryTarget::ReadBack)),
+            Event::RetryElapsed { fenced: false },
+        ),
+        (
+            Flight(Phase::BackingOff(RetryTarget::ReadBack)),
+            Event::RetryElapsed { fenced: true },
+        ),
     ];
     check_state_machine_transitions::<RenewalMachine<'_>>(cases).unwrap();
     let apply = |state: &RenewalState, event| {
@@ -376,7 +394,7 @@ fn generated_flight_histories_require_the_exact_rotation_before_leasing(case: he
     use RenewalEvent as Event;
 
     let version = case.draw(gs::integers::<u64>().min_value(1).max_value(40));
-    let retries = case.draw(gs::integers::<u8>().max_value(5));
+    let retries = case.draw(gs::integers::<u8>().max_value(16));
     let expected = binding(version, OLD, "prior").credential.enrollment_id;
     let replacement = binding(version + 1, OLD, "rotated");
     let prior = KeyedEnrollment::Snapshot(StoredEnrollment::Active(binding(version, OLD, "prior")));
@@ -448,27 +466,40 @@ fn generated_flight_histories_require_the_exact_rotation_before_leasing(case: he
     }
 
     let mut phase = writing;
+    let retry = Event::RetryElapsed { fenced: false };
     for _ in 0..retries {
         let result = if case.draw(gs::booleans()) {
-            let reading = advance_flight(phase, Event::WriteReturned(None));
+            let uncertain = case
+                .draw(gs::booleans())
+                .then_some(Err(CredentialStoreError::OutcomeNotKnown));
+            let mut reading = advance_flight(phase, Event::WriteReturned(uncertain));
+            assert_eq!(reading, Phase::Reconciling);
+            for _ in 0..case.draw(gs::integers::<u8>().max_value(6)) {
+                let waiting = advance_flight(reading, observed(None));
+                assert_eq!(waiting, Phase::BackingOff(RetryTarget::ReadBack));
+                reading = advance_flight(waiting, retry);
+                assert_eq!(reading, Phase::Reconciling);
+            }
+            assert_eq!(
+                advance_flight(reading, observed(Some(&exact))),
+                Phase::Finished(Outcome::Committed)
+            );
             advance_flight(reading, observed(Some(&prior)))
+        } else if case.draw(gs::booleans()) {
+            advance_flight(phase, Event::WriteAdmitted(WriteAdmission::LockTimedOut))
         } else {
             advance_flight(
                 phase,
                 Event::WriteReturned(Some(Err(CredentialStoreError::Replace))),
             )
         };
-        assert_eq!(result, Phase::BackingOff);
-        phase = advance_flight(result, Event::RetryElapsed);
+        assert_eq!(result, Phase::BackingOff(RetryTarget::Write));
+        phase = advance_flight(result, retry);
         assert_eq!(phase, Phase::Writing);
     }
     assert_eq!(
         advance_flight(phase, Event::WriteAdmitted(WriteAdmission::FencedOrStale)),
         Phase::Finished(Outcome::Recheck)
-    );
-    assert_eq!(
-        advance_flight(phase, Event::WriteAdmitted(WriteAdmission::BudgetElapsed)),
-        Phase::Retiring(EnrollmentEnd::LocalCredentialLost)
     );
     assert_eq!(
         advance_flight(
@@ -505,6 +536,15 @@ fn generated_flight_histories_require_the_exact_rotation_before_leasing(case: he
     );
     assert_eq!(
         advance_flight(reading, observed(None)),
-        Phase::Finished(Outcome::OutcomeNotKnown)
+        Phase::BackingOff(RetryTarget::ReadBack)
     );
+    for target in [RetryTarget::ReadBack, RetryTarget::Write] {
+        assert_eq!(
+            advance_flight(
+                Phase::BackingOff(target),
+                Event::RetryElapsed { fenced: true }
+            ),
+            Phase::Finished(Outcome::Recheck)
+        );
+    }
 }

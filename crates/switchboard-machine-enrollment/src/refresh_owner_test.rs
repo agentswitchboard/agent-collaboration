@@ -227,6 +227,7 @@ struct SignInState {
     revision: AtomicUsize,
     lose_answer: AtomicBool,
     stale_answers: AtomicUsize,
+    grant_lifetime: Duration,
     /// The enrolling person each rotated access token names, if any.
     names_owner: Mutex<Option<crate::PersonId>>,
 }
@@ -282,7 +283,7 @@ impl RefreshSource for FakeSignIn {
                 {
                     Duration::ZERO
                 } else {
-                    Duration::from_secs(60)
+                    self.0.grant_lifetime
                 },
                 owner_person_id: self.0.names_owner.lock().expect("owner").clone(),
             })
@@ -346,6 +347,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_grant_lifetime(Duration::from_secs(60))
+    }
+
+    fn with_grant_lifetime(grant_lifetime: Duration) -> Self {
         let store = FakeStore(Arc::new(StoreState {
             saved: Mutex::new(StoredEnrollment::Active(binding(1, 0))),
             hold_write: AtomicBool::new(false),
@@ -372,6 +377,7 @@ impl Fixture {
             revision: AtomicUsize::new(0),
             lose_answer: AtomicBool::new(false),
             stale_answers: AtomicUsize::new(0),
+            grant_lifetime,
             names_owner: Mutex::new(None),
         });
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
@@ -589,24 +595,40 @@ fn rotated_pair_is_held_while_only_the_local_write_retries() {
 }
 
 #[test]
-fn exhausted_write_retry_never_reuses_the_spent_token_even_if_marking_fails() {
-    let fixture = Fixture::new();
+fn a_minute_of_write_failures_never_reuses_the_spent_token_even_if_marking_would_fail() {
+    let fixture = Fixture::with_grant_lifetime(Duration::from_secs(120));
     fixture.store.0.fail_write.store(true, Ordering::SeqCst);
     fixture.store.0.fail_remove.store(true, Ordering::SeqCst);
     fixture.store.0.fail_marker.store(true, Ordering::SeqCst);
     let mut refresh = std::pin::pin!(fixture.owner.lease(AccessRequest::Usable));
-    assert!(poll_once(refresh.as_mut()).is_pending());
-    fixture.advance(5);
-
-    let lost = Poll::Ready(Err(LeaseUnavailable::Ended {
-        why: EnrollmentEnd::LocalCredentialLost,
-    }));
-    assert_eq!(poll_once(refresh.as_mut()), lost);
+    for (attempt, pause) in (1..).zip([1, 2, 4, 8, 16, 30]) {
+        assert!(poll_once(refresh.as_mut()).is_pending());
+        assert_eq!(
+            fixture.store.0.replace_calls.load(Ordering::SeqCst),
+            attempt
+        );
+        fixture.advance(pause - 1);
+        assert!(poll_once(refresh.as_mut()).is_pending());
+        assert_eq!(
+            fixture.store.0.replace_calls.load(Ordering::SeqCst),
+            attempt
+        );
+        if pause < 30 {
+            fixture.advance(1);
+        }
+    }
     assert_eq!(fixture.store.token(), Some(refresh_secret(0)));
+    let mut waiter = std::pin::pin!(fixture.owner.lease(AccessRequest::Usable));
+    assert!(poll_once(waiter.as_mut()).is_pending());
+    fixture.store.0.fail_write.store(false, Ordering::SeqCst);
+    fixture.advance(1);
+    expect_lease(poll_once(refresh.as_mut()), 2, 1);
+    expect_lease(poll_once(waiter.as_mut()), 2, 1);
     assert_eq!(
-        poll_once(std::pin::pin!(fixture.owner.lease(AccessRequest::Usable))),
-        lost
+        fixture.store.snapshot(),
+        StoredEnrollment::Active(binding(2, 1))
     );
+    assert_eq!(fixture.store.0.marker_calls.load(Ordering::SeqCst), 0);
     assert_eq!(fixture.server.sent(), vec![refresh_secret(0)]);
 }
 
