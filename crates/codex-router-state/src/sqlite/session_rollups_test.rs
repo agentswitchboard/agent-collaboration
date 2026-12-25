@@ -328,6 +328,29 @@ struct HistoryCoverage {
     interior_bucket_ends: usize,
 }
 
+async fn seed_unleased_starts_with_reused_reservation(store: &AsyncSqliteStateStore) {
+    // Each old start shares its route with one lease and its process with
+    // the other. Neither lease owns it. Seed both before reading either route.
+    let [responses, models] = ROUTES;
+    for (route, old_process, lease_process) in
+        [(responses, "run-a", "run-b"), (models, "run-b", "run-a")]
+    {
+        acquire(store, route, lease_process, "legacy", "second", START).await;
+        sqlx::query(
+            "INSERT INTO active_session_events
+            (account_id, route_band, process_run_id, logical_session_id, reservation_id, event_kind,
+             event_unix_seconds, session_started_unix_seconds, transport_kind)
+            VALUES ('first', ?1, ?2, 'legacy', 'legacy', 'acquired', ?3, ?3, 'unknown')",
+        )
+        .bind(route)
+        .bind(old_process)
+        .bind(i64::try_from(CUTOFF - 1).unwrap())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    }
+}
+
 async fn compare_history(case: &hegel::TestCase, coverage: &mut HistoryCoverage) {
     let store = history_store().await;
     for account in ["first", "second"] {
@@ -383,16 +406,21 @@ async fn compare_history(case: &hegel::TestCase, coverage: &mut HistoryCoverage)
         }
     }
 
+    seed_unleased_starts_with_reused_reservation(&store).await;
     // Every history crosses the cutoff and a bucket edge. Reuse the same key
     // after its terminal, including at exactly the terminal timestamp.
     let mut excluded = 0;
     for route in ROUTES {
         let edge = case.draw(gs::sampled_from(vec![START, START + BUCKET, END]));
-        acquire(&store, route, "fixed", "stale", "first", CUTOFF - 1).await;
-        store
-            .active_client_counts_for_route_band(route, CUTOFF, 0)
-            .await
-            .unwrap();
+        for (key, purge_at) in [("expired-stale", CUTOFF - 1), ("stale", CUTOFF)] {
+            acquire(&store, route, "fixed", key, "first", purge_at - 1).await;
+            store
+                .active_client_counts_for_route_band(route, purge_at, 0)
+                .await
+                .unwrap();
+        }
+        acquire(&store, route, "fixed", "same-second", "first", CUTOFF - 1).await;
+        release(&store, route, "fixed", "same-second", CUTOFF - 1).await;
         // Compaction can delete the expired pair but must leave the later acquisition.
         acquire(&store, route, "fixed", "long", "first", CUTOFF - 3).await;
         release(&store, route, "fixed", "long", CUTOFF - 2).await;
@@ -405,17 +433,6 @@ async fn compare_history(case: &hegel::TestCase, coverage: &mut HistoryCoverage)
         acquire(&store, route, "fixed", "clock", "first", START).await;
         release(&store, route, "fixed", "clock", release_at).await;
         acquire(&store, route, "fixed", "live", "second", START).await;
-        sqlx::query(
-            "INSERT INTO active_session_events
-            (account_id, route_band, process_run_id, logical_session_id, reservation_id, event_kind,
-             event_unix_seconds, session_started_unix_seconds, transport_kind)
-            VALUES ('first', ?1, 'fixed', 'legacy', 'legacy', 'acquired', ?2, ?2, 'unknown')",
-        )
-        .bind(route)
-        .bind(i64::try_from(CUTOFF - 1).unwrap())
-        .execute(&store.pool)
-        .await
-        .unwrap();
         excluded += compare_refresh(&store, route).await;
         coverage.equal_reacquisitions += usize::from(next_start == edge && edge < END);
         coverage.later_reacquisitions += usize::from(next_start > edge && next_start < END);
