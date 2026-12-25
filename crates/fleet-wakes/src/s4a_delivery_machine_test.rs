@@ -277,6 +277,7 @@ fn d5_d6_one_retry_at_the_next_mark_then_retire_and_permanent_refusals_fail_at_o
         PermanentFailure::SessionGone,
         PermanentFailure::MachineRevoked,
         PermanentFailure::GenerationMismatch,
+        PermanentFailure::NoQueue,
     ] {
         assert_eq!(
             lands(

@@ -58,6 +58,9 @@ fn every_reconciled_delivery_state_is_one_the_wire_allows_for_its_evidence() {
         HandoffOutcome::PermanentFailure {
             reason: PermanentFailure::GenerationMismatch,
         },
+        HandoffOutcome::PermanentFailure {
+            reason: PermanentFailure::NoQueue,
+        },
         HandoffOutcome::Uncertain,
     ];
     let mut reached = Vec::new();

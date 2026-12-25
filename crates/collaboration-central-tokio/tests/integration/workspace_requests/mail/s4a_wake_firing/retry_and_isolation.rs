@@ -32,6 +32,76 @@ pub(super) async fn hold_then_refuse(
 }
 
 #[tokio::test]
+async fn cannot_queue_ends_one_occurrence_without_a_retry_and_allows_the_next() {
+    let fixture = Fixture::new().await;
+    let central = runtime(&fixture).await;
+    let target = session(&fixture.caller);
+    register_live(&central, &target, 1).await;
+    let _link = connect(&fixture).await;
+    let ends = minutes(fixture.clock.utc_now(), 60);
+    let WakeAnswer::Created {
+        wake_id,
+        next_due_at: due,
+        ..
+    } = command(
+        &central,
+        &target,
+        json!({
+            "kind": "send", "operationId": operation_id(71), "target": target,
+            "timing": {"kind": "interval", "seconds": 600}, "expiry": {"kind": "at", "at": ends},
+            "text": "check the build", "deliveryMode": "queue", "onExisting": "refuse",
+        }),
+    )
+    .await
+    else {
+        panic!("expected a created wake")
+    };
+    fixture.set_utc(due).await;
+    central.after_event().await.unwrap();
+    let (id, _, _, message) = delivery(&central, &wake_id).await;
+
+    let answered =
+        hold_then_refuse(&fixture, &central, &message, MessageRefusal::CannotQueue).await;
+    assert_eq!(
+        answered,
+        (
+            MailReceiptSettlement::Applied,
+            MailReceiptSettlement::Applied
+        )
+    );
+    assert_eq!(
+        delivery_state(&central, &wake_id).await,
+        json!({"state":"failed", "reason":"noQueue"})
+    );
+    assert_eq!(
+        mail_state(&central, &message).await,
+        [vec![text("wake"), text("failed"), text("cannotQueue")]]
+    );
+    assert!(delivery_due(&central, &id).await.is_empty());
+
+    fixture.set_utc(minutes(due, 5)).await;
+    central.after_event().await.unwrap();
+    assert_eq!(offers(&central, &wake_id).await, 1);
+    fixture.set_utc(minutes(due, 10)).await;
+    central.after_event().await.unwrap();
+    assert_eq!(offers(&central, &wake_id).await, 2);
+    let deliveries = rows(&central,
+        "SELECT state,attempt_count FROM automation_wake_deliveries WHERE wake_id=? ORDER BY covered_through_at",
+        vec![text(&wake_id)]).await;
+    assert_eq!(
+        deliveries,
+        [
+            vec![text("failed"), SqlValue::Integer(0_i64.try_into().unwrap())],
+            vec![
+                text("dispatching"),
+                SqlValue::Integer(1_i64.try_into().unwrap())
+            ],
+        ]
+    );
+    fixture.host.close().await;
+}
+
+#[tokio::test]
 async fn a_held_wake_refused_as_unsteerable_retries_once_under_a_new_offer_then_retires() {
     // Arrange: attempt 1 is held by the Router, then refused: the session cannot be steered.
     let fixture = Fixture::new().await;

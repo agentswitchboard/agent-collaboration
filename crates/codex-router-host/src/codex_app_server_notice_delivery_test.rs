@@ -114,6 +114,21 @@ fn no_active_turn() -> Result<NativeDeliveryResult, DeliveryContractError> {
     ))
 }
 
+fn queue_unsupported() -> Result<NativeDeliveryResult, DeliveryContractError> {
+    let reason = collaboration_protocol::DeliveryRejectionReason::QueueUnsupported;
+    Ok(NativeDeliveryResult::rejected(
+        collaboration_protocol::DeliveryRejection {
+            reason,
+            next_action: collaboration_protocol::DeliveryNextAction::CorrectRequest,
+            client_code: None,
+            detail: None,
+            claims: None,
+            native_failure: None,
+        },
+        UnsentCause::for_rejection(reason),
+    ))
+}
+
 fn backend_unavailable() -> Result<NativeDeliveryResult, DeliveryContractError> {
     Ok(NativeDeliveryResult::not_submitted(
         "Native backend unavailable",
@@ -233,6 +248,10 @@ async fn a_lost_or_refused_codex_answer_settles_the_notice_without_claiming_a_wr
         (
             transport_failed,
             NoticeWriteOutcome::NotKnown(NoticeUncertainty::WriterOutcomeLost),
+        ),
+        (
+            queue_unsupported,
+            NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::RejectedBeforeTake),
         ),
         (
             backend_unavailable,
@@ -359,6 +378,11 @@ async fn codex_refusals_and_lost_answers_settle_the_wake_by_mode() {
             MessageDelivery::Steer,
             no_active_turn as fn() -> _,
             Ok(WakeHandoverOutcome::Refused(MessageRefusal::CannotSteer)),
+        ),
+        (
+            MessageDelivery::Auto,
+            queue_unsupported,
+            Ok(WakeHandoverOutcome::Deferred),
         ),
         (
             MessageDelivery::Auto,
@@ -494,6 +518,10 @@ async fn rex_codex_approval_auto_writes_are_final_even_on_refusal() {
     for (route, expected) in [
         (ScriptedCodexRoute::running(turn_started), Answer::Received),
         (ScriptedCodexRoute::running(steer_rejected), Answer::Failed),
+        (
+            ScriptedCodexRoute::running(queue_unsupported),
+            Answer::Failed,
+        ),
         (ScriptedCodexRoute::running(outcome_unknown), Answer::Failed),
         (
             ScriptedCodexRoute::running(transport_failed),

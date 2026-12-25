@@ -223,7 +223,7 @@ impl ReceiptDelivery {
                 }
                 ReceiptKind::Seen { .. }
                 | ReceiptKind::Refused {
-                    reason: MessageRefusal::CannotSteer,
+                    reason: MessageRefusal::CannotSteer | MessageRefusal::CannotQueue,
                 } => {
                     handoff_answers.push((receipt.clone(), result));
                 }

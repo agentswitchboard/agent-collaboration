@@ -76,13 +76,17 @@ struct Fixture {
 
 impl Fixture {
     async fn start() -> Self {
+        Self::start_with_mode(MessageDelivery::Steer).await
+    }
+
+    async fn start_with_mode(mode: MessageDelivery) -> Self {
         let (root, mut custody, lane, clock) = limits_fixture().await;
         let inbox = InboxStore::new(
             MachineLocalStore::open(&root.path().join(MACHINE_LOCAL_DATABASE))
                 .await
                 .unwrap(),
         );
-        let offer = queue_wake(&lane, &clock, WAKE_MESSAGE, Some(MessageDelivery::Steer));
+        let offer = queue_wake(&lane, &clock, WAKE_MESSAGE, Some(mode));
         custody.observe_next_event().await.unwrap();
         let fixture = Self::start_task(root, inbox, custody, lane, clock);
         assert_eq!(
@@ -246,6 +250,13 @@ fn queue_wake(
 }
 
 async fn first_handover(fixture: &mut Fixture) -> OfferedToHarness {
+    first_handover_in_mode(fixture, MessageDelivery::Steer).await
+}
+
+async fn first_handover_in_mode(
+    fixture: &mut Fixture,
+    delivery: MessageDelivery,
+) -> OfferedToHarness {
     let arrived_at = fixture.clock.utc_now();
     fixture.advance_to_next_mark();
     let offered = fixture.offers.recv().await.unwrap();
@@ -256,7 +267,7 @@ async fn first_handover(fixture: &mut Fixture) -> OfferedToHarness {
             wake_id: WAKE_ID.parse().unwrap(),
             target: recipient_session(),
             text: PostText::try_from("check the build".to_owned()).unwrap(),
-            delivery: MessageDelivery::Steer,
+            delivery,
             generation_guard: Some(GENERATION.parse().unwrap()),
         }
     );
@@ -361,6 +372,13 @@ async fn refused_handover(fixture: Fixture, offered: OfferedToHarness, reason: M
         ReceiptKind::Refused { reason },
     )
     .await;
+}
+
+#[tokio::test]
+async fn a_harness_without_a_queue_records_cannot_queue_after_delivered() {
+    let mut fixture = Fixture::start_with_mode(MessageDelivery::Queue).await;
+    let offered = first_handover_in_mode(&mut fixture, MessageDelivery::Queue).await;
+    refused_handover(fixture, offered, MessageRefusal::CannotQueue).await;
 }
 
 #[tokio::test]

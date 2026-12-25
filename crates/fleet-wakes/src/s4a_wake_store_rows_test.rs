@@ -207,6 +207,42 @@ fn stored_delivery(record: &DeliveryRecord) -> StoredWakeDelivery {
 }
 
 #[test]
+fn pre_queue_refusal_retryable_and_retired_rows_keep_their_original_meaning() {
+    use crate::s4a_handoff::TemporaryFailure;
+    let creator = record().wake.definition.creator;
+    for (json, expected) in [
+        (
+            r#"{"state":"retryable","attempt":1,"nextRetryAt":"2026-12-02T10:10:00Z"}"#,
+            DeliveryState::Retryable {
+                attempt: 1,
+                next_retry_at: at("2026-12-02T10:10:00Z"),
+            },
+        ),
+        (
+            r#"{"state":"retired","attempt":2,"reason":"retryableRefusal"}"#,
+            DeliveryState::Retired {
+                attempt: 2,
+                reason: TemporaryFailure::RetryableRefusal,
+            },
+        ),
+        (
+            r#"{"state":"retired","attempt":2,"reason":"machineNotConnected"}"#,
+            DeliveryState::Retired {
+                attempt: 2,
+                reason: TemporaryFailure::MachineNotConnected,
+            },
+        ),
+    ] {
+        let original = delivery_record(expected);
+        let row = StoredWakeDelivery {
+            state_json: json.to_owned(),
+            ..stored_delivery(&original)
+        };
+        assert_eq!(row.decode(&creator).unwrap(), original);
+    }
+}
+
+#[test]
 fn every_delivery_state_round_trips_and_a_contradicting_summary_is_corrupt() {
     let creator = record().wake.definition.creator;
     let states = [

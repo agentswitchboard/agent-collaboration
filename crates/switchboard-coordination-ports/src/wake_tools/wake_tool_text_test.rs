@@ -93,6 +93,41 @@ fn a_shown_wake_names_the_change_to_send_as_expected_change_id() {
 }
 
 #[test]
+fn only_an_undelivered_queue_wake_suggests_auto_or_steer() {
+    fn render(mode: &str, state: &str) -> [String; 2] {
+        let mut wake = summary();
+        wake["deliveryMode"] = json!(mode);
+        wake["latestDelivery"] = delivery(state);
+        [
+            text_of(json!({"kind": "shown", "wake": wake, "text": "check the build"})),
+            text_of(json!({"kind": "listed", "limit": 50, "afterWakeId": null,
+                "wakes": [wake], "nextAfterWakeId": null})),
+        ]
+    }
+    for line in render("queue", "notDelivered") {
+        assert!(line.contains("Not delivered. If the session is open, it probably has no queue of its own: a Claude terminal has none. Send the wake again with `auto`, or with `steer` for a running turn."), "{line}");
+    }
+    let unchanged = render("auto", "notDelivered");
+    assert_eq!(
+        unchanged,
+        [
+            format!(
+                "Wake {WAKE} · next due 2030-01-01T00:15:00+00:00 · change {NEXT_DELIVERY} (send as expectedChangeId)\ncheck the build"
+            ),
+            format!("{WAKE} · next due 2030-01-01T00:15:00+00:00"),
+        ]
+    );
+    assert_eq!(unchanged, render("auto", "accepted"));
+    assert_eq!(unchanged, render("steer", "notDelivered"));
+    assert_eq!(unchanged, render("queue", "accepted"));
+    assert!(
+        unchanged
+            .iter()
+            .all(|line| !line.contains("Send the wake again"))
+    );
+}
+
+#[test]
 fn a_finished_answer_says_the_command_was_not_done_and_why_the_wake_ended() {
     // Act
     let finished = |requested: &str, reason: &str| {

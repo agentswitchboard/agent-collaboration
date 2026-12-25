@@ -131,28 +131,51 @@ async fn offer_wake(
 }
 
 #[tokio::test]
-async fn auto_and_steer_wakes_are_written_as_one_user_message() {
-    let registry = PeerRegistry::writable();
+async fn terminal_wakes_write_auto_and_steer_but_refuse_queue_in_either_turn_state() {
     let accepted_at = manual_clock().utc_now();
-    for delivery in [MessageDelivery::Auto, MessageDelivery::Steer] {
-        let writer = RecordingPeerWriter::written();
-        assert_eq!(
-            offer_wake(&registry, writer.clone(), delivery).await,
-            WakeTierOutcome::Handled(Ok(WakeHandoverOutcome::Accepted { accepted_at }))
-        );
-        let writes = writer.writes();
-        assert_eq!(writes.len(), 1);
-        assert!(writes[0].starts_with("⏰ Router wake @Build Mac · \"check the build\" · "));
+    let accepted = WakeHandoverOutcome::Accepted { accepted_at };
+    for status in ["idle", "busy"] {
+        let registry = PeerRegistry::writable_with_status(status);
+        for (mode, expected) in [
+            (MessageDelivery::Auto, accepted),
+            (MessageDelivery::Steer, accepted),
+            (
+                MessageDelivery::Queue,
+                WakeHandoverOutcome::Refused(MessageRefusal::CannotQueue),
+            ),
+        ] {
+            let writer = RecordingPeerWriter::written();
+            let outcome = offer_wake(&registry, writer.clone(), mode).await;
+            assert_eq!(
+                outcome,
+                WakeTierOutcome::Handled(Ok(expected)),
+                "{status} {mode:?}"
+            );
+            let writes = writer.writes();
+            if mode == MessageDelivery::Queue {
+                assert!(writes.is_empty());
+            } else {
+                assert_eq!(writes.len(), 1);
+                assert!(
+                    writes[0].starts_with("⏰ Router wake @Build Mac · \"check the build\" · ")
+                );
+            }
+        }
     }
 }
 
 #[tokio::test]
-async fn a_queued_wake_waits_and_writer_answers_settle_the_wake() {
+async fn a_queue_for_another_session_passes_through_and_writer_answers_settle_other_modes() {
     let registry = PeerRegistry::writable();
     let writer = RecordingPeerWriter::written();
     assert_eq!(
-        offer_wake(&registry, writer.clone(), MessageDelivery::Queue).await,
-        WakeTierOutcome::Handled(Ok(WakeHandoverOutcome::Deferred))
+        offer_wake(
+            &PeerRegistry::empty(),
+            writer.clone(),
+            MessageDelivery::Queue
+        )
+        .await,
+        WakeTierOutcome::NotMine
     );
     assert!(writer.writes().is_empty());
     assert_eq!(

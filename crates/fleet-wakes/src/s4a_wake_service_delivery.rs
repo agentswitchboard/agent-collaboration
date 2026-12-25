@@ -51,6 +51,9 @@ pub(super) fn refusal_outcome(refusal: MessageRefusal) -> HandoffOutcome {
         MessageRefusal::UnknownSession => HandoffOutcome::PermanentFailure {
             reason: PermanentFailure::SessionGone,
         },
+        MessageRefusal::CannotQueue => HandoffOutcome::PermanentFailure {
+            reason: PermanentFailure::NoQueue,
+        },
         MessageRefusal::AmbiguousSession | MessageRefusal::CannotSteer => {
             HandoffOutcome::KnownNotSubmitted {
                 reason: TemporaryFailure::RetryableRefusal,

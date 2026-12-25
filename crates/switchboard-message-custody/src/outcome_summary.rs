@@ -194,6 +194,9 @@ fn message_refusal_words(reason: MessageRefusal) -> &'static str {
     match reason {
         MessageRefusal::UnknownSession => "the recipient's Mac does not know the session",
         MessageRefusal::AmbiguousSession => "the recipient session is ambiguous",
+        MessageRefusal::CannotQueue => {
+            "the session has no queue. Use auto or steer for a running turn"
+        }
         MessageRefusal::CannotSteer => "the recipient was in a turn",
     }
 }

@@ -130,7 +130,7 @@ pub async fn dispatch_message(mut request: NativeMessageRequest<'_>) -> NativeMe
         .attempt_deadline
         .unwrap_or_else(|| tokio::time::Instant::now() + std::time::Duration::from_secs(30));
     let mut effects = MessageEffects::new(request.id);
-    let mut params = request.params;
+    let params = request.params;
     if &params.target.endpoint.service_id != request.service_id {
         return NativeMessageOutcome::Failed(
             effects.failure(NativeFailureKind::WrongService, "inspect"),
@@ -190,7 +190,14 @@ pub async fn dispatch_message(mut request: NativeMessageRequest<'_>) -> NativeMe
     if params.delivery == MessageDelivery::Queue
         && !schemas.supports_operation(NativeOperation::QueueAdd)
     {
-        params.delivery = MessageDelivery::Steer;
+        return NativeMessageOutcome::Failed(effects.local_rejection(
+            NativeOperation::QueueAdd.method_name(),
+            "queue",
+            NativeDeliveryFailureCause::NativeMethodUnavailable,
+            collaboration_contracts::UnsentCause::for_rejection(
+                collaboration_protocol::DeliveryRejectionReason::QueueUnsupported,
+            ),
+        ));
     }
     let rendered = render_native_message(&params.body);
     let correlation = match &params.client_user_message_id {

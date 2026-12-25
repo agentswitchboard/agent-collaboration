@@ -31,10 +31,18 @@ macro_rules! wake_rules {
     };
 }
 
+macro_rules! delivery_modes {
+    () => {
+        "Use `auto` to join the running turn or start one when idle. Use `steer` for a running turn. \
+         `queue` requires a session with its own queue. A Claude terminal has none."
+    };
+}
+
 pub const WAKE_SEND_DESCRIPTION: &str = concat!(
     "Arranges one wake that later delivers your text to an exact machineId and sessionId as \
      an ordinary message. Give operationId to retry safely; the same id is answered once. \
-     onExisting decides what happens when the target already holds a wake.",
+     onExisting decides what happens when the target already holds a wake. ",
+    delivery_modes!(),
     wake_rules!()
 );
 pub const WAKE_LIST_DESCRIPTION: &str = concat!(
@@ -114,6 +122,9 @@ pub const WAKE_TOOLS: [(&str, &str); 12] = [
 
 pub const WAKE_CLI_HELP: &str = concat!(
     "  wake send --target PAIR_JSON --timing JSON --expiry JSON --text TEXT --delivery-mode MODE --on-existing refuse|replace [--operation-id UUID] [--generation-guard UUID] [--json]\n",
+    "    ",
+    delivery_modes!(),
+    "\n",
     "  wake list [--state STATE] [--target PAIR_JSON] [--limit N] [--after-wake-id UUID] [--json]\n",
     "  wake show --wake-id UUID [--json]\n",
     "  wake cancel|pause|resume --wake-id UUID [--operation-id UUID] [--expected-change-id UUID] [--json]\n",
@@ -157,9 +168,14 @@ fn answer_text(answer: &WakeAnswer) -> String {
             next_after_wake_id,
             ..
         } => {
-            let rows = wakes
-                .iter()
-                .map(|wake| format!("{} · {}", wake.wake_id, due_text(wake.next_due_at.as_ref())));
+            let rows = wakes.iter().map(|wake| {
+                format!(
+                    "{} · {}{}",
+                    wake.wake_id,
+                    due_text(wake.next_due_at.as_ref()),
+                    queue_advice(wake)
+                )
+            });
             page_text(
                 rows,
                 "No wakes.",
@@ -169,10 +185,11 @@ fn answer_text(answer: &WakeAnswer) -> String {
             )
         }
         WakeAnswer::Shown { wake, text } => format!(
-            "Wake {} · {} · change {} (send as expectedChangeId)\n{}",
+            "Wake {} · {} · change {} (send as expectedChangeId){}\n{}",
             wake.wake_id,
             due_text(wake.next_due_at.as_ref()),
             wake.latest_change_id,
+            queue_advice(wake),
             text.as_str()
         ),
         WakeAnswer::Cancelled {
@@ -410,6 +427,19 @@ pub fn first_fire_text(result: &WakeToolResult<FirstFireAnswer>) -> String {
             format!("Not fired yet. Continue with cursor {}.", cursor.as_str())
         }
         WakeToolResult::Refused(refusal) => refusal.to_string(),
+    }
+}
+
+fn queue_advice(wake: &workspace_model::s4a_wake_wire::WakeSummaryView) -> &'static str {
+    if wake.delivery_mode == workspace_model::central_mail::MessageDelivery::Queue
+        && wake
+            .latest_delivery
+            .as_ref()
+            .is_some_and(|delivery| delivery.state == WakeDeliveryState::NotDelivered)
+    {
+        " Not delivered. If the session is open, it probably has no queue of its own: a Claude terminal has none. Send the wake again with `auto`, or with `steer` for a running turn."
+    } else {
+        ""
     }
 }
 

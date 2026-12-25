@@ -231,6 +231,18 @@ impl PeerRegistry {
         registry
     }
 
+    pub(crate) fn writable_with_status(status: &str) -> Self {
+        let registry = Self::empty();
+        seed_peer_with_status(
+            registry.root.path(),
+            std::process::id(),
+            SESSION,
+            true,
+            Some(status),
+        );
+        registry
+    }
+
     /// Two live terminals that both claim `SESSION`.
     pub(crate) fn ambiguous() -> Self {
         let mut registry = Self::writable();
@@ -262,7 +274,20 @@ impl PeerRegistry {
 }
 
 fn seed_peer(directory: &Path, pid: u32, session: &str, writable: bool) {
+    seed_peer_with_status(directory, pid, session, writable, None);
+}
+
+fn seed_peer_with_status(
+    directory: &Path,
+    pid: u32,
+    session: &str,
+    writable: bool,
+    status: Option<&str>,
+) {
     let mut record = json!({"pid": pid, "sessionId": session, "startedAt": 4_102_444_800_000_i64});
+    if let Some(status) = status {
+        record["status"] = json!(status);
+    }
     if writable {
         record["peerProtocol"] = json!(1);
         record["messagingSocketPath"] = json!(directory.join("not-open.sock"));

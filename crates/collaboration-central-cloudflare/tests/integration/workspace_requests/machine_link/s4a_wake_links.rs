@@ -95,6 +95,14 @@ async fn alarm_at(fixture: &Fixture, at: i64) -> Result<()> {
 
 /// The next frame is the S4a wake's offer, carrying its wake and delivery mode.
 async fn offered(socket: &mut WebSocket, wake_id: &WakeId) -> Result<MessageId> {
+    offered_in_mode(socket, wake_id, MessageDelivery::Auto).await
+}
+
+async fn offered_in_mode(
+    socket: &mut WebSocket,
+    wake_id: &WakeId,
+    expected: MessageDelivery,
+) -> Result<MessageId> {
     let frame = receive_frame(socket).await?;
     let LinkFrame::Data(DataFrame::Deliver { message, .. }) = &frame else {
         return Err(format!("expected a wake offer, got {frame:?}").into());
@@ -105,9 +113,9 @@ async fn offered(socket: &mut WebSocket, wake_id: &WakeId) -> Result<MessageId> 
     match &record.body {
         MessageBody::Wake {
             wake_id: offered,
-            delivery: Some(MessageDelivery::Auto),
+            delivery: Some(mode),
             ..
-        } if offered == wake_id => Ok(record.message_id.clone()),
+        } if offered == wake_id && *mode == expected => Ok(record.message_id.clone()),
         _ => Err(format!("the offer did not carry the S4a wake: {frame:?}").into()),
     }
 }
@@ -218,6 +226,53 @@ async fn workerd_offers_a_fired_s4a_wake_on_the_live_socket_and_its_hand_over_ac
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn workerd_cannot_queue_ends_only_the_refused_occurrence_without_a_retry() -> Result<()> {
+    run(async |fixture| {
+        let (mut socket, session) = connected(fixture).await?;
+        let ends = chrono::DateTime::from_timestamp(fixture.now_seconds() + 3600, 0).ok_or("fixture UTC")?;
+        let WakeAnswer::Created { wake_id, next_due_at, .. } = command(
+            fixture, &session, json!({
+                "kind": "send", "operationId": "019f0000-0000-7000-8000-000000005e02",
+                "target": session, "timing": {"kind": "interval", "seconds": 300},
+                "expiry": {"kind": "at", "at": ends}, "text": "check the build",
+                "deliveryMode": "queue", "onExisting": "refuse",
+            })
+        ).await? else { return Err("expected a created wake".into()) };
+        let due = next_due_at.timestamp();
+        alarm_at(fixture, due).await?;
+        let first = offered_in_mode(&mut socket, &wake_id, MessageDelivery::Queue).await?;
+        let held = receipt(&mut socket, &first, ReceiptKind::Delivered { arrived_at: next_due_at }, 0x5e03).await?;
+        let refused = receipt(&mut socket, &first, ReceiptKind::Refused { reason: MessageRefusal::CannotQueue }, 0x5e04).await?;
+        assert_eq!((held, refused), (ReceiptResult::Recorded, ReceiptResult::Recorded));
+        assert_eq!(delivery(fixture, &wake_id).await?, row("failed", 0)?);
+
+        // The next occurrence is due on the very mark a retry would use. Reconnect
+        // so the ten-minute grant on the original socket cannot expire mid-test.
+        socket.close(CloseCode::Normal, None).await?;
+        let mut socket = fixture.connect_without_capabilities().await?;
+        alarm_at(fixture, due + FIVE_MINUTES).await?;
+        let second = offered_in_mode(&mut socket, &wake_id, MessageDelivery::Queue).await?;
+        assert_ne!(second, first);
+        let stored = fixture.read(Statement {
+            sql: "SELECT state, attempt_count, json_extract(state_json,'$.reason'), mail_message_id FROM automation_wake_deliveries WHERE wake_id=? ORDER BY covered_through_at",
+            args: vec![SqlValue::Text(wake_id.to_string())],
+        }).await?;
+        let mut failed = row("failed", 0)?;
+        failed.extend([SqlValue::Text("noQueue".into()), SqlValue::Text(first.to_string())]);
+        let mut fresh = row("dispatching", 1)?;
+        fresh.extend([SqlValue::Null, SqlValue::Text(second.to_string())]);
+        assert_eq!(stored.rows, [failed, fresh]);
+        let offers = fixture.read(Statement {
+            sql: "SELECT message_id FROM mail_messages WHERE message_kind='wake' AND json_extract(body,'$.wakeId')=?",
+            args: vec![SqlValue::Text(wake_id.to_string())],
+        }).await?;
+        assert_eq!(offers.rows.len(), 2, "only one offer per occurrence");
+        socket.close(CloseCode::Normal, None).await?;
+        Ok(())
+    }).await
 }
 
 #[tokio::test]

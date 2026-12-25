@@ -208,6 +208,13 @@ async fn a_reconcile_settles_an_uncertain_delivery_only_from_session_hand_over_e
             DeliveryEvidence::NotDelivered {},
             WakeDeliveryState::NotDelivered,
         ),
+        (
+            9,
+            Some(refused_by("cannotQueue")),
+            uncertain(1),
+            DeliveryEvidence::NotDelivered {},
+            WakeDeliveryState::NotDelivered,
+        ),
         // A refusal a later hand-off may not meet queues the one retry, then retires it.
         (
             7,
