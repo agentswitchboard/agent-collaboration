@@ -442,6 +442,25 @@ pub(super) async fn control(
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             Response::from_json(&true)
         }
+        "/test/notice-read-fault" => {
+            let (point, failure) = request.json().await?;
+            object.controls.faults.arm_notice_read(point, failure);
+            Response::from_json(&true)
+        }
+        "/test/notice-cutoff" => {
+            runtime
+                .runtime()
+                .test_faults()
+                .set_notice_cutoff(request.json().await?);
+            Response::from_json(&true)
+        }
+        "/test/notice-row-counts" => {
+            let (reads, writes) = object.controls.faults.row_counts();
+            Response::from_json(&(
+                reads + runtime.runtime().test_faults().row_counts().0,
+                writes,
+            ))
+        }
         "/test/legacy-unit-invocations" => {
             Response::from_json(&runtime.runtime().legacy_unit_invocations())
         }

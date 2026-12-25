@@ -68,6 +68,9 @@ pub struct DrainResult {
     pub notices_queued: usize,
     pub window_items_added: usize,
     pub skipped_recipients: usize,
+    pub unresolved_recipients: usize,
+    pub unreadable_recipients: usize,
+    pub expired_changes: usize,
 }
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(crate) fn workspace_drain_subject(key: InstanceKey) -> EngineSubject {
@@ -166,6 +169,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 })?,
         )?;
         let now = self.execution.now()?;
+        let expired_through = now
+            .checked_sub_signed(fleet_mail::message_deadline::SYSTEM_MESSAGE_DELIVERY_WINDOW)
+            .ok_or_else(|| corrupt("workspace notice cutoff"))?;
+        #[cfg(feature = "test-support")]
+        let expired_through = self
+            .execution
+            .test_faults()
+            .notice_cutoff()
+            .unwrap_or(expired_through);
         let page_max = rows.changes.iter().map(|change| change.position).max();
         let (next_through, next_due) =
             plan_drain_cursor_advance(through, rows.high_water, page_max, now)?;
@@ -175,18 +187,25 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             mut statements,
             window_items_added,
             skipped_recipients,
+            unresolved_recipients,
+            unreadable_recipients,
+            expired_changes,
         } = fleet_notices::plan_workspace_notices_held(
             &self.execution,
             &crate::notice_mailbox::NoticeMailbox(&self.execution),
             workspace,
             &rows,
             now,
+            expired_through,
         )
         .await?;
         let result = DrainResult {
             through: next_through,
             window_items_added,
             skipped_recipients,
+            unresolved_recipients,
+            unreadable_recipients,
+            expired_changes,
             ..DrainResult::default()
         };
         statements.push(exact(
@@ -220,6 +239,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 })
                 .await,
         )?;
+        if unresolved_recipients != 0 || unreadable_recipients != 0 || expired_changes != 0 {
+            self.execution
+                .observe(fleet_contracts::CentralObservation::WorkspaceNoticeSkips {
+                    workspace: workspace.clone(),
+                    unresolved: unresolved_recipients,
+                    unreadable: unreadable_recipients,
+                    expired: expired_changes,
+                });
+        }
         #[cfg(feature = "test-support")]
         {
             self.execution

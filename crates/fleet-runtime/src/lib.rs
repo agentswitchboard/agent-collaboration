@@ -25,6 +25,6 @@ pub use pause_points::{HeldPause, PausePoint, PausePoints};
 #[cfg(feature = "test-support")]
 pub use test_faults::{
     DirectMarkAnswerLoss, EngineCommitFault, EngineCommitFaultKind, EngineReadFault,
-    LegacyUnitInvocations, TestFaults,
+    LegacyUnitInvocations, NoticeRead, TestFaults,
 };
 pub use workspace_turns::{WorkspaceTurn, WorkspaceTurns};
