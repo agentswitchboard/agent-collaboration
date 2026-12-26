@@ -99,7 +99,12 @@ async fn every_page_of_a_wide_wake_list_fits_one_link_frame_and_walks_every_wake
                 reply: reply.clone(),
             }),
         });
-        let (text, substituted) = encode_central_egress(&frame).unwrap().into_parts();
+        let (text, substituted) = encode_central_egress(
+            &frame,
+            central_link_protocol::EgressReader::Mac(central_link_protocol::MacVocabulary::CURRENT),
+        )
+        .unwrap()
+        .into_parts();
         let CentralCallReply::WakeCommand(envelope) = reply else {
             panic!("expected a wake reply, got {reply:?}");
         };

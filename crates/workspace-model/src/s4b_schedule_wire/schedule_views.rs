@@ -398,4 +398,11 @@ impl ScheduleRunSummaryView {
     pub fn updated_at(&self) -> Timestamp {
         self.updated_at
     }
+
+    /// Replaces `missed_reason` when present; preserves presence and all view invariants.
+    #[must_use]
+    pub fn map_missed_reason(mut self, map: impl FnOnce(MissedReason) -> MissedReason) -> Self {
+        self.missed_reason = self.missed_reason.map(map);
+        self
+    }
 }

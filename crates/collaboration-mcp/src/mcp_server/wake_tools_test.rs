@@ -43,3 +43,19 @@ async fn wake_link_unavailability_is_a_typed_structured_tool_error() {
         Some(json!({"kind":"refused","value":{"kind":"noCentralLink"}}))
     );
 }
+
+#[test]
+fn wake_central_busy_is_a_structured_tool_error() {
+    let refusal = WakeToolResult::<WakeAnswer>::Refused(WakeToolRefusal::CentralBusy);
+    let result = wake_result(&refusal, wake_answer_text(&refusal));
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(
+        result.structured_content,
+        Some(json!({"kind":"refused","value":{"kind":"centralBusy"}}))
+    );
+    assert!(
+        serde_json::to_string(&result.content)
+            .unwrap()
+            .contains("Central is busy. Nothing was sent. Try again.")
+    );
+}

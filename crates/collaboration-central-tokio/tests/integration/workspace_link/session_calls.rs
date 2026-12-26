@@ -275,6 +275,10 @@ async fn a_superseded_enrollments_sessions_are_listed_ended_without_any_end() ->
             .client()?
             .get(fixture.url(fixture.organization_id.as_str()))
             .bearer_auth(bearer)
+            .header(
+                central_link_protocol::MAC_VOCABULARY_HEADER,
+                central_link_protocol::MacVocabulary::CURRENT.header_value(),
+            )
             .upgrade()
             .send()
             .await?
