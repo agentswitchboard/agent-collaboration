@@ -36,7 +36,7 @@ impl FallbackNudgePort for Reads {
     fn notify_approvals_observed(&self, _: &SessionRef, _: &[ApprovalRequestId]) {}
 }
 #[tokio::test]
-async fn rex_observer_only_sees_returned_ids_and_reading_leaves_custody_waiting() {
+async fn rex_observer_only_sees_returned_ids_and_only_those_become_seen() {
     let root = tempfile::tempdir().unwrap();
     let database = root.path().join("machine.sqlite");
     let clock = before_first_mark();
@@ -78,8 +78,13 @@ async fn rex_observer_only_sees_returned_ids_and_reading_leaves_custody_waiting(
     );
     group.request_stop();
     group.join().await.unwrap();
+    let mut store = open_inbox(&database).await;
+    assert!(matches!(
+        handoff(&mut store, id).await,
+        switchboard_machine_core_store::DirectHandoff::Seen { .. }
+    ));
     assert_eq!(
-        handoff(&mut open_inbox(&database).await, id).await,
+        handoff(&mut store, "019f0000-0000-7000-8000-0000000000c2").await,
         switchboard_machine_core_store::DirectHandoff::Waiting
     );
 }

@@ -54,8 +54,8 @@ mod support;
 
 pub(super) use support::move_clock;
 use support::{
-    assert_inbox_words, assert_quiet_notice_mark, assert_sender_words, handoff_row,
-    observe_handoff, read_inbox_once, read_inbox_page, run_receipt_turn,
+    assert_quiet_notice_mark, assert_sender_words, handoff_row, observe_handoff, read_inbox_once,
+    read_inbox_page, run_receipt_turn,
 };
 
 const SENDER_REQUEST: &str = "019f0000-0000-7000-8000-00000000cd13";
@@ -64,7 +64,7 @@ const NOTICE_TEXT: &str = "You have 1 new message. Read them with message_inbox.
 const CENTRAL_AWAITING_KEEP: &str =
     "Central has no delivery confirmation from the recipient's Mac.";
 const DELIVERED_WORDS: &str = "Delivered to the recipient's Mac.";
-const SEEN_WORDS: &str = "Seen: the recipient session was told.";
+const SEEN_WORDS: &str = "Seen: the recipient session was told or has read it.";
 const CANNOT_STEER_WORDS: &str = "Refused by the recipient's Mac: the session was in a turn and its harness cannot take a message mid-turn, so nothing was kept. Send again after that turn ends; an idle session starts a turn with the notice.";
 
 struct HeldRecipientLookup {
@@ -112,7 +112,7 @@ async fn first_message_local_two_macs_can_read_a_seen_message_after_the_delivery
 }
 
 #[tokio::test]
-async fn first_message_local_two_macs_reading_while_waiting_stays_delivered_until_the_notice() {
+async fn first_message_local_two_macs_a_message_read_before_its_notice_is_seen_without_one() {
     first_message_local(FirstMessageCase::ReadBeforeNotice).await;
 }
 
@@ -122,7 +122,7 @@ async fn first_message_local_two_macs_prompt_required_retries_at_the_next_notice
 }
 
 #[tokio::test]
-async fn first_message_local_two_macs_keeps_an_unseen_message_readable_after_its_window() {
+async fn first_message_local_two_macs_reading_after_the_window_owes_the_sender_seen() {
     first_message_local(FirstMessageCase::ExpiredUnseen).await;
 }
 
@@ -295,10 +295,6 @@ async fn first_message_local(journey: FirstMessageCase) {
     .await;
 
     if matches!(journey, FirstMessageCase::ExpiredUnseen) {
-        // Through the public inbox: readable while a notice can still reach the
-        // session, and after that window has passed without one.
-        let shown = read_inbox_page(&mac_b.front, &recipient).await;
-        assert_inbox_words(&shown, message_id);
         let expiry = handoff_row(&mut inbox, message_id)
             .await
             .unwrap()
@@ -311,18 +307,17 @@ async fn first_message_local(journey: FirstMessageCase) {
             .request_status(&sender, request_id.clone())
             .await
             .unwrap();
+        assert!(!message_status_text(&MessageToolResult::Returned(told)).contains(SEEN_WORDS));
+        // The session reads it through the public inbox, although its window has passed
+        // without a notice, so the sender is owed Seen (owner, 25 December 2026). The jump
+        // over the window leaves this fixture's link down; that Central takes the late
+        // receipt is fleet-mail's generated deadline test.
         read_inbox_once(&mac_b.front, &recipient, message_id).await;
-        assert!(!inbox.has_handoff_receipt_owed().await.unwrap());
-        // Reading is not Seen: the sender is told the same as before it.
-        let after_reading = mac_a
-            .front
-            .request_status(&sender, request_id.clone())
-            .await
-            .unwrap();
-        assert_eq!(
-            message_status_text(&MessageToolResult::Returned(after_reading)),
-            message_status_text(&MessageToolResult::Returned(told))
-        );
+        observe_handoff(&mut inbox, message_id, |state| {
+            matches!(state, DirectHandoff::Seen { .. })
+        })
+        .await;
+        assert!(inbox.has_handoff_receipt_owed().await.unwrap());
         assert_eq!(takes.load(Ordering::SeqCst), 0);
         assert!(written.try_recv().is_err());
         assert_eq!(mac_a.system.close().await, CloseReport::Closed);
@@ -393,21 +388,24 @@ async fn first_message_local(journey: FirstMessageCase) {
     }
 
     if matches!(journey, FirstMessageCase::ReadBeforeNotice) {
-        // messages/D11: reading the inbox is not a send into the session.
+        // "inbox to session sent is seen" (owner, messages/D11): the session has the
+        // text, so its sender hears that and no notice follows.
         read_inbox_once(&mac_b.front, &recipient, message_id).await;
-        assert_eq!(
-            handoff_row(&mut inbox, message_id).await.unwrap().handoff,
-            DirectHandoff::Waiting
-        );
-        assert!(!inbox.has_handoff_receipt_owed().await.unwrap());
-        assert_sender_words(
-            &mac_a.front,
-            &sender,
-            &request_id,
-            message_id,
-            DELIVERED_WORDS,
-        )
+        observe_handoff(&mut inbox, message_id, |state| {
+            matches!(state, DirectHandoff::Seen { .. })
+        })
         .await;
+        enabled.store(true, Ordering::SeqCst);
+        let read_mark = next_mark_after(clock.now());
+        run_receipt_turn(&clock, anchor, &recipient_mac, read_mark, &mut mac_b.events).await;
+        assert_sender_words(&mac_a.front, &sender, &request_id, message_id, SEEN_WORDS).await;
+        assert_quiet_notice_mark(&clock, &mut written).await;
+        assert_eq!(takes.load(Ordering::SeqCst), 0);
+        read_inbox_once(&mac_b.front, &recipient, message_id).await;
+        assert_eq!(mac_a.system.close().await, CloseReport::Closed);
+        assert_eq!(mac_b.system.close().await, CloseReport::Closed);
+        central.close().await.unwrap();
+        return;
     }
 
     enabled.store(true, Ordering::SeqCst);
@@ -501,15 +499,12 @@ async fn first_message_local(journey: FirstMessageCase) {
             .unwrap();
         assert!(clock.utc_now() > expiry);
     }
-    // A message that reached the session, or may have, stays readable; reading
-    // it changes nothing (messages/D5, D11).
-    read_inbox_once(&mac_b.front, &recipient, message_id).await;
+    // A message that reached the session, or may have, stays readable (messages/D5).
     if matches!(notice_result, NoticeResultScript::HoldAfterWriterTake) {
         assert_eq!(
             handoff_row(&mut inbox, message_id).await.unwrap().handoff,
             DirectHandoff::NotKnown
         );
-        assert!(!inbox.has_handoff_receipt_owed().await.unwrap());
         assert_sender_words(
             &mac_a.front,
             &sender,
@@ -519,6 +514,12 @@ async fn first_message_local(journey: FirstMessageCase) {
         )
         .await;
     }
+    read_inbox_once(&mac_b.front, &recipient, message_id).await;
+    // Whether its notice arrived or was lost, the session has the text now.
+    observe_handoff(&mut inbox, message_id, |state| {
+        matches!(state, DirectHandoff::Seen { .. })
+    })
+    .await;
     assert_eq!(takes.load(Ordering::SeqCst), expected_takes);
     assert!(written.try_recv().is_err());
 

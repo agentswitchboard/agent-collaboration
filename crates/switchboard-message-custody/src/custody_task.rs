@@ -506,20 +506,36 @@ async fn handle_tool(
             reply,
         } => {
             let result = custody.inbox.lock().await.read_inbox(&session, read).await;
-            if let Ok(page) = &result
+            let ids: Vec<_> = result.as_ref().map_or_else(
+                |_| Vec::new(),
+                |page| {
+                    page.messages()
+                        .iter()
+                        .map(|item| item.message_id.clone())
+                        .collect()
+                },
+            );
+            if result.is_ok()
                 && let Some(port) = custody
                     .notice_port
                     .as_ref()
                     .and_then(|notices| notices.fallback_nudge())
             {
-                let ids: Vec<_> = page
-                    .messages()
-                    .iter()
-                    .map(|item| item.message_id.clone())
-                    .collect();
                 port.notify_inbox_read(session.address(), &ids);
             }
-            let _ = reply.send(result);
+            // A caller that went away received nothing, so its read does not count.
+            if reply.send(result).is_err() {
+                return;
+            }
+            let recorded = custody
+                .inbox
+                .lock()
+                .await
+                .record_inbox_read(&session, &ids)
+                .await;
+            if let Err(error) = recorded {
+                sink.record_event(CustodyTaskEvent::Failed(error.into()));
+            }
         }
     }
 }

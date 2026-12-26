@@ -168,8 +168,7 @@ impl StoredDelivery {
     }
 
     /// The session can read a message for the 60 days it is kept, also when no
-    /// notice of it reached the session in time (owner). Reading it is not
-    /// Seen, so the sender is still told what the handover state says.
+    /// notice of it reached the session in time (owner).
     fn shown_in_inbox(&self) -> bool {
         match self.direct_handoff() {
             // Its sender is told Refused and that nothing was kept, so the
@@ -280,6 +279,28 @@ impl InboxStore {
             offset += chunk_size;
         }
         transaction.commit().await?;
+        Ok(StoreScan {
+            healthy,
+            corrupt_rows,
+        })
+    }
+
+    /// The handover rows of the direct messages among `message_ids` that are
+    /// addressed to `target`, each looked up by its primary key.
+    pub async fn direct_handoffs_among(
+        &mut self,
+        target: &SessionRef,
+        message_ids: &[MessageId],
+    ) -> Result<StoreScan<Vec<DirectHandoffRow>>, InboxStoreError> {
+        let mut healthy = Vec::with_capacity(message_ids.len());
+        let mut corrupt_rows = Vec::new();
+        for message_id in message_ids {
+            let row = self
+                .project_delivery(message_id, StoredDelivery::into_direct_handoff)
+                .await?;
+            corrupt_rows.extend(row.corrupt_rows);
+            healthy.extend(row.healthy.filter(|row| &row.target == target));
+        }
         Ok(StoreScan {
             healthy,
             corrupt_rows,
