@@ -1,7 +1,8 @@
 //! Hegel properties over arbitrary run event sequences, stale reports, late reports and alarms
-//! included, taken up late after their marks: at most the mark and three retries are sent, no
-//! retry is ever set after the run's mark plus fifteen minutes, no start is sent after the
-//! take-up deadline (fifty seconds later), the run starts when the Mac accepted the turn and its
+//! included, for runs recorded at their mark or hours after it, taken up late after their marks:
+//! at most the first try and three retries are sent, no retry is ever set after the first try's
+//! mark plus fifteen minutes, no start is sent after the take-up deadline (fifty seconds later),
+//! the run starts when the Mac accepted the turn and its
 //! timeout counts from then, a stale report changes nothing, an ended run never moves, the
 //! frozen instruction and timeout never change, and a timeout never stops the session.
 use super::*;
@@ -139,6 +140,8 @@ fn run_sequences_keep_every_s4b_run_invariant() {
         "start rejected",
         "missed",
         "late take-up",
+        "catch-up started",
+        "catch-up retry scheduled",
         "recovery sent",
         "recovery rescheduled",
         "recovery expired",
@@ -146,25 +149,50 @@ fn run_sequences_keep_every_s4b_run_invariant() {
         "stale refused",
         "ended run refused",
     ]);
-    hegel::Hegel::new(|case| run_history(&case, &mut reach)).run();
+    hegel::Hegel::new(|case| {
+        // One run Central records in the second after its mark, and one it reaches five minutes
+        // to five hours late.
+        for late in [0..=1_000, 300_000..=18_000_000] {
+            run_history(&case, late, &mut reach);
+        }
+    })
+    // Enough histories that a rare step, such as an answer for another try, is never left out.
+    .settings(hegel::Settings::new().test_cases(300))
+    .run();
     reach.assert_all_reached();
 }
 
-fn run_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
+fn run_history(
+    case: &hegel::TestCase,
+    late_millis: std::ops::RangeInclusive<i64>,
+    reach: &mut ReachTracker,
+) {
     let mut schedule = five_minutely();
     let timeout = i64::from(case.draw(gs::integers::<u32>().min_value(60).max_value(7_200)));
     schedule.run_timeout = RunTimeoutSeconds::try_from(u32::try_from(timeout).unwrap()).unwrap();
     let mut run = run_of(&schedule, ScheduleRunState::Due {});
-    let mut now = run.due_at;
+    let late = Duration::milliseconds(
+        case.draw(
+            gs::integers::<i64>()
+                .min_value(*late_millis.start())
+                .max_value(*late_millis.end()),
+        ),
+    );
+    run.created_at += late;
+    run.updated_at = run.created_at;
+    // The tries count from the last five-minute mark that had passed when it was recorded.
+    let first_try =
+        run.due_at + Duration::minutes(5) * i32::try_from(late.num_seconds() / 300).unwrap();
+    let is_catch_up = first_try > run.due_at;
+    let mut now = run.created_at;
     let mut alarm = Some(run.due_at);
-    let deadline = run.due_at + Duration::seconds(950);
-    assert_eq!(retry_takeup_deadline(run.due_at), Some(deadline));
+    let deadline = first_try + Duration::seconds(950);
     let mut sent = Vec::new();
     for step in 0..case.draw(gs::integers::<u64>().min_value(1).max_value(80)) {
         now += Duration::seconds(case.draw(gs::integers::<i64>().min_value(0).max_value(600)));
         let event = draw_run_event(case, &run, alarm, &mut now);
         let result = checked_step::<ScheduleRunMachine>(&run, event.clone(), now, step * 4);
-        let expected = expected_run_step(&run, &event, now, alarm, timeout, deadline);
+        let expected = expected_run_step(&run, &event, now, alarm, timeout, first_try);
         match expected {
             Ok((state, retries, effect, label)) => {
                 let mut next = run.clone();
@@ -196,6 +224,12 @@ fn run_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
                     }
                 };
                 reach.mark(label);
+                if is_catch_up && label == "dispatch" {
+                    reach.mark("catch-up started");
+                }
+                if is_catch_up && matches!(label, "retry scheduled" | "offline retry") {
+                    reach.mark("catch-up retry scheduled");
+                }
                 if matches!(event, ScheduleRunEvent::StartRejected { .. }) {
                     reach.mark("start rejected");
                 }
@@ -304,8 +338,9 @@ fn expected_run_step(
     now: EngineTime,
     alarm: Option<EngineTime>,
     timeout: i64,
-    deadline: EngineTime,
+    first_try: EngineTime,
 ) -> ExpectedRunStep {
+    let deadline = first_try + Duration::seconds(950);
     use ScheduleRunEvent::*;
     use ScheduleRunState as State;
     if matches!(
@@ -346,7 +381,7 @@ fn expected_run_step(
             ))
         } else if mac == MacConnection::Offline {
             Ok(expected_retry(
-                run,
+                first_try,
                 attempt,
                 StartFailureReason::MacOffline,
                 now,
@@ -421,7 +456,7 @@ fn expected_run_step(
                 attempt: reported,
                 reason,
             },
-        ) if attempt == reported => Ok(expected_retry(run, *attempt, *reason, now)),
+        ) if attempt == reported => Ok(expected_retry(first_try, *attempt, *reason, now)),
         (State::Starting { .. }, TurnAccepted { .. } | StartRejected { .. }) => {
             Err((TransitionError::Stale, "wrong attempt refused"))
         }
@@ -467,7 +502,7 @@ fn expected_run_step(
 }
 
 fn expected_retry(
-    run: &ScheduleRunRecord,
+    first_try: EngineTime,
     attempt: StartAttempt,
     reason: StartFailureReason,
     now: EngineTime,
@@ -477,11 +512,11 @@ fn expected_retry(
     ScheduleRunEffect,
     &'static str,
 ) {
-    let elapsed = (now - run.due_at).num_seconds();
+    let elapsed = (now - first_try).num_seconds();
     let next_slot = elapsed.div_euclid(300) + 1;
     if next_slot > i64::from(attempt.get()) && next_slot <= 3 {
         let retry = StartAttempt::try_from(u8::try_from(next_slot).unwrap()).unwrap();
-        let at = run.due_at + Duration::seconds(next_slot * 300);
+        let at = first_try + Duration::seconds(next_slot * 300);
         let state = ScheduleRunState::Retrying {
             retries_used: retry,
             next_retry_at: at,
