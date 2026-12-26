@@ -1,4 +1,4 @@
-//! The v0.1.254 rows, built independently of the current store and codec.
+//! The v0.1.256 rows, built independently of the current store and codec.
 use crate::session_log_fixtures::AT_MS;
 use serde_json::{Value, json};
 use sqlx::{
@@ -15,12 +15,13 @@ const BODY_HASH: &str = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39c
 pub(super) const TITLE: &str = "Release notes";
 pub(super) const GOOD: u32 = 1000;
 pub(super) const DAMAGED: u32 = 2000;
+pub(super) const QUEUE: u32 = 3000;
 
 pub(super) fn id(n: u32) -> String {
     format!("019f0000-0000-7000-8000-{n:012x}")
 }
 
-// v0.1.254 switchboard-session-log/src/event_codec.rs (SessionLogCodec::encode)
+// v0.1.256 switchboard-session-log/src/event_codec.rs (SessionLogCodec::encode)
 // stores the payload alone. command_events.rs defines the inner tags and fields.
 // Use literal JSON throughout. No current event or receipt serializer seeds the DB.
 fn command(body: Value) -> Value {
@@ -39,7 +40,7 @@ pub(super) fn inline_part() -> Value {
     json!({"kind":"text","text":"go"})
 }
 
-// v0.1.254 switchboard-session-payloads/src/command_receipt.rs LargeBodyRef
+// v0.1.256 switchboard-session-payloads/src/command_receipt.rs LargeBodyRef
 // and decimal_count.rs (fullBytes is a decimal string).
 pub(super) fn large_part() -> Value {
     json!({"kind":"byReference","preview":"aaa","bodyRef":{
@@ -57,7 +58,39 @@ fn queued(order: u32, state: &str, part: Value) -> Value {
 
 pub(super) type EventRow = (u32, Value);
 
-// v0.1.254 switchboard-session-command-service/src/prompt_delivery.rs saves
+// v0.1.256 prompt_delivery.rs saves HandedBack and QueuePaused together if
+// Central goes away after the claim. Later, send-now releases only request 24.
+pub(super) fn queue_events() -> Vec<EventRow> {
+    let mut rows = Vec::new();
+    for (request, order, text) in [(22, 1, "first"), (23, 2, "middle"), (24, 3, "last")] {
+        let mut event = queued(order, "queued", json!({"kind":"text","text":text}));
+        let Some(authority) = event.pointer_mut("/command/authority") else {
+            panic!("queued event has no authority");
+        };
+        *authority = json!({
+            "personId": SENDER,
+            "ticket": {
+                "organizationRevision":1, "personRevision":1,
+                "signingKeyId":id(601), "expiresAtMs":1900000000000_u64
+            },
+            "workspaces":[{"workspaceId":id(602),"workspaceAuthEpoch":1,"allowanceGeneration":1}]
+        });
+        rows.push((request, event));
+    }
+    rows.extend([
+        (22, command(json!({"kind":"claimed","turnId":id(322),"admissionId":id(522)}))),
+        (22, command(json!({"kind":"handedBack","queueOrder":1,"entryVersion":2,"reason":"sessionStateChanged"}))),
+        (22, command(json!({"kind":"queuePaused","reason":"authorityUnavailable"}))),
+        (25, received(json!({"kind":"queueChange","targetRequestId":id(24),"expectedVersion":2,"change":"sendNow"}))),
+        (25, command(json!({"kind":"entryChanged","targetRequestId":id(24),"change":"released"}))),
+        (25, done()),
+        (24, command(json!({"kind":"claimed","turnId":id(324),"admissionId":id(524)}))),
+        (24, command(json!({"kind":"handedBack","queueOrder":3,"entryVersion":4,"reason":"turnRunning"}))),
+    ]);
+    rows
+}
+
+// v0.1.256 switchboard-session-command-service/src/prompt_delivery.rs saves
 // Received + Claimed, then Placed + ItemFinished. User item layout from the
 // tagged switchboard-session-payloads/contracts/Item.fixtures.json.
 fn prompt_events(request: u32, order: u32) -> [EventRow; 4] {
@@ -84,7 +117,7 @@ fn prompt_events(request: u32, order: u32) -> [EventRow; 4] {
     ]
 }
 
-// v0.1.254 queue_commands.rs records a change under the actor's request,
+// v0.1.256 queue_commands.rs records a change under the actor's request,
 // while command_projection.rs also moves the target receipt to that event.
 fn change(target: u32, action: &str, result: &str) -> [EventRow; 4] {
     let actor = target + 1;
@@ -115,9 +148,9 @@ pub(super) fn released_events() -> Vec<EventRow> {
     rows.extend(prompt_events(2, 1).into_iter().take(2));
     rows.extend(prompt_events(3, 1));
     rows.extend(prompt_events(4, 2));
-    // v0.1.254 stop_and_status.rs records output_seen and status retirements.
+    // v0.1.256 stop_and_status.rs records output_seen and status retirements.
     rows.push((4, command(json!({"kind":"seenAtAgent"}))));
-    // v0.1.254 session_actions.rs records the title between claim and success.
+    // v0.1.256 session_actions.rs records the title between claim and success.
     rows.extend([
         (5, received(json!({"kind":"rename","title":TITLE}))),
         (5, command(json!({"kind":"claimed","admissionId":id(505)}))),
@@ -132,7 +165,7 @@ pub(super) fn released_events() -> Vec<EventRow> {
             "outcome":{"kind":"failedBeforeEffect","reason":"permissionWithdrawn"}
         })),
     ));
-    // v0.1.254 command_events.rs Refused and Retired (no stage).
+    // v0.1.256 command_events.rs Refused and Retired (no stage).
     rows.push((
         7,
         command(json!({
@@ -145,7 +178,7 @@ pub(super) fn released_events() -> Vec<EventRow> {
             json!({"kind":"retired","sender":SENDER,"routerRunId":id(600),"confirmedThrough":20}),
         ),
     ));
-    // v0.1.254 queue_commands.rs expiry, delete, pull-back and resume.
+    // v0.1.256 queue_commands.rs expiry, delete, pull-back and resume.
     rows.push((9, queued(1, "queued", inline_part())));
     rows.push((
         9,
@@ -164,7 +197,7 @@ pub(super) fn released_events() -> Vec<EventRow> {
     rows
 }
 
-// v0.1.254 command_projection.rs stored_state, open_receipt and set_state.
+// v0.1.256 command_projection.rs stored_state, open_receipt and set_state.
 // Request, stored state, opening and latest event numbers, turn suffix, refusal.
 // Resumed is a synthetic vocabulary check. The release knows the spelling but
 // QueueResumed normally writes queued to the receipt and increments the version.
@@ -202,17 +235,25 @@ pub(super) const RECEIPTS: &[ReceiptRow] = &[
     (16, "queued", 36, 36, None, None),
     (17, "paused", 37, 37, None, None),
 ];
+pub(super) const QUEUE_RECEIPTS: &[ReceiptRow] = &[
+    (22, "paused", 1, 6, None, None),
+    (23, "paused", 2, 6, None, None),
+    (24, "queued", 3, 11, None, None),
+    (25, "ended", 7, 9, None, None),
+];
 
-// v0.1.254 session_rows.rs and session_log_commit.rs write the header, history,
+// v0.1.256 session_rows.rs and session_log_commit.rs write the header, history,
 // numbered event envelope and finished item index with these column names.
 async fn write_history(db: &mut SqliteConnection, base: u32, key: &str, events: &[EventRow]) {
     sqlx::query(
         "INSERT INTO session_headers (session_log_id,session_key,current_history_id,
-         created_at,updated_at) VALUES (?,?,?,?,?)",
+         central_session_id,workspace_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
     )
     .bind(id(base))
     .bind(key)
     .bind(id(base + 1))
+    .bind((base == QUEUE).then(|| id(603)))
+    .bind((base == QUEUE).then(|| id(602)))
     .bind(AT_MS)
     .bind(AT_MS)
     .execute(&mut *db)
@@ -226,7 +267,11 @@ async fn write_history(db: &mut SqliteConnection, base: u32, key: &str, events: 
     .bind(id(base + 1))
     .bind(id(base))
     .bind(i64::try_from(events.len()).expect("length"))
-    .bind(if base == GOOD { 3 } else { 2 })
+    .bind(match base {
+        GOOD => 3,
+        DAMAGED => 2,
+        _ => 1,
+    })
     .bind(AT_MS)
     .bind(AT_MS)
     .execute(&mut *db)
@@ -309,7 +354,7 @@ async fn write_receipt(db: &mut SqliteConnection, base: u32, row: ReceiptRow) {
     .expect("receipt");
 }
 
-pub(super) async fn write_released_log(path: &Path, events: &[EventRow]) {
+pub(super) async fn write_released_log(path: &Path, events: &[EventRow], queue: &[EventRow]) {
     let mut db = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
             .filename(path)
@@ -322,13 +367,22 @@ pub(super) async fn write_released_log(path: &Path, events: &[EventRow]) {
         migrations: Cow::Owned(
             sqlx::migrate!("./migrations")
                 .iter()
-                .filter(|m| m.version <= 20261210000000)
+                .filter(|m| m.version <= 20261224010000)
                 .cloned()
                 .collect(),
         ),
         ..Migrator::DEFAULT
     };
-    assert_eq!(released.iter().count(), 3);
+    assert_eq!(
+        released.iter().map(|m| m.version).collect::<Vec<_>>(),
+        [
+            20261207000000,
+            20261208000000,
+            20261210000000,
+            20261224000000,
+            20261224010000,
+        ]
+    );
     released.run(&mut db).await.expect("released migrations");
     write_history(&mut db, GOOD, "good", events).await;
     for &row in RECEIPTS {
@@ -336,23 +390,34 @@ pub(super) async fn write_released_log(path: &Path, events: &[EventRow]) {
     }
     write_history(&mut db, DAMAGED, "damaged", &prompt_events(18, 1)).await;
     write_receipt(&mut db, DAMAGED, (18, "placed", 1, 3, Some(318), None)).await;
+    write_history(&mut db, QUEUE, "queue", queue).await;
+    for &row in QUEUE_RECEIPTS {
+        write_receipt(&mut db, QUEUE, row).await;
+    }
 
-    // v0.1.254 command_projection.rs apply_command and apply_command_indexes.
-    for (request, order, version, paused, number) in
-        [(14, 1, 2, 0, 32), (16, 2, 1, 0, 36), (17, 3, 1, 1, 37)]
-    {
+    // v0.1.256 command_projection.rs apply_command and apply_command_indexes.
+    // Hand-back preserves the original queued event. Only the middle index
+    // row is damaged (version zero), so its full event history stays readable.
+    for (base, request, order, version, paused, number) in [
+        (GOOD, 14, 1, 2, 0, 32),
+        (GOOD, 16, 2, 1, 0, 36),
+        (GOOD, 17, 3, 1, 1, 37),
+        (QUEUE, 22, 1, 3, 1, 1),
+        (QUEUE, 23, 2, 0, 1, 2),
+        (QUEUE, 24, 3, 4, 0, 3),
+    ] {
         sqlx::query(
             "INSERT INTO session_waiting_prompts (waiting_row_id,session_log_id,request_id,
                      queue_order,entry_version,paused,queued_event_id,created_at,updated_at)
                      VALUES (?,?,?,?,?,?,?,?,?)",
         )
         .bind(id(700 + request))
-        .bind(id(GOOD))
+        .bind(id(base))
         .bind(id(request))
         .bind(order)
         .bind(version)
         .bind(paused)
-        .bind(id(GOOD + 100 + number))
+        .bind(id(base + 100 + number))
         .bind(AT_MS)
         .bind(AT_MS)
         .execute(&mut db)
@@ -372,7 +437,7 @@ pub(super) async fn write_released_log(path: &Path, events: &[EventRow]) {
     .execute(&mut db)
     .await
     .expect("title");
-    // v0.1.254 body_blobs.rs insert_body stores the full referenced bytes as a BLOB.
+    // v0.1.256 body_blobs.rs insert_body stores the full referenced bytes as a BLOB.
     sqlx::query(
         "INSERT INTO session_body_blobs (blob_id,session_log_id,request_id,sha256_hex,
                  media_type,name,full_bytes,is_text,body,released,created_at,updated_at)

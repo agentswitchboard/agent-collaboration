@@ -1,4 +1,4 @@
-//! A v0.1.254 log before the title index and the archive request marker.
+//! A v0.1.256 log with the title and item indexes, before the archive request marker.
 use crate::session_log_fixtures::{AT_MS, event_with_request};
 use serde_json::json;
 use switchboard_session_log::{
@@ -11,19 +11,24 @@ use switchboard_session_payloads::CommandRefusalCode;
 
 mod released_rows;
 use released_rows::{
-    BLOB, DAMAGED, EventRow, GOOD, RECEIPTS, SENDER, TITLE, id, inline_part, large_part,
-    released_events, write_released_log,
+    BLOB, DAMAGED, EventRow, GOOD, QUEUE, QUEUE_RECEIPTS, RECEIPTS, ReceiptRow, SENDER, TITLE, id,
+    inline_part, large_part, queue_events, released_events, write_released_log,
 };
 
 async fn check_receipts_and_answers(
     store: &mut SessionLogStore,
     key: &SessionLogKey,
+    base: u32,
     expected: &[EventRow],
+    receipts: &[ReceiptRow],
 ) {
     let head = store.head(key).await.expect("read head").expect("history");
-    assert_eq!(head.session_log_id, id(GOOD));
-    assert_eq!(head.history_id.as_str(), id(GOOD + 1));
-    assert_eq!(head.newest_event_number, 37);
+    assert_eq!(head.session_log_id, id(base));
+    assert_eq!(head.history_id.as_str(), id(base + 1));
+    assert_eq!(
+        head.newest_event_number,
+        u64::try_from(expected.len()).expect("event count")
+    );
     let events = store
         .events_after(&head.history_id, 0, 100)
         .await
@@ -32,7 +37,7 @@ async fn check_receipts_and_answers(
     for (index, (event, (request, body))) in events.iter().zip(expected).enumerate() {
         let number = u32::try_from(index).expect("offset") + 1;
         assert_eq!(event.event_number, u64::from(number));
-        assert_eq!(event.event_id.as_str(), id(GOOD + 100 + number));
+        assert_eq!(event.event_id.as_str(), id(base + 100 + number));
         assert_eq!(event.history_id, head.history_id);
         assert_eq!(event.record.format_version, 1);
         assert_eq!(event.record.encoding, "plainJson");
@@ -44,7 +49,7 @@ async fn check_receipts_and_answers(
         );
     }
 
-    for &(request, state, first, last, turn, refusal) in RECEIPTS {
+    for &(request, state, first, last, turn, refusal) in receipts {
         let request_id = id(request);
         let row = store
             .receipt(key, &request_id)
@@ -63,7 +68,7 @@ async fn check_receipts_and_answers(
         assert_eq!(row.turn_id, turn.map(id));
         assert_eq!(json!(row.refusal), json!(refusal));
 
-        // v0.1.254 switchboard-session-command-service/src/saved_answer.rs
+        // v0.1.256 switchboard-session-command-service/src/saved_answer.rs
         // replays these events in order, including the title or queue action.
         let answer = store
             .request_events(key, &request_id)
@@ -76,6 +81,67 @@ async fn check_receipts_and_answers(
             .collect();
         assert!(!original.is_empty());
         assert_eq!(answer, original, "request {request}");
+        if matches!(request, 22 | 24) {
+            let third = answer.get(2).expect("hand-back event");
+            let SessionLogEventPayload::Command { command } = &third.record.payload else {
+                panic!("missing hand-back for {request}");
+            };
+            assert_eq!(command.kind(), "commandHandedBack");
+        }
+    }
+}
+
+async fn check_returned_queue(store: &mut SessionLogStore, key: &SessionLogKey) {
+    let waiting = store.waiting_prompts(key).await.expect("waiting list");
+    assert_eq!(waiting.unreadable_request_ids, [id(23)]);
+    assert!(waiting.has_paused && waiting.has_queued);
+    assert_eq!(waiting.entry_count(), 3);
+    let capture = store
+        .capture_position(key)
+        .await
+        .expect("capture")
+        .expect("queue session");
+    assert_eq!(capture.cut.event_number, 11);
+    assert_eq!(capture.waiting, waiting.entries);
+    assert_eq!(
+        capture.unreadable_request_ids,
+        waiting.unreadable_request_ids
+    );
+
+    let folded = store
+        .rebuild_waiting_prompts_from_log(key)
+        .await
+        .expect("queue history");
+    let [first, middle, last] = folded.as_slice() else {
+        panic!("expected three original entries")
+    };
+    assert_eq!(waiting.entries, [first.clone(), last.clone()]);
+    for (entry, request, order, version, state, text) in [
+        (first, 22, 1, 3, WaitingState::Paused, "first"),
+        (middle, 23, 2, 2, WaitingState::Paused, "middle"),
+        (last, 24, 3, 4, WaitingState::Queued, "last"),
+    ] {
+        assert_eq!(entry.request_id.as_str(), id(request));
+        assert_eq!(
+            (entry.order, entry.version, entry.state),
+            (order, version, state)
+        );
+        assert_eq!(entry.queued_event_number, u64::from(order));
+        assert_eq!(
+            json!(entry.prompt.parts),
+            json!([{"kind":"text","text":text}])
+        );
+        assert_eq!(entry.authority.person_id.as_str(), SENDER);
+        assert_eq!(
+            entry
+                .authority
+                .ticket
+                .as_ref()
+                .expect("ticket")
+                .signing_key_id
+                .as_str(),
+            id(601)
+        );
     }
 }
 
@@ -179,10 +245,15 @@ async fn save_commands(
     );
 }
 
-async fn archive_after_upgrade(store: &mut SessionLogStore, key: &SessionLogKey) {
+async fn archive_after_upgrade(
+    store: &mut SessionLogStore,
+    key: &SessionLogKey,
+    base: u32,
+    request: u32,
+) {
     // Follow lifecycle_commands.rs through the public writer. Only an ended
     // archive may satisfy completed_archive, even with other ended receipts.
-    let archive = id(19);
+    let archive = id(request);
     let receipt = CommandReceipt {
         sender: SENDER.parse().expect("person"),
         content_sha256: "c".repeat(64).parse().expect("digest"),
@@ -196,13 +267,13 @@ async fn archive_after_upgrade(store: &mut SessionLogStore, key: &SessionLogKey)
             CommandEvent::Received { receipt },
             CommandEvent::Claimed {
                 turn_id: None,
-                admission_id: id(519),
+                admission_id: id(500 + request),
             },
         ],
     )
     .await;
     assert_eq!(
-        store.completed_archive(&id(GOOD)).await.expect("claim"),
+        store.completed_archive(&id(base)).await.expect("claim"),
         None
     );
     save_commands(
@@ -214,11 +285,18 @@ async fn archive_after_upgrade(store: &mut SessionLogStore, key: &SessionLogKey)
         }],
     )
     .await;
-    for request in [14, 16, 17] {
+    let waiting = store.waiting_prompts(key).await.expect("parked queue");
+    assert!(!waiting.has_queued);
+    assert_eq!(waiting.entry_count(), 3);
+    let readable = waiting
+        .entries
+        .iter()
+        .map(|entry| entry.request_id.as_str());
+    for request in readable.chain(waiting.unreadable_request_ids.iter().map(String::as_str)) {
         save_commands(
             store,
             key,
-            &id(request),
+            request,
             vec![CommandEvent::Ended {
                 outcome: CommandEndOutcome::FailedBeforeEffect {
                     reason: CommandRefusalCode::SessionArchived,
@@ -226,11 +304,19 @@ async fn archive_after_upgrade(store: &mut SessionLogStore, key: &SessionLogKey)
             }],
         )
         .await;
+        let ended = store
+            .receipt(key, request)
+            .await
+            .expect("read")
+            .expect("archived receipt");
+        assert_eq!(ended.refusal, Some(CommandRefusalCode::SessionArchived));
     }
-    store
-        .release_body_blob(&BLOB.parse().expect("blob"), AT_MS)
-        .await
-        .expect("release");
+    if base == GOOD {
+        store
+            .release_body_blob(&BLOB.parse().expect("blob"), AT_MS)
+            .await
+            .expect("release");
+    }
     save_commands(
         store,
         key,
@@ -242,8 +328,15 @@ async fn archive_after_upgrade(store: &mut SessionLogStore, key: &SessionLogKey)
     .await;
     let waiting = store.waiting_prompts(key).await.expect("after archive");
     assert_eq!(waiting.entry_count(), 0);
+    assert!(
+        store
+            .rebuild_waiting_prompts_from_log(key)
+            .await
+            .expect("archived history")
+            .is_empty()
+    );
     assert_eq!(
-        store.completed_archive(&id(GOOD)).await.expect("archive"),
+        store.completed_archive(&id(base)).await.expect("archive"),
         Some(archive)
     );
     assert_eq!(
@@ -262,10 +355,13 @@ async fn released_receipts_replay_beside_a_damaged_session_and_only_a_new_archiv
         .path()
         .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
     let events = released_events();
-    write_released_log(&path, &events).await;
+    let queue_events = queue_events();
+    assert_eq!(events.len(), 37);
+    assert_eq!(queue_events.len(), 11);
+    write_released_log(&path, &events, &queue_events).await;
     let mut store = SessionLogStore::open(&path).await.expect("upgrade log");
 
-    for log in [GOOD, DAMAGED] {
+    for log in [GOOD, DAMAGED, QUEUE] {
         assert_eq!(
             store.completed_archive(&id(log)).await.expect("no archive"),
             None
@@ -288,8 +384,11 @@ async fn released_receipts_replay_beside_a_damaged_session_and_only_a_new_archiv
             .expect("recovery keys"),
         vec![damaged, good.clone()]
     );
-    check_receipts_and_answers(&mut store, &good, &events).await;
+    check_receipts_and_answers(&mut store, &good, GOOD, &events, RECEIPTS).await;
     check_prompt_and_title_indexes(&mut store, &good).await;
+    let queue = SessionLogKey::new("queue");
+    check_receipts_and_answers(&mut store, &queue, QUEUE, &queue_events, QUEUE_RECEIPTS).await;
+    check_returned_queue(&mut store, &queue).await;
     // Write the new reasons only after the released log has been upgraded.
     let fork_refusals = [
         (20, CommandRefusalCode::ForkUnavailable),
@@ -346,5 +445,7 @@ async fn released_receipts_replay_beside_a_damaged_session_and_only_a_new_archiv
             }
         );
     }
-    archive_after_upgrade(&mut store, &good).await;
+    check_returned_queue(&mut store, &queue).await;
+    archive_after_upgrade(&mut store, &good, GOOD, 19).await;
+    archive_after_upgrade(&mut store, &queue, QUEUE, 26).await;
 }

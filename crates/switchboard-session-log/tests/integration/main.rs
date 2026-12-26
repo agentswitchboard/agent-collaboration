@@ -7,7 +7,7 @@
 
 #[path = "../support/session_log_fixtures.rs"]
 mod session_log_fixtures;
-mod upgrade_0_1_254;
+mod upgrade_0_1_256;
 mod v24_search_index;
 mod v28_event_formats;
 mod v29_receipt_index;

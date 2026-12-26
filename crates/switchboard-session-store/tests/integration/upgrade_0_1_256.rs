@@ -22,7 +22,7 @@ const REGISTERED: &str = "019abcde-f001-7a23-8b45-6789abcdef25";
 const FINISHED: &str = "019abcde-f001-7a23-8b45-6789abcdef26";
 const REVOKED: &str = "019abcde-f001-7a23-8b45-6789abcdef27";
 
-// v0.1.254 switchboard-session-store/src/provider_session_registration.rs stores the
+// v0.1.256 switchboard-session-store/src/provider_session_registration.rs stores the
 // attachment and launch with snake_case keys. provider_registration_facts.rs supplies
 // the tagged session kind, harness, settlement, cause and canonical millisecond time.
 const ATTACHMENT: &str = r#"{"machine_id":"019abcde-f001-7a23-8b45-6789abcdef21","organization_id":"019abcde-f001-7a23-8b45-6789abcdef22","enrollment_id":"019abcde-f001-7a23-8b45-6789abcdef23","workspace_id":"019abcde-f001-7a23-8b45-6789abcdef24"}"#;
@@ -53,7 +53,7 @@ async fn write_released_rows(path: &Path) -> TestResult<Vec<i64>> {
     };
     released.run(&mut db).await?;
 
-    // v0.1.254 provider_session_registration_store.rs writes the phase and clears
+    // v0.1.256 provider_session_registration_store.rs writes the phase and clears
     // the launch on registration or settlement. provider_session_record.rs writes
     // the unregistered row. Policy and human JSON follow collaboration-protocol/src/
     // access_contract.rs, provider_conversation_contract.rs and provider_identity.rs.
@@ -178,8 +178,21 @@ async fn released_registrations_keep_their_state_without_inventing_an_archive_ge
     let root = tempfile::tempdir()?;
     let path = root.path().join("provider-operations.sqlite");
     let versions = write_released_rows(&path).await?;
-    assert_eq!(versions.len(), 10);
-    assert_eq!(versions.last(), Some(&202612230001));
+    assert_eq!(
+        versions,
+        [
+            202609200001,
+            202609240001,
+            202609240002,
+            202609250001,
+            202611170001,
+            202612030001,
+            202612040001,
+            202612110001,
+            202612220001,
+            202612230001,
+        ]
+    );
     let mut store = ProviderOperationStore::open(&path).await?;
 
     let damaged = target("damaged")?;
