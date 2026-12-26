@@ -14,7 +14,7 @@ use switchboard_session_log::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub(super) struct Watches {
-    _sender: TurnEndWatches,
+    sender: TurnEndWatches,
     tasks: TaskTracker,
     shutdown: CancellationToken,
 }
@@ -31,7 +31,7 @@ impl Watches {
             tasks.clone(),
         ));
         Self {
-            _sender: sender,
+            sender,
             tasks,
             shutdown,
         }
@@ -400,14 +400,15 @@ async fn a_failed_receipt_read_resumes_after_the_sessions_next_save() {
     assert!(rig.waiting(&session).await.is_empty());
 }
 
-struct FailedRecording {
+struct HeldStep {
+    step: switchboard_session_command_service::CommandStep,
     reached: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     resume: Mutex<mpsc::Receiver<()>>,
 }
 
-impl switchboard_session_command_service::CommandStepProbe for FailedRecording {
+impl switchboard_session_command_service::CommandStepProbe for HeldStep {
     fn reached(&self, step: switchboard_session_command_service::CommandStep) {
-        if step == switchboard_session_command_service::CommandStep::QueueRecordingFailed
+        if step == self.step
             && let Some(signal) = self.reached.lock().expect("signal").take()
         {
             let _ = signal.send(());
@@ -419,7 +420,8 @@ impl switchboard_session_command_service::CommandStepProbe for FailedRecording {
 async fn recovery_before_return(fail: &'static str, repair: &'static str, stopping: bool) {
     let (signal, failed) = tokio::sync::oneshot::channel();
     let (release, resume) = mpsc::channel();
-    let rig = Rig::open_with_steps(Arc::new(FailedRecording {
+    let rig = Rig::open_with_steps(Arc::new(HeldStep {
+        step: switchboard_session_command_service::CommandStep::QueueRecordingFailed,
         reached: Mutex::new(Some(signal)),
         resume: Mutex::new(resume),
     }))
@@ -529,4 +531,56 @@ async fn recording_wake_before_outside_stop_event_parks_the_queue() {
     assert!(matches!(held.as_slice(), [e] if e.state == WaitingState::Paused && e.version == 2));
     rig.service.turn_ended(&session.key, &ended).await;
     assert_eq!(rig.waiting(&session).await, held);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn turn_ending_while_the_watch_checks_for_a_log_runs_the_next_prompt() {
+    let (signal, subscribed) = tokio::sync::oneshot::channel();
+    let (release, resume) = mpsc::channel();
+    let rig = Rig::open_with_steps(Arc::new(HeldStep {
+        step: switchboard_session_command_service::CommandStep::TurnEndSubscribed,
+        reached: Mutex::new(Some(signal)),
+        resume: Mutex::new(resume),
+    }))
+    .await;
+    let session = rig.add_session("watch", Some(&workspace(1))).await;
+    let busy = turn("busy");
+    rig.agent.begin_turn(busy.clone());
+    let started = rig
+        .writer
+        .new_event(SessionLogEventPayload::TurnStarted { turn_id: busy });
+    rig.writer
+        .commit_events(session.key.clone(), None, vec![started])
+        .await
+        .expect("start");
+    let first = enqueue(&rig, &session, "first").await;
+    let second = enqueue(&rig, &session, "second").await;
+    let watches = Watches::start(&rig);
+    watches.sender.watch(&session.key);
+    subscribed.await.expect("watch subscribed");
+    let ended = rig.agent.end_turn().expect("busy turn");
+    let end = rig.writer.new_event(SessionLogEventPayload::TurnEnded {
+        turn_id: ended.clone(),
+        outcome: switchboard_session_log::TurnEndOutcome::Ended,
+    });
+    rig.writer
+        .commit_events(session.key.clone(), None, vec![end])
+        .await
+        .expect("end");
+    assert_eq!(rig.agent.prompt_calls_for(&first), 0);
+    release.send(()).expect("allow head read");
+    for _ in 0..1000 {
+        if rig.waiting(&session).await.len() == 1 {
+            break;
+        }
+    }
+    watches.close().await;
+    assert_eq!(rig.agent.prompt_calls_for(&first), 1);
+    assert_eq!(rig.agent.prompt_calls_for(&second), 0);
+    rig.service.turn_ended(&session.key, &ended).await;
+    assert_eq!(rig.agent.prompt_calls_for(&first), 1);
+    assert_eq!(rig.agent.prompt_calls_for(&second), 0);
+    assert!(
+        matches!(rig.waiting(&session).await.as_slice(),[row] if row.request_id.as_str()==second.as_str())
+    );
 }

@@ -508,21 +508,23 @@ impl ReadConnection {
                 return ReadFollow::ended(address, ending, release);
             }
         };
-        // Every ending from here on tells about the session: it is released under the
-        // authority the follow was admitted under.
+        // Release every later ending under the authority that admitted this follow.
         let ended = |ending| {
             ReadFollow::ended(address.clone(), ending, Some(self.release_under(&admitted)))
         };
-        let cut = match self
-            .core
-            .writer
-            .capture_head_and_subscribe(&admitted.entry.log_key)
-            .await
+        let max_bytes = usize::try_from(request.max_bytes.get()).unwrap_or(usize::MAX);
+        let join = match crate::follow_stream::FollowJoin::capture(
+            &self.core.writer,
+            &admitted.entry.log_key,
+            max_bytes,
+            &self.core.gate,
+        )
+        .await
         {
-            Ok(Some(cut)) => cut,
-            Ok(None) => return ended(StreamEnding::Refused),
-            Err(error) => return ended(StreamEnding::Unavailable(unavailable_reason(error))),
+            Ok(join) => join,
+            Err(ending) => return ended(ending),
         };
+        let cut = &join.cut;
         let Ok(wire_history) = cut.history_id.as_str().parse::<HistoryId>() else {
             return ended(StreamEnding::Unavailable(
                 UnavailableReason::StoreUnavailable,
@@ -540,8 +542,6 @@ impl ReadConnection {
             Ok(from) => from,
             Err(ending) => return ended(ending),
         };
-        #[cfg(feature = "test-support")]
-        drop(self.core.gate.follow_join_hold().pass().await);
         // A receipt's detail goes only to a follower who may drive the session (R80, D43).
         let receipt_detail = if authorize_session_for(
             principal,
@@ -563,9 +563,9 @@ impl ReadConnection {
             fence: admitted.fence,
             address,
             wire_history,
-            cut,
+            join,
             from,
-            max_bytes: usize::try_from(request.max_bytes.get()).unwrap_or(usize::MAX),
+            max_bytes,
             limits: self.core.limits,
         })
     }

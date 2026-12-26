@@ -49,11 +49,12 @@ pub async fn read_renewal_debt(
         organization_id = organization.as_str().to_owned(),
         machine_id = enrollment.machine_id.as_str().to_owned(),
         enrollment_id = enrollment.enrollment_id.as_str().to_owned(),
+        lookback = notice_floor_lookback()?,
+        cursor = None::<String>,
         router_run = scan.run.as_ref().map(|run| run.as_str().to_owned()),
         notices = SafeInteger::new(i64::from(scan.notices)).map_err(|_| invalid())?,
         excluded_keys = serde_json::to_string(&excluded).map_err(|_| invalid())?,
         ending_bound = expired_ending_bound(at)?,
-        destination_floor = destination_id_floor(at)?,
     );
     let result = store.read(statement).await?;
     let [row] = result.rows.as_slice() else {
@@ -69,21 +70,12 @@ pub async fn read_renewal_debt(
     }
 }
 
-/// UUIDv7 starts with the 48-bit Unix millisecond timestamp. Use the smallest
-/// suffix for that millisecond so every newer destination is in the index range.
-fn destination_id_floor(now: EngineTime) -> Result<String, StoreFailure> {
-    const CLOCK_MARGIN_MS: i64 = 24 * 60 * 60 * 1_000;
-    let window = ApprovalWindow::from_first_save(EngineTime::UNIX_EPOCH)
-        .map_err(|_| corrupt("approval_requests.renewal_window"))?;
+/// Both indexed reads subtract this from the earliest stored waiting deadline.
+/// Only pre-upgrade destinations need the extra day of raw-clock tolerance.
+pub(crate) fn notice_floor_lookback() -> Result<SafeInteger, StoreFailure> {
+    const LEGACY_MARGIN_MS: i64 = 24 * 60 * 60 * 1_000;
+    let invalid = || corrupt("approval_requests.renewal_window");
+    let window = ApprovalWindow::from_first_save(EngineTime::UNIX_EPOCH).map_err(|_| invalid())?;
     let window_ms = (window.deadline() - window.raised_at()).num_milliseconds();
-    let millis = now.timestamp_millis() - window_ms - CLOCK_MARGIN_MS;
-    if millis < 0 {
-        // UUID timestamps start at zero. Include even the first ID at the epoch.
-        return Ok(String::new());
-    }
-    Ok(format!(
-        "{:08x}-{:04x}-7000-8000-000000000000",
-        millis >> 16,
-        millis & 0xffff
-    ))
+    SafeInteger::new(window_ms + LEGACY_MARGIN_MS).map_err(|_| invalid())
 }

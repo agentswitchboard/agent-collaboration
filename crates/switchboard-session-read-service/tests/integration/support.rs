@@ -11,7 +11,9 @@ use switchboard_session_calls::{
     FollowFrame, PageRequest, PageResponse, PageSelector, ReadContractVersion, SessionCallResponse,
 };
 use switchboard_session_events::{RecordingBudget, SessionLogWriter};
-use switchboard_session_log::{SessionLogEventPayload, SessionLogKey, SessionLogSessionInput};
+use switchboard_session_log::{
+    SessionLogEventPayload, SessionLogKey, SessionLogSessionInput, SessionLogStore,
+};
 use switchboard_session_payloads::{
     AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder, UserBody,
 };
@@ -262,6 +264,13 @@ impl Rig {
     }
 
     pub async fn open_with(limits: ReadLimits) -> Self {
+        Self::configured(limits, std::convert::identity).await
+    }
+
+    pub async fn configured(
+        limits: ReadLimits,
+        configure: impl FnOnce(SessionLogStore) -> SessionLogStore,
+    ) -> Self {
         let folder = Arc::new(tempfile::tempdir().expect("folder"));
         Self::start(
             folder,
@@ -270,6 +279,7 @@ impl Rig {
             limits,
             RUN,
             true,
+            configure,
         )
         .await
     }
@@ -281,6 +291,7 @@ impl Rig {
         limits: ReadLimits,
         run: &str,
         repaired: bool,
+        configure: impl FnOnce(SessionLogStore) -> SessionLogStore,
     ) -> Self {
         let path = folder
             .path()
@@ -288,13 +299,12 @@ impl Rig {
         let clock = Arc::new(ManualClock::new(
             chrono::DateTime::from_timestamp_millis(1_796_000_000_000).expect("time"),
         ));
-        let (writer, task) = SessionLogWriter::open(
-            &path,
+        let store = SessionLogStore::open(&path).await.expect("writer");
+        let (writer, task) = SessionLogWriter::with_store(
+            configure(store),
             Arc::clone(&clock) as Arc<dyn RuntimeClock>,
             RecordingBudget::default(),
-        )
-        .await
-        .expect("writer");
+        );
         if repaired {
             writer.run_startup_recovery().await.expect("repair");
         }
@@ -332,10 +342,8 @@ impl Rig {
     /// The same log, directory and disclosure after a Router restart: a new run, a new
     /// writer that repairs open work, and a read service with no pins or result sets.
     ///
-    /// The old run ends first, as a stopped process's does: its writer task stops, and when
-    /// nothing else still holds its writer the log's connection is closed and the close waited
-    /// for. A connection merely dropped closes later on its own thread, and its closing
-    /// checkpoint can hold the file while the new writer opens it (`SQLITE_BUSY`).
+    /// Match Host shutdown even when a pending join still holds the old writer.
+    /// Close its pools and writer before reopening the file for the new run.
     pub async fn restart(mut self, repaired: bool) -> Self {
         self.stop.cancel();
         if let Some(writer_task) = self.writer_task.take() {
@@ -344,12 +352,11 @@ impl Rig {
         let folder = Arc::clone(&self._folder);
         let directory = Arc::clone(&self.directory);
         let disclosure = Arc::clone(&self.disclosure);
-        let old_writer = Arc::clone(&self.writer);
-        drop(self);
-        old_writer
-            .close_when_last()
+        self.writer
+            .close_log(&CancellationToken::new())
             .await
             .expect("the old run's log closes");
+        drop(self);
         Self::start(
             folder,
             directory,
@@ -357,6 +364,7 @@ impl Rig {
             ReadLimits::default(),
             RESTARTED_RUN,
             repaired,
+            std::convert::identity,
         )
         .await
     }

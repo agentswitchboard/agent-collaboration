@@ -6938,6 +6938,7 @@ dependencies = [
  "runtime-primitives",
  "state-machine-core",
  "switchboard-machine-core-store",
+ "switchboard-message-custody",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
