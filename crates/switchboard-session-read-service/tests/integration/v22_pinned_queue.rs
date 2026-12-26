@@ -29,6 +29,7 @@ const SECOND_ALIAS: &str = "private queue label";
 
 pub(crate) fn first_entry(version: u32, state: WaitingPromptState) -> WaitingPromptSummary {
     WaitingPromptSummary {
+        reason: None,
         request_id: QUEUED.parse().expect("first request"),
         version: limit(version),
         order: limit(1),
@@ -40,6 +41,7 @@ pub(crate) fn first_entry(version: u32, state: WaitingPromptState) -> WaitingPro
 
 fn second_entry(version: u32, state: WaitingPromptState) -> WaitingPromptSummary {
     WaitingPromptSummary {
+        reason: None,
         request_id: SECOND.parse().expect("second request"),
         version: limit(version),
         order: limit(2),
@@ -213,6 +215,7 @@ async fn newest_and_around_keep_their_queue_while_fresh_reads_see_changes() {
     assert_eq!(around.items, [reply("two", 2, "at hit")]);
 
     let command = CommandEvent::QueuePaused {
+        waiting_reason: None,
         reason: QueuePauseReason::UserInterrupt,
     };
     assert_eq!(
@@ -427,5 +430,79 @@ async fn lost_authority_cuts_prepared_and_later_queue_replies_even_after_renewal
     ] {
         eprintln!("checking pinned queue on {change:?}");
         check_withdrawal(change).await;
+    }
+}
+
+#[tokio::test]
+async fn a_driver_pin_does_not_lend_its_version_or_rights_to_a_continuation() {
+    use switchboard_session_log::WaitingEntryChange;
+    use switchboard_session_payloads::WaitingReason;
+    let rig = Rig::open().await;
+    let session = session_with_queue(&rig).await;
+    let driver = crate::support::ticket_driver(person(2), &[&workspace(1)]);
+    let reader = ticket_reader(person(2), &[&workspace(1)]);
+    let connection = rig.connect();
+    let held = CommandEvent::EntryChanged {
+        target_request_id: QUEUED.parse().unwrap(),
+        change: WaitingEntryChange::Held {
+            reason: WaitingReason::ContentUnsupported,
+        },
+    };
+    rig.save_command(
+        &session,
+        QUEUED,
+        vec![SessionLogEventPayload::Command { command: held }],
+    )
+    .await;
+    let mut first = first_entry(2, WaitingPromptState::CannotBeSent);
+    first.reason = Some(WaitingReason::ContentUnsupported);
+    let claim = CommandEvent::Claimed {
+        turn_id: None,
+        admission_id: "uncertain".into(),
+    };
+    let orphan = CommandEvent::EntryChanged {
+        target_request_id: SECOND.parse().unwrap(),
+        change: WaitingEntryChange::Held {
+            reason: WaitingReason::MayHaveBeenSent,
+        },
+    };
+    let changed = rig
+        .save_command(
+            &session,
+            SECOND,
+            vec![
+                SessionLogEventPayload::Command { command: claim },
+                SessionLogEventPayload::Command { command: orphan },
+            ],
+        )
+        .await;
+    let mut second = second_entry(
+        u32::try_from(changed).unwrap(),
+        WaitingPromptState::MayHaveBeenSent,
+    );
+    second.reason = Some(WaitingReason::MayHaveBeenSent);
+    let pin = with_queue(
+        newest_page(&connection, &driver, &session, 1).await,
+        &[first.clone(), second.clone()],
+    );
+    for (principal, version, detailed) in [
+        (&driver, ReadContractVersion::V1, false),
+        (&reader, ReadContractVersion::V2, false),
+        (&driver, ReadContractVersion::V2, true),
+    ] {
+        let mut request = page_request(
+            &session,
+            PageSelector::OlderThan {
+                pin_id: pin.pin_id.clone(),
+                before: 2.into(),
+            },
+        );
+        request.read_version = version;
+        let response = connection.page(principal, request).await;
+        if detailed {
+            with_queue(response, &[first.clone(), second.clone()]);
+        } else {
+            with_queue(response, &[first_entry(2, WaitingPromptState::Paused)]);
+        }
     }
 }

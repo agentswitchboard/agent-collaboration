@@ -212,6 +212,8 @@ wire_enum! {
             standing: RequestStanding,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             refusal: Option<CommandRefusalCode>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            waiting_reason: Option<switchboard_session_payloads::WaitingReason>,
         },
         /// No receipt; final. The request id is now retired and refused forever.
         NotAdmitted {

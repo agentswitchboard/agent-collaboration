@@ -229,4 +229,4 @@ mod tests;
 
 #[cfg(test)]
 #[path = "schema_upgrade_test.rs"]
-mod upgrade;
+pub(crate) mod upgrade;

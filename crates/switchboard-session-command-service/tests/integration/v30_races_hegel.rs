@@ -14,6 +14,7 @@
 mod queue_then_change;
 mod reference_model;
 
+use crate::queue_hold_steps::{HOLDS, Hold, HoldStep};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 
@@ -34,6 +35,7 @@ use crate::support::made_up_agent::AgentCall;
 /// The races the campaign is meant to reach.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Race {
+    Held(Hold),
     SteerIntoRunning,
     SteerRefusedTurnEnded,
     InterruptStaleRefused,
@@ -85,7 +87,9 @@ impl ReachTracker {
         let reached = self.reached.lock().expect("tracker");
         RACES
             .iter()
-            .map(|race| (*race, reached.get(race).copied().unwrap_or_default()))
+            .copied()
+            .chain(HOLDS.map(Race::Held))
+            .map(|race| (race, reached.get(&race).copied().unwrap_or_default()))
             .collect()
     }
 }
@@ -111,6 +115,7 @@ enum Step {
 
 #[derive(Clone, Copy, Debug)]
 enum DrawnStep {
+    Hold(HoldStep),
     Single(Step),
     QueueThenChange { change: QueuedRace },
 }
@@ -162,7 +167,8 @@ fn race_campaign(case: hegel::TestCase, reach: &ReachTracker) {
             by_withdrawn: false,
         },
     ]));
-    let steps = std::iter::once(DrawnStep::Single(opening))
+    let steps = std::iter::once(DrawnStep::Hold(HoldStep::draw(&case)))
+        .chain(std::iter::once(DrawnStep::Single(opening)))
         .chain((1..count).map(|_| draw_step(&case)))
         .collect();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -198,6 +204,13 @@ async fn run_schedule(steps: Vec<DrawnStep>, reach: &ReachTracker) {
     };
     for step in steps {
         match step {
+            DrawnStep::Hold(hold) => {
+                if let Some(id) = Box::pin(hold.exercise(&schedule.rig, &schedule.session)).await {
+                    schedule.model.delivered.push(id);
+                }
+                check_invariants(&schedule).await;
+                reach.hit(Race::Held(hold.kind));
+            }
             DrawnStep::Single(step) => schedule.run_checked(step, reach).await,
             DrawnStep::QueueThenChange { change } => {
                 schedule.queue_then_change(change, reach).await
@@ -679,13 +692,27 @@ async fn check_invariants(schedule: &Schedule) {
         .waiting(&schedule.session)
         .await
         .into_iter()
-        .map(|entry| (entry.request_id, entry.version, entry.state))
+        .map(|entry| {
+            (
+                entry.request_id,
+                entry.version,
+                entry.state,
+                entry.hold_reason,
+            )
+        })
         .collect();
     let rebuilt: Vec<_> = rig
         .rebuilt(&schedule.session)
         .await
         .into_iter()
-        .map(|entry| (entry.request_id, entry.version, entry.state))
+        .map(|entry| {
+            (
+                entry.request_id,
+                entry.version,
+                entry.state,
+                entry.hold_reason,
+            )
+        })
         .collect();
     assert_eq!(
         waiting, rebuilt,

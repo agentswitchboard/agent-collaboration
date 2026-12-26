@@ -50,51 +50,81 @@ async fn not_now_is_terminal_for_an_immediate_start_and_a_steer() {
 }
 
 #[tokio::test]
-async fn a_final_refusal_releases_the_paste_but_a_lost_answer_never_retries_it() {
-    for lost in [false, true] {
+async fn unsent_pastes_survive_an_hour_restart_and_pull_back_and_do_not_block_the_next() {
+    use switchboard_session_payloads::WaitingReason as Reason;
+    for reason in [Reason::ContentUnsupported, Reason::SenderMayNotDrive] {
         let rig = Rig::open().await;
         let shared = workspace(1);
-        let session = rig.add_session("terminal", Some(&shared)).await;
+        let session = rig.add_session("retained", Some(&shared)).await;
         rig.agent.begin_turn(turn("busy"));
         let body = two_kib_body(5);
-        let (id, _) = stage(&rig, &driver(person(1), &shared), &session, &body).await;
+        let (id, _) = stage(&rig, &driver(person(2), &shared), &session, &body).await;
         let blob = waiting_body(&rig, &session).await;
-        rig.agent.set_placement(if lost {
-            Placement::Lost
+        let next = enqueue(&rig, &session, "after").await;
+        if reason == Reason::SenderMayNotDrive {
+            rig.gate.record_person(&person(2), 2, Some(false));
         } else {
-            Placement::Refuse(Code::ContentUnsupported)
-        });
-        rig.end_turn(&session).await;
-        rig.agent.set_placement(Placement::Place);
-        rig.agent.end_turn();
-        rig.service.dispatch_waiting(&session.key).await;
-        let receipt = rig
-            .writer
-            .receipt(&session.key, id.as_str())
-            .await
-            .expect("read")
-            .expect("saved");
-        let read = rig
-            .writer
-            .read_body_blob(&session.key, &blob, 0, None)
-            .await
-            .expect("body");
-        if lost {
-            assert_eq!(receipt.state, CommandReceiptState::Claimed);
-            assert!(matches!(read, BodyBlobRead::Bytes { bytes, .. } if bytes == body.as_bytes()));
-        } else {
-            assert_eq!(receipt.state, CommandReceiptState::FailedBeforeEffect);
-            assert_eq!(receipt.refusal, Some(Code::ContentUnsupported));
-            assert_eq!(read, BodyBlobRead::Released);
+            rig.agent
+                .answer_next([Placement::Refuse(Code::ContentUnsupported)]);
         }
-        assert_eq!(rig.agent.prompt_calls_for(&id), 1);
-        assert!(rig.rebuilt(&session).await.is_empty());
-        assert!(rig.waiting(&session).await.is_empty());
-        assert!(
-            !events(&rig, &session, &id)
+        rig.end_turn(&session).await;
+        assert_eq!(rig.agent.prompt_calls_for(&next), 1);
+        let entries = rig.waiting(&session).await;
+        assert_eq!(entries, rig.rebuilt(&session).await);
+        assert!(matches!(&entries[..], [e] if e.request_id == id && e.hold_reason == Some(reason)));
+        assert_eq!(
+            rig.writer
+                .receipt(&session.key, id.as_str())
                 .await
-                .iter()
-                .any(|event| matches!(event, CommandEvent::HandedBack { .. }))
+                .unwrap()
+                .unwrap()
+                .state,
+            CommandReceiptState::Paused
+        );
+        if reason == Reason::ContentUnsupported {
+            assert!(matches!(
+                events(&rig, &session, &id).await.as_slice(),
+                [
+                    CommandEvent::Queued { .. },
+                    CommandEvent::Claimed { .. },
+                    CommandEvent::HandedBack { .. },
+                    CommandEvent::EntryChanged {
+                        change: switchboard_session_log::WaitingEntryChange::Held {
+                            reason: Reason::ContentUnsupported
+                        },
+                        ..
+                    }
+                ]
+            ));
+        }
+        rig.clock
+            .advance(std::time::Duration::from_secs(3600))
+            .unwrap();
+        assert!(
+            matches!(rig.writer.read_body_blob(&session.key,&blob,0,None).await.unwrap(), BodyBlobRead::Bytes{bytes,..} if bytes == body.as_bytes())
+        );
+        rig.agent.end_turn();
+        let rig = rig.restart().await;
+        issue(&rig, &session, CommandAction::ResumeQueue).await;
+        assert_eq!(rig.waiting(&session).await, entries);
+        assert_eq!(
+            rig.agent.prompt_calls_for(&id),
+            usize::from(reason == Reason::ContentUnsupported)
+        );
+        let answer = issue(
+            &rig,
+            &session,
+            CommandAction::PullBackQueued {
+                target_request_id: id,
+                expected_version: version(entries[0].version),
+            },
+        )
+        .await;
+        assert!(
+            matches!(answer, CommandEnding::QueueChanged {change:QueueChange::PulledBack {parts},..} if matches!(&parts[..],[switchboard_session_calls::PulledBackPart::ByReference {body_ref,..}] if body_ref.blob_id==blob))
+        );
+        assert!(
+            matches!(rig.writer.read_body_blob(&session.key,&blob,0,None).await.unwrap(), BodyBlobRead::Bytes{bytes,..} if bytes == body.as_bytes())
         );
     }
 }
@@ -140,7 +170,12 @@ async fn the_log_requires_a_claim_and_the_original_queued_receipt_and_place() {
     reject_hand_back(&rig, &session, &queued, 1).await;
     rig.end_turn(&session).await;
     reject_hand_back(&rig, &session, &queued, 2).await;
-    assert!(rig.rebuilt(&session).await.is_empty());
+    reject_hand_back(&rig, &session, &queued, 1).await;
+    let waiting = rig.waiting(&session).await;
+    assert_eq!(rig.rebuilt(&session).await, waiting);
+    assert!(
+        matches!(&waiting[..], [entry] if entry.request_id==queued && entry.hold_reason==Some(switchboard_session_payloads::WaitingReason::MayHaveBeenSent))
+    );
 }
 
 #[tokio::test]
@@ -258,8 +293,8 @@ async fn repeat_uses_the_new_version_and_only_an_unavailable_agent_parks_the_que
         let next = enqueue(&rig, &session, "second").await;
         let mut expected = rig.waiting(&session).await;
         let head = rig.newest(&session).await;
-        let paused = reason != Code::TurnRunning;
-        if paused {
+        let paused = reason == Code::HistoryNotRestored;
+        if reason != Code::TurnRunning {
             rig.agent.set_placement(Placement::NotNow(reason));
         } else {
             probe.arm(&rig, turn("interloper"));
@@ -285,11 +320,13 @@ async fn repeat_uses_the_new_version_and_only_an_unavailable_agent_parks_the_que
             assert_eq!(
                 rest,
                 [CommandEvent::QueuePaused {
+                    waiting_reason: Some(switchboard_session_payloads::WaitingReason::AgentGone),
                     reason: QueuePauseReason::AgentUnavailable
                 }]
             );
             for entry in &mut expected {
                 entry.state = WaitingState::Paused;
+                entry.hold_reason = Some(switchboard_session_payloads::WaitingReason::AgentGone);
                 entry.version += 1;
             }
         } else {
@@ -313,6 +350,14 @@ async fn repeat_uses_the_new_version_and_only_an_unavailable_agent_parks_the_que
         assert_eq!(
             rig.outcome(&sender, &session, &id).await,
             RequestStatusOutcome::OnRecord {
+                waiting_reason: Some(match reason {
+                    Code::HistoryNotRestored =>
+                        switchboard_session_payloads::WaitingReason::AgentGone,
+                    Code::SessionStateChanged =>
+                        switchboard_session_payloads::WaitingReason::RecordingBehind,
+                    Code::TurnRunning => switchboard_session_payloads::WaitingReason::TurnRunning,
+                    other => panic!("unexpected reason {other:?}"),
+                }),
                 event_number: receipt.receipt_event_number,
                 standing,
                 refusal: None,
@@ -354,7 +399,7 @@ async fn a_failed_pause_rolls_back_the_hand_back_and_keeps_the_claim_and_bytes()
     let next = enqueue(&rig, &session, "next").await;
     alter_log(&rig, FAIL_PAUSE).await;
     rig.agent
-        .set_placement(Placement::NotNow(Code::SessionStateChanged));
+        .set_placement(Placement::NotNow(Code::HistoryNotRestored));
     rig.end_turn(&session).await;
     assert_eq!(rig.agent.call_count(), 0);
     assert!(matches!(
@@ -501,5 +546,129 @@ async fn returned_entries_only_accept_changes_at_the_current_version() {
         );
         assert_eq!(rig.agent.prompt_calls_for(&next), 0);
         assert_eq!(rig.waiting(&session).await, rig.rebuilt(&session).await);
+    }
+}
+
+#[tokio::test]
+async fn a_lost_handover_can_only_be_taken_back_or_deleted() {
+    for delete in [false, true] {
+        let rig = Rig::open().await;
+        let shared = workspace(1);
+        let session = rig.add_session("uncertain", Some(&shared)).await;
+        rig.agent.begin_turn(turn("busy"));
+        let body = two_kib_body(5);
+        let sender = driver(person(1), &shared);
+        let (id, _) = stage(&rig, &sender, &session, &body).await;
+        let blob = waiting_body(&rig, &session).await;
+        let next = enqueue(&rig, &session, "later").await;
+        rig.agent.answer_next([Placement::Lost]);
+        rig.end_turn(&session).await;
+        let held = rig.waiting(&session).await;
+        assert_eq!(held, rig.rebuilt(&session).await);
+        assert_eq!(held[0].request_id, id);
+        assert_eq!(
+            held[0].hold_reason,
+            Some(switchboard_session_payloads::WaitingReason::MayHaveBeenSent)
+        );
+        assert!(matches!(
+            rig.outcome(&sender, &session, &id).await,
+            RequestStatusOutcome::OnRecord {
+                standing: RequestStanding::MayHaveHappened,
+                waiting_reason: Some(switchboard_session_payloads::WaitingReason::MayHaveBeenSent),
+                ..
+            }
+        ));
+        let expected_version = version(held[0].version);
+        let send = CommandAction::SendQueuedNow {
+            target_request_id: id.clone(),
+            expected_version,
+        };
+        assert!(matches!(
+            issue(&rig, &session, send).await,
+            CommandEnding::Refused { .. }
+        ));
+        rig.end_turn(&session).await;
+        assert_eq!(rig.agent.prompt_calls_for(&next), 1);
+        rig.end_turn(&session).await;
+        issue(&rig, &session, CommandAction::ResumeQueue).await;
+        let rig = rig.restart().await;
+        assert_eq!(rig.waiting(&session).await, [held[0].clone()]);
+        let action = if delete {
+            CommandAction::DeleteQueued {
+                target_request_id: id.clone(),
+                expected_version,
+            }
+        } else {
+            CommandAction::PullBackQueued {
+                target_request_id: id.clone(),
+                expected_version,
+            }
+        };
+        let reply = issue(&rig, &session, action).await;
+        let saved = rig
+            .writer
+            .read_body_blob(&session.key, &blob, 0, None)
+            .await
+            .unwrap();
+        if delete {
+            assert!(matches!(
+                reply,
+                CommandEnding::QueueChanged {
+                    change: QueueChange::Deleted,
+                    ..
+                }
+            ));
+            assert_eq!(saved, BodyBlobRead::Released);
+        } else {
+            assert!(
+                matches!(reply, CommandEnding::QueueChanged {change:QueueChange::PulledBack {parts},..} if matches!(&parts[..],[switchboard_session_calls::PulledBackPart::ByReference {body_ref,..}] if body_ref.blob_id==blob))
+            );
+            assert!(matches!(saved,BodyBlobRead::Bytes{bytes,..} if bytes==body.as_bytes()));
+        }
+        assert_eq!(rig.agent.prompt_calls_for(&id), 1);
+        assert!(rig.waiting(&session).await.is_empty());
+        assert!(rig.rebuilt(&session).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_lost_answer_with_a_failed_hold_recovers_exactly_once() {
+    for restart in [false, true] {
+        let mut rig = Rig::open().await;
+        let session = rig.add_session("owed", Some(&workspace(1))).await;
+        rig.agent.begin_turn(turn("busy"));
+        let id = enqueue(&rig, &session, "keep this").await;
+        rig.agent.answer_next([Placement::Lost]);
+        alter_log(&rig, FAIL_PAUSE).await;
+        rig.end_turn(&session).await;
+        let receipt = rig
+            .writer
+            .receipt(&session.key, id.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.state, CommandReceiptState::Claimed);
+        assert!(rig.waiting(&session).await.is_empty());
+        alter_log(&rig, REPAIR_PAUSE).await;
+        if restart {
+            rig = Box::pin(rig.restart()).await;
+        }
+        rig.service.dispatch_waiting(&session.key).await;
+        rig.service.dispatch_waiting(&session.key).await;
+        assert_eq!(rig.agent.prompt_calls_for(&id), 1);
+        let held = rig.waiting(&session).await;
+        assert_eq!(held, rig.rebuilt(&session).await);
+        assert!(
+            matches!(&held[..],[entry] if entry.request_id==id && entry.hold_reason==Some(switchboard_session_payloads::WaitingReason::MayHaveBeenSent))
+        );
+        assert_eq!(events(&rig, &session, &id).await.len(), 3);
+        assert_eq!(
+            rig.writer
+                .receipt(&session.key, id.as_str())
+                .await
+                .unwrap()
+                .unwrap(),
+            receipt
+        );
     }
 }

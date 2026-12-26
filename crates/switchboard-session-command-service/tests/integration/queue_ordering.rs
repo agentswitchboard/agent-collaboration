@@ -7,7 +7,7 @@ use super::{
 use switchboard_session_payloads::CommandReceiptState;
 
 #[tokio::test]
-async fn a_current_log_retries_one_hand_back_and_parks_the_second() {
+async fn a_second_recording_delay_waits_for_recovery_without_a_manual_release() {
     for twice in [false, true] {
         let rig = Rig::open().await;
         let (session, ids) = waiting_pastes(&rig, 2).await;
@@ -19,10 +19,16 @@ async fn a_current_log_retries_one_hand_back_and_parks_the_second() {
 
         assert!(rig.agent.answered_all());
         if twice {
-            check_pastes(&rig, &session, &ids, None).await;
             let waiting = rig.waiting(&session).await;
-            assert_eq!(waiting.first().expect("first").version, 4);
-            issue(&rig, &session, CommandAction::ResumeQueue).await;
+            assert_eq!(waiting, rig.rebuilt(&session).await);
+            assert!(
+                waiting
+                    .iter()
+                    .all(|e| e.state == switchboard_session_log::WaitingState::Queued
+                        && e.hold_reason.is_none())
+            );
+            assert_eq!(waiting.first().expect("first").version, 3);
+            rig.service.dispatch_waiting(&session.key).await;
         }
         for (seed, id) in (0..2).zip(&ids) {
             assert_eq!(
@@ -56,15 +62,17 @@ async fn refusal_after_busy_leaves_the_next_entry_its_own_retry() {
         .await
         .expect("read")
         .expect("receipt");
-    assert_eq!(receipt.state, CommandReceiptState::FailedBeforeEffect);
-    assert_eq!(receipt.refusal, Some(Code::ContentUnsupported));
+    assert_eq!(receipt.state, CommandReceiptState::Paused);
+    assert_eq!(receipt.refusal, None);
     assert_eq!(
         rig.agent.prompt_for(second).expect("second started").text,
         two_kib_body(1)
     );
     assert_eq!(rig.agent.prompt_calls_for(second), 1);
     assert!(rig.agent.answered_all());
-    assert!(rig.waiting(&session).await.is_empty());
+    assert!(
+        matches!(rig.waiting(&session).await.as_slice(), [entry] if entry.request_id==*first && entry.hold_reason == Some(switchboard_session_payloads::WaitingReason::ContentUnsupported))
+    );
 }
 
 #[tokio::test]

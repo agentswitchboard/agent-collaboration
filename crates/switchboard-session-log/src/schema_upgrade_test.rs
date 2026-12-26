@@ -205,6 +205,7 @@ async fn save_prompt_history(store: &mut SessionLogStore, key: &SessionLogKey) -
             store,
             "",
             CommandEvent::QueuePaused {
+                waiting_reason: None,
                 reason: QueuePauseReason::UserInterrupt,
             },
         ),
@@ -584,3 +585,47 @@ async fn a_store_filled_under_0_1_256_migrations_keeps_every_row_after_the_upgra
     );
     reopened.close().await.expect("close");
 }
+
+// Only the release fixture opens a writer before applying the new migration.
+pub(crate) async fn before_hold_reasons(db: &mut sqlx::SqliteConnection) -> bool {
+    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pragma_table_info('session_waiting_prompts') WHERE name='hold_reason'")
+        .fetch_one(db).await.expect("fixture schema") == 0
+}
+
+pub(crate) async fn project_release_change(
+    db: &mut sqlx::SqliteConnection,
+    session: &str,
+    event: &str,
+    at: i64,
+    command: &CommandEvent,
+) -> bool {
+    let target = match command {
+        CommandEvent::QueuePaused {
+            waiting_reason: None,
+            ..
+        } => None,
+        CommandEvent::EntryChanged {
+            target_request_id,
+            change: WaitingEntryChange::Released,
+        } => Some(target_request_id.as_str()),
+        _ => return false,
+    };
+    if !before_hold_reasons(db).await {
+        return false;
+    }
+    let paused = target.is_none();
+    sqlx::query("UPDATE session_command_receipts SET receipt_state = ?, latest_event_id = ?, updated_at = ? WHERE session_log_id = ? AND request_id IN (SELECT request_id FROM session_waiting_prompts WHERE session_log_id = ? AND ((? IS NULL AND paused = 0) OR request_id = ?))")
+        .bind(if paused { "paused" } else { "queued" }).bind(event).bind(at).bind(session).bind(session).bind(target).bind(target)
+        .execute(&mut *db).await.expect("released receipt projection");
+    sqlx::query("UPDATE session_waiting_prompts SET paused = ?, entry_version = entry_version + 1, updated_at = ? WHERE session_log_id = ? AND ((? IS NULL AND paused = 0) OR request_id = ?)")
+        .bind(paused).bind(at).bind(session).bind(target).bind(target).execute(db).await.expect("released queue projection");
+    true
+}
+
+pub(crate) const RELEASE_CAPTURE: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, NULL AS hold_reason, \
+            events.event_number, events.format_version, events.encoding, events.event_kind, \
+            events.request_id AS event_request_id, events.body \
+     FROM session_waiting_prompts AS waiting \
+     LEFT JOIN session_events AS events ON events.event_id = waiting.queued_event_id \
+     WHERE waiting.session_log_id = ? AND (events.history_id = ? OR events.event_id IS NULL) \
+     ORDER BY waiting.queue_order LIMIT ?";

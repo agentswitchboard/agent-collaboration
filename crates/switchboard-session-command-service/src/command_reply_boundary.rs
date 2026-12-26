@@ -52,12 +52,19 @@ fn stage_reply(version: Version, reply: StageResponse) -> StageResponse {
 fn status_reply(version: Version, mut reply: RequestStatusResponse) -> RequestStatusResponse {
     if version == Version::V1
         && let RequestStatusResponse::Answered {
-            outcome: RequestStatusOutcome::OnRecord { refusal, .. },
+            outcome:
+                RequestStatusOutcome::OnRecord {
+                    refusal,
+                    waiting_reason,
+                    ..
+                },
             ..
         } = &mut reply
-        && refusal.is_some_and(|reason| !reason.known_to_v1())
     {
-        *refusal = None;
+        *waiting_reason = None;
+        if refusal.is_some_and(|reason| !reason.known_to_v1()) {
+            *refusal = None;
+        }
     }
     reply
 }

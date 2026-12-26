@@ -12,6 +12,7 @@ const SENDER: &str = "019f0000-0000-7000-8000-0000000000aa";
 
 fn queued(order: u32, state: WaitingState) -> CommandEvent {
     CommandEvent::Queued {
+        waiting_reason: None,
         receipt: CommandReceipt {
             sender: SENDER.parse().unwrap(),
             content_sha256: "0".repeat(64).parse().unwrap(),
@@ -81,6 +82,7 @@ fn a_pause_and_a_resume_bump_only_the_entries_they_move() {
         "",
         3,
         &CommandEvent::QueuePaused {
+            waiting_reason: None,
             reason: QueuePauseReason::Restart,
         },
     );

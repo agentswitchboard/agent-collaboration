@@ -13,7 +13,14 @@ pub(crate) async fn capture_position_on(
     let Some(head) = crate::session_log_store::read_head(connection, session_key).await? else {
         return Ok(None);
     };
-    let rows = sqlx::query(CAPTURE_WAITING_SQL)
+    let query = CAPTURE_WAITING_SQL;
+    #[cfg(test)]
+    let query = if crate::schema::upgrade::before_hold_reasons(connection).await {
+        crate::schema::upgrade::RELEASE_CAPTURE
+    } else {
+        query
+    };
+    let rows = sqlx::query(query)
         .bind(&head.session_log_id)
         .bind(head.history_id.as_str())
         .bind(
@@ -29,13 +36,17 @@ pub(crate) async fn capture_position_on(
     let mut waiting = Vec::with_capacity(rows.len());
     let mut unreadable_request_ids = Vec::new();
     let mut previous = 0;
+    let mut previous_was_uncertain = false;
     for row in &rows {
         match SessionLogStore::waiting_entry(codec, row) {
             Ok(entry)
-                if entry.order > previous
+                // Older Routers could reuse a place once a claim removed its row.
+                // Only a recovered, non-runnable claim may precede such a tie.
+                if (entry.order > previous || (entry.order == previous && previous_was_uncertain))
                     && (1..=head.newest_event_number).contains(&entry.queued_event_number) =>
             {
                 previous = entry.order;
+                previous_was_uncertain = entry.hold_reason == Some(switchboard_session_payloads::WaitingReason::MayHaveBeenSent);
                 waiting.push(entry);
             }
             Ok(_) | Err(WaitingRowFault::Damaged) => {

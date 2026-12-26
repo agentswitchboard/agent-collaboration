@@ -60,7 +60,7 @@ export type CommandReceiptState = ("received" | "queued" | "paused" | "resumed" 
  * What a reader who may drive the session is told of one receipt event (R71): its
  * state, the turn it named and, for a refusal, why. Never the prompt itself.
  */
-export type CommandReceiptStatus = { refusal?: (CommandRefusalCode | null); state: CommandReceiptState; turnId?: (TurnId | null) };
+export type CommandReceiptStatus = { refusal?: (CommandRefusalCode | null); state: CommandReceiptState; turnId?: (TurnId | null); waitingReason?: (WaitingReason | null) };
 
 /**
  * Why the Router refused a command it recorded, or would refuse it. A refusal for a
@@ -107,7 +107,7 @@ export type FollowEnd = ({ kind: "refused" } | { ending: AuthorizedSessionEnding
 /**
  * One frame of a follow stream. Frames are numbered from 1 within one follow call.
  */
-export type FollowFrame = ({ kind: "event"; ordinal: FrameOrdinal; position: SessionPosition; record: SessionEventRecord } | { asOf: IssuedPosition; historyId: HistoryId; items: Array<Item>; kind: "baseline"; ordinal: FrameOrdinal } | { itemId: ItemId; kind: "openText"; ordinal: FrameOrdinal; partId: PartId; partRevision: number; text: BoundedText } | { fromByte: number; itemId: ItemId; kind: "textAddition"; ordinal: FrameOrdinal; partId: PartId; partRevision: number; text: string } | { end: FollowEnd; kind: "end"; ordinal: FrameOrdinal });
+export type FollowFrame = ({ kind: "event"; ordinal: FrameOrdinal; position: SessionPosition; record: SessionEventRecord } | { asOf: IssuedPosition; historyId: HistoryId; items: Array<Item>; kind: "baseline"; ordinal: FrameOrdinal } | { itemId: ItemId; kind: "openText"; ordinal: FrameOrdinal; partId: PartId; partRevision: number; text: BoundedText } | { fromByte: number; itemId: ItemId; kind: "textAddition"; ordinal: FrameOrdinal; partId: PartId; partRevision: number; text: string } | { kind: "waitingListChanged"; ordinal: FrameOrdinal } | { end: FollowEnd; kind: "end"; ordinal: FrameOrdinal });
 
 /**
  * The caller's request to follow one session.
@@ -163,7 +163,7 @@ export type InspectRequest = { address: SessionReadAddress; readVersion: ReadCon
 /**
  * The reply to a session-targeted read call carrying the body type `Body`.
  */
-export type InspectResponse = ({ address: SessionReadAddress; body: InspectBody; kind: "ok"; waitingPrompts: Array<WaitingPromptSummary> } | { address: SessionReadAddress; error: SessionTargetError; kind: "targetError" } | { ending: SessionReadEnding; kind: "ending" } | { ending: MachineReadEnding; kind: "preTargetEnding" });
+export type InspectResponse = ({ address: SessionReadAddress; body: InspectBody; kind: "ok"; unreadableWaiting?: (number | null); waitingPrompts: Array<WaitingPromptSummary> } | { address: SessionReadAddress; error: SessionTargetError; kind: "targetError" } | { ending: SessionReadEnding; kind: "ending" } | { ending: MachineReadEnding; kind: "preTargetEnding" });
 
 /**
  * The issuing Router's exact position within the history of a session.
@@ -221,7 +221,7 @@ export type LoadRequest = { address: SessionReadAddress; operationId: SessionOpe
 /**
  * The reply to a session-targeted read call carrying the body type `Body`.
  */
-export type LoadResponse = ({ address: SessionReadAddress; body: LoadBody; kind: "ok"; waitingPrompts: Array<WaitingPromptSummary> } | { address: SessionReadAddress; error: SessionTargetError; kind: "targetError" } | { ending: SessionReadEnding; kind: "ending" } | { ending: MachineReadEnding; kind: "preTargetEnding" });
+export type LoadResponse = ({ address: SessionReadAddress; body: LoadBody; kind: "ok"; unreadableWaiting?: (number | null); waitingPrompts: Array<WaitingPromptSummary> } | { address: SessionReadAddress; error: SessionTargetError; kind: "targetError" } | { ending: SessionReadEnding; kind: "ending" } | { ending: MachineReadEnding; kind: "preTargetEnding" });
 
 /**
  * Where one admitted load stands: `loading` while the agent program starts, then `loaded`
@@ -278,7 +278,7 @@ export type PageRequest = { address: SessionReadAddress; limit: number; maxBytes
 /**
  * The reply to a session-targeted read call carrying the body type `Body`.
  */
-export type PageResponse = ({ address: SessionReadAddress; body: PageBody; kind: "ok"; waitingPrompts: Array<WaitingPromptSummary> } | { address: SessionReadAddress; error: SessionTargetError; kind: "targetError" } | { ending: SessionReadEnding; kind: "ending" } | { ending: MachineReadEnding; kind: "preTargetEnding" });
+export type PageResponse = ({ address: SessionReadAddress; body: PageBody; kind: "ok"; unreadableWaiting?: (number | null); waitingPrompts: Array<WaitingPromptSummary> } | { address: SessionReadAddress; error: SessionTargetError; kind: "targetError" } | { ending: SessionReadEnding; kind: "ending" } | { ending: MachineReadEnding; kind: "preTargetEnding" });
 
 /**
  * Which slice to read. `Newest` and `Around` take a fresh pin; the others continue one.
@@ -498,15 +498,17 @@ export type WaitingApprovalsRequest = { address: SessionReadAddress; pinId: PinI
 /**
  * The reply to a session-targeted read call carrying the body type `Body`.
  */
-export type WaitingApprovalsResponse = ({ address: SessionReadAddress; body: WaitingApprovalsBody; kind: "ok"; waitingPrompts: Array<WaitingPromptSummary> } | { address: SessionReadAddress; error: SessionTargetError; kind: "targetError" } | { ending: SessionReadEnding; kind: "ending" } | { ending: MachineReadEnding; kind: "preTargetEnding" });
+export type WaitingApprovalsResponse = ({ address: SessionReadAddress; body: WaitingApprovalsBody; kind: "ok"; unreadableWaiting?: (number | null); waitingPrompts: Array<WaitingPromptSummary> } | { address: SessionReadAddress; error: SessionTargetError; kind: "targetError" } | { ending: SessionReadEnding; kind: "ending" } | { ending: MachineReadEnding; kind: "preTargetEnding" });
 
 /**
  * Whether a waiting prompt runs when its turn comes, or waits until someone acts.
  */
-export type WaitingPromptState = ("queued" | "paused");
+export type WaitingPromptState = (("cannotBeSent" | "mayHaveBeenSent") | "queued" | "paused");
 
 /**
  * A prompt waiting in the session's queue, with the id and version a change must name
  * (R58, R67, R72). Read from the log at the same cut as the reply it rides in.
  */
-export type WaitingPromptSummary = { displayAlias?: (string | null); order: number; preview: BoundedText; requestId: RequestId; state: WaitingPromptState; version: number };
+export type WaitingPromptSummary = { displayAlias?: (string | null); order: number; preview: BoundedText; reason?: (WaitingReason | null); requestId: RequestId; state: WaitingPromptState; version: number };
+
+export type WaitingReason = ("turnRunning" | "stopSettling" | "recordingBehind" | "centralUnavailable" | "textUnreadable" | "stopped" | "sessionClosed" | "restarted" | "agentGone" | "confirmNeeded" | "behindHeld" | "contentUnsupported" | "textDamaged" | "senderMayNotDrive" | "mayHaveBeenSent");

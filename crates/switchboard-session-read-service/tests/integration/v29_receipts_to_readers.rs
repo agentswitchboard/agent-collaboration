@@ -34,6 +34,7 @@ pub(crate) fn queued_prompt_at(
 ) -> SessionLogEventPayload {
     SessionLogEventPayload::Command {
         command: CommandEvent::Queued {
+            waiting_reason: None,
             receipt: CommandReceipt {
                 sender: person(2).to_string().parse().expect("sender"),
                 content_sha256: "a".repeat(64).parse().expect("digest"),
@@ -225,6 +226,7 @@ async fn a_receipt_is_a_status_for_a_driver_and_an_empty_step_for_a_reader() {
                 QUEUED.to_owned(),
                 SessionEventPayload::ReceiptStatus {
                     status: switchboard_session_payloads::CommandReceiptStatus {
+                        waiting_reason: None,
                         state: CommandReceiptState::Queued,
                         turn_id: None,
                         refusal: None,
@@ -377,6 +379,16 @@ async fn v1_and_v2_follow_the_same_live_and_replayed_refusals_without_losing_pos
                 assert_eq!(decode_v1_receipt(&current_bytes), Err("unknown v1 refusal"));
                 expected["record"]["payload"]["status"] = json!({"state":"refused"});
             }
+            let refusal = if name == "forkUnsupported" {
+                r#","refusal":"forkUnsupported""#
+            } else {
+                ""
+            };
+            let history = head.history_id.as_str();
+            let frozen = format!(
+                r#"{{"kind":"event","ordinal":{number},"position":{{"kind":"savedHistory","historyId":"{history}","event":"{number}"}},"record":{{"formatVersion":1,"encoding":"plainJson","requestId":"{request_id}","payload":{{"kind":"receiptStatus","status":{{"state":"refused"{refusal}}}}}}}}}"#
+            );
+            assert_eq!(previous_bytes, frozen.as_bytes());
             assert_eq!(
                 decode_v1_receipt(&previous_bytes).expect("v1 receipt must decode"),
                 expected

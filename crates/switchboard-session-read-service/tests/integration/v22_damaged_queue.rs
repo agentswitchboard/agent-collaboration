@@ -190,10 +190,9 @@ async fn one_damaged_waiting_row_is_left_out_until_it_is_repaired() {
     assert_eq!(restored.history_id, before.history_id);
     assert_eq!(restored.items, before.items);
     assert_eq!(restored.as_of.get(), before.as_of.get() + 1);
-    assert_eq!(
-        waiting_prompts,
-        [first_entry(2, WaitingPromptState::Paused)]
-    );
+    let mut expected = first_entry(2, WaitingPromptState::Paused);
+    expected.reason = Some(switchboard_session_payloads::WaitingReason::Restarted);
+    assert_eq!(waiting_prompts, [expected]);
 }
 
 /// Each kind of damage, on the middle one of three waiting prompts.
@@ -213,6 +212,7 @@ enum Damage {
     OutsideTheCut,
     /// It holds the place of the prompt before it.
     OutOfOrder,
+    UnknownReason,
 }
 
 const BAD: &str = "019f0000-0000-7000-8000-000000000102";
@@ -221,6 +221,9 @@ const LAST: &str = "019f0000-0000-7000-8000-000000000103";
 async fn damage_middle_row(rig: &Rig, damage: Damage) {
     let sql = match damage {
         Damage::OutOfOrder => return,
+        Damage::UnknownReason => {
+            "UPDATE session_waiting_prompts SET paused = 1, hold_reason = 'unknown' WHERE request_id = ?"
+        }
         Damage::Body => "UPDATE session_events SET body = 'broken' WHERE request_id = ?",
         Damage::Place => "UPDATE session_waiting_prompts SET queue_order = -1 WHERE request_id = ?",
         Damage::Version => {
@@ -261,6 +264,7 @@ async fn every_kind_of_damaged_row_leaves_the_session_and_its_two_neighbours_rea
         Damage::MissingEvent,
         Damage::OutsideTheCut,
         Damage::OutOfOrder,
+        Damage::UnknownReason,
     ] {
         let rig = Rig::open().await;
         let session = rig.add_session("neighbours", None, true).await;
@@ -281,6 +285,7 @@ async fn every_kind_of_damaged_row_leaves_the_session_and_its_two_neighbours_rea
         let response = newest_page(&connection, &reader, &session, 10).await;
         let SessionCallResponse::Ok {
             body: page,
+            unreadable_waiting,
             waiting_prompts,
             ..
         } = response
@@ -288,6 +293,7 @@ async fn every_kind_of_damaged_row_leaves_the_session_and_its_two_neighbours_rea
             panic!("{damage:?} closed the session: {response:?}");
         };
 
+        assert_eq!(unreadable_waiting.map(std::num::NonZeroU32::get), Some(1));
         assert_eq!(page.items, [reply("one", 1, "original")], "{damage:?}");
         let shown: Vec<_> = waiting_prompts
             .iter()

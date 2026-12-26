@@ -116,6 +116,12 @@ async fn check_returned_queue(store: &mut SessionLogStore, key: &SessionLogKey) 
         panic!("expected three original entries")
     };
     assert_eq!(waiting.entries, [first.clone(), last.clone()]);
+    assert!(
+        waiting
+            .entries
+            .iter()
+            .all(|entry| entry.hold_reason.is_none())
+    );
     for (entry, request, order, version, state, text) in [
         (first, 22, 1, 3, WaitingState::Paused, "first"),
         (middle, 23, 2, 2, WaitingState::Paused, "middle"),
@@ -158,6 +164,7 @@ async fn check_prompt_and_title_indexes(store: &mut SessionLogStore, key: &Sessi
             .expect("fold")
     );
     assert_eq!(waiting.len(), 3);
+    assert!(waiting.iter().all(|entry| entry.hold_reason.is_none()));
     for (entry, (request, order, version, state, number, part)) in waiting.iter().zip([
         (14, 1, 2, WaitingState::Queued, 32, inline_part()),
         (16, 2, 1, WaitingState::Queued, 36, large_part()),
@@ -281,6 +288,7 @@ async fn archive_after_upgrade(
         key,
         "",
         vec![CommandEvent::QueuePaused {
+            waiting_reason: None,
             reason: QueuePauseReason::UserInterrupt,
         }],
     )
@@ -448,4 +456,34 @@ async fn released_receipts_replay_beside_a_damaged_session_and_only_a_new_archiv
     check_returned_queue(&mut store, &queue).await;
     archive_after_upgrade(&mut store, &good, GOOD, 19).await;
     archive_after_upgrade(&mut store, &queue, QUEUE, 26).await;
+}
+
+#[tokio::test]
+async fn a_0_1_256_queued_claim_returns_once_without_releasing_it() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root
+        .path()
+        .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+    write_released_log(&path, &released_events(), &queue_events()).await;
+    let key = SessionLogKey::new("orphan");
+    for _ in 0..2 {
+        let mut store = SessionLogStore::open(&path).await.unwrap();
+        store.repair_open_work(AT_MS).await.unwrap();
+        let cut = store.capture_position(&key).await.unwrap().unwrap();
+        assert_eq!(cut.cut.event_number, 3);
+        assert_eq!(
+            cut.waiting,
+            store.rebuild_waiting_prompts_from_log(&key).await.unwrap()
+        );
+        assert!(
+            matches!(&cut.waiting[..], [entry] if entry.request_id.as_str()==id(40) && entry.order == 1 && entry.hold_reason == Some(switchboard_session_payloads::WaitingReason::MayHaveBeenSent))
+        );
+        let receipt = store.receipt(&key, &id(40)).await.unwrap().unwrap();
+        assert_eq!(
+            receipt.state,
+            switchboard_session_payloads::CommandReceiptState::Claimed
+        );
+        assert_eq!(receipt.latest_event_number, 2);
+        store.close().await.unwrap();
+    }
 }

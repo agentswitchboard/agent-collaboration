@@ -243,7 +243,12 @@ async fn ready_listener_rechecks_once_after_outage_and_preserves_fifo_or_all_tex
             }
             rig.end_turn(&session).await;
             check_pastes(&rig, &session, &ids, None).await;
-            let before = rig.waiting(&session).await.remove(0).version;
+            let before = rig
+                .waiting(&session)
+                .await
+                .last()
+                .expect("last queued")
+                .version;
             // Put any change in the snapshot itself, before the ready notification.
             let mut chunk = snapshot(reconnect_id());
             for floor in &mut chunk.floors {
@@ -275,10 +280,23 @@ async fn ready_listener_rechecks_once_after_outage_and_preserves_fifo_or_all_tex
                     assert_eq!(rig.agent.prompt_calls_for(&id), 1);
                 }
             } else {
-                while rig.waiting(&session).await.first().expect("held").version < before + 2 {
+                while rig
+                    .waiting(&session)
+                    .await
+                    .last()
+                    .expect("last held")
+                    .version
+                    < before + 2
+                {
                     tokio::task::yield_now().await;
                 }
                 let held = rig.waiting(&session).await;
+                let expected = if change == Change::Removed {
+                    switchboard_session_payloads::WaitingReason::SenderMayNotDrive
+                } else {
+                    switchboard_session_payloads::WaitingReason::ConfirmNeeded
+                };
+                assert!(held.iter().all(|entry| entry.hold_reason == Some(expected)));
                 check_pastes(&rig, &session, &ids, None).await;
                 chunk.sync_id = fixture_feed_epoch();
                 sync(&rig.feed, chunk);

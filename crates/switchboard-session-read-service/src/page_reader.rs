@@ -65,6 +65,7 @@ impl PageCut<'_> {
         let reply: PageResponse = SessionCallResponse::Ok {
             address: self.address.clone(),
             waiting_prompts: self.position.waiting.to_vec(),
+            unreadable_waiting: self.position.unreadable_waiting,
             body: body.clone(),
         };
         serde_json::to_vec(&reply).map_or(usize::MAX, |encoded| encoded.len())

@@ -116,6 +116,7 @@ async fn a_turn_ending_while_closed_does_not_claim_the_waiting_prompt() {
     let mut expected = before;
     for entry in &mut expected {
         entry.state = switchboard_session_log::WaitingState::Paused;
+        entry.hold_reason = Some(switchboard_session_payloads::WaitingReason::SessionClosed);
         entry.version += 1;
     }
     assert_eq!(rig.waiting(&session).await, expected);

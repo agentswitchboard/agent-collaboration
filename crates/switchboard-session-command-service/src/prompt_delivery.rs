@@ -8,7 +8,7 @@ use switchboard_session_log::{
     QueuePauseReason, SessionLogEventPayload, SessionLogKey,
 };
 use switchboard_session_payloads::{
-    CommandRefusalCode, FirstSeenAtMs, Item, ItemBody, ItemId, UserBody,
+    CommandRefusalCode, FirstSeenAtMs, Item, ItemBody, ItemId, UserBody, WaitingReason,
 };
 use switchboard_session_read_service::WaitingPermission;
 
@@ -34,8 +34,14 @@ impl CommandCore {
         let text = match self.whole_text(&delivery.log_key, &delivery.prompt).await {
             Ok(text) => text,
             // The queue owns the only copy. Retry a failed read before claiming it.
-            Err(reason @ CommandRefusalCode::RecordingBehind) if !immediate => {
-                return Delivered::Answered(unrecorded(reason));
+            Err(CommandRefusalCode::RecordingBehind) if !immediate => {
+                return Delivered::TextUnreadable;
+            }
+            Err(_) if !immediate => {
+                return Delivered::Hold {
+                    reason: WaitingReason::TextDamaged,
+                    hand_back: None,
+                };
             }
             Err(reason) => {
                 let mut events = Vec::new();
@@ -156,6 +162,24 @@ impl CommandCore {
                 .await
         };
         self.step(CommandStep::AgentAnswered);
+        let outcome = match outcome {
+            PlacementOutcome::Refused(
+                code @ (CommandRefusalCode::RecordingBehind
+                | CommandRefusalCode::SessionStateChanged),
+            ) if !immediate => PlacementOutcome::NotNow(code),
+            other => other,
+        };
+        if !immediate && let PlacementOutcome::Refused(code) = outcome {
+            let reason = match code {
+                CommandRefusalCode::PermissionWithdrawn => WaitingReason::SenderMayNotDrive,
+                CommandRefusalCode::BodyHashMismatch => WaitingReason::TextDamaged,
+                _ => WaitingReason::ContentUnsupported,
+            };
+            return Delivered::Hold {
+                reason,
+                hand_back: Some(code),
+            };
+        }
         if let PlacementOutcome::NotNow(reason) = outcome
             && let DeliveryOrigin::Waiting {
                 order,
@@ -164,14 +188,12 @@ impl CommandCore {
                 ..
             } = delivery.origin
         {
-            let pause = if !retrying
-                && matches!(
-                    reason,
-                    CommandRefusalCode::TurnRunning | CommandRefusalCode::RecordingBehind
-                ) {
-                None
-            } else {
-                Some(QueuePauseReason::AgentUnavailable)
+            let pause = match reason {
+                CommandRefusalCode::TurnRunning if !retrying => None,
+                CommandRefusalCode::RecordingBehind | CommandRefusalCode::SessionStateChanged => {
+                    None
+                }
+                _ => Some(QueuePauseReason::AgentUnavailable),
             };
             return self
                 .hand_back(&delivery, order, version, reason, pause)
@@ -230,7 +252,10 @@ impl CommandCore {
             if entry_version == u32::MAX {
                 return Delivered::Answered(unrecorded(CommandRefusalCode::RecordingBehind));
             }
-            events.push(command(CommandEvent::QueuePaused { reason }));
+            events.push(command(CommandEvent::QueuePaused {
+                reason,
+                waiting_reason: reason.waiting_reason(),
+            }));
         }
         if self
             .save(&delivery.log_key, &delivery.request_id, events)
@@ -337,7 +362,13 @@ impl CommandCore {
                 let retry_after = match permission {
                     WaitingPermission::Deliver => return None,
                     WaitingPermission::Unknown { ready_count } => Some(ready_count),
-                    WaitingPermission::Changed | WaitingPermission::Withdrawn => None,
+                    WaitingPermission::Changed => None,
+                    WaitingPermission::Withdrawn => {
+                        return Some(Delivered::Hold {
+                            reason: WaitingReason::SenderMayNotDrive,
+                            hand_back: claimed.then_some(CommandRefusalCode::PermissionWithdrawn),
+                        });
+                    }
                 };
                 tracing::warn!(
                     ?permission,
@@ -351,7 +382,11 @@ impl CommandCore {
                             order,
                             version,
                             CommandRefusalCode::SessionStateChanged,
-                            Some(QueuePauseReason::AuthorityUnavailable),
+                            Some(if retry_after.is_some() {
+                                QueuePauseReason::AuthorityUnavailable
+                            } else {
+                                QueuePauseReason::ConfirmationNeeded
+                            }),
                         )
                         .await;
                     if !matches!(result, Delivered::HandedBack { .. }) {

@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use switchboard_session_calls::{
     AuthorizedSessionEnding, FollowRequest, FollowStart, InspectBody, InspectRequest,
-    InspectResponse, MachineReadEnding, PageRequest, PageResponse, PageSelector, SearchRequest,
-    SearchResponse, SearchSelector, SessionCallResponse, SessionPosition, SessionReadiness,
-    SessionTargetError, StartAgainReason, UnavailableReason, WaitingApprovalsRequest,
-    WaitingApprovalsResponse, WaitingPromptSummary,
+    InspectResponse, MachineReadEnding, PageRequest, PageResponse, PageSelector,
+    ReadContractVersion, SearchRequest, SearchResponse, SearchSelector, SessionCallResponse,
+    SessionPosition, SessionReadiness, SessionTargetError, StartAgainReason, UnavailableReason,
+    WaitingApprovalsRequest, WaitingApprovalsResponse,
 };
 use switchboard_session_log::{SessionLogHistoryId, SessionLogKey};
 use switchboard_session_ports::{VerifiedReadPrincipal, WorkspaceSessionPermission};
@@ -53,12 +53,13 @@ fn keep_pin_if_answered<Body>(
 
 fn ok<Body>(
     address: &SessionReadAddress,
-    waiting_prompts: Vec<WaitingPromptSummary>,
+    position: &CapturedPosition,
     body: Body,
 ) -> SessionCallResponse<Body> {
     SessionCallResponse::Ok {
         address: address.clone(),
-        waiting_prompts,
+        waiting_prompts: position.waiting.to_vec(),
+        unreadable_waiting: position.unreadable_waiting,
         body,
     }
 }
@@ -162,6 +163,43 @@ impl ReadConnection {
         }
     }
 
+    fn receipt_detail(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        admitted: &AdmittedSession,
+        version: ReadContractVersion,
+    ) -> ReceiptDetail {
+        if authorize_session_for(
+            principal,
+            admitted.head.workspace_id.as_ref(),
+            &self.core.gate,
+            &[WorkspaceSessionPermission::DriveSessions],
+        )
+        .is_some()
+        {
+            ReceiptDetail::Status(version)
+        } else {
+            ReceiptDetail::StepOnly
+        }
+    }
+
+    fn visible_position(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        admitted: &AdmittedSession,
+        version: ReadContractVersion,
+        position: CapturedPosition,
+    ) -> CapturedPosition {
+        let detail = self.receipt_detail(principal, admitted, version);
+        let wait = self
+            .core
+            .waits
+            .as_ref()
+            .filter(|_| detail.shows_reasons())
+            .and_then(|port| port.subscribe(&admitted.entry.log_key).borrow().clone());
+        detail.project(position, wait.as_ref())
+    }
+
     async fn inspect_now(
         &self,
         principal: &VerifiedReadPrincipal,
@@ -199,7 +237,7 @@ impl ReadConnection {
             &admitted,
             ok(
                 address,
-                position.waiting.to_vec(),
+                &self.visible_position(principal, &admitted, request.read_version, position),
                 InspectBody { readiness },
             ),
         )
@@ -224,7 +262,7 @@ impl ReadConnection {
         // A fresh page's pin counts against the caps while the page is read, and is given back
         // unless the page is delivered.
         let mut reservation = None;
-        let (found, slice) = match &request.selector {
+        let (mut found, slice) = match &request.selector {
             PageSelector::Newest => {
                 let position = match self.core.capture_position(&admitted, address).await {
                     Ok(position) => position,
@@ -260,12 +298,14 @@ impl ReadConnection {
                     .await;
             }
         };
+        found.position =
+            self.visible_position(principal, &admitted, request.read_version, found.position);
         let outcome = self
             .page_cut(&request, &admitted, &found.pin_id, &found.position)
             .read(&self.core.writer, slice)
             .await;
         let response = match outcome {
-            Ok(PageOutcome::Page(body)) => ok(address, found.position.waiting.to_vec(), body),
+            Ok(PageOutcome::Page(body)) => ok(address, &found.position, body),
             Ok(PageOutcome::TooLarge { needed_bytes }) => SessionCallResponse::TargetError {
                 address: address.clone(),
                 error: SessionTargetError::ItemTooLarge { needed_bytes },
@@ -316,8 +356,10 @@ impl ReadConnection {
             Ok(position) => position,
             Err(ended) => return self.core.ending_reply(ended).await,
         };
+        let visible =
+            self.visible_position(principal, admitted, request.read_version, position.clone());
         let outcome = self
-            .page_cut(request, admitted, &pin_id, &position)
+            .page_cut(request, admitted, &pin_id, &visible)
             .around(&self.core.writer, target)
             .await;
         let (response, reservation) = match outcome {
@@ -336,7 +378,7 @@ impl ReadConnection {
                 else {
                     return refused();
                 };
-                (ok(address, position.waiting.to_vec(), body), Some(reserved))
+                (ok(address, &visible, body), Some(reserved))
             }
             Err(error) => (authorized_ending(failed_store_read(address, error)), None),
         };
@@ -360,10 +402,12 @@ impl ReadConnection {
             Ok(admitted) => admitted,
             Err(ended) => return self.core.ending_reply(ended).await,
         };
-        let found = match self.continue_pin(principal, address, &admitted, &request.pin_id) {
+        let mut found = match self.continue_pin(principal, address, &admitted, &request.pin_id) {
             Ok(found) => found,
             Err(ended) => return self.core.ending_reply(ended).await,
         };
+        found.position =
+            self.visible_position(principal, &admitted, request.read_version, found.position);
         let cut = WaitsCut {
             pin_id: &found.pin_id,
             history_id: &found.position.history_id,
@@ -376,11 +420,8 @@ impl ReadConnection {
             .await;
         match read {
             Ok(body) => {
-                self.release(
-                    &admitted,
-                    ok(address, found.position.waiting.to_vec(), body),
-                )
-                .await
+                self.release(&admitted, ok(address, &found.position, body))
+                    .await
             }
             Err(error) => {
                 self.release(
@@ -513,6 +554,13 @@ impl ReadConnection {
             ReadFollow::ended(address.clone(), ending, Some(self.release_under(&admitted)))
         };
         let max_bytes = usize::try_from(request.max_bytes.get()).unwrap_or(usize::MAX);
+        let receipt_detail = self.receipt_detail(principal, &admitted, request.read_version);
+        let waiting_changes = self
+            .core
+            .waits
+            .as_ref()
+            .filter(|_| receipt_detail.shows_reasons())
+            .map(|port| port.subscribe(&admitted.entry.log_key));
         let join = match crate::follow_stream::FollowJoin::capture(
             &self.core.writer,
             &admitted.entry.log_key,
@@ -542,20 +590,8 @@ impl ReadConnection {
             Ok(from) => from,
             Err(ending) => return ended(ending),
         };
-        // A receipt's detail goes only to a follower who may drive the session (R80, D43).
-        let receipt_detail = if authorize_session_for(
-            principal,
-            admitted.head.workspace_id.as_ref(),
-            &self.core.gate,
-            &[WorkspaceSessionPermission::DriveSessions],
-        )
-        .is_some()
-        {
-            ReceiptDetail::Status(request.read_version)
-        } else {
-            ReceiptDetail::StepOnly
-        };
         ReadFollow::start(AdmittedFollow {
+            waiting_changes,
             receipt_detail,
             writer: Arc::clone(&self.core.writer),
             gate: Arc::clone(&self.core.gate),

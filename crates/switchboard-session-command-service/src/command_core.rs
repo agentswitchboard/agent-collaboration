@@ -113,6 +113,11 @@ impl AfterStop {
 /// second record: it is lost on restart, and the log alone decides every answer after one.
 #[derive(Default)]
 pub(crate) struct OwnerState {
+    /// A refused handover cannot be tried again while its atomic hand-back is unsaved.
+    pub(crate) pending_hold: Option<(
+        workspace_ids::RequestId,
+        Vec<switchboard_session_log::SessionLogEventPayload>,
+    )>,
     /// R68: the turn a stop was sent for; no next turn starts until it settles.
     pub(crate) stop_fence: Option<TurnId>,
     pub(crate) after_stop: AfterStop,
@@ -190,6 +195,20 @@ pub(crate) struct UnrecordedStop {
     pub(crate) turn_id: TurnId,
 }
 
+struct SessionOwner {
+    commands: Arc<tokio::sync::Mutex<OwnerState>>,
+    wait: tokio::sync::watch::Sender<Option<switchboard_session_read_service::PassingWait>>,
+}
+
+impl Default for SessionOwner {
+    fn default() -> Self {
+        Self {
+            commands: Arc::default(),
+            wait: tokio::sync::watch::channel(None).0,
+        }
+    }
+}
+
 pub(crate) struct CommandCore {
     pub(crate) fork_tasks: tokio_util::task::TaskTracker,
     pub(crate) fork_stop: tokio_util::sync::CancellationToken,
@@ -209,7 +228,7 @@ pub(crate) struct CommandCore {
     /// The room every open stage holds (R60, M19).
     pub(crate) stage_reservations: StageReservations,
     pub(crate) last_skipped_titles: Mutex<switchboard_session_log::SkippedTitles>,
-    owners: Mutex<BTreeMap<SessionLogKey, Arc<tokio::sync::Mutex<OwnerState>>>>,
+    owners: Mutex<BTreeMap<SessionLogKey, SessionOwner>>,
 }
 
 /// A command for a session the caller may act on, admitted in the one order.
@@ -282,13 +301,49 @@ impl CommandCore {
 
     /// The one owner of `session`: commands for it are decided one at a time.
     pub(crate) fn owner(&self, session: &SessionLogKey) -> Arc<tokio::sync::Mutex<OwnerState>> {
-        Arc::clone(
-            self.owners
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(session.clone())
-                .or_default(),
-        )
+        self.owners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(session.clone())
+            .or_default()
+            .commands
+            .clone()
+    }
+
+    pub(crate) fn waiting_updates(
+        &self,
+        key: &SessionLogKey,
+    ) -> tokio::sync::watch::Sender<Option<switchboard_session_read_service::PassingWait>> {
+        self.owners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(key.clone())
+            .or_default()
+            .wait
+            .clone()
+    }
+
+    pub(crate) fn report_wait(
+        &self,
+        key: &SessionLogKey,
+        state: &OwnerState,
+        reason: Option<switchboard_session_payloads::WaitingReason>,
+    ) {
+        let next = reason.map(|reason| switchboard_session_read_service::PassingWait {
+            reason,
+            parked: state
+                .authority_wait
+                .as_ref()
+                .map(|wait| wait.entries.clone())
+                .unwrap_or_default(),
+        });
+        self.waiting_updates(key).send_if_modified(|current| {
+            if *current == next {
+                return false;
+            }
+            *current = next;
+            true
+        });
     }
 
     /// Every session's owner made so far, for a sweep across all of them.
@@ -297,7 +352,7 @@ impl CommandCore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .map(|(session, owner)| (session.clone(), Arc::clone(owner)))
+            .map(|(session, owner)| (session.clone(), Arc::clone(&owner.commands)))
             .collect()
     }
 

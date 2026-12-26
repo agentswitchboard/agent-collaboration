@@ -28,14 +28,14 @@ use crate::support::command_rig::{
 
 /// A body larger than the 256-byte preview its user message shows (R78): 2 KiB of letters
 /// whose position shows in the text, so a cut or a shifted range reads differently.
-fn two_kib_body(seed: u8) -> String {
+pub(crate) fn two_kib_body(seed: u8) -> String {
     (0..2048_u32)
         .map(|at| char::from(b'a' + u8::try_from((at + u32::from(seed)) % 26).expect("letter")))
         .collect()
 }
 
 /// Queue a text body in one piece and finalize it under a new request id.
-async fn stage(
+pub(crate) async fn stage(
     rig: &Rig,
     principal: &VerifiedReadPrincipal,
     session: &TestSession,

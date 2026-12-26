@@ -276,7 +276,8 @@ impl CommandCore {
                     key,
                     "",
                     vec![command(CommandEvent::QueuePaused {
-                        reason: QueuePauseReason::UserInterrupt,
+                        reason: QueuePauseReason::SessionClosed,
+                        waiting_reason: QueuePauseReason::SessionClosed.waiting_reason(),
                     })],
                 )
                 .await
@@ -341,6 +342,7 @@ impl CommandCore {
             };
         }
         state.settle_closed_turn(live);
+        self.report_wait(key, state, None);
         self.finish_action(admitted, id)
             .await
             .map_or(unknown, |event_number| CommandEnding::Closed {
@@ -360,9 +362,34 @@ impl CommandCore {
         };
         let key = &admitted.log_key;
         state.authority_wait = None;
-        let Ok(entries) = self.writer.waiting_prompts(key).await else {
+        if self
+            .end_waiting_prompts(state, key, Reason::SessionArchived)
+            .await
+            .is_err()
+        {
             return unknown;
-        };
+        }
+        self.finish_action(admitted, id)
+            .await
+            .map_or(unknown, |event_number| CommandEnding::Archived {
+                event_number,
+            })
+    }
+
+    pub(crate) async fn end_waiting_prompts(
+        &self,
+        state: &mut OwnerState,
+        key: &switchboard_session_log::SessionLogKey,
+        reason: Reason,
+    ) -> Result<(), crate::queue_commands::RecordingBlocked> {
+        use crate::queue_commands::RecordingBlocked;
+        self.flush_pending_hold(state, key).await?;
+        let entries = self
+            .writer
+            .waiting_prompts(key)
+            .await
+            .map_err(|_| RecordingBlocked)?;
+
         // The startup sweep reclaims bodies we cannot identify from damaged entries.
         let readable = entries
             .entries
@@ -374,12 +401,10 @@ impl CommandCore {
             .map(|id| (id, None));
         for (request_id, parts) in readable.chain(damaged) {
             let ending = command(CommandEvent::Ended {
-                outcome: CommandEndOutcome::FailedBeforeEffect {
-                    reason: Reason::SessionArchived,
-                },
+                outcome: CommandEndOutcome::FailedBeforeEffect { reason },
             });
             if self.save(key, &request_id, vec![ending]).await.is_err() {
-                return unknown;
+                return Err(RecordingBlocked);
             }
             state.renewals.remove(&request_id);
             if let Some(parts) = parts {
@@ -387,10 +412,8 @@ impl CommandCore {
             }
         }
 
-        self.finish_action(admitted, id)
-            .await
-            .map_or(unknown, |event_number| CommandEnding::Archived {
-                event_number,
-            })
+        state.authority_wait = None;
+        self.report_wait(key, state, None);
+        Ok(())
     }
 }

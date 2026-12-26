@@ -56,8 +56,13 @@ async fn only_a_durable_hand_back_allows_a_retry_after_a_crash() {
                 matches!(answer, CommandEnding::Queued {order, version, ..} if order.get() == 1 && version.get() == 3)
             );
         } else {
-            assert_eq!(events, ["commandQueued", "commandClaimed"]);
-            assert!(waiting.is_empty());
+            assert_eq!(
+                events,
+                ["commandQueued", "commandClaimed", "commandEntryChanged"]
+            );
+            assert!(
+                matches!(&waiting[..], [entry] if entry.request_id==first_request() && entry.hold_reason == Some(switchboard_session_payloads::WaitingReason::MayHaveBeenSent))
+            );
             assert_eq!(status, Some(RequestStanding::MayHaveHappened));
             assert!(matches!(answer, CommandEnding::MayHaveHappened { .. }));
         }

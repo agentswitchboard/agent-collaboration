@@ -31,6 +31,7 @@ pub struct SessionLogRepairReport {
     pub waits: u64,
     /// Sessions whose waiting prompts were paused by this restart (D35).
     pub paused_sessions: u64,
+    pub unreadable_claims: u64,
     pub bodies: BodySweepReport,
 }
 
@@ -63,15 +64,52 @@ pub(crate) async fn repair_open_work(
         report.turns = report.turns.saturating_add(closed.turns);
         report.waits = report.waits.saturating_add(closed.waits);
     }
+    report.unreadable_claims = recover_uncertain_prompts(&mut scope, at_ms).await?;
     report.paused_sessions = pause_waiting_prompts(&mut scope, at_ms).await?;
     report.bodies = sweep_body_store(&mut scope, at_ms).await?;
     Ok(report)
 }
 
-/// D35: every prompt still waiting to run is paused until someone acts, by one "paused" event
-/// per session, each in its own forced save, before anything is served. A claimed entry is
-/// not waiting, so it never comes back. A session already wholly paused gets no event, so a
-/// second repair after a kill writes nothing more.
+/// A claimed immediate command has no queue position. Repair only claims whose
+/// opening receipt queued a prompt and that have no recovery event yet.
+async fn recover_uncertain_prompts(
+    scope: &mut SaveScope<'_>,
+    at_ms: i64,
+) -> Result<u64, SessionLogStoreError> {
+    let mut unreadable = 0_u64;
+    let rows = sqlx::query("SELECT r.session_log_id, r.request_id FROM session_command_receipts r
+        JOIN session_headers h ON h.session_log_id=r.session_log_id AND h.current_history_id=r.history_id
+        WHERE r.receipt_state='claimed' AND NOT EXISTS
+        (SELECT 1 FROM session_waiting_prompts w WHERE w.session_log_id=r.session_log_id AND w.request_id=r.request_id)")
+        .fetch_all(&mut *scope.connection).await.map_err(SessionLogStoreError::from_sqlx)?;
+    for row in rows {
+        let session: String = row.get(0);
+        let id: String = row.get(1);
+        match crate::command_projection::queued_order(scope.connection, &session, &id).await {
+            Ok(Some(_)) => {}
+            Ok(None) => continue,
+            Err(SessionLogStoreError::Decode(_) | SessionLogStoreError::InvalidRow(_)) => {
+                unreadable = unreadable.saturating_add(1);
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+        let Ok(target_request_id) = id.parse() else {
+            unreadable = unreadable.saturating_add(1);
+            continue;
+        };
+        let command = CommandEvent::EntryChanged {
+            target_request_id,
+            change: crate::WaitingEntryChange::Held {
+                reason: switchboard_session_payloads::WaitingReason::MayHaveBeenSent,
+            },
+        };
+        save_repair(scope, at_ms, &session, id, command).await?;
+    }
+    Ok(unreadable)
+}
+
+/// D35: pause runnable entries once before serving any reader.
 async fn pause_waiting_prompts(
     scope: &mut SaveScope<'_>,
     at_ms: i64,
@@ -83,11 +121,26 @@ async fn pause_waiting_prompts(
     .await
     .map_err(SessionLogStoreError::from_sqlx)?;
     for session_log_id in &sessions {
-        let mut transaction =
-            sqlx::Connection::begin_with(&mut *scope.connection, "BEGIN IMMEDIATE")
-                .await
-                .map_err(SessionLogStoreError::from_sqlx)?;
-        let row = sqlx::query(
+        let command = CommandEvent::QueuePaused {
+            reason: QueuePauseReason::Restart,
+            waiting_reason: QueuePauseReason::Restart.waiting_reason(),
+        };
+        save_repair(scope, at_ms, session_log_id, String::new(), command).await?;
+    }
+    Ok(u64::try_from(sessions.len()).unwrap_or(u64::MAX))
+}
+
+async fn save_repair(
+    scope: &mut SaveScope<'_>,
+    at_ms: i64,
+    session_log_id: &str,
+    request_id: String,
+    command: CommandEvent,
+) -> Result<(), SessionLogStoreError> {
+    let mut transaction = sqlx::Connection::begin_with(&mut *scope.connection, "BEGIN IMMEDIATE")
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+    let row = sqlx::query(
             "SELECT histories.history_id, histories.newest_event_number FROM session_headers AS headers \
              JOIN session_histories AS histories ON histories.history_id = headers.current_history_id \
              WHERE headers.session_log_id = ?",
@@ -96,49 +149,46 @@ async fn pause_waiting_prompts(
         .fetch_one(&mut *transaction)
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
-        let history_id: String = row.get(0);
-        let number = stored_count(row.get(1), "newest_event_number")?.saturating_add(1);
-        let event = NewSessionLogEvent {
-            event_id: SessionLogEventId::mint(scope.ids, at_ms),
-            request_id: String::new(),
-            payload: SessionLogEventPayload::Command {
-                command: CommandEvent::QueuePaused {
-                    reason: QueuePauseReason::Restart,
-                },
-            },
-            context: SessionLogEventContext::default(),
-        };
-        let mut writer = MemberWriter {
-            connection: &mut transaction,
-            ids: scope.ids,
-            at_ms,
-            #[cfg(feature = "test-support")]
-            probe: scope.probe,
-        };
-        if writer
-            .append_one(&history_id, number, &event)
-            .await?
-            .is_err()
-        {
-            return Err(SessionLogStoreError::InvalidRow("restart pause refused"));
-        }
-        sqlx::query(
-            "UPDATE session_histories SET newest_event_number = ?, updated_at = ? WHERE history_id = ?",
-        )
-        .bind(i64::try_from(number).map_err(|_| SessionLogStoreError::InvalidRow("event_number"))?)
-        .bind(at_ms)
-        .bind(&history_id)
-        .execute(&mut *transaction)
+    let history_id: String = row.get(0);
+    let number = stored_count(row.get(1), "newest_event_number")?.saturating_add(1);
+    let event = NewSessionLogEvent {
+        event_id: SessionLogEventId::mint(scope.ids, at_ms),
+        request_id,
+        payload: SessionLogEventPayload::Command { command },
+        context: SessionLogEventContext::default(),
+    };
+    let mut writer = MemberWriter {
+        connection: &mut transaction,
+        ids: scope.ids,
+        at_ms,
+        #[cfg(feature = "test-support")]
+        probe: scope.probe,
+    };
+    if writer
+        .append_one(&history_id, number, &event)
+        .await?
+        .is_err()
+    {
+        return Err(SessionLogStoreError::InvalidRow(
+            "restart queue repair refused",
+        ));
+    }
+    sqlx::query(
+        "UPDATE session_histories SET newest_event_number = ?, updated_at = ? WHERE history_id = ?",
+    )
+    .bind(i64::try_from(number).map_err(|_| SessionLogStoreError::InvalidRow("event_number"))?)
+    .bind(at_ms)
+    .bind(&history_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(SessionLogStoreError::from_sqlx)?;
+    #[cfg(feature = "test-support")]
+    crate::session_log_probe::hit(scope.probe, SessionLogFaultPoint::RestartPauseBeforeCommit);
+    transaction
+        .commit()
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
-        #[cfg(feature = "test-support")]
-        crate::session_log_probe::hit(scope.probe, SessionLogFaultPoint::RestartPauseBeforeCommit);
-        transaction
-            .commit()
-            .await
-            .map_err(SessionLogStoreError::from_sqlx)?;
-    }
-    Ok(u64::try_from(sessions.len()).unwrap_or(u64::MAX))
+    Ok(())
 }
 
 /// R78's startup sweep, in one forced save.

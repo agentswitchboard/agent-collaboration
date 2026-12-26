@@ -42,6 +42,7 @@ pub struct ReadServiceParts {
 }
 
 pub(crate) struct ReadCore {
+    pub(crate) waits: Option<Arc<dyn crate::WaitingReasonPort>>,
     pub(crate) writer: Arc<SessionLogWriter>,
     pub(crate) readiness: RecoveryReadinessGate,
     pub(crate) directory: Arc<dyn ReadSessionDirectory>,
@@ -111,6 +112,7 @@ pub(crate) struct AdmittedSession {
 impl ReadCore {
     pub(crate) fn new(parts: ReadServiceParts) -> Self {
         Self {
+            waits: None,
             readiness: parts.writer.readiness(),
             writer: parts.writer,
             directory: parts.directory,

@@ -131,7 +131,7 @@ async fn a_full_queue_refuses_the_next_prompt_and_records_it() {
 }
 
 #[tokio::test]
-async fn delete_wins_before_the_claim_and_after_it_says_being_delivered_or_already_placed() {
+async fn delete_wins_before_claim_and_requires_the_new_version_after_a_lost_answer() {
     let rig = Rig::open().await;
     let sender = driver(person(1), &workspace(1));
     let session = running_session(&rig, "delete").await;
@@ -188,11 +188,15 @@ async fn delete_wins_before_the_claim_and_after_it_says_being_delivered_or_alrea
             ..
         }
     ));
-    assert_eq!(
+    assert!(matches!(
         after_claim,
-        CommandEnding::BeingDelivered {
-            target_request_id: lost
+        CommandEnding::Refused {
+            reason: switchboard_session_payloads::CommandRefusalCode::VersionMismatch,
+            ..
         }
+    ));
+    assert!(
+        matches!(&rig.waiting(&session).await[..], [entry] if entry.request_id==lost && entry.version>1 && entry.hold_reason==Some(switchboard_session_payloads::WaitingReason::MayHaveBeenSent))
     );
     assert_eq!(
         after_place,
@@ -413,4 +417,55 @@ async fn a_refused_close_restores_only_the_entry_released_from_a_paused_queue() 
     assert_eq!(states(rig.waiting(&session).await), expected);
     assert_eq!(states(rig.rebuilt(&session).await), expected);
     assert!(started_request(&rig).is_empty());
+}
+
+#[tokio::test]
+async fn thirty_two_unsendable_prompts_fill_the_queue_until_one_is_explicitly_retried() {
+    use switchboard_session_payloads::WaitingReason;
+    let rig = Rig::open().await;
+    let session = running_session(&rig, "full-held").await;
+    let mut ids = Vec::new();
+    for index in 0..32 {
+        ids.push(queue_one(&rig, &session, &format!("kept {index}")).await);
+    }
+    rig.agent
+        .set_placement(Placement::Refuse(CommandRefusalCode::ContentUnsupported));
+    rig.end_turn(&session).await;
+    let entries = rig.waiting(&session).await;
+    assert_eq!(entries, rig.rebuilt(&session).await);
+    assert_eq!(entries.len(), 32);
+    assert!(
+        entries
+            .iter()
+            .all(|e| e.hold_reason == Some(WaitingReason::ContentUnsupported))
+    );
+    let sender = driver(person(1), &workspace(1));
+    let request = rig.command(&session, &rig.new_request_id(), queue("thirty-third"));
+    assert!(matches!(
+        rig.ending(&sender, request).await,
+        CommandEnding::Refused {
+            reason: CommandRefusalCode::QueueFull,
+            ..
+        }
+    ));
+    assert_eq!(rig.waiting(&session).await, entries);
+    rig.agent.set_placement(Placement::Place);
+    let request = rig.command(
+        &session,
+        &rig.new_request_id(),
+        change(&ids[7], entries[7].version, "send"),
+    );
+    assert!(matches!(
+        rig.ending(&sender, request).await,
+        CommandEnding::QueueChanged {
+            change: QueueChange::Released,
+            ..
+        }
+    ));
+    assert_eq!(rig.agent.prompt_calls_for(&ids[7]), 2);
+    rig.end_turn(&session).await;
+    assert_eq!(rig.waiting(&session).await.len(), 31);
+    for (at, id) in ids.iter().enumerate() {
+        assert_eq!(rig.agent.prompt_calls_for(id), if at == 7 { 2 } else { 1 });
+    }
 }

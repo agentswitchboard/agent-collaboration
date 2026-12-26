@@ -57,6 +57,7 @@ async fn inspect_reports_live_and_saved_sessions_with_their_head_and_starts_noth
     let SessionCallResponse::Ok {
         address,
         waiting_prompts,
+        unreadable_waiting: None,
         body,
     } = live_reply
     else {

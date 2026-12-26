@@ -155,3 +155,26 @@ pub trait ApprovalWaitDisclosure: Send + Sync {
         private_ref: &str,
     ) -> Option<ApprovalRequestId>;
 }
+
+/// A queue-wide wait, including the exact entries parked for an automatic reconnect.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PassingWait {
+    pub reason: switchboard_session_payloads::WaitingReason,
+    pub parked: Vec<workspace_ids::RequestId>,
+}
+
+impl PassingWait {
+    #[must_use]
+    pub fn for_entry(
+        &self,
+        id: &workspace_ids::RequestId,
+        queued: bool,
+    ) -> Option<switchboard_session_payloads::WaitingReason> {
+        (queued || self.parked.contains(id)).then_some(self.reason)
+    }
+}
+
+/// The owner supplies a snapshot and subsequent changes without acquiring its command lock.
+pub trait WaitingReasonPort: Send + Sync {
+    fn subscribe(&self, key: &SessionLogKey) -> watch::Receiver<Option<PassingWait>>;
+}

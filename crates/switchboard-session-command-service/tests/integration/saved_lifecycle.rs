@@ -1,4 +1,5 @@
 //! A saved state survives a new command owner. The model does not call the production gate.
+use crate::queue_hold_steps::{HOLDS, HoldStep};
 use crate::support::{
     authority_feed::{snapshot, sync},
     command_rig::{Rig, TestSession, auto, driver, interrupt, person, queue, workspace},
@@ -198,6 +199,7 @@ enum Operation {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum Step {
+    Hold(HoldStep),
     Prompt,
     Queue,
     Close,
@@ -325,6 +327,9 @@ async fn history(
         let step = draw(state, rig.agent.running().is_some(), has_waiting);
         let before = rig.agent.call_count();
         match step {
+            Step::Hold(hold) => {
+                Box::pin(hold.exercise(&rig, &session)).await;
+            }
             Step::Lost(op, applied) => {
                 let eligible = match op {
                     Operation::Fork => true,
@@ -563,7 +568,7 @@ fn fixed_saved_state_histories_cover_both_lost_reply_outcomes() {
             &coverage,
         )));
     }
-    assert_reached_all(coverage);
+    assert_reached_all(coverage, false);
 }
 
 #[path = "saved_lifecycle_draw.rs"]
@@ -579,6 +584,7 @@ fn generated_saved_state_histories_keep_prompts_and_fork_at_most_once() {
     let seed = RandomState::new().hash_one("saved lifecycle");
     eprintln!("saved lifecycle seed={seed:#x}");
     hegel::Hegel::new(|case| {
+        let mut hold = Some(Step::Hold(HoldStep::draw(&case)));
         let mut opening = Some(case.draw(hegel::generators::sampled_from(vec![
             Step::Prompt,
             Step::Compact,
@@ -588,10 +594,10 @@ fn generated_saved_state_histories_keep_prompts_and_fork_at_most_once() {
             Step::Lost(Operation::Compact, false),
         ])));
         runtime.block_on(Box::pin(history(
-            14,
+            15,
             |state, running, waiting| {
-                opening
-                    .take()
+                hold.take()
+                    .or_else(|| opening.take())
                     .unwrap_or_else(|| draw::next(&case, state, running, waiting))
             },
             &coverage,
@@ -599,10 +605,10 @@ fn generated_saved_state_histories_keep_prompts_and_fork_at_most_once() {
     })
     .settings(hegel::Settings::new().test_cases(64).seed(Some(seed)))
     .run();
-    assert_reached_all(coverage);
+    assert_reached_all(coverage, true);
 }
 
-fn assert_reached_all(coverage: Mutex<Coverage>) {
+fn assert_reached_all(coverage: Mutex<Coverage>, generated: bool) {
     let hits = coverage.into_inner().expect("coverage");
     eprintln!(
         "saved lifecycle states={:?} steps={:?}",
@@ -610,6 +616,16 @@ fn assert_reached_all(coverage: Mutex<Coverage>) {
     );
     for state in [State::Open, State::Closed, State::Archived] {
         assert!(hits.states.get(&state).is_some_and(|n| *n > 0), "{state:?}");
+    }
+    if generated {
+        for kind in HOLDS {
+            assert!(
+                hits.steps
+                    .iter()
+                    .any(|(step, n)| matches!(step, Step::Hold(hold) if hold.kind==kind) && *n > 0),
+                "missing {kind:?}"
+            );
+        }
     }
     for step in steps() {
         assert!(hits.steps.get(&step).is_some_and(|n| *n > 0), "{step:?}");

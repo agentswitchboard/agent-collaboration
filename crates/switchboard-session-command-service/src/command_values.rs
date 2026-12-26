@@ -100,6 +100,11 @@ pub(crate) fn command_sender(delivery: &Delivery<'_>) -> crate::command_ports::C
 
 /// What came of a delivery attempt, for the owner's queue and its answer.
 pub(crate) enum Delivered {
+    TextUnreadable,
+    Hold {
+        reason: switchboard_session_payloads::WaitingReason,
+        hand_back: Option<CommandRefusalCode>,
+    },
     Answered(CommandEnding),
     /// Nothing was sent and the entry waits again. `paused` is the queue pause saved with it.
     HandedBack {

@@ -69,7 +69,7 @@ impl WaitingPrompts {
     }
 }
 
-const WAITING_ROWS: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, \
+const WAITING_ROWS: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, waiting.hold_reason, \
     events.event_number, events.format_version, events.encoding, events.event_kind, \
     events.request_id AS event_request_id, events.body, \
     COALESCE(length(CAST(events.body AS BLOB)), 0) AS stored_bytes \
@@ -115,13 +115,13 @@ fn damaged_request_id(row: &SqliteRow) -> Result<String, SessionLogStoreError> {
 
 // A replacement keeps the previous history's waiting rows. A missing referenced event
 // is corruption, so keep its row: the capture leaves it out and reports it.
-pub(crate) const CAPTURE_WAITING_SQL: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, \
+pub(crate) const CAPTURE_WAITING_SQL: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, waiting.hold_reason, \
             events.event_number, events.format_version, events.encoding, events.event_kind, \
             events.request_id AS event_request_id, events.body \
      FROM session_waiting_prompts AS waiting \
      LEFT JOIN session_events AS events ON events.event_id = waiting.queued_event_id \
      WHERE waiting.session_log_id = ? AND (events.history_id = ? OR events.event_id IS NULL) \
-     ORDER BY waiting.queue_order LIMIT ?";
+     ORDER BY waiting.queue_order, events.event_number LIMIT ?";
 
 const PAGE: u32 = 512;
 
@@ -389,7 +389,7 @@ impl SessionLogStore {
         let rows = query
             .push(" JOIN session_headers AS headers ON headers.session_log_id = waiting.session_log_id WHERE headers.session_key = ")
             .push_bind(session_key.as_str())
-            .push(" ORDER BY waiting.queue_order")
+            .push(" ORDER BY waiting.queue_order, events.event_number")
             .build()
             .fetch_all(self.connection.get().await?)
             .await
@@ -459,7 +459,21 @@ impl SessionLogStore {
             return Err(Damaged);
         }
         let paused = stored_flag(waiting_column(row, "paused")?, "paused").map_err(|_| Damaged)?;
+        let hold_reason = waiting_column::<Option<String>>(row, "hold_reason")?
+            .map(|name| {
+                serde_json::from_value::<switchboard_session_payloads::WaitingReason>(
+                    serde_json::Value::String(name),
+                )
+            })
+            .transpose()
+            .map_err(|_| Damaged)?;
+        if hold_reason.is_some_and(|reason| {
+            !paused || reason.kind() == switchboard_session_payloads::WaitingReasonKind::Passing
+        }) {
+            return Err(Damaged);
+        }
         Ok(WaitingEntry {
+            hold_reason,
             request_id: request_id.parse().map_err(|_| Damaged)?,
             order,
             version,

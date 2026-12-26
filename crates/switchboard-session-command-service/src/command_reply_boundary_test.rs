@@ -131,6 +131,7 @@ fn required_reasons_keep_the_true_next_move_and_optional_ones_disappear() {
         let status = RequestStatusResponse::Answered {
             address: address(),
             outcome: RequestStatusOutcome::OnRecord {
+                waiting_reason: Some(switchboard_session_payloads::WaitingReason::Stopped),
                 event_number: 1,
                 standing: RequestStanding::Refused,
                 refusal: Some(code),
@@ -140,6 +141,7 @@ fn required_reasons_keep_the_true_next_move_and_optional_ones_disappear() {
         let bytes = serde_json::to_vec(&status_reply(Version::V1, status)).expect("status");
         let status: Value = serde_json::from_slice(&bytes).expect("JSON");
         assert_eq!(status["outcome"]["kind"], "onRecord");
+        assert!(status["outcome"].get("waitingReason").is_none());
         assert_eq!(
             status["outcome"].get("refusal").and_then(Value::as_str),
             REASONS.contains(&reason).then_some(reason)

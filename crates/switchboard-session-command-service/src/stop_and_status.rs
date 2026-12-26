@@ -213,6 +213,11 @@ impl CommandCore {
             StopOutcome::Sent | StopOutcome::AlreadyStopping | StopOutcome::Lost => {
                 state.authority_wait = None;
                 state.after_stop = AfterStop::Pause;
+                self.report_wait(
+                    &admitted.log_key,
+                    state,
+                    Some(switchboard_session_payloads::WaitingReason::StopSettling),
+                );
             }
             StopOutcome::TurnAlreadyEnded | StopOutcome::Unsupported => {
                 state.stop_fence = previous;
@@ -251,7 +256,38 @@ impl CommandCore {
             if receipt.state == CommandReceiptState::Retired {
                 return self.retired_answer(admitted, request_id).await;
             }
+            let waiting_reason = if matches!(
+                receipt.state,
+                CommandReceiptState::Queued
+                    | CommandReceiptState::Paused
+                    | CommandReceiptState::Claimed
+            ) {
+                let Ok(waiting) = self.writer.waiting_prompts(&admitted.log_key).await else {
+                    return Some(RequestStatusOutcome::CannotTellYet);
+                };
+                waiting
+                    .entries
+                    .iter()
+                    .find(|entry| entry.request_id.as_str() == request_id)
+                    .and_then(|entry| {
+                        entry.hold_reason.or_else(|| {
+                            self.waiting_updates(&admitted.log_key)
+                                .borrow()
+                                .as_ref()
+                                .and_then(|wait| {
+                                    wait.for_entry(
+                                        &entry.request_id,
+                                        entry.state
+                                            == switchboard_session_log::WaitingState::Queued,
+                                    )
+                                })
+                        })
+                    })
+            } else {
+                None
+            };
             return Some(RequestStatusOutcome::OnRecord {
+                waiting_reason,
                 event_number: receipt.receipt_event_number,
                 standing: RequestStanding::from_receipt(receipt.state),
                 refusal: receipt.refusal,

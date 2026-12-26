@@ -12,6 +12,8 @@
   `fork_reasons` checks the saved reason and replay for a fork refused before
   dispatch or by the agent. It also checks that a permanent writer refusal gets
   one readback and a stopped writer schedules no retry.
+  `waiting_reasons` checks the queue, follow and status responses by version and permission.
+  The two generated histories draw `queue_hold_steps` and count each result independently.
   The queue durability cases cover hand-back, damaged entries, recovery after
   recording stalls, and the effects of close, archive, compaction and fork.
   `saved_lifecycle` checks close, explicit reopen and archive across the two

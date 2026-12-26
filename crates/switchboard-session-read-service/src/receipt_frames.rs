@@ -17,6 +17,45 @@ pub(crate) enum ReceiptDetail {
     StepOnly,
 }
 
+impl ReceiptDetail {
+    pub(crate) fn shows_reasons(self) -> bool {
+        matches!(self, Self::Status(ReadContractVersion::V2))
+    }
+
+    /// The pin keeps the original cut. Its continuation can have less authority.
+    pub(crate) fn project(
+        self,
+        mut cut: crate::captured_position::CapturedPosition,
+        wait: Option<&crate::PassingWait>,
+    ) -> crate::captured_position::CapturedPosition {
+        use switchboard_session_calls::WaitingPromptState as State;
+        if !self.shows_reasons() {
+            cut.unreadable_waiting = None;
+            cut.waiting = cut
+                .waiting
+                .iter()
+                .filter_map(|entry| {
+                    let mut visible = entry.clone();
+                    visible.reason = None;
+                    visible.state = match entry.state {
+                        State::Queued => State::Queued,
+                        State::Paused | State::CannotBeSent => State::Paused,
+                        State::MayHaveBeenSent => return None,
+                    };
+                    Some(visible)
+                })
+                .collect();
+        } else if let Some(wait) = wait {
+            for entry in std::sync::Arc::make_mut(&mut cut.waiting) {
+                if entry.reason.is_none() {
+                    entry.reason = wait.for_entry(&entry.request_id, entry.state == State::Queued);
+                }
+            }
+        }
+        cut
+    }
+}
+
 /// The published record of a saved event, or `None` for the log's own turn and wait events,
 /// which advance the position silently.
 pub(crate) fn published_record(
@@ -63,6 +102,22 @@ fn receipt_status(
     version: ReadContractVersion,
 ) -> CommandReceiptStatus {
     let status = |state, turn_id, refusal: Option<CommandRefusalCode>| CommandReceiptStatus {
+        waiting_reason: match payload {
+            SessionLogEventPayload::Command { command }
+                if ReceiptDetail::Status(version).shows_reasons() =>
+            {
+                match command {
+                    CommandEvent::QueuePaused { waiting_reason, .. }
+                    | CommandEvent::Queued { waiting_reason, .. } => *waiting_reason,
+                    CommandEvent::EntryChanged {
+                        change: switchboard_session_log::WaitingEntryChange::Held { reason },
+                        ..
+                    } => Some(*reason),
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
         state,
         turn_id,
         refusal: refusal

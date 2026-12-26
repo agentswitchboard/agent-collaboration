@@ -291,6 +291,45 @@ impl CommandRefusalCode {
     }
 }
 
+wire_string_enum! {
+    #[derive(Copy)]
+    pub enum WaitingReason {
+        TurnRunning, StopSettling, RecordingBehind, CentralUnavailable, TextUnreadable,
+        Stopped, SessionClosed, Restarted, AgentGone, ConfirmNeeded, BehindHeld,
+        ContentUnsupported, TextDamaged, SenderMayNotDrive, MayHaveBeenSent,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WaitingReasonKind {
+    Passing,
+    NeedsPerson,
+    CannotBeSent,
+}
+
+impl WaitingReason {
+    #[must_use]
+    pub const fn kind(self) -> WaitingReasonKind {
+        match self {
+            Self::TurnRunning
+            | Self::StopSettling
+            | Self::RecordingBehind
+            | Self::CentralUnavailable
+            | Self::TextUnreadable => WaitingReasonKind::Passing,
+            Self::Stopped
+            | Self::SessionClosed
+            | Self::Restarted
+            | Self::AgentGone
+            | Self::ConfirmNeeded
+            | Self::BehindHeld => WaitingReasonKind::NeedsPerson,
+            Self::ContentUnsupported
+            | Self::TextDamaged
+            | Self::SenderMayNotDrive
+            | Self::MayHaveBeenSent => WaitingReasonKind::CannotBeSent,
+        }
+    }
+}
+
 wire_object! {
     /// What a reader who may drive the session is told of one receipt event (R71): its
     /// state, the turn it named and, for a refusal, why. Never the prompt itself.
@@ -300,6 +339,8 @@ wire_object! {
         pub turn_id: Option<TurnId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub refusal: Option<CommandRefusalCode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub waiting_reason: Option<WaitingReason>,
     }
 }
 

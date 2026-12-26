@@ -339,6 +339,7 @@ async fn losing_central_after_claim_parks_instead_of_withdrawing() {
             events.last().map(|event| &event.record.payload),
             Some(SessionLogEventPayload::Command {
                 command: CommandEvent::QueuePaused {
+                    waiting_reason: None,
                     reason: QueuePauseReason::AuthorityUnavailable
                 }
             })

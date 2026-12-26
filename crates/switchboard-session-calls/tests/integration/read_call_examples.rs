@@ -86,6 +86,7 @@ pub(super) fn inspect_examples() -> [RootExamples; 2] {
     };
     let live = InspectResponse::Ok {
         address: address(),
+        unreadable_waiting: None,
         waiting_prompts: Vec::new(),
         body: InspectBody {
             readiness: SessionReadiness::Live {
@@ -97,7 +98,9 @@ pub(super) fn inspect_examples() -> [RootExamples; 2] {
     };
     let live_with_waiting = InspectResponse::Ok {
         address: address(),
+        unreadable_waiting: None,
         waiting_prompts: vec![WaitingPromptSummary {
+            reason: None,
             request_id: "01890f2e-7b4c-7cc0-98c4-000000000009".parse().unwrap(),
             version: 1.try_into().unwrap(),
             order: 1.try_into().unwrap(),
@@ -115,6 +118,7 @@ pub(super) fn inspect_examples() -> [RootExamples; 2] {
     };
     let saved_not_loaded = InspectResponse::Ok {
         address: address(),
+        unreadable_waiting: None,
         waiting_prompts: Vec::new(),
         body: InspectBody {
             readiness: SessionReadiness::SavedNotLoaded {
@@ -210,6 +214,7 @@ pub(super) fn page_examples() -> [RootExamples; 2] {
                     "newest-page",
                     PageResponse::Ok {
                         address: address(),
+                        unreadable_waiting: None,
                         waiting_prompts: Vec::new(),
                         body: page,
                     },
@@ -218,6 +223,7 @@ pub(super) fn page_examples() -> [RootExamples; 2] {
                     "around-changed-hit",
                     PageResponse::Ok {
                         address: address(),
+                        unreadable_waiting: None,
                         waiting_prompts: Vec::new(),
                         body: around,
                     },
@@ -485,6 +491,7 @@ pub(super) fn waiting_and_load_examples() -> [RootExamples; 3] {
     };
     let load = |state| LoadResponse::Ok {
         address: address(),
+        unreadable_waiting: None,
         waiting_prompts: Vec::new(),
         body: LoadBody {
             operation_id: OPERATION_ID.parse().unwrap(),
@@ -510,6 +517,7 @@ pub(super) fn waiting_and_load_examples() -> [RootExamples; 3] {
                     "observed-at-pin",
                     WaitingApprovalsResponse::Ok {
                         address: address(),
+                        unreadable_waiting: None,
                         waiting_prompts: Vec::new(),
                         body,
                     },

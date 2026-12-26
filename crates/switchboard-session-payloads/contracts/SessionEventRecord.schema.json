@@ -188,6 +188,16 @@
               "type": "null"
             }
           ]
+        },
+        "waitingReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaitingReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1691,6 +1701,26 @@
           "type": "object"
         }
       ]
+    },
+    "WaitingReason": {
+      "enum": [
+        "turnRunning",
+        "stopSettling",
+        "recordingBehind",
+        "centralUnavailable",
+        "textUnreadable",
+        "stopped",
+        "sessionClosed",
+        "restarted",
+        "agentGone",
+        "confirmNeeded",
+        "behindHeld",
+        "contentUnsupported",
+        "textDamaged",
+        "senderMayNotDrive",
+        "mayHaveBeenSent"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
