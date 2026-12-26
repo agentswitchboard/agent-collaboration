@@ -26,7 +26,7 @@ fn canonicalize(value: Value) -> Value {
             Value::Object(sorted)
         }
         Value::Array(items) => Value::Array(items.into_iter().map(canonicalize).collect()),
-        other => other,
+        scalar @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) => scalar,
     }
 }
 

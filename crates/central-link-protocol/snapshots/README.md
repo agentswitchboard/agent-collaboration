@@ -9,7 +9,8 @@ Each `mac-vocabulary-<N>.json` file records the canonical JSON Schema of every
   `MacCall` requests without `test-support` calls).
 - `mac-vocabulary-1.json`: what `v0.1.257+` Macs read (adds closed-session
   words and `closeSession` / `reopenSession` / `listClosedMachineSessions`
-  replies).
+  replies). `v0.1.257` itself does not send the header yet, so Central treats
+  it as `0`; the first release that sends `1` is the one after it.
 
 ## When `mac_vocabulary_snapshot_matches_current_code` fails
 
@@ -17,11 +18,11 @@ If a change adds a new word, enum variant, or field to a frame Central can send
 to a Mac:
 
 1. Increment `MacVocabulary::CURRENT` in `crates/central-link-protocol/src/mac_vocabulary.rs`.
-2. Add the downgrade rule(s) in `mac_vocabulary.rs` so every older vocabulary
+2. Add the downgrade rule(s) in `mac_vocabulary_downgrade.rs` so every older vocabulary
    number receives only words and fields its stored snapshot accepts.
 3. Generate and commit `snapshots/mac-vocabulary-<CURRENT>.json` (using
    `BLESS_MAC_VOCABULARY_SCHEMA=1`).
-4. Extend the downgrade reachability checks in `mac_vocabulary_test.rs` so
+4. Extend the downgrade reachability checks in `mac_vocabulary_downgrade_samples_test.rs` so
    every newly added word is exercised in every wire location where it can stand.
 
 ## What JSON Schema cannot see (manual check required)

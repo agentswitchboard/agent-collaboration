@@ -62,13 +62,6 @@ impl MacVocabulary {
         self.0
     }
 
-    #[cfg_attr(
-        target_pointer_width = "64",
-        expect(
-            clippy::trivially_copy_pass_by_ref,
-            reason = "Serde calls skip_serializing_if with a field reference"
-        )
-    )]
     #[must_use]
     pub const fn is_zero(&self) -> bool {
         self.0 == 0
