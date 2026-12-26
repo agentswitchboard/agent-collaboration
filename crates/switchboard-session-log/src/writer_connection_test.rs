@@ -2,9 +2,30 @@ use crate::{
     BodyBlobInput, BodyBlobRead, SavedSessionLogEvent, SessionLogEventPayload,
     SessionLogGroupMember, SessionLogHistoryId, SessionLogKey, SessionLogMemberOutcome,
     SessionLogSessionInput, SessionLogStore, SessionLogTrouble,
-    session_log_test_support::{AT_MS, assistant_message, event, store_with_session},
+    session_log_test_support::{AT_MS, assistant_message, event, opened_store, store_with_session},
 };
 use sqlx::{Connection, SqliteConnection};
+
+#[tokio::test]
+async fn session_log_writer_uses_sqlite_with_the_wal_reset_fix() {
+    let (_root, mut store) = opened_store().await;
+    let version: String = sqlx::query_scalar("SELECT sqlite_version()")
+        .fetch_one(store.connection.get().await.expect("writer connection"))
+        .await
+        .expect("SQLite version");
+
+    let components: [u32; 3] = version
+        .split('.')
+        .map(|part| part.parse().expect("numeric SQLite version component"))
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("three SQLite version components");
+    eprintln!("session log writer SQLite {version}");
+    assert!(
+        components >= [3, 51, 3],
+        "SQLite {version} predates the WAL-reset fix"
+    );
+}
 
 /// UW-22 removal probe. If SQLx learns about SQLite's automatic rollback,
 /// this pin should fail and the store's reconnect can be reconsidered.
