@@ -177,11 +177,12 @@ impl DurableObject for WorkspaceStoreObject {
         if request.path() != "/store" {
             return Response::error("unknown store route", 404);
         }
-        let call: OwnedStoreCall = request.json().await?;
+        // Refuse before the request is read: only then does an open answer hold the caller.
         #[cfg(feature = "test-support")]
         if request.headers().get("x-workspace-fixture")?.as_deref() == Some("refused503") {
             return Response::error("workspace store test unavailable", 503);
         }
+        let call: OwnedStoreCall = request.json().await?;
         let migrator = crate::object_migrations::workspace_store();
         #[cfg(feature = "test-support")]
         let migrator = match request.headers().get("x-workspace-fixture")?.as_deref() {

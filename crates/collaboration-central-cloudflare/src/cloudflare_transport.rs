@@ -13,9 +13,9 @@ pub(crate) fn address_header(headers: &Headers, address: &ObjectAddress) -> Resu
     headers.set("x-central-object-address", &serde_json::to_string(address)?)
 }
 
-/// Cancels an unread response body so the Workers runtime does not hold this
-/// Durable Object alive waiting for garbage collection. Errors while cancelling
-/// are ignored so callers keep their original error.
+/// Cancels an answer that nobody will read. When the other object refused before it read the
+/// request, an open answer holds this Durable Object until garbage collection. Errors while
+/// cancelling are ignored so callers keep their original error.
 pub(crate) async fn finish_unwanted_response(response: Response) {
     if let (_, ResponseBody::Stream(stream)) = response.into_parts() {
         let _ = JsFuture::from(stream.cancel()).await;

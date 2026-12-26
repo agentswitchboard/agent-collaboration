@@ -164,7 +164,8 @@ async fn workerd_evicts_central_immediately_after_a_refused_call() -> Result<()>
     }
 
     // 2. One refused call to a workspace store (HTTP 503 via cloudflare_transport::object_exchange).
-    // An unread answer is freed only when the garbage collector runs, so this can pass by luck without the repair.
+    // The store refuses before it reads the request. An answer left open is freed only when the
+    // garbage collector runs, so without the repair both cases can still pass by luck.
     let workspace_outcome = run_on(Fixture::new_evictable(&ticket_keks()).await, async |host| {
         let reply: std::result::Result<central_storage::StoreReply, central_storage::StoreFailure> =
             host.inner
