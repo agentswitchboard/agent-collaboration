@@ -51,6 +51,8 @@ mod message_unit_journey;
 #[cfg(debug_assertions)]
 mod native_central_calls;
 #[cfg(debug_assertions)]
+mod native_central_calls_burst;
+#[cfg(debug_assertions)]
 mod native_work_carrier;
 #[cfg(debug_assertions)]
 mod native_work_fixture;

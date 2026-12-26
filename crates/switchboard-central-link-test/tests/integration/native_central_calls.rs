@@ -331,12 +331,20 @@ async fn native_answers_held_at_the_reader_exhaust_slots_expire_and_do_not_repla
                 TypedCallResult::Answered { reply: central_link_protocol::CentralCallReply::RegisterFleetSession(_) }))
     }).count() == 8).await;
     assert_eq!(rows.read(session_records()).await.unwrap().rows.len(), 8);
-    assert!(matches!(
-        create(9, deadline).await,
-        CentralWorkOutcome::NotReached(CallNotReached::LaneFull)
-    ));
+    // The 9th call waits in line with the same short deadline; when that deadline arrives
+    // before a place opens, it ends as NotReached(LaneFull) without crossing the wire.
+    let mut ninth = std::pin::pin!(create(9, short));
+    assert!(
+        poll_fn(|context| Poll::Ready(ninth.as_mut().poll(context)))
+            .await
+            .is_pending()
+    );
 
     clock.advance(Duration::from_secs(2)).unwrap();
+    assert!(matches!(
+        ninth.await,
+        CentralWorkOutcome::NotReached(CallNotReached::LaneFull)
+    ));
     assert!(matches!(
         waiting.remove(0).await,
         CentralWorkOutcome::AnswerLost(CallEnding::Deadline)

@@ -6,8 +6,8 @@
 //!    phantom call attempts even across repeated capacity hits.
 //! 2. Freeing 2 non-approval lane slots on that same link (so ZERO approval
 //!    `on_attempt_settled_callback` ever runs) automatically publishes BOTH the owed `Stop` and
-//!    the blocked `Raise` via `ApprovalLinkBridge::run_generation`'s `subscribe_capacity_freed()`
-//!    watcher WITHOUT ever calling `pump_due_calls()` directly!
+//!    the blocked `Raise` via `ApprovalLinkBridge::run_generation`'s FIFO place reservation
+//!    WITHOUT ever calling `pump_due_calls()` directly!
 
 use std::{
     num::NonZeroU64,
@@ -464,7 +464,7 @@ async fn joined_bridge_auto_resumes_ninth_raise_and_owed_stop_without_manual_pum
 
     // 4. Free 2 NON-approval slots on the SAME continuously ready link (ZERO approval
     // `on_attempt_settled_callback`, ZERO manual `pump_due_calls()` calls!).
-    // `ApprovalLinkBridge::run_generation` MUST wake exclusively from `subscribe_capacity_freed()`
+    // `ApprovalLinkBridge::run_generation` MUST wake via its FIFO place reservation
     // and automatically publish BOTH wait #0's owed Stop AND wait #9's blocked Raise!
     drop(non_approval_calls.remove(0));
     drop(non_approval_calls.remove(0));
@@ -531,3 +531,6 @@ async fn joined_bridge_auto_resumes_ninth_raise_and_owed_stop_without_manual_pum
     let _ = shutdown_tx.send(true);
     bridge_task.await.expect("bridge task clean shutdown");
 }
+
+#[path = "lane_reservation_cases.rs"]
+mod lane_reservation_cases;

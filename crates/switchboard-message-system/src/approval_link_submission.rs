@@ -1,12 +1,22 @@
 //! Submit Raise and Stop through the same registered link and preserve Central's disposition.
+use central_link_protocol::{MacWorkCall, MacWorkReply};
+
 use super::{
     APPROVAL_CALL_BUDGET, ApprovalLinkBridge, ApprovalLinkPort, ApprovalServiceTarget, CallKey,
     CallNotReached, CallSettlement, CentralCallSubmission, LinkAttempt, LinkAttemptDisposition,
-    LinkCallAnswer, LinkCallRefusal, LinkDispatch, LiveDispatchTarget, MacWorkRpc, Raise,
-    RaiseApprovalRpc, RunAuthority, StopApprovalRpc, StopRequest, WaitingRequestId,
-    WeakCustodyCallbacks, WorkLinkEnrollment,
+    LinkCallAnswer, LinkCallRefusal, LinkDispatch, MacWorkRpc, PendingPlaceReservation, Raise,
+    RaiseApprovalRpc, ReservedPlace, RunAuthority, StopApprovalRpc, StopRequest, WaitingPlaceSlot,
+    WaitingRequestId, WeakCustodyCallbacks, WorkLinkEnrollment,
 };
-use central_link_protocol::MacWorkReply;
+
+pub(super) async fn wait_pending(
+    pending: &mut Option<(u64, PendingPlaceReservation)>,
+) -> (u64, Option<ReservedPlace>) {
+    match pending {
+        Some((conn_id, reservation)) => (*conn_id, reservation.recv().await),
+        None => std::future::pending().await,
+    }
+}
 
 fn refusal_disposition(reason: LinkCallRefusal) -> LinkAttemptDisposition {
     match reason {
@@ -20,6 +30,56 @@ fn refusal_disposition(reason: LinkCallRefusal) -> LinkAttemptDisposition {
             tracing::error!(?reason, "invalid approval call");
             LinkAttemptDisposition::InvalidCall
         }
+    }
+}
+
+impl ApprovalLinkBridge {
+    fn submit_approval_call(
+        &self,
+        waiting_request: WaitingRequestId,
+        authority: &RunAuthority<WorkLinkEnrollment>,
+        call: CallKey<u64>,
+        build_request: impl FnOnce(ApprovalServiceTarget) -> MacWorkCall,
+        decode: fn(MacWorkReply) -> Option<LinkCallAnswer>,
+    ) -> LinkDispatch {
+        let (submission, callbacks) = {
+            let mut state = self.lock();
+            let Some(live) = state.current.as_ref() else {
+                return LinkDispatch::Immediate(LinkAttemptDisposition::NotReached);
+            };
+            if live.conn_id != call.link.connection
+                || live.work_link.enrollment() != &authority.enrollment
+                || live.router_run != authority.router_run
+            {
+                return LinkDispatch::Immediate(LinkAttemptDisposition::NotReached);
+            }
+            let Some(callbacks) = state.callbacks.as_ref().cloned() else {
+                return LinkDispatch::Immediate(LinkAttemptDisposition::NotReached);
+            };
+            let work_link = live.work_link.clone();
+            let central_calls = live.central_calls.clone();
+            let target = ApprovalServiceTarget {
+                organization_id: work_link.enrollment().organization_id.clone(),
+            };
+            let work_call = build_request(target);
+            let deadline = self.clock.monotonic_now().after(APPROVAL_CALL_BUDGET);
+            let submission = if let Some(place) = state.held.take() {
+                central_calls.submit_with_place(place, &work_link, work_call, deadline)
+            } else {
+                central_calls.submit_if_place_free(&work_link, work_call, deadline)
+            };
+            if matches!(
+                submission,
+                CentralCallSubmission::NotReached(CallNotReached::LaneFull)
+            ) && matches!(state.waiting, WaitingPlaceSlot::Empty)
+                && let Ok(pending) = central_calls.reserve_place(&work_link)
+            {
+                state.waiting = WaitingPlaceSlot::Queued(pending);
+                self.retry_changed.notify_one();
+            }
+            (submission, callbacks)
+        };
+        settle_submission(submission, callbacks, waiting_request, call, decode)
     }
 }
 
@@ -42,31 +102,29 @@ impl ApprovalLinkPort for ApprovalLinkBridge {
         call: CallKey<Self::Connection>,
         request: Raise,
     ) -> LinkDispatch {
-        let Some(LiveDispatchTarget {
-            work_link,
-            central_calls,
-            callbacks,
-        }) = self.lookup_live_and_callbacks(&authority, &call)
-        else {
-            return LinkDispatch::Immediate(LinkAttemptDisposition::NotReached);
-        };
-        let target = ApprovalServiceTarget {
-            organization_id: work_link.enrollment().organization_id.clone(),
-        };
         #[cfg(feature = "test-support")]
         {
-            let observer = self.lock().raise_observer.clone();
+            let observer = {
+                let state = self.lock();
+                state
+                    .current
+                    .as_ref()
+                    .filter(|live| {
+                        live.conn_id == call.link.connection
+                            && live.work_link.enrollment() == &authority.enrollment
+                            && live.router_run == authority.router_run
+                    })
+                    .and_then(|_| state.raise_observer.clone())
+            };
             if let Some(observer) = observer {
                 observer(&request);
             }
         }
-        let work_call = RaiseApprovalRpc::work_request(target, request);
-        let deadline = self.clock.monotonic_now().after(APPROVAL_CALL_BUDGET);
-        settle_submission(
-            central_calls.submit_on(&work_link, work_call, deadline),
-            callbacks,
+        self.submit_approval_call(
             waiting_request,
+            &authority,
             call,
+            |target| RaiseApprovalRpc::work_request(target, request),
             |reply| RaiseApprovalRpc::take_work_reply(reply).map(LinkCallAnswer::Raise),
         )
     }
@@ -78,24 +136,11 @@ impl ApprovalLinkPort for ApprovalLinkBridge {
         call: CallKey<Self::Connection>,
         request: StopRequest,
     ) -> LinkDispatch {
-        let Some(LiveDispatchTarget {
-            work_link,
-            central_calls,
-            callbacks,
-        }) = self.lookup_live_and_callbacks(&authority, &call)
-        else {
-            return LinkDispatch::Immediate(LinkAttemptDisposition::NotReached);
-        };
-        let target = ApprovalServiceTarget {
-            organization_id: work_link.enrollment().organization_id.clone(),
-        };
-        let work_call = StopApprovalRpc::work_request(target, request);
-        let deadline = self.clock.monotonic_now().after(APPROVAL_CALL_BUDGET);
-        settle_submission(
-            central_calls.submit_on(&work_link, work_call, deadline),
-            callbacks,
+        self.submit_approval_call(
             waiting_request,
+            &authority,
             call,
+            |target| StopApprovalRpc::work_request(target, request),
             |reply| StopApprovalRpc::take_work_reply(reply).map(LinkCallAnswer::Stop),
         )
     }

@@ -85,6 +85,7 @@ Read the detailed cause before retrying. Hold dependent work until the refusal i
 | `invalidAddress` | Verify both recipient IDs and the JSON pair. |
 | `invalidRequestId` (exit 2) | A refused send needs a valid UUIDv7. A status check needs the original send ID. Without it, report the unresolved send. |
 | `invalidArguments` from `wake send` | Check the arguments, UTC five-minute grid and expiry limits in `agent-collaboration --help`. |
+| `centralBusy` (exit 3) | Central is busy. Nothing was sent. Try again. |
 | `centralUnavailable` or `noCentralLink` | Report the Central link failure and inspect any uncertain effect before retrying later. |
 | `transportUnavailable` (exit 3) | The socket, transport or Router service is unavailable. Report sanitized stderr and the results of `whoami --json` and `endpoints list --json`. For an uncertain send check `message status --request-id <id> --json`. If the ID is missing, report the uncertainty. Do not loop. |
 

@@ -195,6 +195,7 @@ fn schedule_result(result: &ScheduleToolResult<ScheduleAnswer>, text: String) ->
             ScheduleToolRefusal::NoCentralLink
                 | ScheduleToolRefusal::SessionNotAdmitted
                 | ScheduleToolRefusal::Front(_)
+                | ScheduleToolRefusal::CentralBusy
                 | ScheduleToolRefusal::TransportUnavailable
                 | ScheduleToolRefusal::AnswerLost(_)
         )

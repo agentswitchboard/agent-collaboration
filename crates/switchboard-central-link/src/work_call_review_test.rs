@@ -12,8 +12,8 @@ use serde_json::json;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{
-    CallNotReached, CallSettlement, CentralCallSubmission, LeaseVersion, WorkSocket,
-    WriteCheckpoint, elapsed_tick, end_call, end_call_for_session, poll_driver, read_frame, submit,
+    CallSettlement, CentralCallSubmission, LeaseVersion, WorkSocket, WriteCheckpoint, elapsed_tick,
+    end_call, end_call_for_session, poll_driver, read_frame, submit,
 };
 
 const CANCELLED_SESSION: &str = "019f0000-0000-7000-8000-000000000013";
@@ -150,14 +150,12 @@ async fn dropping_a_queued_caller_frees_the_slot_without_writing_its_frame() {
     };
     let connection = cancelled.connection().clone();
     let waiting: Vec<_> = (0..7).map(|_| submit(&fixture.lane, deadline)).collect();
-    assert!(matches!(
-        work.submit(end_call(), deadline),
-        CentralCallSubmission::NotReached(CallNotReached::LaneFull)
-    ));
+    let CentralCallSubmission::Accepted(ninth) = work.submit(end_call(), deadline) else {
+        panic!("the ninth call must wait in line rather than refusing");
+    };
+    assert_eq!(ninth.connection(), &connection);
 
     drop(cancelled);
-    let replacement = submit(&fixture.lane, deadline);
-    assert_eq!(replacement.connection(), &connection);
     fixture.write_budget.store(4096, Ordering::Relaxed);
     for _ in 0..8 {
         assert!(poll_driver(&fixture.turns).await);
@@ -166,7 +164,7 @@ async fn dropping_a_queued_caller_frees_the_slot_without_writing_its_frame() {
     assert!(fixture.peer.next().now_or_never().is_none());
     assert_eq!(fixture.clock.monotonic_now(), ClockInstant::ZERO);
     fixture.stop().await;
-    drop((waiting, replacement));
+    drop((waiting, ninth));
 }
 
 #[tokio::test]
@@ -186,20 +184,19 @@ async fn dropping_a_caller_during_a_partial_write_releases_the_slot_at_dispositi
     let waiting: Vec<_> = (0..7).map(|_| submit(&fixture.lane, deadline)).collect();
 
     drop(cancelled);
-    assert!(matches!(
-        work.submit(end_call(), deadline),
-        CentralCallSubmission::NotReached(CallNotReached::LaneFull)
-    ));
+    // 9th call waits in line while the cancelled call is still flushing its frame.
+    let CentralCallSubmission::Accepted(ninth) = work.submit(end_call(), deadline) else {
+        panic!("the ninth call must wait in line while the active frame flushes");
+    };
+    assert_eq!(ninth.connection(), &connection);
     // The active frame is already flushing. Hold the next frame at readiness
-    // so the replacement can only reuse the cancelled call's slot.
+    // so the ninth call gets the cancelled call's place only once the flush completes.
     fixture.gate.hold.set(WriteCheckpoint::Readiness).unwrap();
     fixture.write_budget.store(4096, Ordering::Relaxed);
     assert!(poll_driver(&fixture.turns).await);
     assert!(fixture.gate.observed.load(Ordering::Relaxed));
     assert_eq!(next_work_frame(&mut fixture).1, CANCELLED_SESSION);
-    let replacement = submit(&fixture.lane, deadline);
-    assert_eq!(replacement.connection(), &connection);
     assert_eq!(fixture.clock.monotonic_now(), ClockInstant::ZERO);
     fixture.stop().await;
-    drop((waiting, replacement));
+    drop((waiting, ninth));
 }

@@ -165,3 +165,7 @@ fn report<T: Serialize>(
         KeepWarmToolResult::Refused(_) => failure_exit,
     }
 }
+
+#[cfg(test)]
+#[path = "keep_warm_commands_test.rs"]
+mod tests;

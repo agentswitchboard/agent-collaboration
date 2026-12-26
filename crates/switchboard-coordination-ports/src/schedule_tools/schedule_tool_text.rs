@@ -439,6 +439,7 @@ impl std::fmt::Display for ScheduleToolRefusal {
             Self::AnswerLost(LostAnswer::Write { .. } | LostAnswer::Read {}) => {
                 "The answer was lost after the request left this Mac. Nothing was recorded for this read; ask again."
             }
+            Self::CentralBusy => "Central is busy. Nothing was sent. Try again.",
             Self::TransportUnavailable => "The Router's schedule tool reply is unavailable.",
             Self::Operation(error) => {
                 return write!(formatter, "{error}.\n{}", next_action_text(error));

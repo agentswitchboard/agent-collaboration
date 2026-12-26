@@ -359,6 +359,7 @@ pub enum KeepWarmToolRefusal {
     AnswerLost {
         operation_may_have_committed: bool,
     },
+    CentralBusy {},
     TransportUnavailable {},
     UnexpectedReply {},
     CentralRefused {
