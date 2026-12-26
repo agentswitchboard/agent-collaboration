@@ -48,6 +48,9 @@ struct WireFrame {
 pub(in super::super) struct WireLog {
     connections: usize,
     closed: usize,
+    vocabulary_headers_seen: usize,
+    vocabulary_headers_forwarded: usize,
+    vocabulary_headers_dropped: usize,
     close_causes: Vec<String>,
     frames: Vec<WireFrame>,
 }
@@ -83,6 +86,21 @@ impl WireLog {
     /// Physical connections relayed to Central since the tap started.
     pub(in super::super) fn connections(&self) -> usize {
         self.connections
+    }
+
+    /// Relayed connections on which the Mac sent `x-switchboard-mac-vocabulary`.
+    pub(in super::super) fn vocabulary_headers_seen(&self) -> usize {
+        self.vocabulary_headers_seen
+    }
+
+    /// Relayed connections on which `x-switchboard-mac-vocabulary` was forwarded to Central.
+    pub(in super::super) fn vocabulary_headers_forwarded(&self) -> usize {
+        self.vocabulary_headers_forwarded
+    }
+
+    /// Relayed connections on which the tap dropped `x-switchboard-mac-vocabulary`.
+    pub(in super::super) fn vocabulary_headers_dropped(&self) -> usize {
+        self.vocabulary_headers_dropped
     }
 
     /// Relayed connections that have since closed.
@@ -454,6 +472,9 @@ async fn relay(
     if let Some(bearer) = bearer {
         request.headers_mut().insert(AUTHORIZATION, bearer);
     }
+    let saw_vocabulary = vocabulary.is_some();
+    let forwarded_vocabulary = !drop_vocabulary_header && saw_vocabulary;
+    let dropped_vocabulary = drop_vocabulary_header && saw_vocabulary;
     if !drop_vocabulary_header && let Some(vocabulary) = vocabulary {
         request
             .headers_mut()
@@ -466,6 +487,15 @@ async fn relay(
     let mut connection = 0;
     log.send_modify(|log| {
         log.connections += 1;
+        if saw_vocabulary {
+            log.vocabulary_headers_seen += 1;
+        }
+        if forwarded_vocabulary {
+            log.vocabulary_headers_forwarded += 1;
+        }
+        if dropped_vocabulary {
+            log.vocabulary_headers_dropped += 1;
+        }
         connection = log.connections;
     });
     let cause = loop {

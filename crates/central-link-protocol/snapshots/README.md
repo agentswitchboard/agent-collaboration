@@ -22,13 +22,19 @@ to a Mac:
    number receives only words and fields its stored snapshot accepts.
 3. Generate and commit `snapshots/mac-vocabulary-<CURRENT>.json` (using
    `BLESS_MAC_VOCABULARY_SCHEMA=1`).
-4. Extend the downgrade reachability checks in `mac_vocabulary_downgrade_samples_test.rs` so
-   every newly added word is exercised in every wire location where it can stand.
+4. Extend the downgrade reachability checks in both the sample definitions
+   (`mac_vocabulary_downgrade_samples_test.rs`) and the test that counts and
+   verifies them (`mac_vocabulary_downgrade_test.rs`) so every newly added word
+   is exercised in every wire location where it can stand.
 
-**Never overwrite a released snapshot.** Once a vocabulary number has been
-shipped in a release, its `mac-vocabulary-<N>.json` file is frozen and must
-never be written again. `BLESS_MAC_VOCABULARY_SCHEMA=1` is only for writing
-the snapshot of a number that no release has yet.
+**Never overwrite a released snapshot.** Once a vocabulary number corresponds to
+a shipped release, its `mac-vocabulary-<N>.json` file is frozen and must never
+be written again. In particular, **`mac-vocabulary-1.json` is frozen as well:**
+`v0.1.257`, a shipped release, reads exactly this schema even though no release
+has sent the number `1` yet. The next new word — including any new word inside
+an answer to `closeSession`, `reopenSession`, or `listClosedMachineSessions` —
+must be number `2`. `BLESS_MAC_VOCABULARY_SCHEMA=1` is only for writing the
+snapshot of a new, unreleased vocabulary number.
 
 **Never replace the answer to a call that is newer than the reader's number.**
 An answer goes only to the Mac that made the call, so only words inside it get

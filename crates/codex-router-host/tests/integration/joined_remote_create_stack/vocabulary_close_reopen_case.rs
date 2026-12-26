@@ -26,6 +26,21 @@ async fn mac_without_vocabulary_header_closes_stops_and_reopens_session() {
             mac.root.path(),
         )
         .await;
+    let wire = mac.wire.log();
+    assert!(
+        wire.vocabulary_headers_seen() >= 1,
+        "relay must have seen x-switchboard-mac-vocabulary from the Mac"
+    );
+    assert_eq!(
+        wire.vocabulary_headers_forwarded(),
+        0,
+        "relay must not have forwarded x-switchboard-mac-vocabulary to Central"
+    );
+    assert_eq!(
+        wire.vocabulary_headers_dropped(),
+        wire.vocabulary_headers_seen(),
+        "relay must have dropped every x-switchboard-mac-vocabulary header from the Mac"
+    );
     let before_close = mac
         .supervisor
         .inspect_session(ProviderSessionInspectRequest {
