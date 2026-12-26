@@ -548,5 +548,8 @@ async fn startup_writing_recovery_retries_at_marks_before_starting_any_handover(
 #[path = "wake_handover_line_test.rs"]
 mod line_tests;
 
+#[path = "wake_handover_missed_mark_test.rs"]
+mod missed_mark_tests;
+
 #[path = "wake_handover_property_test.rs"]
 mod property_tests;

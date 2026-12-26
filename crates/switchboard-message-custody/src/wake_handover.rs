@@ -48,6 +48,12 @@ use crate::{
 
 type ReportFailure<'report> = &'report mut (dyn FnMut(InboxCustodyError) + Send);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RunningLineMark {
+    NoMarkPassed,
+    MarkPassedWhileRunning,
+}
+
 pub(super) struct WakeHandoverRunner {
     port: Option<Arc<dyn WakeDeliveryPort>>,
     inbox: SharedRecipientInbox,
@@ -94,7 +100,7 @@ impl WakeHandoverRunner {
 
         let (error_tx, mut error_rx) = mpsc::unbounded_channel();
         let mut lines: JoinSet<LineOutcome> = JoinSet::new();
-        let mut running_sessions: BTreeSet<SessionRef> = BTreeSet::new();
+        let mut running_sessions: BTreeMap<SessionRef, RunningLineMark> = BTreeMap::new();
 
         loop {
             let mark_sleep = self.clock.sleep_until(self.clock.wall_deadline(mark));
@@ -103,7 +109,15 @@ impl WakeHandoverRunner {
                 () = wait_for_stop(&mut self.stop) => break,
                 Some(error) = error_rx.recv() => report(error),
                 Some(joined) = lines.join_next(), if !lines.is_empty() => {
-                    self.handle_line_exit(joined, &mut running_sessions);
+                    self.handle_line_exit(
+                        joined,
+                        &port,
+                        &error_tx,
+                        &mut lines,
+                        &mut running_sessions,
+                        &mut report,
+                    )
+                    .await;
                 }
                 () = mark_sleep => {
                     let now = self.clock.now();
@@ -130,7 +144,14 @@ impl WakeHandoverRunner {
                 biased;
                 Some(error) = error_rx.recv() => report(error),
                 Some(joined) = lines.join_next() => {
-                    self.handle_line_exit(joined, &mut running_sessions);
+                    let _ = self.record_line_exit(joined, &mut running_sessions);
+                    #[cfg(test)]
+                    {
+                        self.sync_test_state(&running_sessions);
+                        if let Ok(mut faults) = self.faults.lock() {
+                            faults.line_exits += 1;
+                        }
+                    }
                 }
             }
         }
@@ -141,30 +162,70 @@ impl WakeHandoverRunner {
         self.drain_open_saves_on_stop(&mut report).await;
     }
 
-    fn handle_line_exit(
+    fn record_line_exit(
         &mut self,
         joined: Result<LineOutcome, JoinError>,
-        running_sessions: &mut BTreeSet<SessionRef>,
-    ) {
+        running_sessions: &mut BTreeMap<SessionRef, RunningLineMark>,
+    ) -> Option<(SessionRef, RunningLineMark)> {
         match joined {
             Ok(outcome) => {
-                running_sessions.remove(&outcome.target);
-                #[cfg(test)]
-                if let Ok(mut faults) = self.faults.lock() {
-                    faults.running_lines = running_sessions.len();
-                }
+                let mark_state = running_sessions
+                    .remove(&outcome.target)
+                    .unwrap_or(RunningLineMark::NoMarkPassed);
                 if !outcome.unsettled.is_empty() {
                     self.open_saves
-                        .entry(outcome.target)
+                        .entry(outcome.target.clone())
                         .or_default()
                         .extend(outcome.unsettled);
                 }
+                Some((outcome.target, mark_state))
             }
             Err(join_error) => {
                 if join_error.is_panic() {
                     std::panic::resume_unwind(join_error.into_panic());
                 }
+                None
             }
+        }
+    }
+
+    async fn handle_line_exit(
+        &mut self,
+        joined: Result<LineOutcome, JoinError>,
+        port: &Arc<dyn WakeDeliveryPort>,
+        error_tx: &mpsc::UnboundedSender<InboxCustodyError>,
+        lines: &mut JoinSet<LineOutcome>,
+        running_sessions: &mut BTreeMap<SessionRef, RunningLineMark>,
+        report: ReportFailure<'_>,
+    ) {
+        if let Some((target, RunningLineMark::MarkPassedWhileRunning)) =
+            self.record_line_exit(joined, running_sessions)
+            && !self.stop.borrow().stopped
+        {
+            self.start_session_lines(
+                Some(&target),
+                port,
+                error_tx,
+                lines,
+                running_sessions,
+                report,
+            )
+            .await;
+        }
+        #[cfg(test)]
+        {
+            self.sync_test_state(running_sessions);
+            if let Ok(mut faults) = self.faults.lock() {
+                faults.line_exits += 1;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn sync_test_state(&self, running_sessions: &BTreeMap<SessionRef, RunningLineMark>) {
+        if let Ok(mut faults) = self.faults.lock() {
+            faults.running_lines = running_sessions.len();
+            faults.open_save_sessions = self.open_saves.keys().cloned().collect();
         }
     }
 
@@ -210,14 +271,43 @@ impl WakeHandoverRunner {
         port: &Arc<dyn WakeDeliveryPort>,
         error_tx: &mpsc::UnboundedSender<InboxCustodyError>,
         lines: &mut JoinSet<LineOutcome>,
-        running_sessions: &mut BTreeSet<SessionRef>,
+        running_sessions: &mut BTreeMap<SessionRef, RunningLineMark>,
         report: ReportFailure<'_>,
     ) {
+        // Remember this mark for every running session before scanning, so even a failed
+        // mark scan triggers one fresh catch-up check when a running line finishes.
+        for state in running_sessions.values_mut() {
+            *state = RunningLineMark::MarkPassedWhileRunning;
+        }
         if !self.startup_recovery_done {
             self.recover_writing(report).await;
             if !self.startup_recovery_done {
+                #[cfg(test)]
+                if let Ok(mut faults) = self.faults.lock() {
+                    faults.marks_started += 1;
+                }
                 return;
             }
+        }
+        self.start_session_lines(None, port, error_tx, lines, running_sessions, report)
+            .await;
+        #[cfg(test)]
+        if let Ok(mut faults) = self.faults.lock() {
+            faults.marks_started += 1;
+        }
+    }
+
+    async fn start_session_lines(
+        &mut self,
+        only_target: Option<&SessionRef>,
+        port: &Arc<dyn WakeDeliveryPort>,
+        error_tx: &mpsc::UnboundedSender<InboxCustodyError>,
+        lines: &mut JoinSet<LineOutcome>,
+        running_sessions: &mut BTreeMap<SessionRef, RunningLineMark>,
+        report: ReportFailure<'_>,
+    ) {
+        if self.stop.borrow().stopped {
+            return;
         }
         let Ok(rows) = self.scan(report).await else {
             return;
@@ -228,10 +318,10 @@ impl WakeHandoverRunner {
 
         let mut waiting_by_session: BTreeMap<SessionRef, VecDeque<WakeHandoffRow>> =
             BTreeMap::new();
-        for row in rows
-            .into_iter()
-            .filter(|row| row.handoff == WakeHandoff::Waiting)
-        {
+        for row in rows.into_iter().filter(|row| {
+            row.handoff == WakeHandoff::Waiting
+                && only_target.is_none_or(|target| &row.target == target)
+        }) {
             waiting_by_session
                 .entry(row.target.clone())
                 .or_default()
@@ -240,10 +330,14 @@ impl WakeHandoverRunner {
 
         let mut sessions_to_start: BTreeSet<SessionRef> =
             waiting_by_session.keys().cloned().collect();
-        sessions_to_start.extend(self.open_saves.keys().cloned());
+        for target in self.open_saves.keys() {
+            if only_target.is_none_or(|only| target == only) {
+                sessions_to_start.insert(target.clone());
+            }
+        }
 
         for target in sessions_to_start {
-            if running_sessions.contains(&target) {
+            if running_sessions.contains_key(&target) {
                 continue;
             }
             let open_saves = self.open_saves.remove(&target).unwrap_or_default();
@@ -257,19 +351,25 @@ impl WakeHandoverRunner {
                 #[cfg(test)]
                 faults: Arc::clone(&self.faults),
             };
-            running_sessions.insert(target.clone());
+            running_sessions.insert(target.clone(), RunningLineMark::NoMarkPassed);
+            #[cfg(test)]
+            if let Ok(mut faults) = self.faults.lock() {
+                *faults.line_generations.entry(target.clone()).or_insert(0) += 1;
+            }
             lines.spawn(run_session_line(ctx, target, open_saves, line));
         }
         #[cfg(test)]
-        if let Ok(mut faults) = self.faults.lock() {
-            faults.running_lines = running_sessions.len();
-            faults.marks_started += 1;
-        }
+        self.sync_test_state(running_sessions);
     }
 
     async fn scan(&mut self, report: ReportFailure<'_>) -> Result<Vec<WakeHandoffRow>, ()> {
         #[cfg(test)]
-        if let Some(error) = self.scan_failure.take() {
+        if let Some(error) = self.scan_failure.take().or_else(|| {
+            self.faults
+                .lock()
+                .ok()
+                .and_then(|mut f| f.scan_failures.pop_front())
+        }) {
             report(error.into());
             return Err(());
         }
