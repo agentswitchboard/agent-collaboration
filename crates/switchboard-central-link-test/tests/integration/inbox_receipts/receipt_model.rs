@@ -58,6 +58,9 @@ pub(super) async fn full_read_frame(store: &mut InboxStore) -> Vec<Receipt> {
                 reason,
                 receipt: HandoffReceiptState::Owed,
             } => ReceiptKind::Refused { reason },
+            WakeHandoff::NotKnown {
+                receipt: HandoffReceiptState::Owed,
+            } => ReceiptKind::NotKnown {},
             _ => continue,
         };
         wake_finals.push(receipt(row.message_id, row.target_generation, kind));

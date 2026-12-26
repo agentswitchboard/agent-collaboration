@@ -29,7 +29,9 @@ pub enum WakeHandoff {
         attempt: NoticeAttemptId,
     },
     /// The harness may have accepted the wake before its answer was lost.
-    NotKnown,
+    NotKnown {
+        receipt: HandoffReceiptState,
+    },
     Seen {
         completed_at: Timestamp,
         receipt: HandoffReceiptState,
@@ -44,7 +46,9 @@ impl WakeHandoff {
     pub(super) const fn owes_receipt(self) -> bool {
         matches!(
             self,
-            Self::Seen {
+            Self::NotKnown {
+                receipt: HandoffReceiptState::Owed,
+            } | Self::Seen {
                 receipt: HandoffReceiptState::Owed,
                 ..
             } | Self::Refused {

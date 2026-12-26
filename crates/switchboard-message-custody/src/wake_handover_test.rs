@@ -33,8 +33,6 @@ impl WakeDeliveryPort for NeverOffer {
 
 #[derive(Clone, Copy)]
 enum InterruptClaim {
-    Deadline,
-    FirstShareDeadline,
     StopWhileClaiming,
     StopBeforePort,
 }
@@ -55,20 +53,10 @@ impl Clock for ClaimClock {
 impl RuntimeClock for ClaimClock {
     fn utc_now(&self) -> Timestamp {
         // The first sample mints the claim ID. The second timestamps its SQLite write.
-        if self.utc_reads.fetch_add(1, Ordering::Relaxed) == 1 {
-            match self.interrupt {
-                InterruptClaim::Deadline | InterruptClaim::FirstShareDeadline => {
-                    let seconds = if matches!(self.interrupt, InterruptClaim::Deadline) {
-                        61
-                    } else {
-                        31
-                    };
-                    let moved = self.clock.advance(Duration::from_secs(seconds));
-                    assert!(moved.is_ok(), "{moved:?}");
-                }
-                InterruptClaim::StopWhileClaiming => self.stop.request(),
-                InterruptClaim::StopBeforePort => {}
-            }
+        if self.utc_reads.fetch_add(1, Ordering::Relaxed) == 1
+            && matches!(self.interrupt, InterruptClaim::StopWhileClaiming)
+        {
+            self.stop.request();
         }
         self.clock.utc_now()
     }
@@ -78,17 +66,8 @@ impl RuntimeClock for ClaimClock {
     }
 
     fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        // The select constructs this timer after it checks the committed claim.
-        if matches!(self.interrupt, InterruptClaim::StopBeforePort) {
-            self.stop.request();
-        }
         self.clock.sleep_until(deadline)
     }
-}
-
-#[tokio::test]
-async fn an_elapsed_mark_during_claim_commit_reopens_the_wake_without_calling_the_port() {
-    assert_unstarted_claim_reopens(InterruptClaim::Deadline).await;
 }
 
 #[tokio::test]
@@ -125,20 +104,40 @@ async fn graceful_stop_retries_the_reopen_and_the_restarted_runner_offers_the_wa
         interrupt: InterruptClaim::StopWhileClaiming,
         stop: stop.clone(),
     });
-    let mut runner = WakeHandoverRunner::new(None, inbox.clone(), claim_clock, stop.0.subscribe());
-    runner.reopen_failure = Some(sqlite_write_failure(root.path()).await);
-    let offer = NeverOffer(AtomicUsize::new(0));
+    let offer = Arc::new(NeverOffer(AtomicUsize::new(0)));
+    let runner = WakeHandoverRunner::new(
+        Some(offer.clone()),
+        inbox.clone(),
+        claim_clock,
+        stop.0.subscribe(),
+    );
+    let err = sqlite_write_failure(root.path()).await;
+    runner
+        .faults
+        .lock()
+        .unwrap()
+        .save_faults
+        .push_back(SaveFault::ReopenOnly(err));
     let (reported, mut errors) = mpsc::unbounded_channel();
-    let mut report = |error| assert!(reported.send(error).is_ok());
+    let mark = next_mark_after(clock.now());
     {
-        let mut pass = pin!(runner.visit_mark(&offer, next_mark_after(clock.now()), &mut report));
+        let mut run = pin!(runner.run(|error| assert!(reported.send(error).is_ok())));
+        tokio::select! {
+            () = clock.not_due_check_now(clock.wall_deadline(mark)) => {}
+            () = &mut run => panic!("handover stopped before first mark"),
+        }
+        clock.advance_to(mark).unwrap();
         let backoff = clock.monotonic_now().after(REOPEN_RETRY_BACKOFF);
         tokio::select! {
             () = clock.not_due_check_now(backoff) => {}
-            _ = &mut pass => panic!("handover stopped before retrying the reopen"),
+            () = &mut run => panic!("handover stopped before retrying the reopen"),
         }
+        let first_error = tokio::select! {
+            err = errors.recv() => err.expect("expected reported reopen failure"),
+            () = &mut run => panic!("handover stopped before reporting the reopen failure"),
+        };
         assert!(matches!(
-            errors.try_recv().unwrap(),
+            first_error,
             InboxCustodyError::Store(InboxStoreError::Database(_))
         ));
         let scan = inbox.lock().await.store.scan_wake_handoffs().await.unwrap();
@@ -149,11 +148,10 @@ async fn graceful_stop_retries_the_reopen_and_the_restarted_runner_offers_the_wa
                     && matches!(row.handoff, WakeHandoff::Writing { .. }))
         );
         clock.advance(REOPEN_RETRY_BACKOFF).unwrap();
-        assert!(!pass.await);
+        run.await;
         assert!(errors.try_recv().is_err());
     }
     assert_eq!(offer.0.load(Ordering::Relaxed), 0);
-    drop(runner);
     drop(inbox);
 
     assert_restart_offers(root.path(), clock, record).await;
@@ -167,36 +165,21 @@ async fn graceful_stop_drains_a_reopen_queued_before_the_next_mark() {
         inbox,
         record,
     } = ClaimFixture::new().await;
-    let mut later = record.clone();
-    later.message_id = "019f0000-0000-7000-8000-000000000014".parse().unwrap();
-    inbox
-        .lock()
-        .await
-        .store
-        .record_delivery(
-            &later,
-            InboxDecision::Accepted,
-            clock.now().unix_millis() + 1,
-            InboxOfferExpiry::SystemWithoutExpiry,
-        )
-        .await
-        .unwrap();
-
     let stop = CustodyStop::new();
-    let claim_clock = Arc::new(ClaimClock {
-        clock: clock.clone(),
-        utc_reads: AtomicUsize::new(0),
-        interrupt: InterruptClaim::FirstShareDeadline,
-        stop: stop.clone(),
-    });
     let offer = Arc::new(NeverOffer(AtomicUsize::new(0)));
-    let mut runner = WakeHandoverRunner::new(
+    let runner = WakeHandoverRunner::new(
         Some(offer.clone()),
         inbox.clone(),
-        claim_clock,
+        clock.clone(),
         stop.0.subscribe(),
     );
-    runner.reopen_failure = Some(sqlite_write_failure(root.path()).await);
+    let err = sqlite_write_failure(root.path()).await;
+    runner
+        .faults
+        .lock()
+        .unwrap()
+        .save_faults
+        .push_back(SaveFault::ReopenOnly(err));
 
     let first_mark = next_mark_after(clock.now());
     let next_mark = next_mark_after(first_mark);
@@ -219,12 +202,11 @@ async fn graceful_stop_drains_a_reopen_queued_before_the_next_mark() {
         failures.as_slice(),
         [InboxCustodyError::Store(InboxStoreError::Database(_))]
     ));
-    assert_eq!(offer.0.load(Ordering::Relaxed), 0);
+    assert_eq!(offer.0.load(Ordering::Relaxed), 1);
     drop(inbox);
     assert_restart_offers(root.path(), clock, record).await;
 }
 
-#[expect(clippy::panic, reason = "The fixture requires an actual SQLite error.")]
 async fn sqlite_write_failure(root: &std::path::Path) -> InboxStoreError {
     use switchboard_machine_core_store::MachineLocalStoreError;
 
@@ -236,11 +218,6 @@ async fn sqlite_write_failure(root: &std::path::Path) -> InboxStoreError {
     error.into()
 }
 
-#[expect(
-    clippy::panic,
-    clippy::unwrap_used,
-    reason = "The restart witness must fail at the broken boundary."
-)]
 async fn assert_restart_offers(
     root: &std::path::Path,
     clock: Arc<ManualClock>,
@@ -287,33 +264,52 @@ async fn assert_restart_offers(
     run.await;
 }
 
-#[expect(
-    clippy::panic,
-    clippy::unwrap_used,
-    reason = "Fixture failures identify the broken handover step."
-)]
 async fn assert_unstarted_claim_reopens(interrupt: InterruptClaim) {
     let fixture = ClaimFixture::new().await;
     let (clock, inbox) = (&fixture.clock, &fixture.inbox);
     let stop = CustodyStop::new();
-    let mark_end = next_mark_after(clock.now());
+    let mark = next_mark_after(clock.now());
     let claim_clock = Arc::new(ClaimClock {
         clock: clock.clone(),
         utc_reads: AtomicUsize::new(0),
         interrupt,
         stop: stop.clone(),
     });
-    let mut runner =
-        WakeHandoverRunner::new(None, inbox.clone(), claim_clock.clone(), stop.0.subscribe());
-    let offer = NeverOffer(AtomicUsize::new(0));
+    let offer = Arc::new(NeverOffer(AtomicUsize::new(0)));
+    let runner = WakeHandoverRunner::new(
+        Some(offer.clone()),
+        inbox.clone(),
+        claim_clock.clone(),
+        stop.0.subscribe(),
+    );
+    let stop_gate = if matches!(interrupt, InterruptClaim::StopBeforePort) {
+        let (arrived_tx, arrived_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        runner.faults.lock().unwrap().after_claim = Some((arrived_tx, release_rx));
+        Some((arrived_rx, release_tx))
+    } else {
+        None
+    };
     let mut errors = Vec::new();
-    let mut report = |error| errors.push(error);
-    let continuing = runner.visit_mark(&offer, mark_end, &mut report).await;
-    let deadline_elapsed = matches!(interrupt, InterruptClaim::Deadline);
-    assert_eq!(continuing, deadline_elapsed);
+    {
+        let mut run = pin!(runner.run(|error| errors.push(error)));
+        tokio::select! {
+            () = clock.not_due_check_now(clock.wall_deadline(mark)) => {}
+            () = &mut run => panic!("handover stopped before the mark"),
+        }
+        clock.advance_to(mark).unwrap();
+        if let Some((arrived_rx, release_tx)) = stop_gate {
+            tokio::select! {
+                res = arrived_rx => res.unwrap(),
+                () = &mut run => panic!("handover stopped before reaching after_claim gate"),
+            }
+            stop.request();
+            let _ = release_tx.send(());
+        }
+        run.await;
+    }
 
     assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(clock.now() > mark_end, deadline_elapsed);
     // Minting, claiming and restoring all sampled the clock.
     assert_eq!(claim_clock.utc_reads.load(Ordering::Relaxed), 3);
     assert_eq!(offer.0.load(Ordering::Relaxed), 0);
@@ -334,10 +330,6 @@ struct ClaimFixture {
 }
 
 impl ClaimFixture {
-    #[expect(
-        clippy::unwrap_used,
-        reason = "Fixture identities and SQLite setup must succeed."
-    )]
     async fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let clock = Arc::new(
@@ -511,9 +503,9 @@ async fn higher_generation_wake_target_change_between_scan_and_claim_blocks_old_
     let stop = CustodyStop::new();
     let (arrived_tx, arrived_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-    let mut runner =
+    let runner =
         WakeHandoverRunner::new(Some(port), inbox.clone(), clock.clone(), stop.0.subscribe());
-    runner.before_claim = Some((arrived_tx, release_rx));
+    runner.faults.lock().unwrap().before_claim = Some((arrived_tx, release_rx));
     let runner_task = tokio::spawn(async move {
         runner
             .run(|error| panic!("unexpected wake runner error: {error:?}"))
@@ -570,48 +562,57 @@ async fn higher_generation_wake_target_change_between_scan_and_claim_blocks_old_
 }
 
 #[tokio::test]
-async fn rex_slow_consumer_is_outside_the_two_second_wake_share() {
+async fn rex_slow_consumer_does_not_delay_wake_handover_completion() {
     let fixture = ClaimFixture::new().await;
     let stop = CustodyStop::new();
     let clock = fixture.clock.clone();
-    let mut runner = WakeHandoverRunner::new(
-        None,
+    let (send, mut recv) = mpsc::unbounded_channel();
+    let (offered_tx, offered_rx) = tokio::sync::oneshot::channel();
+    let slow_clock = clock.clone();
+    let worker = tokio::spawn(async move {
+        let id = recv.recv().await.unwrap();
+        let _ = offered_tx.send(());
+        slow_clock.sleep_for(Duration::from_secs(10)).await;
+        id
+    });
+    let runner = WakeHandoverRunner::new(
+        Some(Arc::new(ObserveOffer(send))),
         fixture.inbox.clone(),
         clock.clone(),
         stop.0.subscribe(),
     );
-    let (send, mut recv) = mpsc::unbounded_channel();
-    let slow_clock = clock.clone();
-    let worker = tokio::spawn(async move {
-        let id = recv.recv().await.unwrap();
-        slow_clock.sleep_for(Duration::from_secs(10)).await;
-        id
+    let mark = next_mark_after(clock.now());
+    let runner_task = tokio::spawn(async move {
+        runner.run(|error| panic!("{error:?}")).await;
     });
-    let start = clock.monotonic_now();
-    let end = SyncTime::from_unix_millis(clock.now().unix_millis() + 2000);
-    assert!(
-        runner
-            .visit_mark(&ObserveOffer(send), end, &mut |error| panic!("{error:?}"))
+    clock.advance_to(mark).unwrap();
+    let at_mark = clock.monotonic_now();
+    offered_rx.await.unwrap();
+    loop {
+        let scan = fixture
+            .inbox
+            .lock()
             .await
-    );
-    assert_eq!(clock.monotonic_now(), start);
+            .store
+            .scan_wake_handoffs()
+            .await
+            .unwrap();
+        if scan.healthy.iter().any(|row| {
+            row.message_id == fixture.record.message_id && row.handoff == WakeHandoff::Waiting
+        }) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(clock.monotonic_now(), at_mark);
+    stop.request();
+    runner_task.await.unwrap();
     clock
-        .not_due_check_now(start.after(Duration::from_secs(10)))
+        .not_due_check_now(at_mark.after(Duration::from_secs(10)))
         .await;
-    let scan = fixture
-        .inbox
-        .lock()
-        .await
-        .store
-        .scan_wake_handoffs()
-        .await
-        .unwrap();
-    assert!(
-        scan.healthy
-            .iter()
-            .any(|row| row.message_id == fixture.record.message_id
-                && row.handoff == WakeHandoff::Waiting)
-    );
     clock.advance(Duration::from_secs(10)).unwrap();
     assert_eq!(worker.await.unwrap(), fixture.record.message_id);
 }
+
+#[path = "wake_handover_concurrency_test.rs"]
+mod concurrency_tests;
