@@ -407,7 +407,7 @@ async fn joined_bridge_auto_resumes_ninth_raise_and_owed_stop_without_manual_pum
 
     // 2. Fill ALL 8 slots of CentralCallHandle with 8 NON-approval `RegisterFleetSessionRpc`
     // calls submitted directly on the lane so freeing slots NEVER triggers approval
-    // `on_attempt_settled_callback`; waking custody proves `subscribe_capacity_freed()` alone.
+    // `on_attempt_settled_callback`; waking custody proves the bridge's FIFO place reservation alone.
     let work_link = central_calls
         .registered_work_link()
         .expect("registered work link");
@@ -485,7 +485,7 @@ async fn joined_bridge_auto_resumes_ninth_raise_and_owed_stop_without_manual_pum
     assert_eq!(
         custody.next_call_attempt(),
         attempt_while_full + 2,
-        "ApprovalLinkBridge::run_generation must wake solely from subscribe_capacity_freed() and resume BOTH owed Stop and blocked Raise with exact contiguous attempts"
+        "ApprovalLinkBridge::run_generation must wake solely from its FIFO place reservation and resume BOTH owed Stop and blocked Raise with exact contiguous attempts"
     );
 
     // Drop the remaining 6 non-approval slots so only the 2 automatically-published approval calls

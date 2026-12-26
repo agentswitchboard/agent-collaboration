@@ -172,24 +172,6 @@ impl ApprovalLinkBridge {
         state.callbacks.as_ref().and_then(Weak::upgrade)
     }
 
-    #[cfg(test)]
-    fn lookup_live_and_callbacks(
-        &self,
-        authority: &RunAuthority<WorkLinkEnrollment>,
-        call: &CallKey<u64>,
-    ) -> Option<()> {
-        let state = self.lock();
-        let live = state.current.as_ref()?;
-        if live.conn_id != call.link.connection
-            || live.work_link.enrollment() != &authority.enrollment
-            || live.router_run != authority.router_run
-        {
-            return None;
-        }
-        state.callbacks.as_ref()?;
-        Some(())
-    }
-
     /// Handles one inbound `MacCall::DeliverEnding` call from Central, deriving the exact
     /// custody `LinkAttempt` from `incoming.connection` (never substituting the cached `current`)
     /// and recording the claim in custody before sending `DeliverEndingReply::Received {}`.

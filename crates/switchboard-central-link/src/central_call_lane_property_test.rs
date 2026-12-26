@@ -70,45 +70,41 @@ struct ReachCounts {
     deadline_with_place: AtomicUsize,
     failed_write: AtomicUsize,
     link_ends: AtomicUsize,
+    request_retirement: AtomicUsize,
+    submit_if_place_free_full: AtomicUsize,
     reconnect: AtomicUsize,
     enrollment_ends: AtomicUsize,
 }
 
 impl ReachCounts {
     fn assert_all_reached(&self, seed: u64) {
+        let r = |c: &AtomicUsize| c.load(Ordering::Relaxed);
         let pairs = [
-            ("submit", self.submit.load(Ordering::Relaxed)),
-            ("reserve", self.reserve.load(Ordering::Relaxed)),
-            (
-                "use_reservation",
-                self.use_reservation.load(Ordering::Relaxed),
-            ),
-            (
-                "drop_held_reservation",
-                self.drop_held_reservation.load(Ordering::Relaxed),
-            ),
+            ("submit", r(&self.submit)),
+            ("reserve", r(&self.reserve)),
+            ("use_reservation", r(&self.use_reservation)),
+            ("drop_held_reservation", r(&self.drop_held_reservation)),
             (
                 "drop_waiting_reservation",
-                self.drop_waiting_reservation.load(Ordering::Relaxed),
+                r(&self.drop_waiting_reservation),
             ),
-            ("give_up", self.give_up.load(Ordering::Relaxed)),
-            ("answer", self.answer.load(Ordering::Relaxed)),
-            ("refuse", self.refuse.load(Ordering::Relaxed)),
+            ("give_up", r(&self.give_up)),
+            ("answer", r(&self.answer)),
+            ("refuse", r(&self.refuse)),
             (
                 "deadline_in_line_lane_full",
-                self.deadline_in_line_lane_full.load(Ordering::Relaxed),
+                r(&self.deadline_in_line_lane_full),
             ),
+            ("deadline_with_place", r(&self.deadline_with_place)),
+            ("failed_write", r(&self.failed_write)),
+            ("link_ends", r(&self.link_ends)),
+            ("request_retirement", r(&self.request_retirement)),
             (
-                "deadline_with_place",
-                self.deadline_with_place.load(Ordering::Relaxed),
+                "submit_if_place_free_full",
+                r(&self.submit_if_place_free_full),
             ),
-            ("failed_write", self.failed_write.load(Ordering::Relaxed)),
-            ("link_ends", self.link_ends.load(Ordering::Relaxed)),
-            ("reconnect", self.reconnect.load(Ordering::Relaxed)),
-            (
-                "enrollment_ends",
-                self.enrollment_ends.load(Ordering::Relaxed),
-            ),
+            ("reconnect", r(&self.reconnect)),
+            ("enrollment_ends", r(&self.enrollment_ends)),
         ];
         let summary = pairs
             .iter()
@@ -185,11 +181,15 @@ fn check_lane_invariants(
         );
     }
 
-    // Track FIFO order of newly granted places on each connection.
+    // Track FIFO order of newly granted places on each connection; a closing link grants none.
     for entry in &guard.entries {
         match entry {
             LaneEntry::Call(c) if c.phase != CallPhase::InLine => {
                 if fifo.already_granted_calls.insert(c.key.correlation.clone()) {
+                    assert!(
+                        !(close_requested && active_attempt == Some(&c.key.connection)),
+                        "closing link granted a place to call"
+                    );
                     let seq = fifo.seq_by_corr[&c.key.correlation];
                     let prev = last_seq_mut(&mut fifo.last_granted_seq, &c.key.connection);
                     assert!(
@@ -201,6 +201,10 @@ fn check_lane_invariants(
             }
             LaneEntry::Reservation(r) if matches!(r.state, ReservationState::Held) => {
                 if fifo.already_granted_res.insert(r.key.id) {
+                    assert!(
+                        !(close_requested && active_attempt == Some(&r.key.connection)),
+                        "closing link granted a place to reservation"
+                    );
                     let seq = fifo.seq_by_res[&r.key.id];
                     let prev = last_seq_mut(&mut fifo.last_granted_seq, &r.key.connection);
                     assert!(
@@ -217,6 +221,7 @@ fn check_lane_invariants(
 
 fn harvest_settled_calls(
     tracked: &mut [TrackedCall],
+    already_granted_calls: &BTreeSet<CorrelationId>,
     counts: &ReachCounts,
     expect_all_settled: bool,
 ) {
@@ -236,6 +241,11 @@ fn harvest_settled_calls(
                         item.seq
                     );
                     if matches!(reason, CallNotReached::LaneFull) {
+                        assert!(
+                            !already_granted_calls.contains(&item.correlation),
+                            "LaneFull settled a call seq={} that already held a place",
+                            item.seq
+                        );
                         counts
                             .deadline_in_line_lane_full
                             .fetch_add(1, Ordering::Relaxed);
@@ -291,7 +301,7 @@ fn generated_call_lane_histories_preserve_capacity_fifo_and_exact_settlement() {
         let ops: Vec<(u8, u8)> = (0..steps)
             .map(|_| {
                 (
-                    case.draw(gs::integers::<u8>().min_value(0).max_value(24)),
+                    case.draw(gs::integers::<u8>().min_value(0).max_value(26)),
                     case.draw(gs::integers::<u8>().min_value(0).max_value(15)),
                 )
             })
@@ -385,38 +395,21 @@ fn generated_call_lane_histories_preserve_capacity_fifo_and_exact_settlement() {
                 // 14..=15: Drop a waiting or held reservation
                 14..=15 => {
                     harvest_ready_reservations(&mut reservations);
-                    let prefer_waiting = op == 15;
-                    let dropped = if prefer_waiting {
-                        if let Some(pos) = reservations.iter().position(|r| r.pending.is_some()) {
-                            drop(reservations[pos].pending.take());
-                            counts_ref
-                                .drop_waiting_reservation
-                                .fetch_add(1, Ordering::Relaxed);
-                            true
-                        } else {
-                            false
-                        }
-                    } else if let Some(pos) = reservations.iter().position(|r| r.held.is_some()) {
-                        drop(reservations[pos].held.take());
-                        counts_ref
-                            .drop_held_reservation
-                            .fetch_add(1, Ordering::Relaxed);
-                        true
-                    } else {
-                        false
-                    };
-                    if !dropped {
-                        if let Some(pos) = reservations.iter().position(|r| r.pending.is_some()) {
-                            drop(reservations[pos].pending.take());
-                            counts_ref
-                                .drop_waiting_reservation
-                                .fetch_add(1, Ordering::Relaxed);
-                        } else if let Some(pos) = reservations.iter().position(|r| r.held.is_some())
-                        {
-                            drop(reservations[pos].held.take());
+                    for drop_waiting in [op == 15, op != 15] {
+                        if drop_waiting {
+                            if let Some(r) = reservations.iter_mut().find(|r| r.pending.is_some()) {
+                                drop(r.pending.take());
+                                counts_ref
+                                    .drop_waiting_reservation
+                                    .fetch_add(1, Ordering::Relaxed);
+                                break;
+                            }
+                        } else if let Some(r) = reservations.iter_mut().find(|r| r.held.is_some()) {
+                            drop(r.held.take());
                             counts_ref
                                 .drop_held_reservation
                                 .fetch_add(1, Ordering::Relaxed);
+                            break;
                         }
                     }
                 }
@@ -502,7 +495,7 @@ fn generated_call_lane_histories_preserve_capacity_fifo_and_exact_settlement() {
                     }
                 }
                 // 24: Enrollment ends or new binding
-                _ => {
+                24 => {
                     if !enrollment_ended {
                         if let Some(conn) = active_attempt.take() {
                             calls.retire(
@@ -529,10 +522,55 @@ fn generated_call_lane_histories_preserve_capacity_fifo_and_exact_settlement() {
                         counts_ref.reconnect.fetch_add(1, Ordering::Relaxed);
                     }
                 }
+                // 25: Mark open link as about to close (request_retirement)
+                25 => {
+                    if let Some(link) = &active_link
+                        && !close_requested
+                    {
+                        calls.request_retirement(link);
+                        close_requested = true;
+                        counts_ref
+                            .request_retirement
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                // 26: Approval non-queuing probe (submit_if_place_free)
+                _ => {
+                    if let Some(link) = &active_link {
+                        let seq = next_seq;
+                        next_seq += 1;
+                        let deadline = now.after(Duration::from_secs(5));
+                        match calls.submit_if_place_free(link, work_req(seq), deadline) {
+                            CentralCallSubmission::Accepted(receipt) => {
+                                let corr = receipt.key.correlation.clone();
+                                fifo.seq_by_corr.insert(corr.clone(), seq);
+                                tracked.push(TrackedCall {
+                                    seq,
+                                    correlation: corr,
+                                    receipt: Some(receipt),
+                                    was_on_wire: false,
+                                    settled_count: 0,
+                                });
+                            }
+                            CentralCallSubmission::NotReached(CallNotReached::LaneFull) => {
+                                counts_ref
+                                    .submit_if_place_free_full
+                                    .fetch_add(1, Ordering::Relaxed);
+                            }
+                            CentralCallSubmission::NotReached(_)
+                            | CentralCallSubmission::RefusedByLink(_) => {}
+                        }
+                    }
+                }
             }
 
             harvest_ready_reservations(&mut reservations);
-            harvest_settled_calls(&mut tracked, &counts_ref, false);
+            harvest_settled_calls(
+                &mut tracked,
+                &fifo.already_granted_calls,
+                &counts_ref,
+                false,
+            );
             check_lane_invariants(&calls, active_attempt.as_ref(), close_requested, &mut fifo);
         }
 
@@ -541,7 +579,7 @@ fn generated_call_lane_histories_preserve_capacity_fifo_and_exact_settlement() {
             calls.retire(&conn, CallEnding::Shutdown);
         }
         reservations.clear();
-        harvest_settled_calls(&mut tracked, &counts_ref, true);
+        harvest_settled_calls(&mut tracked, &fifo.already_granted_calls, &counts_ref, true);
         assert_eq!(calls.0.lock().held_place_count(), 0);
         assert!(calls.0.lock().entries.is_empty());
     })

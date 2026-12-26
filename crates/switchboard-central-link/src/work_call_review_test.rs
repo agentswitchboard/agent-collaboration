@@ -11,12 +11,15 @@ use router_clock::{ClockInstant, RuntimeClock};
 use serde_json::json;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::central_call_policy::CallPhase;
+
 use super::{
     CallSettlement, CentralCallSubmission, LeaseVersion, WorkSocket, WriteCheckpoint, elapsed_tick,
     end_call, end_call_for_session, poll_driver, read_frame, submit,
 };
 
 const CANCELLED_SESSION: &str = "019f0000-0000-7000-8000-000000000013";
+const NINTH_SESSION: &str = "019f0000-0000-7000-8000-000000000014";
 
 async fn send_frame(fixture: &mut WorkSocket, frame: LinkFrame) {
     let text = encode_text(&frame, FrameDirection::ToRouter).unwrap();
@@ -185,10 +188,17 @@ async fn dropping_a_caller_during_a_partial_write_releases_the_slot_at_dispositi
 
     drop(cancelled);
     // 9th call waits in line while the cancelled call is still flushing its frame.
-    let CentralCallSubmission::Accepted(ninth) = work.submit(end_call(), deadline) else {
+    let CentralCallSubmission::Accepted(ninth) =
+        work.submit(end_call_for_session(NINTH_SESSION), deadline)
+    else {
         panic!("the ninth call must wait in line while the active frame flushes");
     };
     assert_eq!(ninth.connection(), &connection);
+    assert_eq!(
+        work.call_phase_for_test(&ninth),
+        Some(CallPhase::InLine),
+        "ninth call must stay InLine until the cancelled write finishes"
+    );
     // The active frame is already flushing. Hold the next frame at readiness
     // so the ninth call gets the cancelled call's place only once the flush completes.
     fixture.gate.hold.set(WriteCheckpoint::Readiness).unwrap();
@@ -196,6 +206,25 @@ async fn dropping_a_caller_during_a_partial_write_releases_the_slot_at_dispositi
     assert!(poll_driver(&fixture.turns).await);
     assert!(fixture.gate.observed.load(Ordering::Relaxed));
     assert_eq!(next_work_frame(&mut fixture).1, CANCELLED_SESSION);
+    assert_eq!(
+        work.call_phase_for_test(&ninth),
+        Some(CallPhase::Queued),
+        "ninth call must move from InLine to Queued once the cancelled write finishes"
+    );
+    // Release the held writer and confirm all 7 waiting calls plus the ninth frame cross the wire.
+    fixture.gate.released.store(true, Ordering::Relaxed);
+    let mut saw_ninth = false;
+    for _ in 0..8 {
+        assert!(poll_driver(&fixture.turns).await);
+        if next_work_frame(&mut fixture).1 == NINTH_SESSION {
+            saw_ninth = true;
+        }
+    }
+    assert!(
+        saw_ninth,
+        "ninth call must cross the wire after taking the freed place"
+    );
+    assert!(fixture.peer.next().now_or_never().is_none());
     assert_eq!(fixture.clock.monotonic_now(), ClockInstant::ZERO);
     fixture.stop().await;
     drop((waiting, ninth));

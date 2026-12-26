@@ -1,7 +1,9 @@
 //! Registered in-memory calls for tests that drive the lane without a socket.
+use central_link_protocol::{CentralCallReply, TypedCallResult};
+
 use super::{
-    Arc, CentralCall, CentralCallHandle, CentralCallReply, ConnectionAttempt, RuntimeClock,
-    TypedCallResult, WireWriteFence, WorkLinkEnrollment,
+    Arc, CentralCall, CentralCallHandle, ConnectionAttempt, RuntimeClock, WireWriteFence,
+    WorkLinkEnrollment,
 };
 
 impl CentralCallHandle {

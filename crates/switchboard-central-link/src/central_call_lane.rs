@@ -8,8 +8,7 @@ use std::{
 
 use central_link_client::ConnectionAttempt;
 use central_link_protocol::{
-    CentralCall, CentralCallReply, CorrelationId, FreshCorrelationId, MacReplyExpectation,
-    MacWorkCall, TypedCallResult,
+    CentralCall, CorrelationId, FreshCorrelationId, MacReplyExpectation, MacWorkCall,
 };
 use router_clock::{ClockInstant, RuntimeClock};
 use state_machine_core::StateMachine;
@@ -402,6 +401,14 @@ impl Calls {
 }
 
 impl CentralCallHandle {
+    #[cfg(test)]
+    pub(crate) fn call_phase_for_test(&self, call: &AcceptedCentralCall) -> Option<CallPhase> {
+        self.0.lock().entries.iter().find_map(|entry| match entry {
+            LaneEntry::Call(c) if c.key == call.key => Some(c.phase),
+            LaneEntry::Call(_) | LaneEntry::Reservation(_) => None,
+        })
+    }
+
     #[cfg(feature = "test-support")]
     #[must_use]
     pub fn in_flight_count_for_test(&self) -> usize {

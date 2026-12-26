@@ -9,8 +9,7 @@ use std::{
 };
 
 use approval_request_protocol::{
-    ApprovalRequestId, CancelReason, ProviderHolder, ProviderStopCause, Raise, RaiseReply,
-    StopReceiptEnding, StopReply,
+    CancelReason, ProviderStopCause, Raise, RaiseReply, StopReceiptEnding, StopReply,
 };
 use central_link_protocol::{
     CentralCall, CentralCallReply, MacWorkRpc as _, session_lifecycle_rpc::RegisterFleetSessionRpc,
@@ -18,9 +17,7 @@ use central_link_protocol::{
 use router_clock::{ManualClock, RuntimeClock as _};
 use serde_json::json;
 use switchboard_approval_custody::{
-    ApprovalCustodyLinkCallbacks, ApprovalCustodyService, ApprovalLinkPort as _, CallAttempt,
-    CallKey, ClockApprovalIdMint, DialAttempt, LinkAttempt, LinkAttemptDisposition, LinkDispatch,
-    RunAuthority,
+    ApprovalCustodyLinkCallbacks, ApprovalCustodyService, ClockApprovalIdMint,
 };
 use switchboard_approval_ports::{
     ApprovalAsk, ApprovalCustodyPort as _, ApprovalScope, ApprovalTurnId, HarnessApprovalValues,
@@ -478,59 +475,6 @@ async fn reconnect_while_waiting_resets_reservation_cleanly_and_dispatches_on_ne
 }
 
 #[tokio::test]
-async fn generation_end_during_send_leaves_no_place_taken() {
-    let h = JoinedHarness::start().await.expect("harness");
-    let blockers = h.fill_eight(Duration::from_secs(60)).expect("fill eight");
-    let (wait_id, ask) = h.make_ask(6, "End generation race").expect("ask");
-    h.custody.admit_ask(ask);
-    yield_turns(32).await;
-
-    let authority = RunAuthority {
-        enrollment: h.enrollment.clone(),
-        router_run: h.router_run.clone(),
-    };
-    let stale_call = CallKey {
-        link: LinkAttempt {
-            connection: 1,
-            dial: DialAttempt::new(1),
-        },
-        attempt: CallAttempt::new(99),
-    };
-    let central_calls = h.central_calls.clone();
-    let bridge = h.bridge.clone();
-    let router_run = h.router_run.clone();
-    h.shutdown().await;
-
-    // A stale send_raise after generation end returns NotReached and takes no reservation.
-    let request_id: ApprovalRequestId = "019f0000-0000-7000-8000-00000000e998".parse().unwrap();
-    let session_id: CentralSessionId = "019f0000-0000-7000-8000-00000000e005".parse().unwrap();
-    let switchboard_approval_ports::ProviderAskOffer::ProviderApproval { offer, .. } =
-        sample_offer("Stale raise").unwrap()
-    else {
-        panic!("expected ProviderApproval offer");
-    };
-    let stale_raise = Raise::ProviderApproval {
-        request_id,
-        holder: ProviderHolder {
-            session_id,
-            router_run,
-        },
-        offer,
-    };
-    assert_eq!(
-        bridge.send_raise(wait_id, authority, stale_call, stale_raise),
-        LinkDispatch::Immediate(LinkAttemptDisposition::NotReached)
-    );
-
-    drop(blockers);
-    assert_eq!(
-        central_calls.in_flight_count_for_test(),
-        0,
-        "ending generation must drop held/waiting reservations and leak zero places"
-    );
-}
-
-#[tokio::test]
 async fn link_about_to_close_gives_no_place_to_waiting_approval_and_counts_no_try() {
     let h = JoinedHarness::start().await.expect("harness");
     let mut blockers = h.fill_eight(Duration::from_secs(60)).expect("fill eight");
@@ -597,3 +541,5 @@ async fn retry_timer_and_arrived_place_at_same_instant_prefers_arrived_place() {
 
 #[path = "lane_reservation_early_return_cases.rs"]
 mod early_return_cases;
+#[path = "lane_reservation_lifecycle_cases.rs"]
+mod lifecycle_cases;

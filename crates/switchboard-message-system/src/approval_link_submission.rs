@@ -34,6 +34,45 @@ fn refusal_disposition(reason: LinkCallRefusal) -> LinkAttemptDisposition {
 }
 
 impl ApprovalLinkBridge {
+    pub(super) fn try_submit_live_call(
+        &self,
+        authority: &RunAuthority<WorkLinkEnrollment>,
+        call: &CallKey<u64>,
+        build_request: impl FnOnce(ApprovalServiceTarget) -> MacWorkCall,
+    ) -> Option<(CentralCallSubmission, WeakCustodyCallbacks)> {
+        let mut state = self.lock();
+        let live = state.current.as_ref()?;
+        if live.conn_id != call.link.connection
+            || live.work_link.enrollment() != &authority.enrollment
+            || live.router_run != authority.router_run
+        {
+            return None;
+        }
+        let callbacks = state.callbacks.as_ref().cloned()?;
+        let work_link = live.work_link.clone();
+        let central_calls = live.central_calls.clone();
+        let target = ApprovalServiceTarget {
+            organization_id: work_link.enrollment().organization_id.clone(),
+        };
+        let work_call = build_request(target);
+        let deadline = self.clock.monotonic_now().after(APPROVAL_CALL_BUDGET);
+        let submission = if let Some(place) = state.held.take() {
+            central_calls.submit_with_place(place, &work_link, work_call, deadline)
+        } else {
+            central_calls.submit_if_place_free(&work_link, work_call, deadline)
+        };
+        if matches!(
+            submission,
+            CentralCallSubmission::NotReached(CallNotReached::LaneFull)
+        ) && matches!(state.waiting, WaitingPlaceSlot::Empty)
+            && let Ok(pending) = central_calls.reserve_place(&work_link)
+        {
+            state.waiting = WaitingPlaceSlot::Queued(pending);
+            self.retry_changed.notify_one();
+        }
+        Some((submission, callbacks))
+    }
+
     fn submit_approval_call(
         &self,
         waiting_request: WaitingRequestId,
@@ -42,42 +81,10 @@ impl ApprovalLinkBridge {
         build_request: impl FnOnce(ApprovalServiceTarget) -> MacWorkCall,
         decode: fn(MacWorkReply) -> Option<LinkCallAnswer>,
     ) -> LinkDispatch {
-        let (submission, callbacks) = {
-            let mut state = self.lock();
-            let Some(live) = state.current.as_ref() else {
-                return LinkDispatch::Immediate(LinkAttemptDisposition::NotReached);
-            };
-            if live.conn_id != call.link.connection
-                || live.work_link.enrollment() != &authority.enrollment
-                || live.router_run != authority.router_run
-            {
-                return LinkDispatch::Immediate(LinkAttemptDisposition::NotReached);
-            }
-            let Some(callbacks) = state.callbacks.as_ref().cloned() else {
-                return LinkDispatch::Immediate(LinkAttemptDisposition::NotReached);
-            };
-            let work_link = live.work_link.clone();
-            let central_calls = live.central_calls.clone();
-            let target = ApprovalServiceTarget {
-                organization_id: work_link.enrollment().organization_id.clone(),
-            };
-            let work_call = build_request(target);
-            let deadline = self.clock.monotonic_now().after(APPROVAL_CALL_BUDGET);
-            let submission = if let Some(place) = state.held.take() {
-                central_calls.submit_with_place(place, &work_link, work_call, deadline)
-            } else {
-                central_calls.submit_if_place_free(&work_link, work_call, deadline)
-            };
-            if matches!(
-                submission,
-                CentralCallSubmission::NotReached(CallNotReached::LaneFull)
-            ) && matches!(state.waiting, WaitingPlaceSlot::Empty)
-                && let Ok(pending) = central_calls.reserve_place(&work_link)
-            {
-                state.waiting = WaitingPlaceSlot::Queued(pending);
-                self.retry_changed.notify_one();
-            }
-            (submission, callbacks)
+        let Some((submission, callbacks)) =
+            self.try_submit_live_call(authority, &call, build_request)
+        else {
+            return LinkDispatch::Immediate(LinkAttemptDisposition::NotReached);
         };
         settle_submission(submission, callbacks, waiting_request, call, decode)
     }
