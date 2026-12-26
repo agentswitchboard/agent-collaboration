@@ -249,7 +249,7 @@ impl History {
             .rows()
             .await
             .iter()
-            .filter(|row| row.handoff == DirectHandoff::NotSeen)
+            .filter(|row| row.handoff == DirectHandoff::NotSeen { reason: None })
             .count();
         for name in SESSIONS {
             let target: SessionRef = session(name);

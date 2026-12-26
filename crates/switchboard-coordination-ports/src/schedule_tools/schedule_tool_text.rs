@@ -323,6 +323,7 @@ fn missed_text(reason: MissedReason) -> &'static str {
         MissedReason::MacOffline => "Mac offline",
         MissedReason::SessionBusy => "session busy",
         MissedReason::SessionBlocked => "session blocked",
+        MissedReason::SessionClosed => "session closed",
         MissedReason::SessionGone => "session gone",
         MissedReason::PreviousRunStillRunning => "the previous run was still running",
         MissedReason::RetryWindowExpired => "taken up after its 15-minute retry window",
@@ -389,6 +390,9 @@ impl std::fmt::Display for ScheduleToolRefusal {
             Self::Caller(reason) => match reason {
                 MessageCallerRefusal::CallerRequired => {
                     "Report your current session id: set SWITCHBOARD_SESSION_ID and verify with `agent-collaboration whoami`."
+                }
+                MessageCallerRefusal::SessionClosed => {
+                    "Calling session closed. Use an open session for this operation."
                 }
                 MessageCallerRefusal::UnknownSession => {
                     return write!(

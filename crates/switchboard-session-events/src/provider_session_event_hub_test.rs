@@ -96,31 +96,66 @@ async fn router_placement_retries_at_the_cap_until_its_history_is_gone() {
 
 // Rejects a reset that omits the old subscriber's gap or carries an old frontier into a new epoch.
 #[tokio::test]
-async fn closed_and_unloaded_sessions_admit_fresh_history_replay() {
-    // Arrange: both states are inactive and retain the provider identity for loading.
+async fn only_an_unloaded_open_session_admits_fresh_history_replay() {
     for state in [
         session_event_model::SessionState::Closed,
+        session_event_model::SessionState::Archived,
         session_event_model::SessionState::Unloaded,
     ] {
         let hub = ProviderSessionEventHub::new(
             Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
             Arc::new(crate::registration_scope_test::StubRegistrationScopeLookup),
         );
-        let session: SessionRef = serde_json::from_value(serde_json::json!({"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"cursor-local"},"sessionId":"restorable"})).expect("session");
+        let session: SessionRef = serde_json::from_value(serde_json::json!({"endpoint":{"serviceId":"019abcde-f001-7a23-8b45-6789abcdef24","endpointId":"cursor-local"},"sessionId":"restorable"})).expect("session");
+        let target = serde_json::from_value(serde_json::to_value(&session).unwrap()).unwrap();
         hub.publish(
             session.clone(),
             SessionEvent::StateChanged {
-                state: state.clone(),
+                state: session_event_model::SessionState::Running,
             },
         )
         .await
-        .expect("inactive state");
+        .unwrap();
+        hub.publish_skill_view(
+            session.clone(),
+            session_event_model::SkillView::Available {
+                skills: vec![],
+                errors: vec![],
+            },
+        )
+        .await
+        .unwrap();
+        hub.publish_saved_state(&target, state.clone())
+            .await
+            .unwrap();
+        let history = hub.loaded_history(&session).await.unwrap();
+        {
+            let projected = history.lock().await;
+            assert!(!projected.turn_running);
+            assert_eq!(
+                *projected.skill_view.borrow(),
+                session_event_model::SkillView::Unknown
+            );
+        }
+        if state != session_event_model::SessionState::Unloaded {
+            assert!(matches!(
+                hub.begin_history_replay(session.clone()).await,
+                Err(collaboration_contracts::SessionEventHubError::Unavailable)
+            ));
+            assert_eq!(hub.live_state(&session).await, Some(state.clone()));
+            if state == session_event_model::SessionState::Archived {
+                continue;
+            }
+            hub.publish_saved_state(&target, session_event_model::SessionState::Unloaded)
+                .await
+                .unwrap();
+        }
         let mut before = hub.attach_loaded_live(&session).await.expect("attach");
         // Act: the hub itself owns replay admission and epoch reset.
         let epoch = hub
             .begin_history_replay(session.clone())
             .await
-            .expect("inactive Session must admit replay");
+            .expect("open, unloaded session admits replay");
         // Assert: existing reset semantics remain; old subscribers must resynchronize.
         assert!(epoch > before.epoch);
         assert!(
@@ -201,31 +236,8 @@ fn started_item(item_id: &str) -> SessionEvent {
 
 #[tokio::test]
 async fn rejected_active_history_replay_preserves_current_skill_view_and_subscription() {
-    use session_event_model::{
-        ApprovalChoice, ApprovalEffect, ApprovalRequest, ApprovalScope, OfferedOption,
-        OfferedOptionId, OfferedOptions, OptionsOrigin, PendingInteraction, PendingInteractions,
-        SessionState,
-    };
-    let request = ApprovalRequest {
-        request_id: "pending".into(),
-        title: "pending approval".into(),
-        description: None,
-        subject: None,
-        options_origin: OptionsOrigin::AgentOffered,
-        options: OfferedOptions::new(vec![OfferedOption {
-            option_id: OfferedOptionId::new("allow").expect("option"),
-            label: "Allow".into(),
-            choice: ApprovalChoice::new(ApprovalEffect::Allow, ApprovalScope::Once),
-        }])
-        .expect("options"),
-    };
-    let pending = PendingInteractions::new(vec![PendingInteraction::Approval {
-        approver: message_board::Identity::Human {
-            human_id: message_board::HumanId::try_from("approver".to_owned()).expect("human"),
-        },
-        request: Box::new(request),
-    }])
-    .expect("pending");
+    use session_event_model::SessionState;
+    let pending = pending_approval();
     for state in [
         SessionState::Idle,
         SessionState::Running,
@@ -354,4 +366,85 @@ async fn locked_attach_on_one_session_does_not_stall_another_publish() {
         delivered.expect("the second session's subscriber received the item while A was held"),
         expected
     );
+}
+
+fn pending_approval() -> session_event_model::PendingInteractions {
+    use session_event_model::{
+        ApprovalChoice, ApprovalEffect, ApprovalRequest, ApprovalScope, OfferedOption,
+        OfferedOptionId, OfferedOptions, OptionsOrigin, PendingInteraction, PendingInteractions,
+    };
+    let request = ApprovalRequest {
+        request_id: "pending".into(),
+        title: "pending approval".into(),
+        description: None,
+        subject: None,
+        options_origin: OptionsOrigin::AgentOffered,
+        options: OfferedOptions::new(vec![OfferedOption {
+            option_id: OfferedOptionId::new("allow").expect("option"),
+            label: "Allow".into(),
+            choice: ApprovalChoice::new(ApprovalEffect::Allow, ApprovalScope::Once),
+        }])
+        .expect("options"),
+    };
+    PendingInteractions::new(vec![PendingInteraction::Approval {
+        approver: message_board::Identity::Human {
+            human_id: message_board::HumanId::try_from("approver".to_owned()).expect("human"),
+        },
+        request: Box::new(request),
+    }])
+    .expect("pending")
+}
+
+#[tokio::test]
+async fn saved_close_from_authentication_required_publishes_closed() {
+    assert_closed_from(session_event_model::SessionState::AuthenticationRequired).await;
+}
+
+#[tokio::test]
+async fn saved_close_from_requires_action_clears_pending_and_publishes_closed() {
+    assert_closed_from(session_event_model::SessionState::RequiresAction {
+        pending: pending_approval(),
+    })
+    .await;
+}
+
+async fn assert_closed_from(initial: session_event_model::SessionState) {
+    use session_event_model::SessionState;
+
+    let hub = ProviderSessionEventHub::new(
+        Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        Arc::new(crate::registration_scope_test::StubRegistrationScopeLookup),
+    );
+    let session: SessionRef = serde_json::from_value(serde_json::json!({
+        "endpoint":{"serviceId":uuid::Uuid::now_v7(),"endpointId":"claude-local"},
+        "sessionId":uuid::Uuid::now_v7()
+    }))
+    .unwrap();
+    let target = serde_json::from_value(serde_json::to_value(&session).unwrap()).unwrap();
+    hub.publish(
+        session.clone(),
+        SessionEvent::StateChanged {
+            state: initial.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(hub.live_state(&session).await, Some(initial));
+    let mut live = hub.attach_loaded_live(&session).await.unwrap();
+
+    hub.publish_saved_state(&target, SessionState::Closed)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        live.receiver.try_recv().unwrap().event,
+        SessionEvent::StateChanged {
+            state: SessionState::Closed
+        }
+    );
+    assert_eq!(hub.live_state(&session).await, Some(SessionState::Closed));
+    let history = hub.loaded_history(&session).await.unwrap();
+    let history = history.lock().await;
+    assert!(history.pending.is_empty());
+    assert!(!history.turn_running);
 }

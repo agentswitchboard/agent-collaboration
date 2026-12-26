@@ -261,6 +261,7 @@ impl NextActionMismatch {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ScheduleErrorCode {
+    RecipientSessionClosed,
     InvalidField,
     /// Off the 5-minute grid, past, or an invalid cron or timezone; never rounded.
     InvalidTiming,

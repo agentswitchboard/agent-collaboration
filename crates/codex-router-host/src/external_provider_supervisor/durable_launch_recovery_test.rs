@@ -67,6 +67,7 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
     before_restart
         .record_provider_launch(
             &ProviderSessionRecord {
+                desired_state: Default::default(),
                 antigravity_account_id: None,
                 target: target.clone(),
                 working_directory: fixture_root
@@ -219,15 +220,9 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
         }
         changed.changed().await.unwrap();
     }
-    assert!(
-        host.store
-            .lock()
-            .await
-            .session_record(&target)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let archived = host.store.lock().await.session_record(&target).await.unwrap()
+        .expect("a permanent ending preserves readable history");
+    assert_eq!(archived.desired_state, switchboard_session_store_contracts::SessionDesiredState::Archived);
     host.supervisor.shutdown().await.unwrap();
     assert_eq!(mac.system.close().await, CloseReport::Closed);
     central.close().await.unwrap();

@@ -475,6 +475,7 @@ fn v2_case4_unknown_session_requests_refused_and_store_unchanged() {
         "unknown_prompt_refused",
         "unknown_load_refused",
         "unknown_close_refused",
+        "unknown_reopen_refused",
         "unknown_settings_set_refused",
     ]);
     hegel::Hegel::new(|case| {
@@ -660,7 +661,7 @@ async fn read_lookup_rows(sqlite: &mut SqliteConnection) -> LookupRows {
          working_directory, requested_policy_json, created_by_json, approver_json, updated_at_ms,
          requested_mode, work_roots_json, scratch_folder, antigravity_account_id,
          registration_phase, registration_attachment_json, registration_launch_json,
-         central_session_id, central_settlement_json)
+         central_session_id, central_settlement_json, desired_state, closed_at_ms)
          FROM provider_session_records",
     )
     .fetch_all(sqlite)

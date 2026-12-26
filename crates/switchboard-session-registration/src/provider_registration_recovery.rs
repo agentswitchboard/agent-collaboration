@@ -43,6 +43,40 @@ impl ProviderSessionRegistration {
     where
         Close: Future<Output = ()> + Send,
     {
+        let retire = std::sync::Arc::new(close_local);
+        let close = retire.clone();
+        self.start_reconciliation_with_closes(
+            status,
+            stopped,
+            tasks,
+            warn_retry_failure,
+            move |target| retire(target),
+            move |target| close(target),
+            |_| std::future::ready(()),
+        )
+        .await
+    }
+
+    /// Permanent settlement retires bearer custody. Reversible close stops only the live run.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The registration watcher has distinct terminal, reversible close and reopen callbacks."
+    )]
+    pub async fn start_reconciliation_with_closes<Retire, Close, Reopen>(
+        &self,
+        status: watch::Receiver<MessageSystemObservation>,
+        stopped: CancellationToken,
+        tasks: &tokio_util::task::TaskTracker,
+        warn_retry_failure: fn(RegistrationFailure),
+        close_local: impl Fn(SessionRef) -> Retire + Send + Sync + 'static,
+        close_reversible: impl Fn(SessionRef) -> Close + Send + Sync + 'static,
+        reopen: impl Fn(SessionRef) -> Reopen + Send + Sync + 'static,
+    ) -> Result<(), RegistrationFailure>
+    where
+        Retire: Future<Output = ()> + Send,
+        Close: Future<Output = ()> + Send,
+        Reopen: Future<Output = ()> + Send,
+    {
         // The install itself wakes readers. Capture any link change they could miss.
         let link_watcher = self.calls.subscribe_registered_link();
         let scope_notifier = self.install_read_scope().await;
@@ -62,7 +96,7 @@ impl ProviderSessionRegistration {
             tokio::select! {
                 () = stopped.cancelled() => {},
                 () = registrar.watch_registrations(
-                    snapshot, first_sweep, status, stopped.clone(), warn_retry_failure, close_local,
+                    snapshot, first_sweep, status, stopped.clone(), warn_retry_failure, (close_local, close_reversible, reopen),
                 ) => {},
             }
         });
@@ -83,15 +117,25 @@ impl ProviderSessionRegistration {
             .collect())
     }
 
-    async fn watch_registrations<Close: Future<Output = ()>>(
+    async fn watch_registrations<
+        Retire: Future<Output = ()>,
+        Close: Future<Output = ()>,
+        Reopen: Future<Output = ()>,
+    >(
         &self,
         mut snapshot: StartupSnapshotState,
         mut next_sweep: router_clock::ClockInstant,
         mut status: watch::Receiver<MessageSystemObservation>,
         stopped: CancellationToken,
         warn_retry_failure: fn(RegistrationFailure),
-        close_local: impl Fn(SessionRef) -> Close,
+        callbacks: (
+            impl Fn(SessionRef) -> Retire,
+            impl Fn(SessionRef) -> Close,
+            impl Fn(SessionRef) -> Reopen,
+        ),
     ) {
+        let (close_local, close_reversible, reopen) = callbacks;
+        let mut registered_changes = self.calls.subscribe_registered_link();
         let mut last_link = None;
         loop {
             if stopped.is_cancelled() {
@@ -109,7 +153,22 @@ impl ProviderSessionRegistration {
                     *startup_rows = self
                         .recover_startup_rows(&link, std::mem::take(startup_rows), &close_local)
                         .await;
-                    self.catch_up_endings(&link, &close_local).await;
+                    let pending = if last_link.as_ref() != Some(&link) {
+                        match self
+                            .catch_up_closed_sessions(&link, &close_reversible)
+                            .await
+                        {
+                            Ok(pending) => Some(pending),
+                            Err(error) => {
+                                tracing::warn!(%error, "closed session recovery incomplete; keeping local closures");
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    self.catch_up_endings(&link, &close_local, pending, &reopen)
+                        .await;
                     last_link = Some(link);
                 } else if observation.status == MessageSystemStatus::EnrollmentEnded {
                     let ending = self
@@ -123,10 +182,25 @@ impl ProviderSessionRegistration {
 
                 next_sweep = self.clock.monotonic_now().after(RECONCILE_INTERVAL);
             }
+            // Metadata polls also republish the work context. Only a new registered
+            // connection should bring recovery forward, even on the same enrollment.
+            let new_registration = async {
+                loop {
+                    let change = registered_changes.changed().await;
+                    if change.is_err()
+                        || self
+                            .registered_link()
+                            .is_ok_and(|link| last_link.as_ref() != Some(&link))
+                    {
+                        break change;
+                    }
+                }
+            };
             tokio::select! {
                 biased;
                 () = stopped.cancelled() => break,
                 changed = status.changed() => if changed.is_err() { break },
+                changed = new_registration, if matches!(snapshot, StartupSnapshotState::Loaded(_)) => if changed.is_err() { break },
                 () = self.clock.sleep_until(next_sweep) => {},
             }
             if matches!(snapshot, StartupSnapshotState::Pending) {
@@ -407,10 +481,15 @@ impl ProviderSessionRegistration {
         })
     }
 
-    async fn catch_up_endings<Close: Future<Output = ()>>(
+    pub(super) async fn catch_up_endings<
+        Close: Future<Output = ()>,
+        Reopen: Future<Output = ()>,
+    >(
         &self,
         link: &RegisteredWorkLink,
         close_local: &impl Fn(SessionRef) -> Close,
+        mut pending: Option<crate::session_control_lanes::PendingReopens>,
+        reopen: &impl Fn(SessionRef) -> Reopen,
     ) {
         let Ok(rows) = self
             .store
@@ -432,7 +511,7 @@ impl ProviderSessionRegistration {
                 candidates.insert(binding.central_session_id, (target, attachment));
             }
         }
-        if candidates.is_empty() {
+        if candidates.is_empty() && pending.as_ref().is_none_or(|walk| walk.targets.is_empty()) {
             return;
         }
         let Ok(since) = "1970-01-01T00:00:00.000Z".to_owned().try_into() else {
@@ -458,6 +537,20 @@ impl ProviderSessionRegistration {
                 return;
             };
             for session in page.sessions {
+                if let Some(walk) = &mut pending
+                    && let Some(target) = walk.targets.remove(&session.central_session_id)
+                    && !candidates.contains_key(&session.central_session_id)
+                {
+                    if let Err(error) = self
+                        .apply_interactive_ending(link, walk, &target, session)
+                        .await
+                    {
+                        tracing::warn!(%error, "interactive session ending recovery incomplete");
+                        return;
+                    }
+                    close_local(target).await;
+                    continue;
+                }
                 if let Some((target, attachment)) = candidates.get(&session.central_session_id)
                     && session.agent_session_id.as_str() == String::from(target.session_id.clone())
                 {
@@ -468,6 +561,9 @@ impl ProviderSessionRegistration {
                         central_session_id: session.central_session_id.clone(),
                         settlement,
                     };
+                    // Reopen must see either the registered credential or the
+                    // saved ending, never the gap between the two store writes.
+                    let lease = self.session_controls.explicit(target).await;
                     self.delete_credential_for(target, Some(&session.central_session_id))
                         .await;
                     let settled = self
@@ -476,6 +572,7 @@ impl ProviderSessionRegistration {
                         .await
                         .settle_provider_registration(target, attachment, &ending, self.now_ms())
                         .await;
+                    drop(lease);
                     if matches!(settled, Ok(true)) {
                         self.forget_registration(target);
                         close_local(target.clone()).await;
@@ -484,9 +581,15 @@ impl ProviderSessionRegistration {
                 }
             }
             let Some(next) = page.next else {
+                if let Some(pending) = pending
+                    && let Err(error) = self.apply_confirmed_reopens(link, pending, reopen).await
+                {
+                    tracing::warn!(%error,"reopened session recovery incomplete");
+                }
                 return;
             };
-            if candidates.is_empty()
+            if (candidates.is_empty()
+                && pending.as_ref().is_none_or(|walk| walk.targets.is_empty()))
                 || next.since < request.since
                 || (next.since == request.since
                     && request

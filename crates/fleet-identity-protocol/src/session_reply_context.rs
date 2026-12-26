@@ -10,6 +10,8 @@ use workspace_ids::{CentralSessionId, SessionId, SessionRef};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SessionReplyMismatch {
+    #[error("session control reply names a different session")]
+    ControlOtherSession,
     #[error("the eligibility reply does not match this start")]
     StartBinding,
     #[error("the session reply names a different agent session than the request")]

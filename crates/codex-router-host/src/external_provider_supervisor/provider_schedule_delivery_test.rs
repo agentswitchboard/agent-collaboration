@@ -53,6 +53,7 @@ async fn stored_session(
         .unwrap();
     store
         .record_session(&ProviderSessionRecord {
+            desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
             working_directory: root.path().display().to_string().try_into().unwrap(),
@@ -215,6 +216,90 @@ async fn an_unloaded_record_is_loaded_before_the_frozen_prompt_and_reports_its_c
     );
     assert_eq!(
         *outcomes.outcomes.lock().unwrap(),
+        [
+            ScheduleRunOutcome::TurnAccepted {
+                accepted_at: clock.utc_now()
+            },
+            ScheduleRunOutcome::TurnFinished {},
+        ]
+    );
+    supervisor.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pre_armed_schedule_refuses_a_durable_close_and_runs_after_reopen() {
+    let (_root, clock, target, supervisor, hub, store) = stored_session("after reopen").await;
+    let executor = schedule_execution_port(
+        Some(managed_schedule_runner(
+            supervisor.clone(),
+            Arc::new(NoLivePeer),
+            hub,
+            store.clone(),
+        )),
+        UnexpectedFallback,
+    );
+    let now_ms = clock.utc_now().timestamp_millis();
+    assert!(
+        store
+            .lock()
+            .await
+            .set_session_desired_state(
+                &target,
+                SessionDesiredState::Closed {
+                    closed_at_ms: now_ms
+                },
+                now_ms
+            )
+            .await
+            .unwrap()
+    );
+    let blocked = RecordedOutcomes::default();
+    executor
+        .execute(
+            start(
+                clock.utc_now(),
+                "019f0000-0000-7000-8000-000000000621",
+                "stored-schedule-session",
+                "must never reach the harness",
+            ),
+            &blocked,
+        )
+        .await;
+    assert!(!blocked.submission_started());
+    assert_eq!(
+        *blocked.outcomes.lock().unwrap(),
+        [ScheduleRunOutcome::StartFailed {
+            reason: Reason::SessionBlocked
+        }]
+    );
+    assert_eq!(
+        supervisor.owner_session_activity(&target),
+        crate::ProviderSessionActivity::NotLoaded
+    );
+
+    assert!(
+        store
+            .lock()
+            .await
+            .set_session_desired_state(&target, SessionDesiredState::Open, now_ms)
+            .await
+            .unwrap()
+    );
+    let accepted = RecordedOutcomes::default();
+    executor
+        .execute(
+            start(
+                clock.utc_now(),
+                "019f0000-0000-7000-8000-000000000622",
+                "stored-schedule-session",
+                "after reopen",
+            ),
+            &accepted,
+        )
+        .await;
+    assert!(accepted.submission_started());
+    assert_eq!(
+        *accepted.outcomes.lock().unwrap(),
         [
             ScheduleRunOutcome::TurnAccepted {
                 accepted_at: clock.utc_now()
@@ -481,6 +566,13 @@ enum Ownership {
 struct CandidateStore(Ownership);
 
 impl ScheduledSessionBackend for CandidateStore {
+    fn saved_state<'call>(
+        &'call self,
+        _: &'call str,
+    ) -> BoxFuture<'call, Result<Option<SessionDesiredState>, ScheduledSessionReadFailed>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
     fn candidates(&self, id: &SessionId) -> Vec<SessionRef> {
         let candidate = |name: &str| {
             let mut endpoint = ExternalProviderSupervisor::schedule_fixture_binding().endpoint;

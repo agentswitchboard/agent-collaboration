@@ -71,7 +71,7 @@ impl ReleaseFence {
             .ok_or(Revoked)?;
         let head = session
             .writer
-            .head(&session.entry.log_key)
+            .release_check_head(&session.entry.log_key)
             .await
             .map_err(|_| Revoked)?
             .ok_or(Revoked)?;

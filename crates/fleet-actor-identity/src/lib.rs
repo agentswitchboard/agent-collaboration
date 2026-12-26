@@ -6,6 +6,8 @@ mod authenticated_session;
 mod central_create_grant;
 mod pending_create_grants;
 mod person_actor_repository;
+mod session_close_authority;
+pub use session_close_authority::SessionCloseAuthority;
 mod session_edges;
 mod session_list;
 mod session_machine;

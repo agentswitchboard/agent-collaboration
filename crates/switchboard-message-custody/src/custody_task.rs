@@ -75,12 +75,16 @@ pub fn custody_task(
         .notice_port
         .is_some()
         .then(SharedOutcomeDigest::default);
+    #[cfg(feature = "test-support")]
+    let mut custody = custody;
+    #[cfg(feature = "test-support")]
+    let handover_waiting_for_mark = custody.handover_waiting_for_mark.take();
     let handover = custody
         .notice_port
         .clone()
         .zip(outcomes.clone())
         .map(|(port, outcomes)| {
-            crate::handover_task::HandoverRunner::new(
+            let runner = crate::handover_task::HandoverRunner::new(
                 port,
                 custody.inbox.clone(),
                 custody.clock.clone(),
@@ -88,7 +92,10 @@ pub fn custody_task(
                 worker_stopped.clone(),
                 outcomes,
             )
-            .with_message_waits(custody.message_waits.clone())
+            .with_message_waits(custody.message_waits.clone());
+            #[cfg(feature = "test-support")]
+            let runner = runner.with_mark_observer(handover_waiting_for_mark);
+            runner
         });
     let sink: Arc<dyn CustodyEventSink> = match outcomes {
         Some(outcomes) => Arc::new(RecordWriteOutcomes { outcomes, sink }),
@@ -499,6 +506,15 @@ async fn handle_tool(
         }
         CustodyCommand::Waiting { session, reply } => {
             let _ = reply.send(custody.waiting_for_session(&session).await);
+        }
+        CustodyCommand::StopWaitingNotices { target, reply } => {
+            let result = custody
+                .inbox
+                .lock()
+                .await
+                .stop_waiting_notices_for_closed_session(&target)
+                .await;
+            let _ = reply.send(result.map_err(CustodyLinkError::from));
         }
         CustodyCommand::ReadInbox {
             session,

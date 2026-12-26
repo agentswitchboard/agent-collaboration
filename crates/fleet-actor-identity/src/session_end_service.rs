@@ -82,7 +82,8 @@ where
                     .await?;
                 let enrollment_end = self.enrollment_end_of(&prior).await?;
                 let allowed = match prior.read_at(enrollment_end) {
-                    SessionState::Active(ref session) => {
+                    SessionState::Active(ref session)
+                    | SessionState::Closed { ref session, .. } => {
                         session.attachment.machine_id == caller.machine_id
                             && session.attachment.enrollment_id == caller.enrollment_id
                             && session.attachment.generation == attachment_generation
@@ -124,7 +125,9 @@ where
                             && session.attachment.enrollment_id == session.launch.enrollment_id
                             && session.attachment.agent_session_id == agent_session_id
                     }
-                    SessionState::Missing | SessionState::Detached { .. } => false,
+                    SessionState::Closed { .. }
+                    | SessionState::Missing
+                    | SessionState::Detached { .. } => false,
                 };
                 if !allowed {
                     return no_such_session();
@@ -133,7 +136,9 @@ where
             }
         };
         let newly_ending = match prior.read_at(enrollment_end) {
-            SessionState::Active(session) => Some(session.launch.session_id),
+            SessionState::Active(session) | SessionState::Closed { session, .. } => {
+                Some(session.launch.session_id)
+            }
             SessionState::Missing | SessionState::Detached { .. } | SessionState::Ended { .. } => {
                 None
             }

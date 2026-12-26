@@ -627,3 +627,64 @@ fn an_admitted_credential_counts_once_and_only_fills_a_gap(case: hegel::TestCase
     };
     assert_eq!(answer, expected, "{sighted:?} {admitted:?}");
 }
+
+struct NativeLookup(Arc<tokio::sync::Notify>);
+
+impl SessionInventory for NativeLookup {
+    fn lookup_session<'a>(&'a self, _: &'a SessionId) -> super::InventoryRead<'a> {
+        Box::pin(async {
+            self.0.notify_one();
+            SessionInventoryAnswer::Complete(1)
+        })
+    }
+}
+
+struct ClosedInventory(Arc<tokio::sync::Notify>);
+
+impl SessionInventory for ClosedInventory {
+    fn lookup_session<'a>(&'a self, _: &'a SessionId) -> super::InventoryRead<'a> {
+        Box::pin(ready(SessionInventoryAnswer::Complete(1)))
+    }
+
+    fn saved_delivery<'a>(
+        &'a self,
+        _: &'a SessionId,
+        _: super::DeliveryKind,
+    ) -> super::SavedDeliveryRead<'a> {
+        // Model the provider store held until the native list request starts.
+        Box::pin(async {
+            self.0.notified().await;
+            super::SavedDelivery::Closed
+        })
+    }
+}
+
+#[test]
+fn saved_close_beats_interactive_credentials_and_native_sightings() {
+    for managed_closed in [false, true] {
+        let native_started = Arc::new(tokio::sync::Notify::new());
+        let closed: Arc<dyn SessionInventory> = Arc::new(ClosedInventory(native_started.clone()));
+        let open: Arc<dyn SessionInventory> = Arc::new(FixedObservation(1));
+        let (managed_providers, admitted) = if managed_closed {
+            (closed, open)
+        } else {
+            (open, closed)
+        };
+        let directory = CombinedRecipientSessionDirectory::new(RecipientSessionSources {
+            codex: Arc::new(NativeLookup(native_started)),
+            managed_providers,
+            claude_terminal: Arc::new(FixedObservation(1)),
+            antigravity_cli: Arc::new(FixedObservation(1)),
+        })
+        .with_admitted_interactive_sessions(admitted);
+        let target = "closed".parse().unwrap();
+        let mut lookup = directory.query_recipient_session(&target);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(lookup.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(
+            lookup.as_mut().poll(&mut cx),
+            Poll::Ready(RecipientSessionAnswer::SessionClosed),
+            "the native lookup must run while the saved answer is pending",
+        );
+    }
+}

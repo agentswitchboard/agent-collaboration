@@ -97,6 +97,7 @@ pub fn hub_session_for_log_key(key: &SessionLogKey) -> Option<message_board::Ses
 pub(super) struct OrderedTurn {
     previous: Option<oneshot::Receiver<()>>,
     done: oneshot::Sender<()>,
+    pending_settlement: Option<tokio_util::task::task_tracker::TaskTrackerToken>,
 }
 
 impl OrderedTurn {
@@ -106,7 +107,11 @@ impl OrderedTurn {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .replace(next);
-        Self { previous, done }
+        Self {
+            previous,
+            done,
+            pending_settlement: None,
+        }
     }
 
     pub(super) async fn wait(&mut self) {
@@ -219,7 +224,10 @@ impl DurablePublisher {
         facts: Vec<HubPublicationFact>,
         observed_at_seconds: i64,
     ) -> impl Future<Output = DurablePublicationOutcome> + Send + 'static + use<> {
-        let turn = OrderedTurn::take(&self.previous_offer);
+        // The queue owns the offer even if its caller goes away. Reserve
+        // before the owner can answer Close and hold until inbox handoff.
+        let mut turn = OrderedTurn::take(&self.previous_offer);
+        turn.pending_settlement = self.inbox.track_settlement(&facts);
         let context = self.context();
         let registration = Arc::clone(&self.registration);
         // Only a publisher with the log stages, and only a batch with something to stage or

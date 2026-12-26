@@ -37,8 +37,8 @@ pub use inbox_store::{
     DirectHandoff, DirectHandoffChange, DirectHandoffRow, HandoffCommit, HandoffReceiptRejection,
     HandoffReceiptState, InboxDecision, InboxOfferExpiry, InboxReceipt, InboxReceiptRow,
     InboxRefusalReason, InboxStore, InboxStoreError, InvalidNoticeAttemptId,
-    MAX_INBOX_DELIVERY_WINDOW_MS, NoticeAttemptId, NoticeRefusalReason, RecordDelivery,
-    WakeHandoff, WakeHandoffRow,
+    MAX_INBOX_DELIVERY_WINDOW_MS, NotSeenReason, NoticeAttemptId, NoticeRefusalReason,
+    RecordDelivery, WakeHandoff, WakeHandoffRow,
 };
 pub use machine_local_store::{MACHINE_LOCAL_DATABASE, MachineLocalStore, MachineLocalStoreError};
 pub use outbox_queued_write::OutboxQueuedWrite;

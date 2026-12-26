@@ -8,15 +8,12 @@
 //! it merges with a notice that arrived meanwhile into the next batch, taken ids first. A run
 //! closed under its drain settles it `Terminal`, and nothing more is prompted.
 
-use collaboration_contracts::ProviderConversationBackend as _;
-use collaboration_protocol::{
-    ConversationCloseRequest, ConversationOperationWaitRequest, OperationId, PositiveSeconds,
-    ProviderIdentity, SessionId, SessionRef,
-};
 use provider_session_machines::approval_notice_queue::DrainSettlement;
 
 use super::fixture::TwoMacRemoteCreateStack;
-use super::parent_approval_support::{ChildHolder, notices_answered, parent_proof};
+use super::parent_approval_support::{
+    ChildHolder, close_parent_session, notices_answered, parent_proof,
+};
 
 const PARENT_OPERATION: &str = "019a0000-0000-7000-8000-00000000d171";
 const CLOSE_OPERATION: &str = "019a0000-0000-7000-8000-00000000d172";
@@ -138,32 +135,7 @@ async fn a_run_closed_under_its_drain_settles_it_terminal_and_prompts_nothing() 
         pauses.before_drain_submits.until_held().await,
         vec![kept.clone()]
     );
-    let caller = ProviderIdentity::Session(SessionRef {
-        endpoint: stack.mac_a.endpoint.clone(),
-        session_id: SessionId::try_from("owner-bootstrap".to_owned()).unwrap(),
-    });
-    let close = OperationId::try_from(CLOSE_OPERATION.to_owned()).unwrap();
-    stack
-        .mac_a
-        .supervisor
-        .close(ConversationCloseRequest {
-            operation_id: close.clone(),
-            target: parent,
-            generation: None,
-            requested_by: caller.clone(),
-            approver: caller,
-        })
-        .await
-        .unwrap();
-    stack
-        .mac_a
-        .supervisor
-        .wait(ConversationOperationWaitRequest {
-            operation_id: close,
-            timeout_seconds: PositiveSeconds::try_from(15).unwrap(),
-        })
-        .await
-        .unwrap();
+    close_parent_session(&stack, &parent, CLOSE_OPERATION).await;
     pauses.before_drain_settles.hold_next();
     pauses.before_drain_submits.release();
     assert_eq!(

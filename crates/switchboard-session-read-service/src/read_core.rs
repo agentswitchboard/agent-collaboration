@@ -161,7 +161,7 @@ impl ReadCore {
             .locate(&address.session_id)
             .await
             .ok_or(Ended::Refused)?;
-        let head = match self.writer.head(&entry.log_key).await {
+        let head = match self.writer.saved_head(&entry.log_key).await {
             Ok(Some(head)) => head,
             Ok(None) => return Err(Ended::Refused),
             Err(error) => return Err(Ended::BeforeLookup(unavailable_reason(error))),

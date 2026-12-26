@@ -34,6 +34,7 @@ pub(crate) struct StoredSessionRow {
     pub(super) secret_hash: String,
     pub(super) secret_binding_state: String,
     pub(super) session_state: String,
+    pub(super) closed_at: Option<String>,
     pub(super) registered_at: String,
     pub(super) settled_cause: Option<String>,
     pub(super) settled_at: Option<String>,
@@ -121,17 +122,26 @@ impl StoredSessionRow {
             binding: decode_binding(&self.secret_binding_state)?,
             registered_at: decode_time(self.registered_at)?,
         };
+        let closed_at = self.closed_at.map(decode_time).transpose()?;
+        if closed_at.is_some_and(|at| at < session.registered_at) {
+            return Err(corrupt("closed_at"));
+        }
         match (
             self.session_state.as_str(),
+            closed_at,
             self.settled_cause,
             self.settled_at,
         ) {
-            ("active", None, None) => Ok(SessionState::Active(session)),
-            ("detached", None, None) => Ok(SessionState::Detached {
+            ("active", None, None, None) => Ok(SessionState::Active(session)),
+            ("closed", Some(closed_at), None, None) => {
+                Ok(SessionState::Closed { session, closed_at })
+            }
+            ("detached", closed_at, None, None) => Ok(SessionState::Detached {
+                closed_at,
                 detached_at: session.registered_at,
                 session,
             }),
-            ("ended", Some(cause), Some(at)) => {
+            ("ended", None, Some(cause), Some(at)) => {
                 let at = decode_time(at)?;
                 if at < session.registered_at {
                     return Err(corrupt("settled_at"));
@@ -142,7 +152,7 @@ impl StoredSessionRow {
                     at,
                 })
             }
-            ("active" | "detached" | "ended", _, _) => Err(corrupt("session_state")),
+            ("active" | "closed" | "detached" | "ended", _, _, _) => Err(corrupt("session_state")),
             _ => Err(unknown("session_state")),
         }
     }

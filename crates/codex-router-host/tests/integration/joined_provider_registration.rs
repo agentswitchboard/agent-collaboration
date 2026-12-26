@@ -52,6 +52,7 @@ use workspace_ids::{SessionId, WorkspaceId};
 
 struct JoinedRegistration {
     central: MachineLinkFixture,
+    enrolled: EnrolledFixtureMac,
     mac: RunningFixtureMac,
     workspace: WorkspaceId,
     clock: Arc<ManualClock>,
@@ -112,6 +113,7 @@ impl JoinedRegistration {
             workspace: SESSION_WORKSPACE.parse().unwrap(),
             clock,
             session_database: enrolled.root().join("provider-operations.sqlite"),
+            enrolled,
         }
     }
 
@@ -429,3 +431,6 @@ async fn antigravity_session_registers_with_central_and_stores_secret_only_in_06
 
 #[path = "router_launch_faces.rs"]
 mod router_launch_faces;
+
+#[path = "joined_saved_session_states.rs"]
+mod joined_saved_session_states;

@@ -24,6 +24,7 @@ const TOOL_HINTS: &[(&str, bool, bool, bool)] = &[
     ("conversation_operation_show", true, false, false),
     ("conversation_operation_wait", true, false, false),
     ("conversation_prompt", false, true, true),
+    ("conversation_reopen", false, true, true),
     ("conversation_resume", false, false, true),
     ("conversation_settings_accept", false, true, true),
     ("conversation_settings_set", false, true, true),

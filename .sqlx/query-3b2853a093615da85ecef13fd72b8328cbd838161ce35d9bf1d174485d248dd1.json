@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT target_service_id, target_endpoint_id, target_session_id, registration_attachment_json,\n       central_session_id, closed_at_ms\nFROM provider_session_records\nWHERE registration_phase = 'registered' AND desired_state = 'closed'\n  AND CASE WHEN json_valid(registration_attachment_json)\n      THEN json_extract(registration_attachment_json, '$.enrollment_id') END = ?\nORDER BY target_session_id\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "target_service_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "target_service_id"
+          }
+        }
+      },
+      {
+        "name": "target_endpoint_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "target_endpoint_id"
+          }
+        }
+      },
+      {
+        "name": "target_session_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "target_session_id"
+          }
+        }
+      },
+      {
+        "name": "registration_attachment_json",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "registration_attachment_json"
+          }
+        }
+      },
+      {
+        "name": "central_session_id",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "central_session_id"
+          }
+        }
+      },
+      {
+        "name": "closed_at_ms",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "closed_at_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "3b2853a093615da85ecef13fd72b8328cbd838161ce35d9bf1d174485d248dd1"
+}

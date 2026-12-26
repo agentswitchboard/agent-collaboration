@@ -15,6 +15,11 @@ impl SessionHistory {
         observed_at_seconds: i64,
         observed_at_ms: u64,
     ) -> Result<(), HubPublicationRefusal> {
+        // The retiring owner can finish publication after the saved state
+        // arrives. Its durable events are installed separately by the inbox.
+        if self.saved_inactive() {
+            return Ok(());
+        }
         // Validate projection against a disposable view, then apply all facts
         // while attach and any other publisher are excluded. A rejected batch
         // cannot expose a valid prefix to existing subscribers.
@@ -144,7 +149,9 @@ impl SessionHistory {
         self.skill_view.send_replace(SkillView::Unknown);
         self.pending.clear();
         self.turn_running = false;
-        self.state = SessionState::Unloaded;
+        if !self.saved_inactive() {
+            self.state = SessionState::Unloaded;
+        }
         self.settings = None;
         self.typed
             .reset_with_turn(replay_epoch, replace_history, active_turn_id, turn_running);
@@ -161,6 +168,9 @@ impl SessionHistory {
         baseline: HubPublicationBaseline,
         displaced: bool,
     ) -> Result<(), HubPublicationRefusal> {
+        if self.saved_inactive() {
+            return Ok(());
+        }
         let replace_history = displaced || baseline.history == HubHistoryAvailability::Unavailable;
         if !replace_history && self.next_sequence.checked_add(3).is_none() {
             return Err(HubPublicationRefusal::Projection);
@@ -223,7 +233,10 @@ impl super::super::ProviderSessionEventHub {
                     if history.settings.as_ref() == Some(expected) {
                         return true;
                     }
-                    if matches!(history.state, SessionState::Closed | SessionState::Unloaded) {
+                    if matches!(
+                        history.state,
+                        SessionState::Closed | SessionState::Archived | SessionState::Unloaded
+                    ) {
                         return false;
                     }
                     history.sender.subscribe()
@@ -237,7 +250,10 @@ impl super::super::ProviderSessionEventHub {
                         Ok(HubEvent {
                             event:
                                 SessionEvent::StateChanged {
-                                    state: SessionState::Closed | SessionState::Unloaded,
+                                    state:
+                                        SessionState::Closed
+                                        | SessionState::Archived
+                                        | SessionState::Unloaded,
                                 },
                             ..
                         }) => return false,

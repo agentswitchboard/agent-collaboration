@@ -239,3 +239,43 @@ pub(super) fn resolve_authenticated_create_caller(
         "operationId": operation_id,
     }))))
 }
+
+/// A bearer always acts as its bound session, including when sent over the owner socket.
+pub(super) fn enforce_session_control_caller(
+    owner_socket: bool,
+    caller: &McpAuthenticatedCaller,
+    requested_by: &ProviderIdentity,
+    operation_id: &OperationId,
+) -> Result<(), Box<CallToolResult>> {
+    let verified = match caller {
+        McpAuthenticatedCaller::Session(bound) => requested_by.session() == Some(bound),
+        McpAuthenticatedCaller::Unproven => {
+            owner_socket && matches!(requested_by, ProviderIdentity::Human { .. })
+        }
+    };
+    if verified {
+        return Ok(());
+    }
+    Err(Box::new(structured_tool_error(serde_json::json!({
+        "kind": "notAuthorized",
+        "stage": "validation",
+        "effect": "none",
+        "message": "Close and Reopen require the local owner socket or the starting session's own bearer and matching requestedBy",
+        "operationId": operation_id,
+    }))))
+}
+
+pub(super) fn saved_state_refusal(
+    kind: collaboration_protocol::ConversationOperationFailureKind,
+    operation_id: Option<&OperationId>,
+) -> CallToolResult {
+    use collaboration_protocol::ConversationOperationFailureKind as Kind;
+    let message = match kind {
+        Kind::SessionClosed => "session closed — reopen explicitly before loading or prompting",
+        Kind::SessionArchived => "session archived",
+        _ => "session state unavailable",
+    };
+    structured_tool_error(
+        serde_json::json!({"kind":kind,"stage":"admission","effect":"none","message":message,"operationId":operation_id}),
+    )
+}

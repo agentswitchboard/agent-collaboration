@@ -56,6 +56,8 @@ pub(super) struct HandoverRunner {
     /// committed. They are committed again at the next pass while this process lives; after a
     /// restart, recovery records the still-claimed rows as not known, so none is offered twice.
     unsettled_non_writes: Vec<UnsettledNonWrite>,
+    #[cfg(feature = "test-support")]
+    waiting_for_mark: Option<watch::Sender<Option<SyncTime>>>,
 }
 
 /// One session's known non-write: the changes that return its claimed board notices from
@@ -102,7 +104,18 @@ impl HandoverRunner {
             next_first_pass: MarkPass::Direct,
             outcomes,
             unsettled_non_writes: Vec::new(),
+            #[cfg(feature = "test-support")]
+            waiting_for_mark: None,
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn with_mark_observer(
+        mut self,
+        waiting_for_mark: Option<watch::Sender<Option<SyncTime>>>,
+    ) -> Self {
+        self.waiting_for_mark = waiting_for_mark;
+        self
     }
 
     pub(super) fn with_message_waits(
@@ -131,6 +144,10 @@ impl HandoverRunner {
         self.recover_board_notice_writing(&mut report).await;
         loop {
             let wake = self.clock.wall_deadline(mark);
+            #[cfg(feature = "test-support")]
+            if let Some(waiting_for_mark) = &self.waiting_for_mark {
+                waiting_for_mark.send_replace(Some(mark));
+            }
             tokio::select! {
                 biased;
                 () = wait_for_stop(&mut self.stop) => return,
@@ -319,6 +336,16 @@ impl HandoverRunner {
             () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),
             answer = lookup => answer,
         };
+        // A crash may have separated the committed mirror from its inbox drain.
+        if recipient == RecipientSessionAnswer::SessionClosed {
+            let (changes, _) = changes_for(&rows, HandoffEvent::SessionClosed)?;
+            self.inbox
+                .lock()
+                .await
+                .commit_direct_handoffs(target, &changes)
+                .await?;
+            return Ok(RecipientTurn::Continue);
+        }
         if recipient != RecipientSessionAnswer::KnownOnce {
             return Ok(RecipientTurn::Continue);
         }

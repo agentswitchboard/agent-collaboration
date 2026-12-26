@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT desired_state, closed_at_ms\nFROM session_credentials\nWHERE agent_session_id = ?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "desired_state",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "desired_state"
+          }
+        }
+      },
+      {
+        "name": "closed_at_ms",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "closed_at_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "ce5f8d9ad87309110f7d163740a5278f4f1c3a9875f2bd904a21c89eb48f3802"
+}

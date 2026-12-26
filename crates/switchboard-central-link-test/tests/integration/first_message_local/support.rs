@@ -166,3 +166,68 @@ pub(super) async fn run_receipt_turn(
         }
     );
 }
+
+pub(super) async fn close_before_inbox_read(
+    central: &collaboration_central_tokio::test_support::MachineLinkFixture,
+    system: &switchboard_message_system::MessageSystem,
+    recipient: &AdmittedLocalSession,
+    inbox: &mut InboxStore,
+    message_id: &MessageId,
+    reopen: bool,
+) {
+    use central_link_protocol::session_lifecycle_rpc::{CloseSessionRpc, ReopenSessionRpc};
+    use switchboard_message_system::CentralWorkOutcome;
+
+    let calls = system.central_calls();
+    let proof =
+        crate::registered_session_fixture::registered_fixture_session(central, recipient.address())
+            .await;
+    let request = serde_json::json!({
+        "caller": {"kind":"routerOperator"},
+        "target": {"kind":"centralId", "sessionId":proof.central_session_id,
+                   "attachmentGeneration":central_link_protocol::AttachmentGeneration::INITIAL}
+    });
+    let deadline = central
+        .clock
+        .wall_deadline(next_mark_after(central.clock.now()));
+    let CentralWorkOutcome::Answered(closed) = calls
+        .call::<CloseSessionRpc>(
+            central.organization_id.clone(),
+            serde_json::from_value(request.clone()).unwrap(),
+            deadline,
+        )
+        .await
+    else {
+        panic!("Central did not answer Close")
+    };
+    assert_eq!(
+        serde_json::to_value(closed).unwrap().get("result"),
+        Some(&serde_json::json!("closed"))
+    );
+    calls
+        .stop_waiting_notices_for_closed_session(recipient.address())
+        .await
+        .unwrap();
+    assert_eq!(
+        handoff_row(inbox, message_id).await.unwrap().handoff,
+        DirectHandoff::NotSeen {
+            reason: Some(switchboard_machine_core_store::NotSeenReason::SessionClosed)
+        }
+    );
+    if reopen {
+        let CentralWorkOutcome::Answered(reopened) = calls
+            .call::<ReopenSessionRpc>(
+                central.organization_id.clone(),
+                serde_json::from_value(request).unwrap(),
+                deadline,
+            )
+            .await
+        else {
+            panic!("Central did not answer Reopen")
+        };
+        assert_eq!(
+            serde_json::to_value(reopened).unwrap().get("result"),
+            Some(&serde_json::json!("reopened"))
+        );
+    }
+}

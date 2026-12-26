@@ -106,6 +106,7 @@ where
                     .into());
                 }
                 SessionState::Active(session)
+                | SessionState::Closed { session, .. }
                 | SessionState::Detached { session, .. }
                 | SessionState::Ended { session, .. } => session.launch.workspace_id,
             };
@@ -150,6 +151,7 @@ where
         let workspace = match &stored {
             SessionState::Missing => return refuse(Refusal::SessionNotFound {}),
             SessionState::Active(session)
+            | SessionState::Closed { session, .. }
             | SessionState::Detached { session, .. }
             | SessionState::Ended { session, .. } => session.launch.workspace_id.clone(),
         };
@@ -166,7 +168,9 @@ where
         };
         let session = match stored {
             SessionState::Ended { .. } => return refuse(Refusal::SessionEnded {}),
-            SessionState::Active(session) | SessionState::Detached { session, .. } => session,
+            SessionState::Active(session)
+            | SessionState::Closed { session, .. }
+            | SessionState::Detached { session, .. } => session,
             SessionState::Missing => return refuse(Refusal::SessionNotFound {}),
         };
         if session.attachment.generation != request.expected_attachment_generation {
@@ -320,7 +324,9 @@ where
                 .into());
             }
             SessionState::Ended { .. } => return refuse(Refusal::SessionEnded {}),
-            SessionState::Active(session) | SessionState::Detached { session, .. } => session,
+            SessionState::Active(session)
+            | SessionState::Closed { session, .. }
+            | SessionState::Detached { session, .. } => session,
         };
         // The issuer must still be the same member: removal, even followed by
         // a re-add at a new incarnation, retires the authorization, and a row

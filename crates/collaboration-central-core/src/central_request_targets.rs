@@ -66,6 +66,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 SessionRecipientStanding::Missing => Err(CentralMailRefusal::UnknownSession {
                     target: target.clone(),
                 }),
+                SessionRecipientStanding::Closed { .. } => {
+                    Err(CentralMailRefusal::RecipientSessionClosed {
+                        target: target.clone(),
+                    })
+                }
                 SessionRecipientStanding::Ended => Err(CentralMailRefusal::RecipientSessionEnded {
                     target: target.clone(),
                 }),

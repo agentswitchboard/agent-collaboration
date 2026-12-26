@@ -258,9 +258,9 @@ fn an_antigravity_entry_without_executable_starts_agy_acp_under_its_endpoint() {
         Some(codex_router_host::CacheWarmSetting {
             enabled: true,
             every_minutes: 25,
-            for_hours: 4,
+            for_hours: 3,
         }),
-        "Antigravity without a setting carries its 25m / 4h default"
+        "Antigravity without a setting carries its 25m / 3h default"
     );
 }
 
@@ -372,7 +372,7 @@ fn a_broken_section_marks_antigravity_unavailable_only_when_flagged() {
 }
 
 #[test]
-fn claude_without_the_setting_carries_the_default_on_55_and_4_and_cursor_stays_off() {
+fn claude_without_the_setting_carries_the_default_on_55_and_3_and_cursor_stays_off() {
     let root = tempfile::tempdir().expect("router root");
 
     let startups = configured_provider_startups(root.path(), &[]).expect("defaults");
@@ -389,7 +389,7 @@ fn claude_without_the_setting_carries_the_default_on_55_and_4_and_cursor_stays_o
         Some(codex_router_host::CacheWarmSetting {
             enabled: true,
             every_minutes: 55,
-            for_hours: 4,
+            for_hours: 3,
         })
     );
     assert_eq!(cursor.cache_warm, None, "Cursor is off unless configured");

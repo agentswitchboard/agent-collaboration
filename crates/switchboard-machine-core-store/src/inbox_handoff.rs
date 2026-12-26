@@ -88,7 +88,11 @@ pub enum DirectHandoff {
         attempt: NoticeAttemptId,
     },
     NotKnown,
-    NotSeen,
+    /// A missing reason preserves the original delivery-window cutoff encoding.
+    NotSeen {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<NotSeenReason>,
+    },
     /// The harness refused the notice. Central is told with a refusal
     /// receipt, so the sender learns it before the deadline.
     NoticeRefused {
@@ -99,6 +103,13 @@ pub enum DirectHandoff {
         completed_at: Timestamp,
         receipt: HandoffReceiptState,
     },
+}
+
+/// Why a kept message no longer needs a notice.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotSeenReason {
+    SessionClosed,
 }
 
 /// Why the recipient's harness refused a notice before taking it.
@@ -178,7 +189,7 @@ impl StoredDelivery {
                 DirectHandoff::Waiting
                 | DirectHandoff::Writing { .. }
                 | DirectHandoff::NotKnown
-                | DirectHandoff::NotSeen
+                | DirectHandoff::NotSeen { .. }
                 | DirectHandoff::Seen { .. },
             )
             | None => true,
@@ -320,6 +331,24 @@ impl InboxStore {
         Ok(self.scan_direct_rows().await?.map_healthy(|rows| {
             rows.into_iter()
                 .filter_map(StoredDelivery::into_direct_handoff)
+                .collect()
+        }))
+    }
+
+    /// Close also retires waiting queue and steer rows excluded from the
+    /// automatic notice pass. Never replace a writing or unknown outcome.
+    pub async fn waiting_direct_handoffs_for(
+        &mut self,
+        target: &SessionRef,
+    ) -> Result<StoreScan<Vec<DirectHandoffRow>>, InboxStoreError> {
+        let rows = indexed_inbox_rows!(waiting_direct_by_recipient, target)
+            .fetch_all(&mut self.store.connection)
+            .await?;
+        let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
+        Ok(scan.map_healthy(|rows| {
+            rows.into_iter()
+                .filter_map(StoredDelivery::into_direct_handoff)
+                .filter(|row| &row.target == target && row.handoff == DirectHandoff::Waiting)
                 .collect()
         }))
     }
