@@ -42,6 +42,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::joined_automation_sessions::{CallerSession, FixtureSessions, IssuedProof};
 
 const NOW: &str = "2030-03-17T17:48:55Z";
+const MAC: &str = "joined-schedule-mac";
 const AUTHOR: &str = "schedule-author";
 const OTHER_TARGET: &str = "shared-schedule-session";
 const SESSIONS: FixtureSessions = FixtureSessions {
@@ -125,7 +126,7 @@ impl JoinedScheduleStack {
         let (grant, enrollment) = oneshot::channel();
         let enrolled = EnrolledFixtureMac::enroll(
             central.root_path(),
-            "joined-schedule-mac",
+            MAC,
             clock.clone(),
             central.organization_id.as_str().parse().unwrap(),
             |machine| {
@@ -569,10 +570,72 @@ impl JoinedScheduleStack {
         );
     }
 
+    /// The Mac's own SQLite file.
+    pub(super) fn machine_database(&self) -> std::path::PathBuf {
+        self.central
+            .root_path()
+            .join(MAC)
+            .join(switchboard_message_system::MACHINE_LOCAL_DATABASE)
+    }
+
+    /// Stops the Mac and says what Central had of the run by then, or "running" when it never
+    /// heard more. The clock stands still until then, so no deadline of the stop can pass.
+    pub(super) async fn stop_mac(self, run_id: &ScheduleRunId) -> (CentralAlone, String) {
+        self.api.stop().await.unwrap();
+        let central = CentralAlone(self.central);
+        let closing = tokio::spawn(self.mac.system.close());
+        let mut state = central.run_state(run_id).await;
+        for _ in 0..200_000 {
+            if state != "running" || closing.is_finished() {
+                break;
+            }
+            tokio::task::yield_now().await;
+            state = central.run_state(run_id).await;
+        }
+        while !closing.is_finished() {
+            self.clock.advance(Duration::from_millis(100)).unwrap();
+            for _ in 0..64 {
+                tokio::task::yield_now().await;
+            }
+        }
+        closing.await.unwrap();
+        (central, state)
+    }
+
     pub(super) async fn close(self) {
         self.api.stop().await.unwrap();
         assert_eq!(self.mac.system.close().await, CloseReport::Closed);
         self.central.close().await.unwrap();
+    }
+}
+
+/// Central after its Mac has stopped.
+pub(super) struct CentralAlone(MachineLinkFixture);
+
+impl CentralAlone {
+    async fn run_state(&self, run_id: &ScheduleRunId) -> String {
+        let central = self.0.host.central(&self.0.organization_id).await.unwrap();
+        let rows = central
+            .runtime()
+            .statement_host()
+            .read(central_storage::Statement {
+                sql: "SELECT state FROM automation_schedule_runs WHERE run_id = ?",
+                args: vec![central_storage::SqlValue::Text(run_id.as_str().to_owned())],
+            })
+            .await
+            .unwrap()
+            .rows;
+        let [row] = rows.as_slice() else {
+            panic!("Central keeps the run")
+        };
+        let [central_storage::SqlValue::Text(state)] = row.as_slice() else {
+            panic!("a run has a state")
+        };
+        state.clone()
+    }
+
+    pub(super) async fn close(self) {
+        self.0.close().await.unwrap();
     }
 }
 

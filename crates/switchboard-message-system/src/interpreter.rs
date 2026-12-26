@@ -467,20 +467,7 @@ impl Interpreter {
                 .wake_delivery
                 .as_ref()
                 .map(|build| build(&opened.machine_id)),
-            schedule_executor: self
-                .inputs
-                .events
-                .schedule_executor
-                .clone()
-                .map(|executor| {
-                    (
-                        executor,
-                        CentralWorkPort::new(
-                            self.work_context.subscribe(),
-                            self.link_publication.subscribe(),
-                        ),
-                    )
-                }),
+            schedule_executor: self.inputs.events.schedule_executor.clone(),
             approval_link: self.inputs.events.approval_link.clone(),
             remote_create_executor: self.inputs.events.remote_create_executor.clone(),
             approval_notice_delivery: self.inputs.events.approval_notice_delivery.clone(),

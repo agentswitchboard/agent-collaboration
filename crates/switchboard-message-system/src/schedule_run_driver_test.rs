@@ -24,6 +24,9 @@ mod shutdown;
 #[path = "schedule_run_driver_unsaved_test.rs"]
 mod unsaved;
 
+#[path = "schedule_run_driver_any_order_test.rs"]
+mod any_order;
+
 const ORGANIZATION: &str = "019a0000-0000-7000-8000-000000000001";
 const MACHINE: &str = "019a0000-0000-7000-8000-000000000002";
 const OTHER_MACHINE: &str = "019a0000-0000-7000-8000-000000000003";
@@ -247,26 +250,34 @@ pub(super) async fn drain_driver(
     driver: &mut AttemptDriver,
     make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
 ) {
+    drain_driver_and_note(driver, make_reporter, || {}).await;
+}
+
+/// Drives everything the driver has begun to its end; `job_ended` hears of each run's observer.
+pub(super) async fn drain_driver_and_note(
+    driver: &mut AttemptDriver,
+    make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
+    mut job_ended: impl FnMut(),
+) {
     while !driver.jobs.is_empty()
-        || !driver.persist_tasks.is_empty()
+        || !driver.heard_rx.is_empty()
+        || !driver.save_tasks.is_empty()
         || !driver.report_tasks.is_empty()
     {
         tokio::select! {
-            Some(_) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {}
-            Some(_) = driver.persist_tasks.join_next(), if !driver.persist_tasks.is_empty() => {}
-            Some(notice) = driver.persist_events_rx.recv() => {
-                driver.handle_persist_notice(notice, make_reporter);
+            biased;
+            Some(heard) = driver.heard_rx.recv() => driver.hear(heard),
+            Some(ended) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {
+                driver.finish_job(&ended.unwrap());
+                job_ended();
+            }
+            Some(saved) = driver.save_tasks.join_next(), if !driver.save_tasks.is_empty() => {
+                driver.finish_save(saved.unwrap(), make_reporter);
             }
             Some(done) = driver.report_tasks.join_next(), if !driver.report_tasks.is_empty() => {
                 driver.finish_report_task(done.unwrap(), make_reporter);
             }
         }
-    }
-    while let Ok(notice) = driver.persist_events_rx.try_recv() {
-        driver.handle_persist_notice(notice, make_reporter);
-    }
-    while let Some(done) = driver.report_tasks.join_next().await {
-        driver.finish_report_task(done.unwrap(), make_reporter);
     }
 }
 
@@ -373,27 +384,11 @@ async fn observation_deadline_releases_the_slot_while_both_outcomes_wait_on_the_
     let store = driver.attempt_store.clone();
     let (released, slot) = oneshot::channel();
     let mut released = Some(released);
-    let drive = async {
-        while !driver.jobs.is_empty()
-            || !driver.persist_tasks.is_empty()
-            || !driver.report_tasks.is_empty()
-        {
-            tokio::select! {
-                Some(_) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {
-                    if let Some(tx) = released.take() {
-                        let _ = tx.send(());
-                    }
-                }
-                Some(_) = driver.persist_tasks.join_next(), if !driver.persist_tasks.is_empty() => {}
-                Some(notice) = driver.persist_events_rx.recv() => {
-                    driver.handle_persist_notice(notice, &rep);
-                }
-                Some(done) = driver.report_tasks.join_next(), if !driver.report_tasks.is_empty() => {
-                    driver.finish_report_task(done.unwrap(), &rep);
-                }
-            }
+    let drive = drain_driver_and_note(&mut driver, &rep, || {
+        if let Some(tx) = released.take() {
+            let _ = tx.send(());
         }
-    };
+    });
     let scenario = async {
         assert_eq!(
             received.recv().await,
@@ -495,8 +490,10 @@ async fn live_observer_releases_delivery_ownership_after_outage_so_replay_resume
     let outage_rep = fixed_reporter(outage_wire);
     driver.dispatch(start.clone(), admission, &outage_rep);
 
-    let notice = driver.persist_events_rx.recv().await.unwrap();
-    driver.handle_persist_notice(notice, &outage_rep);
+    let heard = driver.heard_rx.recv().await.unwrap();
+    driver.hear(heard);
+    let saved = driver.save_tasks.join_next().await.unwrap().unwrap();
+    driver.finish_save(saved, &outage_rep);
     assert!(matches!(
         outage_rx.recv().await,
         Some(ScheduleRunOutcome::TurnAccepted { .. })

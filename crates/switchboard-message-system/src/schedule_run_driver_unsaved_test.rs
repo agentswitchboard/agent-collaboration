@@ -23,11 +23,28 @@ impl MacCallSource for ChannelCalls {
     }
 }
 
-/// A session that accepts its turn at once and finishes it when told to.
+/// Sessions that accept their turn at once and finish it when told to, oldest turn first.
 #[derive(Default)]
-struct TurnUntilTold {
-    accepted: AtomicUsize,
-    finish: Notify,
+pub(super) struct TurnUntilTold {
+    pub(super) accepted: AtomicUsize,
+    pub(super) finish: Notify,
+    /// Everything the sessions reported, in order.
+    pub(super) reported: std::sync::Mutex<Vec<(ScheduleRunId, ScheduleRunOutcome)>>,
+}
+
+impl TurnUntilTold {
+    async fn report(
+        &self,
+        run_id: &ScheduleRunId,
+        outcome: ScheduleRunOutcome,
+        reporter: &dyn ScheduleRunReporter,
+    ) {
+        self.reported
+            .lock()
+            .unwrap()
+            .push((run_id.clone(), outcome.clone()));
+        reporter.report(outcome).await;
+    }
 }
 
 impl ScheduleRunExecutionPort for TurnUntilTold {
@@ -37,19 +54,70 @@ impl ScheduleRunExecutionPort for TurnUntilTold {
         reporter: &'run dyn ScheduleRunReporter,
     ) -> ScheduleRunFuture<'run> {
         Box::pin(async move {
-            reporter.report(accepted(&start)).await;
+            self.report(&start.run_id, accepted(&start), reporter).await;
             self.accepted.fetch_add(1, Ordering::SeqCst);
             self.finish.notified().await;
-            reporter.report(ScheduleRunOutcome::TurnFinished {}).await;
+            self.report(&start.run_id, ScheduleRunOutcome::TurnFinished {}, reporter)
+                .await;
         })
     }
 }
 
-/// The attempt store on a disk that refuses outcomes while `failing` is above zero. Each refused
-/// write counts it down; `usize::MAX` never recovers by itself.
-struct UnsteadyDisk {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DiskState {
+    Works,
+    /// Takes no outcome, but can be read.
+    RefusesWrites,
+    /// Neither read nor written.
+    Dead,
+    /// Every call waits a second for the lock and then fails, as SQLite does.
+    Locked,
+}
+
+/// The attempt store on a disk in the state the test puts it in. Claims always work, so that a
+/// run can begin.
+pub(super) struct UnsteadyDisk {
     inner: Mutex<ScheduleAttemptStore>,
-    failing: AtomicUsize,
+    clock: Arc<ManualClock>,
+    state: std::sync::Mutex<DiskState>,
+    /// Calls SQLite is working on. It does so in real time, so the test clock must not run on
+    /// meanwhile.
+    working: AtomicUsize,
+}
+
+struct SqliteCall<'disk>(&'disk AtomicUsize);
+
+impl Drop for SqliteCall<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl UnsteadyDisk {
+    pub(super) fn is(&self, state: DiskState) {
+        *self.state.lock().unwrap() = state;
+    }
+
+    fn sqlite_call(&self) -> SqliteCall<'_> {
+        self.working.fetch_add(1, Ordering::SeqCst);
+        SqliteCall(&self.working)
+    }
+
+    async fn answers(&self, writing: bool) -> Result<(), ScheduleAttemptStoreError> {
+        let state = *self.state.lock().unwrap();
+        match state {
+            DiskState::Works => return Ok(()),
+            DiskState::RefusesWrites if !writing => return Ok(()),
+            DiskState::RefusesWrites | DiskState::Dead => {}
+            DiskState::Locked => {
+                let unlocked = self.clock.monotonic_now().after(Duration::from_secs(1));
+                self.clock.sleep_until(unlocked).await;
+            }
+        }
+        Err(ScheduleAttemptStoreError::Storage(
+            sqlx::Error::PoolTimedOut,
+        ))
+    }
 }
 
 impl ScheduleAttemptStorePort for UnsteadyDisk {
@@ -58,7 +126,10 @@ impl ScheduleAttemptStorePort for UnsteadyDisk {
         start: &'call StartScheduleRun,
         now: Timestamp,
     ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
-        self.inner.admit(start, now)
+        Box::pin(async move {
+            let _working = self.sqlite_call();
+            self.inner.admit(start, now).await
+        })
     }
 
     fn record<'call>(
@@ -69,14 +140,9 @@ impl ScheduleAttemptStorePort for UnsteadyDisk {
         now: Timestamp,
     ) -> BoxFuture<'call, Result<ScheduleOutcomeWrite, ScheduleAttemptStoreError>> {
         Box::pin(async move {
-            match self.failing.load(Ordering::SeqCst) {
-                0 => self.inner.record(run_id, attempt, outcome, now).await,
-                usize::MAX => Err(ScheduleAttemptStoreError::Corrupt),
-                left => {
-                    self.failing.store(left - 1, Ordering::SeqCst);
-                    Err(ScheduleAttemptStoreError::Corrupt)
-                }
-            }
+            self.answers(true).await?;
+            let _working = self.sqlite_call();
+            self.inner.record(run_id, attempt, outcome, now).await
         })
     }
 
@@ -87,7 +153,13 @@ impl ScheduleAttemptStorePort for UnsteadyDisk {
         count: usize,
         now: Timestamp,
     ) -> BoxFuture<'call, Result<(), ScheduleAttemptStoreError>> {
-        self.inner.mark_acknowledged(run_id, attempt, count, now)
+        Box::pin(async move {
+            self.answers(true).await?;
+            let _working = self.sqlite_call();
+            self.inner
+                .mark_acknowledged(run_id, attempt, count, now)
+                .await
+        })
     }
 
     fn pending_for<'call>(
@@ -95,7 +167,11 @@ impl ScheduleAttemptStorePort for UnsteadyDisk {
         run_id: &'call ScheduleRunId,
         attempt: StartAttempt,
     ) -> BoxFuture<'call, Result<Option<PendingScheduleAttempt>, ScheduleAttemptStoreError>> {
-        self.inner.pending_for(run_id, attempt)
+        Box::pin(async move {
+            self.answers(false).await?;
+            let _working = self.sqlite_call();
+            self.inner.pending_for(run_id, attempt).await
+        })
     }
 
     fn unacknowledged<'call>(
@@ -103,66 +179,127 @@ impl ScheduleAttemptStorePort for UnsteadyDisk {
         limit: usize,
         after: Option<&'call PendingScheduleCursor>,
     ) -> BoxFuture<'call, Result<PendingSchedulePage, ScheduleAttemptStoreError>> {
-        self.inner.unacknowledged(limit, after)
+        Box::pin(async move {
+            self.answers(false).await?;
+            let _working = self.sqlite_call();
+            self.inner.unacknowledged(limit, after).await
+        })
     }
 
     fn prune(&self, now: Timestamp) -> BoxFuture<'_, Result<u64, ScheduleAttemptStoreError>> {
-        self.inner.prune(now)
+        Box::pin(async move {
+            let _working = self.sqlite_call();
+            self.inner.prune(now).await
+        })
     }
 }
 
 /// Central, which takes the next `takes` reports before the link is gone.
+pub(super) struct Central {
+    pub(super) takes: AtomicUsize,
+    /// A report on the wire waits here while the test holds the only permit.
+    pub(super) wire: tokio::sync::Semaphore,
+    /// What Central answered for, in order.
+    pub(super) knows: std::sync::Mutex<Vec<(ScheduleRunId, ScheduleRunOutcome)>>,
+}
+
+impl Central {
+    pub(super) fn knows(&self, start: &StartScheduleRun) -> Vec<ScheduleRunOutcome> {
+        let mut known = Vec::new();
+        for (run_id, outcome) in self.knows.lock().unwrap().iter() {
+            if *run_id == start.run_id && !known.contains(outcome) {
+                known.push(outcome.clone());
+            }
+        }
+        known
+    }
+}
+
+/// One run's way to Central.
 struct Link {
-    takes: Arc<AtomicUsize>,
-    heard: mpsc::UnboundedSender<ScheduleRunOutcome>,
+    central: Arc<Central>,
+    run_id: ScheduleRunId,
 }
 
 impl OutboundDelivery for Link {
     fn deliver(&self, outcome: ScheduleRunOutcome) -> BoxFuture<'_, bool> {
-        let taken = self
-            .takes
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                left.checked_sub(1)
-            })
-            .is_ok();
-        if taken {
-            let _ = self.heard.send(outcome);
-        }
-        Box::pin(std::future::ready(taken))
+        Box::pin(async move {
+            let _on_the_wire = self.central.wire.acquire().await;
+            let taken = self
+                .central
+                .takes
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok();
+            if taken {
+                self.central
+                    .knows
+                    .lock()
+                    .unwrap()
+                    .push((self.run_id.clone(), outcome));
+            }
+            taken
+        })
     }
 }
 
-const LINK_UP: usize = 1_000;
+pub(super) const LINK_UP: usize = 1_000_000;
 
-/// One Mac's schedule driver with a disk, a link and a clock the test controls.
-struct Mac {
-    path: std::path::PathBuf,
-    clock: Arc<ManualClock>,
-    disk: Arc<UnsteadyDisk>,
-    session: Arc<TurnUntilTold>,
-    link_takes: Arc<AtomicUsize>,
-    heard: mpsc::UnboundedReceiver<ScheduleRunOutcome>,
+/// One Mac's schedule driver with a disk, a Central and a clock the test controls.
+pub(super) struct Mac {
+    pub(super) clock: Arc<ManualClock>,
+    pub(super) disk: Arc<UnsteadyDisk>,
+    pub(super) session: Arc<TurnUntilTold>,
+    pub(super) central: Arc<Central>,
     calls: mpsc::UnboundedSender<ReceivedCall>,
     stop: watch::Sender<bool>,
     driver: tokio::task::JoinHandle<()>,
     _directory: tempfile::TempDir,
 }
 
+/// What is left when the Router is gone.
+pub(super) struct Stopped {
+    disk: Arc<UnsteadyDisk>,
+    pub(super) central: Arc<Central>,
+    pub(super) seconds: u64,
+    _directory: tempfile::TempDir,
+}
+
+impl Stopped {
+    /// What the next Router finds to report for `start`. Read on the connection that is open: a
+    /// second one can meet the first while SQLite closes it.
+    pub(super) async fn saved(&self, start: &StartScheduleRun) -> Vec<ScheduleRunOutcome> {
+        self.disk
+            .inner
+            .pending_for(&start.run_id, start.attempt)
+            .await
+            .unwrap()
+            .map(|pending| pending.outcomes)
+            .unwrap_or_default()
+    }
+}
+
 impl Mac {
-    async fn running() -> Self {
+    pub(super) async fn running() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(MACHINE_LOCAL_DATABASE);
         let clock = Arc::new(ManualClock::new(scheduled_start(1).due_at));
         let disk = Arc::new(UnsteadyDisk {
             inner: Mutex::new(ScheduleAttemptStore::open(&path).await.unwrap()),
-            failing: 0.into(),
+            clock: clock.clone(),
+            state: std::sync::Mutex::new(DiskState::Works),
+            working: 0.into(),
         });
         let session = Arc::new(TurnUntilTold::default());
-        let link_takes = Arc::new(AtomicUsize::new(LINK_UP));
+        let central = Arc::new(Central {
+            takes: LINK_UP.into(),
+            wire: tokio::sync::Semaphore::new(tokio::sync::Semaphore::MAX_PERMITS),
+            knows: Default::default(),
+        });
         let (calls, incoming) = mpsc::unbounded_channel();
         let (stop, stopped) = watch::channel(false);
-        let (told, heard) = mpsc::unbounded_channel();
-        let takes = link_takes.clone();
+        let reached = central.clone();
         let driver = tokio::spawn(run_schedule_calls_with_reporter(
             ChannelCalls(incoming),
             this_mac(),
@@ -170,20 +307,18 @@ impl Mac {
             clock.clone(),
             disk.clone(),
             stopped,
-            move |_, _| {
+            move |run_id, _| {
                 Arc::new(Link {
-                    takes: takes.clone(),
-                    heard: told.clone(),
+                    central: reached.clone(),
+                    run_id,
                 }) as Arc<dyn OutboundDelivery>
             },
         ));
         Self {
-            path,
             clock,
             disk,
             session,
-            link_takes,
-            heard,
+            central,
             calls,
             stop,
             driver,
@@ -191,7 +326,11 @@ impl Mac {
         }
     }
 
-    async fn offer(&self, start: &StartScheduleRun) -> StartScheduleRunAdmission {
+    pub(super) fn link_takes(&self, reports: usize) {
+        self.central.takes.store(reports, Ordering::SeqCst);
+    }
+
+    pub(super) async fn offer(&self, start: &StartScheduleRun) -> StartScheduleRunAdmission {
         let (reply, answered) = oneshot::channel();
         self.calls
             .send(ReceivedCall {
@@ -211,13 +350,18 @@ impl Mac {
     }
 
     /// Lets every task that can move without the clock do so.
-    async fn settle(&self) {
-        for _ in 0..64 {
-            tokio::task::yield_now().await;
+    pub(super) async fn settle(&self) {
+        loop {
+            for _ in 0..64 {
+                tokio::task::yield_now().await;
+            }
+            if self.disk.working.load(Ordering::SeqCst) == 0 {
+                return;
+            }
         }
     }
 
-    async fn pass_seconds(&self, seconds: u64) {
+    pub(super) async fn pass_seconds(&self, seconds: u64) {
         for _ in 0..seconds {
             self.settle().await;
             self.clock.advance(Duration::from_secs(1)).unwrap();
@@ -225,8 +369,7 @@ impl Mac {
         self.settle().await;
     }
 
-    /// Stops the driver and says how many seconds that took on its clock.
-    async fn stop(self) -> (std::path::PathBuf, tempfile::TempDir, u64) {
+    pub(super) async fn stop(self) -> Stopped {
         self.stop.send_replace(true);
         let mut seconds = 0;
         loop {
@@ -239,7 +382,12 @@ impl Mac {
             seconds += 1;
         }
         self.driver.await.unwrap();
-        (self.path, self._directory, seconds)
+        Stopped {
+            disk: self.disk,
+            central: self.central,
+            seconds,
+            _directory: self._directory,
+        }
     }
 }
 
@@ -250,30 +398,51 @@ fn this_mac() -> ScheduleRunTarget {
     }
 }
 
-fn accepted(start: &StartScheduleRun) -> ScheduleRunOutcome {
+pub(super) fn accepted(start: &StartScheduleRun) -> ScheduleRunOutcome {
     ScheduleRunOutcome::TurnAccepted {
         accepted_at: start.due_at,
     }
 }
 
+fn whole_run(start: &StartScheduleRun) -> [ScheduleRunOutcome; 2] {
+    [accepted(start), ScheduleRunOutcome::TurnFinished {}]
+}
+
 /// A run that takes an hour at most, so no test reaches its own deadline.
-fn hour_long(ordinal: u16) -> StartScheduleRun {
+pub(super) fn hour_long(ordinal: u16) -> StartScheduleRun {
     StartScheduleRun {
         run_timeout_seconds: 3_600.try_into().unwrap(),
         ..scheduled_start(ordinal)
     }
 }
 
-/// What the next Router finds to report for `start`.
-async fn saved(path: &std::path::Path, start: &StartScheduleRun) -> Vec<ScheduleRunOutcome> {
-    ScheduleAttemptStore::open(path)
-        .await
-        .unwrap()
-        .pending_for(&start.run_id, start.attempt)
-        .await
-        .unwrap()
-        .map(|pending| pending.outcomes)
-        .unwrap_or_default()
+/// The runs named in the log as lost.
+#[derive(Clone, Default)]
+struct NamedInTheLog(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for NamedInTheLog {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::ERROR
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut self.clone());
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+impl tracing::field::Visit for NamedInTheLog {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "run_id" {
+            self.0.lock().unwrap().push(value.to_owned());
+        }
+    }
+    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
 }
 
 #[tokio::test]
@@ -298,53 +467,93 @@ async fn forty_runs_due_at_one_mark_all_start() {
 
 #[tokio::test]
 async fn an_end_is_saved_although_its_start_reached_central_before_the_disk() {
-    // Arrange: the disk refuses the accepted turn for longer than the first tries, and Central
-    // hears of it directly. Then the disk works again and the link is gone.
-    let mut mac = Mac::running().await;
+    // Arrange: Central hears of the accepted turn directly, because the disk refuses it. Then
+    // the disk works again and the link is gone.
+    let mac = Mac::running().await;
     let start = hour_long(1);
-    mac.disk.failing.store(usize::MAX, Ordering::SeqCst);
-    assert_eq!(mac.offer(&start).await, StartScheduleRunAdmission::Accepted);
-    mac.pass_seconds(5).await;
-    assert_eq!(mac.heard.recv().await, Some(accepted(&start)));
+    mac.disk.is(DiskState::RefusesWrites);
+    mac.offer(&start).await;
     mac.settle().await;
-    mac.link_takes.store(0, Ordering::SeqCst);
-    mac.disk.failing.store(0, Ordering::SeqCst);
+    assert_eq!(mac.central.knows(&start), [accepted(&start)]);
+    mac.link_takes(0);
+    mac.disk.is(DiskState::Works);
 
     // Act: the turn ends, and the Router stops.
     mac.session.finish.notify_one();
-    mac.pass_seconds(5).await;
-    let (path, _directory, _) = mac.stop().await;
+    mac.settle().await;
+    let stopped = mac.stop().await;
 
-    // Assert: the next Router still has the end to report.
+    // Assert: Central knows the start, and the next Router has the end to report.
     assert_eq!(
-        saved(&path, &start).await,
-        [accepted(&start), ScheduleRunOutcome::TurnFinished {}]
+        stopped.saved(&start).await,
+        [ScheduleRunOutcome::TurnFinished {}]
     );
 }
 
 #[tokio::test]
-async fn an_end_central_did_not_take_is_saved_together_with_its_start() {
-    // Arrange: a whole run while the disk refuses and the link is gone.
-    let mut mac = Mac::running().await;
+async fn an_end_that_comes_while_its_start_is_on_the_wire_is_not_stranded() {
+    // Arrange: the disk refuses, and the report of the start hangs on the wire.
+    let mac = Mac::running().await;
     let start = hour_long(1);
-    mac.link_takes.store(0, Ordering::SeqCst);
-    mac.disk.failing.store(usize::MAX, Ordering::SeqCst);
-    assert_eq!(mac.offer(&start).await, StartScheduleRunAdmission::Accepted);
-    mac.session.finish.notify_one();
-    mac.pass_seconds(12).await;
+    mac.disk.is(DiskState::RefusesWrites);
+    mac.central
+        .wire
+        .forget_permits(tokio::sync::Semaphore::MAX_PERMITS);
+    mac.offer(&start).await;
+    mac.settle().await;
 
-    // Act: the link comes back for one report, then the disk works again and the Router stops.
-    mac.link_takes.store(1, Ordering::SeqCst);
-    mac.pass_seconds(6).await;
-    assert_eq!(mac.heard.recv().await, Some(accepted(&start)));
-    mac.disk.failing.store(0, Ordering::SeqCst);
-    let (path, _directory, _) = mac.stop().await;
+    // Act: the run ends meanwhile, Central takes the start and nothing more, the disk recovers.
+    mac.session.finish.notify_one();
+    mac.settle().await;
+    mac.link_takes(1);
+    mac.central.wire.add_permits(1);
+    mac.settle().await;
+    assert_eq!(mac.central.knows(&start), [accepted(&start)]);
+    mac.disk.is(DiskState::Works);
+    let stopped = mac.stop().await;
 
     // Assert
     assert_eq!(
-        saved(&path, &start).await,
-        [accepted(&start), ScheduleRunOutcome::TurnFinished {}]
+        stopped.saved(&start).await,
+        [ScheduleRunOutcome::TurnFinished {}]
     );
+}
+
+#[tokio::test]
+async fn an_end_reaches_central_while_the_disk_can_be_neither_read_nor_written() {
+    // Arrange: the start is on disk and known to Central.
+    let mac = Mac::running().await;
+    let start = hour_long(1);
+    mac.offer(&start).await;
+    mac.settle().await;
+    mac.disk.is(DiskState::Dead);
+
+    // Act
+    mac.session.finish.notify_one();
+    mac.settle().await;
+
+    // Assert: at once, without a second passing.
+    assert_eq!(mac.central.knows(&start), whole_run(&start));
+    mac.stop().await;
+}
+
+#[tokio::test]
+async fn a_stop_tells_central_what_a_dead_disk_does_not_take() {
+    // Arrange: a whole run that neither the disk nor Central could take.
+    let mac = Mac::running().await;
+    let start = hour_long(1);
+    mac.link_takes(0);
+    mac.disk.is(DiskState::Dead);
+    mac.offer(&start).await;
+    mac.session.finish.notify_one();
+    mac.settle().await;
+
+    // Act: the link comes back just before the stop.
+    mac.link_takes(LINK_UP);
+    let stopped = mac.stop().await;
+
+    // Assert
+    assert_eq!(stopped.central.knows(&start), whole_run(&start));
 }
 
 #[tokio::test]
@@ -352,39 +561,78 @@ async fn a_stop_waits_a_moment_for_the_disk_to_take_an_unsaved_end() {
     // Arrange: a finished turn whose end the disk refuses, with no link to Central.
     let mac = Mac::running().await;
     let start = hour_long(1);
-    mac.link_takes.store(0, Ordering::SeqCst);
-    assert_eq!(mac.offer(&start).await, StartScheduleRunAdmission::Accepted);
+    mac.link_takes(0);
+    mac.offer(&start).await;
     mac.settle().await;
-    mac.disk.failing.store(3, Ordering::SeqCst);
+    mac.disk.is(DiskState::RefusesWrites);
     mac.session.finish.notify_one();
     mac.settle().await;
 
-    // Act: the disk takes writes again only after the stop has begun.
-    let (path, _directory, _) = mac.stop().await;
+    // Act: the disk takes writes again two seconds into the stop.
+    let disk = mac.disk.clone();
+    let clock = mac.clock.clone();
+    let recovers = clock.monotonic_now().after(Duration::from_secs(2));
+    let recovery = tokio::spawn(async move {
+        clock.sleep_until(recovers).await;
+        disk.is(DiskState::Works);
+    });
+    let stopped = mac.stop().await;
+    recovery.await.unwrap();
 
     // Assert
-    assert_eq!(
-        saved(&path, &start).await,
-        [accepted(&start), ScheduleRunOutcome::TurnFinished {}]
-    );
+    assert_eq!(stopped.saved(&start).await, whole_run(&start));
 }
 
 #[tokio::test]
-async fn a_stop_on_a_dead_disk_ends_within_five_seconds() {
-    // Arrange
+async fn a_stop_with_forty_runs_on_a_locked_disk_still_tells_central_in_time() {
+    // Arrange: every call to the disk costs a second, and the link was gone until now.
     let mac = Mac::running().await;
-    let start = hour_long(1);
-    mac.link_takes.store(0, Ordering::SeqCst);
-    assert_eq!(mac.offer(&start).await, StartScheduleRunAdmission::Accepted);
+    mac.link_takes(0);
+    let starts: Vec<_> = (1..=40).map(hour_long).collect();
+    for start in &starts {
+        mac.offer(start).await;
+    }
     mac.settle().await;
-    mac.disk.failing.store(usize::MAX, Ordering::SeqCst);
-    mac.session.finish.notify_one();
-    mac.settle().await;
+    mac.disk.is(DiskState::Locked);
+    for _ in &starts {
+        mac.session.finish.notify_one();
+        mac.settle().await;
+    }
+    mac.link_takes(LINK_UP);
 
     // Act
-    let (path, _directory, seconds) = mac.stop().await;
+    let stopped = mac.stop().await;
 
-    // Assert: what was saved before stays, and the Router is not held up.
-    assert!(seconds <= 5, "{seconds} seconds");
-    assert_eq!(saved(&path, &start).await, [accepted(&start)]);
+    // Assert: inside the five seconds after which the link unit is cut off.
+    assert!(stopped.seconds < 5, "{} seconds", stopped.seconds);
+    for start in &starts {
+        assert_eq!(stopped.central.knows(start), whole_run(start));
+    }
+}
+
+#[tokio::test]
+async fn a_run_that_neither_the_disk_nor_central_took_is_named_in_the_log_in_time() {
+    for disk in [DiskState::Dead, DiskState::Locked] {
+        // Arrange: one run with its end unsaved, and one that is safe.
+        let named = NamedInTheLog::default();
+        let _log = tracing::subscriber::set_default(named.clone());
+        let mac = Mac::running().await;
+        let (safe, lost) = (hour_long(1), hour_long(2));
+        mac.offer(&safe).await;
+        mac.session.finish.notify_one();
+        mac.settle().await;
+        mac.offer(&lost).await;
+        mac.settle().await;
+        mac.link_takes(0);
+        mac.disk.is(disk);
+        mac.session.finish.notify_one();
+        mac.settle().await;
+
+        // Act
+        let stopped = mac.stop().await;
+
+        // Assert
+        assert!(stopped.seconds < 5, "{disk:?}: {} seconds", stopped.seconds);
+        assert_eq!(*named.0.lock().unwrap(), [lost.run_id.as_str()], "{disk:?}");
+    }
 }

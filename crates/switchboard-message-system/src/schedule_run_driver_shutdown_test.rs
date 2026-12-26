@@ -59,7 +59,7 @@ fn target() -> ScheduleRunTarget {
 }
 
 #[tokio::test]
-async fn shutdown_drains_persist_worker_in_retry_backoff() {
+async fn shutdown_saves_an_outcome_that_waits_for_its_next_try() {
     struct FailFirstFinishStore {
         inner: Arc<Mutex<ScheduleAttemptStore>>,
         fail_finish: AtomicBool,
@@ -159,14 +159,14 @@ async fn shutdown_drains_persist_worker_in_retry_backoff() {
         .unwrap();
     assert!(reply_rx.await.unwrap().is_ok());
 
-    // Wait until TurnFinished fails its first write and enters retry backoff (ManualClock is NOT
-    // advanced, so persist_outcomes is asleep in PERSIST_BACKOFF and has NOT emitted Unpersisted).
+    // Wait until TurnFinished fails its first write; ManualClock is NOT advanced, so nothing
+    // tries again before the stop.
     store.failed_once.notified().await;
     for _ in 0..4 {
         tokio::task::yield_now().await;
     }
 
-    // Trigger graceful stop while persist_outcomes is sleeping in backoff; SQLite is now writable.
+    // Trigger graceful stop before the next try; SQLite is now writable.
     stop_tx.send_replace(true);
     loop_task.await.unwrap();
 
@@ -175,7 +175,7 @@ async fn shutdown_drains_persist_worker_in_retry_backoff() {
         .pending_for(&start.run_id, start.attempt)
         .await
         .unwrap()
-        .expect("attempt must survive graceful stop from retry backoff");
+        .expect("attempt must survive a graceful stop before its next try");
     assert_eq!(
         pending.outcomes,
         vec![
@@ -826,7 +826,7 @@ async fn graceful_stop_settles_unsubmitted_and_preparation_claims_but_preserves_
     driver.dispatch(queued.clone(), StartAdmission::Execute, &|_, _| {
         Arc::new(DiscardDelivery)
     });
-    driver.drain_and_flush_on_stop().await;
+    driver.finish_on_stop(&fixed_reporter(wire(None).0)).await;
 
     let mut reopened = ScheduleAttemptStore::open(&path).await.unwrap();
     for (label, s) in [("queued", &queued), ("preparing", &preparing)] {

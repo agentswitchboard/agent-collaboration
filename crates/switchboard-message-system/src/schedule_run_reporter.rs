@@ -20,33 +20,29 @@ use central_link_protocol::{
 };
 use futures_util::future::BoxFuture;
 use router_clock::{ClockInstant, RuntimeClock};
-use switchboard_central_link::mac_call_lane::MacCallHandle;
+use switchboard_central_link::{
+    central_call_lane::CentralCallHandle, mac_call_lane::MacCallHandle,
+};
 use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt};
-use switchboard_machine_core_store::ScheduleOutcomeWrite;
+use switchboard_machine_core_store::{ScheduleAttemptStoreError, ScheduleOutcomeWrite};
 use tokio::sync::{mpsc, watch};
 
+use crate::central_work_port::call_on_own_lane;
 use crate::schedule_attempt_book::ScheduleAttemptStorePort;
+use crate::schedule_kept_outcomes::KeptRun;
 use crate::schedule_run_port::{ScheduleRunExecutionPort, ScheduleRunFuture, ScheduleRunReporter};
-use crate::{CallEnding, CallNotReached, CentralWorkOutcome, CentralWorkPort};
-
-const PERSIST_RETRIES: usize = 4;
-const PERSIST_BACKOFF: Duration = Duration::from_secs(1);
+use crate::{CallEnding, CallNotReached, CentralWorkOutcome};
 
 pub(crate) type ReportKey = (ScheduleRunId, StartAttempt);
 
-pub(crate) enum PersistNotice {
-    Persisted(ReportKey),
-    /// Every outcome of the run that is not on disk, in the order they happened.
-    Unpersisted {
-        key: ReportKey,
-        outcomes: Vec<ScheduleRunOutcome>,
-    },
-}
+/// An outcome as the run's observer heard it.
+pub(crate) type HeardOutcome = (ReportKey, ScheduleRunOutcome);
 
 pub(crate) struct ReportTaskDone {
     pub(crate) key: ReportKey,
     pub(crate) progressed: bool,
-    pub(crate) drained_fallback: Vec<ScheduleRunOutcome>,
+    /// How many of a kept run's outcomes Central has now answered for.
+    pub(crate) told: usize,
 }
 
 pub(crate) struct ReceivedCall {
@@ -109,14 +105,15 @@ pub(crate) async fn observe_attempt(
     executor: &dyn ScheduleRunExecutionPort,
     start: StartScheduleRun,
     clock: &dyn RuntimeClock,
-    pending: mpsc::Sender<ScheduleRunOutcome>,
+    heard: mpsc::UnboundedSender<HeardOutcome>,
     accepted: watch::Sender<Option<ClockInstant>>,
     mut deadline: watch::Receiver<Option<ClockInstant>>,
     timeout: Duration,
     invoked: Arc<AtomicBool>,
 ) {
     let reporter = ObservedReporter {
-        pending,
+        key: (start.run_id.clone(), start.attempt),
+        heard,
         clock,
         accepted,
         timeout,
@@ -134,7 +131,8 @@ pub(crate) async fn observe_attempt(
 }
 
 struct ObservedReporter<'run> {
-    pending: mpsc::Sender<ScheduleRunOutcome>,
+    key: ReportKey,
+    heard: mpsc::UnboundedSender<HeardOutcome>,
     clock: &'run dyn RuntimeClock,
     accepted: watch::Sender<Option<ClockInstant>>,
     timeout: Duration,
@@ -155,90 +153,65 @@ impl ScheduleRunReporter for ObservedReporter<'_> {
             {
                 self.accepted.send_replace(Some(now.after(self.timeout)));
             }
-            // Enqueue without awaiting SQLite so a slow local write cannot stall turn observation.
-            let _ = self.pending.send(outcome).await;
+            // Handed over without waiting, so a slow disk cannot stall the turn's observer.
+            let _ = self.heard.send((self.key.clone(), outcome));
         })
     }
 }
 
-/// Saves a run's outcomes as they come. The ones the disk refuses stay together, in order, and
-/// go with the next: the store takes an end only after its start.
-pub(crate) async fn persist_outcomes(
+/// Offers the disk every outcome of these runs once and says how many of each it has. A disk that
+/// refuses one write is not asked for the others: each could wait a second for its lock.
+pub(crate) async fn save_runs(
     store: &dyn ScheduleAttemptStorePort,
     clock: &dyn RuntimeClock,
-    start: &StartScheduleRun,
-    mut observed: mpsc::Receiver<ScheduleRunOutcome>,
-    notices: mpsc::UnboundedSender<PersistNotice>,
-    mut stop: watch::Receiver<bool>,
+    runs: Vec<(ReportKey, KeptRun)>,
+) -> Vec<(ReportKey, usize)> {
+    let mut saved = Vec::new();
+    for (key, run) in runs {
+        let mut count = 0;
+        for outcome in &run.outcomes {
+            match store.record(&key.0, key.1, outcome, clock.utc_now()).await {
+                Ok(
+                    ScheduleOutcomeWrite::Recorded { .. }
+                    | ScheduleOutcomeWrite::Duplicate
+                    | ScheduleOutcomeWrite::StaleAttempt,
+                ) => count += 1,
+                Err(ScheduleAttemptStoreError::Storage(_)) => {
+                    tracing::warn!("the disk does not take schedule outcomes; trying again");
+                    saved.push((key, count));
+                    return saved;
+                }
+                Err(
+                    ScheduleAttemptStoreError::Corrupt | ScheduleAttemptStoreError::InvalidOutcome,
+                ) => {
+                    tracing::warn!(
+                        run_id = key.0.as_str(),
+                        "a schedule run's row takes no outcome"
+                    );
+                    break;
+                }
+            }
+        }
+        if run.told > 0 && count == run.outcomes.len() {
+            acknowledge_outcome(store, clock, &key.0, key.1, run.told).await;
+        }
+        saved.push((key, count));
+    }
+    saved
+}
+
+/// Tells Central the outcomes of a kept run it has not heard, in order.
+pub(crate) async fn tell_kept_run(
+    reporter: &dyn OutboundDelivery,
+    run: &KeptRun,
+    mut told: impl FnMut(usize),
 ) {
-    let key = (start.run_id.clone(), start.attempt);
-    let mut unsaved = Vec::new();
-    while let Some(outcome) = observed.recv().await {
-        unsaved.push(outcome);
-        let mut saved_any = false;
-        for retry in 0..=PERSIST_RETRIES {
-            let saved = persist_fallback_outcomes(store, clock, &key, &unsaved).await;
-            saved_any |= !saved.is_empty();
-            unsaved.drain(..saved.len());
-            if unsaved.is_empty() || *stop.borrow() {
-                break;
-            }
-            if retry == PERSIST_RETRIES {
-                tracing::warn!("could not persist schedule outcome after retries");
-                break;
-            }
-            let next = clock.monotonic_now().after(PERSIST_BACKOFF);
-            tokio::select! {
-                biased;
-                () = async { let _ = stop.wait_for(|stopped| *stopped).await; } => {}
-                () = clock.sleep_until(next) => {}
-            }
+    for (index, outcome) in run.outcomes.iter().enumerate().skip(run.told) {
+        if !reporter.deliver(outcome.clone()).await {
+            return;
         }
-        if saved_any {
-            let _ = notices.send(PersistNotice::Persisted(key.clone()));
-        }
-        if !unsaved.is_empty() {
-            let _ = notices.send(PersistNotice::Unpersisted {
-                key: key.clone(),
-                outcomes: unsaved.clone(),
-            });
-        }
+        told(index + 1);
     }
-}
-
-pub(crate) async fn flush_fallback_entries(
-    store: &dyn ScheduleAttemptStorePort,
-    clock: &dyn RuntimeClock,
-    entries: Vec<(ReportKey, Vec<ScheduleRunOutcome>)>,
-) -> Vec<(ReportKey, Vec<ScheduleRunOutcome>)> {
-    let mut flushed = Vec::new();
-    for (key, outcomes) in entries {
-        let persisted = persist_fallback_outcomes(store, clock, &key, &outcomes).await;
-        if !persisted.is_empty() {
-            flushed.push((key, persisted));
-        }
-    }
-    flushed
-}
-
-pub(crate) async fn persist_fallback_outcomes(
-    store: &dyn ScheduleAttemptStorePort,
-    clock: &dyn RuntimeClock,
-    key: &ReportKey,
-    outcomes: &[ScheduleRunOutcome],
-) -> Vec<ScheduleRunOutcome> {
-    let mut persisted = Vec::new();
-    for outcome in outcomes {
-        match store.record(&key.0, key.1, outcome, clock.utc_now()).await {
-            Ok(
-                ScheduleOutcomeWrite::Recorded { .. }
-                | ScheduleOutcomeWrite::Duplicate
-                | ScheduleOutcomeWrite::StaleAttempt,
-            ) => persisted.push(outcome.clone()),
-            Err(_) => break,
-        }
-    }
-    persisted
 }
 
 pub(crate) async fn acknowledge_outcome(
@@ -260,23 +233,33 @@ pub(crate) async fn acknowledge_outcome(
     }
 }
 
+/// Brings Central up to date on one run: from what this Mac still keeps of it, or else from the
+/// disk.
 pub(crate) async fn deliver_for_key(
     reporter: &dyn OutboundDelivery,
     store: &dyn ScheduleAttemptStorePort,
     clock: &dyn RuntimeClock,
     key: ReportKey,
-    fallback: Vec<ScheduleRunOutcome>,
+    kept: Option<KeptRun>,
     explicit_replay: Vec<ScheduleRunOutcome>,
 ) -> ReportTaskDone {
-    // Retry persisting queued fallback outcomes first so they become durable the moment
-    // SQLite recovers, even while the Central link is still unavailable.
-    let mut drained_fallback = persist_fallback_outcomes(store, clock, &key, &fallback).await;
-    let remaining_fallback: Vec<_> = fallback.into_iter().skip(drained_fallback.len()).collect();
-
+    if let Some(run) = kept {
+        let mut told = run.told;
+        tell_kept_run(reporter, &run, |count| told = count).await;
+        let progressed = told > run.told;
+        if progressed {
+            acknowledge_outcome(store, clock, &key.0, key.1, told).await;
+        }
+        return ReportTaskDone {
+            key,
+            progressed,
+            told,
+        };
+    }
     let mut progressed = false;
-    let can_deliver_fallback = match store.pending_for(&key.0, key.1).await {
+    match store.pending_for(&key.0, key.1).await {
         Ok(Some(pending)) => {
-            let (sent_all, acked) = deliver_pending_list(
+            (_, progressed) = deliver_pending_list(
                 reporter,
                 store,
                 clock,
@@ -286,49 +269,20 @@ pub(crate) async fn deliver_for_key(
                 pending.outcomes,
             )
             .await;
-            progressed |= acked;
-            // Never deliver fallback completion until every earlier persisted outcome settled.
-            sent_all
         }
         Ok(None) => {
-            if !explicit_replay.is_empty() {
-                for outcome in explicit_replay {
-                    if !reporter.deliver(outcome).await {
-                        return ReportTaskDone {
-                            key,
-                            progressed,
-                            drained_fallback,
-                        };
-                    }
+            for outcome in explicit_replay {
+                if !reporter.deliver(outcome).await {
+                    break;
                 }
             }
-            true
         }
-        Err(_) => matches!(
-            remaining_fallback.first(),
-            Some(ScheduleRunOutcome::TurnAccepted { .. } | ScheduleRunOutcome::StartFailed { .. })
-        ),
-    };
-    let mut settled_fallback = false;
-    if can_deliver_fallback {
-        let mut delivered = 0;
-        for outcome in &remaining_fallback {
-            if !reporter.deliver(outcome.clone()).await {
-                break;
-            }
-            delivered += 1;
-        }
-        settled_fallback = delivered > 0;
-        // Central knows the whole run only when it took them all. Until then the earlier ones
-        // stay too, or the disk would refuse the later ones for lack of a start.
-        if delivered == remaining_fallback.len() {
-            drained_fallback.extend(remaining_fallback);
-        }
+        Err(_) => tracing::warn!("could not read a schedule run's unacknowledged outcomes"),
     }
     ReportTaskDone {
         key,
-        progressed: progressed || settled_fallback,
-        drained_fallback,
+        progressed,
+        told: 0,
     }
 }
 
@@ -362,7 +316,8 @@ pub(crate) trait OutboundDelivery: Send + Sync {
 }
 
 pub(crate) struct Reporter {
-    pub(crate) central: CentralWorkPort,
+    /// The unit's own lane: a stopping unit still reports on it.
+    pub(crate) central: CentralCallHandle,
     pub(crate) clock: Arc<dyn RuntimeClock>,
     pub(crate) target: ScheduleRunTarget,
     pub(crate) run_id: ScheduleRunId,
@@ -379,14 +334,13 @@ impl OutboundDelivery for Reporter {
             };
             for retry in 0..=REPORT_RETRIES {
                 let deadline = self.clock.monotonic_now().after(REPORT_BUDGET);
-                let response = self
-                    .central
-                    .call::<ReportScheduleRunOutcomeRpc>(
-                        self.target.organization_id.clone(),
-                        report.clone(),
-                        deadline,
-                    )
-                    .await;
+                let response = call_on_own_lane::<ReportScheduleRunOutcomeRpc>(
+                    &self.central,
+                    self.target.organization_id.clone(),
+                    report.clone(),
+                    deadline,
+                )
+                .await;
                 match classify_report(response) {
                     ReportDisposition::Settled => return true,
                     ReportDisposition::Defer => return false,
