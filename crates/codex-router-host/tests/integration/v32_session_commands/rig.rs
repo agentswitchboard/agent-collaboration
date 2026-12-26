@@ -392,6 +392,21 @@ impl Rig {
     }
 
     /// The `index`th session (from 1).
+    pub(super) fn gate(&self) -> &RevocationGate {
+        &self.setup.gate
+    }
+
+    pub(super) async fn provider_record(&self, session: &RigSession) -> ProviderSessionRecord {
+        self.setup
+            .store
+            .lock()
+            .await
+            .session_record(&session.target)
+            .await
+            .expect("read")
+            .expect("record")
+    }
+
     pub(super) fn session(&self, index: usize) -> RigSession {
         self.sessions
             .get(index - 1)

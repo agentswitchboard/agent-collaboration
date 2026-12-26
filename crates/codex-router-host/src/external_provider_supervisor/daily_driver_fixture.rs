@@ -25,7 +25,8 @@ pub(super) fn script(
     use DriverScenario::Case;
     let steps=match scenario{
         Case(Scenario::ForkFailure(failure))=>super::fork_reasons::script(setup,failure,path),
-        Case(Scenario::ManagedFork|Scenario::ManagedCompact)=>setup,
+        Case(Scenario::ManagedFork|Scenario::ManagedCompact|Scenario::ManagedColdControl)=>setup,
+        Case(Scenario::ManagedLostPlacement)=>setup.expect_recorded_request("close", "session/close", json!({"sessionId":"main-session"}),path).respond("close",json!({})),
         DriverScenario::Fork=>setup.expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
             .respond("fork",json!({"sessionId":"child-session","modes":modes}))
             .expect_request("childMode","session/set_mode",json!({"sessionId":"child-session","modeId":"auto"}))
@@ -59,7 +60,7 @@ pub(super) fn script(
             if matches!(scenario,DriverScenario::RefuseClose){close.respond_error("close",-32602)}else{close.respond("close",json!({}))}
         },
         Case(Scenario::ArchiveOffline|Scenario::LostEnd)=>setup,
-        Case(scenario @ (Scenario::ForkAfterClose | Scenario::ForkAfterDisconnect | Scenario::CloseDrain | Scenario::FinalSaveDropped | Scenario::FinalSaveDeadline | Scenario::RevokedArchive | Scenario::CompactRefusal | Scenario::FreshCompactWhileBusy | Scenario::NativeFork)) => super::settlement::script(setup,scenario,path),
+        Case(scenario @ (Scenario::ForkAfterClose | Scenario::ForkAfterArchive | Scenario::ForkAfterDisconnect | Scenario::CloseDrain | Scenario::FinalSaveDropped | Scenario::FinalSaveDeadline | Scenario::RevokedArchive | Scenario::CompactRefusal | Scenario::FreshCompactWhileBusy | Scenario::NativeFork)) => super::settlement::script(setup,scenario,path),
         Case(scenario @ (Scenario::CompactFailure | Scenario::PromptTrace)) => super::compaction::script(setup, scenario, path),
     };
     steps

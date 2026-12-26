@@ -113,7 +113,10 @@ impl std::ops::Deref for HostSupervisor {
         &self.controller
     }
 }
+type ReleaseCodex = Arc<dyn Fn(&collaboration_protocol::SessionRef) + Send + Sync>;
+
 struct HostServices {
+    release_codex: std::sync::OnceLock<ReleaseCodex>,
     central_start_admission:
         Arc<std::sync::OnceLock<switchboard_session_registration::ProviderSessionRegistration>>,
     title_producer: std::sync::OnceLock<switchboard_session_registration::SessionTitleProducer>,

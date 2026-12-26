@@ -49,13 +49,14 @@ impl CommandAgentPort for AgentWithRunningTurn {
     ) -> PortCall<
         'call,
         Result<
-            switchboard_session_command_service::SavedAdmission,
+            (switchboard_session_command_service::SavedAdmission, u64),
             switchboard_session_payloads::CommandRefusalCode,
         >,
     > {
-        Box::pin(std::future::ready(Ok(
+        Box::pin(std::future::ready(Ok((
             switchboard_session_command_service::SavedAdmission::Allowed,
-        )))
+            0,
+        ))))
     }
 
     fn live_state<'call>(

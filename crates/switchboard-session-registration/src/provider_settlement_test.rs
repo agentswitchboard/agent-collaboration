@@ -109,3 +109,53 @@ async fn failed_credential_lookup_preserves_the_secret_until_the_generation_can_
         Some(fixture.attachment.workspace_id.clone())
     );
 }
+
+#[tokio::test]
+async fn only_an_ended_for_good_parent_can_fork_after_settlement() {
+    for cause in [
+        StoredEndCause::GivenUp {},
+        StoredEndCause::Revoked {},
+        StoredEndCause::MachineRevoked {},
+    ] {
+        let fixture = RegistrationFixture::new().await;
+        let registrar = fixture.open_registrar().await;
+        fixture.record_registered_parent(&registrar).await;
+        let target = parent();
+        let record = registrar
+            .store
+            .lock()
+            .await
+            .session_record(&target)
+            .await
+            .unwrap()
+            .unwrap();
+        let ending = ProviderSessionEnding::Settled {
+            central_session_id: PARENT_ID.parse().unwrap(),
+            settlement: StoredSessionSettlement::Ended {
+                cause,
+                time: "2026-12-24T11:20:00.000Z".to_owned().try_into().unwrap(),
+            },
+        };
+        assert!(
+            registrar
+                .store
+                .lock()
+                .await
+                .settle_provider_registration(
+                    &target,
+                    &fixture.attachment,
+                    &ending,
+                    registrar.now_ms()
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            matches!(
+                registrar.prepare_owner_fork(&record).await,
+                Err(RegistrationFailure::Authority)
+            ),
+            "{ending:?}"
+        );
+    }
+}

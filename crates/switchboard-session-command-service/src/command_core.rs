@@ -129,6 +129,8 @@ pub(crate) struct OwnerState {
     pub(crate) stages: BTreeMap<String, Stage>,
     /// A release renews only the sender's entries, and only until restart.
     pub(crate) renewals: BTreeMap<String, switchboard_session_log::QueuedAuthority>,
+    /// A restart begins with a paused queue and no observation yet.
+    pub(crate) closures_seen: Option<u64>,
     pub(crate) authority_wait: Option<AuthorityWait>,
 }
 

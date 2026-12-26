@@ -31,13 +31,27 @@ impl ProviderOperationStore {
         &mut self,
         session_id: &SessionId,
     ) -> Result<Option<SessionDesiredState>, Error> {
+        Ok(self
+            .session_state_with_closures_by_id(session_id)
+            .await?
+            .map(|(state, _)| state))
+    }
+
+    /// Read the state and its local closure count from the same snapshot.
+    pub async fn session_state_with_closures_by_id(
+        &mut self,
+        session_id: &SessionId,
+    ) -> Result<Option<(SessionDesiredState, u64)>, Error> {
         let id = session_id.as_str();
         let rows = sqlx::query_file!("src/queries/session_desired_state_by_id.sql", id)
             .fetch_all(&mut self.connection)
             .await?;
         match rows.as_slice() {
             [] => Ok(None),
-            [row] => decode_desired_state(&row.desired_state, row.closed_at_ms).map(Some),
+            [row] => Ok(Some((
+                decode_desired_state(&row.desired_state, row.closed_at_ms)?,
+                u64::try_from(row.closed_count).map_err(|_| Error::InvalidRecord)?,
+            ))),
             _ => Err(Error::SessionIdCollision),
         }
     }
@@ -83,11 +97,19 @@ impl ProviderOperationStore {
             return Err(Error::TransitionConflict);
         }
         if before != desired_state {
+            let closure = i64::from(matches!(
+                (before, desired_state),
+                (
+                    SessionDesiredState::Open,
+                    SessionDesiredState::Closed { .. }
+                )
+            ));
             let updated = sqlx::query_file!(
                 "src/queries/set_session_desired_state.sql",
                 tag,
                 closed_at,
                 updated_at_ms,
+                closure,
                 service,
                 endpoint,
                 id

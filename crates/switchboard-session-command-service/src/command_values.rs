@@ -28,6 +28,7 @@ pub(crate) enum PromptAsk {
 
 /// A new prompt, admitted and checked for order, about to be decided.
 pub(crate) struct NewPrompt {
+    pub(crate) closed_count: u64,
     pub(crate) request_id: String,
     pub(crate) digest: Sha256Hex,
     pub(crate) ask: PromptAsk,

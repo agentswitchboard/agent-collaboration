@@ -21,7 +21,7 @@ impl SessionCommandService {
             return answer.clone();
         }
         let command = saved_command(&request.action);
-        let desired = match self
+        let (desired, closed_count) = match self
             .core
             .agent
             .check_saved_state(&admitted.log_key, command)
@@ -30,12 +30,6 @@ impl SessionCommandService {
             Ok(desired) => desired,
             Err(reason) => return previous.unwrap_or_else(|| unrecorded(reason)),
         };
-        if matches!(request.action, CommandAction::ReopenSession)
-            && matches!(desired, crate::SavedAdmission::ReopeningClosed)
-            && !self.core.park_closed_queue(state, &admitted.log_key).await
-        {
-            return unrecorded(CommandRefusalCode::RecordingBehind);
-        }
         if archive && desired == crate::SavedAdmission::CompletingArchive {
             return self
                 .complete_saved_archive(state, admitted, &request, previous)
@@ -76,6 +70,7 @@ impl SessionCommandService {
             let settings =
                 settings.unwrap_or_else(switchboard_session_calls::PromptSettings::unchanged);
             NewPrompt {
+                closed_count,
                 request_id: request_id.clone(),
                 digest: digest.clone(),
                 ask,
@@ -118,6 +113,15 @@ impl SessionCommandService {
                 return unrecorded(CommandRefusalCode::PromptTooLarge);
             }
             return core.decide_prompt(state, admitted, new_prompt).await;
+        }
+        if matches!(
+            request.action,
+            CommandAction::ResumeQueue | CommandAction::SendQueuedNow { .. }
+        ) && !core
+            .observe_closures(state, &admitted.log_key, closed_count)
+            .await
+        {
+            return unrecorded(CommandRefusalCode::RecordingBehind);
         }
         let named =
             |target: workspace_ids::RequestId, version: std::num::NonZeroU32, change| EntryChange {
@@ -176,7 +180,16 @@ impl SessionCommandService {
             CommandAction::CompactSession => {
                 core.compact(state, admitted, &request_id, &digest).await
             }
-            CommandAction::ReopenSession => core.reopen(admitted, &request_id, &digest).await,
+            CommandAction::ReopenSession => {
+                core.reopen(
+                    state,
+                    admitted,
+                    &request_id,
+                    &digest,
+                    (desired == crate::SavedAdmission::ReopeningClosed).then_some(closed_count),
+                )
+                .await
+            }
             CommandAction::CloseSession | CommandAction::ArchiveSession => {
                 core.close_or_archive(
                     state,

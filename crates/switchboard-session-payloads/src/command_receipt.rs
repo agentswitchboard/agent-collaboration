@@ -243,13 +243,23 @@ impl CommandRefusalCode {
     /// The version 1 follower rejects a receipt containing an unknown refusal.
     #[must_use]
     pub const fn known_to_v1(self) -> bool {
+        self.v1_mapping().0
+    }
+
+    /// The required reason for an older command reader. An operation with
+    /// no version-one counterpart must be refused at the outer boundary.
+    #[must_use]
+    pub const fn for_v1_command(self) -> Option<Self> {
+        self.v1_mapping().1
+    }
+
+    const fn v1_mapping(self) -> (bool, Option<Self>) {
         match self {
-            Self::CompactUnsupported
-            | Self::SessionClosed
-            | Self::SessionEnded
-            | Self::SessionArchived
-            | Self::ForkUnavailable
-            | Self::ForkRefused => false,
+            Self::CompactUnsupported => (false, None),
+            Self::SessionClosed | Self::SessionEnded | Self::SessionArchived => {
+                (false, Some(Self::HistoryNotRestored))
+            }
+            Self::ForkUnavailable | Self::ForkRefused => (false, Some(Self::ForkUnsupported)),
             Self::RequestIdConflict
             | Self::RequestRetired
             | Self::RequestExpired
@@ -276,7 +286,7 @@ impl CommandRefusalCode {
             | Self::StageMismatch
             | Self::HistoryNotRestored
             | Self::BodyHashMismatch
-            | Self::UnknownEntry => true,
+            | Self::UnknownEntry => (true, Some(self)),
         }
     }
 }

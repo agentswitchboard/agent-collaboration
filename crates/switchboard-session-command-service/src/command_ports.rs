@@ -261,7 +261,7 @@ pub trait CommandAgentPort: Send + Sync {
         &'call self,
         session: &'call SessionLogKey,
         command: SavedSessionCommand,
-    ) -> PortCall<'call, Result<SavedAdmission, CommandRefusalCode>>;
+    ) -> PortCall<'call, Result<(SavedAdmission, u64), CommandRefusalCode>>;
 
     /// The session's live state; `None` when no agent program could be asked.
     fn live_state<'call>(

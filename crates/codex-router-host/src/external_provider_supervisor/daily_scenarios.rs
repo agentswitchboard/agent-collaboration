@@ -11,7 +11,12 @@ impl DriverScenario {
     pub(super) fn uses_managed_account(self) -> bool {
         matches!(
             self,
-            Self::Case(Scenario::ManagedFork | Scenario::ManagedCompact)
+            Self::Case(
+                Scenario::ManagedFork
+                    | Scenario::ManagedCompact
+                    | Scenario::ManagedColdControl
+                    | Scenario::ManagedLostPlacement
+            )
         )
     }
 }
@@ -22,6 +27,9 @@ pub(super) enum Scenario {
     ForkFailure(super::fork_reasons::Failure),
     ManagedFork,
     ManagedCompact,
+    ManagedColdControl,
+    ManagedLostPlacement,
+    ForkAfterArchive,
     ForkAfterClose,
     ForkAfterDisconnect,
     ChildBindingDeadline,

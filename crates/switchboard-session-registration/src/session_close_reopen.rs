@@ -75,10 +75,21 @@ impl ProviderSessionRegistration {
         &self,
         target: &SessionRef,
     ) -> Result<Option<SessionDesiredState>, Failure> {
+        Ok(self
+            .session_state_with_closures(target)
+            .await?
+            .map(|(state, _)| state))
+    }
+
+    /// Provider queue admission needs the closure count even after a reopen.
+    pub async fn session_state_with_closures(
+        &self,
+        target: &SessionRef,
+    ) -> Result<Option<(SessionDesiredState, u64)>, Failure> {
         let id = agent_id(target)?;
         let mut store = self.store.lock().await;
-        if let Some(state) = store
-            .session_desired_state_by_id(&id)
+        if let Some((state, count)) = store
+            .session_state_with_closures_by_id(&id)
             .await
             .map_err(|_| Failure::Unavailable)?
         {
@@ -95,7 +106,7 @@ impl ProviderSessionRegistration {
                 Some(ProviderRegistrationState::Launched { .. }) => {
                     return Err(Failure::Unavailable);
                 }
-                Some(_) => return Ok(Some(state)),
+                Some(_) => return Ok(Some((state, count))),
                 None => return Err(Failure::NoSuchSession),
             }
         }
@@ -113,7 +124,7 @@ impl ProviderSessionRegistration {
         if stored_session_ref(&credential).as_ref() != Some(target) {
             return Err(Failure::NoSuchSession);
         }
-        Ok(Some(credential_state(credential.desired_state)))
+        Ok(Some((credential_state(credential.desired_state), 0)))
     }
 
     /// An unknown local history may be loaded under the existing provider

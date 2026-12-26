@@ -221,17 +221,15 @@ fn answered(
     }
 }
 
-impl SessionCommandPort for SessionCommandService {
-    async fn submit_command(
+#[path = "command_reply_boundary.rs"]
+mod command_reply_boundary;
+
+impl SessionCommandService {
+    async fn submit_command_inner(
         &self,
         principal: &VerifiedReadPrincipal,
         request: CommandRequest,
     ) -> CommandResponse {
-        if request.read_version == switchboard_session_calls::ReadContractVersion::V1
-            && matches!(request.action, CommandAction::ReopenSession)
-        {
-            return CommandResponse::Refused;
-        }
         // A fork shows the session's history; a pull-back hands its prompt back, whole body
         // included (R67, R79): both need read as well as drive (D43).
         let needed = match request.action {
@@ -255,7 +253,7 @@ impl SessionCommandPort for SessionCommandService {
         answered(&address, request_id, ending)
     }
 
-    async fn begin_stage(
+    async fn begin_stage_inner(
         &self,
         principal: &VerifiedReadPrincipal,
         request: BeginStageRequest,
@@ -328,7 +326,7 @@ impl SessionCommandPort for SessionCommandService {
         }
     }
 
-    async fn append_stage_piece(
+    async fn append_stage_piece_inner(
         &self,
         principal: &VerifiedReadPrincipal,
         request: AppendStagePieceRequest,
@@ -398,7 +396,7 @@ impl SessionCommandPort for SessionCommandService {
         }
     }
 
-    async fn finalize_stage(
+    async fn finalize_stage_inner(
         &self,
         principal: &VerifiedReadPrincipal,
         request: FinalizeStageRequest,
@@ -449,14 +447,15 @@ impl SessionCommandPort for SessionCommandService {
             self.core.take_stage(&mut state, request.stage_id.as_str());
             return answered(&request.address, request_id, answer);
         }
-        if let Err(reason) = self
+        let closed_count = match self
             .core
             .agent
             .check_saved_state(&admitted.log_key, command_kind)
             .await
         {
-            return answered(&request.address, request_id, unrecorded(reason));
-        }
+            Ok((_, count)) => count,
+            Err(reason) => return answered(&request.address, request_id, unrecorded(reason)),
+        };
         if let Some(refused) = self.admit_new(&admitted, &new).await {
             // Out of order keeps the stage, so the sender sends the missing prompt first and
             // finalizes again before it expires; a refusal on record spends the request id,
@@ -474,7 +473,7 @@ impl SessionCommandPort for SessionCommandService {
         }
         let ending = match self
             .core
-            .finalize_stage(&mut state, &admitted, &request.stage_id)
+            .finalize_stage(&mut state, &admitted, &request.stage_id, closed_count)
             .await
         {
             Ok(ending) => ending,
@@ -483,7 +482,7 @@ impl SessionCommandPort for SessionCommandService {
         answered(&request.address, request_id, ending)
     }
 
-    async fn cancel_stage(
+    async fn cancel_stage_inner(
         &self,
         principal: &VerifiedReadPrincipal,
         request: CancelStageRequest,
@@ -516,7 +515,7 @@ impl SessionCommandPort for SessionCommandService {
         }
     }
 
-    async fn query_request_status(
+    async fn query_request_status_inner(
         &self,
         principal: &VerifiedReadPrincipal,
         request: RequestStatusRequest,
@@ -548,19 +547,6 @@ impl SessionCommandPort for SessionCommandService {
             },
             None => RequestStatusResponse::Refused,
         }
-    }
-
-    /// The reply as prepared: a server that sends it over a network hands it over through
-    /// [`SessionCommandService::read_body_range_guarded`]'s barrier instead.
-    async fn read_body_range(
-        &self,
-        principal: &VerifiedReadPrincipal,
-        request: BodyRangeRequest,
-    ) -> BodyRangeResponse {
-        self.read_body_range_guarded(principal, request)
-            .await
-            .into_parts()
-            .0
     }
 }
 

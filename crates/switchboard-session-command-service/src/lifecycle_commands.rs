@@ -175,9 +175,11 @@ impl CommandCore {
 
     pub(crate) async fn reopen(
         &self,
+        state: &mut OwnerState,
         admitted: &Admitted,
         id: &str,
         digest: &Sha256Hex,
+        closed_count: Option<u64>,
     ) -> CommandEnding {
         let claim = match self
             .claim_action(admitted, id, digest, ReceiptAction::Reopen, None)
@@ -189,6 +191,17 @@ impl CommandCore {
         let unknown = CommandEnding::MayHaveHappened {
             event_number: claim,
         };
+        if let Some(count) = closed_count {
+            if !self.park_closed_queue(state, &admitted.log_key).await {
+                return unknown;
+            }
+            state.closures_seen = Some(count);
+            if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
+                return self
+                    .end_claimed_before_effect(admitted, id, Reason::PermissionWithdrawn)
+                    .await;
+            }
+        }
         match self
             .agent
             .save_control(&admitted.log_key, SessionControl::Reopen)
@@ -255,9 +268,6 @@ impl CommandCore {
             self.step(CommandStep::QueueChangeFlushed);
         }
         let live = self.agent.live_state(key).await;
-        // A reconnect must not undo this pause if the close reply is lost.
-        let authority_wait = state.authority_wait.take();
-        let started_after_stop = state.started_after_stop.take();
         let refused = if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
             Some(Reason::PermissionWithdrawn)
         } else if archive {
@@ -265,14 +275,16 @@ impl CommandCore {
             None
         } else {
             match self.agent.save_control(key, SessionControl::Close).await {
-                ControlOutcome::Lost => return unknown,
+                ControlOutcome::Lost => {
+                    state.authority_wait = None;
+                    state.started_after_stop = None;
+                    return unknown;
+                }
                 ControlOutcome::Refused(reason) => Some(reason),
                 ControlOutcome::Saved => None,
             }
         };
         if let Some(reason) = refused {
-            state.authority_wait = authority_wait;
-            state.started_after_stop = started_after_stop;
             if !paused_here.is_empty() {
                 // A send-now can leave queued and paused entries together.
                 // Restore only the entries changed by this particular pause.
@@ -292,6 +304,8 @@ impl CommandCore {
             }
             return self.end_claimed_before_effect(admitted, id, reason).await;
         }
+        state.authority_wait = None;
+        state.started_after_stop = None;
         // The close has already parked this turn's queue, even for a stop from another client.
         let closing_turn = live
             .as_ref()
@@ -305,9 +319,6 @@ impl CommandCore {
         state.pause_owed = None;
         if archive {
             use crate::ArchiveOutcome;
-            if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
-                return unknown;
-            }
             return match self.central.end_session(key, admitted.generation).await {
                 Ok(ArchiveOutcome::Archived) => {
                     self.finish_archive(state, admitted, id, claim).await

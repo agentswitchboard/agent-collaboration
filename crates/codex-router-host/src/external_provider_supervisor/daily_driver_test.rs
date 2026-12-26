@@ -160,7 +160,12 @@ async fn run_driver(scenario: DriverScenario) {
         &workspace_id,
     )
     .await;
-    if scenario.uses_managed_account() {
+    if scenario.uses_managed_account()
+        && !matches!(
+            scenario,
+            DriverScenario::Case(Scenario::ManagedLostPlacement)
+        )
+    {
         supervisor.shutdown().await.unwrap();
         drop(supervisor);
         let reopened = ProviderOperationStore::open(&host_root.path().join("provider.sqlite"))

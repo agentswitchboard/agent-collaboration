@@ -27,6 +27,10 @@ async fn closed_parent_forks_with_the_connections_capabilities() {
     Box::pin(run(Scenario::ForkAfterClose)).await
 }
 #[tokio::test]
+async fn archived_parent_forks_without_changing_the_original() {
+    Box::pin(run(Scenario::ForkAfterArchive)).await
+}
+#[tokio::test]
 async fn dead_connection_before_a_fork_reports_unavailable() {
     Box::pin(run(Scenario::ForkAfterDisconnect)).await
 }
@@ -136,7 +140,7 @@ pub(super) fn script(setup: AcpFixtureScript, scenario: Scenario, path: &Path) -
             .respond("fork", json!({"sessionId":"child-session"}))
     };
     match scenario {
-        Scenario::ForkAfterClose => fork(closing(setup)),
+        Scenario::ForkAfterClose | Scenario::ForkAfterArchive => fork(closing(setup)),
         Scenario::FinalSaveDeadline | Scenario::FinalSaveDropped => fork(setup),
         Scenario::RevokedArchive => setup,
         Scenario::CloseDrain | Scenario::CompactRefusal | Scenario::FreshCompactWhileBusy => setup
@@ -167,6 +171,7 @@ fn prompt() -> Action {
 impl Case<'_> {
     pub(super) async fn check_settlement(&mut self, scenario: Scenario) {
         match scenario {
+            Scenario::ForkAfterArchive => self.fork_archived().await,
             Scenario::ForkAfterClose => {
                 assert!(matches!(
                     self.send(Action::CloseSession).await,
@@ -187,6 +192,109 @@ impl Case<'_> {
             Scenario::NativeFork => self.native().await,
             _ => panic!("wrong scenario"),
         }
+    }
+
+    async fn fork_archived(&self) {
+        use switchboard_session_store_contracts::SessionDesiredState;
+        assert!(matches!(
+            self.send(Action::CloseSession).await,
+            Ending::Closed { .. }
+        ));
+        let archive = self.send(Action::ArchiveSession).await;
+        assert!(matches!(archive, Ending::Archived { .. }), "{archive:?}");
+        let request = (self.command)(fork());
+        let id = &request.address.session_id;
+        let original = || async {
+            let mut store = self.store.lock().await;
+            (
+                store.session_record(self.parent).await.unwrap().unwrap(),
+                store
+                    .provider_registration_state(self.parent)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                store
+                    .archived_session(id)
+                    .await
+                    .unwrap()
+                    .map(|row| (row.target, row.attachment, row.generation))
+                    .unwrap(),
+                store
+                    .session_state_with_closures_by_id(id)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            )
+        };
+        let head = self.writer.head(self.key).await.unwrap().unwrap();
+        let mut expected = self
+            .writer
+            .events_after(&head.history_id, 0, 256)
+            .await
+            .unwrap();
+        assert_eq!(
+            u64::try_from(expected.len()).unwrap(),
+            head.newest_event_number
+        );
+        let before = original().await;
+        assert_eq!(before.0.desired_state, SessionDesiredState::Archived);
+        let central = central_rows(self.central, "main-session").await;
+        assert_eq!(central.len(), 1);
+        let waiting = self.writer.waiting_prompts(self.key).await.unwrap().entries;
+        let answer = self
+            .service
+            .submit_command(self.driver, request.clone())
+            .await;
+        assert!(
+            matches!(&answer, CommandResponse::Answered { ending: Ending::Forked {child, ..}, .. } if child.session_id != *id),
+            "{answer:?}"
+        );
+        assert_eq!(
+            self.service
+                .submit_command(self.driver, request.clone())
+                .await,
+            answer
+        );
+        assert_eq!(original().await, before);
+        let after = self.writer.head(self.key).await.unwrap().unwrap();
+        assert_eq!(after.history_id, head.history_id);
+        assert_eq!(after.last_item_place, head.last_item_place);
+        assert_eq!(after.central_session_id, head.central_session_id);
+        assert_eq!(after.workspace_id, head.workspace_id);
+        let fork_events = self
+            .writer
+            .request_events(self.key, request.request_id.as_str())
+            .await
+            .unwrap();
+        assert!(fork_events.iter().any(|event| matches!(
+            event.record.payload,
+            switchboard_session_log::SessionLogEventPayload::Forked { .. }
+        )));
+        expected.extend(fork_events);
+        assert_eq!(
+            u64::try_from(expected.len()).unwrap(),
+            after.newest_event_number
+        );
+        assert_eq!(
+            self.writer
+                .events_after(&head.history_id, 0, 256)
+                .await
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            self.writer.waiting_prompts(self.key).await.unwrap().entries,
+            waiting
+        );
+        assert_eq!(central_rows(self.central, "main-session").await, central);
+        assert_eq!(central_rows(self.central, "child-session").await.len(), 1);
+        assert_eq!(
+            fixture::frames(self.path)
+                .iter()
+                .filter(|f| f["method"] == "session/fork")
+                .count(),
+            1
+        );
     }
 
     async fn running_case(&self, scenario: Scenario) {

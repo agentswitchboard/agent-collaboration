@@ -139,6 +139,8 @@ pub struct ProviderSessionRegistration {
     #[cfg(any(test, feature = "test-support"))]
     before_end_delivery: RegistrationPause,
     #[cfg(any(test, feature = "test-support"))]
+    end_waiting_for_link: tokio::sync::watch::Sender<Option<SessionRef>>,
+    #[cfg(any(test, feature = "test-support"))]
     end_calls: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(any(test, feature = "test-support"))]
     before_recovery: RegistrationPause,
@@ -261,6 +263,8 @@ impl ProviderSessionRegistration {
             before_archive: RegistrationPause::default(),
             #[cfg(any(test, feature = "test-support"))]
             before_end_delivery: RegistrationPause::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            end_waiting_for_link: tokio::sync::watch::Sender::new(None),
             #[cfg(any(test, feature = "test-support"))]
             end_calls: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]

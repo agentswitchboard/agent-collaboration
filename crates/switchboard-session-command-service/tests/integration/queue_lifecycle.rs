@@ -336,3 +336,161 @@ async fn reconnect_after_close(refused: bool) {
     )
     .await;
 }
+
+async fn idle_reopen_before_recovery(authority: bool) {
+    use super::recording::{fall_behind, save_title};
+    use crate::support::authority_feed::{snapshot, sync};
+    use switchboard_central_link::ticket_authority_lane::TicketAuthoritySink;
+    use switchboard_session_command_service::{CommandAgentPort, ControlOutcome, SessionControl};
+
+    let rig = Rig::open().await;
+    let session = rig.add_session("other-door", Some(&workspace(1))).await;
+    rig.agent.begin_turn(turn("busy"));
+    let id = enqueue(&rig, &session, "waiting").await;
+    if authority {
+        rig.feed.link_lost();
+    } else {
+        fall_behind(&rig, &session).await;
+    }
+    rig.end_turn(&session).await;
+    let expected = if authority {
+        WaitingState::Paused
+    } else {
+        WaitingState::Queued
+    };
+    assert!(matches!(rig.waiting(&session).await.as_slice(), [e] if e.state == expected));
+    for change in [SessionControl::Close, SessionControl::Reopen] {
+        assert_eq!(
+            rig.agent.save_control(&session.key, change).await,
+            ControlOutcome::Saved
+        );
+    }
+    rig.agent.set_loaded(true);
+    if authority {
+        sync(&rig.feed, snapshot(super::authority::reconnect_id()));
+    } else {
+        save_title(&rig, &session).await.expect("recovered");
+    }
+    rig.service.dispatch_waiting(&session.key).await;
+    assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+    assert!(
+        matches!(rig.waiting(&session).await.as_slice(), [e] if e.state == WaitingState::Paused)
+    );
+    let epoch = if authority {
+        super::authority::reconnect_id()
+    } else {
+        switchboard_session_ports::test_support::fixture_feed_epoch()
+    };
+    let current = super::authority::sender(epoch, rig.now_ms() + 60_000, 1, true);
+    let resume = rig.command(&session, &rig.new_request_id(), Action::ResumeQueue);
+    assert!(matches!(
+        rig.ending(&current, resume).await,
+        Ending::QueueChanged { .. }
+    ));
+    assert_eq!(rig.agent.prompt_calls_for(&id), 1);
+}
+
+#[tokio::test]
+async fn idle_reopen_before_authority_recovery() {
+    idle_reopen_before_recovery(true).await;
+}
+
+#[tokio::test]
+async fn idle_reopen_before_recording_recovery() {
+    idle_reopen_before_recovery(false).await;
+}
+
+#[tokio::test]
+async fn expired_reopen_does_not_touch_the_waiting_list() {
+    use crate::support::command_rig::{driver, person};
+    let rig = Rig::open().await;
+    let session = rig.add_session("expired", Some(&workspace(1))).await;
+    rig.agent.begin_turn(turn("busy"));
+    enqueue(&rig, &session, "untouched").await;
+    rig.agent.refuse_new_work(Reason::SessionClosed);
+    let before = rig.waiting(&session).await;
+    let mut request = rig.command(&session, &rig.new_request_id(), Action::ReopenSession);
+    request.expires_at_ms = rig.now_ms();
+    let reply = rig.ending(&driver(person(1), &workspace(1)), request).await;
+    assert!(
+        matches!(
+            reply,
+            Ending::Refused {
+                reason: Reason::RequestExpired,
+                ..
+            }
+        ),
+        "{reply:?}"
+    );
+    assert_eq!(rig.waiting(&session).await, before);
+}
+
+#[tokio::test]
+async fn withdrawal_at_archive_pause_releases_only_what_this_attempt_paused() {
+    use super::authority::{Change, FeedCut};
+    use crate::support::command_rig::{driver, person};
+    use switchboard_session_payloads::CommandReceiptState;
+    let cut = Arc::new(FeedCut::default());
+    let rig = Rig::open_with_steps(cut.clone()).await;
+    let session = rig.add_session("withdrawn", Some(&workspace(1))).await;
+    rig.agent.begin_turn(turn("busy"));
+    let id = enqueue(&rig, &session, "preserved").await;
+    let request = rig.command(&session, &rig.new_request_id(), Action::ArchiveSession);
+    cut.arm(&rig, CommandStep::QueueChangeFlushed, Change::Removed);
+    let reply = rig
+        .ending(&driver(person(1), &workspace(1)), request.clone())
+        .await;
+    assert!(cut.was_taken());
+    assert!(
+        matches!(
+            reply,
+            Ending::Refused {
+                reason: Reason::PermissionWithdrawn,
+                ..
+            }
+        ),
+        "{reply:?}"
+    );
+    let receipt = rig
+        .writer
+        .receipt(&session.key, request.request_id.as_str())
+        .await
+        .expect("read")
+        .expect("claim");
+    assert_eq!(receipt.state, CommandReceiptState::FailedBeforeEffect);
+    assert_eq!(receipt.refusal, Some(Reason::PermissionWithdrawn));
+    assert_eq!(
+        rig.central.ends.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    assert!(
+        matches!(rig.waiting(&session).await.as_slice(), [e] if e.request_id == id && e.state == WaitingState::Queued && e.version == 3)
+    );
+}
+
+#[tokio::test]
+async fn a_direct_prompt_after_an_unobserved_close_does_not_release_older_entries() {
+    use crate::support::command_rig::auto;
+    use switchboard_session_command_service::{CommandAgentPort, ControlOutcome, SessionControl};
+    let rig = Rig::open().await;
+    let session = rig.add_session("direct", Some(&workspace(1))).await;
+    rig.agent.begin_turn(turn("busy"));
+    let old = enqueue(&rig, &session, "before").await;
+    for control in [SessionControl::Close, SessionControl::Reopen] {
+        assert_eq!(
+            rig.agent.save_control(&session.key, control).await,
+            ControlOutcome::Saved
+        );
+    }
+    assert!(matches!(
+        issue(&rig, &session, auto("direct")).await,
+        Ending::Started { .. }
+    ));
+    let new = enqueue(&rig, &session, "after").await;
+    rig.end_turn(&session).await;
+    assert_eq!(rig.agent.prompt_calls_for(&old), 0);
+    assert_eq!(rig.agent.prompt_calls_for(&new), 0);
+    assert!(
+        matches!(rig.waiting(&session).await.as_slice(), [a,b] if a.request_id==old && b.request_id==new && a.state==WaitingState::Paused && b.state==WaitingState::Paused)
+    );
+}

@@ -65,9 +65,10 @@ impl Case<'_> {
 
     pub async fn check(&mut self, scenario: Scenario) {
         match scenario {
-            Scenario::ManagedFork | Scenario::ManagedCompact => {
-                self.managed_restart(scenario).await
-            }
+            Scenario::ManagedFork
+            | Scenario::ManagedCompact
+            | Scenario::ManagedColdControl
+            | Scenario::ManagedLostPlacement => self.managed_restart(scenario).await,
             Scenario::HeldClose => self.close_deadline().await,
             Scenario::ForkFailure(failure) => self.check_fork_failure(failure).await,
             Scenario::RefusedFork => self.refused_registration().await,
@@ -84,6 +85,7 @@ impl Case<'_> {
             | Scenario::SaveCallerDropped => self.wait_for_local_save(scenario).await,
             Scenario::ArchiveOffline | Scenario::LostEnd => self.archive(scenario).await,
             Scenario::ForkAfterClose
+            | Scenario::ForkAfterArchive
             | Scenario::ForkAfterDisconnect
             | Scenario::FinalSaveDeadline
             | Scenario::FinalSaveDropped

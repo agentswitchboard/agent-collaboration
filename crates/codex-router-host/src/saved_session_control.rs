@@ -36,6 +36,25 @@ impl HostSessionCommandAdapter {
         let operation_id = OperationId::generate();
         // Central sees the Mac operator. The receipt names the driver whose fence was checked.
         let requested_by = self.local_owner.clone();
+        use collaboration_contracts::ProviderConversationBackend;
+        use collaboration_service::collaboration_application::SavedSessionChange;
+        if self.supervisor.live_binding(&target).is_none()
+            && self.supervisor.registration_slot().get().is_some()
+        {
+            let saved_change = match change {
+                SessionControl::Close => SavedSessionChange::Close,
+                SessionControl::Reopen => SavedSessionChange::Reopen,
+            };
+            return match self
+                .supervisor
+                .save_unbound_control(operation_id, target, requested_by, saved_change)
+                .await
+            {
+                Some(Ok(())) => ControlOutcome::Saved,
+                Some(Err(failure)) => control_failure(&failure),
+                None => ControlOutcome::Lost,
+            };
+        }
         let approver = requested_by.clone();
         let request = match change {
             SessionControl::Close => SessionControlRequest::Close(ConversationCloseRequest {

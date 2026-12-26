@@ -21,6 +21,38 @@ pub(crate) enum SessionControlRequest {
 }
 
 impl ExternalProviderSupervisor {
+    /// No worker owns this session. Use the same saved-state transition as
+    /// conversation control, without launching a worker to close it.
+    pub(crate) async fn save_unbound_control(
+        &self,
+        operation: OperationId,
+        target: SessionRef,
+        actor: collaboration_protocol::ProviderIdentity,
+        change: collaboration_service::collaboration_application::SavedSessionChange,
+    ) -> Option<Result<(), collaboration_protocol::ConversationOperationFailure>> {
+        let registrar = self.services.central_start_admission.get()?.clone();
+        let hub = self.services.owner_hub.clone();
+        let release = self.services.release_codex.get().cloned();
+        self.services
+            .operation_tasks
+            .spawn(async move {
+                change
+                    .save_and_publish(
+                        &target,
+                        registrar.save_session_control(operation, &target, &actor, change.kind()),
+                        |target| {
+                            if let Some(release) = release {
+                                release(target);
+                            }
+                        },
+                        Some(&hub),
+                    )
+                    .await
+            })
+            .await
+            .ok()
+    }
+
     /// Both front doors use the same admission path. The command owner also
     /// needs the registrar's answer before any subsequent harness teardown.
     pub(crate) fn submit_session_control(

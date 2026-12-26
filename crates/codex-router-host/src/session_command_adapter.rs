@@ -225,7 +225,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
         command: switchboard_session_command_service::SavedSessionCommand,
     ) -> PortCall<
         'call,
-        Result<switchboard_session_command_service::SavedAdmission, CommandRefusalCode>,
+        Result<(switchboard_session_command_service::SavedAdmission, u64), CommandRefusalCode>,
     > {
         use switchboard_session_command_service::{SavedAdmission, SavedSessionCommand as Action};
         use switchboard_session_registration::SessionCloseReopenError as Failure;
@@ -250,7 +250,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             let slot = self.supervisor.registration_slot();
             let state = if let Some(registrar) = slot.get() {
                 registrar
-                    .session_desired_state(&target)
+                    .session_state_with_closures(&target)
                     .await
                     .map_err(|error| match error {
                         Failure::SessionEnded => CommandRefusalCode::SessionEnded,
@@ -258,13 +258,21 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                         _ => CommandRefusalCode::RecordingBehind,
                     })?
             } else {
-                self.store
+                let id = String::from(target.session_id.clone())
+                    .try_into()
+                    .map_err(|_| CommandRefusalCode::HistoryNotRestored)?;
+                let mut store = self.restore_store.lock().await;
+                store
                     .session_record(&target)
                     .await
                     .map_err(|_| CommandRefusalCode::RecordingBehind)?
-                    .map(|record| record.desired_state)
+                    .ok_or(CommandRefusalCode::HistoryNotRestored)?;
+                store
+                    .session_state_with_closures_by_id(&id)
+                    .await
+                    .map_err(|_| CommandRefusalCode::RecordingBehind)?
             };
-            let state = state.ok_or(CommandRefusalCode::HistoryNotRestored)?;
+            let (state, closed_count) = state.ok_or(CommandRefusalCode::HistoryNotRestored)?;
             state
                 .authorize(command)
                 .map(|()| match (command, state) {
@@ -276,6 +284,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                     }
                     _ => SavedAdmission::Allowed,
                 })
+                .map(|admission| (admission, closed_count))
                 .map_err(|reason| match reason {
                     SessionCommandRefusal::Closed => CommandRefusalCode::SessionClosed,
                     SessionCommandRefusal::Archived => CommandRefusalCode::SessionArchived,

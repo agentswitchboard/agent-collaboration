@@ -5,17 +5,23 @@ use crate::support::{
     made_up_agent::AgentCall,
 };
 use hegel::generators as gs;
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, atomic::Ordering},
+};
 use switchboard_central_link::ticket_authority_lane::TicketAuthoritySink;
 use switchboard_session_calls::{
     CommandAction as Action, CommandEnding as Ending, CommandResponse, ReadContractVersion,
 };
-use switchboard_session_command_service::{ControlOutcome, ForkOutcome};
+use switchboard_session_command_service::{
+    CommandAgentPort, ControlOutcome, ForkOutcome, SessionControl,
+};
 use switchboard_session_log::WaitingState;
 use switchboard_session_payloads::CommandRefusalCode as Code;
 use switchboard_session_ports::test_support::fixture_feed_epoch;
 use workspace_ids::RequestId;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum State {
     Open,
     Closed,
@@ -72,10 +78,30 @@ async fn saved_controls_and_fork_across_read_versions() {
         let rig = Rig::open().await;
         let session = rig.add_session("parent", Some(&workspace(1))).await;
         let caller = driver(person(1), &workspace(1));
+        if version == ReadContractVersion::V1 {
+            for action in [
+                Action::CompactSession,
+                Action::CloseSession,
+                Action::ReopenSession,
+                Action::ArchiveSession,
+            ] {
+                let mut request = rig.command(&session, &rig.new_request_id(), action);
+                request.read_version = version;
+                let before = rig.newest(&session).await;
+                assert_eq!(rig.submit(&caller, request).await, CommandResponse::Refused);
+                assert_eq!(rig.newest(&session).await, before);
+            }
+        }
         rig.agent.enable_compact();
         fork_once(&rig, &session, version).await;
         assert!(matches!(
-            issue(&rig, &session, Action::CompactSession, version).await,
+            issue(
+                &rig,
+                &session,
+                Action::CompactSession,
+                ReadContractVersion::V2
+            )
+            .await,
             Ending::CompactionStarted { .. }
         ));
         let queued = rig.command(&session, &rig.new_request_id(), queue("original"));
@@ -84,7 +110,13 @@ async fn saved_controls_and_fork_across_read_versions() {
             Ending::Queued { .. }
         ));
         assert!(matches!(
-            issue(&rig, &session, Action::CloseSession, version).await,
+            issue(
+                &rig,
+                &session,
+                Action::CloseSession,
+                ReadContractVersion::V2
+            )
+            .await,
             Ending::Closed { .. }
         ));
         for (reason, state) in [
@@ -92,7 +124,16 @@ async fn saved_controls_and_fork_across_read_versions() {
             (Code::SessionArchived, State::Archived),
         ] {
             fork_once(&rig, &session, version).await;
-            for action in [auto("blocked"), Action::CompactSession, Action::ResumeQueue] {
+            assert!(matches!(
+                issue(&rig, &session, Action::CompactSession, ReadContractVersion::V2).await,
+                Ending::Refused { reason: actual, .. } if actual == reason
+            ));
+            for action in [auto("blocked"), Action::ResumeQueue] {
+                let reason = if version == ReadContractVersion::V1 {
+                    Code::HistoryNotRestored
+                } else {
+                    reason
+                };
                 assert!(
                     matches!(issue(&rig,&session,action,version).await, Ending::Refused{reason:actual,..} if actual==reason)
                 );
@@ -122,7 +163,13 @@ async fn saved_controls_and_fork_across_read_versions() {
                 ));
                 assert!(rig.agent.calls().contains(&AgentCall::Restore));
                 assert!(matches!(
-                    issue(&rig, &session, Action::ArchiveSession, version).await,
+                    issue(
+                        &rig,
+                        &session,
+                        Action::ArchiveSession,
+                        ReadContractVersion::V2
+                    )
+                    .await,
                     Ending::Archived { .. }
                 ));
                 assert!(rig.waiting(&session).await.is_empty());
@@ -140,7 +187,16 @@ async fn saved_controls_and_fork_across_read_versions() {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum Operation {
+    Close,
+    Reopen,
+    Archive,
+    Compact,
+    Fork,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum Step {
     Prompt,
     Queue,
@@ -150,12 +206,109 @@ enum Step {
     Fork,
     Compact,
     Stop,
-    Lost,
+    Resume,
+    SendNow,
+    OtherDoor,
+    Lost(Operation, bool),
     Reconnect,
     Restart,
 }
 
-async fn history(case: hegel::TestCase) {
+#[derive(Default)]
+struct Coverage {
+    states: BTreeMap<State, usize>,
+    steps: BTreeMap<Step, usize>,
+}
+
+fn steps() -> Vec<Step> {
+    let mut all = vec![
+        Step::Prompt,
+        Step::Queue,
+        Step::Close,
+        Step::Reopen,
+        Step::Archive,
+        Step::Fork,
+        Step::Compact,
+        Step::Stop,
+        Step::Resume,
+        Step::SendNow,
+        Step::OtherDoor,
+        Step::Reconnect,
+        Step::Restart,
+    ];
+    for operation in [
+        Operation::Close,
+        Operation::Reopen,
+        Operation::Archive,
+        Operation::Compact,
+        Operation::Fork,
+    ] {
+        all.extend([Step::Lost(operation, false), Step::Lost(operation, true)]);
+    }
+    all
+}
+
+async fn lost(rig: &Rig, session: &TestSession, state: &mut State, op: Operation, applied: bool) {
+    let daily = &rig.agent.daily;
+    let children = daily.detached_children.lock().expect("children").len();
+    let action = match op {
+        Operation::Close => Action::CloseSession,
+        Operation::Reopen => Action::ReopenSession,
+        Operation::Archive => Action::ArchiveSession,
+        Operation::Compact => Action::CompactSession,
+        Operation::Fork => {
+            rig.agent.script_fork(ForkOutcome::Forked {
+                child_session_id: format!("lost-{}", rig.agent.forks())
+                    .parse()
+                    .expect("child"),
+            });
+            Action::ForkSession { cut_item_id: None }
+        }
+    };
+    let script = if op == Operation::Archive {
+        &rig.central.lost_end
+    } else {
+        &daily.lose_reply
+    };
+    *script.lock().expect("script") = Some(applied);
+    let sender = driver(person(1), &workspace(1));
+    let request = rig.command(session, &rig.new_request_id(), action);
+    let attempts = || {
+        (
+            rig.agent.forks(),
+            daily.controls.load(Ordering::SeqCst),
+            daily.compact.load(Ordering::SeqCst),
+            rig.central.ends.load(Ordering::SeqCst),
+        )
+    };
+    let first = rig.ending(&sender, request.clone()).await;
+    assert!(
+        matches!(first, Ending::MayHaveHappened { .. }),
+        "{op:?} {first:?}"
+    );
+    assert!(script.lock().expect("script consumed").is_none());
+    let once = attempts();
+    let repeated = rig.ending(&sender, request).await;
+    if applied && op == Operation::Archive {
+        assert!(matches!(repeated, Ending::Archived { .. }), "{repeated:?}");
+    } else {
+        assert_eq!(repeated, first);
+    }
+    assert_eq!(attempts(), once, "repeated {op:?}");
+    match op {
+        Operation::Close if applied => *state = State::Closed,
+        Operation::Reopen if applied => *state = State::Open,
+        Operation::Archive if applied => *state = State::Archived,
+        Operation::Compact => assert_eq!(rig.agent.running().is_some(), applied),
+        Operation::Fork => assert_eq!(
+            daily.detached_children.lock().expect("children").len(),
+            children + usize::from(applied)
+        ),
+        _ => {}
+    }
+}
+
+async fn history(sequence: &[Step], coverage: &Mutex<Coverage>) {
     let mut rig = Rig::open().await;
     let session = rig.add_session("history", Some(&workspace(1))).await;
     let sender = driver(person(1), &workspace(1));
@@ -163,22 +316,77 @@ async fn history(case: hegel::TestCase) {
     let mut accepted = Vec::<RequestId>::new();
     let version = ReadContractVersion::V2;
     rig.agent.enable_compact();
-    for _ in 0..14 {
-        let step = case.draw(gs::sampled_from(vec![
-            Step::Prompt,
-            Step::Queue,
-            Step::Close,
-            Step::Reopen,
-            Step::Archive,
-            Step::Fork,
-            Step::Compact,
-            Step::Stop,
-            Step::Lost,
-            Step::Reconnect,
-            Step::Restart,
-        ]));
+    for &step in sequence {
         let before = rig.agent.call_count();
         match step {
+            Step::Lost(op, applied) => {
+                let eligible = match op {
+                    Operation::Fork => true,
+                    Operation::Close => state == State::Open,
+                    Operation::Reopen => state == State::Closed,
+                    Operation::Archive => state != State::Archived,
+                    Operation::Compact => state == State::Open && rig.agent.running().is_none(),
+                };
+                if !eligible {
+                    continue;
+                }
+                lost(&rig, &session, &mut state, op, applied).await;
+            }
+            Step::OtherDoor => {
+                if state != State::Open {
+                    continue;
+                }
+                let waiting = rig.waiting(&session).await;
+                for control in [SessionControl::Close, SessionControl::Reopen] {
+                    assert_eq!(
+                        rig.agent.save_control(&session.key, control).await,
+                        ControlOutcome::Saved
+                    );
+                }
+                rig.agent.set_loaded(true);
+                rig.service.dispatch_waiting(&session.key).await;
+                let after = rig.waiting(&session).await;
+                assert_eq!(after.len(), waiting.len());
+                assert!(
+                    after
+                        .iter()
+                        .all(|entry| entry.state == WaitingState::Paused)
+                );
+                assert_eq!(rig.agent.call_count(), before);
+            }
+            Step::Resume | Step::SendNow => {
+                let action = if step == Step::Resume {
+                    Action::ResumeQueue
+                } else {
+                    let Some(entry) = rig.waiting(&session).await.into_iter().next() else {
+                        continue;
+                    };
+                    Action::SendQueuedNow {
+                        target_request_id: entry.request_id,
+                        expected_version: crate::support::command_rig::version(entry.version),
+                    }
+                };
+                let answer = issue(&rig, &session, action, version).await;
+                match state {
+                    State::Open => {
+                        assert!(matches!(answer, Ending::QueueChanged { .. }), "{answer:?}")
+                    }
+                    State::Closed => assert!(matches!(
+                        answer,
+                        Ending::Refused {
+                            reason: Code::SessionClosed,
+                            ..
+                        }
+                    )),
+                    State::Archived => assert!(matches!(
+                        answer,
+                        Ending::Refused {
+                            reason: Code::SessionArchived,
+                            ..
+                        }
+                    )),
+                }
+            }
             Step::Fork => fork_once(&rig, &session, version).await,
             Step::Restart => rig = Box::pin(rig.restart()).await,
             Step::Reconnect => {
@@ -202,13 +410,10 @@ async fn history(case: hegel::TestCase) {
                     Step::Queue => queue("kept"),
                     Step::Compact => Action::CompactSession,
                     Step::Archive => Action::ArchiveSession,
-                    Step::Close | Step::Lost => Action::CloseSession,
+                    Step::Close => Action::CloseSession,
                     Step::Reopen => Action::ReopenSession,
                     _ => panic!("unexpected lifecycle command {step:?}"),
                 };
-                if matches!(step, Step::Lost) && state != State::Archived {
-                    *rig.agent.daily.close.lock().expect("script") = Some(ControlOutcome::Lost);
-                }
                 let request = rig.command(&session, &rig.new_request_id(), action);
                 let answer = rig.ending(&sender, request.clone()).await;
                 if state == State::Archived && !matches!(step, Step::Archive) {
@@ -237,10 +442,6 @@ async fn history(case: hegel::TestCase) {
                         Step::Close => {
                             assert!(matches!(answer, Ending::Closed { .. }));
                             state = State::Closed;
-                        }
-                        Step::Lost => {
-                            assert!(matches!(answer, Ending::MayHaveHappened { .. }));
-                            assert_eq!(rig.ending(&sender, request.clone()).await, answer);
                         }
                         Step::Reopen => {
                             assert!(matches!(answer, Ending::Reopened { .. }));
@@ -281,7 +482,12 @@ async fn history(case: hegel::TestCase) {
                 }
             }
         }
-        if state != State::Open && !matches!(step, Step::Fork) {
+        {
+            let mut hits = coverage.lock().expect("coverage");
+            *hits.states.entry(state).or_default() += 1;
+            *hits.steps.entry(step).or_default() += 1;
+        }
+        if state != State::Open && !matches!(step, Step::Fork | Step::Lost(Operation::Fork, _)) {
             assert_eq!(
                 rig.agent.call_count(),
                 before,
@@ -317,7 +523,47 @@ fn generated_saved_state_histories_keep_prompts_and_fork_at_most_once() {
         .enable_all()
         .build()
         .expect("runtime");
-    hegel::Hegel::new(|case| runtime.block_on(Box::pin(history(case))))
-        .settings(hegel::Settings::new().test_cases(64))
-        .run();
+    let coverage = Mutex::new(Coverage::default());
+    // Always traverse the narrow windows. Random suffixes alone can spend
+    // their whole run in the terminal state before drawing a release.
+    for outcome in [false, true] {
+        let path = [
+            Step::Prompt,
+            Step::Queue,
+            Step::OtherDoor,
+            Step::SendNow,
+            Step::Stop,
+            Step::Resume,
+            Step::Compact,
+            Step::Stop,
+            Step::Lost(Operation::Compact, outcome),
+            Step::Stop,
+            Step::Lost(Operation::Fork, outcome),
+            Step::Fork,
+            Step::Lost(Operation::Close, outcome),
+            Step::Close,
+            Step::Lost(Operation::Reopen, outcome),
+            Step::Reopen,
+            Step::Restart,
+            Step::Reconnect,
+            Step::Lost(Operation::Archive, outcome),
+            Step::Archive,
+        ];
+        runtime.block_on(Box::pin(history(&path, &coverage)));
+    }
+    hegel::Hegel::new(|case| {
+        let sequence: Vec<_> = (0..14)
+            .map(|_| case.draw(gs::sampled_from(steps())))
+            .collect();
+        runtime.block_on(Box::pin(history(&sequence, &coverage)));
+    })
+    .settings(hegel::Settings::new().test_cases(64))
+    .run();
+    let hits = coverage.into_inner().expect("coverage");
+    for state in [State::Open, State::Closed, State::Archived] {
+        assert!(hits.states.get(&state).is_some_and(|n| *n > 0), "{state:?}");
+    }
+    for step in steps() {
+        assert!(hits.steps.get(&step).is_some_and(|n| *n > 0), "{step:?}");
+    }
 }

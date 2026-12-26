@@ -16,6 +16,14 @@ use switchboard_session_store_contracts::{
 use tokio_util::sync::CancellationToken;
 
 impl ProviderSessionRegistration {
+    /// Observe the decision to wait for an eligible link without holding up the End.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn observe_end_link_wait_for_test(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<SessionRef>> {
+        self.end_waiting_for_link.subscribe()
+    }
+
     pub(super) async fn resolve_live_initial(
         &self,
         target: &SessionRef,
@@ -158,7 +166,13 @@ impl ProviderSessionRegistration {
                     local_delay = (local_delay * 2).min(Duration::from_secs(60));
                     Some(wait)
                 }
-                EndProgress::WaitForLink => None,
+                EndProgress::WaitForLink => {
+                    #[cfg(any(test, feature = "test-support"))]
+                    if eligible.is_none() {
+                        let _notified = self.end_waiting_for_link.send(Some(target.clone()));
+                    }
+                    None
+                }
                 EndProgress::Unanswered => {
                     if retry_link.as_ref() != eligible {
                         attempts = 0;

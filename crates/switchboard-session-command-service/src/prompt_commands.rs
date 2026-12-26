@@ -28,6 +28,12 @@ impl CommandCore {
         prompt: NewPrompt,
     ) -> CommandEnding {
         let refuse = |reason| self.refuse(admitted, &prompt.request_id, &prompt.digest, reason);
+        if !self
+            .observe_closures(state, &admitted.log_key, prompt.closed_count)
+            .await
+        {
+            return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
+        }
         let live = self.agent.live_state(&admitted.log_key).await;
         let running = live.as_ref().and_then(|live| live.running_turn().cloned());
         let can_steer = live
@@ -315,6 +321,9 @@ impl CommandCore {
         let Ok(numbers) = saved else {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
+        if waiting.entries.is_empty() {
+            state.closures_seen = Some(prompt.closed_count);
+        }
         self.step(CommandStep::ReceiptFlushed);
         state.authority_wait = None;
         // If the earlier pause is still owed, its eventual queue-wide save

@@ -25,6 +25,16 @@ async fn managed_claude_after_restart_restores_before_compact() {
     Box::pin(run(Scenario::ManagedCompact)).await
 }
 
+#[tokio::test]
+async fn managed_claude_without_placement_closes_and_reopens() {
+    Box::pin(run(Scenario::ManagedLostPlacement)).await
+}
+
+#[tokio::test]
+async fn managed_claude_after_restart_closes_and_reopens() {
+    Box::pin(run(Scenario::ManagedColdControl)).await
+}
+
 fn profile() -> AccountProfileId {
     AccountProfileId::new_v7(1, [7; 10])
 }
@@ -33,6 +43,11 @@ fn restored_script(path: &Path, scenario: DriverScenario) -> crate::ExternalProv
     let start=AcpFixtureScript::new()
         .expect_request("init","initialize",json!({}))
         .respond("init",json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"fork":{},"close":{},"additionalDirectories":{}}}}));
+    if matches!(scenario, DriverScenario::Case(Scenario::ManagedColdControl)) {
+        return start
+            .record_diagnostics(path.with_extension("error"))
+            .launch();
+    }
     let (script, target) = if matches!(scenario, DriverScenario::Case(Scenario::ManagedFork)) {
         (
             start
@@ -231,7 +246,62 @@ impl Boot<'_> {
 }
 
 impl Case<'_> {
+    async fn unbound_control(&self, scenario: Scenario) {
+        use collaboration_contracts::ProviderConversationBackend;
+        use switchboard_session_store_contracts::SessionDesiredState;
+        if matches!(scenario, Scenario::ManagedLostPlacement) {
+            assert!(self.supervisor.live_binding(self.parent).is_some());
+            let closed = self.send(Action::CloseSession).await;
+            assert!(matches!(closed, Ending::Closed { .. }), "{closed:?}");
+            assert!(self.supervisor.live_binding(self.parent).is_none());
+            let reopened = self.send(Action::ReopenSession).await;
+            assert!(matches!(reopened, Ending::Reopened { .. }), "{reopened:?}");
+        }
+        let frames = super::daily_driver_fixture::frames(self.path);
+        for close in [true, false] {
+            assert!(self.supervisor.live_binding(self.parent).is_none());
+            let answer = self
+                .send(if close {
+                    Action::CloseSession
+                } else {
+                    Action::ReopenSession
+                })
+                .await;
+            assert!(
+                matches!(
+                    (close, &answer),
+                    (true, Ending::Closed { .. }) | (false, Ending::Reopened { .. })
+                ),
+                "{answer:?}"
+            );
+            let mut store = self.store.lock().await;
+            let state = store
+                .session_record(self.parent)
+                .await
+                .unwrap()
+                .unwrap()
+                .desired_state;
+            assert!(matches!(
+                (close, state),
+                (true, SessionDesiredState::Closed { .. }) | (false, SessionDesiredState::Open)
+            ));
+            assert_eq!(
+                store.account_profile_pin(self.parent).await.unwrap(),
+                Some(profile().as_uuid())
+            );
+            assert!(self.supervisor.live_binding(self.parent).is_none());
+            assert_eq!(super::daily_driver_fixture::frames(self.path), frames);
+        }
+    }
+
     pub(super) async fn managed_restart(&self, scenario: Scenario) {
+        if matches!(
+            scenario,
+            Scenario::ManagedColdControl | Scenario::ManagedLostPlacement
+        ) {
+            self.unbound_control(scenario).await;
+            return;
+        }
         let socket = tokio::net::UnixListener::bind(self.path.with_extension("sock")).unwrap();
         assert!(
             self.supervisor

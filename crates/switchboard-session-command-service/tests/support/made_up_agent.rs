@@ -65,6 +65,7 @@ impl AgentCall {
 }
 
 struct AgentScript {
+    closed_count: u64,
     saved_refusal: Option<CommandRefusalCode>,
     reachable: bool,
     loaded: bool,
@@ -118,6 +119,7 @@ impl MadeUpAgent {
         Self {
             daily: Default::default(),
             script: Mutex::new(AgentScript {
+                closed_count: 0,
                 saved_refusal: None,
                 reachable: true,
                 loaded: true,
@@ -390,6 +392,12 @@ impl CommandAgentPort for MadeUpAgent {
         if let Some(reason) = self.daily.compact_refusal.lock().expect("compact").take() {
             return ready(switchboard_session_command_service::CompactOutcome::Refused(reason));
         }
+        if let Some(applied) = self.daily.lose_reply.lock().expect("loss").take() {
+            if applied {
+                self.begin_compaction(turn.clone());
+            }
+            return ready(switchboard_session_command_service::CompactOutcome::Lost);
+        }
         self.begin_compaction(turn.clone());
         ready(
             switchboard_session_command_service::CompactOutcome::Started {
@@ -403,6 +411,11 @@ impl CommandAgentPort for MadeUpAgent {
         change: switchboard_session_command_service::SessionControl,
     ) -> PortCall<'a, switchboard_session_command_service::ControlOutcome> {
         use switchboard_session_command_service::{ControlOutcome, SessionControl};
+        self.daily.controls.fetch_add(1, Ordering::SeqCst);
+        let loss = self.daily.lose_reply.lock().expect("loss").take();
+        if loss == Some(false) {
+            return ready(ControlOutcome::Lost);
+        }
         if let Some(answer) = self.daily.close.lock().expect("control").take() {
             return ready(answer);
         }
@@ -410,11 +423,19 @@ impl CommandAgentPort for MadeUpAgent {
             SessionControl::Close => {
                 self.end_turn();
                 self.set_loaded(false);
-                self.refuse_new_work(CommandRefusalCode::SessionClosed);
+                let mut script = self.script();
+                if script.saved_refusal != Some(CommandRefusalCode::SessionClosed) {
+                    script.closed_count += 1;
+                }
+                script.saved_refusal = Some(CommandRefusalCode::SessionClosed);
             }
             SessionControl::Reopen => self.script().saved_refusal = None,
         }
-        ready(ControlOutcome::Saved)
+        ready(if loss.is_some() {
+            ControlOutcome::Lost
+        } else {
+            ControlOutcome::Saved
+        })
     }
     fn check_saved_state<'call>(
         &'call self,
@@ -422,10 +443,11 @@ impl CommandAgentPort for MadeUpAgent {
         command: switchboard_session_command_service::SavedSessionCommand,
     ) -> PortCall<
         'call,
-        Result<switchboard_session_command_service::SavedAdmission, CommandRefusalCode>,
+        Result<(switchboard_session_command_service::SavedAdmission, u64), CommandRefusalCode>,
     > {
         use switchboard_session_command_service::{SavedAdmission, SavedSessionCommand as Action};
-        let answer = match (self.script().saved_refusal, command) {
+        let script = self.script();
+        let answer = match (script.saved_refusal, command) {
             (Some(CommandRefusalCode::SessionClosed), Action::Reopen) => {
                 Ok(SavedAdmission::ReopeningClosed)
             }
@@ -442,7 +464,7 @@ impl CommandAgentPort for MadeUpAgent {
             }
             (Some(reason), _) => Err(reason),
         };
-        ready(answer)
+        ready(answer.map(|admission| (admission, script.closed_count)))
     }
     fn live_state<'call>(
         &'call self,
@@ -602,6 +624,16 @@ impl CommandAgentPort for MadeUpAgent {
         }
         script.calls.push(AgentCall::Fork { cut: cut.cloned() });
         let answer = script.forks.pop_front().unwrap_or(ForkOutcome::Unsupported);
+        if let Some(applied) = self.daily.lose_reply.lock().expect("loss").take() {
+            if applied && let ForkOutcome::Forked { child_session_id } = answer {
+                self.daily
+                    .detached_children
+                    .lock()
+                    .expect("children")
+                    .push(child_session_id);
+            }
+            return ready(ForkOutcome::Lost);
+        }
         let hold = self
             .fork_hold
             .lock()

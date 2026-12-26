@@ -11,6 +11,7 @@ use workspace_ids::CentralSessionId;
 #[derive(Default)]
 pub struct StandInCentral {
     pub agent: Mutex<std::sync::Weak<super::MadeUpAgent>>,
+    pub lost_end: Mutex<Option<bool>>,
     pub ends: std::sync::atomic::AtomicUsize,
     pub fork_binding_hold: Mutex<Option<Arc<CallHold>>>,
     state: Mutex<CentralState>,
@@ -66,18 +67,25 @@ impl CentralSessionCommandPort for StandInCentral {
     ) -> PortCall<'a, Result<switchboard_session_command_service::ArchiveOutcome, CentralRefused>>
     {
         self.ends.fetch_add(1, Ordering::SeqCst);
-        ready(if self.state().refuse_registrations {
-            Err(CentralRefused("offline".into()))
-        } else {
-            if let Some(agent) = self.agent.lock().expect("agent").upgrade() {
-                agent.end_turn();
-                agent.set_loaded(false);
-                agent.refuse_new_work(
-                    switchboard_session_payloads::CommandRefusalCode::SessionArchived,
-                );
-            }
-            Ok(switchboard_session_command_service::ArchiveOutcome::Archived)
-        })
+        let loss = self.lost_end.lock().expect("loss").take();
+        ready(
+            if loss == Some(false) || self.state().refuse_registrations {
+                Err(CentralRefused("offline".into()))
+            } else {
+                if let Some(agent) = self.agent.lock().expect("agent").upgrade() {
+                    agent.end_turn();
+                    agent.set_loaded(false);
+                    agent.refuse_new_work(
+                        switchboard_session_payloads::CommandRefusalCode::SessionArchived,
+                    );
+                }
+                if loss == Some(true) {
+                    Err(CentralRefused("lost after settlement".into()))
+                } else {
+                    Ok(switchboard_session_command_service::ArchiveOutcome::Archived)
+                }
+            },
+        )
     }
     fn publish_title<'call>(
         &'call self,

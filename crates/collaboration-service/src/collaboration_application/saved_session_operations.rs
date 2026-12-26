@@ -24,6 +24,32 @@ pub enum SavedSessionChange {
     Reopen,
 }
 impl SavedSessionChange {
+    /// Both callers run this entire sequence in a tracked task. Losing the
+    /// caller cannot interrupt the local mirror after Central has accepted.
+    pub async fn save_and_publish<SaveError>(
+        self,
+        target: &SessionRef,
+        save: impl Future<Output = Result<(), SaveError>>,
+        release: impl FnOnce(&SessionRef),
+        hub: Option<&switchboard_session_events::ProviderSessionEventHub>,
+    ) -> Result<(), SaveError> {
+        use session_event_model::SessionState;
+        save.await?;
+        let state = match self {
+            Self::Close => {
+                release(target);
+                SessionState::Closed
+            }
+            Self::Reopen => SessionState::Unloaded,
+        };
+        if let Some(hub) = hub
+            && let Err(error) = hub.publish_saved_state(target, state).await
+        {
+            tracing::warn!(?error, "saved session state publication failed");
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn kind(self) -> ProviderOperationKind {
         match self {
@@ -273,25 +299,16 @@ impl ConversationOperations {
                         ));
                     }
                 }
-                let result = control
-                    .port
-                    .change(change, pending.clone(), target.clone(), requested_by)
+                let result = change
+                    .save_and_publish(
+                        &target,
+                        control
+                            .port
+                            .change(change, pending.clone(), target.clone(), requested_by),
+                        |target| control.port.release(target),
+                        control.hub.as_deref(),
+                    )
                     .await;
-                if result.is_ok() {
-                    use session_event_model::SessionState;
-                    let state = match change {
-                        SavedSessionChange::Close => {
-                            control.port.release(&target);
-                            SessionState::Closed
-                        }
-                        SavedSessionChange::Reopen => SessionState::Unloaded,
-                    };
-                    if let Some(hub) = &control.hub
-                        && let Err(error) = hub.publish_saved_state(&target, state).await
-                    {
-                        tracing::warn!(?error, "saved session state publication failed");
-                    }
-                }
                 let (effect, reconciliation) = match &result {
                     Ok(()) => (
                         ProviderOperationEffect::Applied,

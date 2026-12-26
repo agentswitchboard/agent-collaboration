@@ -12,8 +12,8 @@ use switchboard_session_store::{ProviderOperationStore, ProviderOperationStoreEr
 use switchboard_session_store_contracts::{
     ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
     ProviderRegistrationState as State, ProviderSessionBinding, ProviderSessionEnding,
-    ProviderSessionRecord, ProviderSessionResumeInputs, StoredEndCause, StoredHarness,
-    StoredSessionKind, StoredSessionSettlement,
+    ProviderSessionRecord, ProviderSessionResumeInputs, SessionDesiredState, StoredEndCause,
+    StoredHarness, StoredSessionKind, StoredSessionSettlement, StoredSessionTime,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -220,6 +220,12 @@ async fn released_registrations_keep_their_state_without_inventing_an_archive_ge
             store.session_desired_state_by_id(&id.parse()?).await?,
             Some(desired)
         );
+        assert_eq!(
+            store
+                .session_state_with_closures_by_id(&id.parse()?)
+                .await?,
+            Some((desired, 0))
+        );
         let readable =
             matches!(expected, State::Legacy | State::Registered { .. }) || id == "finished";
         assert_eq!(
@@ -254,6 +260,73 @@ async fn released_registrations_keep_their_state_without_inventing_an_archive_ge
         );
         assert!(!store.awaiting_settlement(&target).await?, "{id}");
     }
+    let parent = target("registered")?;
+    let id = "registered".parse()?;
+    let Some(State::Registered {
+        attachment,
+        binding,
+    }) = store.provider_registration_state(&parent).await?
+    else {
+        return Err("missing registered parent".into());
+    };
+    for (state, count) in [
+        (SessionDesiredState::Closed { closed_at_ms: 1 }, 1),
+        (SessionDesiredState::Closed { closed_at_ms: 2 }, 1),
+        (SessionDesiredState::Open, 1),
+        (SessionDesiredState::Closed { closed_at_ms: 3 }, 2),
+        (SessionDesiredState::Open, 2),
+    ] {
+        assert!(
+            store
+                .set_session_desired_state(&parent, state, 1798027200001)
+                .await?
+        );
+        assert_eq!(
+            store.session_state_with_closures_by_id(&id).await?,
+            Some((state, count))
+        );
+    }
+    let generation = workspace_ids::AttachmentGeneration::try_from(7_u64)?;
+    store
+        .save_attachment_generation(
+            &parent,
+            &attachment,
+            &binding.central_session_id,
+            generation,
+            1798027200002,
+        )
+        .await?;
+    let ending = ProviderSessionEnding::Settled {
+        central_session_id: binding.central_session_id,
+        settlement: StoredSessionSettlement::Ended {
+            cause: StoredEndCause::EndedForGood {},
+            time: StoredSessionTime::try_from("2026-12-24T11:20:00.000Z".to_owned())?,
+        },
+    };
+    assert!(
+        store
+            .settle_provider_registration(&parent, &attachment, &ending, 1798027200003)
+            .await?
+    );
     store.close().await?;
+    let mut reopened = ProviderOperationStore::open(&path).await?;
+    assert_eq!(
+        reopened.session_state_with_closures_by_id(&id).await?,
+        Some((SessionDesiredState::Archived, 2))
+    );
+    assert_eq!(
+        reopened
+            .session_record(&parent)
+            .await?
+            .ok_or("missing archive")?
+            .desired_state,
+        SessionDesiredState::Archived
+    );
+    let history = reopened
+        .archived_session(&id)
+        .await?
+        .ok_or("missing history")?;
+    assert_eq!((history.target, history.generation), (parent, generation));
+    reopened.close().await?;
     Ok(())
 }

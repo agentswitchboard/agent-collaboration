@@ -54,6 +54,19 @@ impl From<Delivered> for QueuedDelivery {
 }
 
 impl CommandCore {
+    /// The first observation after restart inherits the restart pause. Thereafter
+    /// even a close and reopen between two reads must cancel automatic releases.
+    pub(crate) async fn observe_closures(
+        &self,
+        state: &mut OwnerState,
+        key: &SessionLogKey,
+        count: u64,
+    ) -> bool {
+        let unseen = state.closures_seen.is_some_and(|seen| count > seen);
+        state.closures_seen = Some(count);
+        !unseen || self.park_closed_queue(state, key).await
+    }
+
     /// A close from another door has no command receipt here. Park once at the
     /// saved-state gate, before a queued claim or a command-driven reopen.
     pub(crate) async fn park_closed_queue(
@@ -66,7 +79,9 @@ impl CommandCore {
         state.started_after_stop = None;
         state.pause_owed = Some(QueuePauseReason::UserInterrupt);
         self.writer.wait_for_recording(log_key);
-        if self.flush_owed_pause(state, log_key).await.is_err() {
+        if self.writer.recording_health(log_key).is_behind()
+            || self.flush_owed_pause(state, log_key).await.is_err()
+        {
             return false;
         }
         self.writer.clear_recording_wait(log_key);
@@ -528,20 +543,8 @@ impl CommandCore {
         log_key: &SessionLogKey,
         trigger: QueueTrigger<'_>,
     ) -> Result<(), RecordingBlocked> {
-        if state.pause_owed.is_some()
-            && !self.flush_owed_pause(state, log_key).await?
-            && state.authority_wait.is_none()
-        {
-            return Ok(());
-        }
         let mut retrying = false;
         loop {
-            if state.stop_fence.is_some() {
-                return Ok(());
-            }
-            if self.writer.recording_health(log_key).is_behind() {
-                return Err(RecordingBlocked);
-            }
             // A known closure forbids even a claim. If the provider record
             // cannot be read, preserve the queued prompt's D47 hand-back
             // and pause without ever handing the prompt to the agent.
@@ -550,7 +553,12 @@ impl CommandCore {
                 .check_saved_state(log_key, crate::SavedSessionCommand::Queue)
                 .await
             {
-                Ok(_) => None,
+                Ok((_, closed_count)) => {
+                    if !self.observe_closures(state, log_key, closed_count).await {
+                        return Err(RecordingBlocked);
+                    }
+                    None
+                }
                 Err(CommandRefusalCode::SessionClosed | CommandRefusalCode::SessionArchived) => {
                     if !self.park_closed_queue(state, log_key).await {
                         return Err(RecordingBlocked);
@@ -565,6 +573,18 @@ impl CommandCore {
                 }
                 Err(_) => return Ok(()),
             };
+            if self.writer.recording_health(log_key).is_behind() {
+                return Err(RecordingBlocked);
+            }
+            if state.pause_owed.is_some()
+                && !self.flush_owed_pause(state, log_key).await?
+                && state.authority_wait.is_none()
+            {
+                return Ok(());
+            }
+            if state.stop_fence.is_some() {
+                return Ok(());
+            }
             let live = self.agent.live_state(log_key).await;
             if let Some(snapshot) = &live
                 && let Some((ended, ending)) = &snapshot.last_ended
