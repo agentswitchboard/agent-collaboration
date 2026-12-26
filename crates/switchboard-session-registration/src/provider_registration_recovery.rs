@@ -182,11 +182,25 @@ impl ProviderSessionRegistration {
 
                 next_sweep = self.clock.monotonic_now().after(RECONCILE_INTERVAL);
             }
+            // Metadata polls also republish the work context. Only a new registered
+            // connection should bring recovery forward, even on the same enrollment.
+            let new_registration = async {
+                loop {
+                    let change = registered_changes.changed().await;
+                    if change.is_err()
+                        || self
+                            .registered_link()
+                            .is_ok_and(|link| last_link.as_ref() != Some(&link))
+                    {
+                        break change;
+                    }
+                }
+            };
             tokio::select! {
                 biased;
                 () = stopped.cancelled() => break,
                 changed = status.changed() => if changed.is_err() { break },
-                changed = registered_changes.changed(), if matches!(snapshot, StartupSnapshotState::Loaded(_)) => if changed.is_err() { break },
+                changed = new_registration, if matches!(snapshot, StartupSnapshotState::Loaded(_)) => if changed.is_err() { break },
                 () = self.clock.sleep_until(next_sweep) => {},
             }
             if matches!(snapshot, StartupSnapshotState::Pending) {

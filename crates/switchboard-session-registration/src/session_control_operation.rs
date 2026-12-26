@@ -25,6 +25,33 @@ impl SessionCloseReopenError {
 }
 
 impl ProviderSessionRegistration {
+    /// Resolve both managed records and admitted interactive credentials. The
+    /// save still verifies the binding and caller against the current link.
+    #[expect(
+        clippy::result_large_err,
+        reason = "Preserve the typed admission refusal."
+    )]
+    pub async fn check_session_control_target(
+        &self,
+        operation: &OperationId,
+        target: &SessionRef,
+    ) -> Result<(), ConversationOperationFailure> {
+        self.session_desired_state(target)
+            .await
+            .and_then(|state| state.ok_or(SessionCloseReopenError::NoSuchSession))
+            .map(|_| ())
+            .map_err(|error| {
+                let mut refusal = validation_failure(
+                    error.operation_kind(),
+                    &error.to_string(),
+                    operation.clone(),
+                );
+                refusal.stage = Stage::Admission;
+                refusal.target = Some(target.clone());
+                refusal
+            })
+    }
+
     /// The transport must already have verified the owner socket or the
     /// bearer-bound session against the claimed identity.
     #[expect(

@@ -74,6 +74,13 @@ impl FullAccessGuardPort for UnusedProvider {
     fn registration_required(&self) -> bool {
         false
     }
+    fn check_session_control_target<'a>(
+        &'a self,
+        _: &'a OperationId,
+        _: &'a SessionRef,
+    ) -> BoxFuture<'a, Result<(), ConversationOperationFailure>> {
+        panic!("no registrar for a legacy session")
+    }
     fn use_elevation_approval<'a>(
         &'a self,
         _: &'a SessionRef,

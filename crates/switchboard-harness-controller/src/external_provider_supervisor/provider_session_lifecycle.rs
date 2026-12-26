@@ -292,6 +292,21 @@ impl ExternalProviderSupervisor {
                     Some(target),
                 ));
             };
+            // A single provider binding can serve any session ID. Resolve the exact
+            // saved target after replay, before creating a durable operation.
+            if backend.inner.authority.registration_required() {
+                backend
+                    .within_admission(
+                        deadline,
+                        &operation,
+                        Some(&target),
+                        backend
+                            .inner
+                            .authority
+                            .check_session_control_target(&operation, &target),
+                    )
+                    .await??;
+            }
             let prepared = backend
                 .prepare_operation(
                     deadline,

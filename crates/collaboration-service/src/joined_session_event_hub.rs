@@ -186,6 +186,9 @@ impl SessionEventHub for JoinedSessionEventHub {
     fn state(&self, session: SessionRef) -> HubFuture<'_, SessionState> {
         Box::pin(async move {
             self.check_managed_visibility(&session).await?;
+            // Only a saved Open row can authorize a history that first appears
+            // during the lookup. A store miss can serve an existing transient.
+            let live_before_read = self.hub.live_state(&session).await;
             let record = self
                 .store
                 .session_record(&to_stored_session(&session)?)
@@ -201,11 +204,7 @@ impl SessionEventHub for JoinedSessionEventHub {
                     Ok(project_saved_state(row.desired_state, live))
                 }
                 None => {
-                    let live = self
-                        .hub
-                        .live_state(&session)
-                        .await
-                        .ok_or(SessionEventHubError::SessionNotFound)?;
+                    let live = live_before_read.ok_or(SessionEventHubError::SessionNotFound)?;
                     self.check_managed_visibility(&session).await?;
                     Ok(live)
                 }

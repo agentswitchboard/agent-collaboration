@@ -290,7 +290,7 @@ async fn open_notice_upgrade_preserves_the_window_and_its_retry() {
 
     let upgraded = central(&path, catalog(true, true, true));
     let after = snapshot(&upgraded).await.unwrap();
-    assert_eq!(after.len(), 40);
+    assert_eq!(after.len(), 41);
     assert_eq!(&after[..38], history);
     assert_eq!(upgraded.read(open_rows()).await.unwrap(), before);
     assert_eq!(

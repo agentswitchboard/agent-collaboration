@@ -19,6 +19,20 @@ impl super::core::controller_ports::FullAccessGuardPort for HostServices {
     fn registration_required(&self) -> bool {
         self.central_start_admission.get().is_some()
     }
+    fn check_session_control_target<'a>(
+        &'a self,
+        operation: &'a collaboration_protocol::OperationId,
+        target: &'a SessionRef,
+    ) -> BoxFuture<'a, Result<(), ConversationOperationFailure>> {
+        Box::pin(async move {
+            let registrar = self.central_start_admission.get().ok_or_else(|| {
+                super::unavailable_failure(operation.clone(), Some(target.clone()))
+            })?;
+            registrar
+                .check_session_control_target(operation, target)
+                .await
+        })
+    }
     fn use_elevation_approval<'a>(
         &'a self,
         target: &'a SessionRef,

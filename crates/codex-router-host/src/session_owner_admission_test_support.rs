@@ -16,9 +16,10 @@ use codex_router_secret_store::{
 use collaboration_contracts::ProviderConversationBackend;
 use collaboration_protocol::{
     ConversationCloseRequest, ConversationLoadRequest, ConversationOperationFailureKind,
-    ConversationOperationFailureStage, ConversationPromptRequest, MessageContent, MessageDelivery,
-    OperationId, ProviderOperationEffect, ProviderRequestedPolicy, ProviderSettingName,
-    ProviderSettingsFailureKind, ProviderSettingsSetRequest, RouterAccess, SessionRef,
+    ConversationOperationFailureStage, ConversationPromptRequest, ConversationReopenRequest,
+    MessageContent, MessageDelivery, OperationId, ProviderOperationEffect, ProviderRequestedPolicy,
+    ProviderSettingName, ProviderSettingsFailureKind, ProviderSettingsSetRequest, RouterAccess,
+    SessionRef,
 };
 use hegel::generators as gs;
 use provider_session_machines::{ProviderSettingKind, session_owner::RequestFuture};
@@ -40,15 +41,17 @@ pub(super) enum RequestKind {
     Prompt,
     Load,
     Close,
+    Reopen,
     SettingsSet,
 }
 
 impl RequestKind {
     pub(super) fn draw(case: &hegel::TestCase) -> Self {
-        match case.draw(gs::integers::<u8>().max_value(3)) {
+        match case.draw(gs::integers::<u8>().max_value(4)) {
             0 => Self::Prompt,
             1 => Self::Load,
             2 => Self::Close,
+            3 => Self::Reopen,
             _ => Self::SettingsSet,
         }
     }
@@ -58,6 +61,7 @@ impl RequestKind {
             Self::Prompt => "unknown_prompt_refused",
             Self::Load => "unknown_load_refused",
             Self::Close => "unknown_close_refused",
+            Self::Reopen => "unknown_reopen_refused",
             Self::SettingsSet => "unknown_settings_set_refused",
         }
     }
@@ -247,6 +251,17 @@ impl AdmissionFixture {
             RequestKind::Close => {
                 self.supervisor
                     .close(ConversationCloseRequest {
+                        operation_id: operation_id.clone(),
+                        target: target.clone(),
+                        generation: None,
+                        requested_by: actor.clone(),
+                        approver: actor,
+                    })
+                    .await
+            }
+            RequestKind::Reopen => {
+                self.supervisor
+                    .reopen(ConversationReopenRequest {
                         operation_id: operation_id.clone(),
                         target: target.clone(),
                         generation: None,
