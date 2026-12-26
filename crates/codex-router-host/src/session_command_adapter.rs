@@ -164,6 +164,88 @@ use switchboard_harness_controller::external_provider_supervisor::harness_connec
 use switchboard_harness_controller::session_authority::RegistrationDisposition;
 
 impl CommandAgentPort for HostSessionCommandAdapter {
+    fn needs_approval(&self, session: &SessionLogKey, mode: &str) -> bool {
+        session
+            .hub_session()
+            .and_then(|(_, endpoint, _)| {
+                collaboration_protocol::ProviderKind::from_canonical_endpoint_id(endpoint)
+            })
+            .is_some_and(|kind| collaboration_contracts::is_full_access_mode(kind, mode))
+    }
+
+    fn change_setting<'a>(
+        &'a self,
+        session: &'a SessionLogKey,
+        person: &'a workspace_ids::PersonId,
+        setting: switchboard_session_payloads::session_client::ClientSetting,
+        value: String,
+        expected_model: Option<String>,
+    ) -> PortCall<
+        'a,
+        Result<
+            switchboard_session_payloads::session_client::SessionChoices,
+            switchboard_session_payloads::session_client::SettingRefusal,
+        >,
+    > {
+        Box::pin(async move {
+            use switchboard_session_payloads::session_client::{SettingReason, SettingRefusal};
+            let target = provider_session(session)
+                .filter(|_| self.owns_machine(person))
+                .ok_or_else(|| SettingRefusal {
+                    setting,
+                    reason: SettingReason::NotKnown,
+                    detail: "No owner session".into(),
+                })?;
+            self.supervisor
+                .change_client_setting(
+                    target,
+                    self.local_owner.clone(),
+                    setting,
+                    value,
+                    expected_model,
+                )
+                .await
+        })
+    }
+
+    fn start_agents(
+        &self,
+    ) -> PortCall<'_, Vec<switchboard_session_payloads::session_client::StartAgent>> {
+        Box::pin(self.supervisor.client_start_agents())
+    }
+
+    fn working_directory<'a>(&'a self, session: &'a SessionLogKey) -> PortCall<'a, Option<String>> {
+        Box::pin(async move {
+            let target = provider_session(session)?;
+            match self.store.session_record(&target).await {
+                Ok(record) => record.map(|row| String::from(row.working_directory)),
+                Err(_) => {
+                    tracing::warn!("session folder could not be read");
+                    None
+                }
+            }
+        })
+    }
+
+    fn owns_machine(&self, person: &workspace_ids::PersonId) -> bool {
+        self.owner_person.as_ref() == Some(person)
+    }
+
+    fn capabilities_for_client<'a>(
+        &'a self,
+        session: &'a SessionLogKey,
+        driver: bool,
+        owner: bool,
+    ) -> PortCall<'a, Option<switchboard_session_payloads::session_client::SessionCapabilities>>
+    {
+        Box::pin(async move {
+            let target = provider_session(session)?;
+            let record = self.store.session_record(&target).await.ok()??;
+            self.supervisor
+                .client_capabilities(record, driver, owner)
+                .await
+        })
+    }
     fn compact_session<'a>(
         &'a self,
         session: &'a SessionLogKey,

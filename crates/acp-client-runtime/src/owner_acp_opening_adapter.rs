@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use provider_session_machines::ProviderSettingsCatalog;
-use session_event_model::{CapabilityReport, SessionSettings, SkillView};
+use session_event_model::{CapabilityReport, ProviderOffers, SessionSettings};
 use switchboard_harness_contracts::{
     AcceptedRunSettings, LifecycleRefusal, SettingAttempt, SetupReport, WorkOfferRefusal,
 };
@@ -24,7 +24,7 @@ impl OpeningAdapter for AcpOpening {
     type SettingPlan = OwnerSettingWirePlan;
     type Capabilities = CapabilityReport;
     type Settings = SessionSettings;
-    type Skills = SkillView;
+    type Skills = ProviderOffers;
     type RestoreSignal = RestoreSignal;
 
     fn accept_catalogue(

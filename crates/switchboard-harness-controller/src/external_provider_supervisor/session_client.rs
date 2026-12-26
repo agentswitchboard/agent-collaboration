@@ -1,0 +1,269 @@
+//! Project a live owner's confirmed values and this run's advertised choices.
+use super::{ExternalProviderSupervisor, provider_settings_control::snapshot_settings};
+use provider_session_machines::{
+    ModelReasoning, ProviderSettingKind, ProviderSettingsCatalog,
+    session_lifecycle_machine::SessionLifecycle,
+};
+use session_event_model::{SkillSourceError, SkillView};
+use switchboard_session_payloads::session_client::{
+    ActionAvailability, ActionReason, AgentCommand, AgentEndpoint, AgentLoadState, AgentMode,
+    AgentModel, AgentProgram, AgentSkill, AttachmentLimits, Catalogue, Confirmed, SessionActions,
+    SessionCapabilities, SessionChoices, SkillsNote, StartAgent,
+};
+use switchboard_session_store_contracts::{ManagedEndpoint, ProviderSessionRecord, StoredHarness};
+
+fn program(endpoint: &collaboration_protocol::EndpointRef) -> Option<AgentProgram> {
+    Some(
+        match ManagedEndpoint::parse(&String::from(endpoint.endpoint_id.clone()))?
+            .expected_harness()
+        {
+            StoredHarness::Claude => AgentProgram::Claude,
+            StoredHarness::Cursor => AgentProgram::Cursor,
+            StoredHarness::Antigravity => AgentProgram::Antigravity,
+            StoredHarness::Codex => AgentProgram::Codex,
+        },
+    )
+}
+
+fn choices(catalog: &ProviderSettingsCatalog) -> (Vec<AgentModel>, Vec<AgentMode>) {
+    let select = |kind| {
+        catalog
+            .config_option(kind)
+            .map(|o| o.choices.as_slice())
+            .unwrap_or_default()
+    };
+    let modes = catalog
+        .config_option(ProviderSettingKind::Mode)
+        .map_or(catalog.modes.as_slice(), |o| o.choices.as_slice())
+        .iter()
+        .map(|row| AgentMode {
+            id: row.value.clone(),
+            name: row.label.clone(),
+        })
+        .collect();
+    let models = select(ProviderSettingKind::Model)
+        .iter()
+        .map(|row| {
+            let efforts = match catalog.model_reasoning.for_model(&row.value) {
+                ModelReasoning::Select(control) => {
+                    control.choices().iter().map(|c| c.value.clone()).collect()
+                }
+                ModelReasoning::Unknown(_) => select(ProviderSettingKind::Effort)
+                    .iter()
+                    .map(|c| c.value.clone())
+                    .collect(),
+            };
+            AgentModel {
+                id: row.value.clone(),
+                name: row.label.clone(),
+                efforts,
+            }
+        })
+        .collect();
+    (models, modes)
+}
+
+fn actions(
+    driver: bool,
+    owner: bool,
+    program: AgentProgram,
+    state: AgentLoadState,
+    capabilities: Option<&session_event_model::CapabilityReport>,
+    compact: bool,
+    attach: bool,
+) -> SessionActions {
+    use ActionAvailability::{No, Yes};
+    use ActionReason::{AgentCannot, NoCatalogue, NotDriver, NotLoaded, NotOwner};
+    let available = |owner_only: bool, reason: Option<ActionReason>| {
+        if !driver {
+            No(NotDriver)
+        } else if owner_only && !owner {
+            No(NotOwner)
+        } else {
+            reason.map_or(Yes(Confirmed), No)
+        }
+    };
+    let live = |supported: bool| {
+        if program == AgentProgram::Codex {
+            Some(AgentCannot)
+        } else if state == AgentLoadState::NotLoaded {
+            Some(NotLoaded)
+        } else {
+            (!supported).then_some(AgentCannot)
+        }
+    };
+    SessionActions {
+        change_settings: available(
+            true,
+            (program == AgentProgram::Codex).then_some(NoCatalogue),
+        ),
+        find_files: available(true, None),
+        fork: available(true, live(capabilities.is_some_and(|c| c.fork))),
+        compact: available(false, live(compact)),
+        attach: available(false, live(attach)),
+    }
+}
+
+impl ExternalProviderSupervisor {
+    pub async fn client_capabilities(
+        &self,
+        record: ProviderSessionRecord,
+        driver: bool,
+        owner: bool,
+    ) -> Option<SessionCapabilities> {
+        let target = &record.target;
+        let agent_program = program(&target.endpoint)?;
+        let agent_version = self
+            .inner
+            .for_session(target)
+            .and_then(|binding| binding.identity.runtime.runtime_version.clone())
+            .map(String::from);
+        let snapshot = self
+            .owner_session_snapshot(target)
+            .filter(|s| matches!(s.lifecycle, SessionLifecycle::Live { .. }));
+        let state = if snapshot.is_some() {
+            AgentLoadState::Loaded
+        } else {
+            AgentLoadState::NotLoaded
+        };
+        let current = snapshot.as_ref().map_or_else(
+            || SessionChoices {
+                mode: record.resume.requested_mode,
+                ..Default::default()
+            },
+            |s| {
+                let values = snapshot_settings(s);
+                SessionChoices {
+                    model: values.model,
+                    effort: values.effort,
+                    mode: values.mode,
+                }
+            },
+        );
+        let mut skills = Vec::new();
+        let mut commands = Vec::new();
+        let mut skills_note = None;
+        let mut media_types = Vec::new();
+        let mut compact = false;
+        let mut catalog = None;
+        let report = snapshot
+            .as_ref()
+            .and_then(|s| s.projection.capabilities.as_ref());
+        if let Some(live) = &snapshot {
+            catalog = self.owner_session_catalog(target).await;
+            compact = self.supports_compaction(target).await;
+            let projection = &live.projection;
+            match &projection.skills {
+                SkillView::Available {
+                    skills: rows,
+                    errors,
+                } => {
+                    skills = rows
+                        .iter()
+                        .map(|row| AgentSkill {
+                            name: row.invocation_name.as_str().to_owned(),
+                            description: row.description.clone(),
+                        })
+                        .collect();
+                    if !errors.is_empty() {
+                        skills_note = Some(SkillsNote::Unreadable);
+                    }
+                }
+                SkillView::Unavailable(SkillSourceError::UnestablishedClassification) => {
+                    skills_note = Some(SkillsNote::AgentDoesNotTellThemApart)
+                }
+                SkillView::Unavailable(_) => skills_note = Some(SkillsNote::Unreadable),
+                SkillView::Unknown => {}
+            }
+            commands = projection
+                .offered_commands
+                .iter()
+                .map(|row| AgentCommand {
+                    name: row.name.clone(),
+                    description: row.description.clone(),
+                    input_hint: row.input_hint.clone(),
+                })
+                .collect();
+            if report.is_some_and(|c| c.prompt_content.image) {
+                media_types.extend(
+                    ["image/png", "image/jpeg", "image/gif", "image/webp"].map(String::from),
+                );
+            }
+            if report.is_some_and(|c| c.prompt_content.embedded_context) {
+                media_types.push("application/pdf".to_owned());
+            }
+        }
+        let (models, modes) = catalog.as_ref().map(choices).unwrap_or_default();
+        let can = actions(
+            driver,
+            owner,
+            agent_program,
+            state,
+            report,
+            compact,
+            !media_types.is_empty(),
+        );
+        Some(SessionCapabilities {
+            agent_program,
+            agent_version,
+            working_directory: String::from(record.working_directory),
+            state,
+            current,
+            models,
+            modes,
+            skills,
+            commands,
+            skills_note,
+            attachments: AttachmentLimits {
+                media_types,
+                max_bytes: 768 * 1024,
+                measured: false,
+                max_count: 32,
+            },
+            can,
+        })
+    }
+}
+
+impl ExternalProviderSupervisor {
+    pub async fn client_start_agents(&self) -> Vec<StartAgent> {
+        let latest = self.inner.latest_catalog_sessions.lock().await.clone();
+        let catalogs = self.inner.settings_catalogs.lock().await;
+        let mut agents: Vec<_> = self
+            .inner
+            .endpoints
+            .iter()
+            .filter_map(|(endpoint, entry)| {
+                if !entry.is_active() {
+                    return None;
+                }
+                let agent_program = program(endpoint)?;
+                if agent_program == AgentProgram::Codex {
+                    return None;
+                }
+                let catalog = latest.get(endpoint).and_then(|target| catalogs.get(target));
+                let (models, modes) = catalog.map(choices).unwrap_or_default();
+                Some(StartAgent {
+                    agent_program,
+                    endpoint: AgentEndpoint {
+                        service_id: String::from(endpoint.service_id.clone()),
+                        endpoint_id: String::from(endpoint.endpoint_id.clone()),
+                    },
+                    modes,
+                    models,
+                    catalogue: if catalog.is_some() {
+                        Catalogue::LastSeen
+                    } else {
+                        Catalogue::None
+                    },
+                })
+            })
+            .collect();
+        agents.sort_by(|a, b| a.endpoint.endpoint_id.cmp(&b.endpoint.endpoint_id));
+        agents
+    }
+}
+
+#[cfg(test)]
+#[path = "session_client_test.rs"]
+mod tests;

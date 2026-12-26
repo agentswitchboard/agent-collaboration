@@ -238,8 +238,8 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
         .filter_map(|tool| tool.output_schema.map(|schema| (tool.name, schema)))
         .collect::<std::collections::BTreeMap<_, _>>();
     // 99 MCP library tools, the seven session read tools (mac-cutover/DEL-15) and the seven
-    // session command tools (mac-cutover/DEL-16).
-    assert_eq!(advertised.len(), 114);
+    // session command tools (mac-cutover/DEL-16), plus three v2 client tools.
+    assert_eq!(advertised.len(), 117);
 
     let provider_endpoint = serde_json::json!({
         "serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"claude-local"
@@ -410,7 +410,12 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
         // The session read and command tools never answer an MCP tool error: every refusal or
         // ending is a reply of the call's own contract (`mac-cutover/DEL-15`, Lead decision G2;
         // `mac-cutover/DEL-16`).
-        if !name.starts_with("session_read_") && !name.starts_with("session_command_") {
+        if matches!(
+            name.as_ref(),
+            "session_capabilities" | "session_start_options" | "session_settings_change"
+        ) {
+            assert!(advertised_validator.is_valid(&serde_json::json!({"kind":"refused"})));
+        } else if !name.starts_with("session_read_") && !name.starts_with("session_command_") {
             let error = super::super::structured_tool_error(serde_json::json!({
                 "kind":"protocolViolation", "stage":"validation", "effect":"none",
                 "message":"fixture validation failure", "code":null, "data":null
@@ -589,8 +594,8 @@ async fn real_tools_list_reports_input_and_output_bytes_separately() {
         jsonschema::validator_for(&tool["inputSchema"]).expect("all local references resolve");
     }
     // 99 MCP library tools, the seven session read tools (mac-cutover/DEL-15) and the seven
-    // session command tools (mac-cutover/DEL-16).
-    assert_eq!(tools.len(), 114);
+    // session command tools (mac-cutover/DEL-16), plus three v2 client tools.
+    assert_eq!(tools.len(), 117);
     println!(
         "tools={} input_bytes={input_bytes} output_bytes={output_bytes}",
         tools.len()

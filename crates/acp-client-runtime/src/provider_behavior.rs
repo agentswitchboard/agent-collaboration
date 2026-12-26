@@ -213,6 +213,7 @@ pub struct ProviderCommand {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ProviderFacts {
     pub skill_view: Option<SkillView>,
+    pub offered_commands: Vec<session_event_model::OfferedCommand>,
     pub compaction: Option<ProviderCompactionHint>,
 }
 

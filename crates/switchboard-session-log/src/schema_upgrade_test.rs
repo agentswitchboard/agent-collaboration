@@ -15,7 +15,7 @@ use crate::{
     },
 };
 
-// v0.1.256, in the order already applied on an upgraded Mac.
+// v0.1.256 and v0.1.257, in the order already applied on an upgraded Mac.
 const RELEASE_VERSIONS: [i64; 5] = [
     20261207000000,
     20261208000000,
@@ -53,7 +53,7 @@ async fn check_schema(db: &mut SqliteConnection, expected: &Migrator, indexes: &
     let present: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN \
          ('completed_archive', 'idx_session_titles_unpublished', 'session_events_by_item', \
-          'session_receipts_by_state') ORDER BY name",
+          'session_receipts_by_state', 'session_headers_by_workspace') ORDER BY name",
     )
     .fetch_all(&mut *db)
     .await
@@ -203,7 +203,7 @@ impl FilledLog {
 }
 
 #[tokio::test]
-async fn a_store_filled_under_0_1_256_migrations_keeps_every_row_after_the_upgrade() {
+async fn a_store_filled_under_0_1_256_and_0_1_257_migrations_keeps_every_row_after_the_upgrade() {
     let folder = tempfile::tempdir().expect("log directory");
     let path = folder.path().join(SESSION_LOG_FILE_NAME);
     let release = Migrator::with_migrations(
@@ -238,6 +238,7 @@ async fn a_store_filled_under_0_1_256_migrations_keeps_every_row_after_the_upgra
         "completed_archive",
         "idx_session_titles_unpublished",
         "session_events_by_item",
+        "session_headers_by_workspace",
         "session_receipts_by_state",
     ];
     let mut upgraded = SessionLogStore::open(&path).await.expect("upgrade");

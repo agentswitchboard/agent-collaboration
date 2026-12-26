@@ -68,8 +68,10 @@ pub mod provider_session_scratch;
 #[cfg(not(any(test, feature = "test-support")))]
 pub(crate) mod provider_session_scratch;
 pub use provider_session_scratch::PrepareProviderScratch;
+mod client_settings;
 pub mod provider_settings_control;
 pub mod restore_failure_text;
+mod session_client;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_settings_control::snapshot_settings;
 #[cfg(any(test, feature = "test-support"))]
@@ -152,6 +154,7 @@ test_visible! {
         pub(crate) completions: tokio::sync::watch::Sender<u64>,
         pub(crate) queued_operations: ProviderQueueOperationRegistry,
         pub(crate) prepare_scratch: Option<PrepareProviderScratch>,
+        pub(crate) latest_catalog_sessions: Mutex<HashMap<EndpointRef, SessionRef>>,
         pub settings_catalogs:
             Arc<Mutex<HashMap<SessionRef, provider_session_machines::ProviderSettingsCatalog>>>,
         pub started_at_ms: i64,
@@ -546,7 +549,12 @@ impl SupervisorInner {
         target: SessionRef,
         catalog: provider_session_machines::ProviderSettingsCatalog,
     ) {
-        self.settings_catalogs.lock().await.insert(target, catalog);
+        let mut latest = self.latest_catalog_sessions.lock().await;
+        self.settings_catalogs
+            .lock()
+            .await
+            .insert(target.clone(), catalog);
+        latest.insert(target.endpoint.clone(), target);
         #[cfg(any(test, feature = "test-support"))]
         self.catalog_writes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

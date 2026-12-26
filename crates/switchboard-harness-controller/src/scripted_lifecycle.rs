@@ -257,7 +257,10 @@ impl OwnerHarnessBinding<OwnerHarnessPayloads> for ScriptedBinding {
                     errors: vec![],
                 };
                 if events
-                    .send(SessionLifecycleFact::SkillView { run, view })
+                    .send(SessionLifecycleFact::SkillView {
+                        run,
+                        view: view.into(),
+                    })
                     .await
                     .is_err()
                 {

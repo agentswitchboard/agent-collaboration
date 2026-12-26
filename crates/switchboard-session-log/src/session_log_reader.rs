@@ -17,6 +17,8 @@ use sqlx::{
 };
 use std::{path::Path, time::Duration};
 
+const RECENT_SESSIONS: &str = "SELECT session_key FROM session_headers WHERE workspace_id = ? ORDER BY updated_at DESC, session_log_id DESC LIMIT 200";
+
 pub struct SessionLogReader {
     pool: SqlitePool,
     release: SqlitePool,
@@ -67,6 +69,19 @@ impl SessionLogReader {
             .acquire()
             .await
             .map_err(SessionLogStoreError::from_sqlx)
+    }
+
+    /// Bound the number of exact inventory reads independently of workspace size.
+    pub async fn recent_session_keys(
+        &self,
+        workspace: &workspace_ids::WorkspaceId,
+    ) -> Result<Vec<SessionLogKey>, SessionLogStoreError> {
+        let keys: Vec<String> = sqlx::query_scalar(RECENT_SESSIONS)
+            .bind(workspace.as_str())
+            .fetch_all(&mut *self.acquire().await?)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        Ok(keys.into_iter().map(SessionLogKey::new).collect())
     }
 
     pub async fn saved_head(

@@ -277,3 +277,69 @@ fn agent_methods(stack: &V10Stack) -> Vec<Value> {
         .map(|row| serde_json::from_str(row).expect("frame"))
         .collect()
 }
+
+#[tokio::test]
+async fn client_choices_on_the_owner_ticket_and_settings_load_the_fork() {
+    use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
+    use serde_json::json;
+    let (mut stack, ticket, parent) = Box::pin(live()).await;
+    let child = submit(
+        &stack,
+        &ticket,
+        &parent,
+        21,
+        Action::ForkSession { cut_item_id: None },
+    )
+    .await;
+    let address = stack.address_of(child["child"]["sessionId"].as_str().unwrap());
+    let call = async |name: &str, args: Value| {
+        stack
+            .reader
+            .call(name, &args, Some(&ticket))
+            .await
+            .unwrap()
+            .structured()
+    };
+    let inspect = json!({"readVersion":2,"address":address});
+    let view = call("session_capabilities", inspect.clone()).await;
+    assert_eq!(view["agentProgram"], "claude", "{view}");
+    assert_eq!(view["state"], "notLoaded");
+    assert_eq!(view["models"], json!([]));
+    assert_eq!(view["can"]["changeSettings"]["yes"], true);
+    let options = call(
+        "session_start_options",
+        json!({"readVersion":2,"workspaceId":SESSION_WORKSPACE}),
+    )
+    .await;
+    assert!(
+        options["folders"]
+            .as_array()
+            .unwrap()
+            .contains(&view["workingDirectory"])
+    );
+    assert!(
+        options["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["agentProgram"] == "claude")
+    );
+    let refusal = call(
+        "session_settings_change",
+        json!({"readVersion":2,"address":address,"model":"never","mode":"bypassPermissions"}),
+    )
+    .await;
+    assert_eq!(refusal["refused"]["reason"], "needsApproval");
+    assert_eq!(refusal["applied"], json!({}));
+    let applied = call(
+        "session_settings_change",
+        json!({"readVersion":2,"address":address,"mode":"auto"}),
+    )
+    .await;
+    assert!(applied.get("refused").is_none(), "{applied}");
+    assert!(applied["applied"]["mode"].is_string(), "{applied}");
+    let loaded = call("session_capabilities", inspect).await;
+    assert_eq!(loaded["state"], "loaded");
+    assert_eq!(loaded["current"]["mode"], applied["applied"]["mode"]);
+    stack.stop().await;
+}

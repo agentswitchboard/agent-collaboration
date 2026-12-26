@@ -8,7 +8,7 @@ use crate::session_lifecycle_machine::{CloseAttempt, LoadAttempt};
 use crate::session_setting_machine::SettingValueId;
 use crate::{ProviderSettingKind, ProviderSettingsCatalog};
 use session_event_model::{
-    CapabilityReport, SessionEvent, SessionItem, SessionSettings, SkillView, TypedItemFact,
+    CapabilityReport, ProviderOffers, SessionEvent, SessionItem, SessionSettings, TypedItemFact,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -88,7 +88,7 @@ pub enum OwnerEvent {
     },
     SkillView {
         run: SessionGeneration,
-        view: SkillView,
+        view: ProviderOffers,
     },
     ObservedActivity {
         run: SessionGeneration,

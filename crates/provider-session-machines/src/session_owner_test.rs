@@ -426,7 +426,8 @@ fn selected_skill_disappearing_while_queued_or_marking_is_never_sent() {
                         scope: ProviderSkillScope::Repo,
                     }],
                     errors: Vec::new(),
-                },
+                }
+                .into(),
             },
         );
         let foreground = (!marking).then(|| send_prompt(&mut state, &input(run.generation, 2)));
@@ -461,7 +462,8 @@ fn selected_skill_disappearing_while_queued_or_marking_is_never_sent() {
                 view: SkillView::Available {
                     skills: Vec::new(),
                     errors: Vec::new(),
-                },
+                }
+                .into(),
             },
         );
         let mut after_removal = if let Some(foreground) = foreground {

@@ -580,3 +580,109 @@ pub(super) fn saved_control_examples() -> [RootExamples; 2] {
         },
     ]
 }
+
+pub(super) fn session_client_examples() -> [RootExamples; 6] {
+    use switchboard_session_calls::session_client::*;
+    let read_version = ReadContractVersion::V2;
+    let denied = ActionAvailability::No(ActionReason::NotDriver);
+    let view = SessionCapabilities {
+        agent_program: AgentProgram::Claude,
+        agent_version: None,
+        working_directory: "/project".into(),
+        state: AgentLoadState::NotLoaded,
+        current: SessionChoices {
+            mode: Some("plan".into()),
+            ..Default::default()
+        },
+        models: vec![],
+        modes: vec![],
+        commands: vec![],
+        skills: vec![],
+        skills_note: None,
+        attachments: AttachmentLimits {
+            media_types: vec![],
+            max_bytes: 786432,
+            measured: false,
+            max_count: 32,
+        },
+        can: SessionActions {
+            change_settings: denied,
+            fork: denied,
+            compact: denied,
+            attach: denied,
+            find_files: denied,
+        },
+    };
+    let options = StartOptions {
+        agents: vec![StartAgent {
+            agent_program: AgentProgram::Cursor,
+            endpoint: AgentEndpoint {
+                service_id: MACHINE_ID.into(),
+                endpoint_id: "cursor-local".into(),
+            },
+            models: vec![],
+            modes: vec![],
+            catalogue: Catalogue::None,
+        }],
+        folders: vec!["/project".into()],
+        folders_truncated: false,
+    };
+    let changed = SessionChoices {
+        mode: Some("plan".into()),
+        ..Default::default()
+    };
+    [
+        RootExamples {
+            root: "CapabilitiesRequest",
+            examples: examples(vec![(
+                "inspect",
+                CapabilitiesRequest {
+                    address: address(),
+                    read_version,
+                },
+            )]),
+        },
+        RootExamples {
+            root: "CapabilitiesResponse",
+            examples: examples(vec![("reader", ClientReply::Answer(view))]),
+        },
+        RootExamples {
+            root: "StartOptionsRequest",
+            examples: examples(vec![(
+                "workspace",
+                StartOptionsRequest {
+                    workspace_id: "01890f2e-7b4c-7cc0-98c4-000000000021".parse().unwrap(),
+                    read_version,
+                },
+            )]),
+        },
+        RootExamples {
+            root: "StartOptionsResponse",
+            examples: examples(vec![("start", ClientReply::Answer(options))]),
+        },
+        RootExamples {
+            root: "SettingsChangeRequest",
+            examples: examples(vec![(
+                "mode",
+                SettingsChangeRequest {
+                    address: address(),
+                    read_version,
+                    model: None,
+                    effort: None,
+                    mode: changed.mode.clone(),
+                },
+            )]),
+        },
+        RootExamples {
+            root: "SettingsChangeResponse",
+            examples: examples(vec![(
+                "applied",
+                ClientReply::Answer(SettingsChange {
+                    applied: changed.clone(),
+                    current: changed,
+                    refused: None,
+                }),
+            )]),
+        },
+    ]
+}

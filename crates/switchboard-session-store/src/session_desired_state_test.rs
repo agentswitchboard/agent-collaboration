@@ -16,6 +16,14 @@ async fn assert_plans(store: &mut ProviderOperationStore) {
     use sqlx::Row;
     for (statement, index) in [
         (
+            "SELECT working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
+                    desired_state,closed_at_ms,requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
+                    registration_phase,registration_attachment_json,registration_launch_json,
+                    central_session_id,central_settlement_json FROM provider_session_records
+             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
+            "sqlite_autoindex_provider_session_records_1",
+        ),
+        (
             include_str!("queries/session_desired_state_by_id.sql"),
             "provider_session_target_id",
         ),
@@ -65,7 +73,7 @@ async fn assert_plans(store: &mut ProviderOperationStore) {
     }
 }
 
-async fn measure_provider_work(count: i64) -> [usize; 10] {
+async fn measure_provider_work(count: i64) -> [usize; 12] {
     let temp = tempfile::tempdir().unwrap();
     let mut store = ProviderOperationStore::open(&temp.path().join("sessions.sqlite"))
         .await
@@ -187,6 +195,13 @@ async fn measure_provider_work(count: i64) -> [usize; 10] {
         None
     );
     let exact_miss = measured();
+    assert!(store.session_record(&unknown).await.unwrap().is_none());
+    let folder_miss = measured();
+    for _ in 0..200 {
+        let row = store.session_record(&target).await.unwrap().unwrap();
+        assert_eq!(String::from(row.working_directory), "/fixture");
+    }
+    let folder_page = measured();
     assert!(
         !store
             .set_session_desired_state(&unknown, closed, 12)
@@ -215,10 +230,21 @@ async fn measure_provider_work(count: i64) -> [usize; 10] {
         .unwrap()
         .remove_progress_handler();
     let results = [
-        unsettled, list, close, lookup, exact, miss, exact_miss, close_miss, catch_up, reopen,
+        unsettled,
+        list,
+        close,
+        lookup,
+        exact,
+        miss,
+        exact_miss,
+        close_miss,
+        catch_up,
+        reopen,
+        folder_miss,
+        folder_page,
     ];
     eprintln!(
-        "provider rows={count} steps [unsettled,list,close,lookup,exact,miss,exact_miss,close_miss,catch_up,reopen] = {results:?}"
+        "provider rows={count} steps [unsettled,list,close,lookup,exact,miss,exact_miss,close_miss,catch_up,reopen,folder_miss,200_folder_reads] = {results:?}"
     );
     results
 }

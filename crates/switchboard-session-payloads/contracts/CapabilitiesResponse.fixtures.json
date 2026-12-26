@@ -1,0 +1,3 @@
+{"examples":[
+{"name":"reader","value":{"agentProgram":"claude","attachments":{"maxBytes":786432,"maxCount":32,"measured":false,"mediaTypes":[]},"can":{"attach":{"no":"notDriver"},"changeSettings":{"no":"notDriver"},"compact":{"no":"notDriver"},"findFiles":{"no":"notDriver"},"fork":{"no":"notDriver"}},"commands":[],"current":{"mode":"plan"},"models":[],"modes":[],"skills":[],"state":"notLoaded","workingDirectory":"/project"}}
+],"revision":"session-read-contract-v1-r8"}

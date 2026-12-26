@@ -50,7 +50,7 @@ struct TypedTextDraft {
 /// byte-for-byte as before, and into typed item changes for the hub (M11).
 pub(crate) struct ProviderItemProjection {
     behavior: Arc<dyn crate::ProviderBehavior>,
-    skill_view: session_event_model::SkillView,
+    offers: session_event_model::ProviderOffers,
     compaction_hints: HashMap<String, crate::ProviderCompactionHint>,
     invalid_compaction: bool,
     session_id: String,
@@ -137,10 +137,14 @@ impl ProviderItemProjection {
                     if let session_event_model::SkillView::Available { errors, .. } = &mut view {
                         errors.extend(row_errors);
                     }
-                    if self.skill_view != view {
+                    let view = session_event_model::ProviderOffers {
+                        skills: view,
+                        offered_commands: facts.offered_commands,
+                    };
+                    if self.offers != view {
                         self.event_sink
-                            .publish_skill_view(&self.session_id, view.clone())?;
-                        self.skill_view = view;
+                            .publish_offers(&self.session_id, view.clone())?;
+                        self.offers = view;
                     }
                 }
                 if let Some(hint) = facts.compaction {
@@ -149,12 +153,14 @@ impl ProviderItemProjection {
             }
             Err(_) if tool_update => self.invalid_compaction = true,
             Err(_) => {
-                let view = session_event_model::SkillView::Unavailable(
-                    session_event_model::SkillSourceError::MalformedMetadata,
+                let view = session_event_model::ProviderOffers::from(
+                    session_event_model::SkillView::Unavailable(
+                        session_event_model::SkillSourceError::MalformedMetadata,
+                    ),
                 );
                 self.event_sink
-                    .publish_skill_view(&self.session_id, view.clone())?;
-                self.skill_view = view;
+                    .publish_offers(&self.session_id, view.clone())?;
+                self.offers = view;
             }
         }
         Ok(())
@@ -173,12 +179,14 @@ impl ProviderItemProjection {
                         .get("availableCommands")
                         .and_then(serde_json::Value::as_array)
                     else {
-                        let view = session_event_model::SkillView::Unavailable(
-                            session_event_model::SkillSourceError::MalformedMetadata,
+                        let view = session_event_model::ProviderOffers::from(
+                            session_event_model::SkillView::Unavailable(
+                                session_event_model::SkillSourceError::MalformedMetadata,
+                            ),
                         );
                         self.event_sink
-                            .publish_skill_view(&self.session_id, view.clone())?;
-                        self.skill_view = view;
+                            .publish_offers(&self.session_id, view.clone())?;
+                        self.offers = view;
                         return Ok(());
                     };
                     rows.iter().filter_map(|raw_row| {
@@ -242,7 +250,7 @@ impl ProviderItemProjection {
     ) -> Self {
         Self {
             behavior,
-            skill_view: session_event_model::SkillView::Unknown,
+            offers: session_event_model::SkillView::Unknown.into(),
             compaction_hints: HashMap::new(),
             invalid_compaction: false,
             session_id,

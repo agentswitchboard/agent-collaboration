@@ -33,10 +33,21 @@
           "WaitingApprovalsResponse",
           "LoadResponse",
           "CommandRequest",
-          "CommandResponse"
+          "CommandResponse",
+          "CapabilitiesRequest",
+          "SettingsChangeRequest"
         ],
         "rustReader": "Requires 1 to 4096 UTF-8 bytes and refuses NUL.",
         "schema": "String with 1 to 4096 characters, a pattern that excludes NUL, and x-maxUtf8Bytes set to 4096."
+      },
+      {
+        "additionalRefusals": [],
+        "name": "WorkspaceId",
+        "roots": [
+          "StartOptionsRequest"
+        ],
+        "rustReader": "Requires the same UUID representation.",
+        "schema": "String with a lower-case, hyphenated RFC 4122 UUIDv7 pattern."
       },
       {
         "additionalRefusals": [],
@@ -59,7 +70,9 @@
           "WaitingApprovalsResponse",
           "LoadResponse",
           "CommandRequest",
-          "CommandResponse"
+          "CommandResponse",
+          "CapabilitiesRequest",
+          "SettingsChangeRequest"
         ],
         "rustReader": "Requires the same UUID representation.",
         "schema": "String with a lower-case, hyphenated RFC 4122 UUIDv7 pattern."
@@ -96,7 +109,9 @@
           "WaitingApprovalsResponse",
           "LoadResponse",
           "CommandRequest",
-          "CommandResponse"
+          "CommandResponse",
+          "CapabilitiesRequest",
+          "SettingsChangeRequest"
         ],
         "rustReader": "Requires an integer token from 1 to 2^53-1.",
         "schema": "Integer from 1 to 9007199254740991."
@@ -119,7 +134,9 @@
           "WaitingApprovalsResponse",
           "LoadResponse",
           "CommandRequest",
-          "CommandResponse"
+          "CommandResponse",
+          "CapabilitiesRequest",
+          "SettingsChangeRequest"
         ],
         "rustReader": "Requires the named triple and applies the inherited readers; the two-part pair is refused.",
         "schema": "Closed object requiring machineId, sessionId and attachmentGeneration with their inherited schema rules."
@@ -219,7 +236,7 @@
       "rule": "empty-page-edges-exhausted"
     }
   ],
-  "revision": "session-read-contract-v1-r7",
+  "revision": "session-read-contract-v1-r8",
   "rootOwners": {
     "switchboard-session-calls": [
       "InspectRequest",
@@ -235,7 +252,13 @@
       "WaitingApprovalsResponse",
       "LoadResponse",
       "CommandRequest",
-      "CommandResponse"
+      "CommandResponse",
+      "CapabilitiesRequest",
+      "CapabilitiesResponse",
+      "StartOptionsRequest",
+      "StartOptionsResponse",
+      "SettingsChangeRequest",
+      "SettingsChangeResponse"
     ],
     "switchboard-session-payloads": [
       "Item",
@@ -262,7 +285,13 @@
     "WaitingApprovalsResponse",
     "LoadResponse",
     "CommandRequest",
-    "CommandResponse"
+    "CommandResponse",
+    "CapabilitiesRequest",
+    "CapabilitiesResponse",
+    "StartOptionsRequest",
+    "StartOptionsResponse",
+    "SettingsChangeRequest",
+    "SettingsChangeResponse"
   ],
   "version": 1
 }

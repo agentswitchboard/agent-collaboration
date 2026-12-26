@@ -31,6 +31,14 @@ pub enum GenerationPublication {
 }
 
 pub trait SessionEventSink: Send + Sync + 'static {
+    fn publish_offers(
+        &self,
+        session_id: &str,
+        offers: session_event_model::ProviderOffers,
+    ) -> Result<(), EventSinkClosed> {
+        self.publish_skill_view(session_id, offers.skills)
+    }
+
     fn publish_skill_view(
         &self,
         session_id: &str,
@@ -157,7 +165,7 @@ impl<Context: Send + 'static> SessionEventSink for HarnessCallbackEventSink<Cont
     ) -> Result<(), EventSinkClosed> {
         publication(
             self.ingress
-                .report_skill_view(&HarnessSessionId(session_id.to_owned()), view),
+                .report_skill_view(&HarnessSessionId(session_id.to_owned()), view.into()),
         )
         .map(|_| ())
     }

@@ -20,9 +20,113 @@ use workspace_ids::CentralSessionId;
 use crate::read_ticket_fixture::{MACHINE, ReadTicketFixture, v7};
 
 /// The agent behind the session: a turn is always running.
-struct AgentWithRunningTurn;
+struct AgentWithRunningTurn {
+    program: switchboard_session_calls::session_client::AgentProgram,
+    loaded: std::sync::atomic::AtomicBool,
+}
 
 impl CommandAgentPort for AgentWithRunningTurn {
+    fn owns_machine(&self, person: &workspace_ids::PersonId) -> bool {
+        person.as_str() == crate::read_ticket_fixture::OWNER
+    }
+
+    fn needs_approval(&self, _: &SessionLogKey, mode: &str) -> bool {
+        mode == "bypassPermissions"
+    }
+
+    fn capabilities_for_client<'a>(
+        &'a self,
+        _: &'a SessionLogKey,
+        driver: bool,
+        owner: bool,
+    ) -> PortCall<'a, Option<switchboard_session_calls::session_client::SessionCapabilities>> {
+        use switchboard_session_calls::session_client::*;
+        Box::pin(async move {
+            let can = if self.program == AgentProgram::Codex {
+                ActionAvailability::No(ActionReason::NoCatalogue)
+            } else if !driver {
+                ActionAvailability::No(ActionReason::NotDriver)
+            } else if !owner {
+                ActionAvailability::No(ActionReason::NotOwner)
+            } else {
+                ActionAvailability::Yes(Confirmed)
+            };
+            Some(SessionCapabilities {
+                agent_program: self.program,
+                agent_version: None,
+                working_directory: "/work".into(),
+                state: if self.loaded.load(std::sync::atomic::Ordering::Acquire) {
+                    AgentLoadState::Loaded
+                } else {
+                    AgentLoadState::NotLoaded
+                },
+                current: SessionChoices {
+                    mode: Some("plan".into()),
+                    ..Default::default()
+                },
+                models: vec![],
+                modes: vec![],
+                skills: vec![],
+                commands: vec![],
+                skills_note: None,
+                attachments: AttachmentLimits {
+                    media_types: vec![],
+                    max_bytes: 786432,
+                    measured: false,
+                    max_count: 32,
+                },
+                can: SessionActions {
+                    change_settings: can,
+                    fork: can,
+                    compact: can,
+                    attach: can,
+                    find_files: can,
+                },
+            })
+        })
+    }
+
+    fn working_directory<'a>(&'a self, _: &'a SessionLogKey) -> PortCall<'a, Option<String>> {
+        Box::pin(async { Some("/work".to_owned()) })
+    }
+
+    fn change_setting<'a>(
+        &'a self,
+        _: &'a SessionLogKey,
+        _: &'a workspace_ids::PersonId,
+        setting: switchboard_session_calls::session_client::ClientSetting,
+        value: String,
+        expected_model: Option<String>,
+    ) -> PortCall<
+        'a,
+        Result<
+            switchboard_session_calls::session_client::SessionChoices,
+            switchboard_session_calls::session_client::SettingRefusal,
+        >,
+    > {
+        use switchboard_session_calls::session_client::*;
+        Box::pin(async move {
+            match setting {
+                ClientSetting::Model => {
+                    assert_eq!(value, "second");
+                    Ok(SessionChoices {
+                        model: Some(value),
+                        ..Default::default()
+                    })
+                }
+                ClientSetting::Effort => {
+                    assert_eq!(expected_model.as_deref(), Some("second"));
+                    Err(SettingRefusal {
+                        setting,
+                        reason: SettingReason::NotOffered,
+                        detail: "effort removed".into(),
+                    })
+                }
+                ClientSetting::Mode => panic!("must stop before mode"),
+            }
+        })
+    }
+
     fn compact_session<'a>(
         &'a self,
         _session: &'a SessionLogKey,
@@ -103,7 +207,13 @@ impl CommandAgentPort for AgentWithRunningTurn {
         &'call self,
         _session: &'call SessionLogKey,
     ) -> PortCall<'call, RestoreOutcome> {
-        Box::pin(async { RestoreOutcome::Lost })
+        Box::pin(async move {
+            if !self.loaded.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                RestoreOutcome::Restored
+            } else {
+                RestoreOutcome::Lost
+            }
+        })
     }
 
     fn fork_session<'call>(
@@ -168,11 +278,30 @@ pub(crate) fn command_owner(
     feed: &ReadTicketFixture,
     central: Arc<CentralTitles>,
 ) -> SessionCommandService {
+    command_owner_for(
+        session,
+        feed,
+        central,
+        switchboard_session_calls::session_client::AgentProgram::Claude,
+        true,
+    )
+}
+
+pub(crate) fn command_owner_for(
+    session: &OneSessionReader,
+    feed: &ReadTicketFixture,
+    central: Arc<CentralTitles>,
+    program: switchboard_session_calls::session_client::AgentProgram,
+    loaded: bool,
+) -> SessionCommandService {
     SessionCommandService::new(CommandServiceParts {
         writer: session.writer(),
         directory: session.directory(),
         gate: Arc::clone(feed.gate.gate()),
-        agent: Arc::new(AgentWithRunningTurn),
+        agent: Arc::new(AgentWithRunningTurn {
+            program,
+            loaded: std::sync::atomic::AtomicBool::new(loaded),
+        }),
         central,
         clock: feed.clock.clone(),
         machine_id: MACHINE.parse().expect("machine"),

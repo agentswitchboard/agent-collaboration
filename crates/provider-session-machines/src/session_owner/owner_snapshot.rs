@@ -178,6 +178,7 @@ pub struct SessionProjection {
     pub capabilities: Option<CapabilityReport>,
     pub settings: Option<SessionSettings>,
     pub skills: SkillView,
+    pub offered_commands: Vec<session_event_model::OfferedCommand>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

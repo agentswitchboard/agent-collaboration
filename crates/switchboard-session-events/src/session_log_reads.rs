@@ -44,6 +44,13 @@ impl SessionLogWriter {
         Ok(())
     }
 
+    pub async fn recent_session_keys(
+        &self,
+        workspace: &workspace_ids::WorkspaceId,
+    ) -> Result<Vec<SessionLogKey>, SessionLogReadError> {
+        Ok(self.reader()?.recent_session_keys(workspace).await?)
+    }
+
     pub async fn saved_head(
         &self,
         session: &SessionLogKey,

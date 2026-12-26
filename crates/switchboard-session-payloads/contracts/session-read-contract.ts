@@ -1,6 +1,24 @@
-// Generated from the published schemas of session-read-contract-v1-r7. Do not edit.
+// Generated from the published schemas of session-read-contract-v1-r8. Do not edit.
 // Regenerate with UPDATE_SESSION_READ_CONTRACT=1 and the switchboard-session-payloads tests.
 // Patterns, lengths and numeric ranges are schema rules a type cannot carry.
+
+export type ActionAvailability = ({ yes: Confirmed } | { no: ActionReason });
+
+export type ActionReason = ("notLoaded" | "agentCannot" | "notDriver" | "notOwner" | "noCatalogue");
+
+export type AgentCommand = { description: string; inputHint?: (string | null); name: string };
+
+export type AgentEndpoint = { endpointId: string; serviceId: string };
+
+export type AgentLoadState = ("loaded" | "notLoaded");
+
+export type AgentMode = { id: string; name: string };
+
+export type AgentModel = { efforts: Array<string>; id: string; name: string };
+
+export type AgentProgram = ("claude" | "cursor" | "antigravity" | "codex");
+
+export type AgentSkill = { description: string; name: string };
 
 /**
  * One approval request raised by a Router.
@@ -10,6 +28,8 @@ export type ApprovalRequestId = string;
 export type AssistantBody = ({ kind: "message"; text: BoundedText } | { kind: "thinking"; text: BoundedText } | { call: ToolCall; kind: "toolCall" } | { entries: Array<PlanEntry>; kind: "plan" } | { kind: "other"; sourceKind: string; text?: (string | null) });
 
 export type AttachmentGeneration = number;
+
+export type AttachmentLimits = { maxBytes: number; maxCount: number; measured: boolean; mediaTypes: Array<string> };
 
 /**
  * The approval authority's own list of what is waiting now, kept apart from the log.
@@ -31,10 +51,20 @@ export type BodyBlobId = string;
  */
 export type BoundedText = ({ cut: true; fullBytes: DecimalCount; text: string } | { cut: false; text: string });
 
+export type CapabilitiesRequest = { address: SessionReadAddress; readVersion: ReadContractVersion };
+
+export type CapabilitiesResponse = (SessionCapabilities | ClientEnding);
+
+export type Catalogue = ("lastSeen" | "none");
+
 /**
  * The never-reused Central identity of one provider session incarnation.
  */
 export type CentralSessionId = string;
+
+export type ClientEnding = ({ kind: "refused" } | { kind: "unavailable"; reason: UnavailableReason });
+
+export type ClientSetting = ("model" | "effort" | "mode");
 
 /**
  * What the command asks the session to do.
@@ -78,6 +108,8 @@ export type CommandRequest = { action: CommandAction; address: SessionReadAddres
  * The reply to a command.
  */
 export type CommandResponse = ({ address: SessionReadAddress; ending: CommandEnding; kind: "answered"; requestId: RequestId } | { kind: "refused" } | { kind: "unavailable"; reason: UnavailableReason });
+
+export type Confirmed = true;
 
 /**
  * A nonnegative integer represented on the wire by its exact decimal digits.
@@ -388,7 +420,13 @@ export type SearchSelector = ({ kind: "words"; words: SearchWords } | { fromHit:
 
 export type SearchWords = string;
 
+export type SessionActions = { attach: ActionAvailability; changeSettings: ActionAvailability; compact: ActionAvailability; findFiles: ActionAvailability; fork: ActionAvailability };
+
 export type SessionBody = ({ kind: "notice"; text: string } | { kind: "settingChange"; text: string } | { kind: "usage"; reading: UsageReading } | { fullBytes: DecimalCount; kind: "oversizedNotice"; originalKind: string } | { kind: "other"; sourceKind: string; text?: (string | null) });
+
+export type SessionCapabilities = { agentProgram: AgentProgram; agentVersion?: (string | null); attachments: AttachmentLimits; can: SessionActions; commands: Array<AgentCommand>; current: SessionChoices; models: Array<AgentModel>; modes: Array<AgentMode>; skills: Array<AgentSkill>; skillsNote?: (SkillsNote | null); state: AgentLoadState; workingDirectory: string };
+
+export type SessionChoices = { effort?: (string | null); mode?: (string | null); model?: (string | null) };
 
 export type SessionEventEncoding = "plainJson";
 
@@ -447,15 +485,35 @@ export type SessionRef = { machineId: MachineId; sessionId: SessionId };
  */
 export type SessionTargetError = ({ kind: "itemTooLarge"; neededBytes: number } | { kind: "hitExpired" });
 
+export type SettingReason = ("notOffered" | "needsApproval" | "agentRefused" | "turnRunning" | "notKnown");
+
+export type SettingRefusal = { detail: string; reason: SettingReason; setting: ClientSetting };
+
+export type SettingsChange = { applied: SessionChoices; current: SessionChoices; refused?: (SettingRefusal | null) };
+
+export type SettingsChangeRequest = { address: SessionReadAddress; effort?: (string | null); mode?: (string | null); model?: (string | null); readVersion: ReadContractVersion };
+
+export type SettingsChangeResponse = (SettingsChange | ClientEnding);
+
 /**
  * A whole body's SHA-256, as 64 lower-case hex digits.
  */
 export type Sha256Hex = string;
 
+export type SkillsNote = ("agentDoesNotTellThemApart" | "unreadable");
+
 /**
  * Why an authorized reader must take a fresh cut instead of continuing.
  */
 export type StartAgainReason = ("pinExpired" | "historyReplaced" | "runRestarted" | "attachmentChanged" | "positionUnknown");
+
+export type StartAgent = { agentProgram: AgentProgram; catalogue: Catalogue; endpoint: AgentEndpoint; models: Array<AgentModel>; modes: Array<AgentMode> };
+
+export type StartOptions = { agents: Array<StartAgent>; folders: Array<string>; foldersTruncated: boolean };
+
+export type StartOptionsRequest = { readVersion: ReadContractVersion; workspaceId: WorkspaceId };
+
+export type StartOptionsResponse = (StartOptions | ClientEnding);
 
 export type ToolAction = ({ kind: "notReported" } | { command: BoundedText; folder?: (BoundedText | null); kind: "shell" } | { changes: Array<FileChange>; kind: "fileChange"; omittedChanges?: (DecimalCount | null) } | { kind: "fileRead"; lines?: (LineRange | null); path: string } | { kind: "search"; over: SearchOver; query: string } | { kind: "fetch"; url: string } | { child?: (SessionRef | null); description?: (string | null); kind: "subAgent" } | { input: RawInput; kind: "other" });
 
@@ -512,3 +570,8 @@ export type WaitingPromptState = (("cannotBeSent" | "mayHaveBeenSent") | "queued
 export type WaitingPromptSummary = { displayAlias?: (string | null); order: number; preview: BoundedText; reason?: (WaitingReason | null); requestId: RequestId; state: WaitingPromptState; version: number };
 
 export type WaitingReason = ("turnRunning" | "stopSettling" | "recordingBehind" | "centralUnavailable" | "textUnreadable" | "stopped" | "sessionClosed" | "restarted" | "agentGone" | "confirmNeeded" | "behindHeld" | "contentUnsupported" | "textDamaged" | "senderMayNotDrive" | "mayHaveBeenSent");
+
+/**
+ * One workspace in central's directory.
+ */
+export type WorkspaceId = string;

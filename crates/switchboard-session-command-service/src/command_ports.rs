@@ -247,6 +247,58 @@ pub enum SavedAdmission {
 
 /// The agent behind a session, as the command owner drives it.
 pub trait CommandAgentPort: Send + Sync {
+    fn needs_approval(&self, _session: &SessionLogKey, _mode: &str) -> bool {
+        true
+    }
+
+    fn change_setting<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _person: &'a PersonId,
+        setting: switchboard_session_calls::session_client::ClientSetting,
+        _value: String,
+        _expected_model: Option<String>,
+    ) -> PortCall<
+        'a,
+        Result<
+            switchboard_session_calls::session_client::SessionChoices,
+            switchboard_session_calls::session_client::SettingRefusal,
+        >,
+    > {
+        Box::pin(async move {
+            Err(switchboard_session_calls::session_client::SettingRefusal {
+                setting,
+                reason: switchboard_session_calls::session_client::SettingReason::NotKnown,
+                detail: "Session unavailable".into(),
+            })
+        })
+    }
+
+    fn start_agents(
+        &self,
+    ) -> PortCall<'_, Vec<switchboard_session_calls::session_client::StartAgent>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    fn working_directory<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+    ) -> PortCall<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+
+    fn owns_machine(&self, _person: &PersonId) -> bool {
+        false
+    }
+
+    fn capabilities_for_client<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _driver: bool,
+        _owner: bool,
+    ) -> PortCall<'a, Option<switchboard_session_calls::session_client::SessionCapabilities>> {
+        Box::pin(async { None })
+    }
     fn compact_session<'a>(
         &'a self,
         _session: &'a SessionLogKey,

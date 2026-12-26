@@ -23,6 +23,7 @@ mod queued_authority;
 mod refusals;
 mod saved_answer;
 mod session_actions;
+mod session_client;
 mod stage_flow;
 mod stage_reservations;
 mod stop_and_status;

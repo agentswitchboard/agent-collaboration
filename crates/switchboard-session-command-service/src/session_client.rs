@@ -1,0 +1,262 @@
+//! Ticket admission and hand-over for the version two session tools.
+use crate::{
+    SessionCommandService,
+    command_core::{DRIVE, NotAdmitted, READ},
+};
+use std::sync::Arc;
+use switchboard_session_calls::{
+    ReadContractVersion, UnavailableReason,
+    session_client::{
+        AgentLoadState, AgentProgram, CapabilitiesRequest, ClientEnding, ClientReply,
+        ClientSetting, SessionCapabilities, SessionChoices, SettingReason, SettingRefusal,
+        SettingsChange, SettingsChangeRequest, StartOptions, StartOptionsRequest,
+    },
+};
+use switchboard_session_ports::{GuardedReply, VerifiedReadPrincipal};
+use switchboard_session_read_service::{GateBarrier, ReleaseFence, authorize_session_for};
+
+fn refused<T>() -> ClientReply<T> {
+    ClientReply::End(ClientEnding::Refused)
+}
+
+fn denied<T>(error: NotAdmitted) -> GuardedReply<ClientReply<T>> {
+    GuardedReply::unfenced(match error {
+        NotAdmitted::Refused => refused(),
+        NotAdmitted::Unavailable(reason) => ClientReply::End(ClientEnding::Unavailable { reason }),
+    })
+}
+
+impl SessionCommandService {
+    fn client_reply<T>(
+        &self,
+        fence: ReleaseFence,
+        answer: Option<T>,
+    ) -> GuardedReply<ClientReply<T>> {
+        let reply = match answer {
+            Some(value) => ClientReply::Answer(value),
+            None => ClientReply::End(ClientEnding::Unavailable {
+                reason: UnavailableReason::StoreUnavailable,
+            }),
+        };
+        GuardedReply::fenced(
+            reply,
+            Arc::new(GateBarrier::new(Arc::clone(&self.core.gate), fence)),
+            refused(),
+        )
+    }
+
+    pub async fn capabilities(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: CapabilitiesRequest,
+    ) -> GuardedReply<ClientReply<SessionCapabilities>> {
+        if request.read_version != ReadContractVersion::V2 {
+            return denied(NotAdmitted::Refused);
+        }
+        let core = &self.core;
+        let admitted = match core
+            .admit(principal, &request.address, request.read_version, READ)
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => return denied(error),
+        };
+        let driver = authorize_session_for(
+            principal,
+            admitted.head.workspace_id.as_ref(),
+            &core.gate,
+            DRIVE,
+        )
+        .is_some();
+        let owner = core.agent.owns_machine(&admitted.person);
+        let answer = core
+            .agent
+            .capabilities_for_client(&admitted.log_key, driver, owner)
+            .await;
+        self.client_reply(admitted.fence, answer)
+    }
+}
+
+impl SessionCommandService {
+    pub async fn start_options(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: StartOptionsRequest,
+    ) -> GuardedReply<ClientReply<StartOptions>> {
+        let core = &self.core;
+        if request.read_version != ReadContractVersion::V2
+            || !core.agent.owns_machine(principal.person_id())
+        {
+            return denied(NotAdmitted::Refused);
+        }
+        let Some(fence) =
+            authorize_session_for(principal, Some(&request.workspace_id), &core.gate, DRIVE)
+        else {
+            return denied(NotAdmitted::Refused);
+        };
+        let Ok(keys) = core.writer.recent_session_keys(&request.workspace_id).await else {
+            return denied(NotAdmitted::Unavailable(
+                UnavailableReason::StoreUnavailable,
+            ));
+        };
+        let mut folders = Vec::new();
+        let mut folders_truncated = keys.len() == 200;
+        for key in keys {
+            if let Some(folder) = core.agent.working_directory(&key).await
+                && !folders.contains(&folder)
+            {
+                if folders.len() == 50 {
+                    folders_truncated = true;
+                    break;
+                }
+                folders.push(folder);
+            }
+        }
+        let agents = core.agent.start_agents().await;
+        self.client_reply(
+            fence,
+            Some(StartOptions {
+                agents,
+                folders,
+                folders_truncated,
+            }),
+        )
+    }
+}
+
+impl SessionCommandService {
+    pub async fn change_settings(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: SettingsChangeRequest,
+    ) -> GuardedReply<ClientReply<SettingsChange>> {
+        let core = &self.core;
+        if request.read_version != ReadContractVersion::V2
+            || !core.agent.owns_machine(principal.person_id())
+        {
+            return denied(NotAdmitted::Refused);
+        }
+        let admitted = match core
+            .admit(principal, &request.address, request.read_version, DRIVE)
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => return denied(error),
+        };
+        let key = &admitted.log_key;
+        let owner = core.owner(key);
+        let _order = owner.lock().await;
+        if !core.gate.holds(&admitted.fence) {
+            return denied(NotAdmitted::Refused);
+        }
+        let Some(view) = core.agent.capabilities_for_client(key, true, true).await else {
+            return denied(NotAdmitted::Unavailable(
+                UnavailableReason::StoreUnavailable,
+            ));
+        };
+        let mut result = SettingsChange {
+            applied: SessionChoices::default(),
+            current: view.current,
+            refused: None,
+        };
+        if request
+            .mode
+            .as_deref()
+            .is_some_and(|mode| core.agent.needs_approval(key, mode))
+        {
+            result.refused = Some(SettingRefusal {
+                setting: ClientSetting::Mode,
+                reason: SettingReason::NeedsApproval,
+                detail: "Full access requires approval in Switchboard.".into(),
+            });
+        } else {
+            let changes = [
+                (ClientSetting::Model, request.model),
+                (ClientSetting::Effort, request.effort),
+                (ClientSetting::Mode, request.mode),
+            ];
+            if let Some((first, _)) = changes.iter().find(|(_, value)| value.is_some()) {
+                if !core.gate.holds(&admitted.fence) {
+                    return denied(NotAdmitted::Refused);
+                }
+                if view.agent_program == AgentProgram::Codex {
+                    result.refused = Some(SettingRefusal {
+                        setting: *first,
+                        reason: SettingReason::NotOffered,
+                        detail: "The Router has no catalogue for Codex.".into(),
+                    });
+                } else if view.state == AgentLoadState::NotLoaded {
+                    if matches!(
+                        core.agent.restore_session(key).await,
+                        crate::RestoreOutcome::Restored
+                    ) && let Some(loaded) =
+                        core.agent.capabilities_for_client(key, true, true).await
+                        && loaded.state == AgentLoadState::Loaded
+                    {
+                        result.current = loaded.current;
+                    } else {
+                        result.refused = Some(SettingRefusal {
+                            setting: *first,
+                            reason: SettingReason::NotKnown,
+                            detail: "Could not load this session.".into(),
+                        });
+                    }
+                }
+            }
+            for (setting, value) in changes {
+                let Some(value) = value else { continue };
+                if result.refused.is_some() {
+                    break;
+                }
+                let expected_model = if setting == ClientSetting::Effort {
+                    let Some(model) = result.current.model.clone() else {
+                        result.refused = Some(SettingRefusal {
+                            setting,
+                            reason: SettingReason::NotKnown,
+                            detail: "The agent has not confirmed a model.".into(),
+                        });
+                        break;
+                    };
+                    Some(model)
+                } else {
+                    None
+                };
+                if !core.gate.holds(&admitted.fence) {
+                    return denied(NotAdmitted::Refused);
+                }
+                match core
+                    .agent
+                    .change_setting(key, &admitted.person, setting, value, expected_model)
+                    .await
+                {
+                    Ok(current) => {
+                        let (applied, confirmed) = match setting {
+                            ClientSetting::Model => (&mut result.applied.model, &current.model),
+                            ClientSetting::Effort => (&mut result.applied.effort, &current.effort),
+                            ClientSetting::Mode => (&mut result.applied.mode, &current.mode),
+                        };
+                        applied.clone_from(confirmed);
+                        if confirmed.is_none() {
+                            result.refused = Some(SettingRefusal {
+                                setting,
+                                reason: SettingReason::NotKnown,
+                                detail: "The agent did not confirm this setting.".into(),
+                            });
+                        }
+                        result.current = current;
+                    }
+                    Err(refusal) => {
+                        result.refused = Some(refusal);
+                        if let Some(view) =
+                            core.agent.capabilities_for_client(key, true, true).await
+                        {
+                            result.current = view.current;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        self.client_reply(admitted.fence, Some(result))
+    }
+}

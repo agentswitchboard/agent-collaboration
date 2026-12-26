@@ -1,0 +1,191 @@
+//! Session choices, available actions and the confirmed outcome of a settings change.
+use crate::object_reader::{wire_object, wire_string_enum};
+
+wire_string_enum! {
+    #[derive(Copy)]
+    pub enum AgentProgram { Claude, Cursor, Antigravity, Codex }
+}
+wire_string_enum! {
+    #[derive(Copy)]
+    pub enum AgentLoadState { Loaded, NotLoaded }
+}
+wire_string_enum! {
+    #[derive(Copy)]
+    pub enum SkillsNote { AgentDoesNotTellThemApart, Unreadable }
+}
+wire_string_enum! {
+    #[derive(Copy)]
+    pub enum ActionReason { NotLoaded, AgentCannot, NotDriver, NotOwner, NoCatalogue }
+}
+
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum ActionAvailability {
+    Yes(Confirmed),
+    No(ActionReason),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(into = "bool")]
+pub struct Confirmed;
+
+impl schemars::JsonSchema for Confirmed {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Confirmed".into()
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({"type":"boolean","const":true})
+    }
+}
+
+impl From<Confirmed> for bool {
+    fn from(_: Confirmed) -> Self {
+        true
+    }
+}
+impl<'de> serde::Deserialize<'de> for Confirmed {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if <bool as serde::Deserialize>::deserialize(deserializer)? {
+            Ok(Self)
+        } else {
+            Err(serde::de::Error::custom("expected true"))
+        }
+    }
+}
+
+wire_object! {
+    pub struct SessionActions {
+        pub change_settings: ActionAvailability,
+        pub fork: ActionAvailability,
+        pub compact: ActionAvailability,
+        pub find_files: ActionAvailability,
+        pub attach: ActionAvailability,
+    }
+}
+
+wire_object! {
+    #[derive(Default)]
+    pub struct SessionChoices {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub model: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub effort: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub mode: Option<String>,
+    }
+}
+
+wire_object! {
+    pub struct AgentModel {
+        pub id: String,
+        pub name: String,
+        pub efforts: Vec<String>,
+    }
+}
+
+wire_object! {
+    pub struct AgentMode {
+        pub id: String,
+        pub name: String,
+    }
+}
+
+wire_object! {
+    pub struct AgentSkill {
+        pub name: String,
+        pub description: String,
+    }
+}
+
+wire_object! {
+    pub struct AgentCommand {
+        pub name: String,
+        pub description: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub input_hint: Option<String>,
+    }
+}
+
+wire_object! {
+    pub struct AttachmentLimits {
+        pub media_types: Vec<String>,
+        pub max_bytes: u64,
+        pub measured: bool,
+        pub max_count: u32,
+    }
+}
+
+wire_object! {
+    pub struct SessionCapabilities {
+        pub agent_program: AgentProgram,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub agent_version: Option<String>,
+        pub working_directory: String,
+        pub state: AgentLoadState,
+        pub current: SessionChoices,
+        pub models: Vec<AgentModel>,
+        pub modes: Vec<AgentMode>,
+        pub skills: Vec<AgentSkill>,
+        pub commands: Vec<AgentCommand>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub skills_note: Option<SkillsNote>,
+        pub attachments: AttachmentLimits,
+        pub can: SessionActions,
+    }
+}
+
+wire_string_enum! {
+    #[derive(Copy)]
+    pub enum Catalogue { LastSeen, None }
+}
+wire_object! {
+    pub struct AgentEndpoint {
+        pub service_id: String,
+        pub endpoint_id: String,
+    }
+}
+
+wire_object! {
+    pub struct StartAgent {
+        pub agent_program: AgentProgram,
+        pub endpoint: AgentEndpoint,
+        pub modes: Vec<AgentMode>,
+        pub models: Vec<AgentModel>,
+        pub catalogue: Catalogue,
+    }
+}
+
+wire_object! {
+    pub struct StartOptions {
+        pub agents: Vec<StartAgent>,
+        pub folders: Vec<String>,
+        pub folders_truncated: bool,
+    }
+}
+
+wire_string_enum! {
+    #[derive(Copy)]
+    pub enum ClientSetting { Model, Effort, Mode }
+}
+wire_string_enum! {
+    #[derive(Copy)]
+    pub enum SettingReason { NotOffered, NeedsApproval, AgentRefused, TurnRunning, NotKnown }
+}
+wire_object! {
+    pub struct SettingRefusal {
+        pub setting: ClientSetting,
+        pub reason: SettingReason,
+        pub detail: String,
+    }
+}
+
+wire_object! {
+    pub struct SettingsChange {
+        pub applied: SessionChoices,
+        pub current: SessionChoices,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub refused: Option<SettingRefusal>,
+    }
+}

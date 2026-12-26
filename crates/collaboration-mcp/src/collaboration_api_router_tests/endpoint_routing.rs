@@ -59,8 +59,8 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
 
     // Assert
     // 22 MCP library tools, the seven session read tools (mac-cutover/DEL-15) and the seven
-    // session command tools (mac-cutover/DEL-16).
-    assert_eq!(session.len(), 36, "{session:?}");
+    // session command tools (mac-cutover/DEL-16), plus three v2 client tools.
+    assert_eq!(session.len(), 39, "{session:?}");
     assert_eq!(coordination.len(), 35, "{coordination:?}");
     assert_eq!(workspace.len(), 43, "{workspace:?}");
     assert_eq!(
@@ -125,6 +125,9 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
         "conversation_reopen",
         "endpoints_list",
         "session_inspect",
+        "session_capabilities",
+        "session_start_options",
+        "session_settings_change",
     ] {
         assert!(session.contains(name), "session lists {name}");
     }
