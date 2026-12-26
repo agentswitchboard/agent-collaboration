@@ -38,8 +38,24 @@ fn handoff_outcome(index: u8) -> HandoffOutcome {
     }
 }
 
-fn is_open(state: &DeliveryState) -> bool {
-    state.wake_view().is_open()
+fn is_sendable(state: &DeliveryState) -> bool {
+    match state {
+        DeliveryState::Pending { .. }
+        | DeliveryState::Dispatching { .. }
+        | DeliveryState::Retryable { .. }
+        | DeliveryState::Uncertain {
+            discard_on_failure: false,
+            ..
+        } => true,
+        DeliveryState::Uncertain {
+            discard_on_failure: true,
+            ..
+        }
+        | DeliveryState::Accepted { .. }
+        | DeliveryState::Failed { .. }
+        | DeliveryState::Retired { .. }
+        | DeliveryState::Discarded { .. } => false,
+    }
 }
 
 /// One wake, its deliveries and the clock, advanced only through the two machines.
@@ -193,12 +209,12 @@ impl World {
     }
 
     fn check_invariants(&self) {
-        let open = self
+        let sendable = self
             .deliveries
             .iter()
-            .filter(|delivery| is_open(&delivery.state))
+            .filter(|delivery| is_sendable(&delivery.state))
             .count();
-        assert!(open <= 1, "R6: at most one pending or uncertain delivery");
+        assert!(sendable <= 1, "R6: at most one delivery that may still be sent");
         if let Some(latest) = self.deliveries.last() {
             let link = self.wake.delivery.as_ref().expect("a delivery is linked");
             assert_eq!(link.delivery_id, latest.delivery_id);
@@ -471,3 +487,6 @@ fn concurrent_admissions_never_leave_two_wakes_in_one_slot(case: hegel::TestCase
         }
     }
 }
+
+#[path = "s4a_wake_supersession_property_test.rs"]
+mod supersession_tests;

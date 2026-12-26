@@ -37,7 +37,7 @@ export type ReceiptBatch_Deserialize = Receipt_Deserialize[];
 /**  Ordered, with duplicates allowed for idempotent settlement. */
 export type ReceiptBatch_Serialize = Receipt_Serialize[];
 
-export type ReceiptKind = { kind: "delivered"; arrivedAt: string } | { kind: "seen"; completedAt: string } | { kind: "refused"; reason: MessageRefusal };
+export type ReceiptKind = { kind: "delivered"; arrivedAt: string } | { kind: "seen"; completedAt: string } | { kind: "refused"; reason: MessageRefusal } | { kind: "notKnown" };
 
 export type ReceiptResult = "recorded" | "alreadySettled" | "notApplicable" | "noSuchMessage";
 

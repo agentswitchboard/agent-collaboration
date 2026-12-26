@@ -543,6 +543,13 @@ impl InboxStore {
                                     receipt: HandoffReceiptState::Owed,
                                 },
                             },
+                            HandoffState::Wake {
+                                state: WakeHandoff::NotKnown { .. },
+                            } => HandoffState::Wake {
+                                state: WakeHandoff::NotKnown {
+                                    receipt: HandoffReceiptState::Owed,
+                                },
+                            },
                             other => other,
                         };
                         let state = serde_json::to_string(&delivery.state)?;

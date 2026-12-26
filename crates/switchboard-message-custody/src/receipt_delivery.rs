@@ -230,6 +230,7 @@ impl ReceiptDelivery {
                     }
                 }
                 ReceiptKind::Seen { .. }
+                | ReceiptKind::NotKnown {}
                 | ReceiptKind::Refused {
                     reason: MessageRefusal::CannotSteer,
                 } => {
@@ -391,11 +392,14 @@ fn wake_receipt(
             reason,
             receipt: HandoffReceiptState::Owed,
         } => ReceiptKind::Refused { reason },
+        WakeHandoff::NotKnown {
+            receipt: HandoffReceiptState::Owed,
+        } => ReceiptKind::NotKnown {},
         WakeHandoff::Seen { .. }
         | WakeHandoff::Refused { .. }
+        | WakeHandoff::NotKnown { .. }
         | WakeHandoff::Waiting
-        | WakeHandoff::Writing { .. }
-        | WakeHandoff::NotKnown => return None,
+        | WakeHandoff::Writing { .. } => return None,
     };
     let pending_kind = kind.clone();
     let settled = move |receipt| match pending_kind {
@@ -404,6 +408,7 @@ fn wake_receipt(
             receipt,
         },
         ReceiptKind::Refused { reason } => WakeHandoff::Refused { reason, receipt },
+        ReceiptKind::NotKnown {} => WakeHandoff::NotKnown { receipt },
         ReceiptKind::Delivered { .. } => handoff,
     };
     Some((kind, settled))

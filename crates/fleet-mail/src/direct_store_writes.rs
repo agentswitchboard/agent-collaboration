@@ -302,6 +302,11 @@ where
     let receipt = receipt_payload.kind;
     match row.message_kind.as_str() {
         "direct" => {
+            if matches!(receipt, workspace_model::central_mail::ReceiptKind::NotKnown {}) {
+                return Ok(DirectWriteOutcome::without_alarm_recompute(
+                    SettledReceiptOutcome::Stop(ReceiptResult::NotApplicable).into(),
+                ));
+            }
             let Some(stored) = read_stored_direct_message(tx, message_id).await? else {
                 return Ok(DirectWriteOutcome::without_alarm_recompute(
                     SettledReceiptOutcome::Stop(ReceiptResult::NoSuchMessage).into(),

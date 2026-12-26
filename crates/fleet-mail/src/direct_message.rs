@@ -103,6 +103,7 @@ impl EventTag for DirectMessageEvent {
                 mail::ReceiptKind::Delivered { .. } => "delivered",
                 mail::ReceiptKind::Seen { .. } => "seen",
                 mail::ReceiptKind::Refused { .. } => "refused",
+                mail::ReceiptKind::NotKnown {} => "not_known",
             },
         }
     }
@@ -162,7 +163,7 @@ type LifecycleChange = (DirectLifecycle, Option<mail::MessageOutcome>);
 fn apply_receipt(
     prior: &DirectReducerState,
     receipt: mail::ReceiptKind,
-) -> Result<LifecycleChange, DirectMessageRefusal> {
+) -> Result<LifecycleChange, TransitionError<DirectMessageRefusal>> {
     use mail::{MessageOutcome, ReceiptKind};
 
     let final_receipt = match receipt {
@@ -170,22 +171,30 @@ fn apply_receipt(
             return match prior.lifecycle {
                 DirectLifecycle::Queued => Ok((DirectLifecycle::Delivered { arrived_at }, None)),
                 DirectLifecycle::Delivered { .. } | DirectLifecycle::Final { .. } => {
-                    Err(DirectMessageRefusal::AlreadyRecorded)
+                    Err(TransitionError::Domain(
+                        DirectMessageRefusal::AlreadyRecorded,
+                    ))
                 }
             };
         }
         ReceiptKind::Seen { completed_at } => FinalReceipt::Seen { completed_at },
         ReceiptKind::Refused { reason } => FinalReceipt::Refused { reason },
+        ReceiptKind::NotKnown {} => {
+            return Err(TransitionError::NotAllowed {
+                state: prior.state_tag(),
+                event: "not_known",
+            });
+        }
     };
 
     match prior.lifecycle {
         DirectLifecycle::Queued | DirectLifecycle::Delivered { .. } => {}
         DirectLifecycle::Final { receipt, .. } => {
-            return Err(if receipt == final_receipt {
+            return Err(TransitionError::Domain(if receipt == final_receipt {
                 DirectMessageRefusal::AlreadyRecorded
             } else {
                 DirectMessageRefusal::AlreadySettled
-            });
+            }));
         }
     }
 
@@ -235,8 +244,7 @@ impl Machine for DirectMessage {
 
         let (lifecycle, deadline_settled_at, outcome) = match event {
             DirectMessageEvent::Receipt(receipt) => {
-                let (lifecycle, outcome) =
-                    apply_receipt(state, receipt).map_err(TransitionError::Domain)?;
+                let (lifecycle, outcome) = apply_receipt(state, receipt)?;
                 (lifecycle, state.deadline_settled_at, outcome)
             }
             DirectMessageEvent::Due { occurrence } => {

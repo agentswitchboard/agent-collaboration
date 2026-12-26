@@ -286,6 +286,7 @@ pub enum ReceiptKind {
     Delivered { arrived_at: Timestamp },
     Seen { completed_at: Timestamp },
     Refused { reason: MessageRefusal },
+    NotKnown {},
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

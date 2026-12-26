@@ -437,9 +437,8 @@ impl JoinedWakeStack {
             let rows = self.inbox.scan_wake_handoffs().await.unwrap();
             assert!(rows.corrupt_rows.is_empty(), "{:?}", rows.corrupt_rows);
             for row in rows.healthy.iter().filter(|row| &row.wake_id == wake_id) {
-                assert_ne!(
-                    row.handoff,
-                    WakeHandoff::NotKnown,
+                assert!(
+                    !matches!(row.handoff, WakeHandoff::NotKnown { .. }),
                     "handover lost its outcome"
                 );
                 if ready(row) {
