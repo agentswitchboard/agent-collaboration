@@ -60,6 +60,8 @@ pub(super) async fn recover(fixture: &NativeSessionApprovalFixture) -> Vec<Notic
 }
 
 async fn remember_time(fixture: &NativeSessionApprovalFixture, at: i64) {
+    // The saved time belongs to the organization's own row.
+    fixture.store.provision_organization().await;
     fixture.store.clock.set_millis(at);
     let (result, _) = fixture
         .store
