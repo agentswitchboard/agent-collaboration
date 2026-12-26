@@ -131,10 +131,18 @@ pub(crate) fn production_inspector(context: CliContext) -> DetailsClientInspecto
                     if actual.as_ref() != &binding || inspection.target != *target {
                         return Err(SourceReadError::InvalidReply);
                     }
-                    if !matches!(
-                        inspection.state,
-                        ProviderSessionState::Unloaded | ProviderSessionState::Closed
-                    ) {
+                    if let Some(reason) = match inspection.state {
+                        ProviderSessionState::Closed => {
+                            Some("Session is closed. Reopen it before loading or resuming.")
+                        }
+                        ProviderSessionState::Archived => {
+                            Some("Session is archived. Only history and fork are available.")
+                        }
+                        _ => None,
+                    } {
+                        return Ok(DetailsClientCapabilities::Unavailable(reason.to_owned()));
+                    }
+                    if !matches!(inspection.state, ProviderSessionState::Unloaded) {
                         return Ok(DetailsClientCapabilities::Unavailable(
                             "Session is already loaded; Load and Resume cannot restore it again"
                                 .to_owned(),

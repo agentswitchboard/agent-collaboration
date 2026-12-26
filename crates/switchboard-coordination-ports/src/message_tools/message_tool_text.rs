@@ -154,6 +154,9 @@ fn status_words(status: MessageStatus) -> &'static str {
         MessageStatus::Delivered { .. } => "Delivered to the recipient's Mac.",
         MessageStatus::Seen { .. } => "Seen: the recipient session was told.",
         MessageStatus::Refused { reason } => match reason {
+            workspace_model::central_mail::MessageRefusal::SessionClosed => {
+                "Refused by the recipient's Mac: session closed."
+            }
             workspace_model::central_mail::MessageRefusal::UnknownSession => {
                 "Refused by the recipient's Mac: unknown session."
             }
@@ -191,6 +194,9 @@ impl std::fmt::Display for MessageToolRefusal {
             Self::Caller(reason) => match reason {
                 MessageCallerRefusal::CallerRequired => {
                     "Report your current session id: set SWITCHBOARD_SESSION_ID (or one of CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, ANTIGRAVITY_CONVERSATION_ID) and verify with `agent-collaboration whoami`."
+                }
+                MessageCallerRefusal::SessionClosed => {
+                    "Calling session closed. Use an open session for this operation."
                 }
                 MessageCallerRefusal::UnknownSession => {
                     return write!(
@@ -275,6 +281,7 @@ fn write_refusal(reason: &MessageWriteRefusal) -> &'static str {
             CentralMailRefusal::UnknownSession { .. } => {
                 "Central could not find the recipient session"
             }
+            CentralMailRefusal::RecipientSessionClosed { .. } => "recipient session closed",
             CentralMailRefusal::RecipientSessionEnded { .. } => "the recipient session has ended",
             CentralMailRefusal::NoOccurrence => "Central found no occurrence for the schedule",
             CentralMailRefusal::InvalidInput { .. } => "Central rejected invalid mail input",

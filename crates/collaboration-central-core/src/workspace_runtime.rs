@@ -405,7 +405,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 result.map(Some).map_err(|reason| match reason {
                     SessionProofRefusal::NoSecret => RefusalReason::NoSessionSecret,
                     SessionProofRefusal::NoSuchSession => RefusalReason::NoSuchSession,
-                    SessionProofRefusal::SessionEnded => RefusalReason::SessionEnded,
+                    SessionProofRefusal::SessionClosed | SessionProofRefusal::SessionEnded => {
+                        RefusalReason::SessionEnded
+                    }
                     SessionProofRefusal::WrongSecret => RefusalReason::WrongSessionSecret,
                     SessionProofRefusal::WorkspaceNotAllowed => RefusalReason::WorkspaceNotAllowed,
                 })

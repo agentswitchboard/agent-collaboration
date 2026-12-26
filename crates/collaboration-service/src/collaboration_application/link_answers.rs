@@ -287,6 +287,10 @@ fn caller(reason: MessageCallerRefusal) -> Wording {
             "Caller required: no calling session was reported",
             "Set SWITCHBOARD_SESSION_ID (or one of CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, ANTIGRAVITY_CONVERSATION_ID), pass callerSessionId, and verify with `agent-collaboration whoami`.",
         ),
+        MessageCallerRefusal::SessionClosed => Wording::new(
+            "Calling session closed",
+            "Use an open session for this operation.",
+        ),
         MessageCallerRefusal::UnknownSession => Wording::new(
             "Unknown caller: this Mac has no session with that ID",
             UNKNOWN_SESSION_ADMIT_NEXT_STEP,

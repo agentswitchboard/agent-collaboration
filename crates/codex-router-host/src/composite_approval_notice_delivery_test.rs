@@ -224,6 +224,7 @@ async fn rex_ten_second_write_holds_neither_the_notice_gate_nor_wake_delivery() 
     let wakes = CompositeWakeDeliveryPort::new(
         target.machine_id,
         Arc::new(ScriptedProof::None),
+        crate::composite_wake_delivery::tests::unrestricted_directory(),
         WakeDeliveryTiers {
             managed_acp: None,
             codex_app_server: Arc::new(Absent),

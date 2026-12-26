@@ -500,10 +500,15 @@ impl OracleState {
         };
         match state {
             SessionState::Missing => Self::Missing,
+            SessionState::Closed { .. }
+            | SessionState::Detached {
+                closed_at: Some(_), ..
+            } => panic!("no close in this campaign"),
             SessionState::Active(s) => Self::Active(reg(s)),
             SessionState::Detached {
                 session,
                 detached_at,
+                closed_at: None,
             } => Self::Detached(reg(session), detached_at.timestamp_millis()),
             SessionState::Ended { session, cause, at } => {
                 Self::Ended(reg(session), cause.clone(), at.timestamp_millis())

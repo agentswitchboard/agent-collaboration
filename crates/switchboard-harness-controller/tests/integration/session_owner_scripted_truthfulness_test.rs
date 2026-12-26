@@ -203,7 +203,7 @@ async fn scripted_router_only_close_without_provider_capability_closes_locally_w
         run,
         command,
         CloseOutcome::RouterOnly,
-        SessionState::Closed,
+        SessionState::Unloaded,
     )
     .await;
     assert_eq!(
@@ -252,6 +252,17 @@ async fn check_local_close(
     wait_for_publications(&owner).await;
     let target = ProviderIdentity::session_to_board(&setup.target).unwrap();
     assert_eq!(setup.hub.live_state(&target).await.unwrap(), state);
+    let saved = ProviderOperationStore::open(&setup.fixture.path)
+        .await
+        .expect("reopen after internal release")
+        .session_record(&setup.target)
+        .await
+        .expect("read session")
+        .expect("internal release keeps the record");
+    assert_eq!(
+        saved.desired_state,
+        switchboard_session_store_contracts::SessionDesiredState::Open
+    );
     check_reopened_operation(
         setup,
         operation,

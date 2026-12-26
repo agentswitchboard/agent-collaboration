@@ -21,6 +21,100 @@ fn fork() -> CommandAction {
 }
 
 #[tokio::test]
+async fn saved_state_refuses_new_work_but_preserves_replay_and_fork_capability() {
+    use crate::support::command_rig::{auto, interrupt, queue, start, steer, turn, version};
+    let rig = Rig::open().await;
+    let sender = driver(person(1), &workspace(1));
+    let session = rig.add_session("saved-state", Some(&workspace(1))).await;
+    rig.agent.set_capabilities(true, false);
+    let original = rig.command(&session, &rig.new_request_id(), rename("before"));
+    let saved = rig.ending(&sender, original.clone()).await;
+    assert!(matches!(saved, CommandEnding::Renamed { .. }));
+    let rows = rig.event_rows().await;
+
+    for reason in [
+        CommandRefusalCode::SessionClosed,
+        CommandRefusalCode::SessionArchived,
+    ] {
+        rig.agent.refuse_new_work(reason);
+        assert_eq!(rig.ending(&sender, original.clone()).await, saved);
+        for action in [
+            auto("/compact"),
+            start("go", rig.idle_state(&session).await),
+            steer("change", &turn("active")),
+            interrupt(&turn("active")),
+            queue("later"),
+            CommandAction::ResumeQueue,
+            CommandAction::DeleteQueued {
+                target_request_id: rig.new_request_id(),
+                expected_version: version(1),
+            },
+            CommandAction::PullBackQueued {
+                target_request_id: rig.new_request_id(),
+                expected_version: version(1),
+            },
+            CommandAction::SendQueuedNow {
+                target_request_id: rig.new_request_id(),
+                expected_version: version(1),
+            },
+            rename("after"),
+        ] {
+            let result = rig
+                .ending(
+                    &sender,
+                    rig.command(&session, &rig.new_request_id(), action),
+                )
+                .await;
+            assert!(
+                matches!(result, CommandEnding::Refused { reason: actual, event_number: None, .. } if actual == reason),
+                "{result:?}"
+            );
+        }
+        let forked = rig
+            .ending(
+                &sender,
+                rig.command(&session, &rig.new_request_id(), fork()),
+            )
+            .await;
+        assert!(matches!(
+            forked,
+            CommandEnding::Refused {
+                reason: CommandRefusalCode::ForkUnsupported,
+                ..
+            }
+        ));
+        assert_eq!(rig.event_rows().await, rows);
+        assert_eq!(rig.agent.call_count(), 0);
+        assert_eq!(
+            rig.central.title_of(&session.key).as_deref(),
+            Some("before")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_turn_ending_while_closed_does_not_claim_the_waiting_prompt() {
+    use crate::support::command_rig::{queue, turn};
+    let rig = Rig::open().await;
+    let sender = driver(person(1), &workspace(1));
+    let session = rig.add_session("closed-queue", Some(&workspace(1))).await;
+    let queued_id = rig.new_request_id();
+    rig.agent.begin_turn(turn("active"));
+    let queued = rig
+        .ending(&sender, rig.command(&session, &queued_id, queue("later")))
+        .await;
+    assert!(matches!(queued, CommandEnding::Queued { .. }));
+    let before = rig.waiting(&session).await;
+
+    rig.agent.refuse_new_work(CommandRefusalCode::SessionClosed);
+    rig.end_turn(&session).await;
+    rig.service.dispatch_waiting(&session.key).await;
+
+    assert_eq!(rig.agent.prompt_calls_for(&queued_id), 0);
+    assert_eq!(rig.waiting(&session).await, before);
+}
+
+#[tokio::test]
 async fn an_empty_title_is_refused_and_a_rename_is_saved_before_it_is_answered() {
     let rig = Rig::open().await;
     let sender = driver(person(1), &workspace(1));

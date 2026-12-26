@@ -421,6 +421,39 @@ pub async fn run_authority_recovery_and_reopen(
         ]]
     );
 
+    use central_link_protocol::session_lifecycle_rpc::{CloseSessionRpc, ReopenSessionRpc};
+    use fleet_identity_protocol::{
+        CloseFleetSession, CloseFleetSessionReply, CloseSessionTarget, ReopenFleetSession,
+        ReopenFleetSessionReply, ReopenSessionTarget, SessionCloseCaller,
+    };
+    let saved = register_ordinary(
+        &mut sock_a,
+        &org,
+        &ws,
+        &machine_a,
+        "closed-before-move",
+        0xde10,
+    )
+    .await?;
+    let reply = call_central::<CloseSessionRpc>(
+        &mut sock_a,
+        org.clone(),
+        CloseFleetSession {
+            target: CloseSessionTarget::CentralId {
+                session_id: saved.central_session_id.clone(),
+                attachment_generation: saved.generation,
+            },
+            caller: SessionCloseCaller::RouterOperator {},
+        },
+        0xde11,
+    )
+    .await?;
+    let CloseFleetSessionReply::Closed { closed_at, .. } =
+        crate::session_link_scenarios::answer::<CloseSessionRpc>(reply, &org)?
+    else {
+        return Err("session did not close before enrollment loss".into());
+    };
+
     // --- Enrollment loss on A -> session detaches (not ended!) -> Owner authorizes -> B recovers ---
     let machine_a2 = fixture
         .supersede_machine(machine_a.machine_id.as_str(), &uuid_key(0xd140))
@@ -445,6 +478,41 @@ pub async fn run_authority_recovery_and_reopen(
     owner_live.organization_revision = 5;
     owner_live.revision = 5;
     let mut owner_sock_live = fixture.connect_person(&owner_live, 300, 600).await?;
+    let moved = reattach_and_bind(
+        fixture,
+        &mut owner_sock_live,
+        &mut sock_b,
+        &saved,
+        &machine_b,
+        "closed-after-move",
+        0xde12,
+    )
+    .await?;
+    let stored=fixture.read(Statement {
+        sql:"SELECT session_state, closed_at FROM actor_machine_sessions WHERE central_session_id=?",
+        args:vec![text(saved.central_session_id.as_str())],
+    }).await?;
+    assert_eq!(
+        stored.rows,
+        vec![vec![text("closed"), text(closed_at.as_str())]]
+    );
+    let reply = call_central::<ReopenSessionRpc>(
+        &mut sock_b,
+        org.clone(),
+        ReopenFleetSession {
+            target: ReopenSessionTarget::CentralId {
+                session_id: moved.central_session_id.clone(),
+                attachment_generation: moved.generation,
+            },
+            caller: SessionCloseCaller::RouterOperator {},
+        },
+        0xde15,
+    )
+    .await?;
+    assert!(
+        matches!(crate::session_link_scenarios::answer::<ReopenSessionRpc>(reply,&org)?,ReopenFleetSessionReply::Reopened{address,..} if address==moved.address)
+    );
+
     let (live_auth_id, _) = authorize_reattach(
         fixture,
         &mut owner_sock_live,

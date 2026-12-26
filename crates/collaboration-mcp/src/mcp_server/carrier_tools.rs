@@ -113,6 +113,19 @@ impl CollaborationMcpServer {
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> CallToolResult {
         let operation_id = request.load.operation_id.clone();
+        if let Err(kind) = self
+            .application
+            .conversations()
+            .guard_session_work(
+                &request.load.target,
+                None,
+                operation_id.as_ref(),
+                collaboration_protocol::ProviderOperationKind::ConversationLoad,
+            )
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(kind, operation_id.as_ref());
+        }
         let endpoint = request.load.target.endpoint.clone();
         let timeout =
             Duration::from_secs(u64::from(request.timeout_seconds.map_or(300, u32::from)));
@@ -154,6 +167,24 @@ impl CollaborationMcpServer {
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> CallToolResult {
         let operation_id = request.prompt.operation_id.clone();
+        let authenticated = super::caller_auth::authenticated_caller(&context);
+        let caller = match &authenticated {
+            collaboration_contracts::McpAuthenticatedCaller::Session(bound) => Some(bound),
+            collaboration_contracts::McpAuthenticatedCaller::Unproven => None,
+        };
+        if let Err(kind) = self
+            .application
+            .conversations()
+            .guard_session_work(
+                &request.prompt.target,
+                caller,
+                operation_id.as_ref(),
+                collaboration_protocol::ProviderOperationKind::ConversationPrompt,
+            )
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(kind, operation_id.as_ref());
+        }
         let endpoint = request.prompt.target.endpoint.clone();
         let timeout =
             Duration::from_secs(u64::from(request.timeout_seconds.map_or(300, u32::from)));

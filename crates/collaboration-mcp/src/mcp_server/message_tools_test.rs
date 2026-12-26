@@ -26,10 +26,10 @@ impl MessageSessionDirectory for FixtureDirectory {
         &'lookup self,
         session_id: &'lookup SessionId,
     ) -> Pin<Box<dyn Future<Output = MessageSessionPresence> + Send + 'lookup>> {
-        Box::pin(ready(if session_id.as_str() == "sender" {
-            MessageSessionPresence::KnownOnce
-        } else {
-            MessageSessionPresence::UnknownSession
+        Box::pin(ready(match session_id.as_str() {
+            "sender" => MessageSessionPresence::KnownOnce,
+            "closed" => MessageSessionPresence::SessionClosed,
+            _ => MessageSessionPresence::UnknownSession,
         }))
     }
 }
@@ -53,8 +53,15 @@ impl MessageUnitPort for FixtureMessageUnit {
         caller: &'call AdmittedLocalSession,
         read: MessageInboxRead,
     ) -> MessageOperationFuture<'call, MessageInboxPage> {
-        assert_eq!(caller.address().session_id.as_str(), "sender");
-        assert_eq!(read, MessageInboxRead::Recent { limit: 20 });
+        match read {
+            MessageInboxRead::Recent { limit: 20 } => {
+                assert_eq!(caller.address().session_id.as_str(), "sender")
+            }
+            MessageInboxRead::Recent { limit: 1 } => {
+                assert_eq!(caller.address().session_id.as_str(), "closed")
+            }
+            _ => panic!("unexpected inbox selection"),
+        }
         Box::pin(ready(Ok(MessageInboxPage {
             messages: Vec::new(),
         })))
@@ -235,6 +242,52 @@ async fn message_address_names_the_enrollment_state_when_the_mac_is_not_enrolled
         "This Mac is not enrolled."
     );
     served.stop().await;
+}
+
+#[tokio::test]
+async fn a_closed_caller_reads_its_own_inbox_but_cannot_submit_a_message() {
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let unit = Arc::new(FixtureMessageUnit::default());
+    let application = address_application(unit.clone());
+    let tcp = ServedApi::tcp(&api_config(application.clone(), directory.path())).await;
+    let unix = ServedApi::unix(
+        &api_config(application, directory.path()),
+        &directory.path().join("r.sock"),
+    );
+    for served in [tcp, unix] {
+        let page = served
+            .call_tool(
+                "message_inbox",
+                json!({"callerSessionId":"closed","limit":1}),
+            )
+            .await;
+        let refused = served
+            .call_tool(
+                "message_send",
+                json!({
+                    "callerSessionId":"closed",
+                    "to":{"machineId":ENROLLED_MACHINE_ID,"sessionId":"sender"},
+                    "body":"should not leave"
+                }),
+            )
+            .await;
+
+        assert!(matches!(
+            serde_json::from_value::<MessageToolResult<MessageInboxPage>>(page.structured_content.unwrap()).unwrap(),
+            MessageToolResult::Returned(MessageInboxPage { messages }) if messages.is_empty()
+        ));
+        assert_eq!(
+            serde_json::from_value::<MessageToolResult<MessageSendOutcome>>(
+                refused.structured_content.unwrap()
+            )
+            .unwrap(),
+            MessageToolResult::Refused(MessageToolRefusal::Caller(
+                MessageCallerRefusal::SessionClosed
+            ))
+        );
+        assert!(unit.last.lock().unwrap().is_none());
+        served.stop().await;
+    }
 }
 
 #[tokio::test]

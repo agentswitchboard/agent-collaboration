@@ -55,6 +55,7 @@ pub enum StartFailureReason {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MissedReason {
+    SessionClosed,
     MacOffline,
     SessionBusy,
     SessionBlocked,

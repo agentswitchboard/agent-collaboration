@@ -209,6 +209,7 @@ fn mail_refusal_words(reason: &CentralMailRefusal) -> &'static str {
         },
         CentralMailRefusal::Workspace(_) => "the workspace refused it",
         CentralMailRefusal::UnknownSession { .. } => "the recipient session is unknown",
+        CentralMailRefusal::RecipientSessionClosed { .. } => "recipient session closed",
         CentralMailRefusal::RecipientSessionEnded { .. } => "the recipient session has ended",
         CentralMailRefusal::NoOccurrence => "the schedule has no occurrence",
         CentralMailRefusal::InvalidInput { .. } => "invalid input",
@@ -221,6 +222,7 @@ fn mail_refusal_words(reason: &CentralMailRefusal) -> &'static str {
 
 fn message_refusal_words(reason: MessageRefusal) -> &'static str {
     match reason {
+        MessageRefusal::SessionClosed => "recipient session closed",
         MessageRefusal::UnknownSession => "the recipient's Mac does not know the session",
         MessageRefusal::AmbiguousSession => "the recipient session is ambiguous",
         MessageRefusal::CannotSteer => "the recipient was in a turn",

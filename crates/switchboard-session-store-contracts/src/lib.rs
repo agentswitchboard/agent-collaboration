@@ -5,6 +5,7 @@ mod conversation_operation_projection;
 mod provider_operation_record;
 mod provider_session_record;
 mod provider_session_registration;
+mod session_command_gate;
 mod session_store;
 mod session_store_error;
 
@@ -21,5 +22,6 @@ pub use provider_session_registration::{
     RegistrationEnrollmentId, RegistrationOrganizationId, StoredEndCause, StoredHarness,
     StoredSessionKind, StoredSessionSettlement, StoredSessionTime,
 };
+pub use session_command_gate::{SavedSessionCommand, SessionCommandRefusal, SessionDesiredState};
 pub use session_store::{SessionStore, SessionStoreGuard, SessionStoreReadPort, StoreFuture};
 pub use session_store_error::SessionStoreError;

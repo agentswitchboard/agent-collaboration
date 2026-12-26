@@ -48,6 +48,21 @@ impl ReadSchedule {
 }
 type Scope = (Target, ProviderRegistrationAttachment, CentralSessionId);
 impl SessionStoreReadPort for ReadSchedule {
+    fn session_desired_state_by_id<'a>(
+        &'a self,
+        id: &'a SessionId,
+    ) -> StoreFuture<'a, Option<SessionDesiredState>> {
+        Box::pin(async move {
+            self.answer(
+                0,
+                self.rows
+                    .iter()
+                    .find(|row| String::from(row.target.session_id.clone()) == id.as_str())
+                    .map(|row| row.desired_state),
+            )
+        })
+    }
+
     fn session_record<'a>(
         &'a self,
         target: &'a Target,
@@ -130,6 +145,7 @@ fn record(id: u32, endpoint: &str, ms: i64) -> ProviderSessionRecord {
     ProviderSessionRecord {
         target,
         working_directory: format!("/work/{id}").try_into().unwrap(),
+        desired_state: Default::default(),
         antigravity_account_id: None,
         requested_policy: ProviderRequestedPolicy {
             access: RouterAccess::WriteRestricted,
@@ -522,6 +538,9 @@ fn s3_inventory_uses_one_snapshot_and_no_per_row_reads() {
         });
     });
 }
+
+#[path = "joined_session_saved_state_test.rs"]
+mod saved_state;
 
 #[path = "joined_session_access_test.rs"]
 mod access;

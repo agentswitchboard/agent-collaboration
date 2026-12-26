@@ -148,6 +148,7 @@ async fn idle_explicit_queue_is_accepted_and_drains_for_both_providers() {
             .lock()
             .await
             .record_session(&ProviderSessionRecord {
+                desired_state: Default::default(),
                 antigravity_account_id: None,
                 target: target.clone(),
                 working_directory: ProviderWorkingDirectory::try_from("/tmp".to_owned())

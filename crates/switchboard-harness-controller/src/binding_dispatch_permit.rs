@@ -149,6 +149,8 @@ impl Drop for PendingDispatch {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UnknownRecovery {
     Blocks,
+    /// The registrar lost the result before the local harness was touched.
+    SavedChange,
     RetiredClose,
     RetiredRestore,
 }
@@ -218,6 +220,14 @@ impl BindingOutcomes {
                     .map(|(_, recovery)| *recovery)
             })
             .or_else(|| {
+                (matches!(
+                    row.operation_kind,
+                    ProviderOperationKind::ConversationClose
+                        | ProviderOperationKind::ConversationReopen
+                ) && row.stage == ProviderOperationStage::Terminal)
+                    .then_some(UnknownRecovery::SavedChange)
+            })
+            .or_else(|| {
                 (row.operation_kind.is_restore() && row.stage == ProviderOperationStage::Terminal)
                     .then_some(UnknownRecovery::RetiredRestore)
             })
@@ -263,13 +273,27 @@ impl BindingOutcomes {
         target: Option<&SessionRef>,
         can_recover_close: bool,
     ) -> Vec<OperationId> {
-        self.scoped_blockers(target, None, can_recover_close)
+        self.scoped_blockers(target, None, can_recover_close, false)
     }
+
+    /// Central has confirmed this target's current state. The old RPC
+    /// answer remains unknown in its own operation record.
+    pub(crate) fn saved_state_confirmed(&mut self, target: &SessionRef) {
+        for operation in self.blockers(Some(target), false) {
+            if matches!(self.recoverable.get(&operation),
+                Some((held, UnknownRecovery::SavedChange)) if held == target)
+            {
+                self.record_reconciled(operation);
+            }
+        }
+    }
+
     pub(crate) fn scoped_blockers(
         &self,
         target: Option<&SessionRef>,
         account: Option<Uuid>,
         can_recover_close: bool,
+        saved_change: bool,
     ) -> Vec<OperationId> {
         let result = UncertaintyCellMachine::transition(
             &self.unknown,
@@ -284,6 +308,7 @@ impl BindingOutcomes {
             return Vec::new();
         };
         operations.retain(|operation| match self.recoverable.get(operation) {
+            Some((held, UnknownRecovery::SavedChange)) if Some(held) == target => !saved_change,
             Some((held, UnknownRecovery::RetiredRestore)) if Some(held) == target => false,
             Some((held, UnknownRecovery::RetiredClose)) if Some(held) == target => {
                 !can_recover_close

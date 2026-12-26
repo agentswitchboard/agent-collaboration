@@ -175,6 +175,8 @@ pub const fn next_move(reason: CommandRefusalCode) -> CommandNextMove {
             CommandNextMove::RefreshAndResend
         }
         CommandRefusalCode::QueueFull
+        | CommandRefusalCode::SessionClosed
+        | CommandRefusalCode::SessionArchived
         | CommandRefusalCode::PermissionWithdrawn
         | CommandRefusalCode::ForkUnsupported
         | CommandRefusalCode::RewindUnsupported

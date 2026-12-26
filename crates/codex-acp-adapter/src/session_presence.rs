@@ -1,4 +1,4 @@
-//! Read-only projection of the thread IDs owned by admitted ACP bindings.
+//! Thread presence and target-scoped release of admitted ACP bindings.
 
 use collaboration_protocol::SessionId;
 use std::{
@@ -11,12 +11,16 @@ type ThreadClaims = HashMap<SessionId, Vec<Weak<CancellationToken>>>;
 
 /// A Host-lifetime view of bindings that still belong to a live backend generation.
 #[derive(Clone, Default)]
-pub struct CodexSessionPresence(Arc<Mutex<ThreadClaims>>);
+pub struct CodexSessionPresence {
+    loaded: Arc<Mutex<ThreadClaims>>,
+    loading: Arc<Mutex<ThreadClaims>>,
+    releases: tokio::sync::watch::Sender<()>,
+}
 
 impl CodexSessionPresence {
     #[must_use]
     pub fn contains(&self, session_id: &SessionId) -> bool {
-        self.0
+        self.loaded
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session_id)
@@ -28,22 +32,60 @@ impl CodexSessionPresence {
             })
     }
 
+    /// Retire only this session's bindings. A backend generation can serve
+    /// other threads, and a later explicit load must get a fresh claim.
+    pub fn release_session(&self, session_id: &SessionId) {
+        // A load transfers ownership to a live claim before dropping its
+        // loading lease. Retire in that order so there is no gap in coverage.
+        for bindings in [&self.loading, &self.loaded] {
+            let claims = bindings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(session_id)
+                .unwrap_or_default();
+            for claim in claims.into_iter().filter_map(|token| token.upgrade()) {
+                claim.cancel();
+            }
+        }
+        self.releases.send_replace(());
+    }
+
+    pub(crate) fn releases(&self) -> tokio::sync::watch::Receiver<()> {
+        self.releases.subscribe()
+    }
+
     pub(crate) fn claim(
         &self,
         session_id: SessionId,
         retirement: CancellationToken,
     ) -> SessionPresenceLease {
+        Self::track(&self.loaded, session_id, retirement)
+    }
+
+    pub(crate) fn reserve_load(
+        &self,
+        session_id: SessionId,
+        retirement: CancellationToken,
+    ) -> SessionPresenceLease {
+        Self::track(&self.loading, session_id, retirement)
+    }
+
+    fn track(
+        bindings: &Arc<Mutex<ThreadClaims>>,
+        session_id: SessionId,
+        retirement: CancellationToken,
+    ) -> SessionPresenceLease {
         // The allocation identifies this binding's claim independently of the
         // shared lifetime token that fences the whole backend generation.
-        let claim = Arc::new(retirement);
-        self.0
+        let claim = Arc::new(retirement.child_token());
+        bindings
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(session_id.clone())
             .or_default()
             .push(Arc::downgrade(&claim));
         SessionPresenceLease {
-            state: Arc::downgrade(&self.0),
+            state: Arc::downgrade(bindings),
             session_id,
             claim,
         }
@@ -53,7 +95,7 @@ impl CodexSessionPresence {
 pub(crate) struct SessionPresenceLease {
     state: Weak<Mutex<ThreadClaims>>,
     session_id: SessionId,
-    claim: Arc<CancellationToken>,
+    pub(crate) claim: Arc<CancellationToken>,
 }
 
 impl Drop for SessionPresenceLease {

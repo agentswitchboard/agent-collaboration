@@ -135,13 +135,14 @@ fn seen(completed_at: Timestamp) -> DirectHandoff {
     }
 }
 
-fn events(active: NoticeAttemptId, stale: NoticeAttemptId) -> [HandoffEvent; 18] {
+fn events(active: NoticeAttemptId, stale: NoticeAttemptId) -> [HandoffEvent; 19] {
     let before = at(CUTOFF - 1);
     let cutoff = at(CUTOFF);
     let after = at(CUTOFF + 1);
     let written = NoticeWriteOutcome::Written { taken_at: before };
     let missed = NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::RejectedBeforeTake);
     [
+        HandoffEvent::SessionClosed,
         HandoffEvent::EligibleAtMark {
             attempt: active,
             now: before,
@@ -223,7 +224,10 @@ fn the_declared_handover_table_matches_the_reducer() {
         DirectHandoff::Waiting,
         DirectHandoff::Writing { attempt: current },
         DirectHandoff::NotKnown,
-        DirectHandoff::NotSeen,
+        DirectHandoff::NotSeen { reason: None },
+        DirectHandoff::NotSeen {
+            reason: Some(switchboard_machine_core_store::NotSeenReason::SessionClosed),
+        },
         notice_refused(HandoffReceiptState::Owed),
         notice_refused(HandoffReceiptState::Recorded),
         seen(at(CUTOFF - 1)),
@@ -274,6 +278,7 @@ enum ExpectedFailure {
 struct NoticeHistory {
     offered: Option<NoticeAttemptId>,
     expired_waiting: bool,
+    closed_waiting: bool,
     cannot_offer_again: bool,
     confirmed_at: Option<Timestamp>,
     refused: bool,
@@ -308,7 +313,12 @@ impl NoticeHistory {
             return DirectHandoff::NotKnown;
         }
         if self.expired_waiting {
-            return DirectHandoff::NotSeen;
+            return DirectHandoff::NotSeen { reason: None };
+        }
+        if self.closed_waiting {
+            return DirectHandoff::NotSeen {
+                reason: Some(switchboard_machine_core_store::NotSeenReason::SessionClosed),
+            };
         }
         self.offered
             .map_or(DirectHandoff::Waiting, |attempt| DirectHandoff::Writing {
@@ -318,10 +328,17 @@ impl NoticeHistory {
 
     fn apply(&mut self, event: HandoffEvent) -> Result<Vec<HandoffEffect>, ExpectedFailure> {
         let waiting = self.offered.is_none()
+            && !self.closed_waiting
             && !self.expired_waiting
             && !self.cannot_offer_again
             && !self.refused;
         match event {
+            HandoffEvent::SessionClosed => {
+                if !waiting {
+                    return Err(ExpectedFailure::Inapplicable);
+                }
+                self.closed_waiting = true;
+            }
             HandoffEvent::EligibleAtMark { attempt, now } => {
                 if !waiting {
                     return Err(ExpectedFailure::Inapplicable);
@@ -397,8 +414,24 @@ impl NoticeHistory {
     }
 }
 
-#[hegel::test(test_cases = 250)]
-fn generated_notice_histories_only_retry_proved_unsent_attempts(case: hegel::TestCase) {
+#[test]
+fn generated_notice_histories_only_retry_proved_unsent_attempts() {
+    let mut reach = NoticeReach::default();
+    hegel::Hegel::new(|case| check_notice_history(case, &mut reach))
+        .settings(hegel::Settings::new().test_cases(300))
+        .run();
+    eprintln!("notice handover reach: {reach:?}");
+    assert!(reach.closed_waiting > 0);
+    assert!(reach.refused_retry_after_close > 0);
+}
+
+#[derive(Default, Debug)]
+struct NoticeReach {
+    closed_waiting: usize,
+    refused_retry_after_close: usize,
+}
+
+fn check_notice_history(case: hegel::TestCase, reach: &mut NoticeReach) {
     let mut state = Handoff {
         expires_at: at(CUTOFF),
         phase: DirectHandoff::Waiting,
@@ -421,5 +454,13 @@ fn generated_notice_histories_only_retry_proved_unsent_attempts(case: hegel::Tes
             });
         assert_eq!(actual, expected, "{state:?} after {step:?}");
         assert_eq!(state.phase, reference.phase(), "after {step:?}");
+        if reference.closed_waiting {
+            if matches!(step, HandoffEvent::SessionClosed) && actual.is_ok() {
+                reach.closed_waiting += 1;
+            }
+            if matches!(step, HandoffEvent::EligibleAtMark { .. }) && actual.is_err() {
+                reach.refused_retry_after_close += 1;
+            }
+        }
     }
 }

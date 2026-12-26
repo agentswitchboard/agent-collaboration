@@ -18,7 +18,6 @@ use std::sync::Arc;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::session_owner) struct OwnerProjection {
-    closed: bool,
     capabilities: Option<CapabilityReport>,
     settings: Option<SessionSettings>,
     pub(super) skills: SkillView,
@@ -28,7 +27,6 @@ pub(in crate::session_owner) struct OwnerProjection {
 impl Default for OwnerProjection {
     fn default() -> Self {
         Self {
-            closed: false,
             capabilities: None,
             settings: None,
             skills: SkillView::Unknown,
@@ -41,7 +39,6 @@ impl SessionOwnerState {
     pub(super) fn project_snapshot(&self, turn: SessionTurn) -> SessionProjection {
         let projection = &self.ports.projection;
         let state = match self.lifecycle() {
-            SessionLifecycle::NotLoaded { .. } if projection.closed => SessionState::Closed,
             SessionLifecycle::NotLoaded { .. } | SessionLifecycle::Loading { .. } => {
                 SessionState::Unloaded
             }
@@ -403,9 +400,6 @@ impl OwnerTransition {
     ) {
         let projection = &mut self.next.ports.projection;
         match fact {
-            SessionPublication::Created(_) | SessionPublication::Activated { .. } => {
-                projection.closed = false;
-            }
             SessionPublication::Closed(run) | SessionPublication::Unloaded(run) => {
                 for (request_id, _) in std::mem::take(&mut projection.pending) {
                     facts.push(PublicationFact::Stream {
@@ -413,7 +407,6 @@ impl OwnerTransition {
                         event: SessionEvent::InteractionResolved { request_id },
                     });
                 }
-                projection.closed = matches!(fact, SessionPublication::Closed(_));
                 projection.capabilities = None;
                 projection.settings = None;
                 projection.skills = SkillView::Unknown;

@@ -8,22 +8,12 @@ use crate::{
     ProviderPromptContentsError, ProviderQueueAdmissionError, ProviderQueueCancellationError,
     ProviderSteerContentsError,
 };
-use collaboration_contracts::CommandFailure;
-use collaboration_contracts::CommandFuture;
-use collaboration_contracts::CreateSessionCommand;
-use collaboration_contracts::PromptSessionCommand;
-use collaboration_contracts::ProviderConversationBackend;
-use collaboration_contracts::QueueInputCommand;
-use collaboration_contracts::QueuedSessionInput;
-use collaboration_contracts::SessionCommandPort;
-use collaboration_contracts::SessionEventAttachment;
-use collaboration_contracts::SessionEventHub;
-use collaboration_contracts::SessionSteerIntent;
-use collaboration_contracts::SessionSteerOutcome;
-use collaboration_contracts::SessionTargetCommand;
-use collaboration_contracts::SessionTurnHandle;
-use collaboration_contracts::SetSessionSettingCommand;
-use collaboration_contracts::SteerSessionCommand;
+use collaboration_contracts::{
+    CommandFailure, CommandFuture, CreateSessionCommand, PromptSessionCommand,
+    ProviderConversationBackend, QueueInputCommand, QueuedSessionInput, SessionCommandPort,
+    SessionEventAttachment, SessionEventHub, SessionSteerIntent, SessionSteerOutcome,
+    SessionTargetCommand, SessionTurnHandle, SetSessionSettingCommand, SteerSessionCommand,
+};
 use collaboration_protocol::{
     ConversationCloseRequest, ConversationCreateRequest, ConversationLoadRequest,
     ConversationOperationFailure, ConversationOperationFailureStage,
@@ -40,7 +30,7 @@ use std::{sync::Arc, time::Duration};
 use switchboard_harness_controller::STORE_WAIT;
 
 use switchboard_session_store::ProviderOperationStore;
-use switchboard_session_store_contracts::ProviderSessionRecord;
+use switchboard_session_store_contracts::{ProviderSessionRecord, SavedSessionCommand};
 use tokio::sync::Mutex;
 
 const OPERATION_WAIT_SECONDS: u32 = 30;
@@ -68,6 +58,19 @@ pub struct HostSessionCommandPort {
 }
 
 impl HostSessionCommandPort {
+    async fn work_target(
+        &self,
+        session: &message_board::SessionRef,
+        command: SavedSessionCommand,
+    ) -> Result<SessionRef, CommandFailure> {
+        let target = protocol_session(session)?;
+        self.supervisor
+            .authorize_provider_work(&target, command)
+            .await
+            .map_err(map_operation_failure)?;
+        Ok(target)
+    }
+
     fn sample_steer_target(
         &self,
         command: &SteerSessionCommand,
@@ -358,12 +361,14 @@ impl SessionCommandPort for HostSessionCommandPort {
 
     fn prompt(&self, command: PromptSessionCommand) -> CommandFuture<'_, SessionTurnHandle> {
         Box::pin(async move {
+            let target = self
+                .work_target(&command.target, SavedSessionCommand::Prompt)
+                .await?;
             let attachment = self
                 .hub
                 .attach(command.target.clone())
                 .await
                 .map_err(|_| CommandFailure::SessionNotFound)?;
-            let target = protocol_session(&command.target)?;
             let actor = provider_actor(&command.actor)?;
             let input_id = command.input_id;
             let _submitted = self
@@ -385,6 +390,9 @@ impl SessionCommandPort for HostSessionCommandPort {
 
     fn compact(&self, command: SessionTargetCommand) -> CommandFuture<'_, SessionTurnHandle> {
         Box::pin(async move {
+            let target = self
+                .work_target(&command.target, SavedSessionCommand::Compact)
+                .await?;
             let attachment = self
                 .hub
                 .attach(command.target.clone())
@@ -392,11 +400,7 @@ impl SessionCommandPort for HostSessionCommandPort {
                 .map_err(|_| CommandFailure::SessionNotFound)?;
             let input_id = session_event_model::InputId::generate();
             self.delivery
-                .compact(
-                    protocol_session(&command.target)?,
-                    provider_actor(&command.actor)?,
-                    input_id.clone(),
-                )
+                .compact(target, provider_actor(&command.actor)?, input_id.clone())
                 .await
                 .map_err(map_prompt_failure)?;
             let turn_id = wait_for_turn_start(
@@ -413,12 +417,14 @@ impl SessionCommandPort for HostSessionCommandPort {
 
     fn steer(&self, command: SteerSessionCommand) -> CommandFuture<'_, SessionSteerOutcome> {
         Box::pin(async move {
+            let target = self
+                .work_target(&command.target, SavedSessionCommand::Steer)
+                .await?;
             let attachment = self
                 .hub
                 .attach(command.target.clone())
                 .await
                 .map_err(|_| CommandFailure::SessionNotFound)?;
-            let target = protocol_session(&command.target)?;
             let placement = self.sample_steer_target(&command, &target, &attachment)?;
             let actor = provider_actor(&command.actor)?;
             let operation = OperationId::generate();
@@ -530,7 +536,8 @@ impl SessionCommandPort for HostSessionCommandPort {
             let queued = self
                 .delivery
                 .queue_contents(
-                    protocol_session(&command.target)?,
+                    self.work_target(&command.target, SavedSessionCommand::Queue)
+                        .await?,
                     provider_actor(&command.actor)?,
                     command.submission,
                 )
@@ -586,7 +593,9 @@ impl SessionCommandPort for HostSessionCommandPort {
         input_id: String,
     ) -> CommandFuture<'_, ()> {
         Box::pin(async move {
-            let target = protocol_session(&command.target)?;
+            let target = self
+                .work_target(&command.target, SavedSessionCommand::Queue)
+                .await?;
             let input_id = InputId::new(input_id).map_err(|_| CommandFailure::SessionNotFound)?;
             self.delivery
                 .queue_cancel(&target, &input_id)
@@ -599,7 +608,9 @@ impl SessionCommandPort for HostSessionCommandPort {
 
     fn cancel(&self, command: SessionTargetCommand) -> CommandFuture<'_, ()> {
         Box::pin(async move {
-            let target = protocol_session(&command.target)?;
+            let target = self
+                .work_target(&command.target, SavedSessionCommand::Interrupt)
+                .await?;
             self.delivery
                 .cancel_active_turn(target, provider_actor(&command.actor)?)
                 .await

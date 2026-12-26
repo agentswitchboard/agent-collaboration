@@ -242,6 +242,9 @@ impl CommandCore {
             if state.stop_fence.is_some() || self.writer.recording_health(log_key).is_behind() {
                 return;
             }
+            if self.agent.check_saved_state(log_key).await.is_err() {
+                return;
+            }
             let live = self.agent.live_state(log_key).await;
             if live.as_ref().is_none_or(|live| live.running_turn.is_some()) {
                 return;

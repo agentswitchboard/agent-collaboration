@@ -35,6 +35,9 @@ pub(super) fn registered_session_json(record: RegisteredSessionRecord) -> Value 
     };
     let state = match record.state {
         RegisteredSessionState::Active {} => json!({ "state": "active" }),
+        RegisteredSessionState::Closed { at } => {
+            json!({"state":"closed","at":at.to_rfc3339_opts(SecondsFormat::Millis,true)})
+        }
         RegisteredSessionState::Detached { at } => json!({
             "state": "detached",
             "at": at.to_rfc3339_opts(SecondsFormat::Millis, true),

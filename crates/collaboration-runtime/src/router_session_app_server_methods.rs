@@ -214,14 +214,13 @@ pub(super) async fn handle_app_server_thread_request(
             let cwd_filters = thread_list_cwd_filters(&params)?;
             let options =
                 thread_list::NativeThreadListOptions::parse(&params).map_err(thread_list_error)?;
-            if options.archived() {
-                // Router provider Sessions have no archived state.
-                return Ok(json!({"data":[],"nextCursor":null,"backwardsCursor":null}));
-            }
-            let summaries = events
+            let mut summaries = events
                 .sessions(endpoint)
                 .await
                 .map_err(|_| ThreadMethodError::Unavailable)?;
+            summaries.retain(|summary| {
+                (summary.state == session_event_model::SessionState::Archived) == options.archived()
+            });
             let summaries = if let Some(filters) = cwd_filters {
                 // Canonicalization and server-cwd lookup must not block the native I/O task.
                 tokio::task::spawn_blocking(move || {
@@ -286,6 +285,7 @@ pub(super) async fn handle_app_server_thread_request(
                         .find(|current| current.session == summary.session)
                         .ok_or(ThreadMethodError::NotFound)?;
                 }
+                require_open_session(&summary.state)?;
                 let mut result = thread_start_response(&summary);
                 if params.get("excludeTurns").and_then(Value::as_bool) != Some(true) {
                     let attachment = events.attach(summary.session.clone()).await.map_err(
@@ -311,6 +311,7 @@ pub(super) async fn handle_app_server_thread_request(
                         summary.state,
                         session_event_model::SessionState::Unloaded
                             | session_event_model::SessionState::Closed
+                            | session_event_model::SessionState::Archived
                     ) {
                         return Err(ThreadMethodError::Unavailable);
                     }
@@ -330,6 +331,29 @@ pub(super) async fn handle_app_server_thread_request(
         }
         _ => Err(ThreadMethodError::InvalidParams),
     }
+}
+
+fn require_open_session(
+    state: &session_event_model::SessionState,
+) -> Result<(), ThreadMethodError> {
+    use collaboration_protocol::ConversationOperationFailureKind as Kind;
+    use session_event_model::SessionState;
+    use switchboard_session_store_contracts::SessionCommandRefusal;
+    let (kind, reason) = match state {
+        SessionState::Closed => (Kind::SessionClosed, SessionCommandRefusal::Closed),
+        SessionState::Archived => (Kind::SessionArchived, SessionCommandRefusal::Archived),
+        SessionState::Idle
+        | SessionState::Running
+        | SessionState::AuthenticationRequired
+        | SessionState::Unloaded
+        | SessionState::RequiresAction { .. } => return Ok(()),
+    };
+    Err(ThreadMethodError::StartRefused {
+        kind,
+        message: reason.to_string(),
+        allowed_count: None,
+        effect: collaboration_protocol::ProviderOperationEffect::None,
+    })
 }
 
 fn thread_list_error(error: thread_list::NativeThreadListError) -> ThreadMethodError {
@@ -466,14 +490,15 @@ pub(super) async fn handle_app_server_turn_request(
         .get("threadId")
         .and_then(Value::as_str)
         .ok_or(ThreadMethodError::InvalidParams)?;
-    let session = events
+    let summary = events
         .sessions(endpoint)
         .await
         .map_err(|_| ThreadMethodError::Unavailable)?
         .into_iter()
         .find(|summary| thread_alias(&summary.session) == thread_id)
-        .map(|summary| summary.session)
         .ok_or(ThreadMethodError::NotFound)?;
+    require_open_session(&summary.state)?;
+    let session = summary.session;
     match method {
         "thread/settings/update" => {
             let settings =
@@ -592,6 +617,8 @@ fn command_error(error: collaboration_contracts::CommandFailure) -> ThreadMethod
                     | Kind::NoAllowedWorkspace
                     | Kind::Ambiguous
                     | Kind::DefaultNotAllowed
+                    | Kind::SessionClosed
+                    | Kind::SessionArchived
                     | Kind::LegacySettingsSection
             ) =>
         {
@@ -657,3 +684,7 @@ pub(super) async fn apply_resumed_native_settings(
     let settings = parse_native_settings(params, catalog, NativeSettingsSource::Resume)?;
     apply_native_settings(settings, commands, target, actor).await
 }
+
+#[cfg(test)]
+#[path = "router_session_app_server_methods_test.rs"]
+mod tests;

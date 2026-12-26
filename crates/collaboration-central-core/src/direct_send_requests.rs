@@ -252,6 +252,9 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             .await?
         {
             Ok(session_id) => Some(session_id),
+            Err(reason @ Refusal::RecipientSessionClosed { .. }) => {
+                return Ok(Reply::Refused(reason));
+            }
             Err(_) => {
                 return Ok(Reply::Refused(Refusal::Workspace(
                     workspace_model::RefusalReason::WorkspaceNotAllowed,
@@ -417,6 +420,9 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 mail::CentralMailRefusal::UnknownSession { .. }
                 | mail::CentralMailRefusal::RecipientSessionEnded { .. },
             ) => return refused(Refusal::UnknownSession {}),
+            Err(mail::CentralMailRefusal::RecipientSessionClosed { .. }) => {
+                return refused(Refusal::SessionClosed {});
+            }
             Err(_) => return refused(Refusal::MachineNotAllowed {}),
         };
         let actor = self.plan_verified_person_actor(person, now).await?;

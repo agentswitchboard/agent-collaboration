@@ -141,6 +141,13 @@ struct EffectAgent {
 }
 
 impl CommandAgentPort for EffectAgent {
+    fn check_saved_state<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+    ) -> PortCall<'call, Result<(), switchboard_session_payloads::CommandRefusalCode>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     fn live_state<'call>(
         &'call self,
         _session: &'call SessionLogKey,

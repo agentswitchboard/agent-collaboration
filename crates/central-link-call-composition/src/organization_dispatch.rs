@@ -20,7 +20,8 @@ use central_link_protocol::{
     message_wait_rpc::{MessageStatusDetailRpc, ReportMessageWaitsRpc},
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc},
     session_lifecycle_rpc::{
-        ENDED_SESSIONS_PAGE_BYTES, EndedSessionsSinceRpc, UpdateSessionTitleRpc,
+        CloseSessionRpc, ENDED_SESSIONS_PAGE_BYTES, EndedSessionsSinceRpc,
+        ListClosedMachineSessionsRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
     },
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
@@ -384,6 +385,70 @@ where
                 CentralCall::CreateSession(request) => {
                     self.dispatch_machine_create_session(machine, request).await
                 }
+                CentralCall::CloseSession(request) => self
+                    .apply::<CloseSessionRpc>(
+                        machine,
+                        request,
+                        |request, loan, machine, inputs, time| {
+                            Box::pin(async move {
+                                collaboration_central_core::dispatch_fallible_correlated_central_call(request, |body| async {
+                                    let mut service = SessionService::in_transaction(loan);
+                                    let mut ids = ApplyingIds(inputs.ids.as_ref());
+                                    let mut context = central_engine_model::Context { now: time, ids: &mut ids };
+                                    let result = service
+                                        .close_session(&machine, body, &mut context)
+                                        .await;
+                                    session_reply(result)
+                                })
+                                .await
+                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
+                            })
+                        },
+                    )
+                    .await
+                    .map(CentralCallWork::from),
+                CentralCall::ReopenSession(request) => self
+                    .apply::<ReopenSessionRpc>(
+                        machine,
+                        request,
+                        |request, loan, machine, inputs, time| {
+                            Box::pin(async move {
+                                collaboration_central_core::dispatch_fallible_correlated_central_call(request, |body| async {
+                                    let mut service = SessionService::in_transaction(loan);
+                                    let mut ids = ApplyingIds(inputs.ids.as_ref());
+                                    let mut context = central_engine_model::Context { now: time, ids: &mut ids };
+                                    let result = service
+                                        .reopen_session(&machine, body, &mut context)
+                                        .await;
+                                    session_reply(result)
+                                })
+                                .await
+                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
+                            })
+                        },
+                    )
+                    .await
+                    .map(CentralCallWork::from),
+                CentralCall::ListClosedMachineSessions(request) => self
+                    .apply::<ListClosedMachineSessionsRpc>(
+                        machine,
+                        request,
+                        |request, loan, machine, _inputs, _time| {
+                            Box::pin(async move {
+                                dispatch_fallible_central_call(request, |body| async {
+                                    let mut service = SessionService::in_transaction(loan);
+                                    let result = service
+                                        .list_closed_machine_sessions(&machine, body, ENDED_SESSIONS_PAGE_BYTES)
+                                        .await;
+                                    session_reply(result)
+                                })
+                                .await
+                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
+                            })
+                        },
+                    )
+                    .await
+                    .map(CentralCallWork::from),
                 CentralCall::EndedSessionsSince(request) => self
                     .apply::<EndedSessionsSinceRpc>(
                         machine,

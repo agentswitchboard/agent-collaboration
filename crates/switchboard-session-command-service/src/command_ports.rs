@@ -155,6 +155,12 @@ pub enum ForkOutcome {
 
 /// The agent behind a session, as the command owner drives it.
 pub trait CommandAgentPort: Send + Sync {
+    /// Check the durable work gate without querying or restoring the harness.
+    fn check_saved_state<'call>(
+        &'call self,
+        session: &'call SessionLogKey,
+    ) -> PortCall<'call, Result<(), CommandRefusalCode>>;
+
     /// The session's live state; `None` when no agent program could be asked.
     fn live_state<'call>(
         &'call self,

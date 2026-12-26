@@ -301,6 +301,17 @@ impl SessionCommandService {
         if let Some(answer) = self.repeat(state, admitted, &request_id, &digest).await {
             return answer;
         }
+        // The Host command adapter has no native fork. Preserve its capability
+        // answer without loading or writing to the saved original (D217).
+        if let Err(reason) = self.core.agent.check_saved_state(&admitted.log_key).await {
+            return unrecorded(match (reason, &request.action) {
+                (
+                    CommandRefusalCode::SessionClosed | CommandRefusalCode::SessionArchived,
+                    CommandAction::ForkSession { .. },
+                ) => CommandRefusalCode::ForkUnsupported,
+                _ => reason,
+            });
+        }
         let is_prompt = matches!(
             request.action,
             CommandAction::AutoPrompt { .. }
@@ -525,6 +536,9 @@ impl SessionCommandPort for SessionCommandService {
         if let Some(answer) = self.repeat(&state, &admitted, &request_text, &digest).await {
             return command(answer);
         }
+        if let Err(reason) = self.core.agent.check_saved_state(&admitted.log_key).await {
+            return command(unrecorded(reason));
+        }
         // R60: an open stage binds its request id to its sender and manifest. The same begin
         // again recovers it; any other is refused, and nothing is recorded before finalize.
         match self
@@ -575,11 +589,18 @@ impl SessionCommandPort for SessionCommandService {
         let request_id = state
             .stages
             .get(request.stage_id.as_str())
-            .and_then(|stage| stage.request_id().parse().ok());
+            .and_then(|stage| stage.request_id().parse::<workspace_ids::RequestId>().ok());
         let expires_at_ms = state
             .stages
             .get(request.stage_id.as_str())
             .map(crate::command_values::Stage::expires_at_ms);
+        if let Some(request_id) = request_id.as_ref()
+            && let Err(reason) = self.core.agent.check_saved_state(&admitted.log_key).await
+        {
+            return StageResponse::Command {
+                response: answered(&request.address, request_id.clone(), unrecorded(reason)),
+            };
+        }
         match (
             self.core.append_piece(
                 &mut state,
@@ -661,6 +682,9 @@ impl SessionCommandPort for SessionCommandService {
         if let Some(answer) = self.repeat(&state, &admitted, &request_text, &digest).await {
             self.core.take_stage(&mut state, request.stage_id.as_str());
             return answered(&request.address, request_id, answer);
+        }
+        if let Err(reason) = self.core.agent.check_saved_state(&admitted.log_key).await {
+            return answered(&request.address, request_id, unrecorded(reason));
         }
         if let Some(refused) = self.admit_new(&admitted, &new).await {
             // Out of order keeps the stage, so the sender sends the missing prompt first and

@@ -100,6 +100,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
             ProviderOperationStore::open(&root_path.join("provider-operations.sqlite")).await?;
         store
             .record_session(&ProviderSessionRecord {
+                desired_state: Default::default(),
                 antigravity_account_id,
                 target: target.clone(),
                 working_directory: ProviderWorkingDirectory::try_from(
@@ -212,6 +213,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
                 };
                 store
                     .record_session(&ProviderSessionRecord {
+                desired_state: Default::default(),
                 antigravity_account_id,
                         target: target.clone(),
                         working_directory: ProviderWorkingDirectory::try_from(
@@ -512,6 +514,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
         };
         store
             .record_session(&ProviderSessionRecord {
+                desired_state: Default::default(),
                 antigravity_account_id,
                 target: explicit_target.clone(),
                 working_directory: ProviderWorkingDirectory::try_from(

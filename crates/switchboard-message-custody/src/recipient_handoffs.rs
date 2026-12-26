@@ -31,6 +31,30 @@ impl RecipientInbox {
         Ok(inbox_scan(scan, &mut self.operator_events))
     }
 
+    /// The inbox lock spans the open-set read and compare-and-set. An earlier
+    /// minute's stale snapshot can therefore never reclaim these waiting rows.
+    pub(crate) async fn stop_waiting_notices_for_closed_session(
+        &mut self,
+        target: &SessionRef,
+    ) -> Result<(), crate::handover::HandoverError> {
+        use crate::handover::{HandoffEvent, HandoverError, changes_for};
+        use switchboard_machine_core_store::HandoffCommit;
+        if target.machine_id != self.machine_id {
+            return Err(InboxCustodyError::WrongMachine(target.machine_id.clone()).into());
+        }
+        let scan = self
+            .store
+            .waiting_direct_handoffs_for(target)
+            .await
+            .map_err(InboxCustodyError::from)?;
+        let rows = inbox_scan(scan, &mut self.operator_events);
+        let (changes, _) = changes_for(&rows, HandoffEvent::SessionClosed)?;
+        match self.commit_direct_handoffs(target, &changes).await? {
+            HandoffCommit::Committed => Ok(()),
+            HandoffCommit::ChangedSinceRead => Err(HandoverError::Transition),
+        }
+    }
+
     pub(crate) async fn commit_direct_handoffs(
         &mut self,
         target: &SessionRef,

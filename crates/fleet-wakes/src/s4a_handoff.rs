@@ -50,6 +50,7 @@ pub enum TemporaryFailure {
 #[serde(rename_all = "camelCase")]
 pub enum PermanentFailure {
     SessionGone,
+    SessionClosed,
     MachineRevoked,
     /// The session's guard named another incarnation than the one at the address.
     GenerationMismatch,

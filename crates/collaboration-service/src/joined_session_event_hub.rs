@@ -10,7 +10,7 @@ use switchboard_session_events::{
     PlacedRouterUserMessage, ProviderSessionEventHub, RouterUserMessage,
     SessionRegistrationScopeLookup, TypedItemsAttachment, TypedItemsFollowPort, TypedItemsSnapshot,
 };
-use switchboard_session_store_contracts::SessionStoreReadPort;
+use switchboard_session_store_contracts::{SessionDesiredState, SessionStoreReadPort};
 use workspace_ids::{CentralSessionId, SessionId, WorkspaceId};
 
 pub struct StoreRegistrationScopeLookup {
@@ -44,6 +44,21 @@ impl SessionRegistrationScopeLookup for StoreRegistrationScopeLookup {
 pub struct JoinedSessionEventHub {
     hub: Arc<ProviderSessionEventHub>,
     store: Arc<dyn SessionStoreReadPort>,
+}
+
+/// The live hub can lag a durable close or reopen, and is empty after restart.
+pub(crate) fn project_saved_state(
+    desired: SessionDesiredState,
+    live: Option<SessionState>,
+) -> SessionState {
+    match desired {
+        SessionDesiredState::Archived => SessionState::Archived,
+        SessionDesiredState::Closed { .. } => SessionState::Closed,
+        SessionDesiredState::Open => match live {
+            Some(SessionState::Closed | SessionState::Archived) | None => SessionState::Unloaded,
+            Some(state) => state,
+        },
+    }
 }
 
 impl JoinedSessionEventHub {
@@ -171,17 +186,30 @@ impl SessionEventHub for JoinedSessionEventHub {
     fn state(&self, session: SessionRef) -> HubFuture<'_, SessionState> {
         Box::pin(async move {
             self.check_managed_visibility(&session).await?;
-            if let Some(state) = self.hub.live_state(&session).await {
-                return Ok(state);
-            }
-            if !self.persisted_session_exists(&session).await? {
-                return Err(SessionEventHubError::SessionNotFound);
-            }
-            Ok(self
-                .hub
-                .live_state(&session)
+            let record = self
+                .store
+                .session_record(&to_stored_session(&session)?)
                 .await
-                .unwrap_or(SessionState::Unloaded))
+                .map_err(|_| SessionEventHubError::Unavailable)?;
+            match record {
+                Some(row) => {
+                    let live = if row.desired_state == SessionDesiredState::Open {
+                        self.hub.live_state(&session).await
+                    } else {
+                        None
+                    };
+                    Ok(project_saved_state(row.desired_state, live))
+                }
+                None => {
+                    let live = self
+                        .hub
+                        .live_state(&session)
+                        .await
+                        .ok_or(SessionEventHubError::SessionNotFound)?;
+                    self.check_managed_visibility(&session).await?;
+                    Ok(live)
+                }
+            }
         })
     }
 
@@ -229,7 +257,10 @@ impl SessionEventHub for JoinedSessionEventHub {
                         updated_at_seconds: live
                             .and_then(|h| h.updated_at_seconds)
                             .unwrap_or_else(|| entry.updated_at_ms.div_euclid(1000)),
-                        state: live.map_or(SessionState::Unloaded, |h| h.state.clone()),
+                        state: project_saved_state(
+                            entry.desired_state,
+                            live.map(|h| h.state.clone()),
+                        ),
                         preview: live.map_or_else(String::new, |h| h.preview.clone()),
                         name: live.and_then(|h| h.name.clone()),
                         model: live.and_then(|h| h.model.clone()),

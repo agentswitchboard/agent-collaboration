@@ -224,6 +224,7 @@ async fn concrete_hub_epoch_resync_reattaches_same_tui_socket()
     .await?;
     store
         .record_session(&ProviderSessionRecord {
+            desired_state: Default::default(),
             antigravity_account_id: None,
             target: stored_target,
             working_directory: ProviderWorkingDirectory::try_from(

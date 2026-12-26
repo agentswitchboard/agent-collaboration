@@ -3,8 +3,8 @@
 use collaboration_contracts::ProviderConversationBackend;
 use collaboration_protocol::{
     CodexGeneration, ConversationAdmissionState, ConversationBindingIdentity,
-    ConversationCancelRequest, ConversationCloseRequest, ConversationCreateRequest,
-    ConversationLoadRequest, ConversationOperationFailure, ConversationOperationFailureKind,
+    ConversationCancelRequest, ConversationCreateRequest, ConversationLoadRequest,
+    ConversationOperationFailure, ConversationOperationFailureKind,
     ConversationOperationFailureStage, ConversationOperationReconcileRequest,
     ConversationOperationShowRequest, ConversationOperationSnapshot,
     ConversationOperationSubmission, ConversationOperationWaitOutput,
@@ -17,9 +17,15 @@ use collaboration_protocol::{
 
 #[path = "conversation_operations_rejections.rs"]
 mod rejections;
+#[path = "saved_session_operations.rs"]
+mod saved_session_operations;
+pub use saved_session_operations::{
+    SavedSessionChange, SavedSessionControl, SavedSessionControlPort,
+};
 
 /// Conversation operations over the Host's provider backend and Codex operation records.
 pub struct ConversationOperations {
+    saved_control: Option<SavedSessionControl>,
     pub(super) identity: collaboration_contracts::RouterIdentity,
     pub(super) provider_conversations:
         Option<std::sync::Arc<dyn collaboration_contracts::ProviderConversationBackend>>,
@@ -80,6 +86,7 @@ impl ConversationOperations {
         directory: collaboration_runtime::EndpointDirectory,
     ) -> Self {
         Self {
+            saved_control: None,
             identity,
             provider_conversations,
             provider_operations,
@@ -127,8 +134,6 @@ impl ConversationOperations {
         conversation_load(ConversationLoadRequest) => load as ConversationLoad;
         /// Resumes a provider session.
         conversation_resume(ConversationResumeRequest) => resume as ConversationResume;
-        /// Closes a provider session.
-        conversation_close(ConversationCloseRequest) => close as ConversationClose;
         /// Prompts a provider session.
         conversation_prompt(ConversationPromptRequest) => prompt as ConversationPrompt;
         /// Cancels the provider session's running prompt.
@@ -141,8 +146,8 @@ impl ConversationOperations {
         &self,
         request: ConversationOperationShowRequest,
     ) -> Result<ConversationOperationSnapshot, ConversationFailure> {
-        if let Some(record) = self.codex_record(&request.operation_id).await? {
-            return codex_snapshot(record);
+        if let Some(record) = self.direct_record(&request.operation_id).await? {
+            return operation_snapshot(record);
         }
         let backend = self.read_backend(&request.operation_id)?;
         backend
@@ -157,7 +162,12 @@ impl ConversationOperations {
         &self,
         request: ConversationOperationWaitRequest,
     ) -> Result<ConversationOperationWaitResult, ConversationFailure> {
-        if self.codex_record(&request.operation_id).await?.is_some() {
+        if let Some(record) = self.direct_record(&request.operation_id).await? {
+            if record.operation_kind.is_session_control() {
+                return Ok(saved_session_operations::control_wait(operation_snapshot(
+                    record,
+                )?));
+            }
             return self.codex_wait(&request).await;
         }
         let backend = self.read_backend(&request.operation_id)?;
@@ -173,7 +183,10 @@ impl ConversationOperations {
         &self,
         request: ConversationOperationReconcileRequest,
     ) -> Result<ConversationOperationSnapshot, ConversationFailure> {
-        if self.codex_record(&request.operation_id).await?.is_some() {
+        if let Some(record) = self.direct_record(&request.operation_id).await? {
+            if record.operation_kind.is_session_control() {
+                return operation_snapshot(record);
+            }
             return self.codex_reconcile(&request.operation_id).await;
         }
         let backend = self.read_backend(&request.operation_id)?;
@@ -199,9 +212,6 @@ impl ConversationOperations {
     ) -> Result<SubmissionAdmission<'_>, ConversationFailure> {
         let operation_id = check.operation_id;
         let target = check.target.cloned();
-        let Some(backend) = self.backend() else {
-            return Err(self.unavailable_provider(operation_id.clone(), target, check.endpoint));
-        };
         if check.endpoint.service_id != *self.identity.service_id()
             || !check.actors.iter().all(|actor| self.actor_is_local(actor))
         {
@@ -211,7 +221,27 @@ impl ConversationOperations {
                 target,
             ));
         }
-        match backend.lookup_existing(operation_id.clone()).await {
+        let existing = if let Some(backend) = self.backend() {
+            backend.lookup_existing(operation_id.clone()).await
+        } else if let Some(store) = &self.provider_operations {
+            Ok(store
+                .lock()
+                .await
+                .inspect(operation_id)
+                .await
+                .map_err(|_| {
+                    local_failure(
+                        LocalFailure::Unavailable,
+                        operation_id.clone(),
+                        target.clone(),
+                    )
+                })?
+                .map(operation_snapshot)
+                .transpose()?)
+        } else {
+            Ok(None)
+        };
+        match existing {
             Ok(Some(operation)) => {
                 if !stored_operation_matches_request(&operation, &check) {
                     return Err(local_failure(
@@ -230,6 +260,21 @@ impl ConversationOperations {
             Ok(None) => {}
             Err(failure) => return Err(ConversationFailure::Operation(failure)),
         }
+        if let Some(target) = check.target
+            && (check.kind.is_restore() || check.kind == ProviderOperationKind::ConversationPrompt)
+            && let Err(kind) = self
+                .guard_session_work(target, None, None, check.kind)
+                .await
+        {
+            return Err(local_failure(
+                LocalFailure::SavedState(kind),
+                operation_id.clone(),
+                Some(target.clone()),
+            ));
+        }
+        let Some(backend) = self.backend() else {
+            return Err(self.unavailable_provider(operation_id.clone(), target, check.endpoint));
+        };
         if !matches!(self.provider_unavailability(check.endpoint), Ok(None)) {
             return Err(self.unavailable_provider(operation_id.clone(), target, check.endpoint));
         }
@@ -319,9 +364,9 @@ impl ConversationOperations {
         })
     }
 
-    /// The recorded Codex ACP operation with this identity, if one exists.
+    /// Native and offline operations are served directly from their durable record.
     #[expect(clippy::result_large_err, reason = "Preserve typed failure payloads.")]
-    async fn codex_record(
+    async fn direct_record(
         &self,
         operation_id: &OperationId,
     ) -> Result<
@@ -341,6 +386,7 @@ impl ConversationOperations {
             matches!(
                 &record.binding,
                 ConversationBindingIdentity::CodexAcp { .. }
+                    | ConversationBindingIdentity::SavedSession { .. }
             )
         }))
     }
@@ -363,7 +409,7 @@ impl ConversationOperations {
         loop {
             let mut changed = Box::pin(recorder.changed().notified_owned());
             changed.as_mut().enable();
-            let Some(record) = self.codex_record(operation_id).await? else {
+            let Some(record) = self.direct_record(operation_id).await? else {
                 return Err(local_failure(
                     LocalFailure::InvalidBinding,
                     operation_id.clone(),
@@ -379,7 +425,7 @@ impl ConversationOperations {
                 } else {
                     ConversationOperationWaitOutput::Pending
                 };
-                let operation = codex_snapshot(record)?;
+                let operation = operation_snapshot(record)?;
                 return Ok(ConversationOperationWaitResult { operation, output });
             }
             tokio::select! {
@@ -429,7 +475,7 @@ impl ConversationOperations {
             Ok(record)
         };
         match updated {
-            Ok(record) => codex_snapshot(record),
+            Ok(record) => operation_snapshot(record),
             Err(_) => Err(unavailable()),
         }
     }
@@ -479,6 +525,8 @@ enum LocalFailure {
     StaleGeneration,
     Unavailable,
     ReusedRequestId,
+    UncertainControl,
+    SavedState(ConversationOperationFailureKind),
 }
 
 /// Whether the stored operation is the one this request describes. The store keeps no request body,
@@ -502,7 +550,24 @@ fn local_failure(
     operation_id: OperationId,
     target: Option<SessionRef>,
 ) -> ConversationFailure {
+    let uncertain = matches!(failure, LocalFailure::UncertainControl);
     let (kind, stage, message) = match failure {
+        LocalFailure::SavedState(kind) => (
+            kind,
+            ConversationOperationFailureStage::Admission,
+            match kind {
+                ConversationOperationFailureKind::SessionClosed => {
+                    "session closed — reopen explicitly before loading or prompting"
+                }
+                ConversationOperationFailureKind::SessionArchived => "session archived",
+                _ => "session state unavailable",
+            },
+        ),
+        LocalFailure::UncertainControl => (
+            ConversationOperationFailureKind::OutcomeUnknown,
+            ConversationOperationFailureStage::Settlement,
+            "session change outcome unknown; inspect the operation",
+        ),
         LocalFailure::InvalidIdentity => (
             ConversationOperationFailureKind::InvalidRequest,
             ConversationOperationFailureStage::Validation,
@@ -535,7 +600,11 @@ fn local_failure(
     ConversationFailure::Operation(ConversationOperationFailure {
         kind,
         stage,
-        effect: ProviderOperationEffect::None,
+        effect: if uncertain {
+            ProviderOperationEffect::Unknown
+        } else {
+            ProviderOperationEffect::None
+        },
         message,
         operation_id: Some(operation_id),
         invalid_setting: None,
@@ -547,7 +616,7 @@ fn local_failure(
 }
 
 #[expect(clippy::result_large_err, reason = "Preserve typed failure payloads.")]
-fn codex_snapshot(
+fn operation_snapshot(
     record: switchboard_session_store_contracts::ProviderOperationRecord,
 ) -> Result<ConversationOperationSnapshot, ConversationFailure> {
     switchboard_session_store_contracts::conversation_operation_snapshot(record)

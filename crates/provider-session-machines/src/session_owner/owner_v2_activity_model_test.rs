@@ -43,11 +43,9 @@ impl ActivityReader {
         for fact in published_facts(effects) {
             match fact {
                 PublicationFact::Live(SessionPublication::Activated { .. }) => self.offline = None,
-                PublicationFact::Live(SessionPublication::Closed(_)) => {
-                    self.offline = Some(SessionState::Closed);
-                    self.running = false;
-                }
-                PublicationFact::Live(SessionPublication::Unloaded(_)) => {
+                PublicationFact::Live(
+                    SessionPublication::Closed(_) | SessionPublication::Unloaded(_),
+                ) => {
                     self.offline = Some(SessionState::Unloaded);
                     self.running = false;
                 }
@@ -104,9 +102,7 @@ impl ActivityReader {
         assert_eq!(snapshot.unattributed_running, unattributed_running);
         assert_eq!(snapshot.turn, turn);
         let expected_activity = match (&state, unattributed_running || turn != SessionTurn::Idle) {
-            (SessionState::Closed | SessionState::Unloaded, _) => {
-                ProviderSessionActivity::NotLoaded
-            }
+            (SessionState::Unloaded, _) => ProviderSessionActivity::NotLoaded,
             (_, true) => ProviderSessionActivity::Running,
             (_, false) => ProviderSessionActivity::Idle,
         };
@@ -180,6 +176,7 @@ fn v2_observed_activity_gating_and_stale_run_fencing() {
         "activity_interaction_resolved_syncs_running",
         "activity_interaction_resolved_syncs_idle",
         "activity_cleared_on_close",
+        "pending_questions_resolved_before_close",
         "activity_cleared_on_retire",
     ]);
     hegel::Hegel::new(|case| activity_history(&case, &mut reach))
@@ -202,25 +199,38 @@ fn activity_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
     reader.step(activity_observation(run, true));
     reader.assert_views(true, SessionTurn::Idle, SessionState::Running);
     let close_requested = case.draw(gs::booleans());
-    let state = if close_requested {
+    if close_requested {
+        let pending_count = case.draw(gs::integers::<u8>().max_value(4));
+        for index in 0..pending_count {
+            reader.step(stream(
+                run,
+                SessionEvent::InteractionRequested {
+                    interaction: question(serial + 10, index),
+                },
+            ));
+        }
+        assert_eq!(reader.pending.len(), usize::from(pending_count));
         let close = RunAttempt {
             generation: run,
             attempt: CloseAttempt(fixture_id(serial + 10)),
         };
-        reader.step(OwnerEvent::Command(SessionOwnerCommand::Close {
+        let effects = reader.step(OwnerEvent::Command(SessionOwnerCommand::Close {
             generation: run,
             attempt: close.attempt,
         }));
+        assert!(reader.pending.is_empty());
+        assert!(effects.contains(&OwnerEffect::Wire(SessionWireRequest::Close(close))));
+        if pending_count > 0 {
+            reach.mark("pending_questions_resolved_before_close");
+        }
         reader.step(OwnerEvent::Wire(SessionWireResult::Close {
             run: close,
             outcome: WireOutcome::Confirmed(()),
         }));
-        SessionState::Closed
     } else {
         reader.step(OwnerEvent::RunLost(run));
-        SessionState::Unloaded
-    };
-    reader.assert_views(false, SessionTurn::Idle, state);
+    }
+    reader.assert_views(false, SessionTurn::Idle, SessionState::Unloaded);
     reach.mark(if close_requested {
         "activity_cleared_on_close"
     } else {
