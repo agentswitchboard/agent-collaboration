@@ -1,12 +1,11 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
-//! Admits bounded schedule attempts and reports their ordered outcomes.
+//! Admits schedule attempts and reports their ordered outcomes. It refuses no run for the number
+//! of runs already going (owner, 24 December: "remove the limits").
 
 use central_link_protocol::{
     LinkCallRefusal, MacCallReply,
-    schedule_rpc::{
-        ScheduleRunOutcome, ScheduleRunTarget, StartScheduleRun, StartScheduleRunAdmission,
-    },
+    schedule_rpc::{ScheduleRunOutcome, ScheduleRunTarget, StartScheduleRun},
 };
 #[cfg(test)]
 use futures_util::future::BoxFuture;
@@ -31,9 +30,7 @@ use tokio::{
 use workspace_model::s4b_schedule_wire::StartFailureReason;
 
 use crate::CentralWorkPort;
-use crate::schedule_attempt_book::{
-    MAX_RUNNING_ATTEMPTS, ScheduleAttemptStorePort, StartAdmission, lock_budget_for,
-};
+use crate::schedule_attempt_book::{ScheduleAttemptStorePort, StartAdmission, lock_budget_for};
 use crate::schedule_run_port::ScheduleRunExecutionPort;
 use crate::schedule_run_reporter::{
     MacCallSource, OutboundDelivery, PersistNotice, ReceivedCall, ReportKey, ReportTaskDone,
@@ -41,8 +38,14 @@ use crate::schedule_run_reporter::{
     validate_start,
 };
 
-const MAX_REPORT_TASKS: usize = 4 * MAX_RUNNING_ATTEMPTS;
+/// How many reports are on their way to Central at once. The others wait for the next round;
+/// none is refused or lost.
+const MAX_REPORT_TASKS: usize = 32;
 const REPORT_RESUME_BACKOFF: Duration = Duration::from_secs(5);
+/// How long a stop keeps trying to save outcomes the disk did not take. The Router gives its
+/// whole stop ten seconds; after half of it the others need the rest.
+const STOP_SAVE_BUDGET: Duration = Duration::from_secs(5);
+const STOP_SAVE_BACKOFF: Duration = Duration::from_secs(1);
 
 pub(crate) async fn run_schedule_calls(
     calls: MacCallHandle,
@@ -221,28 +224,20 @@ impl AttemptDriver {
         }
     }
 
-    fn available(&self) -> bool {
-        self.jobs.len() + self.admit_tasks.len() < MAX_RUNNING_ATTEMPTS
-            && self.persist_tasks.len() + self.admit_tasks.len() < MAX_REPORT_TASKS
-            && self.report_tasks.len() < MAX_REPORT_TASKS
-            && self.fallback_outcomes.len() < MAX_REPORT_TASKS
-    }
-
     fn spawn_admit(
         &mut self,
         start: StartScheduleRun,
         receipt: MacCallReply,
         reply: Box<dyn FnOnce(Result<MacCallReply, LinkCallRefusal>) + Send>,
     ) {
-        if self.admit_tasks.len() >= MAX_REPORT_TASKS || lock_budget_for(&start).is_none() {
+        if lock_budget_for(&start).is_none() {
             reply(Err(LinkCallRefusal::CentralFault));
             return;
         }
-        let available = self.available();
         let store = self.attempt_store.clone();
         let now = self.clock.utc_now();
         self.admit_tasks.spawn(async move {
-            let admission = store.admit(&start, available, now).await;
+            let admission = store.admit(&start, now).await;
             AdmittedCall {
                 start,
                 receipt,
@@ -259,7 +254,7 @@ impl AttemptDriver {
     ) {
         let AdmittedCall {
             start,
-            mut receipt,
+            receipt,
             reply,
             admission,
         } = admitted;
@@ -270,11 +265,6 @@ impl AttemptDriver {
             }
             Ok(admission) => admission,
         };
-        if matches!(admission, StartAdmission::Full)
-            && let MacCallReply::StartScheduleRun(envelope) = &mut receipt
-        {
-            envelope.body.admission = StartScheduleRunAdmission::CapacityFull;
-        }
         // The claim is already persisted for Execute; dispatch even if the receipt
         // frame drops so the claimed attempt is never stranded with empty outcomes.
         reply(Ok(receipt));
@@ -288,15 +278,22 @@ impl AttemptDriver {
     ) {
         let key = match notice {
             PersistNotice::Persisted(key) => key,
-            PersistNotice::Unpersisted { key, outcome } => {
-                let queue = self.fallback_outcomes.entry(key.clone()).or_default();
-                if !queue.contains(&outcome) {
-                    queue.push(outcome);
-                }
+            PersistNotice::Unpersisted { key, outcomes } => {
+                self.keep_unsaved(key.clone(), outcomes);
                 key
             }
         };
         self.schedule_delivery_for(key, make_reporter, Vec::new());
+    }
+
+    /// Keeps a run's outcomes that are not on disk yet, in the order they happened.
+    fn keep_unsaved(&mut self, key: ReportKey, outcomes: Vec<ScheduleRunOutcome>) {
+        let queue = self.fallback_outcomes.entry(key).or_default();
+        for outcome in outcomes {
+            if !queue.contains(&outcome) {
+                queue.push(outcome);
+            }
+        }
     }
 
     fn finish_report_task(
@@ -360,10 +357,7 @@ impl AttemptDriver {
             .await
             .is_err()
         {
-            let queue = self.fallback_outcomes.entry(key).or_default();
-            if !queue.contains(&failed) {
-                queue.push(failed);
-            }
+            self.keep_unsaved(key, vec![failed]);
         }
     }
 
@@ -394,21 +388,36 @@ impl AttemptDriver {
         self.persist_stop.send_replace(true);
         while self.persist_tasks.join_next().await.is_some() {}
         while let Ok(notice) = self.persist_events_rx.try_recv() {
-            if let PersistNotice::Unpersisted { key, outcome } = notice {
-                let queue = self.fallback_outcomes.entry(key).or_default();
-                if !queue.contains(&outcome) {
-                    queue.push(outcome);
-                }
+            if let PersistNotice::Unpersisted { key, outcomes } = notice {
+                self.keep_unsaved(key, outcomes);
             }
         }
-        let entries: Vec<(ReportKey, Vec<ScheduleRunOutcome>)> = self
-            .fallback_outcomes
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        let flushed =
-            flush_fallback_entries(self.attempt_store.as_ref(), self.clock.as_ref(), entries).await;
-        self.finish_fallback_flush(flushed);
+        self.save_the_rest_before_stopping().await;
+    }
+
+    async fn save_the_rest_before_stopping(&mut self) {
+        let ends = self.clock.monotonic_now().after(STOP_SAVE_BUDGET);
+        loop {
+            let entries = self.fallback_outcomes.clone().into_iter().collect();
+            let flushed =
+                flush_fallback_entries(self.attempt_store.as_ref(), self.clock.as_ref(), entries)
+                    .await;
+            self.finish_fallback_flush(flushed);
+            let next = self.clock.monotonic_now().after(STOP_SAVE_BACKOFF);
+            if self.fallback_outcomes.is_empty() || next > ends {
+                break;
+            }
+            self.clock.sleep_until(next).await;
+        }
+        for ((run_id, attempt), outcomes) in &self.fallback_outcomes {
+            tracing::error!(
+                run_id = run_id.as_str(),
+                attempt = attempt.get(),
+                outcomes = ?outcomes.iter().map(ScheduleRunOutcome::kind).collect::<Vec<_>>(),
+                "stopping without the outcomes of a scheduled run: the disk did not take them and \
+                 Central could not be told"
+            );
+        }
     }
 
     #[cfg(test)]
@@ -416,8 +425,7 @@ impl AttemptDriver {
         &'a self,
         start: &'a StartScheduleRun,
     ) -> BoxFuture<'a, Result<StartAdmission, ScheduleAttemptStoreError>> {
-        self.attempt_store
-            .admit(start, self.available(), self.clock.utc_now())
+        self.attempt_store.admit(start, self.clock.utc_now())
     }
 
     fn schedule_delivery_for(
@@ -621,7 +629,7 @@ impl AttemptDriver {
             StartAdmission::Replay(outcomes) if !outcomes.is_empty() => {
                 self.schedule_delivery_for(key, make_reporter, outcomes);
             }
-            StartAdmission::Replay(_) | StartAdmission::Full | StartAdmission::StoreBusy => {}
+            StartAdmission::Replay(_) | StartAdmission::StoreBusy => {}
         }
     }
 }

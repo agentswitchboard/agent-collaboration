@@ -161,7 +161,7 @@ async fn failing_first_page_does_not_starve_thirty_third_healthy_report() {
 }
 
 #[tokio::test]
-async fn saturated_report_tasks_immediately_refuse_unclaimed_starts_with_capacity_full() {
+async fn many_reports_on_their_way_refuse_no_start() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join(MACHINE_LOCAL_DATABASE);
     let claimed = scheduled_start(50);
@@ -187,7 +187,7 @@ async fn saturated_report_tasks_immediately_refuse_unclaimed_starts_with_capacit
     let unclaimed = scheduled_start(51);
     assert!(matches!(
         driver.admit(&unclaimed).await.unwrap(),
-        StartAdmission::Full
+        StartAdmission::Execute
     ));
     assert!(matches!(
         driver.admit(&claimed).await.unwrap(),
@@ -205,17 +205,10 @@ impl ScheduleAttemptStorePort for MutexHeldStore {
     fn admit<'call>(
         &'call self,
         start: &'call StartScheduleRun,
-        available: bool,
         now: Timestamp,
     ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
         Box::pin(async move {
             let mut store = self.inner.lock().await;
-            if !available {
-                return Ok(match store.replay(&start.run_id, start.attempt).await? {
-                    Some(outcomes) => StartAdmission::Replay(outcomes),
-                    None => StartAdmission::Full,
-                });
-            }
             Ok(
                 match store
                     .admit_and_claim(&start.run_id, start.attempt, now)
@@ -558,7 +551,7 @@ async fn fallback_completion_never_drops_or_overtakes_held_acceptance() {
     driver.handle_persist_notice(
         PersistNotice::Unpersisted {
             key: key.clone(),
-            outcome: ScheduleRunOutcome::TurnFinished {},
+            outcomes: vec![ScheduleRunOutcome::TurnFinished {}],
         },
         &outage_rep,
     );
@@ -641,7 +634,7 @@ async fn graceful_stop_flushes_queued_fallback_while_acceptance_in_flight() {
         .persist_events_tx
         .send(PersistNotice::Unpersisted {
             key: key.clone(),
-            outcome: ScheduleRunOutcome::TurnFinished {},
+            outcomes: vec![ScheduleRunOutcome::TurnFinished {}],
         })
         .unwrap();
 
@@ -679,10 +672,9 @@ async fn full_fallback_queue_shares_capacity_with_healthy_persisted_reports() {
         fn admit<'call>(
             &'call self,
             start: &'call StartScheduleRun,
-            available: bool,
             now: Timestamp,
         ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
-            self.inner.admit(start, available, now)
+            self.inner.admit(start, now)
         }
         fn record<'call>(
             &'call self,

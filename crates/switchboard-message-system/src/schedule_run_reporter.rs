@@ -21,7 +21,7 @@ use central_link_protocol::{
 use futures_util::future::BoxFuture;
 use router_clock::{ClockInstant, RuntimeClock};
 use switchboard_central_link::mac_call_lane::MacCallHandle;
-use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt, Timestamp};
+use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt};
 use switchboard_machine_core_store::ScheduleOutcomeWrite;
 use tokio::sync::{mpsc, watch};
 
@@ -34,16 +34,12 @@ const PERSIST_BACKOFF: Duration = Duration::from_secs(1);
 
 pub(crate) type ReportKey = (ScheduleRunId, StartAttempt);
 
-pub(crate) struct ObservedOutcome {
-    pub(crate) outcome: ScheduleRunOutcome,
-    pub(crate) utc: Timestamp,
-}
-
 pub(crate) enum PersistNotice {
     Persisted(ReportKey),
+    /// Every outcome of the run that is not on disk, in the order they happened.
     Unpersisted {
         key: ReportKey,
-        outcome: ScheduleRunOutcome,
+        outcomes: Vec<ScheduleRunOutcome>,
     },
 }
 
@@ -113,7 +109,7 @@ pub(crate) async fn observe_attempt(
     executor: &dyn ScheduleRunExecutionPort,
     start: StartScheduleRun,
     clock: &dyn RuntimeClock,
-    pending: mpsc::Sender<ObservedOutcome>,
+    pending: mpsc::Sender<ScheduleRunOutcome>,
     accepted: watch::Sender<Option<ClockInstant>>,
     mut deadline: watch::Receiver<Option<ClockInstant>>,
     timeout: Duration,
@@ -138,7 +134,7 @@ pub(crate) async fn observe_attempt(
 }
 
 struct ObservedReporter<'run> {
-    pending: mpsc::Sender<ObservedOutcome>,
+    pending: mpsc::Sender<ScheduleRunOutcome>,
     clock: &'run dyn RuntimeClock,
     accepted: watch::Sender<Option<ClockInstant>>,
     timeout: Duration,
@@ -160,70 +156,52 @@ impl ScheduleRunReporter for ObservedReporter<'_> {
                 self.accepted.send_replace(Some(now.after(self.timeout)));
             }
             // Enqueue without awaiting SQLite so a slow local write cannot stall turn observation.
-            let _ = self
-                .pending
-                .send(ObservedOutcome {
-                    outcome,
-                    utc: self.clock.utc_now(),
-                })
-                .await;
+            let _ = self.pending.send(outcome).await;
         })
     }
 }
 
+/// Saves a run's outcomes as they come. The ones the disk refuses stay together, in order, and
+/// go with the next: the store takes an end only after its start.
 pub(crate) async fn persist_outcomes(
     store: &dyn ScheduleAttemptStorePort,
     clock: &dyn RuntimeClock,
     start: &StartScheduleRun,
-    mut observed: mpsc::Receiver<ObservedOutcome>,
+    mut observed: mpsc::Receiver<ScheduleRunOutcome>,
     notices: mpsc::UnboundedSender<PersistNotice>,
     mut stop: watch::Receiver<bool>,
 ) {
     let key = (start.run_id.clone(), start.attempt);
-    while let Some(report) = observed.recv().await {
-        let mut recorded = None;
+    let mut unsaved = Vec::new();
+    while let Some(outcome) = observed.recv().await {
+        unsaved.push(outcome);
+        let mut saved_any = false;
         for retry in 0..=PERSIST_RETRIES {
-            match store
-                .record(&start.run_id, start.attempt, &report.outcome, report.utc)
-                .await
-            {
-                Ok(write) => {
-                    recorded = Some(write);
-                    break;
-                }
-                Err(_) if retry < PERSIST_RETRIES && !*stop.borrow() => {
-                    let next = clock.monotonic_now().after(PERSIST_BACKOFF);
-                    tokio::select! {
-                        biased;
-                        () = async { let _ = stop.wait_for(|stopped| *stopped).await; } => {
-                            if let Ok(write) = store
-                                .record(&start.run_id, start.attempt, &report.outcome, report.utc)
-                                .await
-                            {
-                                recorded = Some(write);
-                            }
-                            break;
-                        }
-                        () = clock.sleep_until(next) => {}
-                    }
-                }
-                Err(_) => {
-                    tracing::warn!("could not persist schedule outcome after retries");
-                    break;
-                }
+            let saved = persist_fallback_outcomes(store, clock, &key, &unsaved).await;
+            saved_any |= !saved.is_empty();
+            unsaved.drain(..saved.len());
+            if unsaved.is_empty() || *stop.borrow() {
+                break;
+            }
+            if retry == PERSIST_RETRIES {
+                tracing::warn!("could not persist schedule outcome after retries");
+                break;
+            }
+            let next = clock.monotonic_now().after(PERSIST_BACKOFF);
+            tokio::select! {
+                biased;
+                () = async { let _ = stop.wait_for(|stopped| *stopped).await; } => {}
+                () = clock.sleep_until(next) => {}
             }
         }
-        match recorded {
-            Some(ScheduleOutcomeWrite::Recorded { .. }) => {
-                let _ = notices.send(PersistNotice::Persisted(key.clone()));
-            }
-            Some(ScheduleOutcomeWrite::Duplicate | ScheduleOutcomeWrite::StaleAttempt) => {}
-            None => {
-                let _ = notices.send(PersistNotice::Unpersisted {
-                    key: key.clone(),
-                    outcome: report.outcome,
-                });
-            }
+        if saved_any {
+            let _ = notices.send(PersistNotice::Persisted(key.clone()));
+        }
+        if !unsaved.is_empty() {
+            let _ = notices.send(PersistNotice::Unpersisted {
+                key: key.clone(),
+                outcomes: unsaved.clone(),
+            });
         }
     }
 }
@@ -333,12 +311,18 @@ pub(crate) async fn deliver_for_key(
     };
     let mut settled_fallback = false;
     if can_deliver_fallback {
-        for outcome in remaining_fallback {
+        let mut delivered = 0;
+        for outcome in &remaining_fallback {
             if !reporter.deliver(outcome.clone()).await {
                 break;
             }
-            drained_fallback.push(outcome);
-            settled_fallback = true;
+            delivered += 1;
+        }
+        settled_fallback = delivered > 0;
+        // Central knows the whole run only when it took them all. Until then the earlier ones
+        // stay too, or the disk would refuse the later ones for lack of a start.
+        if delivered == remaining_fallback.len() {
+            drained_fallback.extend(remaining_fallback);
         }
     }
     ReportTaskDone {

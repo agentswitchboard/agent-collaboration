@@ -70,10 +70,9 @@ async fn shutdown_drains_persist_worker_in_retry_backoff() {
         fn admit<'call>(
             &'call self,
             start: &'call StartScheduleRun,
-            available: bool,
             now: Timestamp,
         ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
-            self.inner.admit(start, available, now)
+            self.inner.admit(start, now)
         }
         fn record<'call>(
             &'call self,
@@ -203,10 +202,9 @@ async fn periodic_flush_does_not_block_new_start_intake() {
         fn admit<'call>(
             &'call self,
             start: &'call StartScheduleRun,
-            available: bool,
             now: Timestamp,
         ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
-            self.inner.admit(start, available, now)
+            self.inner.admit(start, now)
         }
         fn record<'call>(
             &'call self,
@@ -529,11 +527,10 @@ async fn graceful_stop_records_start_failed_for_committed_but_undispatched_admis
         fn admit<'call>(
             &'call self,
             start: &'call StartScheduleRun,
-            available: bool,
             now: Timestamp,
         ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
             Box::pin(async move {
-                let res = self.inner.admit(start, available, now).await;
+                let res = self.inner.admit(start, now).await;
                 self.committed.notify_one();
                 self.release_return.notified().await;
                 res
