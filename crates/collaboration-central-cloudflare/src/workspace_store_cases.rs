@@ -84,6 +84,17 @@ pub(super) async fn control(
                 .await,
             )
         }
+        "/test/store-refused" => {
+            let store: Store = request.json().await?;
+            Response::from_json(
+                &crate::cloudflare_transport::call_refused_workspace_store(
+                    &object.env,
+                    store.workspace,
+                    store.call,
+                )
+                .await,
+            )
+        }
         "/test/reset-store" => {
             let workspace: workspace_ids::WorkspaceId = request.json().await?;
             let address = ObjectAddress::WorkspaceStore(workspace);

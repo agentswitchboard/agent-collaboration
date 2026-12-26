@@ -359,6 +359,8 @@ pub struct StartScheduleRunReceipt {
 #[serde(rename_all = "camelCase")]
 pub enum StartScheduleRunAdmission {
     Accepted,
+    // Only Macs up to 0.1.256 answer this, at their ninth run at once. A Mac refuses no run for
+    // the number of runs any more (owner, 24 December: "remove the limits").
     CapacityFull,
 }
 

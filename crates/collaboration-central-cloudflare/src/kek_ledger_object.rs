@@ -286,6 +286,8 @@ pub struct KekLedgerObject {
     unavailable: Cell<bool>,
     #[cfg(feature = "test-support")]
     ledger_unavailable: Cell<bool>,
+    #[cfg(feature = "test-support")]
+    refused_calls: Cell<u32>,
     clock: WorkspaceClock,
     ids: ClockIds<WorkspaceClock>,
 }
@@ -349,6 +351,8 @@ impl DurableObject for KekLedgerObject {
             unavailable: Cell::new(false),
             #[cfg(feature = "test-support")]
             ledger_unavailable: Cell::new(false),
+            #[cfg(feature = "test-support")]
+            refused_calls: Cell::new(0),
             clock,
             ids,
         }
@@ -382,6 +386,10 @@ impl DurableObject for KekLedgerObject {
             return Response::from_json(&true);
         }
         #[cfg(feature = "test-support")]
+        if path == "/test/refused-calls" {
+            return Response::from_json(&self.refused_calls.get());
+        }
+        #[cfg(feature = "test-support")]
         if self.unavailable.get()
             || (self.ledger_unavailable.get()
                 && matches!(
@@ -389,6 +397,8 @@ impl DurableObject for KekLedgerObject {
                     "/write-floor" | "/reserve" | "/raise-write-floor" | "/reservations-committed"
                 ))
         {
+            self.refused_calls
+                .set(self.refused_calls.get().saturating_add(1));
             return Response::error("kek ledger test unavailable", 503);
         }
 
@@ -517,6 +527,7 @@ impl WorkerFleetRegistry {
                     failure: StoreFailure::Unavailable,
                 })?;
         if response.status_code() != 200 {
+            crate::cloudflare_transport::finish_unwanted_response(response).await;
             return Err(KekLedgerError::Store {
                 failure: StoreFailure::Unavailable,
             });

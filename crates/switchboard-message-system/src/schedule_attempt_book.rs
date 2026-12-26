@@ -15,7 +15,6 @@ use switchboard_machine_core_store::{
 };
 use tokio::sync::{Mutex, watch};
 
-pub(crate) const MAX_RUNNING_ATTEMPTS: usize = 8;
 /// Bounds local mutex wait on StartScheduleRun admission using the advisory `reply_budget_ms`
 /// hint (minus `SQLITE_BUSY_MARGIN`) when present, capped at 2 seconds. Because wire backpressure
 /// or network transit can still elapse after Central encodes the frame, this bound is advisory;
@@ -63,7 +62,6 @@ impl ScheduleAttemptStorePort for BoundedAttemptStore {
     fn admit<'call>(
         &'call self,
         start: &'call StartScheduleRun,
-        available: bool,
         now: Timestamp,
     ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
         Box::pin(async move {
@@ -96,12 +94,6 @@ impl ScheduleAttemptStorePort for BoundedAttemptStore {
                     }
                 }
             };
-            if !available {
-                return Ok(match store.replay(&start.run_id, start.attempt).await? {
-                    Some(outcomes) => StartAdmission::Replay(outcomes),
-                    None => StartAdmission::Full,
-                });
-            }
             Ok(
                 match store
                     .admit_and_claim(&start.run_id, start.attempt, now)
@@ -158,10 +150,9 @@ impl ScheduleAttemptStorePort for BoundedAttemptStore {
 pub enum StartAdmission {
     Execute,
     Replay(Vec<ScheduleRunOutcome>),
-    Full,
     /// Could not inspect the owning attempt store before the admission lock budget elapsed.
     /// Replies as a link refusal (`CentralFault`) so Central preserves same-attempt recovery
-    /// rather than treating an unverified claim as a proved non-start (`CapacityFull`).
+    /// rather than treating an unverified claim as a proved non-start.
     StoreBusy,
 }
 
@@ -169,7 +160,6 @@ pub trait ScheduleAttemptStorePort: Send + Sync {
     fn admit<'call>(
         &'call self,
         start: &'call StartScheduleRun,
-        available: bool,
         now: Timestamp,
     ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>>;
 
@@ -208,17 +198,10 @@ impl ScheduleAttemptStorePort for Mutex<ScheduleAttemptStore> {
     fn admit<'call>(
         &'call self,
         start: &'call StartScheduleRun,
-        available: bool,
         now: Timestamp,
     ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
         Box::pin(async move {
             let mut store = self.lock().await;
-            if !available {
-                return Ok(match store.replay(&start.run_id, start.attempt).await? {
-                    Some(outcomes) => StartAdmission::Replay(outcomes),
-                    None => StartAdmission::Full,
-                });
-            }
             Ok(
                 match store
                     .admit_and_claim(&start.run_id, start.attempt, now)

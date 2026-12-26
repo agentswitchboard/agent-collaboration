@@ -111,10 +111,18 @@ pub(super) struct TestFaults {
         tokio::sync::oneshot::Sender<()>,
         tokio::sync::oneshot::Receiver<()>,
     )>,
+    pub(super) after_save: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
     pub(super) claim_faults: VecDeque<ClaimFault>,
     pub(super) save_faults: VecDeque<SaveFault>,
+    pub(super) scan_failures: VecDeque<InboxStoreError>,
     pub(super) marks_started: usize,
     pub(super) running_lines: usize,
+    pub(super) line_exits: usize,
+    pub(super) line_generations: std::collections::BTreeMap<SessionRef, usize>,
+    pub(super) open_save_sessions: std::collections::BTreeSet<SessionRef>,
     pub(super) claim_fail_before_hits: usize,
     pub(super) claim_fail_after_hits: usize,
     pub(super) save_fail_before_hits: usize,
@@ -254,6 +262,8 @@ pub(super) async fn run_session_line(
 
         match apply_save(&ctx, &row.message_id, &settlement).await {
             Ok(HandoffCommit::Committed | HandoffCommit::ChangedSinceRead) => {
+                #[cfg(test)]
+                await_gate(&ctx.faults, |faults| faults.after_save.take()).await;
                 if ctx.stop.borrow().stopped {
                     break;
                 }
@@ -264,6 +274,8 @@ pub(super) async fn run_session_line(
                     retry_settle_before_stop(&ctx, &row.message_id, &settlement, 1).await;
                     break;
                 }
+                #[cfg(test)]
+                await_gate(&ctx.faults, |faults| faults.after_save.take()).await;
                 return LineOutcome {
                     target,
                     unsettled: VecDeque::from([(row.message_id, settlement)]),
