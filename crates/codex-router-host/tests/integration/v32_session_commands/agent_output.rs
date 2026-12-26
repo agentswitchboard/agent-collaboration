@@ -96,6 +96,36 @@ pub(super) fn held_output_agent(
             steps.push(json!({"action":"respond","requestName":"prompt","result":{"stopReason":"end_turn"}}));
         }
     }
+    scripted_launch(steps, signal)
+}
+
+/// The scripted agent behind [`FixtureAgent::AskOpen`]: it takes one prompt, refuses the next
+/// as agy 1.6.4 does while one of its asks is open, then ends its turn on `signal`.
+pub(super) fn ask_open_agent(signal: &Path) -> codex_router_host::ExternalProviderLaunch {
+    scripted_launch(
+        vec![
+            json!({"action": "expect_request", "requestName": "initialize", "method": "initialize", "params": {}}),
+            json!({"action": "respond", "requestName": "initialize", "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {},
+                "agentInfo": {"name": "ask-open-fixture", "version": "1"},
+            }}),
+            json!({"action": "expect_request", "requestName": "new", "method": "session/new", "params": {}}),
+            json!({"action": "respond", "requestName": "new", "result": {"sessionId": "fixture-session"}}),
+            json!({"action": "expect_request", "requestName": "prompt", "method": "session/prompt", "params": {}}),
+            json!({"action": "expect_request", "requestName": "steer", "method": "session/prompt", "params": {}}),
+            json!({"action": "respond_error", "requestName": "steer", "code": -32603, "message":
+                "Can't add this prompt to session fixture-session: the running prompt is waiting \
+                 for a permission or question answer; answer it or send session/cancel, then send \
+                 this prompt again"}),
+            json!({"action": "wait_for_socket_signal", "socketPath": signal}),
+            json!({"action": "respond", "requestName": "prompt", "result": {"stopReason": "end_turn"}}),
+        ],
+        signal,
+    )
+}
+
+fn scripted_launch(steps: Vec<Value>, signal: &Path) -> codex_router_host::ExternalProviderLaunch {
     let mut launch = crate::provider_fixture_launch::launch(
         "scripted-acp-agent.ts",
         vec![Value::Array(steps).to_string()],

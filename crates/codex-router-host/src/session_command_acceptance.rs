@@ -51,6 +51,8 @@ fn unsent_reason(reason: Option<provider_session_machines::session_owner::Revoke
     use provider_session_machines::session_owner::RevokeReason as Reason;
     match reason {
         None => Taken::NotNow(Code::TurnRunning),
+        // Its turn runs on, waiting for the answer to one of its own asks.
+        Some(Reason::ProviderWaitsForAnswer) => Taken::NotNow(Code::TurnRunning),
         Some(Reason::RecordingBehind(_)) => Taken::NotNow(Code::RecordingBehind),
         Some(Reason::NotLoaded | Reason::RestoreDidNotActivate) => {
             Taken::NotNow(Code::HistoryNotRestored)

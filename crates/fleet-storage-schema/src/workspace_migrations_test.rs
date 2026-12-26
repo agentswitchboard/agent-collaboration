@@ -1,6 +1,6 @@
 use super::{central_migrator, kek_ledger_migrator};
 
-/// Production migrations are contiguous through 0041. Only test-support
+/// Production migrations are contiguous through 0042. Only test-support
 /// appends the engine probe after the production catalog.
 #[test]
 fn production_history_matches_the_approved_catalog_and_test_support_appends_the_probe() {
@@ -13,7 +13,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
             .iter()
             .map(|(version, _)| *version)
             .collect::<Vec<_>>(),
-        (1..=41).collect::<Vec<_>>(),
+        (1..=42).collect::<Vec<_>>(),
         "{production:?}"
     );
     assert_eq!(production[0].1, "workspace requests");
@@ -68,6 +68,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
     assert_eq!(production[38].1, "open notice indexes");
     assert_eq!(production[39].1, "message wait reason");
     assert_eq!(production[40].1, "session closed state");
+    assert_eq!(production[41].1, "late schedule run recovery due");
     assert!(
         production
             .iter()
@@ -85,7 +86,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         production
             .iter()
             .cloned()
-            .chain([(42, "engine probe fixture".to_owned())])
+            .chain([(43, "engine probe fixture".to_owned())])
             .collect::<Vec<_>>()
     );
     #[cfg(not(feature = "test-support"))]

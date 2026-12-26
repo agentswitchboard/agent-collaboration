@@ -160,7 +160,10 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         &self,
         attachment: crate::approval_bridge::AcpApprovalCustodyAttachment,
     ) {
-        self.approval_bindings.attach_approval_custody(attachment);
+        self.approval_bindings.attach_approval_custody(
+            attachment,
+            crate::approval_bridge::NoAnswerCarriers::of(self.provider_behavior.as_ref()),
+        );
     }
 
     #[must_use]

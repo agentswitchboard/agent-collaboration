@@ -4,6 +4,8 @@
 pub(crate) mod provider_approval_notice_delivery;
 #[path = "provider_schedule_delivery.rs"]
 mod provider_schedule_delivery;
+#[path = "provider_unanswered_ask_delivery.rs"]
+mod provider_unanswered_ask_delivery;
 #[path = "provider_wake_delivery.rs"]
 mod provider_wake_delivery;
 
@@ -220,16 +222,57 @@ fn taken_notice_outcome<Failure>(
         Ok(InputAcceptance::Steered { .. } | InputAcceptance::ProviderStarted) => {
             NoticeWriteOutcome::Written { taken_at }
         }
+        // Nothing was written, and a later notice can be: the agent wants a new prompt, or
+        // waits for the answer to one of its own asks.
         Ok(InputAcceptance::Unsent {
-            reason: Some(RevokeReason::ProviderSteerNeedsPrompt),
+            reason:
+                Some(RevokeReason::ProviderSteerNeedsPrompt | RevokeReason::ProviderWaitsForAnswer),
         }) => NoticeWriteOutcome::SteerNotInjected,
         Ok(InputAcceptance::Unsent {
             reason: Some(RevokeReason::ProviderSteerRefused),
         }) => NoticeWriteOutcome::SteerRefused,
-        _ => NoticeWriteOutcome::NotKnown(NoticeUncertainty::WriterOutcomeLost),
+        Ok(
+            InputAcceptance::Unsent {
+                reason:
+                    None
+                    | Some(
+                        RevokeReason::EarlierOutcomeUnknown { .. }
+                        | RevokeReason::EarlierSendInFlight { .. }
+                        | RevokeReason::RestoreDidNotActivate
+                        | RevokeReason::NotLoaded
+                        | RevokeReason::QueueCancelled
+                        | RevokeReason::QueueClosed
+                        | RevokeReason::QueueConnectionLost
+                        | RevokeReason::DeliveryEvidenceUnavailable
+                        | RevokeReason::SkillSelectionChanged
+                        | RevokeReason::SettingsUnresolved
+                        | RevokeReason::RunReplaced
+                        | RevokeReason::NamedSteerRunReplaced
+                        | RevokeReason::Cancelled
+                        | RevokeReason::Closed
+                        | RevokeReason::EnqueueExpired
+                        | RevokeReason::RecordingBehind(_)
+                        | RevokeReason::ConnectionLost
+                        | RevokeReason::TurnEnded
+                        | RevokeReason::NamedSteerTurnChanged { .. }
+                        | RevokeReason::NoActiveTurn,
+                    ),
+            }
+            | InputAcceptance::Started
+            | InputAcceptance::Unknown
+            | InputAcceptance::QueuePlanChanged
+            | InputAcceptance::Queued,
+        )
+        | Err(_) => NoticeWriteOutcome::NotKnown(NoticeUncertainty::WriterOutcomeLost),
     }
 }
 
+#[cfg(test)]
+#[path = "ask_open_refusal_test.rs"]
+mod ask_open_refusal_tests;
+#[cfg(test)]
+#[path = "asking_agent_fixture.rs"]
+mod asking_agent_fixture;
 #[cfg(test)]
 #[path = "provider_notice_delivery_test.rs"]
 mod tests;

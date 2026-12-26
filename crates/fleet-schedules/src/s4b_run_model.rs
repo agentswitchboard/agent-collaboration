@@ -3,7 +3,9 @@
 //! One schedule run as the run log keeps it: what was sent, where, when it was due, how many
 //! retries it used, and how it ended. Stored values decode strictly.
 use crate::s4b_schedule_model::{RunTimeoutSeconds, ScheduleRecord, ScheduleRefusal};
-use central_engine_model::{EngineTime, on_five_minute_grid, supported_time};
+use central_engine_model::{
+    EngineTime, next_five_minute_mark, on_five_minute_grid, supported_time,
+};
 use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Variant};
 use workspace_ids::{AutomationId, SessionRef};
@@ -62,7 +64,7 @@ pub enum MissedReason {
     SessionGone,
     /// The schedule's previous run was still running at this firing (one run at a time).
     PreviousRunStillRunning,
-    /// The run was first taken up after its mark plus fifteen minutes, with its Mac connected:
+    /// The run was first taken up after its fifteen minutes of tries, with its Mac connected:
     /// too late for any try (owner, 19 November: "Fifteen minutes in all").
     RetryWindowExpired,
 }
@@ -78,14 +80,14 @@ impl From<StartFailureReason> for MissedReason {
     }
 }
 
-/// Which try at starting a run this is: 0 at its mark, then 1 to 3 at the three five-minute
+/// Which try at starting a run this is: 0 at its first try, then 1 to 3 at the three five-minute
 /// marks after it (owner, 19 November). Also counts the retries a run has used.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 pub struct StartAttempt(u8);
 
 impl StartAttempt {
-    /// The try at the run's own mark.
+    /// The first try, at the run's own mark or when a late run was recorded.
     pub const AT_MARK: Self = Self(0);
     /// The last of the three retries.
     pub const LAST: Self = Self(3);
@@ -102,14 +104,14 @@ impl StartAttempt {
     }
 }
 
-/// The run's mark and its three retries span fifteen minutes; the last retry is at its end.
+/// The first try's mark and the three retries span fifteen minutes; the last retry is at its end.
 pub const RETRY_WINDOW_SECONDS: i64 = 900;
 
-/// The inclusive end of a run's scheduled tries: its mark plus fifteen minutes. No retry is
-/// ever scheduled after it; the last one is at it.
+/// The inclusive end of a run's scheduled tries: its first try's mark plus fifteen minutes. No
+/// retry is ever scheduled after it; the last one is at it.
 #[must_use]
-pub fn retry_window_end(due_at: EngineTime) -> Option<EngineTime> {
-    due_at.checked_add_signed(chrono::Duration::seconds(RETRY_WINDOW_SECONDS))
+pub fn retry_window_end(first_try_mark: EngineTime) -> Option<EngineTime> {
+    first_try_mark.checked_add_signed(chrono::Duration::seconds(RETRY_WINDOW_SECONDS))
 }
 
 /// How late the Engine may take up a try and still count it as the try at its mark: the due
@@ -119,13 +121,12 @@ pub const RETRY_TAKEUP_GRACE: chrono::Duration =
     central_engine_model::DueBatchPolicy::DEFAULT.look_ahead;
 
 /// The latest `now` at which a try may still be sent: the end of the scheduled tries plus the
-/// take-up grace (`due_at + 15m50s`). The Engine reads `now` after its alarm fires and the run
-/// loads, so the third retry at `due_at + 15m` reaches the machine a little after its mark; it is
-/// still that retry. A run first taken up later (10:16 for a 10:00 run, or after downtime) is
-/// missed and never sent.
+/// take-up grace (the first try's mark plus 15m50s). The Engine reads `now` after its alarm fires
+/// and the run loads, so the third retry reaches the machine a little after its mark; it is still
+/// that retry. A try taken up later is missed and never sent.
 #[must_use]
-pub fn retry_takeup_deadline(due_at: EngineTime) -> Option<EngineTime> {
-    retry_window_end(due_at)?.checked_add_signed(RETRY_TAKEUP_GRACE)
+pub fn retry_takeup_deadline(first_try_mark: EngineTime) -> Option<EngineTime> {
+    retry_window_end(first_try_mark)?.checked_add_signed(RETRY_TAKEUP_GRACE)
 }
 
 /// A committed start waits one minute for an outcome before recovering that same try.
@@ -133,19 +134,20 @@ pub const STARTING_RECOVERY_TIMEOUT: chrono::TimeDelta = chrono::TimeDelta::seco
 
 /// Recover inside the take-up window and wake once just past it to record a miss.
 pub(crate) fn starting_recovery_due(run: &ScheduleRunRecord) -> Option<EngineTime> {
-    let closes = retry_takeup_deadline(run.due_at)?
+    let closes = run
+        .takeup_deadline()?
         .checked_add_signed(chrono::TimeDelta::milliseconds(1))?;
     run.updated_at
         .checked_add_signed(STARTING_RECOVERY_TIMEOUT)
         .map(|next| next.min(closes))
 }
 
-/// Which of the three retries the five-minute `mark` is for a run due at `due_at`: its
-/// distance from the run's mark in five-minute steps. `None` when the mark is off the grid, at
-/// or before the run's mark, or later than `due_at + 15 minutes`.
+/// Which of the three retries the five-minute `mark` is for a run whose tries count from
+/// `first_try_mark`: its distance from there in five-minute steps. `None` when the mark is off
+/// the grid, at or before the first try's mark, or more than fifteen minutes after it.
 #[must_use]
-pub fn retry_at_mark(due_at: EngineTime, mark: EngineTime) -> Option<StartAttempt> {
-    let seconds = mark.signed_duration_since(due_at).num_seconds();
+pub fn retry_at_mark(first_try_mark: EngineTime, mark: EngineTime) -> Option<StartAttempt> {
+    let seconds = mark.signed_duration_since(first_try_mark).num_seconds();
     let grid = i64::from(crate::s4b_schedule_model::GRID_SECONDS);
     if !on_five_minute_grid(mark) || seconds <= 0 || seconds > RETRY_WINDOW_SECONDS {
         return None;
@@ -354,6 +356,25 @@ impl ScheduleRunRecord {
         }
     }
 
+    /// The mark the run's tries count from: its own, or for a run Central recorded late the last
+    /// five-minute mark that had passed by then. So a run that catches up after downtime gets the
+    /// fifteen minutes of tries every run gets, and `due_at` stays the mark it was missed at.
+    #[must_use]
+    pub(crate) fn first_try_mark(&self) -> Option<EngineTime> {
+        next_five_minute_mark(self.created_at)
+            .ok()?
+            .checked_sub_signed(chrono::Duration::seconds(i64::from(
+                crate::s4b_schedule_model::GRID_SECONDS,
+            )))
+            .map(|recorded_at_mark| recorded_at_mark.max(self.due_at))
+    }
+
+    /// The latest `now` at which a try of this run may still be sent.
+    #[must_use]
+    pub(crate) fn takeup_deadline(&self) -> Option<EngineTime> {
+        retry_takeup_deadline(self.first_try_mark()?)
+    }
+
     /// The rules every stored run keeps; the run machine never writes a record that breaks one.
     pub(crate) fn check(&self) -> Result<(), ScheduleRefusal> {
         let invalid = |field| Err(ScheduleRefusal::invalid(field));
@@ -381,9 +402,14 @@ impl ScheduleRunRecord {
                 next_retry_at,
                 ..
             } => {
-                // The retry is the one its mark stands for, never after `due_at + 15 minutes`.
+                // The retry is the one its mark stands for, never after the run's fifteen minutes.
+                // Releases up to 0.1.256 counted a late run's retries from `due_at` too.
                 self.retry_count == *retries_used
-                    && retry_at_mark(self.due_at, *next_retry_at) == Some(*retries_used)
+                    && *next_retry_at > self.created_at
+                    && [self.first_try_mark(), Some(self.due_at)]
+                        .into_iter()
+                        .flatten()
+                        .any(|from| retry_at_mark(from, *next_retry_at) == Some(*retries_used))
             }
             ScheduleRunState::Running {
                 started_at,
@@ -410,10 +436,15 @@ impl ScheduleRunRecord {
                         .checked_add_signed(timeout)
                         .is_some_and(|timeout_at| *timed_out_at >= timeout_at)
             }
+            // Releases up to 0.1.256 counted from `due_at`, and started no run recorded after that
+            // deadline.
             ScheduleRunState::StartUnconfirmed { expired_at } => {
                 supported_time(*expired_at)
                     && *expired_at <= self.updated_at
-                    && retry_takeup_deadline(self.due_at).is_some_and(|closes| *expired_at > closes)
+                    && retry_takeup_deadline(self.due_at)
+                        .filter(|closes| self.created_at <= *closes)
+                        .or_else(|| self.takeup_deadline())
+                        .is_some_and(|closes| *expired_at > closes)
             }
             ScheduleRunState::Missed { missed_at, .. } => *missed_at >= self.due_at,
         };

@@ -204,7 +204,7 @@ pub enum MissedReason {
     SessionGone,
     /// The schedule's previous run was still running at this firing (one run at a time).
     PreviousRunStillRunning,
-    /// The run was first taken up after its mark plus fifteen minutes: too late for any try.
+    /// The run was first taken up after its fifteen minutes of tries: too late for any try.
     RetryWindowExpired,
 }
 

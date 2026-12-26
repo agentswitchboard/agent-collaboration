@@ -239,6 +239,7 @@ async fn central_cancel_and_timeout_do_not_stop_turn_while_non_custody_refusal_k
         managed_cancel_calls,
         run,
         turn,
+        ..
     } = setup_connected_client().await;
     let _lease = client
         .owner_approval_bindings()

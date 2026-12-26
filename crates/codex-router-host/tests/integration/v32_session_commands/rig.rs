@@ -67,6 +67,9 @@ pub(super) enum FixtureAgent {
     /// `agy acp` does. Its first prompt's turn runs until `<receipt>.release`. It never echoes
     /// the user message back.
     Antigravity,
+    /// agy while one of its asks is open: it refuses the steer's prompt, and its held turn ends
+    /// on the rig's output signal.
+    AskOpen,
     /// Record the competing prompt and both queued prompts across the output barrier.
     HeldQueue,
     /// [`Self::HeldQueue`] that reads a stop of its held turn before the barrier, and then ends
@@ -117,6 +120,10 @@ impl FixtureAgent {
                     "antigravity-acp-agent.ts",
                     vec!["reactive".to_owned(), receipt],
                 ),
+                Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
+            ),
+            Self::AskOpen => (
+                super::agent_output::ask_open_agent(&output_signal_path(Path::new(&receipt))),
                 Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
             ),
             Self::HeldQueue | Self::FinishesDespiteStop => (

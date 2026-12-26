@@ -137,14 +137,14 @@ impl JsonSchema for SchedulePageLimit {
     }
 }
 
-/// Which try at starting a run this is: 0 at its mark, then 1 to 3 at the three five-minute
+/// Which try at starting a run this is: 0 at its first try, then 1 to 3 at the three five-minute
 /// marks after it (owner, 19 November: "Fifteen minutes in all"). Also counts retries used.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 pub struct StartAttempt(u8);
 
 impl StartAttempt {
-    /// The try at the run's own mark.
+    /// The first try, at the run's own mark or when a late run was recorded.
     pub const AT_MARK: Self = Self(0);
     /// The last of the three retries.
     pub const LAST: Self = Self(3);

@@ -424,7 +424,10 @@ fn endpoint_scoped_attachments_isolate_duplicate_provider_session_ids() {
     };
     use workspace_ids::RequestId;
 
-    use crate::approval_bridge::{AcpApprovalCustodyAttachment, AcpApprovalHarness};
+    use crate::{
+        approval_bridge::{AcpApprovalCustodyAttachment, AcpApprovalHarness},
+        approval_bridge_support::RecordedUnansweredAsks,
+    };
 
     struct NoopCustody;
     impl ApprovalCustodyPort for NoopCustody {
@@ -441,8 +444,8 @@ fn endpoint_scoped_attachments_isolate_duplicate_provider_session_ids() {
     ));
     let root =
         AcpApprovalCustodyAttachment::new(Arc::new(NoopCustody), harness, harness_values, clock);
-    let endpoint_a = root.for_endpoint();
-    let endpoint_b = root.for_endpoint();
+    let endpoint_a = root.for_endpoint(Arc::new(RecordedUnansweredAsks::default()));
+    let endpoint_b = root.for_endpoint(Arc::new(RecordedUnansweredAsks::default()));
 
     let nonce_a: RequestId = "01900000-0000-7000-8000-00000000a001".parse().expect("id");
     let nonce_b: RequestId = "01900000-0000-7000-8000-00000000b001".parse().expect("id");
