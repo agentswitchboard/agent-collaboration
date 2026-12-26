@@ -479,3 +479,76 @@ fn stream(run: SessionGeneration, event: SessionEvent) -> OwnerEvent {
         event,
     }
 }
+
+#[test]
+fn close_from_requires_action_resolves_the_permission_and_question_before_teardown() {
+    use session_event_model::{
+        ApprovalChoice, ApprovalEffect, ApprovalRequest, ApprovalScope, OfferedOption,
+        OfferedOptionId, OfferedOptions, OptionsOrigin,
+    };
+
+    let (mut reader, generation) = ActivityReader::open(1);
+    let approval = PendingInteraction::Approval {
+        approver: Identity::Human {
+            human_id: "owner".to_owned().try_into().unwrap(),
+        },
+        request: Box::new(ApprovalRequest {
+            request_id: "permission".into(),
+            title: "Approve the action".into(),
+            description: None,
+            subject: None,
+            options_origin: OptionsOrigin::AgentOffered,
+            options: OfferedOptions::new(vec![OfferedOption {
+                option_id: OfferedOptionId::new("allow").unwrap(),
+                label: "Allow".into(),
+                choice: ApprovalChoice::new(ApprovalEffect::Allow, ApprovalScope::Once),
+            }])
+            .unwrap(),
+        }),
+    };
+    let pending = vec![approval, question(1, 0)];
+    for interaction in pending.iter().cloned() {
+        reader.step(stream(
+            generation,
+            SessionEvent::InteractionRequested { interaction },
+        ));
+    }
+    reader.assert_views(
+        false,
+        SessionTurn::Idle,
+        SessionState::RequiresAction {
+            pending: PendingInteractions::new(pending).unwrap(),
+        },
+    );
+
+    let run = RunAttempt {
+        generation,
+        attempt: CloseAttempt(fixture_id(2)),
+    };
+    let closing = reader.step(OwnerEvent::Command(SessionOwnerCommand::Close {
+        generation,
+        attempt: run.attempt,
+    }));
+    let resolved: Vec<_> = published_facts(&closing)
+        .filter_map(|fact| match fact {
+            PublicationFact::Stream {
+                run,
+                event: SessionEvent::InteractionResolved { request_id },
+            } if *run == generation => Some(request_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(resolved, ["permission", "question-1-0"]);
+    assert!(reader.pending.is_empty());
+    assert!(closing.contains(&OwnerEffect::Wire(SessionWireRequest::Close(run))));
+
+    let finished = reader.step(OwnerEvent::Wire(SessionWireResult::Close {
+        run,
+        outcome: WireOutcome::Confirmed(()),
+    }));
+    assert!(
+        published_facts(&finished)
+            .any(|fact| { fact == &PublicationFact::Live(SessionPublication::Closed(generation)) })
+    );
+    reader.assert_views(false, SessionTurn::Idle, SessionState::Unloaded);
+}

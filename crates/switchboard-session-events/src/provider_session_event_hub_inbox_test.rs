@@ -463,3 +463,65 @@ async fn projection_refusal_does_not_publish_a_valid_prefix() {
     stop.cancel();
     task.await.expect("inbox stopped");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn saved_close_orders_a_queued_terminal_even_if_its_receipt_was_dropped() {
+    use session_event_model::{StopReason, TurnOutcome};
+
+    let hub = hub();
+    let session = session();
+    let target = serde_json::from_value(serde_json::to_value(&session).unwrap()).unwrap();
+    let incarnation = Uuid::now_v7();
+    let (inbox, stop, worker) = start(&hub, &session, NonZeroUsize::MIN, incarnation);
+    applied(&inbox, rebase(incarnation, 1, SessionState::Running)).await;
+    let mut live = hub.attach_loaded_live(&session).await.unwrap();
+    let ended = SessionEvent::TurnEnded {
+        turn_id: Uuid::now_v7().to_string(),
+        outcome: TurnOutcome::Ended {
+            stop_reason: StopReason::MaxTokens,
+            local_cause: None,
+        },
+    };
+    let closed = SessionEvent::StateChanged {
+        state: SessionState::Closed,
+    };
+
+    // This task does not yield to the inbox worker between enqueue and Close.
+    drop(
+        inbox
+            .try_offer(HubPublication::Commit {
+                stamp: stamp(incarnation, 2),
+                facts: vec![HubPublicationFact::Event(ended.clone())],
+                observed_at_seconds: 0,
+            })
+            .unwrap(),
+    );
+    hub.publish_saved_state(&target, SessionState::Closed)
+        .await
+        .unwrap();
+
+    assert_eq!(live.receiver.try_recv().unwrap().event, ended);
+    assert_eq!(live.receiver.try_recv().unwrap().event, closed);
+    let replay = hub.attach_loaded_live(&session).await.unwrap();
+    assert!(replay.epoch > live.epoch);
+    assert_eq!(
+        replay
+            .snapshot
+            .into_iter()
+            .map(|entry| entry.event)
+            .collect::<Vec<_>>(),
+        [ended, closed]
+    );
+    hub.publish_saved_state(&target, SessionState::Unloaded)
+        .await
+        .unwrap();
+    assert!(
+        hub.attach_loaded_live(&session)
+            .await
+            .unwrap()
+            .snapshot
+            .is_empty()
+    );
+    stop.cancel();
+    worker.await.unwrap();
+}

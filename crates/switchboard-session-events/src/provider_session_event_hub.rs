@@ -358,6 +358,19 @@ impl ProviderSessionEventHub {
         }
         let session = collaboration_protocol::ProviderIdentity::session_to_board(target)
             .map_err(|_| SessionEventHubError::Unavailable)?;
+        if state == SessionState::Closed {
+            let inbox = self
+                .owner_inboxes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&session)
+                .cloned();
+            if let Some(inbox) = inbox {
+                // Neither the directory nor the history may be locked while
+                // the retiring turn is making its final reader offer.
+                inbox.wait_for_settlements().await;
+            }
+        }
         let history = self.prepare_history(session.clone()).await;
         let mut history = history.lock().await;
         if history.saved_inactive() && history.state == state {
@@ -446,11 +459,35 @@ impl ProviderSessionEventHub {
             });
             let (sender, _) = broadcast::channel(self.subscriber_capacity);
             history.sender = sender;
+            // A lagged prompt reattaches in the new epoch. Carry only the
+            // last turn's actual result followed by Closed, never a live
+            // projection, prompt content or a synthesized cancellation.
+            let terminal = if history.state == SessionState::Closed {
+                history
+                    .events
+                    .values()
+                    .rev()
+                    .find_map(|entry| match &entry.event {
+                        SessionEvent::TurnEnded { .. } => Some(entry.event.clone()),
+                        _ => None,
+                    })
+            } else {
+                None
+            };
             history.events.clear();
             history.items.clear();
             history.typed.reset(replay_epoch, true);
             history.next_sequence = 1;
             history.replay_epoch = replay_epoch;
+            if let Some(terminal) = terminal {
+                for event in [terminal, item.event.clone()] {
+                    let sequence = history.next_sequence;
+                    history
+                        .events
+                        .insert(sequence, HubEvent { sequence, event });
+                    history.next_sequence += 1;
+                }
+            }
         }
         Ok(item)
     }
