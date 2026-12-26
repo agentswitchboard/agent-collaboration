@@ -55,6 +55,10 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         &self,
         attachment: &MachineConnectionAttachment,
     ) -> Result<Result<ValidatedMachineConnection, MachineLinkCloseCode>, StoreFailure> {
+        #[cfg(feature = "test-support")]
+        if let Some(failure) = self.take_held_machine_restore_failure() {
+            return Err(failure);
+        }
         Ok(self
             .restore_live_authority_held(attachment)
             .await?
@@ -131,6 +135,16 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         current: &MachineConnectionAttachment,
         token: &str,
     ) -> Renewal {
+        self.renew_for_writer(current, token, &fleet_runtime::ReplyTurns::default())
+            .await
+    }
+
+    pub async fn renew_for_writer(
+        &self,
+        current: &MachineConnectionAttachment,
+        token: &str,
+        reply: &fleet_runtime::ReplyTurns,
+    ) -> Renewal {
         use MachineTokenRenewalRefusal as Refusal;
         if let Err(refused) = self.restore_live_authority(current).await? {
             return Ok(Err(Refusal::CurrentAuthorityEnded(refused.close)));
@@ -152,7 +166,11 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 return Err(StoreFailure::Unavailable);
             }
         };
-        let _turn = self.execution.take_central_turn_for_admission().await;
+        let _turn = self
+            .execution
+            .take_central_turn_for_admission()
+            .await
+            .before_reply(reply);
         #[cfg(feature = "test-support")]
         self.execution
             .pause_points()
@@ -221,17 +239,21 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
 
     #[cfg(feature = "test-support")]
     fn take_machine_restore_failure(&self) -> Option<StoreFailure> {
-        let mut next = self
-            .machine_restore_failure
+        take_restore_failure(&self.machine_restore_failure)
+    }
+
+    /// Fail one held-turn restore after the specified number of successful fixture restores.
+    #[cfg(feature = "test-support")]
+    pub fn fail_held_machine_restore_after(&self, skip: usize, failure: StoreFailure) {
+        *self
+            .held_machine_restore_failure
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match next.as_mut() {
-            Some((remaining, _)) if *remaining > 0 => {
-                *remaining -= 1;
-                None
-            }
-            _ => next.take().map(|(_, failure)| failure),
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((skip, failure));
+    }
+
+    #[cfg(feature = "test-support")]
+    fn take_held_machine_restore_failure(&self) -> Option<StoreFailure> {
+        take_restore_failure(&self.held_machine_restore_failure)
     }
 
     /// Register socket ownership while the live authority check still holds
@@ -271,6 +293,22 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
 }
 
 type Renewal = Result<Result<RenewedMachineConnection, MachineTokenRenewalRefusal>, StoreFailure>;
+
+#[cfg(feature = "test-support")]
+fn take_restore_failure(
+    slot: &std::sync::Mutex<Option<(usize, StoreFailure)>>,
+) -> Option<StoreFailure> {
+    let mut next = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match next.as_mut() {
+        Some((remaining, _)) if *remaining > 0 => {
+            *remaining -= 1;
+            None
+        }
+        _ => next.take().map(|(_, failure)| failure),
+    }
+}
 
 impl<Host: CentralStore, Stores: WorkspaceStores> LiveMachineConnection
     for WorkspaceRuntime<Host, Stores>

@@ -23,6 +23,10 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 mod link_gate;
 #[path = "workspace_link_io.rs"]
 mod link_io;
+#[path = "workspace_link_reader.rs"]
+mod link_reader;
+use futures_util::StreamExt;
+use link_reader::MachineWriter;
 #[path = "workspace_link_ops.rs"]
 mod link_ops;
 #[path = "workspace_link_welcome.rs"]
@@ -104,7 +108,7 @@ async fn serve_link(
     mut socket: WebSocket,
     state: Arc<LinkState>,
     runtime: Arc<Runtime>,
-    mut connection: ValidatedMachineConnection,
+    connection: ValidatedMachineConnection,
     welcome: LinkFrame,
 ) {
     // Keep Welcome queued locally until its safety attempt finishes, so observing it is a barrier.
@@ -116,7 +120,7 @@ async fn serve_link(
             state.host.push_registry.register(&connection)
         })
         .await;
-    let mut registration = match registration {
+    let registration = match registration {
         Ok(Ok(registration)) => registration,
         Ok(Err(cause)) => {
             send_authority_close(&mut socket, state.host.link_clock(), cause).await;
@@ -132,6 +136,40 @@ async fn serve_link(
             return;
         }
     };
+    let (writer, reader) = socket.split();
+    let (tx, rx) = mpsc::channel(link_reader::MAX_DEFERRED_FRAMES);
+    let replies = registration.outbound_calls.reply_inbox();
+    let read = link_reader::read_machine_frames(reader, tx, replies, state.host.link_clock());
+    let read_closed = CancellationToken::new();
+    let reads = link_reader::MachineReads {
+        incoming: rx,
+        closed: read_closed.clone(),
+    };
+    let dispatch = Box::pin(dispatch_machine_frames(
+        writer,
+        reads,
+        &state,
+        runtime,
+        connection,
+        welcome,
+        registration,
+    ));
+    link_reader::drain_on_close(read, dispatch, read_closed).await;
+}
+
+async fn dispatch_machine_frames(
+    mut socket: MachineWriter,
+    reads: link_reader::MachineReads,
+    state: &Arc<LinkState>,
+    runtime: Arc<Runtime>,
+    mut connection: ValidatedMachineConnection,
+    welcome: LinkFrame,
+    mut registration: crate::machine_push_registry::MachinePushRegistration,
+) {
+    let link_reader::MachineReads {
+        mut incoming,
+        closed: read_closed,
+    } = reads;
     let writes = LinkWrites {
         stop: &state.stop,
         replaced: &registration.replaced,
@@ -230,7 +268,6 @@ async fn serve_link(
                 }
                 continue;
             }
-            message = socket.recv() => message,
             ready = registration.receiver.recv() => {
                 let Some(message_id) = ready else { return; };
                 let open = offer_windowed_delivery(&mut socket, &writes, &runtime, &connection, &mut offers, &message_id).await;
@@ -239,13 +276,14 @@ async fn serve_link(
                 if !pending.live(open, message_id, runtime.runtime().clock().now().unix_millis()) { return; }
                 continue;
             }
-            queued = registration.outbound_calls.recv() => {
+            queued = registration.outbound_calls.recv(), if !read_closed.is_cancelled() => {
                 let Some(queued) = queued else { return; };
-                if !offer_mac_call(&mut socket, &writes, &runtime, &connection, &registration.outbound_calls, queued).await {
+                if !offer_mac_call(&mut socket, &writes, &runtime, &connection, &registration.outbound_calls, queued, &read_closed).await {
                     return;
                 }
                 continue;
             }
+            message = incoming.recv() => message,
             () = std::future::ready(()), if pending.has_runnable_work() => {
                 if pending.step_one_page(&mut socket, &writes, &runtime, &connection, &mut offers).await.is_err() {
                     return;
@@ -338,16 +376,11 @@ async fn serve_link(
                     .announce_capabilities(announcement)
                 {
                     Ok(holder_run) => {
-                        if let Some(run) = holder_run
-                            && let Some(recovery) =
-                                runtime.recover_approval_endings(connection.clone(), run)
-                        {
-                            writes.schedule_completion(recovery);
-                        }
-                        if recover_notices
-                            && let Some(recovery) =
-                                runtime.recover_approval_notices(connection.clone())
-                        {
+                        if let Some(recovery) = runtime.recover_approval_round(
+                            connection.clone(),
+                            holder_run,
+                            recover_notices,
+                        ) {
                             writes.schedule_completion(recovery);
                         }
                     }
@@ -393,14 +426,6 @@ async fn serve_link(
                     return;
                 }
             }
-            LinkFrame::Data(DataFrame::MacCallReply {
-                correlation_id,
-                result,
-            }) => {
-                registration
-                    .outbound_calls
-                    .answer(&correlation_id, *result, writes.clock);
-            }
             LinkFrame::Ping => {
                 if !handle_heartbeat(&mut socket, &writes, &runtime, &connection).await {
                     return;
@@ -410,8 +435,9 @@ async fn serve_link(
                 match reply_to_request(&mut socket, &writes, &runtime, &connection, &request, false)
                     .await
                 {
-                    RequestOutcome::Replied => {}
-                    RequestOutcome::AuthorityLapsed(cause) => {
+                    RequestOutcome::Replied(after) => state.host.after_write(&runtime, after),
+                    RequestOutcome::AuthorityLapsed(cause, after) => {
+                        state.host.after_write(&runtime, after);
                         writes.close_authority(&mut socket, cause).await;
                         return;
                     }
@@ -433,8 +459,9 @@ async fn serve_link(
                     )
                     .await
                     {
-                        RequestOutcome::Replied => {}
-                        RequestOutcome::AuthorityLapsed(cause) => {
+                        RequestOutcome::Replied(after) => state.host.after_write(&runtime, after),
+                        RequestOutcome::AuthorityLapsed(cause, after) => {
+                            state.host.after_write(&runtime, after);
                             lapsed = lapsed.or(Some(cause));
                         }
                         RequestOutcome::Stopped => return,
@@ -449,8 +476,14 @@ async fn serve_link(
                 correlation_id,
                 token,
             }) => {
-                let (result, termination) = renew(&runtime, &mut connection, token.expose()).await;
+                let reply_turns = fleet_runtime::ReplyTurns::default();
+                let (result, termination) =
+                    renew(&runtime, &mut connection, token.expose(), &reply_turns).await;
                 registration.update_authority(&connection);
+                let accepted = matches!(
+                    result,
+                    central_link_protocol::TokenRenewalResult::Renewed { .. }
+                );
                 let answer = LinkFrame::Data(DataFrame::MachineTokenRenewal {
                     correlation_id,
                     result,
@@ -466,6 +499,7 @@ async fn serve_link(
                             &mut socket,
                             (!fail_send).then_some(&answer),
                             termination.cause(),
+                            Some(reply_turns),
                         )
                         .await;
                     if let RenewalTermination::EndEnrollment(ended) = termination {
@@ -475,7 +509,7 @@ async fn serve_link(
                             .pause_points()
                             .reached_central(fleet_runtime::PausePoint::BeforeIdleEnrollmentCleanup)
                             .await;
-                        close_ended_enrollment(&state, connection.organization_id(), &ended);
+                        close_ended_enrollment(state, connection.organization_id(), &ended);
                         #[cfg(feature = "test-support")]
                         runtime
                             .runtime()
@@ -487,6 +521,14 @@ async fn serve_link(
                 }
                 if !writes.send(&mut socket, &answer).await {
                     return;
+                }
+                drop(reply_turns);
+                if accepted {
+                    writes.schedule_completion(Box::pin(link_ops::recover_after_renewal(
+                        runtime.clone(),
+                        connection.clone(),
+                        registration.outbound_calls.reply_inbox(),
+                    )));
                 }
             }
             LinkFrame::Data(DataFrame::RequestStatus {
@@ -533,7 +575,8 @@ async fn serve_link(
             }) => {
                 let attachment = connection.attachment();
                 let requests = receipts.receipts();
-                let settled = match runtime.apply_delivery_receipts(&attachment, requests).await {
+                let response = runtime.apply_delivery_receipts(&attachment, requests).await;
+                let settled = match response.answer {
                     Ok(MailReceiptBatchSettlement::Settled(items)) => items,
                     Ok(MailReceiptBatchSettlement::AuthorityLapsed(cause)) => {
                         writes.close_authority(&mut socket, cause).await;
@@ -567,6 +610,7 @@ async fn serve_link(
                 if !writes.send(&mut socket, &reply).await {
                     return;
                 }
+                state.host.after_write(&runtime, response.after_reply);
             }
             // Direction validation also rejects server-only frames here.
             _ => {

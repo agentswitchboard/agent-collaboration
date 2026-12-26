@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "-- Answers owed to this run, then notices owed to this Mac's own active sessions.\n-- Reconnect recovery also covers parents missing from actor_machine_sessions.\n-- The floor allows one day of clock rollback at mint time. A larger jump can\n-- hide a notice here, but it stays owed, listed and recoverable on reconnect.\nWITH excluded AS MATERIALIZED (\n    SELECT value AS delivery_key FROM json_each(?6)\n)\nSELECT EXISTS(\n    SELECT 1\n    FROM approval_lifecycle_requests INDEXED BY approval_requests_owed\n    WHERE organization_id = ?1 AND machine_id = ?2 AND enrollment_id = ?3\n      AND router_run_id = ?4 AND record_state = 'ended' AND delivery_state = 'owed'\n      AND (ended_at IS NULL OR ended_at > ?7)\n      AND ('h' || request_id || router_run_id) NOT IN (SELECT delivery_key FROM excluded)\n) OR EXISTS(\n    SELECT 1\n    FROM actor_machine_sessions AS s INDEXED BY actor_machine_sessions_active_by_enrollment\n    JOIN login_machine_approvals AS e ON e.approval_id = s.current_enrollment_id\n    CROSS JOIN approval_request_destinations AS d INDEXED BY approval_destinations_waiting_parent_session\n    CROSS JOIN approval_lifecycle_requests AS r ON r.approval_row_id = d.approval_row_id\n    WHERE ?5 AND s.current_enrollment_id = ?3 AND s.session_state = 'active' AND s.current_machine_id = ?2\n      AND e.state = 'enrolled' AND e.ended_at IS NULL\n      AND d.organization_id = ?1 AND d.session_id = s.central_session_id\n      AND d.destination_kind = 'parent_session' AND d.approval_destination_id > ?8\n      AND d.first_read_at IS NULL AND r.record_state = 'waiting'\n      AND ('n' || d.request_id || d.session_id) NOT IN (SELECT delivery_key FROM excluded)\n) AS has_debt\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "has_debt",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "61ce33b8adbf8273298bca790a7cb99e94235d0ca8f6d9dd8da9e7fa360f98a7"
+}

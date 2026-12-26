@@ -118,7 +118,7 @@ fn accepted_write_words_report_what_central_has_confirmed() {
         ),
         (
             MessageDeliveryObservation::Checked(MessageStatus::Seen { completed_at: at }),
-            "Seen: the recipient session was told.",
+            "Seen: the recipient session was told or has read it.",
         ),
         (
             MessageDeliveryObservation::Checked(MessageStatus::NotFound {}),

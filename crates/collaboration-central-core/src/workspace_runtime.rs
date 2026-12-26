@@ -3,6 +3,7 @@ pub(crate) mod engine_admin_dispatch;
 pub(crate) mod engine_dispatch;
 mod mcp_dispatch;
 pub(crate) mod mcp_portal_entry;
+mod reply_due_candidate;
 mod s4a_dispatch;
 mod s4b_dispatch;
 
@@ -50,6 +51,10 @@ impl CommittedSessionAdmissionApproval {
 pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
     pub(crate) harness_mac: Option<Arc<dyn crate::harness_transport::HarnessMacTransport>>,
     pub(crate) direct_messages: Arc<dyn fleet_mail::DirectMessageStore>,
+    pub(crate) drain: fleet_engine::DueDrain,
+    pub(crate) yield_pass:
+        fn() -> futures_util::future::BoxFuture<'static, Result<(), StoreFailure>>,
+    pub(crate) publication_retry_owned: bool,
     pub(crate) execution: FleetRuntime<Host, Stores>,
     pub(crate) organization_roster: Option<Arc<dyn fleet_signin::OrganizationRosterRecorder>>,
     pub(crate) stamp_store: Arc<dyn fleet_signin::stamp_store::StampStore>,
@@ -85,6 +90,9 @@ pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
     pub(crate) machine_restore_failure:
         std::sync::Mutex<Option<(usize, central_storage::StoreFailure)>>,
     #[cfg(feature = "test-support")]
+    pub(crate) held_machine_restore_failure:
+        std::sync::Mutex<Option<(usize, central_storage::StoreFailure)>>,
+    #[cfg(feature = "test-support")]
     idle_renewal_send_failure: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-support")]
     pub(crate) receipt_probe: std::sync::Mutex<crate::mail_receipt_outcome::ReceiptClaimProbe>,
@@ -113,6 +121,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         Self {
             direct_messages,
             harness_mac: None,
+            drain: Default::default(),
+            yield_pass: || Box::pin(std::future::ready(Ok(()))),
+            publication_retry_owned: false,
             execution,
             stamp_store,
             organization_roster: None,
@@ -137,6 +148,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             #[cfg(feature = "test-support")]
             machine_restore_failure: Default::default(),
             #[cfg(feature = "test-support")]
+            held_machine_restore_failure: Default::default(),
+            #[cfg(feature = "test-support")]
             idle_renewal_send_failure: Default::default(),
             #[cfg(feature = "test-support")]
             receipt_probe: Default::default(),
@@ -153,6 +166,24 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             #[cfg(feature = "test-support")]
             governance_expiry_hold: Default::default(),
         }
+    }
+
+    pub fn with_alarm_owner(mut self, owner: &fleet_engine::AlarmOwner) -> Self {
+        self.drain = owner.drain();
+        self
+    }
+
+    pub fn with_pass_yield(
+        mut self,
+        yield_pass: fn() -> futures_util::future::BoxFuture<'static, Result<(), StoreFailure>>,
+    ) -> Self {
+        self.yield_pass = yield_pass;
+        self
+    }
+
+    pub fn with_alarm_owner_retry(mut self) -> Self {
+        self.publication_retry_owned = true;
+        self
     }
 
     pub fn runtime(&self) -> &FleetRuntime<Host, Stores> {
@@ -360,24 +391,29 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &self,
         connection: ValidatedMachineConnection,
         request: &LinkRequest,
-    ) -> Result<ReplyPayload, ApplyingRequestFailure> {
+    ) -> fleet_engine::Answer<Result<ReplyPayload, ApplyingRequestFailure>> {
         let caller = match WorkspaceCaller::from_machine_link(
             connection,
             request.caller().clone(),
             request.session_proof().cloned(),
         ) {
             Ok(caller) => caller,
-            Err(reason) => return Ok(ReplyPayload::workspace_refused(request.payload(), reason)),
+            Err(reason) => {
+                return fleet_engine::Answer::plain(Ok(ReplyPayload::workspace_refused(
+                    request.payload(),
+                    reason,
+                )));
+            }
         };
         match request.payload() {
             RequestPayload::Workspace(body) => self
                 .request_with_authority(&caller, body.clone())
                 .await
-                .map(ReplyPayload::Workspace),
+                .map(|answer| answer.map(ReplyPayload::Workspace)),
             RequestPayload::Mail(body) => self
                 .request_central_with_authority(&caller, body.clone())
                 .await
-                .map(ReplyPayload::Mail),
+                .map(|answer| answer.map(ReplyPayload::Mail)),
         }
     }
 

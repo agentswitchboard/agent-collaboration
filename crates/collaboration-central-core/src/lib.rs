@@ -180,7 +180,7 @@ pub use person_approval_application::{
 };
 mod private_machine_revocation;
 pub use organization_admin_contract::*;
-pub use organization_signin_http::organization_signin_router;
+pub use organization_signin_http::{organization_signin_router, take_http_after_reply};
 pub use organization_signin_port::OrganizationSignInPort;
 mod mcp_portal_http;
 pub use mcp_portal_http::{McpPortalPort, mcp_portal_router};
@@ -190,6 +190,7 @@ pub use mcp_portal_http::{McpPortalPort, mcp_portal_router};
 mod signin_wire_export_test;
 
 pub mod central_link_gate;
+mod person_event;
 mod person_link_admission;
 mod person_session_reads;
 pub use central_person_link::{

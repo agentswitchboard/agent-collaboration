@@ -1,6 +1,7 @@
 //! R3/R4 and P5 change 5 on the workerd host (code review C3): a due drain
-//! unit's success clears only the control record it saw at its gate, so a
-//! request-drain failure written after that gate survives.
+//! unit holds its workspace's turn until it has cleared its own control record,
+//! so a write in that workspace commits after the clear, and the failure of the
+//! write's own drain stays.
 use super::super::engine_evidence::{
     assert_fixture_attempt_ids_are_uuid_v7, witness_fixture_attempt_ids,
 };
@@ -12,7 +13,7 @@ use fleet_runtime::{EngineCommitFault, EngineCommitFaultKind};
 const DRAINS: &str = "workspace_drain";
 
 #[tokio::test]
-async fn an_older_drain_success_never_clears_a_newer_request_drain_failure() {
+async fn a_write_that_waits_for_a_due_drains_clear_keeps_its_own_drain_failure() {
     let mut f = Fixture::new().await;
     witness_fixture_attempt_ids(&f).await;
     f.area(9900).await;
@@ -62,7 +63,8 @@ async fn an_older_drain_success_never_clears_a_newer_request_drain_failure() {
     );
 
     // Due drain A drains the fixture workspace and is held after its success,
-    // before it clears the record it observed (none).
+    // before it clears the record it observed (none). It still holds the
+    // workspace's turn.
     let held = runtime.hold_engine("beforeControlClear", DRAINS).await;
     set_now(&f, at);
     f.caller = super::super::support::fresh_auth(&f.host, &f.caller);
@@ -72,8 +74,9 @@ async fn an_older_drain_success_never_clears_a_newer_request_drain_failure() {
     });
     runtime.until_held_engine(held).await;
 
-    // A write in the same workspace commits; its own immediate drain fails and
-    // records the workspace's failure.
+    // A write in the same workspace waits for that turn; the drain is released
+    // once the write is seen waiting. It commits after the drain's clear; its own immediate drain fails
+    // and records the workspace's failure.
     runtime
         .statement_host()
         .inject_engine_commit_fault(EngineCommitFault {
@@ -81,32 +84,46 @@ async fn an_older_drain_success_never_clears_a_newer_request_drain_failure() {
             kind: EngineCommitFaultKind::DatabaseCode(19),
         })
         .await;
-    let write = call(
-        &f.host,
-        &f.caller,
-        Some(f.workspace.clone()),
-        9902,
-        m::WorkspaceOperation::CreateArea {
-            name: name("Late write"),
-            description: "Test description".to_owned().try_into().unwrap(),
-        },
-    )
-    .await;
+    let (write, ()) = tokio::join!(
+        call(
+            &f.host,
+            &f.caller,
+            Some(f.workspace.clone()),
+            9902,
+            m::WorkspaceOperation::CreateArea {
+                name: name("Late write"),
+                description: "Test description".to_owned().try_into().unwrap(),
+            },
+        ),
+        async {
+            let _: bool = runtime
+                .control(
+                    "until-waiting",
+                    &serde_json::json!({"workspace":f.workspace,"count":1}),
+                )
+                .await
+                .unwrap();
+            assert!(
+                whole_record(&runtime, DRAINS, f.workspace.as_str())
+                    .await
+                    .is_empty(),
+                "the write waits for the turn, so its drain has not failed yet"
+            );
+            runtime.release_engine(held).await;
+            batch.await.unwrap().unwrap();
+        }
+    );
     assert!(
         matches!(write.result, m::WorkspaceResult::Done(_)),
         "{write:?}"
     );
-    let newer = whole_record(&runtime, DRAINS, f.workspace.as_str()).await;
-    assert_eq!(newer.len(), 1, "the request drain failure is recorded");
-    assert_eq!(newer[0][3], text("failing"));
-
-    runtime.release_engine(held).await;
-    batch.await.unwrap().unwrap();
+    let record = whole_record(&runtime, DRAINS, f.workspace.as_str()).await;
     assert_eq!(
-        whole_record(&runtime, DRAINS, f.workspace.as_str()).await,
-        newer,
-        "the newer record, its next try and its history survive the older success"
+        record.len(),
+        1,
+        "the write's own drain failure stays after the due drain's clear"
     );
+    assert_eq!(record[0][3], text("failing"));
     assert!(
         matches!(
             rows(
@@ -127,7 +144,7 @@ async fn an_older_drain_success_never_clears_a_newer_request_drain_failure() {
     super::super::engine_v2_support::assert_drain_parity(&f).await;
     assert_fixture_attempt_ids_are_uuid_v7(
         &f,
-        "an_older_drain_success_never_clears_a_newer_request_drain_failure",
+        "a_write_that_waits_for_a_due_drains_clear_keeps_its_own_drain_failure",
         &[],
     )
     .await;

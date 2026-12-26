@@ -51,8 +51,11 @@ enum IncomingRequests {
 }
 enum MachineRequestResult {
     // Boxed: a reply is far larger than the other outcomes.
-    Reply(Box<ReplyPayload>),
-    AuthorityRefused(central_link_protocol::MachineLinkCloseCode),
+    Reply(Box<ReplyPayload>, Option<fleet_engine::AfterReply>),
+    AuthorityRefused(
+        central_link_protocol::MachineLinkCloseCode,
+        Option<fleet_engine::AfterReply>,
+    ),
     Unavailable,
 }
 
@@ -128,6 +131,7 @@ impl CentralObject {
                         return false;
                     }
                 }
+                self.pending_mac_calls.first_frame(physical_tag.clone());
                 self.mail_offers.begin_welcome(physical_tag.clone());
                 self.state
                     .accept_websocket_with_tags(&pair.server, &[tag, &physical_tag]);
@@ -310,9 +314,24 @@ impl CentralObject {
             | IncomingRequests::Status { .. }
             | IncomingRequests::FixtureProbe { .. } => None,
         };
+        let woke = super::workspace_socket_attachment::socket_tag(&self.state, socket)
+            .is_some_and(|tag| self.pending_mac_calls.first_frame(tag));
+        let renewal = matches!(&requests, IncomingRequests::Renewal { .. });
         let result = self
             .dispatch_machine_event(&runtime, socket.clone(), attachment, requests)
             .await;
+        if woke
+            && !renewal
+            && result.is_ok()
+            && socket_open(socket)
+            && let Some(current) = SocketAttachment::read(socket)?
+            && let Ok(MachineLinkRequestAuthority::Admitted(machine)) = runtime
+                .restore_machine_link_request(&current.authority)
+                .await
+        {
+            self.recover_after_renewal(&runtime, socket, machine)
+                .await?;
+        }
         self.flush_ready_mail(&runtime).await;
         let result = match result {
             Ok(()) => self.resume_deferred_mail(&runtime, socket, false).await,
@@ -358,7 +377,7 @@ impl CentralObject {
         let connection = match restored {
             Ok(MachineLinkRequestAuthority::Admitted(connection)) => connection,
             Ok(MachineLinkRequestAuthority::Refused(cause)) => {
-                return Ok(MachineRequestResult::AuthorityRefused(cause));
+                return Ok(MachineRequestResult::AuthorityRefused(cause, None));
             }
             Ok(MachineLinkRequestAuthority::TemporarilyUnavailable) => {
                 return Ok(MachineRequestResult::Unavailable);
@@ -368,11 +387,14 @@ impl CentralObject {
         let result = runtime
             .dispatch_machine_link_request(connection, request)
             .await;
-        match result {
-            Ok(reply) => Ok(MachineRequestResult::Reply(Box::new(reply))),
-            Err(ApplyingRequestFailure::Authority(cause)) => {
-                Ok(MachineRequestResult::AuthorityRefused(cause))
-            }
+        match result.answer {
+            Ok(reply) => Ok(MachineRequestResult::Reply(
+                Box::new(reply),
+                result.after_reply,
+            )),
+            Err(ApplyingRequestFailure::Authority(cause)) => Ok(
+                MachineRequestResult::AuthorityRefused(cause, result.after_reply),
+            ),
             Err(ApplyingRequestFailure::Store(error)) => {
                 Err(worker::Error::RustError(error.to_string()))
             }

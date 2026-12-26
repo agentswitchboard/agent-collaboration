@@ -29,6 +29,34 @@ pub(super) async fn control(
             }
             Response::from_json(&false)
         }
+        "/test/approval-claim-phase" => {
+            use super::super::workspace_socket_attachment::{SocketAttachment, socket_open};
+            let (item, settled): (central_link_protocol::MacCallDeliveryKey, bool) =
+                request.json().await?;
+            for socket in object
+                .state
+                .get_websockets()
+                .into_iter()
+                .filter(socket_open)
+            {
+                if super::super::workspace_person_socket::is_person_socket(&object.state, &socket)?
+                {
+                    continue;
+                }
+                if let Some(mut record) = SocketAttachment::read(&socket)? {
+                    record.mac_calls.reopen_missed();
+                    record.mac_calls.begin(item.clone()).map_err(|skip| {
+                        error(format!("could not persist InFlight claim: {skip:?}"))
+                    })?;
+                    if settled {
+                        let _ = record.mac_calls.reclaim_settled(&item);
+                    }
+                    record.save(&socket)?;
+                    return Response::from_json(&true);
+                }
+            }
+            Response::from_json(&false)
+        }
         "/test/legacy-ticket-feed" | "/test/future-ticket-feed" | "/test/full-ticket-feed" => {
             use super::super::workspace_socket_attachment::{SocketAttachment, socket_open};
             for socket in object
@@ -383,6 +411,7 @@ pub(super) async fn control(
             let result = runtime
                 .apply_delivery_receipts(&authority, &frame)
                 .await
+                .answer
                 .and_then(|settlement| {
                     Ok(match settlement {
                         MailReceiptBatchSettlement::AuthorityLapsed(cause) => {

@@ -9,7 +9,7 @@ use super::{
 use axum::{
     extract::{
         Path, State, WebSocketUpgrade,
-        ws::{WebSocket, close_code, rejection::WebSocketUpgradeRejection},
+        ws::{close_code, rejection::WebSocketUpgradeRejection},
     },
     http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
@@ -126,10 +126,11 @@ pub(super) async fn renew(
     runtime: &Runtime,
     connection: &mut ValidatedMachineConnection,
     token: &str,
+    reply_turns: &fleet_runtime::ReplyTurns,
 ) -> (TokenRenewalResult, Option<RenewalTermination>) {
     let refused = |reason| (TokenRenewalResult::Refused { reason }, None);
     match runtime
-        .renew_machine_connection(connection.attachment_ref(), token)
+        .renew_for_writer(connection.attachment_ref(), token, reply_turns)
         .await
     {
         Ok(Ok(renewed)) => {
@@ -155,6 +156,37 @@ pub(super) async fn renew(
     }
 }
 
+/// Runs beside the link reader after the renewal reply has left the writer.
+pub(super) async fn recover_after_renewal(
+    runtime: Arc<Runtime>,
+    renewed: ValidatedMachineConnection,
+    inbox: crate::machine_call_queue::MacReplyInbox,
+) {
+    let owner = runtime.runtime();
+    if !inbox.renewal_turn().await {
+        return;
+    }
+    let scan = inbox.renewal_scan();
+    let owed = scan
+        .read(
+            owner.statement_host(),
+            renewed.attachment_ref(),
+            owner.clock().now(),
+        )
+        .await;
+    let Ok(owed) = owed else {
+        tracing::warn!("approval renewal read failed");
+        return;
+    };
+    if !owed {
+        return;
+    }
+    let (run, notices) = inbox.reopen_missed();
+    if let Some(recover) = runtime.recover_approval_round(renewed, run, notices) {
+        recover.await;
+    }
+}
+
 pub(super) fn close_ended_enrollment(
     state: &LinkState,
     organization: &OrganizationId,
@@ -168,16 +200,16 @@ pub(super) fn close_ended_enrollment(
 
 /// What became of one request frame on the link.
 pub(super) enum RequestOutcome {
-    Replied,
+    Replied(Option<fleet_engine::AfterReply>),
     /// The connection's authority expired or was revoked: the request was
     /// answered Refused(MachineRevoked) and the link must close.
-    AuthorityLapsed(MachineLinkCloseCode),
+    AuthorityLapsed(MachineLinkCloseCode, Option<fleet_engine::AfterReply>),
     /// The link stopped or failed; it is already closed or closing.
     Stopped,
 }
 
 pub(super) async fn reply_to_request(
-    socket: &mut WebSocket,
+    socket: &mut super::MachineWriter,
     writes: &LinkWrites<'_>,
     runtime: &Runtime,
     connection: &ValidatedMachineConnection,
@@ -197,10 +229,10 @@ pub(super) async fn reply_to_request(
             dispatch_request(runtime, &active, request).await
         }
         Ok(MachineLinkRequestAuthority::Refused(cause)) => {
-            Err(ApplyingRequestFailure::Authority(cause))
+            fleet_engine::Answer::plain(Err(ApplyingRequestFailure::Authority(cause)))
         }
         Ok(MachineLinkRequestAuthority::TemporarilyUnavailable) if in_batch => {
-            Ok(ReplyPayload::central_unavailable(request.payload()))
+            fleet_engine::Answer::plain(Ok(ReplyPayload::central_unavailable(request.payload())))
         }
         Ok(MachineLinkRequestAuthority::TemporarilyUnavailable) | Err(_) => {
             writes
@@ -209,11 +241,11 @@ pub(super) async fn reply_to_request(
             return RequestOutcome::Stopped;
         }
     };
-    let (result, outcome) = match dispatched {
-        Ok(result) => (result, RequestOutcome::Replied),
+    let (result, outcome) = match dispatched.answer {
+        Ok(result) => (result, RequestOutcome::Replied(dispatched.after_reply)),
         Err(ApplyingRequestFailure::Authority(cause)) => (
             ReplyPayload::authority_refused(request.payload(), cause),
-            RequestOutcome::AuthorityLapsed(cause),
+            RequestOutcome::AuthorityLapsed(cause, dispatched.after_reply),
         ),
         Err(ApplyingRequestFailure::Store(_)) => {
             writes
@@ -222,6 +254,12 @@ pub(super) async fn reply_to_request(
             return RequestOutcome::Stopped;
         }
     };
+    #[cfg(feature = "test-support")]
+    runtime
+        .runtime()
+        .pause_points()
+        .reached_central(fleet_runtime::PausePoint::BeforeLinkReplyWrite)
+        .await;
     let sent = writes
         .send(
             socket,
@@ -242,7 +280,7 @@ async fn dispatch_request(
     runtime: &Runtime,
     connection: &ValidatedMachineConnection,
     request: &LinkRequest,
-) -> Result<ReplyPayload, ApplyingRequestFailure> {
+) -> fleet_engine::Answer<Result<ReplyPayload, ApplyingRequestFailure>> {
     runtime
         .dispatch_machine_link_request(connection.clone(), request)
         .await

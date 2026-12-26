@@ -24,6 +24,7 @@ mod workspace_governance;
 
 use replies::{approval_reply, committed_write_reply, organization_read_reply, person_call_reply};
 
+use crate::person_event::PersonEvent;
 use crate::{
     WorkspaceRuntime, organization_authority::SignInVerification,
     organization_authority_cache::StampStanding,
@@ -259,6 +260,29 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &self,
         connection: &PersonSocketAttachment,
         text: &str,
+    ) -> fleet_engine::Answer<Result<PersonLinkReply, StoreFailure>> {
+        let mut completed = PersonEvent::default();
+        let answer = self
+            .apply_person_link_text(connection, text, &mut completed)
+            .await;
+        let after_reply = if completed.committed {
+            self.prepare_after_reply()
+                .await
+                .map(|work| work.with_turns(completed.turns))
+        } else {
+            None
+        };
+        fleet_engine::Answer {
+            answer,
+            after_reply,
+        }
+    }
+
+    async fn apply_person_link_text(
+        &self,
+        connection: &PersonSocketAttachment,
+        text: &str,
+        completed: &mut PersonEvent,
     ) -> Result<PersonLinkReply, StoreFailure> {
         let request = dispatch(connection, text);
         if let PersonFrame::OwnerDecision {
@@ -267,7 +291,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         } = request
         {
             return self
-                .handle_person_owner_decision(connection, correlation, request)
+                .handle_person_owner_decision(completed, connection, correlation, request)
                 .await;
         }
         if let PersonFrame::CreateSession {
@@ -312,14 +336,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         } = request
         {
             return self
-                .handle_mcp_person(connection, correlation, request)
+                .handle_mcp_person(completed, connection, correlation, request)
                 .await;
         }
         // A Board post takes its workspace's turn before the central turn, so
         // every Board call chooses its own turns.
         if let PersonFrame::Board { correlation, call } = request {
             return self
-                .handle_person_board(connection, correlation, call)
+                .handle_person_board(completed, connection, correlation, call)
                 .await;
         }
         // The answer is fixed and reads nothing, so it needs no standing: settling
@@ -340,7 +364,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .await;
         }
         let turn = if frame_turns::person_frame_needs_central_turn(&request) {
-            Some(self.execution.take_central_turn().await)
+            Some(
+                self.execution
+                    .take_central_turn()
+                    .await
+                    .before_reply(&completed.turns),
+            )
         } else {
             None
         };
@@ -407,7 +436,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     )
                     .await;
                 drop(turn);
-                let _ = self.after_event().await;
+                completed.committed = true;
                 // A create whose batch committed before its answer was lost is
                 // not refused: the same operation reads the stored outcome.
                 committed_write_reply::<CreateOrganizationWorkspaceRpc>(
@@ -443,7 +472,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     )
                     .await;
                 drop(turn);
-                let _ = self.after_event().await;
+                completed.committed = true;
                 committed_write_reply::<EngineRepairRpc>(correlation, request.target, answer)?
             }
             PersonFrame::RevokeMachineEnrollment {
@@ -464,7 +493,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     )
                     .await;
                 drop(turn);
-                let _ = self.after_event().await;
+                completed.committed = true;
                 committed_write_reply::<RevokeOrganizationMachineEnrollmentRpc>(
                     correlation,
                     request.target,
@@ -489,7 +518,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     )
                     .await;
                 drop(turn);
-                let _ = self.after_event().await;
+                completed.committed = true;
                 committed_write_reply::<SetMachineWorkspaceAllowanceRpc>(
                     correlation,
                     request.target,
@@ -549,7 +578,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             frame @ (PersonFrame::WorkspaceCollaboration { .. }
             | PersonFrame::WorkspaceBot { .. }) => {
                 return self
-                    .handle_workspace_content(connection, turn, frame, organization, person)
+                    .handle_workspace_content(
+                        completed,
+                        connection,
+                        turn,
+                        frame,
+                        organization,
+                        person,
+                    )
                     .await;
             }
             frame @ (PersonFrame::WorkspaceMembership { .. }
@@ -557,7 +593,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::UpdateOrgWorkspaceSettings { .. }
             | PersonFrame::PersonSessionApproval { .. }) => {
                 return self
-                    .handle_workspace_governance(connection, turn, frame, organization, person)
+                    .handle_workspace_governance(
+                        completed,
+                        connection,
+                        turn,
+                        frame,
+                        organization,
+                        person,
+                    )
                     .await;
             }
             PersonFrame::AuthorizeSessionReattachment {
@@ -578,7 +621,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     )
                     .await;
                 drop(turn);
-                let _ = self.after_event().await;
+                completed.committed = true;
                 committed_write_reply::<AuthorizeSessionReattachmentRpc>(
                     correlation,
                     request.target,
@@ -595,7 +638,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                         PersonApprovalApplication::from_person_link(connection, operation),
                     )
                     .await;
-                let _ = self.after_event().await;
+                completed.committed = true;
                 match result {
                     Ok(answer) => approval_reply(correlation, connection.organization(), answer),
                     // The caller has no definitive answer and can reconcile with the

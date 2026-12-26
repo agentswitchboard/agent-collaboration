@@ -70,6 +70,11 @@ impl<Id: Eq> NoticeBatch<Id> {
         self.ids.retain(|id| !settled.ids.contains(id));
     }
 
+    /// Only name ids for which this submission owns the handover.
+    pub fn retain_ids(&mut self, allow: impl FnMut(&Id) -> bool) {
+        self.ids.retain(allow);
+    }
+
     pub fn ids(&self) -> &[Id] {
         &self.ids
     }
@@ -163,6 +168,12 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
         };
         session.pending.add(id);
         retained
+    }
+
+    pub fn holds(&self, key: &Key, run: Run, id: &Id) -> bool {
+        self.sessions
+            .get(key)
+            .is_some_and(|entry| entry.run == run && entry.pending.ids.contains(id))
     }
 
     /// The whole pending batch for one prompt at `run`'s idle boundary; later notices start a

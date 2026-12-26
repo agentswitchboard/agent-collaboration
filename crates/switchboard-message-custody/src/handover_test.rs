@@ -135,7 +135,7 @@ fn seen(completed_at: Timestamp) -> DirectHandoff {
     }
 }
 
-fn events(active: NoticeAttemptId, stale: NoticeAttemptId) -> [HandoffEvent; 18] {
+fn events(active: NoticeAttemptId, stale: NoticeAttemptId) -> [HandoffEvent; 20] {
     let before = at(CUTOFF - 1);
     let cutoff = at(CUTOFF);
     let after = at(CUTOFF + 1);
@@ -213,6 +213,8 @@ fn events(active: NoticeAttemptId, stale: NoticeAttemptId) -> [HandoffEvent; 18]
         HandoffEvent::ReceiptAnswered {
             result: ReceiptResult::AlreadySettled,
         },
+        HandoffEvent::ReadBySession { now: before },
+        HandoffEvent::ReadBySession { now: after },
     ]
 }
 
@@ -246,20 +248,23 @@ fn the_declared_handover_table_matches_the_reducer() {
 }
 
 #[test]
-fn a_not_known_row_is_settled_never_offered_again_and_never_becomes_seen() {
-    // messages/D11: only a write into the session makes a row Seen. A row
-    // whose write outcome was lost stays readable and settles at central's
-    // deadline as delivered, not seen.
-    let state = Handoff {
-        expires_at: at(CUTOFF),
-        phase: DirectHandoff::NotKnown,
-    };
-    assert!(state.is_terminal());
-    for event in events(attempt(1), attempt(2)) {
-        assert!(
-            DirectHandoffMachine::transition(&state, event).is_err(),
-            "{event:?}"
-        );
+fn a_row_that_gets_no_further_notice_becomes_seen_only_when_its_session_reads_it() {
+    // The session keeps the message for 60 days, so it may read it long after expiry.
+    for phase in [DirectHandoff::NotKnown, DirectHandoff::NotSeen] {
+        let state = Handoff {
+            expires_at: at(CUTOFF),
+            phase,
+        };
+        for event in events(attempt(1), attempt(2)) {
+            let moved = DirectHandoffMachine::transition(&state, event);
+            if let HandoffEvent::ReadBySession { now } = event {
+                let (read, effects) = moved.unwrap();
+                assert_eq!(read.phase, seen(now));
+                assert_eq!(effects, [HandoffEffect::WakeReceiptPump]);
+            } else {
+                assert!(moved.is_err(), "{phase:?} {event:?}");
+            }
+        }
     }
 }
 
@@ -385,6 +390,14 @@ impl NoticeHistory {
                 }
                 self.cannot_offer_again = true;
             }
+            HandoffEvent::ReadBySession { now } => {
+                if self.offered.is_some() || self.refused || self.confirmed_at.is_some() {
+                    return Err(ExpectedFailure::Inapplicable);
+                }
+                self.cannot_offer_again = true;
+                self.confirmed_at = Some(now);
+                return Ok(vec![HandoffEffect::WakeReceiptPump]);
+            }
             HandoffEvent::ReceiptAnswered { result } => {
                 let owes_receipt = self.refused || self.confirmed_at.is_some();
                 if !owes_receipt || self.answered.is_some() {
@@ -397,8 +410,42 @@ impl NoticeHistory {
     }
 }
 
-#[hegel::test(test_cases = 250)]
-fn generated_notice_histories_only_retry_proved_unsent_attempts(case: hegel::TestCase) {
+/// What the generated histories have to reach, so that a new event cannot starve an old one.
+const REACHED: [(&str, &str); 14] = [
+    ("Waiting", "EligibleAtMark"),
+    ("Waiting", "Cutoff"),
+    ("Waiting", "ReadBySession"),
+    ("Writing", "Cutoff"),
+    ("Writing", "WriteFinished"),
+    ("Writing", "RecoverWriting"),
+    ("Writing", "ReadBySession"),
+    ("NotKnown", "ReadBySession"),
+    ("NotSeen", "ReadBySession"),
+    ("Seen", "ReadBySession"),
+    ("Seen", "ReceiptAnswered"),
+    ("NoticeRefused", "ReadBySession"),
+    ("NoticeRefused", "ReceiptAnswered"),
+    ("NotKnown", "EligibleAtMark"),
+];
+
+#[test]
+fn generated_notice_histories_only_retry_proved_unsent_attempts() {
+    let reached = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    hegel::Hegel::new(|case: hegel::TestCase| run_notice_history(&case, &reached))
+        .settings(hegel::Settings::new().test_cases(1_000))
+        .run();
+    let reached = reached.into_inner().unwrap();
+    for pair in REACHED {
+        let count = reached.get(&pair).copied().unwrap_or(0);
+        eprintln!("{pair:?}: {count}");
+        assert!(count >= 5, "{pair:?} was reached {count} times");
+    }
+}
+
+fn run_notice_history(
+    case: &hegel::TestCase,
+    reached: &std::sync::Mutex<std::collections::BTreeMap<(&'static str, &'static str), usize>>,
+) {
     let mut state = Handoff {
         expires_at: at(CUTOFF),
         phase: DirectHandoff::Waiting,
@@ -409,6 +456,11 @@ fn generated_notice_histories_only_retry_proved_unsent_attempts(case: hegel::Tes
     for _ in 0..case.draw(gs::integers::<u8>().min_value(8).max_value(45)) {
         let step = case.draw(gs::sampled_from(events(active, stale).to_vec()));
         let expected = reference.apply(step);
+        let pair = (
+            state.state_tag(),
+            state_machine_core::EventTag::event_tag(&step),
+        );
+        *reached.lock().unwrap().entry(pair).or_default() += 1;
         let actual = DirectHandoffMachine::transition(&state, step)
             .map(|(next, effects)| {
                 state = next;

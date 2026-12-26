@@ -134,6 +134,7 @@ pub(super) fn approval_operations(
 /// it are the real ones, and so is the Host port behind it. Open unless a case closes it.
 pub(in super::super) struct NoticeHold {
     closed: watch::Sender<bool>,
+    release_one: tokio::sync::Notify,
     arrived: watch::Sender<usize>,
     /// Every request the Host port was asked to deliver, in arrival order.
     asked: std::sync::Mutex<Vec<ApprovalRequestId>>,
@@ -145,6 +146,7 @@ impl NoticeHold {
     fn open() -> Arc<Self> {
         Arc::new(Self {
             closed: watch::channel(false).0,
+            release_one: tokio::sync::Notify::new(),
             arrived: watch::channel(0).0,
             asked: std::sync::Mutex::default(),
             answered: std::sync::Mutex::default(),
@@ -176,6 +178,10 @@ impl NoticeHold {
 
     pub(in super::super) fn release(&self) {
         self.closed.send_replace(false);
+    }
+
+    pub(in super::super) fn release_one(&self) {
+        self.release_one.notify_one();
     }
 
     /// How many notices in all have reached the port.
@@ -212,7 +218,11 @@ impl ApprovalNoticeDeliveryPort for HeldNoticePort {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(request_id.clone());
             hold.arrived.send_modify(|arrived| *arrived += 1);
-            let _ = hold.closed.subscribe().wait_for(|closed| !closed).await;
+            let mut closed = hold.closed.subscribe();
+            tokio::select! {
+                _ = closed.wait_for(|closed| !closed) => {}
+                () = hold.release_one.notified() => {}
+            }
             let answered = host.deliver_notice(session, request_id.clone()).await;
             hold.answered
                 .lock()

@@ -172,13 +172,8 @@ impl CentralObject {
         });
         current.save(socket)?;
         drop(turn);
-        if let Some(run) = holder_run
-            && let Some(recovery) = runtime.recover_approval_endings(machine.clone(), run)
+        if let Some(recovery) = runtime.recover_approval_round(machine, holder_run, recover_notices)
         {
-            self.pending_mac_calls
-                .run_socket_completion(&self.state, socket, recovery);
-        }
-        if recover_notices && let Some(recovery) = runtime.recover_approval_notices(machine) {
             self.pending_mac_calls
                 .run_socket_completion(&self.state, socket, recovery);
         }
@@ -211,7 +206,8 @@ impl CentralObject {
             let Some(current) = SocketAttachment::read(socket)? else {
                 return self.close_machine_link(socket, 1008, Some("connection identity missing"));
             };
-            let recover_after_registration = current.registered_run.is_none()
+            let recover_after_registration = (current.registered_run.is_none()
+                || current.mac_calls.has_missed_ending())
                 && current
                     .mac_calls
                     .handles(central_link_protocol::MacCallKind::DeliverEnding);
@@ -352,6 +348,13 @@ impl CentralObject {
         correlation_id: CorrelationId,
         result: LinkReply,
     ) -> worker::Result<()> {
+        let waiting = self.pending_mac_calls.take_reply(
+            &self.state,
+            socket,
+            &correlation_id,
+            &result,
+            self.clock.now(),
+        );
         let _turn = runtime.runtime().take_central_turn_for_admission().await;
         let Some(current) = SocketAttachment::read(socket)? else {
             return self.close_machine_link(socket, 1008, Some("connection identity missing"));
@@ -361,13 +364,11 @@ impl CentralObject {
             .await
         {
             Ok(Ok(_)) => {
-                self.pending_mac_calls.answer(
-                    &self.state,
-                    socket,
-                    &correlation_id,
-                    result,
-                    self.clock.now(),
-                );
+                if let Some(waiting) = waiting
+                    && is_current_socket(&self.state, socket, current.authority.machine_id())
+                {
+                    let _ = waiting.send(result);
+                }
                 Ok(())
             }
             Ok(Err(cause)) => self.close_machine_authority(socket, cause),
@@ -441,13 +442,7 @@ impl CentralObject {
             Either::Left(_) => return Err(CallFailure::NeverReached),
             Either::Right((written, _)) => written?,
         };
-        let WrittenMacCall { pending, answer } = written;
-        let answer = match select(answer, pin!(self.clock.wait_until(deadline))).await {
-            Either::Left((answer, _)) => answer.map_err(|_| CallFailure::AnswerLost),
-            Either::Right(_) => Err(CallFailure::AnswerLost),
-        };
-        drop(pending);
-        answer
+        written.wait_for_authorized_reply(&self.clock).await
     }
 
     async fn write_mac_call(
@@ -496,6 +491,21 @@ impl CentralObject {
     }
 }
 
+pub(super) fn attachment_permits(
+    attachment: &SocketAttachment,
+    address: &MacCallAddress,
+    organization: &OrganizationId,
+) -> bool {
+    let authority = &attachment.authority;
+    authority.organization_id() == organization
+        && address.permits(
+            authority.organization_id(),
+            authority.machine_id(),
+            authority.enrollment_id(),
+            attachment.registered_run.as_ref(),
+        )
+}
+
 pub(super) fn matching_attachment(
     socket: &WebSocket,
     address: &MacCallAddress,
@@ -503,16 +513,7 @@ pub(super) fn matching_attachment(
 ) -> Result<SocketAttachment, CallFailure> {
     SocketAttachment::read(socket)
         .map_err(|_| CallFailure::NeverReached)?
-        .filter(|attachment| {
-            let authority = &attachment.authority;
-            authority.organization_id() == organization
-                && address.permits(
-                    authority.organization_id(),
-                    authority.machine_id(),
-                    authority.enrollment_id(),
-                    attachment.registered_run.as_ref(),
-                )
-        })
+        .filter(|attachment| attachment_permits(attachment, address, organization))
         .ok_or(CallFailure::NeverReached)
 }
 
@@ -537,6 +538,7 @@ fn bind_registered_run(
         .as_ref()
         .is_none_or(|previous| previous == &run);
     if same_run {
+        current.mac_calls.reopen_missed_endings();
         current.registered_run = Some(run);
         current.save(socket)?;
     }

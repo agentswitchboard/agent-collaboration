@@ -21,6 +21,7 @@ struct ConnectionCallState {
     pending: TypedCallCorrelations<ReplyWaiter>,
     bound_run: Option<RouterRunId>,
     delivery: SocketMacCallState,
+    rounds: Arc<central_link_call_composition::SocketApprovalRounds>,
 }
 
 struct ConnectionCalls {
@@ -87,9 +88,20 @@ struct ReplyWaiter {
     answer: oneshot::Sender<MacAnswer>,
 }
 
+pub(crate) enum ApprovalWriteStart {
+    Started(ClockInstant),
+    Settled,
+}
+
+pub(crate) enum PendingApprovalOutcome {
+    Settled,
+    Replied(MacAnswer),
+}
+
 pub(crate) struct QueuedMacCall {
     correlation: FreshCorrelationId,
     waiter: ReplyWaiter,
+    write_started: Option<oneshot::Sender<ApprovalWriteStart>>,
     request: Box<MacCall>,
     item: Option<MacCallDeliveryKey>,
     write: Arc<AttemptWrite>,
@@ -98,6 +110,26 @@ pub(crate) struct QueuedMacCall {
 impl QueuedMacCall {
     pub(crate) fn deadline(&self) -> ClockInstant {
         self.waiter.deadline
+    }
+
+    pub(crate) fn waits_for_write(&self) -> bool {
+        self.write_started.is_some()
+    }
+
+    pub(crate) fn start_reply_budget(&mut self, clock: &dyn RuntimeClock) -> ClockInstant {
+        if let Some(started) = self.write_started.take() {
+            self.waiter.deadline = clock
+                .monotonic_now()
+                .after(collaboration_central_core::TYPED_LINK_CALL_TIMEOUT);
+            let _ = started.send(ApprovalWriteStart::Started(self.waiter.deadline));
+        }
+        self.deadline()
+    }
+
+    pub(crate) fn mark_settled(&mut self) {
+        if let Some(started) = self.write_started.take() {
+            let _ = started.send(ApprovalWriteStart::Settled);
+        }
     }
 
     pub(crate) fn prewrite_cancellation(&self) -> CancellationToken {
@@ -226,12 +258,35 @@ impl MacCallSender {
             )
     }
 
-    pub(crate) fn claim_approval_item(&self, item: MacCallDeliveryKey) -> Result<(), MacCallSkip> {
-        self.calls.state().delivery.begin(item)
+    pub(crate) fn approval_rounds(
+        &self,
+        first_key: Option<&MacCallDeliveryKey>,
+    ) -> Option<Arc<central_link_call_composition::SocketApprovalRounds>> {
+        let state = self.calls.state();
+        if first_key.is_some_and(|key| state.delivery.remembers(key)) {
+            return None;
+        }
+        Some(state.rounds.clone())
+    }
+
+    pub(crate) fn claim_approval_item(
+        &self,
+        item: MacCallDeliveryKey,
+        attempt: central_link_call_composition::ApprovalTry,
+    ) -> Result<(), MacCallSkip> {
+        attempt.claim(&mut self.calls.state().delivery, item)
     }
 
     pub(crate) fn finish_approval_item(&self, item: &MacCallDeliveryKey) -> bool {
         self.calls.state().delivery.finish(item)
+    }
+
+    pub(crate) fn complete_approval_item(&self, item: &MacCallDeliveryKey) -> bool {
+        self.calls.state().delivery.finish_done(item)
+    }
+
+    pub(crate) fn settle_approval_item(&self, item: &MacCallDeliveryKey) -> bool {
+        self.calls.state().delivery.finish_settled(item)
     }
 
     pub(crate) fn reclaim_settled_item(&self, item: &MacCallDeliveryKey) -> bool {
@@ -300,7 +355,12 @@ impl MacCallSender {
         address: MacCallAddress,
         item: Option<MacCallDeliveryKey>,
     ) -> Result<PendingMacCall, CallFailure> {
-        // The same budget covers calls waiting to get on the wire and awaiting a reply.
+        let (write_started, wait_for_write) = if item.is_some() {
+            let (start, wait) = oneshot::channel();
+            (Some(start), Some(wait))
+        } else {
+            (None, None)
+        };
         let slot = self
             .calls
             .capacity
@@ -312,6 +372,7 @@ impl MacCallSender {
         let wire_id = correlation.wire_id().clone();
         self.queue
             .try_send(QueuedMacCall {
+                write_started,
                 correlation,
                 waiter: ReplyWaiter {
                     address,
@@ -329,6 +390,7 @@ impl MacCallSender {
             answer: receiver,
             deadline,
             write,
+            wait_for_write,
             _slot: slot,
         })
     }
@@ -361,13 +423,17 @@ impl MacCallReceiver {
 
     pub(crate) fn should_recover_after_registration(&self) -> bool {
         let state = self.calls.state();
-        state.bound_run.is_none() && state.delivery.handles(MacCallKind::DeliverEnding)
+        (state.bound_run.is_none() || state.delivery.has_missed_ending())
+            && state.delivery.handles(MacCallKind::DeliverEnding)
     }
 
     /// Bind a successful registration on this physical socket.
     pub(crate) fn bind_run(&self, run: RouterRunId) {
         let mut state = self.calls.state();
-        if !self.calls.ended.is_cancelled() && state.bound_run.is_none() {
+        if !self.calls.ended.is_cancelled()
+            && state.bound_run.as_ref().is_none_or(|bound| bound == &run)
+        {
+            state.delivery.reopen_missed_endings();
             state.bound_run = Some(run);
         }
     }
@@ -404,6 +470,45 @@ impl MacCallReceiver {
         Some(poll_write())
     }
 
+    pub(crate) fn reply_inbox(&self) -> MacReplyInbox {
+        MacReplyInbox {
+            calls: self.calls.clone(),
+        }
+    }
+}
+
+pub(crate) struct MacReplyInbox {
+    calls: Arc<ConnectionCalls>,
+}
+
+impl MacReplyInbox {
+    pub(crate) async fn renewal_turn(&self) -> bool {
+        let rounds = self.calls.state().rounds.clone();
+        let (wake, ready) = oneshot::channel();
+        !rounds.defer_renewal(move || {
+            let _ = wake.send(());
+        }) || ready.await.is_ok()
+    }
+    pub(crate) fn renewal_scan(
+        &self,
+    ) -> central_link_call_composition::approval_renewal::ApprovalRenewal {
+        let state = self.calls.state();
+        central_link_call_composition::approval_renewal::ApprovalRenewal::for_socket(
+            &state.delivery,
+            state.bound_run.clone(),
+        )
+    }
+
+    pub(crate) fn reopen_missed(&self) -> (Option<RouterRunId>, bool) {
+        let mut state = self.calls.state();
+        state.delivery.reopen_missed();
+        let run = state
+            .bound_run
+            .clone()
+            .filter(|_| state.delivery.handles(MacCallKind::DeliverEnding));
+        (run, state.delivery.handles(MacCallKind::ApprovalNotice))
+    }
+
     pub(crate) fn answer(
         &self,
         correlation: &CorrelationId,
@@ -431,11 +536,45 @@ pub(crate) struct PendingMacCall {
     answer: oneshot::Receiver<MacAnswer>,
     deadline: ClockInstant,
     write: Arc<AttemptWrite>,
+    wait_for_write: Option<oneshot::Receiver<ApprovalWriteStart>>,
     _slot: OwnedSemaphorePermit,
 }
 
 impl PendingMacCall {
     pub(crate) async fn wait(mut self, clock: &dyn RuntimeClock) -> Result<MacAnswer, CallFailure> {
+        if let Some(started) = self.wait_for_write.take() {
+            match tokio::select! {
+                biased;
+                () = self.calls.ended.cancelled() => return Err(self.write.prevent_or_classify()),
+                event = started => event.map_err(|_| self.write.prevent_or_classify())?,
+            } {
+                ApprovalWriteStart::Started(due) => self.deadline = due,
+                ApprovalWriteStart::Settled => return Err(CallFailure::NeverReached),
+            }
+        }
+        self.wait_reply(clock).await
+    }
+
+    pub(crate) async fn wait_approval(
+        mut self,
+        clock: &dyn RuntimeClock,
+    ) -> Result<PendingApprovalOutcome, CallFailure> {
+        if let Some(started) = self.wait_for_write.take() {
+            match tokio::select! {
+                biased;
+                () = self.calls.ended.cancelled() => return Err(self.write.prevent_or_classify()),
+                event = started => event.map_err(|_| self.write.prevent_or_classify())?,
+            } {
+                ApprovalWriteStart::Started(due) => self.deadline = due,
+                ApprovalWriteStart::Settled => return Ok(PendingApprovalOutcome::Settled),
+            }
+        }
+        self.wait_reply(clock)
+            .await
+            .map(PendingApprovalOutcome::Replied)
+    }
+
+    async fn wait_reply(mut self, clock: &dyn RuntimeClock) -> Result<MacAnswer, CallFailure> {
         let answer = tokio::select! {
             biased;
             answer = &mut self.answer => answer.ok(),

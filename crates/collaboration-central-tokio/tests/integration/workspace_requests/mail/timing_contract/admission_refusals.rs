@@ -9,6 +9,18 @@ pub(super) async fn exercise_refusals(f: &Fixture, target: &workspace_ids::Sessi
         ),
         args: vec![],
     };
+    // Work after an earlier reply may still set the alarm.
+    runtime.runtime().until_reply_drains_settle().await;
+    // So may the alarm of the mark the clock was just moved to: it has to start and to end.
+    while runtime
+        .runtime()
+        .statement_host()
+        .alarm()
+        .is_some_and(|at| at.unix_millis() <= now(f).timestamp_millis())
+    {
+        tokio::task::yield_now().await;
+    }
+    drop(f.clock.hold_move().await);
     let before = runtime
         .runtime()
         .statement_host()

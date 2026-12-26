@@ -277,7 +277,11 @@ pub trait CentralLinkDispatcher: Send + Sync {
         statements: Vec<central_storage::GuardedStatement>,
     ) -> Pin<Box<dyn Future<Output = Result<CommittedEnrollmentEnd, StoreFailure>> + Send + '_>>;
 
-    fn recover_approval_notices(&self, machine: ValidatedMachineConnection) -> LinkCallCompletion;
+    fn recover_approval_notices(
+        &self,
+        machine: ValidatedMachineConnection,
+        run: Option<workspace_ids::RouterRunId>,
+    ) -> LinkCallCompletion;
 
     fn approval_ending_is_owed<'call>(
         &'call self,
@@ -300,6 +304,7 @@ pub trait CentralLinkDispatcher: Send + Sync {
         &self,
         organization: fleet_identity_protocol::OrganizationId,
         deadline: central_engine_model::DueRow,
+        pass: &fleet_engine::RunningPass,
     ) -> Pin<
         Box<
             dyn Future<Output = Result<AppliedApprovalDeadline, fleet_engine::CheckedDueFailure>>

@@ -31,7 +31,8 @@ fn read_reply(reply: ReplyKind) {
                 | ReplyableStopCause::AskReplaced => {}
             },
             LocalApprovalRefusal::RaiseRefused(reason) => match reason {
-                TerminalRaiseRefusal::AlreadyStopped
+                TerminalRaiseRefusal::InvalidCall
+                | TerminalRaiseRefusal::AlreadyStopped
                 | TerminalRaiseRefusal::AlreadyEnded(_)
                 | TerminalRaiseRefusal::SessionEnded
                 | TerminalRaiseRefusal::ContentsDiffer

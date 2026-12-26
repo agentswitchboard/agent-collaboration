@@ -274,15 +274,16 @@ where
     fn recover_approval_notices(
         &self,
         machine: ValidatedMachineConnection,
+        run: Option<workspace_ids::RouterRunId>,
     ) -> collaboration_central_core::LinkCallCompletion {
-        self.approval_delivery()
-            .recover_notices_after_announcement(machine)
+        self.approval_delivery().recover_round(machine, run, true)
     }
 
     fn apply_approval_deadline(
         &self,
         organization: OrganizationId,
         deadline: central_engine_model::DueRow,
+        pass: &fleet_engine::RunningPass,
     ) -> Pin<
         Box<
             dyn Future<
@@ -295,7 +296,7 @@ where
         >,
     > {
         self.approval_delivery()
-            .apply_deadline(organization, deadline)
+            .apply_deadline(organization, deadline, pass)
     }
 
     fn authorize_session_reattachment<'call>(

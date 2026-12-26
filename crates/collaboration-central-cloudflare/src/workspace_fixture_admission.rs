@@ -25,7 +25,14 @@ pub(super) async fn dispatch(
                 Ok(Ok(connection)) => {
                     match collaboration_central_core::WorkspaceCaller::new(connection, input.caller)
                     {
-                        Ok(caller) => runtime.request(&caller, input.request).await,
+                        Ok(caller) => {
+                            let reply = runtime.request_answer(&caller, input.request).await;
+                            return object.write_http_reply(
+                                Response::from_json(&reply.answer)?,
+                                runtime,
+                                reply.after_reply,
+                            );
+                        }
                         Err(reason) => Ok(workspace_model::WorkspaceReply {
                             result: workspace_model::WorkspaceResult::Refused(reason),
                             actors: vec![],
@@ -50,7 +57,15 @@ pub(super) async fn dispatch(
                 Ok(Ok(connection)) => {
                     match collaboration_central_core::WorkspaceCaller::new(connection, input.caller)
                     {
-                        Ok(caller) => runtime.request_central(&caller, input.request).await,
+                        Ok(caller) => {
+                            let reply =
+                                runtime.request_central_answer(&caller, input.request).await;
+                            return object.write_http_reply(
+                                Response::from_json(&reply.answer)?,
+                                runtime,
+                                reply.after_reply,
+                            );
+                        }
                         Err(_) => Ok(CentralMailResult::Refused(CentralMailRefusal::Workspace(
                             workspace_model::RefusalReason::MachineRevoked,
                         ))),

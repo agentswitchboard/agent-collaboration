@@ -1,6 +1,7 @@
 //! Foreground lifecycle control for one shared Codex app-server.
 
 mod app_server_endpoint_guard;
+mod approval_notice_book;
 #[cfg(any(test, feature = "test-support"))]
 use switchboard_harness_controller::binding_dispatch_permit;
 #[cfg(any(test, feature = "test-support"))]

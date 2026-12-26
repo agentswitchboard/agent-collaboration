@@ -394,3 +394,105 @@ async fn a_rejected_physical_alarm_rolls_back_the_guarded_request_and_allows_exa
     assert_eq!(alarm_ms(&runtime).await, previous_alarm);
     fixture.host.close().await;
 }
+
+#[tokio::test]
+async fn rejected_set_alarm_rolls_back_the_wake_due_entry_and_request_receipt() {
+    use workspace_model::central_mail::{
+        CentralMailAnswer, CentralMailOperation, CentralMailRequest, CentralMailResult,
+    };
+
+    let fixture = Fixture::new_capturing_logs().await;
+    let runtime = runtime(&fixture).await;
+    let due = at(now(&fixture), 5, 0, 0);
+    let request = || CentralMailRequest {
+        request_id: id(30282),
+        operation: CentralMailOperation::SetWake {
+            target: session(&fixture.caller),
+            due_at: due,
+            text: "alarm rollback".to_owned().try_into().unwrap(),
+        },
+    };
+    let wakes = "SELECT COUNT(*) FROM automation_wakes";
+    let entries = "SELECT COUNT(*) FROM engine_due_entries WHERE work_kind='wake_timer' AND entry_role='item'";
+    assert_eq!(alarm_ms(&runtime).await, None);
+    assert!(
+        runtime
+            .control::<bool>("zero-next-write-alarm", &())
+            .await
+            .unwrap()
+    );
+    let before = fixture.host.captured_logs().len();
+
+    let failed = fixture
+        .host
+        .request_central(&fixture.caller, request())
+        .await;
+
+    assert_eq!(failed, Ok(CentralMailResult::CentralUnavailable));
+    fixture
+        .host
+        .until_log_after(
+            before,
+            "setAlarm() cannot be called with an alarm time <= 0",
+        )
+        .await;
+    assert_eq!(alarm_ms(&runtime).await, None);
+    assert_eq!(count(&runtime, wakes, vec![]).await, 0);
+    assert_eq!(count(&runtime, entries, vec![]).await, 0);
+    assert_eq!(receipts(&runtime, 30282).await, 0);
+
+    let retry = fixture
+        .host
+        .request_central(&fixture.caller, request())
+        .await;
+    assert!(matches!(
+        retry,
+        Ok(CentralMailResult::Done(CentralMailAnswer::WakeSet { due_at, .. })) if due_at == due
+    ));
+    assert_eq!(count(&runtime, wakes, vec![]).await, 1);
+    assert_eq!(count(&runtime, entries, vec![]).await, 1);
+    assert_eq!(receipts(&runtime, 30282).await, 1);
+    assert_eq!(alarm_ms(&runtime).await, ms(due));
+    fixture.host.close().await;
+}
+
+#[tokio::test]
+async fn a_later_alarm_cannot_cover_an_earlier_due_entry_before_a_dropped_reply() {
+    let fixture = Fixture::new().await;
+    let runtime = runtime(&fixture).await;
+    let start = now(&fixture);
+    let early = at(start, 0, 40, 0);
+    let late = at(start, 20, 0, 0);
+    let later = probe_id(30510);
+    let earlier = probe_id(30511);
+    seed_probe(&runtime, later, later, Some(late), "later").await;
+    runtime.after_event().await.unwrap();
+    assert_eq!(alarm_ms(&runtime).await, ms(late));
+    seed_probe(&runtime, earlier, earlier, Some(early), "earlier").await;
+    assert!(
+        runtime
+            .control::<bool>("drop-reply-due-work", &())
+            .await
+            .unwrap()
+    );
+    let _: serde_json::Value = runtime
+        .control(
+            "engine-admin-control",
+            &collaboration_central_core::EngineAdminControl::Health {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(alarm_ms(&runtime).await, ms(early));
+    assert_eq!(
+        probe_facts(&runtime, earlier, earlier).await,
+        vec![text("waiting"), integer(0), integer(0)]
+    );
+    set_now(&fixture, early);
+    assert!(runtime.dispatch_due_alarm().await.unwrap().is_some());
+    assert_eq!(
+        probe_facts(&runtime, earlier, earlier).await,
+        vec![text("fired"), integer(1), integer(0)]
+    );
+    assert_eq!(alarm_ms(&runtime).await, ms(late));
+    fixture.host.close().await;
+}

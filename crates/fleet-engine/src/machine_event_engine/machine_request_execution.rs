@@ -38,7 +38,9 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
         request: RequestId,
         key: InstanceKey,
         event: SubjectMachine::Event,
-    ) -> Result<EngineRequestOutcome<SubjectMachine::State, SubjectMachine::Error>, StoreFailure>
+    ) -> crate::Answer<
+        Result<EngineRequestOutcome<SubjectMachine::State, SubjectMachine::Error>, StoreFailure>,
+    >
     where
         SubjectMachine: Machine,
         SubjectMachine::State: Send + Sync + Serialize + DeserializeOwned,
@@ -52,8 +54,10 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
                 adapter, caller, request, key, event,
             )
             .await;
-        let _ = self.complete_event_with_observation().await;
-        answer
+        crate::Answer {
+            answer,
+            after_reply: self.prepare_reply().await,
+        }
     }
 
     async fn execute_engine_request<SubjectMachine, SubjectStore>(

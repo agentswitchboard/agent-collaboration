@@ -31,6 +31,30 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         &self,
         organization: &OrganizationId,
         body: &[u8],
+    ) -> fleet_engine::Answer<McpPortalEntryAnswer> {
+        let mut completed = false;
+        let turns = fleet_runtime::ReplyTurns::default();
+        let answer = self
+            .apply_mcp_portal_body(organization, body, &mut completed, &turns)
+            .await;
+        let after_reply = if completed {
+            self.prepare_after_reply()
+                .await
+                .map(|work| work.with_turns(turns))
+        } else {
+            None
+        };
+        fleet_engine::Answer {
+            answer,
+            after_reply,
+        }
+    }
+    async fn apply_mcp_portal_body(
+        &self,
+        organization: &OrganizationId,
+        body: &[u8],
+        completed: &mut bool,
+        turns: &fleet_runtime::ReplyTurns,
     ) -> McpPortalEntryAnswer {
         let Ok(request) = serde_json::from_slice::<McpPortalRequest>(body) else {
             return McpPortalEntryAnswer::BadRequest;
@@ -80,7 +104,10 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             | McpPortalOp::CompleteDisconnect { .. }
             | McpPortalOp::ProjectCredentialHealth { .. } => None,
         };
-        match self.execute_mcp_portal_call(request, proof).await {
+        match self
+            .execute_mcp_portal_call(request, proof, completed, turns)
+            .await
+        {
             Ok(reply) => McpPortalEntryAnswer::Answered(Box::new(reply)),
             Err(_) => McpPortalEntryAnswer::Unavailable,
         }
@@ -90,8 +117,10 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         &self,
         request: McpPortalRequest,
         proof: Option<VerifiedMcpPortalToken>,
+        completed: &mut bool,
+        turns: &fleet_runtime::ReplyTurns,
     ) -> Result<McpPortalReply, StoreFailure> {
-        let turn = self.execution.take_central_turn().await;
+        let turn = self.execution.take_central_turn().await.before_reply(turns);
         let now = self.execution.now()?;
         let verified_caller = proof
             .filter(|token| now.timestamp() < token.expires_at().0)
@@ -109,7 +138,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             .execute_portal_op(request.call, verified_caller.as_ref(), now)
             .await;
         drop(turn);
-        let _ = self.after_event().await;
+        *completed = true;
         reply
     }
 }

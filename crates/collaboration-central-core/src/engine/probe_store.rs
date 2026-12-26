@@ -110,7 +110,7 @@ impl<R: EngineHost> MachineStoreAdapter<EngineProbe> for ProbeStore<'_, R> {
         &self,
         key: &InstanceKey,
         effect: &ProbeEffect,
-    ) -> Result<Vec<GuardedStatement>, StoreFailure> {
+    ) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
         Ok(match effect {
             ProbeEffect::BumpGroup { group, at } => vec![exact(
                 "UPDATE engine_probe_groups SET effect_count=effect_count+1,updated_at=? WHERE group_id=?",
@@ -120,7 +120,7 @@ impl<R: EngineHost> MachineStoreAdapter<EngineProbe> for ProbeStore<'_, R> {
                 "UPDATE engine_probe_items SET completed_claim=claim WHERE item_id=? AND machine_kind='engine_probe'",
                 vec![text(&key.0)],
             )],
-        })
+        }.into())
     }
     fn attempt_failure_writer(&self) -> fleet_engine::SubjectAttemptWriter<Self::Version> {
         |subject, record, prior, version| {

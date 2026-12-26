@@ -37,7 +37,7 @@ async fn cancelling_the_last_capped_wake_leaves_the_fired_wakes_expiry_alarm() {
     let runtime = runtime(&fixture).await;
     let start = fixture.clock.utc_now();
     let mark = at(start, 5, 0, 0);
-    let continuation = at(start, 5, 30, 0);
+    let continuation = at(start, 10, 0, 0);
     let mut wakes = Vec::new();
     for number in 47800..48051 {
         wakes.push(set_wake(&fixture, number, mark).await);
@@ -50,7 +50,10 @@ async fn cancelling_the_last_capped_wake_leaves_the_fired_wakes_expiry_alarm() {
     let wake_messages = "SELECT COUNT(*) FROM mail_messages WHERE message_kind='wake'";
 
     assert_eq!(alarm_ms(&runtime), ms(mark));
-    driver_fires_at(&fixture, &runtime, mark).await;
+    let drive = async {
+        driver_fires_at(&fixture, &runtime, mark).await;
+    };
+    super::engine_event_support::observe_passes(&runtime,1,drive,async |_| {
     assert_eq!(count(&runtime, wake_messages, vec![]).await, 250);
     assert_eq!(count(&runtime, wake_due_rows, vec![]).await, 1);
     assert_eq!(wake_state(&runtime, &tail).await, text("active"));
@@ -106,8 +109,7 @@ async fn cancelling_the_last_capped_wake_leaves_the_fired_wakes_expiry_alarm() {
     assert_eq!(count(&runtime, wake_messages, vec![]).await, 250);
     let expiry_due_rows = "SELECT COUNT(*) FROM engine_due_entries WHERE work_kind='system_message_expiry' AND entry_role='item'";
     assert_eq!(count(&runtime, expiry_due_rows, vec![]).await, 250);
-    // The capped batch's spacing still holds while the fired wakes' expiries
-    // are due; the explicit Clear removed the alarm regardless.
+    // The first pass still owns its fallback while the last wake is cancelled.
     assert_eq!(
         (alarm_ms(&runtime), alarm_after_clear, clear),
         (
@@ -120,9 +122,7 @@ async fn cancelling_the_last_capped_wake_leaves_the_fired_wakes_expiry_alarm() {
         ),
     );
 
-    // The continuation batch finds nothing due, and the alarm moves to the
-    // fired wakes' delivery expiry, 24 hours after they fired at the mark.
-    driver_fires_at(&fixture, &runtime, continuation).await;
+    }).await;
     assert_eq!(count(&runtime, wake_messages, vec![]).await, 250);
     assert_eq!(alarm_ms(&runtime), ms(mark + chrono::Duration::hours(24)));
 

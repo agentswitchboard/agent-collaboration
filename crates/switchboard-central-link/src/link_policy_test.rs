@@ -234,6 +234,7 @@ fn check_current_renewal_answer(accept: bool) {
             "an unrelated renewal cannot extend authority"
         );
     }
+    assert_eq!(state.take_accepted_renewal(), None);
     if accept {
         apply(
             &mut state,
@@ -244,6 +245,8 @@ fn check_current_renewal_answer(accept: bool) {
                 now: at(70),
             },
         );
+        assert_eq!(state.take_accepted_renewal(), Some(attempt.clone()));
+        assert_eq!(state.take_accepted_renewal(), None);
         assert!(apply(&mut state, Input::Tick { now: at(120) }).is_empty());
         assert_eq!(state.next_deadline(), Some(at(240)));
     } else {
@@ -758,6 +761,7 @@ fn transport_status_alone_never_reports_connected() {
     for phase in phases {
         let state = LinkState {
             machine_id: machine(),
+            accepted_renewal: None,
             phase,
         };
         assert!(

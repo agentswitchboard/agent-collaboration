@@ -168,10 +168,10 @@ async fn a_g1_keep_racing_the_replacement(g2_keeps_its_own: bool) {
         .filter(|ids| ids.contains(&racing))
         .count();
     assert_eq!(racing_keeps, 2, "{:?}", keeping.arrivals());
-    // Assert: the racing notice was acknowledged, and nothing woke G2 mid-turn.
+    // Assert: the racing notice was kept without acknowledging delivery, and nothing woke G2 mid-turn.
     let answers = stack.mac_a.notice_hold.host_answers();
     assert!(
-        answers.contains(&(racing.clone(), ApprovalNoticeDelivery::Received)),
+        answers.contains(&(racing.clone(), ApprovalNoticeDelivery::Kept)),
         "{answers:?}"
     );
     assert!(tap.none_waiting().await, "a prompt fired off G2's boundary");

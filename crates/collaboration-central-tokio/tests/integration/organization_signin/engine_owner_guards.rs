@@ -440,15 +440,13 @@ async fn system_expiry_failure_updates_projection_through_retirement_and_admin_r
     engine
         .raw("DROP TRIGGER reject_notice_expiry", vec![])
         .await;
-    assert_eq!(
-        engine.retry(&attempt).await,
-        serde_json::json!({"result":"engineRetried"})
-    );
-    assert!(engine.record(KIND, key).await.is_empty());
-    assert_expiry_projection(&engine, key, expiry, Some(expiry), expiry).await;
-
-    engine.set(next_try + chrono::Duration::seconds(30)).await;
-    engine.after_event().await;
+    let reply = engine
+        .observe_retry(engine.retry(&attempt), async || {
+            assert!(engine.record(KIND, key).await.is_empty());
+            assert_expiry_projection(&engine, key, expiry, Some(expiry), expiry).await;
+        })
+        .await;
+    assert_eq!(reply, serde_json::json!({"result":"engineRetried"}));
     assert_eq!(
         engine
             .rows(
@@ -503,13 +501,10 @@ async fn assert_expiry_projection(
             })
             .collect();
     let inputs = store.engine_alarm_inputs().await.unwrap();
-    let actual = [
-        inputs.earliest_on_grid_due_unix_millis,
-        inputs.earliest_legacy_due_unix_millis,
-    ];
+    let actual = inputs.earliest_on_grid_due_unix_millis;
 
     assert_eq!(projected, reference, "that cutoff's ordered expiry list");
-    assert_eq!(actual, [effective_ms, None], "both actual alarm inputs");
+    assert_eq!(actual, effective_ms, "actual alarm input");
     assert_eq!(
         engine
             .rows(
@@ -517,7 +512,7 @@ async fn assert_expiry_projection(
                 vec![]
             )
             .await,
-        [[cell(actual[0]), cell(actual[1])]],
+        [[cell(actual), cell(None)]],
         "the alarm inputs equal the frozen view"
     );
 }

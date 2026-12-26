@@ -52,6 +52,70 @@ impl std::fmt::Display for ActorDisplayFailure {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApprovalOfferKind {
+    Ending,
+    Notice,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApprovalOfferStage {
+    Claim,
+    Write,
+    Reply,
+    Save,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApprovalOfferMissCause {
+    NeverReached,
+    AnswerLost,
+    UnknownCall,
+    WrongTarget,
+    NotPermitted,
+    SessionProofNotAccepted,
+    CentralFault,
+    AuthorityLapsed {
+        cause: central_link_protocol::MachineLinkCloseCode,
+    },
+    HolderNotReady,
+    StopOwed,
+    NotHere,
+    SaveUnconfirmed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApprovalEndingKind {
+    Decided,
+    Cancelled,
+    TimedOut,
+}
+
+/// Why the Mac's answer could not be saved.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ApprovalAnswerSaveCause {
+    /// The store's own failure, which names the damaged column or the refused alarm.
+    Store(central_storage::StoreFailure),
+    GuardChanged,
+    LifecycleRefused,
+    LoanWiringFault,
+    CustodyMismatch,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ApprovalDeliveryFaultKind {
+    ConflictingEnding {
+        ending: ApprovalEndingKind,
+    },
+    SaveFailed {
+        attempt: u8,
+        cause: ApprovalAnswerSaveCause,
+    },
+    ReconcileFailed {
+        cause: central_storage::StoreFailure,
+    },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CentralObservation {
     UnreadableStoredRows {
@@ -67,6 +131,18 @@ pub enum CentralObservation {
     },
     MacCallLedgerSaturated {
         capacity: usize,
+    },
+    ApprovalOfferMissed {
+        request_id: workspace_ids::ApprovalRequestId,
+        kind: ApprovalOfferKind,
+        stage: ApprovalOfferStage,
+        cause: ApprovalOfferMissCause,
+        try_number: u8,
+        waiting_for_event: bool,
+    },
+    ApprovalDeliveryFault {
+        request_id: workspace_ids::ApprovalRequestId,
+        fault: ApprovalDeliveryFaultKind,
     },
     EngineAlarmNotPublished {
         failure: central_storage::StoreFailure,

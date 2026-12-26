@@ -26,8 +26,8 @@ pub(crate) struct WaitEntry<Connection> {
     pub(crate) request_id: Option<ApprovalRequestId>,
     pub(crate) writer_started: bool,
     pub(crate) local_refusal_override: Option<LocalApprovalRefusal>,
-    pub(crate) last_raise_call: Option<CallKey<Connection>>,
-    pub(crate) raise_retry_blocked_on: Option<LinkAttempt<Connection>>,
+    pub(crate) raise_retry: crate::approval_retry::CallRetry<Connection>,
+    pub(crate) stop_retry: crate::approval_retry::CallRetry<Connection>,
     pub(crate) durability: WaitDurability,
     /// The turn and item the wait's log records name; set once it is to be forced.
     pub(crate) log_link: Option<WaitLogLink>,
@@ -44,8 +44,8 @@ impl<Connection> WaitEntry<Connection> {
             request_id,
             writer_started: false,
             local_refusal_override,
-            last_raise_call: None,
-            raise_retry_blocked_on: None,
+            raise_retry: crate::approval_retry::CallRetry::Ready,
+            stop_retry: crate::approval_retry::CallRetry::Ready,
             durability: WaitDurability::NeverForwarded,
             log_link: None,
         }
@@ -235,13 +235,12 @@ impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
         if self.conflicts.len() >= MAX_RETAINED_CONFLICTS {
             self.conflicts.pop_front();
         }
-        let recorded_conflicts = self.conflicts.len().saturating_add(1);
-        tracing::warn!(
-            request_id = %conflict.request_id,
-            reason = ?conflict.reason,
-            recorded_conflicts,
-            "recorded conflicting approval ending before replying EndingDiffers"
-        );
+        let kind = self
+            .by_request_id
+            .get(&conflict.request_id)
+            .and_then(|id| self.waits.get(id))
+            .map_or("none claimed", |entry| entry.wait.claimed_ending_kind());
+        tracing::error!(request_id = %conflict.request_id, kind, "conflicting approval ending");
         self.conflicts.push_back(conflict);
     }
 }
@@ -308,6 +307,7 @@ fn local_negative_to_refusal(negative: LocalNegative) -> Option<LocalApprovalRef
         },
         LocalNegative::RaiseRefused(refusal) => {
             Some(LocalApprovalRefusal::RaiseRefused(match refusal {
+                RaiseRefusal::InvalidCall => TerminalRaiseRefusal::InvalidCall,
                 RaiseRefusal::AlreadyStopped => TerminalRaiseRefusal::AlreadyStopped,
                 RaiseRefusal::AlreadyEnded(ending) => TerminalRaiseRefusal::AlreadyEnded(ending),
                 RaiseRefusal::SessionEnded => TerminalRaiseRefusal::SessionEnded,

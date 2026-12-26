@@ -303,8 +303,7 @@ impl ObjectStorage {
             }
             AlarmChange::Engine {
                 earliest_on_grid_due,
-                earliest_legacy_due,
-            } => self.publish_engine_alarm(earliest_on_grid_due, earliest_legacy_due),
+            } => self.publish_engine_alarm(earliest_on_grid_due),
         };
         if let BatchOutcome::Applied {
             publication: receipt,
@@ -333,7 +332,7 @@ impl ObjectStorage {
         Ok(outcome)
     }
 
-    fn publish_engine_alarm(&self, grid: Option<i64>, legacy: Option<i64>) -> AlarmPublication {
+    fn publish_engine_alarm(&self, grid: Option<i64>) -> AlarmPublication {
         let decide = || -> Result<Option<i64>, AlarmPublicationFailure> {
             #[cfg(feature = "test-support")]
             if let Some(failure) = self.faults.take_alarm_publication_failure() {
@@ -350,7 +349,6 @@ impl ObjectStorage {
             (publication.decide)(
                 EngineAlarmTimes {
                     earliest_on_grid_due_unix_millis: grid,
-                    earliest_legacy_due_unix_millis: legacy,
                 },
                 publication.clock.now().unix_millis(),
                 &mut write,

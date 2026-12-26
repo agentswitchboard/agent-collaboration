@@ -22,6 +22,7 @@ mod receipt;
 mod receipt_enrollment_clock;
 mod receipt_frames;
 mod renewal;
+mod reply_due_work;
 mod request_authority;
 mod request_status;
 mod revocation;
@@ -34,7 +35,7 @@ mod workspace_bot;
 mod workspace_collaboration;
 
 use super::workerd_host::c2_controls::{
-    AttachmentSnapshot, RestoreOutcome, WitnessPhase, WitnessRecord,
+    AttachmentSnapshot, RestoreOutcome, WitnessEvent, WitnessPhase, WitnessRecord,
 };
 use central_link_protocol::{CorrelationId, DataFrame, ReplyPayload};
 use central_storage::{SqlValue, Statement};
@@ -590,10 +591,23 @@ async fn denied_journey(fixture: &Fixture, change: AuthorityChange) -> Result<()
             .into());
         }
     }
-    let deciding = fixture
-        .host
-        .c2_settle_alarms(WitnessPhase::Deciding, &[correlation(&request)?])
-        .await?;
+    // A refused request leaves the alarm alone, so wait for its restoration instead.
+    let refused_id = correlation(&request)?;
+    let restored = |record: &WitnessRecord| matches!(&record.event, WitnessEvent::RestoreResult { correlation_id, .. } if correlation_id == refused_id);
+    if !collaboration_central_conformance::due_drain_scenarios::observe_event(|| async {
+        let events = fixture.host.c2_witness(WitnessPhase::Deciding).await?;
+        Ok(events.iter().any(restored))
+    })
+    .await?
+    {
+        return Err("the refused request's restoration was never recorded".into());
+    }
+    let deciding = fixture.host.c2_witness(WitnessPhase::Deciding).await?;
+    if deciding.iter().any(|record| {
+        matches!(&record.event, WitnessEvent::AlarmSnapshot { correlation_id, .. } if correlation_id == refused_id)
+    }) {
+        return Err("a refused request touched the alarm".into());
+    }
     witness_assertions::reconstruction(
         &before,
         &deciding,

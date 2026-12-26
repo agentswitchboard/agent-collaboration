@@ -220,8 +220,9 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         let Some(attachment) = read_attachment(self.host, &next.attachment).await? else {
             return Err(corrupt("mcp_tool_approval_details.attachment_id"));
         };
-        let mut statements = plan_tool_approval_change(next, now)?.to_vec();
-        statements.extend(plan_due_entry(
+        let mut statements =
+            fleet_engine::DueWritePlan::from(plan_tool_approval_change(next, now)?.to_vec());
+        statements.append(plan_due_entry(
             DueKind::McpToolApproval,
             next.id.as_str(),
             next.due_at_ms(),
@@ -235,6 +236,6 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             McpAuditOutcome::Approved,
             now,
         )?);
-        Ok(self.commit(statements, true).await? == Committed::Applied)
+        Ok(self.commit(statements).await? == Committed::Applied)
     }
 }

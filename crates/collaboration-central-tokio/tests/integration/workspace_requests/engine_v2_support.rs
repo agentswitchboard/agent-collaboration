@@ -329,10 +329,7 @@ pub(super) async fn assert_drain_parity(f: &Fixture) {
         policy.per_kind_cap,
         central_engine_model::AlarmInputs {
             now,
-            last_batch_start: None,
-            leftovers_beyond_cap: false,
             earliest_on_grid_due: None,
-            earliest_legacy_due: None,
         },
         &policy,
     )

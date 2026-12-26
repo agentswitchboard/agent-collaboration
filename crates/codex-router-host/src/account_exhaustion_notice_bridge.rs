@@ -179,7 +179,9 @@ impl ExhaustionRoutes for AccountExhaustionNoticeBridge {
                     .await
                 {
                     Answer::Received => return LocalDelivery::Delivered,
-                    Answer::Failed => return LocalDelivery::Failed,
+                    Answer::Failed | Answer::Kept | Answer::NotKnown => {
+                        return LocalDelivery::Failed;
+                    }
                     Answer::NotHere => {}
                 },
                 Ok(None) => {}
@@ -191,14 +193,14 @@ impl ExhaustionRoutes for AccountExhaustionNoticeBridge {
             .await
         {
             Answer::Received => LocalDelivery::Delivered,
-            Answer::Failed => LocalDelivery::Failed,
+            Answer::Failed | Answer::Kept | Answer::NotKnown => LocalDelivery::Failed,
             Answer::NotHere => match self
                 .claude
                 .write_exhaustion_notice(parent, &notice.summary_text)
                 .await
             {
                 Answer::Received => LocalDelivery::Delivered,
-                Answer::Failed => LocalDelivery::Failed,
+                Answer::Failed | Answer::Kept | Answer::NotKnown => LocalDelivery::Failed,
                 Answer::NotHere => LocalDelivery::NotHere,
             },
         }
