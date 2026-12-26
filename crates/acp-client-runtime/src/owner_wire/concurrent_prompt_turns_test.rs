@@ -229,6 +229,47 @@ fn an_agent_that_refuses_the_steer_prompt_leaves_the_turn_with_its_primary() {
 }
 
 #[test]
+fn a_steer_to_an_agent_waiting_for_an_answer_is_neither_refused_nor_unknown() {
+    // Arrange
+    let turns = ConcurrentPromptTurns::default();
+    let turn = turn();
+    turns.primary_sent(turn.key);
+    let (ticket, steer_authorization, mut steer_reply) = steer(&turns, &turn).expect("running");
+
+    // Act
+    let released = turns.steer_ended(ticket, SteerRpcEnd::WaitsForAnswer);
+
+    // Assert: its sender can tell this from a refusal.
+    assert!(released.is_none(), "the primary is still outstanding");
+    assert_eq!(
+        steer_reply.try_recv(),
+        Ok(WorkReply::Dispatch(DispatchResult::SteerWaitsForAnswer(
+            steer_authorization
+        )))
+    );
+}
+
+#[test]
+fn a_steer_the_agent_cannot_take_yet_leaves_a_finished_turn_with_its_own_end() {
+    // Arrange: the prompt was answered while the steer was still out.
+    let turns = ConcurrentPromptTurns::default();
+    let turn = turn();
+    turns.primary_sent(turn.key);
+    let (ticket, _, _steer_reply) = steer(&turns, &turn).expect("running");
+    let (terminal, primary_authorization, mut turn_reply) = primary(&turn, stop("end_turn"));
+    assert!(turns.primary_settled(turn.key, terminal, None).is_none());
+
+    // Act
+    route(turns.steer_ended(ticket, SteerRpcEnd::WaitsForAnswer));
+
+    // Assert
+    assert_eq!(
+        turn_reply.try_recv(),
+        Ok(turn_finished(primary_authorization, StopReason::EndTurn))
+    );
+}
+
+#[test]
 fn a_lost_connection_after_the_early_settle_ends_the_turn_unknown() {
     let turns = ConcurrentPromptTurns::default();
     let turn = turn();

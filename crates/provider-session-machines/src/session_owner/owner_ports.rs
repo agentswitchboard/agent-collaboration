@@ -155,8 +155,12 @@ impl PromptRecordingHold {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RevokeReason {
-    EarlierOutcomeUnknown { operation: Uuid },
-    EarlierSendInFlight { operation: Uuid },
+    EarlierOutcomeUnknown {
+        operation: Uuid,
+    },
+    EarlierSendInFlight {
+        operation: Uuid,
+    },
     RestoreDidNotActivate,
     NotLoaded,
     QueueCancelled,
@@ -173,10 +177,15 @@ pub enum RevokeReason {
     RecordingBehind(PromptRecordingHold),
     ConnectionLost,
     TurnEnded,
-    NamedSteerTurnChanged { actual: TurnId },
+    NamedSteerTurnChanged {
+        actual: TurnId,
+    },
     NoActiveTurn,
     ProviderSteerRefused,
     ProviderSteerNeedsPrompt,
+    /// The agent took nothing in, because it waits for the answer to one of its asks. The
+    /// same input can be taken once that has its answer.
+    ProviderWaitsForAnswer,
 }
 
 impl RevokeReason {
@@ -187,7 +196,26 @@ impl RevokeReason {
             Self::QueueCancelled => Some(NotSentReason::CancelledFromQueue),
             Self::QueueClosed => Some(NotSentReason::SessionClosed),
             Self::QueueConnectionLost => Some(NotSentReason::ProviderConnectionClosed),
-            _ => None,
+            Self::EarlierOutcomeUnknown { .. }
+            | Self::EarlierSendInFlight { .. }
+            | Self::RestoreDidNotActivate
+            | Self::NotLoaded
+            | Self::DeliveryEvidenceUnavailable
+            | Self::SkillSelectionChanged
+            | Self::SettingsUnresolved
+            | Self::RunReplaced
+            | Self::NamedSteerRunReplaced
+            | Self::Cancelled
+            | Self::Closed
+            | Self::EnqueueExpired
+            | Self::RecordingBehind(_)
+            | Self::ConnectionLost
+            | Self::TurnEnded
+            | Self::NamedSteerTurnChanged { .. }
+            | Self::NoActiveTurn
+            | Self::ProviderSteerRefused
+            | Self::ProviderSteerNeedsPrompt
+            | Self::ProviderWaitsForAnswer => None,
         }
     }
 
@@ -224,6 +252,9 @@ impl RevokeReason {
             Self::NoActiveTurn => "no running turn; send a prompt, or use auto",
             Self::ProviderSteerRefused => "steerFailed",
             Self::ProviderSteerNeedsPrompt => "the provider requires a new prompt",
+            Self::ProviderWaitsForAnswer => {
+                "the agent is waiting for an answer to its own question or approval request; send again once it has one"
+            }
         }
     }
 
@@ -236,7 +267,7 @@ impl RevokeReason {
                 "{} because {}. The session will accept prompts again when recording catches up.",
                 self.human_phrase(), reason.cause()
             ).into(),
-            _ => self.human_phrase().into(),
+            Self::RestoreDidNotActivate | Self::NotLoaded | Self::QueueCancelled | Self::QueueClosed | Self::QueueConnectionLost | Self::DeliveryEvidenceUnavailable | Self::SkillSelectionChanged | Self::SettingsUnresolved | Self::RunReplaced | Self::NamedSteerRunReplaced | Self::Cancelled | Self::Closed | Self::EnqueueExpired | Self::ConnectionLost | Self::TurnEnded | Self::NamedSteerTurnChanged { .. } | Self::NoActiveTurn | Self::ProviderSteerRefused | Self::ProviderSteerNeedsPrompt | Self::ProviderWaitsForAnswer => self.human_phrase().into(),
         }
     }
 }

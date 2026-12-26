@@ -1,0 +1,401 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+//! T-0185 on the wire of the real owner: when a session is told that nobody
+//! refused its ask, and when it is not.
+
+use std::{path::Path, sync::Arc};
+
+use acp_client_runtime::{
+    UnansweredAskKind,
+    approval_bridge::{AskingRun, NoAnswerReason, UnansweredAsk, UnansweredAskSink as _},
+};
+use approval_request_protocol::{HolderEnding, ProviderCancellation, QuestionAnswer};
+use collaboration_protocol::OperationId;
+use provider_session_machines::{
+    session_turn_machine::SessionTurn, unanswered_ask_queue::AttemptEnding,
+};
+use serde_json::json;
+use switchboard_approval_ports::{
+    LocalApprovalRefusal, MacWaitCause, ProviderAskEnding, ReplyKind, ReplyableStopCause,
+};
+
+use super::super::asking_agent_fixture::{
+    AGY_ASK_OPEN, AskingAgent, SESSION, agy, answered, cancelled, denied, is_idle, permission,
+    prompt, timed_out, working_agent,
+};
+use super::UnansweredAskDelivery;
+use crate::provider_test_support::AcpFixtureScript;
+
+fn correction_of(titled: &str, did_not_run: &str) -> String {
+    format!(
+        "[Switchboard] Correction to the last tool result: nobody refused it. The {titled} timed \
+         out after 1 hour without an answer.{did_not_run} You may ask again if you still need it."
+    )
+}
+
+#[tokio::test]
+async fn an_agy_session_is_told_in_its_running_turn_right_behind_the_answer() {
+    // Arrange
+    let mut agent = AskingAgent::start(
+        |root| {
+            working_agent()
+                .send(permission(801, "Run tests"))
+                .expect_message(cancelled(801))
+                .expect_request(
+                    "correction",
+                    "session/prompt",
+                    prompt(&correction_of(
+                        "approval request \"Run tests\"",
+                        " It did not run.",
+                    )),
+                )
+                .write_marker(&root.join("told"))
+                .respond("work", json!({"stopReason": "end_turn"}))
+                .respond("correction", json!({"stopReason": "end_turn"}))
+        },
+        agy(),
+    )
+    .await;
+    let waits = agent.custody.wait_admitted(1).await;
+    let working = agent.snapshots.borrow().turn;
+
+    // Act
+    agent.answer(&waits[0], timed_out());
+    agent.until(is_idle).await;
+
+    // Assert: one turn carried the work and the correction.
+    let SessionTurn::Running { turn } = working else {
+        panic!("the ask came out of a running turn: {working:?}");
+    };
+    let ended = agent.snapshots.borrow().last_live_turn.clone().unwrap();
+    assert_eq!(ended.turn, turn);
+    let root = agent.finish().await;
+    assert!(root.path().join("told").is_file());
+}
+
+#[tokio::test]
+async fn an_idle_session_is_told_in_a_new_turn() {
+    // Arrange: a question that outlives the turn it was asked in.
+    let mut agent = AskingAgent::start(
+        |root| {
+            working_agent()
+                .send(json!({
+                    "jsonrpc": "2.0", "id": 801, "method": "elicitation/create",
+                    "params": {
+                        "mode": "form", "sessionId": SESSION, "message": "Which branch?",
+                        "requestedSchema": {
+                            "type": "object", "properties": {"note": {"type": "string"}}
+                        }
+                    }
+                }))
+                .respond("work", json!({"stopReason": "end_turn"}))
+                .expect_message(json!({
+                    "jsonrpc": "2.0", "id": 801, "result": {"action": "cancel"}
+                }))
+                .expect_request(
+                    "correction",
+                    "session/prompt",
+                    prompt(&correction_of("question \"Which branch?\"", "")),
+                )
+                .write_marker(&root.join("told"))
+                .respond("correction", json!({"stopReason": "end_turn"}))
+        },
+        agy(),
+    )
+    .await;
+    let waits = agent.custody.wait_admitted(1).await;
+    agent.until(is_idle).await;
+    let first = agent.snapshots.borrow().last_live_turn.clone().unwrap();
+
+    // Act
+    agent.answer(
+        &waits[0],
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
+            ending: HolderEnding::<QuestionAnswer, ProviderCancellation>::TimedOut {},
+        }),
+    );
+
+    // Assert: a second turn ended.
+    agent
+        .until(|snapshot| {
+            is_idle(snapshot)
+                && snapshot
+                    .last_live_turn
+                    .as_ref()
+                    .is_some_and(|ended| ended.turn != first.turn)
+        })
+        .await;
+    let root = agent.finish().await;
+    assert!(root.path().join("told").is_file());
+}
+
+#[tokio::test]
+async fn a_correction_waits_until_no_other_ask_is_open() {
+    // Arrange: agy refuses a message while an ask is open, so its script takes
+    // the second ask's answer before the message.
+    let mut agent = AskingAgent::start(
+        |root| {
+            working_agent()
+                .send(permission(801, "Run tests"))
+                .send(permission(802, "Push"))
+                .expect_message(cancelled(801))
+                .expect_message(answered(
+                    802,
+                    json!({"outcome": "selected", "optionId": "deny"}),
+                ))
+                .expect_request(
+                    "correction",
+                    "session/prompt",
+                    prompt(&correction_of(
+                        "approval request \"Run tests\"",
+                        " It did not run.",
+                    )),
+                )
+                .write_marker(&root.join("told"))
+                .respond("work", json!({"stopReason": "end_turn"}))
+                .respond("correction", json!({"stopReason": "end_turn"}))
+        },
+        agy(),
+    )
+    .await;
+    let waits = agent.custody.wait_admitted(2).await;
+
+    // Act
+    agent.answer(&waits[0], timed_out());
+    agent.let_an_early_message_through().await;
+    agent.answer(&waits[1], denied());
+    agent.until(is_idle).await;
+
+    // Assert
+    let root = agent.finish().await;
+    assert!(root.path().join("told").is_file());
+}
+
+#[tokio::test]
+async fn a_refused_correction_is_kept_and_told_after_the_turn() {
+    // Arrange: agy opened another ask, not yet reported, as the message came.
+    let text = correction_of("approval request \"Run tests\"", " It did not run.");
+    let mut agent = AskingAgent::start(
+        |root| {
+            working_agent()
+                .send(permission(801, "Run tests"))
+                .expect_message(cancelled(801))
+                .expect_request("refused", "session/prompt", prompt(&text))
+                .respond_error_saying("refused", -32603, AGY_ASK_OPEN)
+                .respond("work", json!({"stopReason": "end_turn"}))
+                .expect_request("correction", "session/prompt", prompt(&text))
+                .write_marker(&root.join("told"))
+                .respond("correction", json!({"stopReason": "end_turn"}))
+        },
+        agy(),
+    )
+    .await;
+    let waits = agent.custody.wait_admitted(1).await;
+    let SessionTurn::Running { turn: working } = agent.snapshots.borrow().turn else {
+        panic!("the ask came out of a running turn");
+    };
+
+    // Act
+    agent.answer(&waits[0], timed_out());
+
+    // Assert: a second turn carried it.
+    agent
+        .until(|snapshot| {
+            is_idle(snapshot)
+                && snapshot
+                    .last_live_turn
+                    .as_ref()
+                    .is_some_and(|ended| ended.turn != working)
+        })
+        .await;
+    let root = agent.finish().await;
+    assert!(root.path().join("told").is_file());
+}
+
+/// The agent's script after an ask that needs no correction: a message would
+/// leave the marker `told`.
+fn ends_untold(script: AcpFixtureScript, root: &Path, stop_reason: &str) -> AcpFixtureScript {
+    script
+        .respond("work", json!({"stopReason": stop_reason}))
+        .expect_terminal_request("unwanted", "session/prompt", json!({"sessionId": SESSION}))
+        .write_marker(&root.join("told"))
+}
+
+#[tokio::test]
+async fn a_person_who_denies_leaves_the_programs_own_words() {
+    // Arrange
+    let mut agent = AskingAgent::start(
+        |root| {
+            let script = working_agent()
+                .send(permission(801, "Run tests"))
+                .expect_message(answered(
+                    801,
+                    json!({"outcome": "selected", "optionId": "deny"}),
+                ));
+            ends_untold(script, root, "end_turn")
+        },
+        agy(),
+    )
+    .await;
+    let waits = agent.custody.wait_admitted(1).await;
+
+    // Act
+    agent.answer(&waits[0], denied());
+    agent.until(is_idle).await;
+    agent.let_an_early_message_through().await;
+
+    // Assert
+    let root = agent.finish().await;
+    assert!(!root.path().join("told").exists());
+}
+
+#[tokio::test]
+async fn a_stopped_turn_is_answered_cancelled_and_told_nothing() {
+    // Arrange
+    let mut agent = AskingAgent::start(
+        |root| {
+            let script = working_agent()
+                .send(permission(801, "Run tests"))
+                .expect_messages_unordered(vec![
+                    json!({
+                        "jsonrpc": "2.0", "method": "session/cancel",
+                        "params": {"sessionId": SESSION}
+                    }),
+                    cancelled(801),
+                ]);
+            ends_untold(script, root, "cancelled")
+        },
+        agy(),
+    )
+    .await;
+    let waits = agent.custody.wait_admitted(1).await;
+
+    // Act: the owner cancels the turn, and custody answers its ask as stopped.
+    let ((), ()) = tokio::join!(agent.cancel_the_work(), async {
+        let stopped = agent
+            .custody
+            .wait_ended_event(MacWaitCause::TurnStopRequested)
+            .await;
+        assert_eq!(stopped, waits[0]);
+        agent.answer(
+            &stopped,
+            ReplyKind::LocalRefusal(LocalApprovalRefusal::WaitStopped(
+                ReplyableStopCause::TurnStopped,
+            )),
+        );
+    });
+    agent.until(is_idle).await;
+    agent.let_an_early_message_through().await;
+
+    // Assert
+    let root = agent.finish().await;
+    assert!(!root.path().join("told").exists());
+}
+
+#[tokio::test]
+async fn claude_reads_the_reason_in_the_answer_and_gets_no_message() {
+    // Arrange
+    let claude = acp_provider_adapters::ClaudeAcpBehavior::new(
+        acp_provider_adapters::ClaudeSkillSource::Annotated,
+    );
+    let mut agent = AskingAgent::start(
+        |root| {
+            let script = working_agent()
+                .send(permission(801, "Run tests"))
+                .expect_message(json!({
+                    "jsonrpc": "2.0", "id": 801,
+                    "error": {"code": -32000, "message": "No answer: this approval request timed \
+                        out after 1 hour. Nobody refused it. It did not run. You may ask again if \
+                        you still need it."}
+                }));
+            ends_untold(script, root, "end_turn")
+        },
+        Arc::new(claude),
+    )
+    .await;
+    let waits = agent.custody.wait_admitted(1).await;
+
+    // Act
+    agent.answer(&waits[0], timed_out());
+    agent.until(is_idle).await;
+    agent.let_an_early_message_through().await;
+
+    // Assert
+    let root = agent.finish().await;
+    assert!(!root.path().join("told").exists());
+}
+
+#[tokio::test]
+async fn an_idle_session_still_held_by_its_last_send_is_told_once_that_is_over() {
+    // Arrange: the turn is over, and a send of the session still holds it.
+    let mut agent = AskingAgent::start(
+        |root| {
+            working_agent()
+                .respond("work", json!({"stopReason": "end_turn"}))
+                .expect_request(
+                    "correction",
+                    "session/prompt",
+                    prompt(&correction_of(
+                        "approval request \"Run tests\"",
+                        " It did not run.",
+                    )),
+                )
+                .write_marker(&root.join("told"))
+                .respond("correction", json!({"stopReason": "end_turn"}))
+        },
+        agy(),
+    )
+    .await;
+    agent.until(is_idle).await;
+    agent
+        .supervisor
+        .wait_until_no_send_holds(&agent.target)
+        .await;
+    let held = agent
+        .supervisor
+        .hold_pending_dispatch_for_test(&agent.target, OperationId::generate());
+    let first = agent.snapshots.borrow().last_live_turn.clone().unwrap();
+    let delivery = UnansweredAskDelivery::of(Arc::downgrade(&agent.supervisor));
+    let mut settled = delivery.0.settled.subscribe();
+
+    // Act: the idle try is refused, and only then the hold goes.
+    let run = AskingRun {
+        provider_session_id: SESSION.to_owned(),
+        incarnation: agent.snapshots.borrow().owner.incarnation,
+        generation: first.generation,
+    };
+    delivery.ask_ended_without_answer(
+        run,
+        UnansweredAsk {
+            kind: UnansweredAskKind::Permission,
+            title: "Run tests".to_owned(),
+            reason: NoAnswerReason::TimedOut,
+        },
+    );
+    let refused = settled
+        .wait_for(|settled| !settled.is_empty())
+        .await
+        .unwrap()
+        .clone();
+    agent.let_an_early_message_through().await;
+    assert_eq!(
+        settled.borrow().len(),
+        1,
+        "it does not ask again while held"
+    );
+    assert_eq!(refused, [AttemptEnding::HeldByEarlierSend]);
+    drop(held);
+
+    // Assert: a second turn carried it.
+    agent
+        .until(|snapshot| {
+            is_idle(snapshot)
+                && snapshot
+                    .last_live_turn
+                    .as_ref()
+                    .is_some_and(|ended| ended.turn != first.turn)
+        })
+        .await;
+    let root = agent.finish().await;
+    assert!(root.path().join("told").is_file());
+}

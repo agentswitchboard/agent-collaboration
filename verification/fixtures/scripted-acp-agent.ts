@@ -27,6 +27,7 @@ const stepSchema = z.discriminatedUnion("action", [
     action: z.literal("respond_error"),
     requestName: z.string(),
     code: z.union([z.number(), z.bigint()]),
+    message: z.string().optional(),
     data: z.unknown().optional(),
   }),
   z.object({ action: z.literal("send"), message: z.unknown() }),
@@ -145,7 +146,7 @@ export async function main(): Promise<void> {
                   id,
                   error: {
                     code: step.code,
-                    message: "private provider text",
+                    message: step.message ?? "private provider text",
                     data: step.data === undefined ? { privateText: "secret sentinel" } : step.data,
                   },
                 },

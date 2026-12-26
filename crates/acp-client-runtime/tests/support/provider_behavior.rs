@@ -1,5 +1,6 @@
 use acp_client_runtime::{
-    PreparedCompact, ProviderBehavior, ProviderError, ProviderFacts, ProviderUpdate,
+    NoAnswerCarrier, PreparedCompact, ProviderBehavior, ProviderError, ProviderFacts,
+    ProviderUpdate, UnansweredAskKind,
 };
 use session_event_model::{PromptContent, ProviderSubmission};
 
@@ -75,6 +76,53 @@ impl ProviderBehavior for ClaudeLikeAutoBehavior {
             realization: acp_client_runtime::AutoRealization::Unknown,
             stand_in_reason: None,
         }
+    }
+    fn observe(&self, update: ProviderUpdate) -> Result<ProviderFacts, ProviderError> {
+        TestProviderBehavior.observe(update)
+    }
+    fn prepare(&self, submission: ProviderSubmission) -> Result<Vec<PromptContent>, ProviderError> {
+        TestProviderBehavior.prepare(submission)
+    }
+    fn compact(&self) -> Result<PreparedCompact, ProviderError> {
+        TestProviderBehavior.compact()
+    }
+}
+
+/// An agent that hears an ask without an answer as these fields say. Everything
+/// else is the plain test behaviour.
+pub struct NoAnswerCarrierBehavior {
+    pub permission: NoAnswerCarrier,
+    pub question: NoAnswerCarrier,
+}
+impl ProviderBehavior for NoAnswerCarrierBehavior {
+    fn no_answer_carrier(&self, ask: UnansweredAskKind) -> NoAnswerCarrier {
+        match ask {
+            UnansweredAskKind::Permission => self.permission,
+            UnansweredAskKind::Question => self.question,
+        }
+    }
+    fn initialization_authentication(
+        &self,
+    ) -> acp_client_runtime::ProviderInitializationAuthentication {
+        TestProviderBehavior.initialization_authentication()
+    }
+    fn can_reuse_setting_confirmation(
+        &self,
+        kind: provider_session_machines::ProviderSettingKind,
+    ) -> bool {
+        TestProviderBehavior.can_reuse_setting_confirmation(kind)
+    }
+    fn model_metadata_source(&self) -> acp_client_runtime::ModelMetadataSource {
+        TestProviderBehavior.model_metadata_source()
+    }
+    fn decode_model_metadata(
+        &self,
+        value: &serde_json::Value,
+    ) -> provider_session_machines::ModelReasoningMetadata {
+        TestProviderBehavior.decode_model_metadata(value)
+    }
+    fn auto_permission_mode(&self) -> acp_client_runtime::AutoPermissionMode {
+        TestProviderBehavior.auto_permission_mode()
     }
     fn observe(&self, update: ProviderUpdate) -> Result<ProviderFacts, ProviderError> {
         TestProviderBehavior.observe(update)

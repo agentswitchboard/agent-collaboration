@@ -16,8 +16,9 @@
 //!   `thought_level`); no vendor metadata describes them.
 
 use acp_client_runtime::{
-    PreparedCompact, ProviderBehavior, ProviderError, ProviderFacts, ProviderUpdate,
-    RouterMcpToolCallCandidate, RouterMcpToolCallKind, SteerWire,
+    NoAnswerCarrier, PreparedCompact, ProviderBehavior, ProviderError, ProviderFacts,
+    ProviderUpdate, RouterMcpToolCallCandidate, RouterMcpToolCallKind, SteerWire,
+    UnansweredAskKind,
 };
 use serde_json::Value;
 use session_event_model::{PromptContent, ProviderSubmission, SkillSourceError, SkillView};
@@ -97,6 +98,15 @@ impl ProviderBehavior for AntigravityAcpBehavior {
         SteerWire::ConcurrentPrompt
     }
 
+    /// agy 1.6.4 refuses a prompt while one of its asks is open, with JSON-RPC's
+    /// internal error and this sentence (UW-23). Any other wording stays unknown,
+    /// so a changed one can cost a message but never send it twice.
+    fn steer_error_means_waiting_for_answer(&self, code: i32, message: &str) -> bool {
+        code == -32_603
+            && message.contains("Can't add this prompt")
+            && message.contains("is waiting for a permission or question answer")
+    }
+
     /// agy 1.5.20 compiles tool schema patterns with Go's RE2
     /// (docs/upstream-workarounds/uw-20-antigravity-re2-tool-schema-patterns.md).
     fn mcp_tool_schema_patterns(&self) -> acp_client_runtime::McpToolSchemaPatterns {
@@ -134,6 +144,16 @@ impl ProviderBehavior for AntigravityAcpBehavior {
                 .and_then(|name| name.strip_suffix(tool))
                 .and_then(|name| name.strip_suffix('_'))
                 .is_some_and(|name| matches_agy_server_name(name, server))
+    }
+
+    /// agy 1.6.4 shows a refusal, `cancelled` and an error alike as "user
+    /// denied" (docs/upstream-workarounds/uw-23-antigravity-unanswered-ask-denied.md).
+    fn no_answer_carrier(&self, ask: UnansweredAskKind) -> NoAnswerCarrier {
+        match ask {
+            UnansweredAskKind::Permission | UnansweredAskKind::Question => {
+                NoAnswerCarrier::CancelledThenMessage
+            }
+        }
     }
 }
 
