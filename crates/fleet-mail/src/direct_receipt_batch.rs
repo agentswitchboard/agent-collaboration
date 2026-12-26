@@ -1,7 +1,6 @@
 //! A single step consumes its loan before Central can advance the matching wake.
 use crate::{
-    AdmittedReceiptStep, HeldWakeNotKnown, HeldWakeRefusal, SettledReceiptOutcome,
-    WakeMailSettled,
+    AdmittedReceiptStep, HeldWakeNotKnown, HeldWakeRefusal, SettledReceiptOutcome, WakeMailSettled,
     direct_store_writes::{DirectApplyFailure, DirectWriteOutcome, apply_checked_receipt},
 };
 use fleet_lent_transaction::CentralTransaction;

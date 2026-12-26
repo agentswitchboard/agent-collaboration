@@ -431,7 +431,9 @@ async fn a_definite_deferral_waits_for_the_next_mark_without_a_final_receipt() {
     assert_eq!(frame.len(), 2);
     assert!(frame.contains(&Receipt {
         message_id: retried.request.message_id,
-        kind: ReceiptKind::Seen { completed_at: accepted_at },
+        kind: ReceiptKind::Seen {
+            completed_at: accepted_at
+        },
         target_generation: None,
     }));
     assert!(frame.contains(&Receipt {
@@ -529,7 +531,7 @@ fn queue_wake_for(
 
 #[tokio::test]
 async fn a_slow_forty_second_handover_for_one_session_is_not_cut_off_and_does_not_block_another_session()
-{
+ {
     let mut fixture = Fixture::start().await;
     let first_id: MessageId = WAKE_MESSAGE.parse().unwrap();
     let second_id: MessageId = NEXT_MESSAGE.parse().unwrap();

@@ -37,18 +37,11 @@ enum GenOutcome {
 
 async fn wait_until_settled(inbox: &SharedRecipientInbox, ids: &BTreeSet<MessageId>) {
     loop {
-        let scan = inbox
-            .lock()
-            .await
-            .store
-            .scan_wake_handoffs()
-            .await
-            .unwrap();
+        let scan = inbox.lock().await.store.scan_wake_handoffs().await.unwrap();
         assert!(scan.corrupt_rows.is_empty());
-        let still_writing = scan
-            .healthy
-            .iter()
-            .any(|row| ids.contains(&row.message_id) && matches!(row.handoff, WakeHandoff::Writing { .. }));
+        let still_writing = scan.healthy.iter().any(|row| {
+            ids.contains(&row.message_id) && matches!(row.handoff, WakeHandoff::Writing { .. })
+        });
         if !still_writing {
             return;
         }

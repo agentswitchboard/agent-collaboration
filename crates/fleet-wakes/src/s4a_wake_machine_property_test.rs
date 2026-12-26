@@ -214,7 +214,10 @@ impl World {
             .iter()
             .filter(|delivery| is_sendable(&delivery.state))
             .count();
-        assert!(sendable <= 1, "R6: at most one delivery that may still be sent");
+        assert!(
+            sendable <= 1,
+            "R6: at most one delivery that may still be sent"
+        );
         if let Some(latest) = self.deliveries.last() {
             let link = self.wake.delivery.as_ref().expect("a delivery is linked");
             assert_eq!(link.delivery_id, latest.delivery_id);

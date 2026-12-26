@@ -29,7 +29,11 @@ fn receipt(id: MessageId, kind: ReceiptKind) -> Receipt {
     }
 }
 
-async fn submit(socket: &mut WebSocket, items: Vec<Receipt>, key: u32) -> Result<Vec<ReceiptResult>> {
+async fn submit(
+    socket: &mut WebSocket,
+    items: Vec<Receipt>,
+    key: u32,
+) -> Result<Vec<ReceiptResult>> {
     let correlation = uuid_key(key).parse::<central_link_protocol::CorrelationId>()?;
     send_machine_frame(
         socket,
@@ -50,7 +54,10 @@ async fn submit(socket: &mut WebSocket, items: Vec<Receipt>, key: u32) -> Result
     Ok(results)
 }
 
-async fn mail_state(fixture: &impl ReceiptFixture, id: &MessageId) -> Result<(String, Option<String>)> {
+async fn mail_state(
+    fixture: &impl ReceiptFixture,
+    id: &MessageId,
+) -> Result<(String, Option<String>)> {
     let mut rows = fixture
         .read(Statement {
             sql: "SELECT state, failure_reason FROM mail_messages WHERE message_id=?",
@@ -167,8 +174,14 @@ pub async fn wake_not_known_and_repeating_carry_on(
         submit(
             &mut socket,
             vec![
-                receipt(timer_wake_id.clone(), ReceiptKind::Delivered { arrived_at: now }),
-                receipt(seen_wake_id.clone(), ReceiptKind::Seen { completed_at: now }),
+                receipt(
+                    timer_wake_id.clone(),
+                    ReceiptKind::Delivered { arrived_at: now }
+                ),
+                receipt(
+                    seen_wake_id.clone(),
+                    ReceiptKind::Seen { completed_at: now }
+                ),
                 receipt(
                     refused_wake_id.clone(),
                     ReceiptKind::Refused {
@@ -242,10 +255,22 @@ pub async fn wake_not_known_and_repeating_carry_on(
         ]
     );
     assert!(fixture.retained().await?);
-    assert_eq!(mail_state(fixture, &direct_id).await?, ("queued".into(), None));
-    assert_eq!(mail_state(fixture, &notice_id).await?, ("queued".into(), None));
-    assert_eq!(mail_state(fixture, &wake_msg_1_id).await?, ("queued".into(), None));
-    assert_eq!(mail_state(fixture, &seen_wake_id).await?, ("seen".into(), None));
+    assert_eq!(
+        mail_state(fixture, &direct_id).await?,
+        ("queued".into(), None)
+    );
+    assert_eq!(
+        mail_state(fixture, &notice_id).await?,
+        ("queued".into(), None)
+    );
+    assert_eq!(
+        mail_state(fixture, &wake_msg_1_id).await?,
+        ("queued".into(), None)
+    );
+    assert_eq!(
+        mail_state(fixture, &seen_wake_id).await?,
+        ("seen".into(), None)
+    );
     assert_eq!(
         mail_state(fixture, &refused_wake_id).await?,
         ("failed".into(), Some("unknownSession".into()))
@@ -401,7 +426,9 @@ pub async fn wake_not_known_and_repeating_carry_on(
         .await?
         .rows;
     let [first_after, second_after] = after_reconcile.as_slice() else {
-        return Err(format!("expected 2 deliveries after reconcile, got {after_reconcile:?}").into());
+        return Err(
+            format!("expected 2 deliveries after reconcile, got {after_reconcile:?}").into(),
+        );
     };
     assert_eq!(first_after.get(1), Some(&text("discarded")));
     assert_eq!(second_after.get(1), Some(&text("dispatching")));
@@ -412,7 +439,10 @@ pub async fn wake_not_known_and_repeating_carry_on(
         })
         .await?
         .rows;
-    assert_eq!(offer_count, [[central_storage::SqlValue::Integer(2_i64.try_into()?)]]);
+    assert_eq!(
+        offer_count,
+        [[central_storage::SqlValue::Integer(2_i64.try_into()?)]]
+    );
     let _: WakeId = wake_id;
     Ok(())
 }

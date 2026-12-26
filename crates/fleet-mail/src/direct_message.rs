@@ -170,11 +170,9 @@ fn apply_receipt(
         ReceiptKind::Delivered { arrived_at } => {
             return match prior.lifecycle {
                 DirectLifecycle::Queued => Ok((DirectLifecycle::Delivered { arrived_at }, None)),
-                DirectLifecycle::Delivered { .. } | DirectLifecycle::Final { .. } => {
-                    Err(TransitionError::Domain(
-                        DirectMessageRefusal::AlreadyRecorded,
-                    ))
-                }
+                DirectLifecycle::Delivered { .. } | DirectLifecycle::Final { .. } => Err(
+                    TransitionError::Domain(DirectMessageRefusal::AlreadyRecorded),
+                ),
             };
         }
         ReceiptKind::Seen { completed_at } => FinalReceipt::Seen { completed_at },

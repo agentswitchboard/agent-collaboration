@@ -105,13 +105,7 @@ async fn wait_handoff(
     check: impl Fn(&WakeHandoff) -> bool,
 ) {
     loop {
-        let scan = inbox
-            .lock()
-            .await
-            .store
-            .scan_wake_handoffs()
-            .await
-            .unwrap();
+        let scan = inbox.lock().await.store.scan_wake_handoffs().await.unwrap();
         assert!(scan.corrupt_rows.is_empty());
         if scan
             .healthy
@@ -157,7 +151,9 @@ async fn three_waiting_wakes_for_one_session_go_out_in_order_within_one_mark() {
         stop.0.subscribe(),
     );
     let task = tokio::spawn(async move {
-        runner.run(|error| panic!("unexpected error: {error}")).await;
+        runner
+            .run(|error| panic!("unexpected error: {error}"))
+            .await;
     });
 
     let mark1 = next_mark_after(clock.now());
@@ -168,7 +164,10 @@ async fn three_waiting_wakes_for_one_session_go_out_in_order_within_one_mark() {
         let offer = rx.recv().await.unwrap();
         assert_eq!(offer.request.message_id, expected.message_id);
         assert_eq!(clock.now(), at_mark1, "clock must not move within the mark");
-        assert!(rx.try_recv().is_err(), "only one wake in flight per session");
+        assert!(
+            rx.try_recv().is_err(),
+            "only one wake in flight per session"
+        );
         offer
             .complete
             .send(Ok(WakeHandoverOutcome::Accepted {
@@ -214,7 +213,9 @@ async fn deferred_first_wake_does_not_hold_up_second_and_third_and_retries_at_ne
         stop.0.subscribe(),
     );
     let task = tokio::spawn(async move {
-        runner.run(|error| panic!("unexpected error: {error}")).await;
+        runner
+            .run(|error| panic!("unexpected error: {error}"))
+            .await;
     });
 
     let mark1 = next_mark_after(clock.now());
@@ -302,7 +303,9 @@ async fn a_slow_session_does_not_block_another_and_its_line_starts_as_soon_as_it
         stop.0.subscribe(),
     );
     let task = tokio::spawn(async move {
-        runner.run(|error| panic!("unexpected error: {error}")).await;
+        runner
+            .run(|error| panic!("unexpected error: {error}"))
+            .await;
     });
 
     let mark1 = next_mark_after(clock.now());
@@ -521,13 +524,7 @@ async fn startup_writing_recovery_retries_at_marks_before_starting_any_handover(
 
     stop.request();
     task.await.unwrap();
-    let scan = inbox
-        .lock()
-        .await
-        .store
-        .scan_wake_handoffs()
-        .await
-        .unwrap();
+    let scan = inbox.lock().await.store.scan_wake_handoffs().await.unwrap();
     assert!(scan.corrupt_rows.is_empty());
     let crashed_row = scan
         .healthy

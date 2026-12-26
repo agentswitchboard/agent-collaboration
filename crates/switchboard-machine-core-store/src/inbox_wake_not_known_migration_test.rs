@@ -196,9 +196,18 @@ async fn filled_store_upgrade_sets_owed_receipt_only_on_legacy_wake_not_known_ro
         .collect();
     // Malformed JSON, empty text, and wake-tagged string state enter the wake scan and are
     // reported without hiding any healthy row.
-    assert!(corrupt_keys.contains(&damaged_ids[0].as_str()), "{corrupt_keys:?}");
-    assert!(corrupt_keys.contains(&damaged_ids[1].as_str()), "{corrupt_keys:?}");
-    assert!(corrupt_keys.contains(&damaged_ids[5].as_str()), "{corrupt_keys:?}");
+    assert!(
+        corrupt_keys.contains(&damaged_ids[0].as_str()),
+        "{corrupt_keys:?}"
+    );
+    assert!(
+        corrupt_keys.contains(&damaged_ids[1].as_str()),
+        "{corrupt_keys:?}"
+    );
+    assert!(
+        corrupt_keys.contains(&damaged_ids[5].as_str()),
+        "{corrupt_keys:?}"
+    );
     let migrated_wake = wake_scan
         .healthy
         .iter()
@@ -240,11 +249,9 @@ async fn filled_store_upgrade_sets_owed_receipt_only_on_legacy_wake_not_known_ro
             .iter()
             .any(|row| row.message_id == msg_id(14) && row.handoff == BoardNoticeHandoff::Waiting)
     );
-    assert!(
-        board_scan.healthy.iter().any(|row| {
-            row.message_id == msg_id(15) && matches!(row.handoff, BoardNoticeHandoff::Writing { .. })
-        })
-    );
+    assert!(board_scan.healthy.iter().any(|row| {
+        row.message_id == msg_id(15) && matches!(row.handoff, BoardNoticeHandoff::Writing { .. })
+    }));
     // Board notice `notKnown` is finished (excluded from the unfinished scan) and decodes cleanly.
     assert!(
         inbox
