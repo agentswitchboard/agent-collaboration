@@ -59,11 +59,32 @@ impl CentralCallHandle {
         Some(request)
     }
 
+    pub fn refuse_unknown_call_for_test(
+        &self,
+        attempt: &ConnectionAttempt,
+        clock: Arc<dyn RuntimeClock>,
+    ) -> Option<CentralCall> {
+        self.settle_next_for_test(attempt, clock, |_| TypedCallResult::Refused {
+            reason: central_link_protocol::LinkCallRefusal::UnknownCall,
+        })
+    }
+
     pub fn take_and_answer_next_for_test(
         &self,
         attempt: &ConnectionAttempt,
         clock: Arc<dyn RuntimeClock>,
         answer: impl FnOnce(&CentralCall) -> CentralCallReply,
+    ) -> Option<CentralCall> {
+        self.settle_next_for_test(attempt, clock, |request| TypedCallResult::Answered {
+            reply: answer(request),
+        })
+    }
+
+    fn settle_next_for_test(
+        &self,
+        attempt: &ConnectionAttempt,
+        clock: Arc<dyn RuntimeClock>,
+        answer: impl FnOnce(&CentralCall) -> TypedCallResult<CentralCallReply>,
     ) -> Option<CentralCall> {
         let now = clock.monotonic_now();
         let fence = WireWriteFence::new(clock);
@@ -72,12 +93,7 @@ impl CentralCallHandle {
         let request = *write.request.take()?;
         let reply = answer(&request);
         write.flushed();
-        self.answer(
-            attempt,
-            &correlation,
-            TypedCallResult::Answered { reply },
-            now,
-        );
+        self.answer(attempt, &correlation, reply, now);
         Some(request)
     }
 }

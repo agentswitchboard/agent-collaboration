@@ -58,7 +58,18 @@ impl OutcomeDigest {
         }
         for applied in &report.sender_notices {
             if let Some(summary) = self.summary_for(&applied.caller) {
+                use crate::outcome_summary::DeliveryExplanation;
+                let explanation = match applied.notice.outcome {
+                    workspace_model::central_mail::MessageOutcome::DeliveredSeenNotConfirmed {
+                        ..
+                    } => DeliveryExplanation::Pending(applied.notice.message_id.clone()),
+                    workspace_model::central_mail::MessageOutcome::Refused { .. }
+                    | workspace_model::central_mail::MessageOutcome::DeliveryNotConfirmed => {
+                        DeliveryExplanation::Checked(None)
+                    }
+                };
                 summary.record(WriteOutcomeEntry::DeliveryNotice {
+                    explanation,
                     request_id: applied.notice.request_id.clone(),
                     outcome: applied.notice.outcome,
                 });

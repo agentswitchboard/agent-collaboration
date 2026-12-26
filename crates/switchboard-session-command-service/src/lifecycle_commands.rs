@@ -2,7 +2,7 @@
 use crate::command_core::{Admitted, AfterStop, CommandCore, EffectCheck, OwnerState};
 use crate::command_ports::{CloseOutcome, CommandSender, CompactOutcome};
 use crate::command_steps::CommandStep;
-use crate::command_values::{command, unrecorded};
+use crate::command_values::{QueueTrigger, command, unrecorded};
 use switchboard_session_calls::CommandEnding;
 use switchboard_session_log::{
     CommandEndOutcome, CommandEvent, CommandReceipt, QueuePauseReason, ReceiptAction,
@@ -81,7 +81,7 @@ impl CommandCore {
 
     pub(crate) async fn compact(
         &self,
-        state: &OwnerState,
+        state: &mut OwnerState,
         admitted: &Admitted,
         id: &str,
         digest: &Sha256Hex,
@@ -137,6 +137,7 @@ impl CommandCore {
                 return self.end_claimed_before_effect(admitted, id, reason).await;
             }
         }
+        let after_stop = self.settle_before_start(state, key, live.as_ref()).await;
         if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
             return self
                 .end_claimed_before_effect(admitted, id, Reason::PermissionWithdrawn)
@@ -150,13 +151,17 @@ impl CommandCore {
             .compact_session(key, &turn, admitted.sender())
             .await
         {
-            CompactOutcome::Started { turn_id } if turn_id == turn => self
-                .finish_action(admitted, id)
-                .await
-                .map_or(unknown, |event_number| CommandEnding::CompactionStarted {
-                    event_number,
-                    turn_id,
-                }),
+            CompactOutcome::Started { turn_id } if turn_id == turn => {
+                if after_stop {
+                    state.started_after_stop = Some(turn_id.clone());
+                }
+                self.finish_action(admitted, id)
+                    .await
+                    .map_or(unknown, |event_number| CommandEnding::CompactionStarted {
+                        event_number,
+                        turn_id,
+                    })
+            }
             CompactOutcome::Unsupported => {
                 self.end_claimed_before_effect(admitted, id, Reason::CompactUnsupported)
                     .await
@@ -215,11 +220,10 @@ impl CommandCore {
         if waiting.has_queued {
             self.step(CommandStep::QueueChangeFlushed);
         }
-        let closing_turn = self
-            .agent
-            .live_state(key)
-            .await
-            .and_then(|live| live.running_turn().cloned());
+        let live = self.agent.live_state(key).await;
+        // A reconnect must not undo this pause if the close reply is lost.
+        let authority_wait = state.authority_wait.take();
+        let started_after_stop = state.started_after_stop.take();
         let refused = if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
             Some(Reason::PermissionWithdrawn)
         } else {
@@ -230,6 +234,8 @@ impl CommandCore {
             }
         };
         if let Some(reason) = refused {
+            state.authority_wait = authority_wait;
+            state.started_after_stop = started_after_stop;
             if !paused_here.is_empty() {
                 // A send-now can leave queued and paused entries together.
                 // Restore only the entries changed by this particular pause.
@@ -245,12 +251,17 @@ impl CommandCore {
                 if self.save(key, id, releases).await.is_err() {
                     return unknown;
                 }
-                self.dispatch_named(state, key, None).await;
+                self.dispatch_queue(state, key, QueueTrigger::Next).await;
             }
             return self.end_claimed_before_effect(admitted, id, reason).await;
         }
         // The close has already parked this turn's queue, even for a stop from another client.
-        if let Some(turn) = closing_turn.or(state.stop_fence.take()) {
+        let closing_turn = live
+            .as_ref()
+            .and_then(|snapshot| snapshot.running_turn().cloned())
+            .or(state.stop_fence.take())
+            .or_else(|| live.and_then(|snapshot| snapshot.last_ended.map(|(turn, _)| turn)));
+        if let Some(turn) = closing_turn {
             state.settled_turn = Some(turn);
         }
         state.after_stop = AfterStop::Pause;
@@ -311,7 +322,7 @@ impl CommandCore {
             if self.save(key, &request_id, vec![ending]).await.is_err() {
                 return unknown;
             }
-            state.queued_fences.remove(&request_id);
+            state.renewals.remove(&request_id);
             if let Some(parts) = parts {
                 self.release_bodies(&parts).await;
             }

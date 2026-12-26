@@ -337,10 +337,7 @@ impl ObjectStorage {
             self.central_publication_pauses
                 .reached_central(fleet_runtime::PausePoint::AfterStoreApplied)
                 .await;
-            let published = self.publish_engine_alarm(
-                alarm.earliest_on_grid_due_unix_millis,
-                alarm.earliest_legacy_due_unix_millis,
-            );
+            let published = self.publish_engine_alarm(alarm.earliest_on_grid_due_unix_millis);
             let status = match published {
                 AlarmPublication::Set { .. } | AlarmPublication::Cleared => {
                     AlarmPublicationStatus::Published {

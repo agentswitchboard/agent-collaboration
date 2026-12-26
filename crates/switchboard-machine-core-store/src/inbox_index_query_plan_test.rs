@@ -223,8 +223,8 @@ async fn assert_query_plans(connection: &mut SqliteConnection, target: &SessionR
             indexed_inbox_rows!(owed_handoff_receipts).sql(),
         ),
         (
-            "visible_direct_inbox",
-            indexed_inbox_rows!(visible_direct_inbox, target, 40_i64, 0_i64).sql(),
+            "readable_direct_inbox",
+            indexed_inbox_rows!(readable_direct_inbox, target, 40_i64, 0_i64).sql(),
         ),
         ("malformed_json", indexed_inbox_rows!(malformed_json).sql()),
     ];
@@ -232,7 +232,7 @@ async fn assert_query_plans(connection: &mut SqliteConnection, target: &SessionR
         let mut explain = QueryBuilder::<Sqlite>::new("EXPLAIN QUERY PLAN ");
         explain.push(sql.as_str());
         let mut query = explain.build();
-        let targeted = name == "visible_direct_inbox";
+        let targeted = name == "readable_direct_inbox";
         if targeted {
             query = query
                 .bind(target.machine_id.as_str())
@@ -275,7 +275,6 @@ async fn mixed_inbox_uses_eight_indexes_and_preserves_custody_and_visibility() {
             .unwrap(),
     );
     let target = message(0).target;
-    let now = Timestamp::from_timestamp_millis(90_000).unwrap();
     seed_history(&mut store.store.connection).await;
     assert!(!store.has_handoff_receipt_owed().await.unwrap());
     seed_active_work(&mut store.store.connection).await;
@@ -367,39 +366,47 @@ async fn mixed_inbox_uses_eight_indexes_and_preserves_custody_and_visibility() {
         assert_eq!(faults[0].reason, RowCorruptionReason::InvalidJson);
     }
 
-    // More than a full chunk of expired messages precedes the newest visible entry.
-    let mut expired = message(0);
-    if let MessageBody::Direct { delivery, .. } = &mut expired.body {
+    // More than a full chunk of damaged messages precedes the newest readable entry.
+    let mut unread = message(0);
+    if let MessageBody::Direct { delivery, .. } = &mut unread.body {
         *delivery = MessageDelivery::Queue;
     }
     insert_range(
         &mut store.store.connection,
         6708..=6750,
-        &expired,
+        &unread,
         HandoffState::Pending,
         Some(1),
     )
     .await;
     // Rust-invalid but JSON-valid rows for this session and a different one.
-    sqlx::query("UPDATE inbox_messages SET expires_at = 'invalid' WHERE message_id IN (?, ?)")
-        .bind(key(6750).as_str())
-        .bind(key(6704).as_str())
-        .execute(&mut store.store.connection)
-        .await
-        .unwrap();
-    let page = store.direct_inbox_messages(&target, 20, now).await.unwrap();
+    sqlx::query(
+        "UPDATE inbox_messages SET expires_at = 'invalid'
+         WHERE message_id BETWEEN ? AND ? OR message_id = ?",
+    )
+    .bind(key(6709).as_str())
+    .bind(key(6750).as_str())
+    .bind(key(6704).as_str())
+    .execute(&mut store.store.connection)
+    .await
+    .unwrap();
+    let page = store.direct_inbox_messages(&target, 20).await.unwrap();
     assert_eq!(
         page.healthy
             .into_iter()
             .map(|row| row.message_id)
             .collect::<Vec<_>>(),
-        (481..=500).rev().map(key).collect::<Vec<_>>()
+        [6708]
+            .into_iter()
+            .chain((3482..=3500).rev())
+            .map(key)
+            .collect::<Vec<_>>()
     );
-    assert_eq!(page.corrupt_rows.len(), 2);
+    assert_eq!(page.corrupt_rows.len(), 43);
     assert_eq!(page.corrupt_rows[0].key, key(6707).as_str());
     assert_eq!(page.corrupt_rows[1].key, key(6750).as_str());
     assert_eq!(page.corrupt_rows[1].field, "expires_at");
-    let empty = store.direct_inbox_messages(&target, 0, now).await.unwrap();
+    let empty = store.direct_inbox_messages(&target, 0).await.unwrap();
     assert!(empty.healthy.is_empty());
     assert_eq!(empty.corrupt_rows, page.corrupt_rows[..1]);
 }
@@ -456,4 +463,64 @@ async fn recovery_reports_unknown_handoffs_and_wake_scan_keeps_unknown_wake_stat
             .map(|n| key(n).to_string())
             .collect()
     );
+}
+
+#[tokio::test]
+async fn reading_the_inbox_searches_its_index_at_every_size() {
+    let target = message(0).target;
+    for unseen in [100_i64, 5_000] {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = InboxStore::new(
+            MachineLocalStore::open(&root.path().join("inbox.sqlite"))
+                .await
+                .unwrap(),
+        );
+        insert_range(
+            &mut store.store.connection,
+            1..=unseen,
+            &message(0),
+            HandoffState::Direct {
+                state: DirectHandoff::NotSeen,
+            },
+            Some(60_000),
+        )
+        .await;
+        sqlx::query("ANALYZE")
+            .execute(&mut store.store.connection)
+            .await
+            .unwrap();
+        let sql = indexed_inbox_rows!(readable_direct_inbox, target, 40_i64, 0_i64).sql();
+        let mut explain = QueryBuilder::<Sqlite>::new("EXPLAIN QUERY PLAN ");
+        explain.push(sql.as_str());
+        let plan: Vec<String> = explain
+            .build()
+            .bind(target.machine_id.as_str())
+            .bind(target.session_id.as_str())
+            .bind(40_i64)
+            .bind(0_i64)
+            .fetch_all(&mut store.store.connection)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.get("detail"))
+            .collect();
+        let [step] = plan.as_slice() else {
+            panic!("{unseen} rows: {plan:?}");
+        };
+        assert!(
+            step.starts_with(
+                "SEARCH inbox_messages USING INDEX inbox_messages_readable_direct_inbox"
+            ),
+            "{unseen} rows: {plan:?}"
+        );
+        let page = store.direct_inbox_messages(&target, 20).await.unwrap();
+        assert!(page.corrupt_rows.is_empty());
+        assert_eq!(
+            page.healthy
+                .into_iter()
+                .map(|row| row.message_id)
+                .collect::<Vec<_>>(),
+            (unseen - 19..=unseen).rev().map(key).collect::<Vec<_>>()
+        );
+    }
 }

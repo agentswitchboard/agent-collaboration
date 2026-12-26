@@ -221,3 +221,111 @@ async fn a_prompt_handed_back_during_compaction_stays_with_the_parent_on_fork() 
     assert_eq!(rig.agent.prompt_calls_for(&id), 1);
     assert_eq!(rig.agent.prompt_for(&id).expect("sent").text, "parent only");
 }
+
+#[tokio::test]
+async fn compaction_after_an_unobserved_stop_runs_only_its_own_follower() {
+    let rig = Rig::open().await;
+    let session = rig
+        .add_session("compact-after-stop", Some(&workspace(1)))
+        .await;
+    rig.agent.begin_turn(turn("old"));
+    let old = enqueue(&rig, &session, "before stop").await;
+    rig.agent.begin_external_stop();
+    let ended = rig.agent.end_turn().expect("outside stop");
+
+    compact(&rig, &session).await;
+    let next = enqueue(&rig, &session, "after compaction").await;
+    rig.service.turn_ended(&session.key, &ended).await;
+    rig.end_turn(&session).await;
+
+    assert_eq!(rig.agent.prompt_calls_for(&old), 0);
+    assert_eq!(rig.agent.prompt_calls_for(&next), 1);
+    assert_eq!(
+        rig.agent.prompt_for(&next).expect("sent").text,
+        "after compaction"
+    );
+    let waiting = rig.waiting(&session).await;
+    assert!(
+        matches!(waiting.as_slice(), [entry] if entry.request_id == old && entry.state == WaitingState::Paused)
+    );
+    assert_eq!(rig.rebuilt(&session).await, waiting);
+}
+
+#[tokio::test]
+async fn reconnect_after_close_leaves_the_queue_parked() {
+    reconnect_after_close(false).await;
+}
+
+#[tokio::test]
+async fn reconnect_after_refused_close_runs_the_waiting_prompt() {
+    reconnect_after_close(true).await;
+}
+
+async fn reconnect_after_close(refused: bool) {
+    use super::authority::{Change, reconnect_id};
+    use super::recording::Watches;
+    use super::recovery::{check_pastes, waiting_pastes};
+    use crate::support::authority_feed::{snapshot, sync};
+    use crate::support::command_rig::{driver_in, person};
+    use central_link_protocol::ticket_authority_feed::AuthorityFloor;
+    use switchboard_session_command_service::CloseOutcome;
+    use switchboard_session_ports::test_support::fixture_feed_epoch;
+
+    let rig = Rig::open().await;
+    let (session, ids) = waiting_pastes(&rig, 1).await;
+    Change::Offline.apply(&rig.feed);
+    rig.end_turn(&session).await;
+    check_pastes(&rig, &session, &ids, None).await;
+
+    // A second driver can close while the original sender's floor is still missing.
+    let mut partial = snapshot(reconnect_id());
+    partial.floors.retain(|floor| {
+        !matches!(floor,
+        AuthorityFloor::Person { person_id, .. } if *person_id == person(1))
+    });
+    sync(&rig.feed, partial);
+    let sender = driver_in(reconnect_id(), person(2), &workspace(1));
+    if refused {
+        *rig.agent.daily.close.lock().expect("close") = Some(CloseOutcome::Refused);
+    }
+    let request = rig.command(&session, &rig.new_request_id(), Action::CloseSession);
+    let answer = rig.ending(&sender, request).await;
+    if refused {
+        assert!(matches!(
+            answer,
+            Ending::Refused {
+                reason: Reason::CloseRefused,
+                ..
+            }
+        ));
+    } else {
+        assert!(matches!(answer, Ending::Closed { .. }));
+        // Reopening elsewhere must not revive the old automatic release.
+        rig.agent.set_loaded(true);
+    }
+    check_pastes(&rig, &session, &ids, None).await;
+    let watches = Watches::start(&rig);
+    sync(&rig.feed, snapshot(fixture_feed_epoch()));
+    if refused {
+        for _ in 0..100_000 {
+            if rig.agent.running().is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            rig.agent.running().is_some(),
+            "ready listener did not release the prompt"
+        );
+    } else {
+        rig.service.dispatch_waiting(&session.key).await;
+    }
+    watches.close().await;
+    check_pastes(
+        &rig,
+        &session,
+        &ids,
+        if refused { ids.first() } else { None },
+    )
+    .await;
+}

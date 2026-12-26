@@ -16,6 +16,9 @@ pub enum CommandStep {
     /// A stop's own claim save found the disk unwritable, before the stop is sent once (D46)
     /// and before the check at effect is made again.
     StopClaimSaveFailed,
+    /// Hold the command owner after an unsuccessful recording operation.
+    #[cfg(feature = "test-support")]
+    QueueRecordingFailed,
     /// The agent answered a prompt, before the placement was saved.
     AgentAnswered,
     /// The placement and the user message were flushed (R71).

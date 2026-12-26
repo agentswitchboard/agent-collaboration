@@ -14,15 +14,16 @@ use switchboard_session_events::{SessionLogCommitFailure, SessionLogEventRefusal
 use switchboard_session_log::{
     BodyBlobRead, CommandEvent, QueuePauseReason, SessionLogEventPayload, WaitingState,
 };
-use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode as Code};
+use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode as Code, TurnId};
 use workspace_ids::RequestId;
 
 #[derive(Default)]
-pub(super) struct TurnAtClaim(Mutex<Option<Arc<MadeUpAgent>>>);
+pub(super) struct TurnAtClaim(Mutex<Option<(Arc<MadeUpAgent>, TurnId)>>);
 
 impl TurnAtClaim {
-    pub(super) fn arm(&self, rig: &Rig) {
-        *self.0.lock().expect("probe") = Some(rig.agent.clone());
+    /// `competitor` starts in the moment of the next handover. A turn's id is never used twice.
+    pub(super) fn arm(&self, rig: &Rig, competitor: TurnId) {
+        *self.0.lock().expect("probe") = Some((rig.agent.clone(), competitor));
     }
 }
 
@@ -143,13 +144,13 @@ async fn the_log_requires_a_claim_and_the_original_queued_receipt_and_place() {
 }
 
 #[tokio::test]
-async fn a_hand_back_keeps_the_original_authority_fence() {
+async fn a_hand_back_rechecks_the_sender_across_a_new_feed() {
     let probe = Arc::new(TurnAtClaim::default());
     let rig = Rig::open_with_steps(probe.clone()).await;
     let session = rig.add_session("fence", Some(&workspace(1))).await;
     rig.agent.begin_turn(turn("busy"));
     let id = enqueue(&rig, &session, "original").await;
-    probe.arm(&rig);
+    probe.arm(&rig, turn("interloper"));
     rig.end_turn(&session).await;
     assert_eq!(rig.waiting(&session).await.len(), 1);
     rig.agent.end_turn();
@@ -159,7 +160,11 @@ async fn a_hand_back_keeps_the_original_authority_fence() {
             .expect("new epoch"),
     );
     rig.service.dispatch_waiting(&session.key).await;
-    assert_eq!(rig.agent.call_count(), 0);
+    assert_eq!(
+        rig.agent.prompt_for(&id).expect("placed once").text,
+        "original"
+    );
+    assert_eq!(rig.agent.prompt_calls_for(&id), 1);
     assert_eq!(
         rig.writer
             .receipt(&session.key, id.as_str())
@@ -167,16 +172,16 @@ async fn a_hand_back_keeps_the_original_authority_fence() {
             .expect("read")
             .expect("receipt")
             .refusal,
-        Some(Code::PermissionWithdrawn)
+        None
     );
 }
 
 impl CommandStepProbe for TurnAtClaim {
     fn reached(&self, step: CommandStep) {
         if matches!(step, CommandStep::ClaimFlushed)
-            && let Some(agent) = self.0.lock().expect("probe").take()
+            && let Some((agent, competitor)) = self.0.lock().expect("probe").take()
         {
-            agent.begin_turn(turn("interloper"));
+            agent.begin_turn(competitor);
             agent.set_placement(Placement::NotNow(Code::TurnRunning));
         }
     }
@@ -195,10 +200,10 @@ async fn another_turn_at_claim_returns_the_whole_paste_to_its_place_twice() {
     let next = enqueue(&rig, &session, "next").await;
     let mut expected = rig.waiting(&session).await;
     assert_eq!(expected.len(), 2);
-    for _ in 0..2 {
-        probe.arm(&rig);
+    for competitor in ["first", "second"].map(turn) {
+        probe.arm(&rig, competitor.clone());
         rig.end_turn(&session).await;
-        assert_eq!(rig.agent.running(), Some(turn("interloper")));
+        assert_eq!(rig.agent.running(), Some(competitor));
         expected.first_mut().expect("first").version += 1;
         let waiting = rig.waiting(&session).await;
         assert_eq!(
@@ -257,7 +262,7 @@ async fn repeat_uses_the_new_version_and_only_an_unavailable_agent_parks_the_que
         if paused {
             rig.agent.set_placement(Placement::NotNow(reason));
         } else {
-            probe.arm(&rig);
+            probe.arm(&rig, turn("interloper"));
         }
         rig.end_turn(&session).await;
 
@@ -381,7 +386,7 @@ async fn a_stop_or_restart_parks_the_returned_paste_until_resume() {
         let body = two_kib_body(3);
         let (id, _) = stage(&rig, &driver(person(1), &shared), &session, &body).await;
         let blob = waiting_body(&rig, &session).await;
-        probe.arm(&rig);
+        probe.arm(&rig, turn("interloper"));
         rig.end_turn(&session).await;
         if restart {
             rig.agent.end_turn();

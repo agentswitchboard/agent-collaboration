@@ -39,7 +39,9 @@ impl SessionCommandService {
             }
             return;
         }
-        self.core.dispatch_named(state, session, None).await;
+        self.core
+            .dispatch_queue(state, session, crate::command_values::QueueTrigger::Next)
+            .await;
     }
 
     /// The agent's first output carrying `request_id` arrived (R62).

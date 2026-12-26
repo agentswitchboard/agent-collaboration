@@ -85,7 +85,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         )?);
         let answer = answer.unwrap_or(McpPersonReply::Attachment { attachment: next });
         self.stage_person_answer(&answer)?;
-        if self.commit(statements, false).await? == Committed::Raced {
+        if self.commit(statements).await? == Committed::Raced {
             return Ok(refused(McpPersonRefusal::StaleRevision));
         }
         Ok(answer)
@@ -187,7 +187,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         };
         self.stage_person_answer(&answer)?;
         if self
-            .commit(vec![plan_insert_attachment(&row)?, event], false)
+            .commit(vec![plan_insert_attachment(&row)?, event])
             .await?
             == Committed::Raced
         {

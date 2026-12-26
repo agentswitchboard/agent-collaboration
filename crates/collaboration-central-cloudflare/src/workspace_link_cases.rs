@@ -383,6 +383,7 @@ pub(super) async fn control(
             let result = runtime
                 .apply_delivery_receipts(&authority, &frame)
                 .await
+                .answer
                 .and_then(|settlement| {
                     Ok(match settlement {
                         MailReceiptBatchSettlement::AuthorityLapsed(cause) => {

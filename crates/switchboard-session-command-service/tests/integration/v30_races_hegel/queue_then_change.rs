@@ -69,7 +69,28 @@ impl Schedule {
             if !self.model.waits(target) {
                 return;
             }
-            self.run_checked(Step::EndTurn, reach).await;
+            if self.model.any_paused() && self.rig.agent.running().is_none() {
+                if self.model.never_deliverable.contains(target) {
+                    assert!(
+                        self.model
+                            .queue
+                            .iter()
+                            .any(|entry| entry.request == *target && entry.paused)
+                    );
+                    assert_eq!(self.rig.agent.prompt_calls_for(target), 0);
+                    return;
+                }
+                self.change(
+                    QueueChangeKind::SendNow,
+                    self.rig.new_request_id(),
+                    target.clone(),
+                    reach,
+                )
+                .await;
+                check_invariants(self).await;
+            } else {
+                self.run_checked(Step::EndTurn, reach).await;
+            }
         }
         assert!(
             !self.model.waits(target),

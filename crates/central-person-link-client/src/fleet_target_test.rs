@@ -69,3 +69,28 @@ fn the_person_link_opens_at_the_targets_own_central_and_organization() {
         )
     );
 }
+
+#[test]
+fn device_start_ignores_legacy_redirect_even_when_malformed() {
+    let mut document = json!({
+        "issuer":"https://signin.example.invalid:8443",
+        "organizationId":"019f0000-0000-7000-8000-00000000b201",
+        "centralAdminAudience":"https://central.example.invalid/admin",
+        "centralPublicOrigin":"https://central.example.invalid",
+        "ownerFleetCliClientId":"owner"
+    });
+    for legacy in [
+        None,
+        Some(json!("http://127.0.0.1/callback")),
+        Some(json!({"invalid": true})),
+    ] {
+        if let Some(value) = legacy {
+            document["ownerCliRedirectUri"] = value;
+        }
+        let target = FleetTarget::from_json(&serde_json::to_vec(&document).unwrap()).unwrap();
+        assert_eq!(
+            target.device_authorization_url().as_str(),
+            "https://signin.example.invalid:8443/api/auth/device/code"
+        );
+    }
+}

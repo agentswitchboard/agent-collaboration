@@ -1,6 +1,8 @@
 //! Queue durability against an independent model of accepted pastes and explicit releases.
 use super::super::{stage, two_kib_body};
 use super::handback::TurnAtClaim;
+#[path = "queue_authority_histories.rs"]
+mod authority;
 use super::{FAIL_CLAIM, FAIL_PAUSE, REPAIR_CLAIM, REPAIR_PAUSE, alter_log, issue, stop};
 use crate::support::command_rig::{
     Rig, TestSession, driver, interrupt, person, turn, version, workspace,
@@ -25,6 +27,9 @@ enum Step {
     SecondStop,
     RefusedStop,
     OutsideStop,
+    ResumeBeforeOutsideEnd,
+    SendBeforeOutsideEnd,
+    SendBeforeServiceEnd,
     LateEnd,
     HandBackBehind,
     Unload,
@@ -154,6 +159,13 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
                 choices.extend([Step::Stop, Step::Unload]);
                 if !outside {
                     choices.push(Step::OutsideStop);
+                    if waiting.len() >= 2 {
+                        choices.extend([
+                            Step::ResumeBeforeOutsideEnd,
+                            Step::SendBeforeOutsideEnd,
+                            Step::SendBeforeServiceEnd,
+                        ]);
+                    }
                 }
             }
             if pastes.iter().any(|p| p.status == Status::Waiting) {
@@ -240,6 +252,49 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
                 ));
                 rig.agent.set_stop(StopOutcome::Sent);
             }
+            Step::SendBeforeOutsideEnd | Step::SendBeforeServiceEnd => {
+                if step == Step::SendBeforeOutsideEnd {
+                    rig.agent.begin_external_stop();
+                } else {
+                    stop(&rig, &session).await;
+                }
+                let ended = rig
+                    .agent
+                    .end_turn()
+                    .expect("stop ended before notification");
+                let target = case.draw(gs::sampled_from(waiting));
+                let action = CommandAction::SendQueuedNow {
+                    target_request_id: target.request_id.clone(),
+                    expected_version: version(target.version),
+                };
+                assert!(matches!(
+                    issue(&rig, &session, action).await,
+                    CommandEnding::QueueChanged { .. }
+                ));
+                park(&mut pastes);
+                pastes
+                    .iter_mut()
+                    .find(|paste| paste.id == target.request_id)
+                    .expect("named paste")
+                    .status = Status::Started;
+                check_history(&rig, &session, &pastes).await;
+                rig.service.turn_ended(&session.key, &ended).await;
+            }
+            Step::ResumeBeforeOutsideEnd => {
+                rig.agent.begin_external_stop();
+                let ended = rig.agent.end_turn().expect("outside stop");
+                assert!(matches!(
+                    issue(&rig, &session, CommandAction::ResumeQueue).await,
+                    CommandEnding::QueueChanged { .. }
+                ));
+                for paste in &mut pastes {
+                    if paste.status == Status::Paused {
+                        paste.status = Status::Waiting;
+                    }
+                }
+                start_next(&mut pastes);
+                rig.service.turn_ended(&session.key, &ended).await;
+            }
             Step::OutsideStop => {
                 rig.agent.begin_external_stop();
                 outside = true;
@@ -324,9 +379,10 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
                     .find(|entry| entry.state == WaitingState::Queued)
                     .expect("waiting");
                 first.version += 1;
-                probe.arm(&rig);
+                let competitor = turn(&format!("interloper-{index}"));
+                probe.arm(&rig, competitor.clone());
                 rig.end_turn(&session).await;
-                assert_eq!(rig.agent.running(), Some(turn("interloper")));
+                assert_eq!(rig.agent.running(), Some(competitor));
                 assert_eq!(rig.waiting(&session).await, expected);
             }
             Step::EndTurn => {
@@ -339,7 +395,7 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
                         .remember_end(rig.agent.running().expect("running"), answer);
                 }
                 last_ended = Some(rig.end_turn(&session).await);
-                if (stopped || outside) && !resume {
+                if (stopped || (outside && answer == TurnEnding::Cancelled)) && !resume {
                     park(&mut pastes);
                     for paste in &mut pastes {
                         if paste.status == Status::Paused && releases.contains(&paste.id) {
@@ -441,6 +497,9 @@ fn generated_queue_histories_keep_every_accepted_paste_until_a_saved_ending() {
         Step::Reload,
         Step::RetryFault,
         Step::OutsideStop,
+        Step::ResumeBeforeOutsideEnd,
+        Step::SendBeforeOutsideEnd,
+        Step::SendBeforeServiceEnd,
         Step::SecondStop,
         Step::RefusedStop,
         Step::LateEnd,

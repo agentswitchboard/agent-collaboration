@@ -1,7 +1,5 @@
 //! Workspace turn precedes central commit; durable deadlines precede workspace writes.
-use crate::{
-    WorkspaceRuntime, central_statement_values::applied, engine::query_registry::alarm_update,
-};
+use crate::{WorkspaceRuntime, central_statement_values::applied};
 use central_engine_model::{InstanceKey, MachineKind, RetirementThreshold};
 use central_storage::{GuardedStatement, SqlValue, Statement, StatementBatch, StoreFailure};
 use fleet_contracts::{AlarmResult, EngineSubject, LegacyUnitOutcome};
@@ -50,15 +48,13 @@ fn plan_workspace_drain_preset(
     );
 
     // PublishInsertedItem reads changes() from the immediately preceding upsert.
-    let mut statements: Vec<_> = confirmation.into_iter().chain([drain]).collect();
-    statements.extend(plan_due_table_change(
+    let statements: Vec<_> = confirmation.into_iter().chain([drain]).collect();
+    let mut statements = fleet_engine::DueWritePlan::from(statements);
+    statements.append(plan_due_table_change(
         &DueTableChange::PublishInsertedItem(DueOwnerTiming::at(drain_due_key(workspace), due)?),
         now,
     )?);
-    Ok(StatementBatch {
-        statements,
-        alarm: alarm_update(),
-    })
+    Ok(statements.into_batch())
 }
 
 #[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
@@ -108,8 +104,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         let Some(row) = cursor.rows.first() else {
             return Ok(DrainResult::default());
         };
-        self.commit_workspace_drain(workspace, drain_position(&cursor, row)?)
+        self.commit_workspace_drain(workspace, drain_position(&cursor, row)?, None)
             .await
+            .map(Option::unwrap_or_default)
     }
 
     /// A committed reply survives a failed notice delivery.
@@ -146,7 +143,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &self,
         workspace: &WorkspaceId,
         through: ChangePosition,
-    ) -> Result<DrainResult, LegacyUnitOutcome> {
+        pass: Option<&fleet_engine::RunningPass>,
+    ) -> Result<Option<DrainResult>, LegacyUnitOutcome> {
         let rows = WorkspaceRows::decode(
             self.execution
                 .read_workspace(
@@ -178,10 +176,24 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .test_faults()
             .notice_cutoff()
             .unwrap_or(expired_through);
+        let rest_due = pass.map_or(now, fleet_engine::RunningPass::started);
         let page_max = rows.changes.iter().map(|change| change.position).max();
         let (next_through, next_due) =
-            plan_drain_cursor_advance(through, rows.high_water, page_max, now)?;
-        let _central = self.execution.take_central_turn().await;
+            plan_drain_cursor_advance(through, rows.high_water, page_max, rest_due)?;
+        let _lane = match pass {
+            None => None,
+            Some(pass) => Some(pass.central_lane().await),
+        };
+        let _central = match pass {
+            None => self.execution.take_central_turn().await,
+            Some(pass) => match self.execution.take_or_watch_central_turn() {
+                Ok(guard) => guard,
+                Err(signal) => {
+                    pass.set_aside(signal);
+                    return Ok(None);
+                }
+            },
+        };
 
         let fleet_notices::WorkspaceNoticePlan {
             mut statements,
@@ -224,7 +236,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             None => DueTableChange::RemoveItem(key),
         };
         // Only the gate can clear the attempt it observed before this commit.
-        statements.extend(plan_due_table_change(&change, now)?);
+        statements.append(plan_due_table_change(&change, now)?);
+        // The request's own page replaces its speculative five-second preset
+        // with the exact remaining deadline, even when no window was opened.
+        if pass.is_none() {
+            statements.require_recompute();
+        }
         #[cfg(feature = "test-support")]
         self.execution
             .pause_points()
@@ -233,12 +250,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         LegacyUnitOutcome::batch(
             self.execution
                 .statement_host()
-                .run_batch(StatementBatch {
-                    statements,
-                    alarm: alarm_update(),
-                })
+                .run_batch(statements.finish(pass))
                 .await,
         )?;
+        if let (Some(pass), Some(_)) = (pass, next_due) {
+            pass.next_page_is_due();
+        }
         if unresolved_recipients != 0 || unreadable_recipients != 0 || expired_changes != 0 {
             self.execution
                 .observe(fleet_contracts::CentralObservation::WorkspaceNoticeSkips {
@@ -259,28 +276,40 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .reached(workspace, fleet_runtime::PausePoint::AfterNoticesCommitted)
                 .await;
         }
-        Ok(result)
+        Ok(Some(result))
     }
     /// The caller holds the workspace turn, so a stale entry cannot race a new preset.
     pub(crate) async fn drain_one_due_workspace(
         &self,
         workspace: &WorkspaceId,
-    ) -> Result<bool, LegacyUnitOutcome> {
+        pass: &fleet_engine::RunningPass,
+    ) -> Result<Option<bool>, LegacyUnitOutcome> {
         let cursor = self.read_drain_cursor(workspace).await?;
         if let Some(row) = cursor.rows.first()
             && !matches!(column(&cursor, row, "drain_due_at")?, SqlValue::Null)
         {
             // The projection includes retry timing. Still reject a damaged owner deadline.
-            parse_time(
+            let due = parse_time(
                 string(&cursor, row, "drain_due_at")?,
                 "mail_workspace_drains.drain_due_at",
             )?;
-            self.commit_workspace_drain(workspace, drain_position(&cursor, row)?)
-                .await?;
-            return Ok(true);
+            if due > self.execution.now()? {
+                return Ok(None);
+            }
+            return self
+                .commit_workspace_drain(workspace, drain_position(&cursor, row)?, Some(pass))
+                .await
+                .map(|done| done.map(|_| true));
         }
 
-        let _central = self.execution.take_central_turn().await;
+        let _lane = pass.central_lane().await;
+        let _central = match self.execution.take_or_watch_central_turn() {
+            Ok(guard) => guard,
+            Err(signal) => {
+                pass.set_aside(signal);
+                return Ok(None);
+            }
+        };
         let key = drain_due_key(workspace);
         let mut statements = plan_due_table_change(
             &DueTableChange::RemoveItem(key.clone()),
@@ -290,13 +319,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         LegacyUnitOutcome::batch(
             self.execution
                 .statement_host()
-                .run_batch(StatementBatch {
-                    statements,
-                    alarm: alarm_update(),
-                })
+                .run_batch(statements.finish(Some(pass)))
                 .await,
         )?;
-        Ok(false)
+        pass.made_progress();
+        Ok(Some(false))
     }
 }
 

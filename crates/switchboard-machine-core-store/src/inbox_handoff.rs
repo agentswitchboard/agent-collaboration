@@ -167,20 +167,18 @@ impl StoredDelivery {
         }
     }
 
-    /// R24: a message that expired before it reached the session is not shown.
-    /// A row caught mid-write or with an unknown write outcome may have reached
-    /// the session, so it stays readable after expiry (messages/D5).
-    fn shown_in_inbox_at(&self, now: Timestamp) -> bool {
+    /// The session can read a message for the 60 days it is kept, also when no
+    /// notice of it reached the session in time (owner).
+    fn shown_in_inbox(&self) -> bool {
         match self.direct_handoff() {
-            // A refused notice was not delivered into the session; its sender
-            // is told Refused, so the session does not read it later either.
-            Some(DirectHandoff::NotSeen | DirectHandoff::NoticeRefused { .. }) => false,
-            Some(DirectHandoff::Waiting) => {
-                self.expires_at.is_none_or(|expires_at| now < expires_at)
-            }
+            // Its sender is told Refused and that nothing was kept, so the
+            // session does not read it later either.
+            Some(DirectHandoff::NoticeRefused { .. }) => false,
             Some(
-                DirectHandoff::Writing { .. }
+                DirectHandoff::Waiting
+                | DirectHandoff::Writing { .. }
                 | DirectHandoff::NotKnown
+                | DirectHandoff::NotSeen
                 | DirectHandoff::Seen { .. },
             )
             | None => true,
@@ -207,14 +205,13 @@ impl StoredDelivery {
     fn visible_to(
         self,
         target: &SessionRef,
-        now: Timestamp,
     ) -> Option<workspace_model::central_mail::MessageRecord> {
         let message = self.message.as_ref()?;
         if self.state.decision != InboxDecision::Accepted || &message.target != target {
             return None;
         }
         let visible = match &message.body {
-            MessageBody::Direct { .. } => self.shown_in_inbox_at(now),
+            MessageBody::Direct { .. } => self.shown_in_inbox(),
             MessageBody::Wake { .. } => !matches!(
                 self.state.handoff,
                 HandoffState::Wake {
@@ -235,21 +232,18 @@ impl InboxStore {
         &mut self,
         target: &SessionRef,
         message_id: &MessageId,
-        now: Timestamp,
     ) -> Result<StoreScan<Option<workspace_model::central_mail::MessageRecord>>, InboxStoreError>
     {
-        self.project_delivery(message_id, |row| row.visible_to(target, now))
+        self.project_delivery(message_id, |row| row.visible_to(target))
             .await
     }
 
-    /// Lists the newest direct and wake messages retained for the recipient that are
-    /// still shown at `now`. Expired messages that never reached the session
-    /// are hidden before the limit applies (R24, MG-2).
+    /// Lists the newest direct and wake messages retained for the recipient. A
+    /// refused message is hidden before the limit applies (MG-2).
     pub async fn direct_inbox_messages(
         &mut self,
         target: &SessionRef,
         limit: usize,
-        now: Timestamp,
     ) -> Result<StoreScan<Vec<workspace_model::central_mail::MessageRecord>>, InboxStoreError> {
         // One snapshot keeps offsets stable across concurrent arrivals and retention.
         let mut transaction = self.store.transaction(TransactionStart::Deferred).await?;
@@ -266,17 +260,17 @@ impl InboxStore {
         let chunk_size = i64::try_from(chunk).unwrap_or(256);
         let mut offset = 0_i64;
         while healthy.len() < limit {
-            let rows = indexed_inbox_rows!(visible_direct_inbox, target, chunk_size, offset)
+            let rows = indexed_inbox_rows!(readable_direct_inbox, target, chunk_size, offset)
                 .fetch_all(&mut *transaction)
                 .await?;
             let last_chunk = rows.len() < chunk;
             let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
             corrupt_rows.extend(scan.corrupt_rows);
-            // Expired waiting messages and corrupt candidates do not consume the limit.
+            // Corrupt candidates do not consume the limit.
             healthy.extend(
                 scan.healthy
                     .into_iter()
-                    .filter_map(|row| row.visible_to(target, now))
+                    .filter_map(|row| row.visible_to(target))
                     .take(limit - healthy.len()),
             );
             if last_chunk {
@@ -289,6 +283,26 @@ impl InboxStore {
             healthy,
             corrupt_rows,
         })
+    }
+
+    /// The handover rows of the direct messages among `message_ids` that are
+    /// addressed to `target`, found by primary key. Each stored row comes once.
+    pub async fn direct_handoffs_among(
+        &mut self,
+        target: &SessionRef,
+        message_ids: &[MessageId],
+    ) -> Result<StoreScan<Vec<DirectHandoffRow>>, InboxStoreError> {
+        let ids = serde_json::to_string(message_ids)?;
+        let rows = indexed_inbox_rows!(receipt_answer, ids)
+            .fetch_all(&mut self.store.connection)
+            .await?;
+        let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
+        Ok(scan.map_healthy(|rows| {
+            rows.into_iter()
+                .filter_map(StoredDelivery::into_direct_handoff)
+                .filter(|row| &row.target == target)
+                .collect()
+        }))
     }
 
     /// Checks the owed-receipts index for any outstanding handoff receipt. Only tests call this today.

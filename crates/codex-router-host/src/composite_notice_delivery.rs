@@ -6,13 +6,15 @@
 use std::sync::Arc;
 
 use switchboard_message_custody::handover_notice::{
-    ManagedNoticePort, ManagedNoticeRun, NoticeDeferred, NoticeFuture, SessionRef as MailSessionRef,
+    AdmittedEndpoint, ManagedNoticePort, ManagedNoticeRun, NoticeDeferred, NoticeFuture,
+    SessionRef as MailSessionRef,
 };
 
 /// The harnesses that can take a notice, in the order they are asked. A harness that
 /// answers anything but `NotOpen` owns the answer, so a later harness is never asked
 /// about a session an earlier one runs, even while that session is busy.
 pub(crate) struct CompositeManagedNoticePort {
+    endpoints: Option<Arc<dyn AdmittedEndpoint>>,
     fallback: Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
     /// Present only when the Host supervises managed providers.
     managed_acp: Option<Arc<dyn ManagedNoticePort>>,
@@ -21,6 +23,11 @@ pub(crate) struct CompositeManagedNoticePort {
 }
 
 impl CompositeManagedNoticePort {
+    pub(crate) fn with_endpoints(mut self, endpoints: Arc<dyn AdmittedEndpoint>) -> Self {
+        self.endpoints = Some(endpoints);
+        self
+    }
+
     pub(crate) fn with_fallback(
         mut self,
         fallback: Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
@@ -34,6 +41,7 @@ impl CompositeManagedNoticePort {
         claude_peer: Arc<dyn ManagedNoticePort>,
     ) -> Self {
         Self {
+            endpoints: None,
             fallback: None,
             managed_acp,
             codex_app_server,
@@ -63,12 +71,23 @@ impl ManagedNoticePort for CompositeManagedNoticePort {
                     Ok(run) => return Ok(run),
                     Err(
                         deferred @ (NoticeDeferred::UnprovedRecipient
+                        | NoticeDeferred::NoWayIn
+                        | NoticeDeferred::WaitingForApproval
                         | NoticeDeferred::WaitingForSession
                         | NoticeDeferred::RunChanged),
                     ) => return Err(deferred),
                 }
             }
-            Err(NoticeDeferred::NotOpen)
+            let Some(endpoints) = &self.endpoints else {
+                return Err(NoticeDeferred::NotOpen);
+            };
+            Err(
+                switchboard_message_custody::handover_notice::after_routes_not_open(
+                    endpoints.as_ref(),
+                    target,
+                )
+                .await,
+            )
         })
     }
 }

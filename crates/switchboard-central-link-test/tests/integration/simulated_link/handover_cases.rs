@@ -126,7 +126,7 @@ fn a_kept_message_yields_one_managed_notice_and_an_owned_seen_status_at_central(
 }
 
 #[test]
-fn recovered_writing_is_suppressed_and_reading_it_never_owes_seen() {
+fn recovered_writing_is_not_offered_again_and_reading_it_makes_it_seen() {
     use super::MACHINE_LINK_FIXTURE_MACHINE;
     use switchboard_machine_core_store::{InboxDecision, InboxOfferExpiry, MachineLocalStore};
     use switchboard_message_custody::inbox_read::AdmittedLocalSession;
@@ -228,16 +228,17 @@ fn recovered_writing_is_suppressed_and_reading_it_never_owes_seen() {
                 .is_empty()
         );
         // messages/D5: a row whose write outcome was lost stays readable.
-        // messages/D11: reading it is not a send, so it never owes Seen.
+        // messages/D11: the session has the text once it reads it, so it is Seen then. The
+        // second read is answered only after the first one is recorded.
         for _ in 0..2 {
             let read = case.calls.read_inbox(admitted.clone(), 20).await.unwrap();
             assert_eq!(read.messages(), std::slice::from_ref(&message));
         }
-        assert_eq!(
+        assert!(matches!(
             case.inbox.scan_direct_handoffs().await.unwrap().healthy[0].handoff,
-            DirectHandoff::NotKnown
-        );
-        assert!(!case.inbox.has_handoff_receipt_owed().await.unwrap());
+            DirectHandoff::Seen { .. }
+        ));
+        assert_eq!(takes.load(Ordering::SeqCst), 0);
         case.close().await;
     });
 }

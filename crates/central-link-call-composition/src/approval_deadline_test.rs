@@ -81,7 +81,7 @@ async fn a_deadline_whose_attempt_is_corrupt_is_charged_and_not_applied() {
         time(HOUR),
     )
     .unwrap();
-    for write in publish {
+    for write in publish.into_batch().statements {
         loan.execute_approval_statement(write.statement)
             .await
             .unwrap();
@@ -149,7 +149,7 @@ async fn a_deadline_whose_attempt_is_deferred_is_stale() {
         time(HOUR),
     )
     .unwrap();
-    for write in publish {
+    for write in publish.into_batch().statements {
         loan.execute_approval_statement(write.statement)
             .await
             .unwrap();

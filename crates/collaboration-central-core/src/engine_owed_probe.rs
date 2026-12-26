@@ -86,7 +86,7 @@ impl<Host: fleet_runtime_ports::CentralStore, Stores: fleet_runtime_ports::Works
             }
         };
         let actor = self.access().resolve_identity(&identity).await?;
-        fleet_engine::FleetEngine::new(self)
+        let response = fleet_engine::FleetEngine::new(self)
             .run_machine_request::<OwedReply, _>(
                 &crate::engine::owed_reply_store::OwedReplyStore(self),
                 actor,
@@ -94,6 +94,10 @@ impl<Host: fleet_runtime_ports::CentralStore, Stores: fleet_runtime_ports::Works
                 request.key,
                 request.event,
             )
-            .await
+            .await;
+        if let Some(after) = response.after_reply {
+            self.reply_accepted(after).await;
+        }
+        response.answer
     }
 }

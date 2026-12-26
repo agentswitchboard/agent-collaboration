@@ -11,8 +11,8 @@ use crate::{
     window_statements::{delete_window, window_due_key},
 };
 use central_engine_model::{EngineTime, InstanceKey, MachineKind, RetirementThreshold};
-use central_storage::{AlarmUpdate, GuardedStatement, StatementBatch};
 use fleet_contracts::{EngineSubject, LegacyUnitOutcome, MailDeliveryReady};
+use fleet_engine::DueWritePlan;
 use fleet_engine::{DueTableChange, plan_due_table_change};
 use fleet_runtime::FleetRuntime;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores, workspace_decode_error::corrupt};
@@ -35,7 +35,7 @@ pub fn notice_window_subject(window: InstanceKey) -> EngineSubject {
 
 pub struct DueWindowPlan<'store, Host: CentralStore> {
     store: &'store Host,
-    statements: Vec<GuardedStatement>,
+    statements: DueWritePlan,
     delivery: Option<MailDeliveryReady>,
 }
 
@@ -47,18 +47,15 @@ impl<Host: CentralStore> DueWindowPlan<'_, Host> {
 
     /// Apply under the same central turn used for planning. Release the
     /// readiness hint only after the batch succeeds.
-    pub async fn apply_held(self) -> Result<Option<MailDeliveryReady>, LegacyUnitOutcome> {
-        if self.statements.is_empty() {
+    pub async fn apply_held(
+        self,
+        pass: Option<&fleet_engine::RunningPass>,
+    ) -> Result<Option<MailDeliveryReady>, LegacyUnitOutcome> {
+        let batch = self.statements.finish(pass);
+        if batch.statements.is_empty() {
             return Ok(None);
         }
-        LegacyUnitOutcome::batch(
-            self.store
-                .run_batch(StatementBatch {
-                    statements: self.statements,
-                    alarm: AlarmUpdate::Unchanged,
-                })
-                .await,
-        )?;
+        LegacyUnitOutcome::batch(self.store.run_batch(batch).await)?;
         Ok(self.delivery)
     }
 }
@@ -82,7 +79,7 @@ pub async fn plan_due_window_held<'store, Host: CentralStore, Stores: WorkspaceS
         .map_err(|_| corrupt("mail_notification_windows.window_id"))?;
     let mut plan = DueWindowPlan {
         store,
-        statements: Vec::new(),
+        statements: DueWritePlan::default(),
         delivery: None,
     };
     let Some(window) = read_notification_window(store, &id).await? else {
@@ -122,10 +119,10 @@ pub async fn plan_due_window_held<'store, Host: CentralStore, Stores: WorkspaceS
             };
             let (planned, delivery) =
                 mailbox.plan_sourced_notice(target, admitted_items, source, now)?;
-            plan.statements.extend(planned);
+            plan.statements.append(planned);
             plan.delivery = Some(delivery);
         }
     }
-    plan.statements.extend(delete_window(&window.id, now)?);
+    plan.statements.extend(delete_window(&window.id)?);
     Ok(plan)
 }

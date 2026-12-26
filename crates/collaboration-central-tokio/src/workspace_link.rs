@@ -410,8 +410,9 @@ async fn serve_link(
                 match reply_to_request(&mut socket, &writes, &runtime, &connection, &request, false)
                     .await
                 {
-                    RequestOutcome::Replied => {}
-                    RequestOutcome::AuthorityLapsed(cause) => {
+                    RequestOutcome::Replied(after) => state.host.after_write(&runtime, after),
+                    RequestOutcome::AuthorityLapsed(cause, after) => {
+                        state.host.after_write(&runtime, after);
                         writes.close_authority(&mut socket, cause).await;
                         return;
                     }
@@ -433,8 +434,9 @@ async fn serve_link(
                     )
                     .await
                     {
-                        RequestOutcome::Replied => {}
-                        RequestOutcome::AuthorityLapsed(cause) => {
+                        RequestOutcome::Replied(after) => state.host.after_write(&runtime, after),
+                        RequestOutcome::AuthorityLapsed(cause, after) => {
+                            state.host.after_write(&runtime, after);
                             lapsed = lapsed.or(Some(cause));
                         }
                         RequestOutcome::Stopped => return,
@@ -449,7 +451,9 @@ async fn serve_link(
                 correlation_id,
                 token,
             }) => {
-                let (result, termination) = renew(&runtime, &mut connection, token.expose()).await;
+                let reply_turns = fleet_runtime::ReplyTurns::default();
+                let (result, termination) =
+                    renew(&runtime, &mut connection, token.expose(), &reply_turns).await;
                 registration.update_authority(&connection);
                 let answer = LinkFrame::Data(DataFrame::MachineTokenRenewal {
                     correlation_id,
@@ -533,7 +537,8 @@ async fn serve_link(
             }) => {
                 let attachment = connection.attachment();
                 let requests = receipts.receipts();
-                let settled = match runtime.apply_delivery_receipts(&attachment, requests).await {
+                let response = runtime.apply_delivery_receipts(&attachment, requests).await;
+                let settled = match response.answer {
                     Ok(MailReceiptBatchSettlement::Settled(items)) => items,
                     Ok(MailReceiptBatchSettlement::AuthorityLapsed(cause)) => {
                         writes.close_authority(&mut socket, cause).await;
@@ -567,6 +572,7 @@ async fn serve_link(
                 if !writes.send(&mut socket, &reply).await {
                     return;
                 }
+                state.host.after_write(&runtime, response.after_reply);
             }
             // Direction validation also rejects server-only frames here.
             _ => {

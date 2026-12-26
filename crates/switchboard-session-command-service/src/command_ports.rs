@@ -41,6 +41,8 @@ pub struct AgentLiveState {
     /// An agent program runs the session in this Router run.
     pub loaded: bool,
     pub turn: AgentTurn,
+    /// Last end in this run, observed in the same snapshot as the active turn.
+    pub last_ended: Option<(TurnId, TurnEnding)>,
     /// None until a managed session has a connection on its pinned account.
     pub capabilities: Option<AgentCapabilities>,
 }
@@ -226,11 +228,6 @@ pub trait CommandAgentPort: Send + Sync {
         _session: &'a SessionLogKey,
         _sender: CommandSender,
     ) -> PortCall<'a, CloseOutcome>;
-    /// The ending observed for this exact turn, if known.
-    fn turn_ending(&self, _session: &SessionLogKey, _turn: &TurnId) -> Option<TurnEnding> {
-        None
-    }
-
     /// The session's live state; `None` when no agent program could be asked.
     fn live_state<'call>(
         &'call self,

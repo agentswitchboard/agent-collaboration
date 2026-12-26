@@ -99,6 +99,7 @@ impl RepairModel {
                 .unwrap()
                 .handle_person_link_text(&attachment, &frame.to_string())
                 .await
+                .answer
                 .unwrap()
         });
         match reply {

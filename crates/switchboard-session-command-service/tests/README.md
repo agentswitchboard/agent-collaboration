@@ -3,7 +3,9 @@
 - `integration/`: the command owner's public port (`SessionCommandPort` and the owner's
   turn-ended, dispatch and title-publish entry points) driven over a real session log writer on
   a SQLite file, a made-up agent and a stand-in for Central's list. One module per rule group
-  (`r60`…`r79`), the V30 Hegel race campaign (checked against the test's own reference model of
+  (`r60`…`r79`), including generated queue histories with the production ticket feed receiver,
+  authority changes around a claim and automatic recovery on reconnect,
+  the V30 Hegel race campaign (checked against the test's own reference model of
   the waiting list, the agent's deliveries and the withdrawn senders, with each race counted
   only after its outcome is asserted), and V31 (status questions across restarts never reach
   the agent; an unknown request asked while recording is behind is not retired).

@@ -13,6 +13,8 @@ use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode};
 use switchboard_session_read_service::RevocationGate;
 use workspace_ids::RequestId;
 
+#[path = "queue_authority.rs"]
+mod authority;
 #[path = "queue_handback.rs"]
 mod handback;
 #[path = "queue_histories.rs"]
@@ -154,7 +156,13 @@ async fn check_failure(failure: Failure) {
         rig.agent
             .set_placement(Placement::Refuse(CommandRefusalCode::ContentUnsupported));
     }
-    if failure == Failure::Claim {
+    let authority_changed = matches!(
+        failure,
+        Failure::AfterClaim | Failure::AfterBodyRead | Failure::Withdrawn
+    );
+    if authority_changed {
+        alter_log(&rig, FAIL_PAUSE).await;
+    } else if failure == Failure::Claim {
         alter_log(&rig, FAIL_CLAIM).await;
     } else if failure != Failure::BodyReadWithWritableLog {
         alter_log(
@@ -224,7 +232,9 @@ async fn check_failure(failure: Failure) {
             CommandReceiptState::Queued
         }
     );
-    if failure == Failure::Claim {
+    if authority_changed {
+        alter_log(&rig, REPAIR_PAUSE).await;
+    } else if failure == Failure::Claim {
         alter_log(&rig, REPAIR_CLAIM).await;
     } else if failure != Failure::BodyReadWithWritableLog {
         alter_log(&rig, "DROP TRIGGER refuse_ending").await;
@@ -243,7 +253,7 @@ async fn check_failure(failure: Failure) {
     );
     assert_eq!(
         rig.agent.prompt_calls_for(&next),
-        usize::from(!delivered),
+        usize::from(!delivered && claimed),
         "{failure:?}"
     );
     if delivered {
@@ -256,14 +266,20 @@ async fn check_failure(failure: Failure) {
                 .expect("receipt")
                 .expect("saved")
                 .refusal,
-            Some(CommandRefusalCode::PermissionWithdrawn)
+            None
         );
+        let waiting = rig.waiting(&session).await;
+        assert_eq!(waiting.len(), 2);
+        assert!(waiting.iter().all(|e| e.state == WaitingState::Paused));
         assert_eq!(
             rig.writer
                 .read_body_blob(&session.key, &blob, 0, None)
                 .await
-                .expect("released"),
-            BodyBlobRead::Released
+                .expect("retained"),
+            BodyBlobRead::Bytes {
+                total_bytes: 2048,
+                bytes: body.into_bytes()
+            }
         );
     }
 }
@@ -421,14 +437,18 @@ async fn failed_authority_pause_must_survive_reconnection() {
     alter_log(&rig, FAIL_PAUSE).await;
     rig.end_turn(&session).await;
     alter_log(&rig, REPAIR_PAUSE).await;
-    rig.gate
-        .authority_ready(switchboard_session_ports::test_support::fixture_feed_epoch());
-    rig.service.dispatch_waiting(&session.key).await;
-    assert_eq!(rig.agent.prompt_calls_for(&id), 0);
-    assert!(
-        matches!(rig.waiting(&session).await.as_slice(), [entry] if entry.state == WaitingState::Paused)
+    crate::support::authority_feed::sync(
+        &rig.feed,
+        crate::support::authority_feed::snapshot(
+            switchboard_session_ports::test_support::fixture_feed_epoch(),
+        ),
     );
-    issue(&rig, &session, CommandAction::ResumeQueue).await;
+    rig.service.dispatch_waiting(&session.key).await;
+    let commands = crate::support::command_rig::saved_commands(&rig.path, "authority").await;
+    assert!(commands.iter().any(|event| matches!(
+        event,
+        switchboard_session_log::CommandEvent::QueuePaused { .. }
+    )));
     assert_eq!(rig.agent.prompt_calls_for(&id), 1);
 }
 
@@ -475,7 +495,7 @@ async fn explicit_actions_resolve_an_unsaved_stop_pause_without_releasing_neighb
 }
 
 #[tokio::test]
-async fn unsaved_claim_keeps_the_original_feed_fence() {
+async fn unsaved_claim_rechecks_the_original_sender_after_reconnect() {
     let rig = Rig::open().await;
     let session = rig.add_session("fenced", Some(&workspace(1))).await;
     rig.agent.begin_turn(turn("busy"));
@@ -484,14 +504,13 @@ async fn unsaved_claim_keeps_the_original_feed_fence() {
     rig.end_turn(&session).await;
     assert_eq!(rig.waiting(&session).await.len(), 1);
     alter_log(&rig, REPAIR_CLAIM).await;
-    // A lost in-memory fence would bind to this new epoch like a recovered entry.
     rig.gate.authority_ready(
         "019abcde-f001-7a23-8b45-6789abcdef45"
             .parse()
             .expect("new epoch"),
     );
     rig.service.dispatch_waiting(&session.key).await;
-    assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+    assert_eq!(rig.agent.prompt_calls_for(&id), 1);
     assert_eq!(
         rig.writer
             .receipt(&session.key, id.as_str())
@@ -499,7 +518,7 @@ async fn unsaved_claim_keeps_the_original_feed_fence() {
             .expect("receipt")
             .expect("saved")
             .refusal,
-        Some(CommandRefusalCode::PermissionWithdrawn)
+        None
     );
     assert!(rig.waiting(&session).await.is_empty());
 }

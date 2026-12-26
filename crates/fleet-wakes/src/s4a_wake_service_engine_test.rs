@@ -23,7 +23,7 @@ mod guard_cases;
 pub(super) fn offer(
     message: &MessageRecord,
     target_central_session_id: Option<&workspace_ids::CentralSessionId>,
-) -> Result<Vec<GuardedStatement>, StoreFailure> {
+) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
     let text = SqlValue::Text;
     let created = format_utc_millis(message.created_at);
     let ends_at = message.created_at + chrono::Duration::hours(24);
@@ -39,7 +39,7 @@ pub(super) fn offer(
         message.created_at,
     )?;
     let body = serde_json::to_string(&message.body).map_err(|_| StoreFailure::Unavailable)?;
-    let mut statements = vec![GuardedStatement {
+    let statements = vec![GuardedStatement {
         statement: Statement {
             sql: "INSERT INTO mail_messages(message_id,sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,delivery_window_ends_at,target_central_session_id) VALUES (?,'central',?,'target','wake',?,'queued',?,?,?,?)",
             args: vec![
@@ -54,7 +54,8 @@ pub(super) fn offer(
         },
         expect: RowExpectation::Exactly(1),
     }];
-    statements.extend(expiry);
+    let mut statements = fleet_engine::DueWritePlan::from(statements);
+    statements.append(expiry);
     Ok(statements)
 }
 
@@ -560,10 +561,7 @@ async fn the_due_table_matches_active_paused_retryable_and_in_flight_s4a_owner_r
     expire_offer(&mut connection, third.as_str()).await;
     let alarm = AlarmInputs {
         now: at(8),
-        last_batch_start: None,
-        leftovers_beyond_cap: false,
         earliest_on_grid_due: None,
-        earliest_legacy_due: None,
     };
 
     // Act

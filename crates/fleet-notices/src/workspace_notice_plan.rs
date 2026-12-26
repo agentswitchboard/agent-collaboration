@@ -6,7 +6,7 @@ use crate::{
     window_rows::NotificationWindow,
     window_statements::{cancellation_statements, window_statements},
 };
-use central_storage::{GuardedStatement, StoreFailure};
+use central_storage::StoreFailure;
 use fleet_runtime::FleetRuntime;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores, workspace_decode_error::corrupt};
 use fleet_workspace_access::{
@@ -19,7 +19,7 @@ use workspace_model::{NoticeCadence, Timestamp, WorkspaceId};
 /// central turn used for planning, append the drain's cursor compare-and-set
 /// after these statements and apply them together in one alarm-updating batch.
 pub struct WorkspaceNoticePlan {
-    pub statements: Vec<GuardedStatement>,
+    pub statements: fleet_engine::DueWritePlan,
     pub window_items_added: usize,
     pub skipped_recipients: usize,
     pub unresolved_recipients: usize,
@@ -44,7 +44,7 @@ pub async fn plan_workspace_notices_held<Host: CentralStore, Stores: WorkspaceSt
     // window cannot stop this drain for anyone (O2).
     let mut windows: Vec<NotificationWindow> = Vec::new();
     let mut plan = WorkspaceNoticePlan {
-        statements: Vec::new(),
+        statements: fleet_engine::DueWritePlan::default(),
         window_items_added: 0,
         skipped_recipients: 0,
         unresolved_recipients: 0,
@@ -138,7 +138,7 @@ pub async fn plan_workspace_notices_held<Host: CentralStore, Stores: WorkspaceSt
                 }
                 Err(failure) => return Err(failure),
             };
-            plan.statements.extend(window_statements(
+            plan.statements.append(window_statements(
                 &window,
                 workspace,
                 change.thread_id.as_ref(),

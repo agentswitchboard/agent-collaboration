@@ -1,7 +1,7 @@
-//! The inbox worker's read-only page for one admitted recipient.
+//! The inbox worker's page for one admitted recipient.
 //!
-//! Reading never changes a message's handover: only a notice written into
-//! the session counts as Seen (messages/D11).
+//! Once the page has reached its caller, its messages are Seen: "inbox to
+//! session sent is seen" (owner, messages/D11).
 
 pub use workspace_ids::AdmittedLocalSession;
 use workspace_ids::MessageId;

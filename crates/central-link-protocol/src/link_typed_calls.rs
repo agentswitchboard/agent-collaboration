@@ -9,6 +9,7 @@ use crate::{
     keep_warm_rpc::KeepWarmCommandRpc,
     machine_workspaces_rpc::ReadMachineWorkspacesRpc,
     mcp_control_plane_rpc::McpPersonRpc,
+    message_wait_rpc::{MessageStatusDetailRpc, ReportMessageWaitsRpc},
     owner_decision_rpc::RecordOwnerDecisionRpc,
     person_link_rpc::{
         CreateOrganizationWorkspaceRpc, DecidePersonApprovalRpc, EngineRepairRpc,
@@ -354,6 +355,8 @@ register_calls! {
     "reattachSession" => ReattachSession(ReattachSessionRpc),
     "scheduleCommand" => ScheduleCommand(ScheduleCommandRpc),
     "reportScheduleRunOutcome" => ReportScheduleRunOutcome(ReportScheduleRunOutcomeRpc),
+    "reportMessageWaits" => ReportMessageWaits(ReportMessageWaitsRpc),
+    "messageStatusDetail" => MessageStatusDetail(MessageStatusDetailRpc),
     "wakeCommand" => WakeCommand(WakeCommandRpc),
     "waitWakeFirstFire" => WaitWakeFirstFire(WaitWakeFirstFireRpc),
     "keepWarmCommand" => KeepWarmCommand(KeepWarmCommandRpc),

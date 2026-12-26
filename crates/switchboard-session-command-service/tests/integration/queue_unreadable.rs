@@ -238,6 +238,60 @@ async fn a_damaged_row_still_counts_towards_the_entry_cap() {
 }
 
 #[tokio::test]
+async fn missing_event_counts_towards_the_cap_and_the_session_still_opens() {
+    let rig = Rig::open().await;
+    let session = rig.add_session("missing", Some(&workspace(1))).await;
+    rig.agent.begin_turn(turn("busy"));
+    let bad = enqueue(&rig, &session, "missing").await;
+    for _ in 1..32 {
+        enqueue(&rig, &session, "x").await;
+    }
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&rig.path)
+        .foreign_keys(false);
+    let mut db = SqliteConnection::connect_with(&options)
+        .await
+        .expect("fixture");
+    let removed = sqlx::query("DELETE FROM session_events WHERE request_id = ?")
+        .bind(bad.as_str())
+        .execute(&mut db)
+        .await
+        .expect("remove one event");
+    assert_eq!(removed.rows_affected(), 1);
+    db.close().await.expect("close");
+
+    let answer = issue(&rig, &session, queue("33")).await;
+    assert!(
+        matches!(
+            answer,
+            CommandEnding::Refused {
+                reason: CommandRefusalCode::QueueFull,
+                ..
+            }
+        ),
+        "{answer:?}"
+    );
+    let rows = rig
+        .writer
+        .waiting_prompts(&session.key)
+        .await
+        .expect("partial queue");
+    assert_eq!(rows.entry_count(), 32);
+    assert_eq!(rows.entries.len(), 31);
+    assert_eq!(rows.unreadable_request_ids, [bad.to_string()]);
+    assert_eq!(rows.unreadable_bytes, 0);
+    assert_eq!(rig.writer.total_waiting_bytes().await.expect("total"), 31);
+    let capture = rig
+        .writer
+        .capture_position(&session.key)
+        .await
+        .expect("opens")
+        .expect("session");
+    assert_eq!(capture.waiting, rows.entries);
+    assert_eq!(capture.unreadable_request_ids, rows.unreadable_request_ids);
+}
+
+#[tokio::test]
 async fn refused_close_releases_only_the_two_readable_prompts() {
     use switchboard_session_command_service::CloseOutcome;
     let rig = Rig::open().await;

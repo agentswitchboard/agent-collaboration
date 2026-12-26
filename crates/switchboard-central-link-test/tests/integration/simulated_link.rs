@@ -33,6 +33,7 @@ use self::{
     resettable_read::{ReadProbe, ResettableRead},
     simulation_clock::ObservedClock,
     write_readiness::{HeldWriter, WriterGate},
+    write_times::WrittenAt,
 };
 
 pub(super) mod central_receive;
@@ -55,6 +56,7 @@ mod simulation_runner;
 mod transient_status_cases;
 mod welcomed_renewal_cases;
 mod write_readiness;
+mod write_times;
 
 const CENTRAL: &str = "central";
 const MAC: &str = "mac";
@@ -263,6 +265,7 @@ impl SimulatedLink {
                 let read_probe = read_probe.clone();
                 let prior_run = Arc::new(Mutex::new(prior_run));
                 let observed_clock = clock.clone();
+                let mac_writes = network.mac_writes.clone();
                 move || {
                     let breaker = breaker.clone();
                     let dial_finished = dial_finished.clone();
@@ -271,17 +274,15 @@ impl SimulatedLink {
                     let prior_run = prior_run.clone();
                     let sent = sent.clone();
                     let observed_clock = observed_clock.clone();
+                    let mac_writes = mac_writes.clone();
                     async move {
                         let connected = TcpStream::connect((CENTRAL, LINK_PORT)).await;
                         dial_finished.send(connected.is_ok()).unwrap();
                         let stream = connected?;
-                        let observer = sent.map(|trace| {
-                            SocketObserver::new(
-                                trace,
-                                stream.local_addr().unwrap().port(),
-                                observed_clock,
-                            )
-                        });
+                        let port = stream.local_addr().unwrap().port();
+                        let write_clock = observed_clock.clone();
+                        let observer =
+                            sent.map(|trace| SocketObserver::new(trace, port, observed_clock));
                         let (reader, writer) = stream.into_split();
                         let (cut, reset) = oneshot::channel();
                         breaker.send(cut).unwrap();
@@ -295,6 +296,9 @@ impl SimulatedLink {
                             HeldWriter {
                                 raw: writer,
                                 gate: writer_gate,
+                                on_written: Box::new(move |bytes| {
+                                    mac_writes.record(port, bytes, WrittenAt::now(&write_clock));
+                                }),
                                 observer,
                                 registration_preface: prior_run
                                     .lock()

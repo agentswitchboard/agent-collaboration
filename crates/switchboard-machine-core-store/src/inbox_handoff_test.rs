@@ -92,7 +92,7 @@ async fn reopening_a_refused_notice_keeps_its_owed_receipt_and_never_offers_or_s
     assert!(reopened.has_handoff_receipt_owed().await.unwrap());
     assert!(
         reopened
-            .direct_inbox_messages(&message.target, 20, at(ARRIVAL + 1))
+            .direct_inbox_messages(&message.target, 20)
             .await
             .unwrap()
             .expect_clean()
@@ -142,13 +142,13 @@ async fn inbox_page_is_recent_ordered_limited_and_notice_selection_only_returns_
         .unwrap();
     let target = &waiting.target;
     let page = store
-        .direct_inbox_messages(target, 2, at(ARRIVAL + 3))
+        .direct_inbox_messages(target, 2)
         .await
         .unwrap()
         .expect_clean();
     assert_eq!(page, [queued.clone(), completed.clone()]);
     let page = store
-        .direct_inbox_messages(target, 20, at(ARRIVAL + 3))
+        .direct_inbox_messages(target, 20)
         .await
         .unwrap()
         .expect_clean();
@@ -248,7 +248,7 @@ async fn inbox_page_includes_only_accepted_wakes_for_the_recipient_in_arrival_or
         );
     }
     let page = store
-        .direct_inbox_messages(&ordinary.target, 10, completed_at)
+        .direct_inbox_messages(&ordinary.target, 10)
         .await
         .unwrap()
         .expect_clean();
@@ -256,7 +256,7 @@ async fn inbox_page_includes_only_accepted_wakes_for_the_recipient_in_arrival_or
 }
 
 #[tokio::test]
-async fn inbox_page_hides_messages_that_expired_before_reaching_the_session() {
+async fn inbox_page_keeps_messages_that_no_notice_reached_in_time() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("machine_local.sqlite");
     let mut store = InboxStore::new(MachineLocalStore::open(&path).await.unwrap());
@@ -310,31 +310,31 @@ async fn inbox_page_hides_messages_that_expired_before_reaching_the_session() {
         .unwrap();
     let target = &older_waiting.target;
 
-    let before_cutoff = store
-        .direct_inbox_messages(target, 20, at(cutoff - 1))
-        .await
-        .unwrap()
-        .expect_clean();
-    assert_eq!(
-        before_cutoff,
-        [
-            not_known_past_expiry.clone(),
-            writing_past_expiry.clone(),
-            expired_waiting,
-            older_waiting.clone(),
-        ]
-    );
-
-    // The scheduled Cutoff has not run yet: the row is still stored Waiting.
-    let at_cutoff = store
-        .direct_inbox_messages(target, 3, at(cutoff))
-        .await
-        .unwrap()
-        .expect_clean();
-    assert_eq!(
-        at_cutoff,
-        [not_known_past_expiry, writing_past_expiry, older_waiting]
-    );
+    // Every one is read, the newest first, whether or not its delivery window has passed.
+    let readable = [
+        not_known_past_expiry,
+        writing_past_expiry,
+        not_seen,
+        expired_waiting,
+        older_waiting.clone(),
+    ];
+    for limit in [3, 20] {
+        let page = store
+            .direct_inbox_messages(target, limit)
+            .await
+            .unwrap()
+            .expect_clean();
+        let expected: Vec<_> = readable.iter().take(limit).cloned().collect();
+        assert_eq!(page, expected);
+    }
+    for message in &readable {
+        let found = store
+            .direct_inbox_message(target, &message.message_id)
+            .await
+            .unwrap()
+            .expect_clean();
+        assert_eq!(found.as_ref(), Some(message));
+    }
 }
 
 #[tokio::test]
@@ -589,4 +589,62 @@ async fn owed_seen_is_independent_of_delivery_confirmation_and_sixty_day_retenti
             .expect_clean(),
         1
     );
+}
+
+/// The recipient's custody asks for the messages it just handed over. It gets the direct ones
+/// of that session, each once, and hears of a damaged row instead of losing the others.
+#[tokio::test]
+async fn direct_handoffs_among_returns_each_direct_row_of_the_session_once() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("machine_local.sqlite");
+    let mut store = InboxStore::new(MachineLocalStore::open(&path).await.unwrap());
+    let own = message(1);
+    let not_asked_for = message(2);
+    let mut of_another = message(3);
+    of_another.target.session_id = "another".parse().unwrap();
+    let mut wake = message(4);
+    wake.body = MessageBody::Wake {
+        wake_id: "01890f2e-7b4c-7cc0-98c4-0000000000aa".parse().unwrap(),
+        text: "check the build".to_owned().try_into().unwrap(),
+        delivery: None,
+        generation_guard: None,
+    };
+    let damaged = message(5);
+    for delivery in [&own, &not_asked_for, &of_another, &damaged] {
+        keep(&mut store, delivery).await;
+    }
+    store
+        .record_delivery(
+            &wake,
+            InboxDecision::Accepted,
+            ARRIVAL,
+            InboxOfferExpiry::SystemWithoutExpiry,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE inbox_messages SET delivery_state_json = '{' WHERE message_id = ?")
+        .bind(damaged.message_id.as_str())
+        .execute(&mut store.store.connection)
+        .await
+        .unwrap();
+
+    let scan = store
+        .direct_handoffs_among(
+            &own.target,
+            &[
+                own.message_id.clone(),
+                own.message_id.clone(),
+                of_another.message_id.clone(),
+                wake.message_id.clone(),
+                damaged.message_id.clone(),
+                message(6).message_id,
+            ],
+        )
+        .await
+        .unwrap();
+
+    let found: Vec<_> = scan.healthy.iter().map(|row| &row.message_id).collect();
+    assert_eq!(found, [&own.message_id]);
+    let reported: Vec<_> = scan.corrupt_rows.iter().map(|row| &row.key).collect();
+    assert_eq!(reported, [damaged.message_id.as_str()]);
 }

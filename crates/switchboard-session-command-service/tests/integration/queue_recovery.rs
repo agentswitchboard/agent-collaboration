@@ -17,7 +17,7 @@ use workspace_ids::RequestId;
 #[path = "queue_ordering.rs"]
 mod ordering;
 
-async fn waiting_pastes(rig: &Rig, count: u8) -> (TestSession, Vec<RequestId>) {
+pub(super) async fn waiting_pastes(rig: &Rig, count: u8) -> (TestSession, Vec<RequestId>) {
     let shared = workspace(1);
     let session = rig.add_session("recovery", Some(&shared)).await;
     rig.agent.begin_turn(turn("busy"));
@@ -36,7 +36,7 @@ async fn waiting_pastes(rig: &Rig, count: u8) -> (TestSession, Vec<RequestId>) {
     (session, ids)
 }
 
-async fn check_pastes(
+pub(super) async fn check_pastes(
     rig: &Rig,
     session: &TestSession,
     ids: &[RequestId],
@@ -346,7 +346,10 @@ async fn losing_central_after_claim_parks_instead_of_withdrawing() {
         let new_feed: workspace_ids::TicketAuthoritySyncId = "019abcde-f001-7a23-8b45-6789abcdef45"
             .parse()
             .expect("new feed session");
-        rig.gate.authority_ready(new_feed.clone());
+        crate::support::authority_feed::sync(
+            &rig.feed,
+            crate::support::authority_feed::snapshot(new_feed.clone()),
+        );
         let sender = driver_in(new_feed, person(1), &workspace(1));
         let resume = rig.command(&session, &rig.new_request_id(), CommandAction::ResumeQueue);
         assert!(matches!(

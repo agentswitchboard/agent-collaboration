@@ -14,7 +14,7 @@ use switchboard_session_log::{
 use switchboard_session_payloads::text_size_bounds::{
     MESSAGE_TEXT_HEAD, MESSAGE_TEXT_TAIL, bounded_head_and_tail, full_size,
 };
-use switchboard_session_payloads::{BoundedText, CommandRefusalCode, Sha256Hex, StageId};
+use switchboard_session_payloads::{BoundedText, CommandRefusalCode, Sha256Hex, StageId, TurnId};
 use switchboard_session_read_service::ReleaseFence;
 use workspace_ids::{PersonId, RequestId};
 
@@ -54,9 +54,17 @@ pub(crate) fn entry_bytes(parts: &[AdmittedPart]) -> usize {
         .fold(0, usize::saturating_add)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum QueueTrigger<'a> {
+    Next,
+    Named(&'a str),
+    TurnEnded(&'a TurnId),
+}
+
 pub(crate) enum DeliveryOrigin<'a> {
-    Immediate(&'a CommandReceipt),
+    Immediate(&'a CommandReceipt, &'a ReleaseFence),
     Waiting {
+        authority: &'a switchboard_session_log::QueuedAuthority,
         order: u32,
         version: u32,
         /// This entry was handed back in this pass and is tried once more.
@@ -71,16 +79,20 @@ pub(crate) struct Delivery<'a> {
     pub(crate) sender: PersonId,
     pub(crate) prompt: AdmittedPrompt,
     pub(crate) origin: DeliveryOrigin<'a>,
-    pub(crate) fence: Option<ReleaseFence>,
 }
 
 /// Who the agent is told sent `delivery` (Lead ruling B2): the local owner only when the
 /// sender was admitted without a workspace ticket, which only the local owner can be
 /// (`authorize_session_for`); a sender under a ticket is a person, never shown as the owner.
 pub(crate) fn command_sender(delivery: &Delivery<'_>) -> crate::command_ports::CommandSender {
-    match &delivery.fence {
-        Some(fence) if fence.ticket.is_none() => crate::command_ports::CommandSender::LocalOwner,
-        _ => crate::command_ports::CommandSender::Person(delivery.sender.clone()),
+    let ticketed = match delivery.origin {
+        DeliveryOrigin::Immediate(_, fence) => fence.ticket.is_some(),
+        DeliveryOrigin::Waiting { authority, .. } => authority.ticket.is_some(),
+    };
+    if ticketed {
+        crate::command_ports::CommandSender::Person(delivery.sender.clone())
+    } else {
+        crate::command_ports::CommandSender::LocalOwner
     }
 }
 
@@ -92,8 +104,11 @@ pub(crate) enum Delivered {
         reason: CommandRefusalCode,
         paused: Option<QueuePauseReason>,
     },
-    /// Central could not be asked. The owner must park the queue.
-    PauseForAuthority,
+    /// A saved hand-back already includes the pause. Otherwise the owner owes it.
+    PauseForAuthority {
+        saved: bool,
+        retry_after: Option<u64>,
+    },
 }
 
 /// The text a user message's item shows, and its body reference when it is kept by one.

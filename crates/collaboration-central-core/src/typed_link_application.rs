@@ -116,6 +116,8 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::ReadApprovalForSession(_)
             | CentralCall::DecideApprovalAsSession(_)
             | CentralCall::PassOnApproval(_)
+            | CentralCall::ReportMessageWaits(_)
+            | CentralCall::MessageStatusDetail(_)
             | CentralCall::WakeCommand(_)
             | CentralCall::ScheduleCommand(_)
             | CentralCall::ReportScheduleRunOutcome(_)
@@ -288,6 +290,7 @@ pub trait CentralLinkDispatcher: Send + Sync {
         &self,
         organization: fleet_identity_protocol::OrganizationId,
         deadline: central_engine_model::DueRow,
+        pass: &fleet_engine::RunningPass,
     ) -> Pin<
         Box<
             dyn Future<Output = Result<AppliedApprovalDeadline, fleet_engine::CheckedDueFailure>>

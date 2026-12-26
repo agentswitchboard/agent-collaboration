@@ -87,13 +87,13 @@ async fn fresh_production_catalog_contains_machine_allowances_and_an_empty_due_t
         .unwrap();
     let ledger = catalog["ledger"]["rows"].as_array().unwrap();
     let migrations = fleet_storage_schema::workspace_migrations::central_migrator();
-    assert_eq!(ledger.len(), 39);
+    assert_eq!(ledger.len(), 40);
     let full_history = serde_json::from_value(catalog["production_history"].clone()).unwrap();
     collaboration_central_conformance::workspace_schema_fixture::check_applied_migrations(
         &full_history,
         migrations
             .iter()
-            .filter(|migration| migration.version <= 39)
+            .filter(|migration| migration.version <= 40)
             .map(|migration| {
                 (
                     migration.version,
@@ -134,7 +134,7 @@ async fn open_notice_upgrade_preserves_the_window_and_its_retry() {
 
     let after = snapshot("upgradeOpenNoticeIndexes").await;
     let upgraded = after["ledger"]["rows"].as_array().unwrap();
-    assert_eq!(upgraded.len(), 39);
+    assert_eq!(upgraded.len(), 40);
     assert_eq!(&upgraded[..38], history);
     assert_eq!(after["open_notices"], before["open_notices"]);
     assert_eq!(after["alarm"], before["alarm"]);
@@ -194,4 +194,59 @@ async fn fractional_alarm_reads_stay_bounded_as_unrelated_attempts_grow() {
         measured[0] > 0 && measured[1] > 0 && measured[1] < 2 * measured[0],
         "{measured:?}"
     );
+}
+
+#[tokio::test]
+async fn release_254_due_entries_of_every_kind_dispatch_after_the_first_answer() {
+    use collaboration_central_conformance::due_drain_scenarios::RELEASE_ATTEMPTS;
+    let organization: fleet_identity_protocol::OrganizationId =
+        serde_json::from_value(serde_json::json!("01890f2e-7b4c-7cc0-98c4-000000000021")).unwrap();
+    use central_storage::{SqlValue, Statement};
+    let f = Fixture::new().await;
+    let store = f.host.cold_runtime(&organization);
+    let endpoint = "raw-engine-due-migration";
+    let seed = store
+        .control::<Result<Value, String>>(endpoint, &"seedReleaseDue")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(seed["ledger"]["rows"].as_array().unwrap().len(), 37);
+    let _ = store.control::<Value>(endpoint, &"reset").await;
+    let store = f.host.central(&organization).await;
+    assert!(store.due_unit_starts().await.is_empty());
+    let _: Value = store
+        .control(
+            "engine-admin-control",
+            &collaboration_central_core::EngineAdminControl::Health {},
+        )
+        .await
+        .unwrap();
+    let starts = store.due_unit_starts().await;
+    let attempts = store
+        .read(Statement {
+            sql: RELEASE_ATTEMPTS,
+            args: vec![],
+        })
+        .await
+        .unwrap();
+    assert_eq!(attempts.rows.len(), fleet_engine::DueKind::GRID.len());
+    for kind in fleet_engine::DueKind::GRID {
+        assert_eq!(
+            starts
+                .iter()
+                .filter(|unit| unit.machine_kind == kind.tag())
+                .count(),
+            2,
+            "{kind:?}"
+        );
+        assert!(
+            attempts.rows.contains(&vec![
+                SqlValue::Text(kind.tag().into()),
+                SqlValue::Integer(1.try_into().unwrap()),
+                SqlValue::Text("corrupt_row".into())
+            ]),
+            "{kind:?}"
+        );
+    }
+    f.host.close().await;
 }

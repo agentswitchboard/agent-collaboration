@@ -13,6 +13,7 @@ use crate::{
     },
     keep_warm_rpc::KeepWarmCommandRpc,
     machine_workspaces_rpc::ReadMachineWorkspacesRpc,
+    message_wait_rpc::{MessageStatusDetailRpc, ReportMessageWaitsRpc},
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc},
     session_action_approval_rpc::SessionActionApprovalRpc,
     session_create_rpc::CreateSessionRpc,
@@ -163,6 +164,8 @@ mac_work_calls! {
     UpdateSessionTitle(UpdateSessionTitleRpc, IndependentCheck),
     CreateSession(CreateSessionRpc, IndependentCheck),
     ReattachSession(ReattachSessionRpc, CorrelatedCheck),
+    ReportMessageWaits(ReportMessageWaitsRpc, IndependentCheck),
+    MessageStatusDetail(MessageStatusDetailRpc, IndependentCheck),
     WakeCommand(WakeCommandRpc, CorrelatedCheck),
     ScheduleCommand(ScheduleCommandRpc, CorrelatedCheck),
     ReportScheduleRunOutcome(ReportScheduleRunOutcomeRpc, CorrelatedCheck),
@@ -213,6 +216,12 @@ impl MacReplyExpectation {
             }
             CentralCall::ReattachSession(request) => {
                 Check::ReattachSession(CorrelatedCheck::from_request(request))
+            }
+            CentralCall::ReportMessageWaits(request) => {
+                Check::ReportMessageWaits(IndependentCheck::from_request(request))
+            }
+            CentralCall::MessageStatusDetail(request) => {
+                Check::MessageStatusDetail(IndependentCheck::from_request(request))
             }
             CentralCall::WakeCommand(request) => {
                 Check::WakeCommand(CorrelatedCheck::from_request(request))

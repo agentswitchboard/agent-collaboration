@@ -8,11 +8,10 @@
 //! request's own id, or a JSON-RPC error for that id when the endpoint gives
 //! none. A notification, or a response the client sends, gets nothing back.
 //!
-//! Everything it holds is bounded: one message either way is at most
-//! `MAX_MESSAGE_BYTES`, at most `MAX_IN_FLIGHT` requests run at once (the
-//! bridge stops reading until one finishes), and after the client closes its
-//! input the bridge waits at most `EOF_DRAIN` for what is still running. It
-//! follows no redirect, and stops when the client stops reading its output.
+//! Each message is at most `MAX_MESSAGE_BYTES`. Up to `MAX_IN_FLIGHT` calls
+//! wait for their endpoint answers without a call deadline. The next call
+//! waits for a place. Once input closes the bridge allows `EOF_DRAIN` for
+//! outstanding work. It follows no redirect and stops on output failure.
 
 use serde_json::Value;
 use std::io::Read as _;
@@ -43,9 +42,9 @@ const MAX_IN_FLIGHT: usize = 64;
 /// running before it abandons them.
 pub const EOF_DRAIN: Duration = Duration::from_secs(30);
 
-/// How long one request may wait for the endpoint's answer before it is
-/// answered with an error, so a hung request frees its place in flight.
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+/// Bounds only the wait to queue a reply behind unread output. The call
+/// itself can wait as long as the endpoint needs to answer.
+const UNREAD_OUTPUT_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// How long the bridge waits to connect to the endpoint.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -266,9 +265,8 @@ pub async fn run_mcp_stdio_bridge_with_bearer_token(
         if text.is_empty() {
             continue;
         }
-        // With every place in flight taken, a client that stops reading
-        // still ends the bridge; each hung request frees its place within
-        // REQUEST_TIMEOUT.
+        // Each call keeps its place until answered. When all 64 are taken
+        // the next call waits here, still watching for output failure.
         let permit = tokio::select! {
             biased;
             () = lines.closed() => {
@@ -285,27 +283,10 @@ pub async fn run_mcp_stdio_bridge_with_bearer_token(
         let text = text.to_owned();
         in_flight.spawn(async move {
             let _permit = permit;
-            let reply = match router_clock::timeout(
-                clock.as_ref(),
-                REQUEST_TIMEOUT,
-                session.forward(&text),
-            )
-            .await
-            {
-                Ok(reply) => reply,
-                Err(_) => serde_json::from_str::<Value>(&text)
-                    .ok()
-                    .as_ref()
-                    .and_then(reply::request_id)
-                    .map(|id| {
-                        reply::error_reply(id, "the Router MCP endpoint did not answer in time")
-                    }),
-            };
-            // A client that leaves its output unread cannot hold this place
-            // past the deadline either.
-            if let Some(reply) = reply {
+            if let Some(reply) = session.forward(&text).await {
                 let _sent_or_given_up =
-                    router_clock::timeout(clock.as_ref(), REQUEST_TIMEOUT, lines.send(reply)).await;
+                    router_clock::timeout(clock.as_ref(), UNREAD_OUTPUT_TIMEOUT, lines.send(reply))
+                        .await;
             }
         });
         while in_flight.try_join_next().is_some() {}

@@ -239,17 +239,19 @@ impl MadeUpAgent {
         script.cancelling = true;
     }
 
-    /// The running turn ends at the agent; the test then tells the command owner. A turn that
-    /// was being stopped counts as cancelled whatever [`Self::remember_end`] says of it, as
-    /// the Host's adapter answers.
+    /// An explicit ending wins over the usual outcome of a stop.
     pub fn end_turn(&self) -> Option<TurnId> {
         let mut script = self.script();
         let ended = script.running.take();
         if let Some(turn) = &ended {
-            if std::mem::take(&mut script.cancelling) {
-                script.last_end = Some((turn.clone(), TurnEnding::Cancelled));
-            } else if script.last_end.as_ref().is_none_or(|(id, _)| id != turn) {
-                script.last_end = Some((turn.clone(), TurnEnding::Finished));
+            let cancelled = std::mem::take(&mut script.cancelling);
+            if script.last_end.as_ref().is_none_or(|(id, _)| id != turn) {
+                let ending = if cancelled {
+                    TurnEnding::Cancelled
+                } else {
+                    TurnEnding::Finished
+                };
+                script.last_end = Some((turn.clone(), ending));
             }
         }
         ended
@@ -342,6 +344,7 @@ impl MadeUpAgent {
     fn current_live_state(&self) -> Option<AgentLiveState> {
         let script = self.script();
         Some(AgentLiveState {
+            last_ended: script.last_end.clone(),
             loaded: script.loaded,
             turn: match script.running.clone() {
                 None => AgentTurn::Idle,
@@ -399,13 +402,6 @@ impl CommandAgentPort for MadeUpAgent {
         self.end_turn();
         self.set_loaded(false);
         ready(switchboard_session_command_service::CloseOutcome::Closed)
-    }
-    fn turn_ending(&self, _session: &SessionLogKey, turn: &TurnId) -> Option<TurnEnding> {
-        self.script()
-            .last_end
-            .as_ref()
-            .filter(|(id, _)| id == turn)
-            .map(|(_, ending)| *ending)
     }
     fn live_state<'call>(
         &'call self,

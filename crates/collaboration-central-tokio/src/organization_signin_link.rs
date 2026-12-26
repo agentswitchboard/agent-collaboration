@@ -72,11 +72,17 @@ impl OrganizationSignInLink {
         }
         let router = collaboration_central_core::organization_signin_router(host.clone())
             .merge(collaboration_central_core::mcp_portal_router(host.clone()))
-            .merge(collaboration_central_core::organization_roster_router(host));
+            .merge(collaboration_central_core::organization_roster_router(
+                host.clone(),
+            ))
+            .layer(axum::middleware::from_fn_with_state(
+                host,
+                crate::workspace_reply_due_work::handoff_signin_reply,
+            ));
         let stop = CancellationToken::new();
         let stopped = stop.clone();
         let task = tokio::spawn(async move {
-            axum::serve(listener, router)
+            axum::serve(crate::workspace_reply_due_work::ReplyAwareSignInListener(listener), router.into_make_service_with_connect_info::<crate::workspace_reply_due_work::SignInReplyWriter>())
                 .with_graceful_shutdown(stopped.cancelled_owned())
                 .await
         });

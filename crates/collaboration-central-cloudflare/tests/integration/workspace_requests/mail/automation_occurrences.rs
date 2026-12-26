@@ -75,18 +75,22 @@ fn no_rows() -> Vec<Vec<central_storage::SqlValue>> {
 }
 
 #[tokio::test]
-async fn a_second_due_for_an_already_fired_occurrence_is_superseded_without_a_message_or_record() {
+async fn a_competing_event_does_not_fire_the_held_occurrence_twice() {
     let mut fixture = Fixture::new().await;
     witness_fixture_attempt_ids(&fixture).await;
     let runtime = runtime(&fixture).await;
     let start = now(&fixture);
-    // Establish the due-batch floor before setting the already-due initial occurrence.
+    // A previously idle event must not prevent dispatch of the new occurrence.
     assert_eq!(runtime.after_event().await.unwrap().automations_fired, 0);
     let automation = set_interval(&fixture, 15000).await;
-    assert_eq!(
-        due_batch_at(&fixture, &runtime, at(start, 0, 30))
+    assert!(
+        runtime
+            .control::<bool>("until-reply-drains-settle", &())
             .await
-            .automations_fired,
+            .unwrap()
+    );
+    assert_eq!(
+        automation_messages(&runtime, &automation).await,
         1,
         "the 10:00 anchor"
     );
@@ -98,17 +102,13 @@ async fn a_second_due_for_an_already_fired_occurrence_is_superseded_without_a_me
     let mut first = points
         .hold_engine(PausePoint::AfterEngineLoad, &automation)
         .await;
-    let mut second = points
-        .hold_engine(PausePoint::AfterEngineLoad, &automation)
-        .await;
     set_now(&fixture, at(start, 5, 0));
     let first_batch = tokio::spawn({
         let runtime = runtime.clone();
         async move { runtime.after_event().await }
     });
     first.until_held().await;
-    // A second event 30 s later starts its own due batch while the first still
-    // holds the 10:05 occurrence it loaded; it selects the same occurrence.
+    // A later event can commit its own work while the occurrence is held.
     set_now(&fixture, at(start, 5, 30));
     let second_batch = tokio::spawn({
         let runtime = runtime.clone();
@@ -130,33 +130,18 @@ async fn a_second_due_for_an_already_fired_occurrence_is_superseded_without_a_me
                 .await
         }
     });
-    second.until_held().await;
-
+    second_batch.await.unwrap().unwrap();
+    assert_eq!(automation_messages(&runtime, &automation).await, 1);
     first.release().await;
     let first_result = first_batch.await.unwrap().unwrap();
-    second.release().await;
-    second_batch.await.unwrap().unwrap();
-
     assert_eq!(first_result.automations_fired, 1);
-    assert!(
-        runtime
-            .due_unit_starts()
-            .await
-            .iter()
-            .any(
-                |unit| unit.batch_start_unix_millis == at(start, 5, 30).timestamp_millis()
-                    && unit.subject_key == automation
-            ),
-        "the second event ran its own due batch over the same automation"
-    );
     assert_eq!(
         automation_messages(&runtime, &automation).await,
         2,
         "the anchor and the one 10:05 message"
     );
     // The first batch transitions when released, at 10:05:30, so its evaluated
-    // point is max(occurrence 10:05, now 10:05:30); the overlap the second
-    // batch needs makes a 10:05:00 transition impossible here.
+    // point is max(occurrence 10:05, now 10:05:30); the held first transition uses the later applying sample.
     assert_eq!(
         automation_row(&runtime, &automation).await,
         vec![vec![
@@ -183,7 +168,7 @@ async fn a_second_due_for_an_already_fired_occurrence_is_superseded_without_a_me
     );
     assert_fixture_attempt_ids_are_uuid_v7(
         &fixture,
-        "a_second_due_for_an_already_fired_occurrence_is_superseded_without_a_message_or_record",
+        "a_competing_event_does_not_fire_the_held_occurrence_twice",
         &[],
     )
     .await;
@@ -239,7 +224,13 @@ async fn an_interval_automation_selected_early_fires_once_and_moves_to_the_next_
     let runtime = runtime(&fixture).await;
     let start = now(&fixture);
     let automation = set_interval(&fixture, 15200).await;
-    due_batch_at(&fixture, &runtime, at(start, 0, 30)).await;
+    assert!(
+        runtime
+            .control::<bool>("until-reply-drains-settle", &())
+            .await
+            .unwrap()
+    );
+    due_batch_at(&fixture, &runtime, at(start, 0, 0)).await;
     assert_eq!(
         automation_messages(&runtime, &automation).await,
         1,

@@ -103,12 +103,11 @@ impl RecipientInbox {
         read: crate::inbox_read::InboxRead,
     ) -> Result<crate::inbox_read::RecipientInboxPage, crate::inbox_read::InboxReadError> {
         let target = session.address();
-        let now = self.clock.utc_now();
         let messages = match read {
             crate::inbox_read::InboxRead::Recent { limit } => {
                 let scan = self
                     .store
-                    .direct_inbox_messages(target, limit, now)
+                    .direct_inbox_messages(target, limit)
                     .await
                     .map_err(InboxCustodyError::from)?;
                 inbox_scan(scan, &mut self.operator_events)
@@ -116,7 +115,7 @@ impl RecipientInbox {
             crate::inbox_read::InboxRead::Exact { message_id } => {
                 let scan = self
                     .store
-                    .direct_inbox_message(target, &message_id, now)
+                    .direct_inbox_message(target, &message_id)
                     .await
                     .map_err(InboxCustodyError::from)?;
                 inbox_scan(scan, &mut self.operator_events)
@@ -125,5 +124,37 @@ impl RecipientInbox {
             }
         };
         Ok(crate::inbox_read::RecipientInboxPage::new(messages))
+    }
+
+    /// Marks the messages a session just received from its inbox as Seen and owes their
+    /// receipts. The rows are read and committed under one inbox lock, so no notice claim
+    /// can come between.
+    pub(crate) async fn record_inbox_read(
+        &mut self,
+        session: &crate::inbox_read::AdmittedLocalSession,
+        message_ids: &[workspace_ids::MessageId],
+    ) -> Result<(), crate::handover::HandoverError> {
+        use crate::handover::{HandoffEvent, HandoverError, changes_for};
+        use switchboard_machine_core_store::{DirectHandoff, HandoffCommit};
+
+        let target = session.address();
+        let scan = self
+            .store
+            .direct_handoffs_among(target, message_ids)
+            .await
+            .map_err(InboxCustodyError::from)?;
+        let mut rows = inbox_scan(scan, &mut self.operator_events);
+        rows.retain(|row| match row.handoff {
+            DirectHandoff::Waiting | DirectHandoff::NotKnown | DirectHandoff::NotSeen => true,
+            DirectHandoff::Writing { .. }
+            | DirectHandoff::NoticeRefused { .. }
+            | DirectHandoff::Seen { .. } => false,
+        });
+        let now = self.clock.utc_now();
+        let (changes, _) = changes_for(&rows, HandoffEvent::ReadBySession { now })?;
+        match self.commit_direct_handoffs(target, &changes).await? {
+            HandoffCommit::Committed => Ok(()),
+            HandoffCommit::ChangedSinceRead => Err(HandoverError::Transition),
+        }
     }
 }

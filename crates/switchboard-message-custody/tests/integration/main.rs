@@ -22,6 +22,8 @@ mod flush_reanchor;
 mod generated_mark_histories;
 mod inbox_custody;
 mod inbox_expiry;
+mod inbox_read_is_seen;
+mod inbox_readability_histories;
 mod local_store_maintenance;
 mod mark_drain;
 mod mark_waits;

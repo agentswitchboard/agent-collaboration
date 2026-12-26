@@ -51,8 +51,11 @@ enum IncomingRequests {
 }
 enum MachineRequestResult {
     // Boxed: a reply is far larger than the other outcomes.
-    Reply(Box<ReplyPayload>),
-    AuthorityRefused(central_link_protocol::MachineLinkCloseCode),
+    Reply(Box<ReplyPayload>, Option<fleet_engine::AfterReply>),
+    AuthorityRefused(
+        central_link_protocol::MachineLinkCloseCode,
+        Option<fleet_engine::AfterReply>,
+    ),
     Unavailable,
 }
 
@@ -358,7 +361,7 @@ impl CentralObject {
         let connection = match restored {
             Ok(MachineLinkRequestAuthority::Admitted(connection)) => connection,
             Ok(MachineLinkRequestAuthority::Refused(cause)) => {
-                return Ok(MachineRequestResult::AuthorityRefused(cause));
+                return Ok(MachineRequestResult::AuthorityRefused(cause, None));
             }
             Ok(MachineLinkRequestAuthority::TemporarilyUnavailable) => {
                 return Ok(MachineRequestResult::Unavailable);
@@ -368,11 +371,14 @@ impl CentralObject {
         let result = runtime
             .dispatch_machine_link_request(connection, request)
             .await;
-        match result {
-            Ok(reply) => Ok(MachineRequestResult::Reply(Box::new(reply))),
-            Err(ApplyingRequestFailure::Authority(cause)) => {
-                Ok(MachineRequestResult::AuthorityRefused(cause))
-            }
+        match result.answer {
+            Ok(reply) => Ok(MachineRequestResult::Reply(
+                Box::new(reply),
+                result.after_reply,
+            )),
+            Err(ApplyingRequestFailure::Authority(cause)) => Ok(
+                MachineRequestResult::AuthorityRefused(cause, result.after_reply),
+            ),
             Err(ApplyingRequestFailure::Store(error)) => {
                 Err(worker::Error::RustError(error.to_string()))
             }

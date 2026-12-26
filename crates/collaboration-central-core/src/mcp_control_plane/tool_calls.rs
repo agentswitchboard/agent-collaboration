@@ -331,10 +331,9 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         }
     }
 
-    /// An identical retry of a known operation. A pending one is joined only
-    /// while its approval is still eligible (D13): pending before its expiry,
-    /// or approved and unconsumed before its consume deadline. Past that, even
-    /// before the sweep runs, the approval is ended here and never reused.
+    /// An identical retry joins a pending approval before expiry or an unused
+    /// approval before its consume deadline (D13). Close overdue approvals
+    /// here even if the sweep has yet to run.
     async fn rejoin(
         &self,
         existing: OperationRow,
@@ -371,18 +370,19 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             }
             return Ok(Rejoined::Ended(reply));
         }
+        let poll_deadline = approval.poll_deadline();
         let token = self.mint_poll_token()?;
         let rotated = rotate_poll_token(&existing, &token, now)?;
-        if self.commit(vec![rotated], false).await? == Committed::Raced {
+        if self.commit(vec![rotated]).await? == Committed::Raced {
             return Ok(Rejoined::Joined(refused(
                 McpPortalRefusal::OperationConflict,
             )));
         }
         Ok(Rejoined::Joined(McpPortalReply::Pending {
             operation_id: existing.id,
-            approval_id: approval.id.clone(),
+            approval_id: approval.id,
             central_poll_token: token,
-            expires_at: approval.expires_at,
+            expires_at: poll_deadline,
         }))
     }
 
@@ -420,7 +420,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             status,
             ..operation
         };
-        let writes = vec![plan_insert_operation(&armed, now)?];
+        let writes = fleet_engine::DueWritePlan::from(vec![plan_insert_operation(&armed, now)?]);
         if self
             .commit_arming(
                 caller,
@@ -475,7 +475,6 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
     ) -> Result<StartedToolCall, StoreFailure> {
         let approval_id: McpToolApprovalId = self.mint()?;
         let token = self.mint_poll_token()?;
-        let expires_at = now + chrono::Duration::milliseconds(MCP_APPROVAL_PENDING_TTL_MS);
         let approval = ToolApprovalRow::pending(
             approval_id.clone(),
             caller.workspace.clone(),
@@ -491,8 +490,9 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             revisions,
             required_approver,
             now,
-            expires_at,
+            now + chrono::Duration::milliseconds(MCP_APPROVAL_PENDING_TTL_MS),
         );
+        let poll_deadline = approval.poll_deadline();
         let pending = OperationRow {
             status: McpOperationStatus::Pending {
                 approval: approval_id.clone(),
@@ -502,8 +502,12 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             ..operation
         };
         let [envelope, details] = plan_insert_tool_approval(&approval)?;
-        let mut statements = vec![envelope, plan_insert_operation(&pending, now)?, details];
-        statements.extend(plan_due_entry(
+        let mut statements = fleet_engine::DueWritePlan::from(vec![
+            envelope,
+            plan_insert_operation(&pending, now)?,
+            details,
+        ]);
+        statements.append(plan_due_entry(
             DueKind::McpToolApproval,
             approval_id.as_str(),
             approval.due_at_ms(),
@@ -517,7 +521,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             McpAuditOutcome::Pending,
             now,
         )?);
-        if self.commit(statements, true).await? == Committed::Raced {
+        if self.commit(statements).await? == Committed::Raced {
             return Ok(StartedToolCall {
                 reply: refused(McpPortalRefusal::OperationConflict),
                 raised: None,
@@ -528,7 +532,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
                 operation_id: pending.id.clone(),
                 approval_id,
                 central_poll_token: token,
-                expires_at,
+                expires_at: poll_deadline,
             },
             raised: Some(approval.card()),
         })
@@ -539,7 +543,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         &self,
         operation: &OperationRow,
         now: Timestamp,
-    ) -> Result<Vec<GuardedStatement>, StoreFailure> {
+    ) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
         let due = match &operation.status {
             McpOperationStatus::Armed {
                 armed_deadline_ms, ..
