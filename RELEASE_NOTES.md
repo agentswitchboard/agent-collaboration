@@ -10,11 +10,11 @@
 
 **Sessions**
 
-- A session that you close stays closed, also after a restart. It takes no prompt, message, wake or scheduled run, and loading or resuming it is refused, until somebody opens it again with `agent-collaboration conversation reopen`. Messages that waited when it was closed can still be read. (#715)
+- A session that you close stays closed, also after a restart. It takes no prompt, message, wake or scheduled run, and loading or resuming it is refused, until it is opened again with `agent-collaboration conversation reopen` or the tool `conversation_reopen`. Only you or the session that started it can do that. Opening it does not load it: a script that closes a session and resumes it later now needs both steps. Messages that waited when it was closed can still be read. An archived session stays closed for good. (#715)
 - A Codex session can be forked while it is closed or archived; the original does not change. (#715)
-- A session reopens in the permission mode it was saved with. Before, an Antigravity session in `auto` came back asking about every tool call. (#714)
+- A session that is loaded or resumed comes back in the permission mode it was saved with. Before, an Antigravity session in `auto` came back asking about every tool call. (#714)
 - Reading a session no longer waits for saves, and saving no longer waits for readers. (#712, #718)
-- The prompt cache of a session is kept warm for 3 hours by default, not 4. A setting of your own stays. (#715)
+- The prompt cache of a Claude or Antigravity session is kept warm for 3 hours by default, not 4. For Codex and Cursor it stays off. A setting of your own stays. (#715)
 
 **Wakes and schedules**
 
