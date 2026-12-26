@@ -429,3 +429,72 @@ async fn after_the_catch_up_the_schedule_goes_on_at_its_ordinary_marks() {
         }
     );
 }
+
+#[tokio::test]
+async fn a_catch_up_for_a_closed_session_is_missed_at_once_and_the_schedule_goes_on() {
+    use super::recovery::{PortableIds, set_portable_attachment, setup_portable_starting_run};
+
+    // Arrange: every five minutes on a stored session. The first run has ended and the session
+    // is closed; then Central is away for an hour.
+    let portable = PortableIds::new(0x187);
+    let (mut connection, mut ids, due, first, _) = setup_portable_starting_run(&portable).await;
+    for outcome in [
+        RunOutcome::Accepted { accepted_at: due },
+        RunOutcome::Finished {},
+    ] {
+        let reported = ScheduleService::new(&mut Lent(&mut connection))
+            .report_run_outcome(
+                &portable.target_a.machine_id,
+                None,
+                &first.run_id,
+                first.attempt,
+                outcome,
+                &mut Context {
+                    now: due + TimeDelta::seconds(10),
+                    ids: &mut ids,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(reported, RunReportResult::Recorded));
+    }
+    let mut away = CentralAway {
+        connection,
+        schedule: first.schedule_id.clone(),
+        due: due + five_minutes(1),
+        ids,
+    };
+    let session_state = async |away: &mut CentralAway, state: &str| {
+        set_portable_attachment(
+            &mut away.connection,
+            &portable.central,
+            &portable.machine_a,
+            &portable.enroll_a,
+            "sess-a",
+            1,
+            state,
+        )
+        .await;
+    };
+    session_state(&mut away, "closed").await;
+    let back = due + TimeDelta::minutes(62);
+
+    // Act
+    let caught_up = away.fire(away.due, back, true).await;
+    let missed = away.latest().await;
+    session_state(&mut away, "active").await;
+    let next_mark = due + TimeDelta::minutes(65);
+    let next = away.fire(next_mark, next_mark, true).await;
+
+    // Assert
+    assert_eq!(caught_up, None);
+    assert_eq!(missed.due_at, due + five_minutes(1));
+    assert_eq!(
+        missed.state,
+        ScheduleRunState::Missed {
+            missed_at: back,
+            reason: MissedReason::SessionClosed,
+        }
+    );
+    assert_eq!(next.expect("reopened, it runs again").due_at, next_mark);
+}

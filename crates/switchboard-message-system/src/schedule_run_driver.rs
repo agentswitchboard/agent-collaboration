@@ -1,16 +1,16 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
-//! Admits bounded schedule attempts and reports their ordered outcomes.
+//! Admits schedule attempts and reports their ordered outcomes. It refuses no run for the number
+//! of runs already going (owner, 24 December: "remove the limits").
 
 use central_link_protocol::{
     LinkCallRefusal, MacCallReply,
-    schedule_rpc::{
-        ScheduleRunOutcome, ScheduleRunTarget, StartScheduleRun, StartScheduleRunAdmission,
-    },
+    schedule_rpc::{ScheduleRunOutcome, ScheduleRunTarget, StartScheduleRun},
 };
 #[cfg(test)]
 use futures_util::future::BoxFuture;
-use router_clock::RuntimeClock;
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
+use router_clock::{RuntimeClock, timeout_at};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::{
@@ -19,46 +19,57 @@ use std::{
     },
     time::Duration,
 };
-use switchboard_central_link::mac_call_lane::MacCallHandle;
+use switchboard_central_link::{
+    central_call_lane::CentralCallHandle, mac_call_lane::MacCallHandle,
+};
 use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt};
 use switchboard_machine_core_store::{
     PendingScheduleCursor, PendingSchedulePage, ScheduleAttemptStoreError,
 };
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{Semaphore, mpsc, watch},
     task::JoinSet,
 };
 use workspace_model::s4b_schedule_wire::StartFailureReason;
 
-use crate::CentralWorkPort;
-use crate::schedule_attempt_book::{
-    MAX_RUNNING_ATTEMPTS, ScheduleAttemptStorePort, StartAdmission, lock_budget_for,
-};
+use crate::schedule_attempt_book::{ScheduleAttemptStorePort, StartAdmission, lock_budget_for};
+use crate::schedule_kept_outcomes::{KeptOutcomes, KeptRun, ReportKey};
 use crate::schedule_run_port::ScheduleRunExecutionPort;
 use crate::schedule_run_reporter::{
-    MacCallSource, OutboundDelivery, PersistNotice, ReceivedCall, ReportKey, ReportTaskDone,
-    Reporter, deliver_for_key, flush_fallback_entries, observe_attempt, persist_outcomes,
-    validate_start,
+    HeardOutcome, MacCallSource, OutboundDelivery, ReceivedCall, ReportTaskDone, Reporter,
+    deliver_for_key, observe_attempt, save_runs, tell_until_known, validate_start,
 };
 
-const MAX_REPORT_TASKS: usize = 4 * MAX_RUNNING_ATTEMPTS;
+/// How many reports are on their way to Central at once. The others wait for the next round;
+/// none is refused or lost.
+const MAX_REPORT_TASKS: usize = 32;
+/// How many reports are in the lane to Central at once: half of its eight places. The others wait
+/// for the next free one, and an agent's own call still finds the lane open during a burst.
+const REPORTS_IN_THE_LANE: usize = 4;
 const REPORT_RESUME_BACKOFF: Duration = Duration::from_secs(5);
+/// How long a stop keeps bringing outcomes to the disk or to Central. The whole link unit has five
+/// seconds to stop (`STOP_BUDGETS.driver`) and is cut off then; the link itself needs the rest.
+const STOP_BUDGET: Duration = Duration::from_secs(4);
+/// How long a stop waits before it asks the disk again, or Central about the same run.
+const STOP_RETRY: Duration = Duration::from_secs(1);
 
 pub(crate) async fn run_schedule_calls(
     calls: MacCallHandle,
     this_mac: ScheduleRunTarget,
     executor: Arc<dyn ScheduleRunExecutionPort>,
-    central: CentralWorkPort,
+    central: CentralCallHandle,
     clock: Arc<dyn RuntimeClock>,
     attempt_store: Arc<dyn ScheduleAttemptStorePort>,
     stop: watch::Receiver<bool>,
 ) {
     let report_clock = clock.clone();
     let report_target = this_mac.clone();
+    let places = Arc::new(Semaphore::new(REPORTS_IN_THE_LANE));
     let make_reporter =
         move |run_id: ScheduleRunId, attempt: StartAttempt| -> Arc<dyn OutboundDelivery> {
             Arc::new(Reporter {
                 central: central.clone(),
+                places: places.clone(),
                 clock: report_clock.clone(),
                 target: report_target.clone(),
                 run_id,
@@ -93,26 +104,25 @@ async fn run_schedule_calls_with_reporter(
         tokio::select! {
             biased;
             () = async { let _ = stop.wait_for(|stopped| *stopped).await; } => {
-                driver.drain_and_flush_on_stop().await;
+                calls.refuse_the_rest();
+                driver.finish_on_stop(&make_reporter).await;
                 return;
             }
+            // Before the jobs: a run's last outcome is heard before the run counts as over.
+            Some(heard) = driver.heard_rx.recv() => driver.hear(heard),
             Some(joined) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {
                 if let Ok(key) = joined {
-                    driver.dispatched_handoffs.remove(&key);
+                    driver.finish_job(&key);
                 }
-            }
-            Some(_) = driver.persist_tasks.join_next(), if !driver.persist_tasks.is_empty() => {}
-            Some(notice) = driver.persist_events_rx.recv() => {
-                driver.handle_persist_notice(notice, &make_reporter);
             }
             Some(joined) = driver.admit_tasks.join_next(), if !driver.admit_tasks.is_empty() => {
                 if let Ok(admitted) = joined {
                     driver.finish_admit_task(admitted, &make_reporter);
                 }
             }
-            Some(joined) = driver.fallback_flush_tasks.join_next(), if !driver.fallback_flush_tasks.is_empty() => {
-                if let Ok(flushed) = joined {
-                    driver.finish_fallback_flush(flushed);
+            Some(joined) = driver.save_tasks.join_next(), if !driver.save_tasks.is_empty() => {
+                if let Ok(saved) = joined {
+                    driver.finish_save(saved, &make_reporter);
                 }
             }
             Some(joined) = driver.resume_scan_tasks.join_next(), if !driver.resume_scan_tasks.is_empty() => {
@@ -139,7 +149,7 @@ async fn run_schedule_calls_with_reporter(
             }
             incoming = calls.next_call() => {
                 let Some(ReceivedCall { request, reply }) = incoming else {
-                    driver.drain_and_flush_on_stop().await;
+                    driver.finish_on_stop(&make_reporter).await;
                     return;
                 };
                 let (start, receipt) = match validate_start(&this_mac, *request).await {
@@ -173,19 +183,19 @@ struct AttemptDriver {
     jobs: JoinSet<ReportKey>,
     dispatched_handoffs: BTreeMap<ReportKey, Arc<AtomicBool>>,
     admit_tasks: JoinSet<AdmittedCall>,
-    persist_tasks: JoinSet<()>,
-    persist_stop: watch::Sender<bool>,
-    fallback_flush_tasks: JoinSet<Vec<(ReportKey, Vec<ScheduleRunOutcome>)>>,
+    /// At most one: it offers the disk everything that is not on it.
+    save_tasks: JoinSet<Vec<(ReportKey, usize)>>,
+    save_again: bool,
     resume_scan_tasks: JoinSet<Result<PendingSchedulePage, ScheduleAttemptStoreError>>,
     prune_tasks: JoinSet<()>,
     report_tasks: JoinSet<ReportTaskDone>,
     active_reports: HashSet<ReportKey>,
     pending_followup: HashSet<ReportKey>,
-    fallback_outcomes: BTreeMap<ReportKey, Vec<ScheduleRunOutcome>>,
-    fallback_cursor: Option<ReportKey>,
-    prefer_fallback_first: bool,
-    persist_events_tx: mpsc::UnboundedSender<PersistNotice>,
-    persist_events_rx: mpsc::UnboundedReceiver<PersistNotice>,
+    kept: KeptOutcomes,
+    kept_cursor: Option<ReportKey>,
+    prefer_kept_first: bool,
+    heard_tx: mpsc::UnboundedSender<HeardOutcome>,
+    heard_rx: mpsc::UnboundedReceiver<HeardOutcome>,
     resume_cursor: Option<PendingScheduleCursor>,
 }
 
@@ -195,8 +205,7 @@ impl AttemptDriver {
         clock: Arc<dyn RuntimeClock>,
         attempt_store: Arc<dyn ScheduleAttemptStorePort>,
     ) -> Self {
-        let (persist_events_tx, persist_events_rx) = mpsc::unbounded_channel();
-        let (persist_stop, _) = watch::channel(false);
+        let (heard_tx, heard_rx) = mpsc::unbounded_channel();
         Self {
             executor,
             clock,
@@ -204,28 +213,20 @@ impl AttemptDriver {
             jobs: JoinSet::new(),
             dispatched_handoffs: BTreeMap::new(),
             admit_tasks: JoinSet::new(),
-            persist_tasks: JoinSet::new(),
-            persist_stop,
-            fallback_flush_tasks: JoinSet::new(),
+            save_tasks: JoinSet::new(),
+            save_again: false,
             resume_scan_tasks: JoinSet::new(),
             prune_tasks: JoinSet::new(),
             report_tasks: JoinSet::new(),
             active_reports: HashSet::new(),
             pending_followup: HashSet::new(),
-            fallback_outcomes: BTreeMap::new(),
-            fallback_cursor: None,
-            prefer_fallback_first: false,
-            persist_events_tx,
-            persist_events_rx,
+            kept: KeptOutcomes::default(),
+            kept_cursor: None,
+            prefer_kept_first: false,
+            heard_tx,
+            heard_rx,
             resume_cursor: None,
         }
-    }
-
-    fn available(&self) -> bool {
-        self.jobs.len() + self.admit_tasks.len() < MAX_RUNNING_ATTEMPTS
-            && self.persist_tasks.len() + self.admit_tasks.len() < MAX_REPORT_TASKS
-            && self.report_tasks.len() < MAX_REPORT_TASKS
-            && self.fallback_outcomes.len() < MAX_REPORT_TASKS
     }
 
     fn spawn_admit(
@@ -234,15 +235,14 @@ impl AttemptDriver {
         receipt: MacCallReply,
         reply: Box<dyn FnOnce(Result<MacCallReply, LinkCallRefusal>) + Send>,
     ) {
-        if self.admit_tasks.len() >= MAX_REPORT_TASKS || lock_budget_for(&start).is_none() {
+        if lock_budget_for(&start).is_none() {
             reply(Err(LinkCallRefusal::CentralFault));
             return;
         }
-        let available = self.available();
         let store = self.attempt_store.clone();
         let now = self.clock.utc_now();
         self.admit_tasks.spawn(async move {
-            let admission = store.admit(&start, available, now).await;
+            let admission = store.admit(&start, now).await;
             AdmittedCall {
                 start,
                 receipt,
@@ -259,7 +259,7 @@ impl AttemptDriver {
     ) {
         let AdmittedCall {
             start,
-            mut receipt,
+            receipt,
             reply,
             admission,
         } = admitted;
@@ -270,33 +270,57 @@ impl AttemptDriver {
             }
             Ok(admission) => admission,
         };
-        if matches!(admission, StartAdmission::Full)
-            && let MacCallReply::StartScheduleRun(envelope) = &mut receipt
-        {
-            envelope.body.admission = StartScheduleRunAdmission::CapacityFull;
-        }
         // The claim is already persisted for Execute; dispatch even if the receipt
         // frame drops so the claimed attempt is never stranded with empty outcomes.
         reply(Ok(receipt));
         self.dispatch(start, admission, make_reporter);
     }
 
-    fn handle_persist_notice(
+    fn hear(&mut self, (key, outcome): HeardOutcome) {
+        self.kept.heard(key, outcome);
+        self.spawn_save();
+    }
+
+    fn finish_job(&mut self, key: &ReportKey) {
+        self.dispatched_handoffs.remove(key);
+        self.kept.run_ended(key);
+    }
+
+    fn spawn_save(&mut self) {
+        if !self.save_tasks.is_empty() {
+            self.save_again = true;
+            return;
+        }
+        self.spawn_save_of(self.kept.unsaved());
+    }
+
+    fn spawn_save_of(&mut self, runs: Vec<(ReportKey, KeptRun)>) {
+        if runs.is_empty() {
+            return;
+        }
+        let store = self.attempt_store.clone();
+        let clock = self.clock.clone();
+        self.save_tasks
+            .spawn(async move { save_runs(store.as_ref(), clock.as_ref(), runs).await });
+    }
+
+    /// The disk has had its turn; now Central hears what it has not heard, saved or not.
+    fn finish_save(
         &mut self,
-        notice: PersistNotice,
+        saved: Vec<(ReportKey, usize)>,
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
     ) {
-        let key = match notice {
-            PersistNotice::Persisted(key) => key,
-            PersistNotice::Unpersisted { key, outcome } => {
-                let queue = self.fallback_outcomes.entry(key.clone()).or_default();
-                if !queue.contains(&outcome) {
-                    queue.push(outcome);
-                }
-                key
+        for (key, count) in saved {
+            self.kept.saved(&key, count);
+            // Saved whole and let go: from here the disk's own list is what Central hears.
+            if self.kept.untold(&key).is_none() {
+                self.schedule_delivery_for(key, make_reporter, Vec::new());
             }
-        };
-        self.schedule_delivery_for(key, make_reporter, Vec::new());
+        }
+        self.schedule_kept_slice(MAX_REPORT_TASKS, make_reporter);
+        if std::mem::take(&mut self.save_again) {
+            self.spawn_save();
+        }
     }
 
     fn finish_report_task(
@@ -305,110 +329,120 @@ impl AttemptDriver {
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
     ) -> bool {
         self.active_reports.remove(&done.key);
-        if !done.drained_fallback.is_empty()
-            && let Some(queue) = self.fallback_outcomes.get_mut(&done.key)
-        {
-            queue.retain(|outcome| !done.drained_fallback.contains(outcome));
-            if queue.is_empty() {
-                self.fallback_outcomes.remove(&done.key);
-            }
-        }
+        self.kept.told(&done.key, done.told);
         let had_followup = self.pending_followup.remove(&done.key);
-        if done.progressed && (had_followup || self.fallback_outcomes.contains_key(&done.key)) {
+        if done.progressed && (had_followup || self.kept.untold(&done.key).is_some()) {
             self.schedule_delivery_for(done.key, make_reporter, Vec::new());
         }
         done.progressed
     }
 
-    fn spawn_fallback_flush(&mut self) {
-        if !self.fallback_flush_tasks.is_empty() || self.fallback_outcomes.is_empty() {
-            return;
-        }
-        let entries: Vec<(ReportKey, Vec<ScheduleRunOutcome>)> = self
-            .fallback_outcomes
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        let store = self.attempt_store.clone();
-        let clock = self.clock.clone();
-        self.fallback_flush_tasks.spawn(async move {
-            flush_fallback_entries(store.as_ref(), clock.as_ref(), entries).await
-        });
-    }
-
-    fn finish_fallback_flush(&mut self, flushed: Vec<(ReportKey, Vec<ScheduleRunOutcome>)>) {
-        for (key, persisted) in flushed {
-            if let Some(queue) = self.fallback_outcomes.get_mut(&key) {
-                queue.retain(|outcome| !persisted.contains(outcome));
-                if queue.is_empty() {
-                    self.fallback_outcomes.remove(&key);
-                }
-            }
-            if self.active_reports.contains(&key) {
-                self.pending_followup.insert(key);
-            }
-        }
-    }
-
-    async fn record_unstarted_claim(&mut self, key: ReportKey) {
+    fn keep_unstarted_claim(&mut self, key: ReportKey) {
         let failed = ScheduleRunOutcome::StartFailed {
             reason: StartFailureReason::MacOffline,
         };
-        if self
-            .attempt_store
-            .record(&key.0, key.1, &failed, self.clock.utc_now())
-            .await
-            .is_err()
-        {
-            let queue = self.fallback_outcomes.entry(key).or_default();
-            if !queue.contains(&failed) {
-                queue.push(failed);
-            }
+        self.kept.heard(key, failed);
+    }
+
+    /// Ends every run's observer and brings what is known to the disk or to Central, all within
+    /// one deadline. What neither took is named in the log.
+    async fn finish_on_stop(
+        &mut self,
+        make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
+    ) {
+        let ends = self.clock.monotonic_now().after(STOP_BUDGET);
+        let clock = self.clock.clone();
+        let _ = timeout_at(
+            clock.as_ref(),
+            ends,
+            self.bring_everything_to_safety(make_reporter),
+        )
+        .await;
+        for ((run_id, attempt), run) in self.kept.unsafe_runs() {
+            tracing::error!(
+                run_id = run_id.as_str(),
+                attempt = attempt.get(),
+                outcomes = ?run.outcomes.iter().map(ScheduleRunOutcome::kind).collect::<Vec<_>>(),
+                told = run.told,
+                "stopping without the outcomes of a scheduled run: neither the disk nor Central \
+                 took them"
+            );
         }
     }
 
-    async fn drain_and_flush_on_stop(&mut self) {
-        // Quiesce observers so their channels close, wake persist workers from retry backoff,
-        // and settle any committed claims proven never to have entered provider execution.
+    /// Asks the disk and Central side by side, so neither has to wait for the other.
+    async fn bring_everything_to_safety(
+        &mut self,
+        make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
+    ) {
         self.jobs.abort_all();
         while self.jobs.join_next().await.is_some() {}
+        while let Ok((key, outcome)) = self.heard_rx.try_recv() {
+            self.kept.heard(key, outcome);
+        }
+        // Claims proven never to have entered provider execution.
         for (key, invoked) in std::mem::take(&mut self.dispatched_handoffs) {
             if !invoked.load(Ordering::SeqCst) {
-                self.record_unstarted_claim(key).await;
+                self.keep_unstarted_claim(key);
             }
         }
-        self.fallback_flush_tasks.abort_all();
-        while self.fallback_flush_tasks.join_next().await.is_some() {}
         self.resume_scan_tasks.abort_all();
-        while self.resume_scan_tasks.join_next().await.is_some() {}
         self.prune_tasks.abort_all();
-        while self.prune_tasks.join_next().await.is_some() {}
-        while let Some(joined) = self.admit_tasks.join_next().await {
-            let Ok(admitted) = joined else { continue };
-            (admitted.reply)(Err(LinkCallRefusal::CentralFault));
-            if matches!(admitted.admission, Ok(StartAdmission::Execute)) {
-                self.record_unstarted_claim((admitted.start.run_id, admitted.start.attempt))
-                    .await;
+        self.report_tasks.abort_all();
+        let clock = self.clock.clone();
+        let (answered, mut answers) = mpsc::unbounded_channel();
+        let tell = |key: ReportKey, run: KeptRun| {
+            let reporter = make_reporter(key.0.clone(), key.1);
+            let clock = clock.clone();
+            let answered = answered.clone();
+            async move {
+                tell_until_known(
+                    reporter.as_ref(),
+                    clock.as_ref(),
+                    run,
+                    STOP_RETRY,
+                    |count| {
+                        let _ = answered.send((key.clone(), count));
+                    },
+                )
+                .await;
             }
-        }
-        self.persist_stop.send_replace(true);
-        while self.persist_tasks.join_next().await.is_some() {}
-        while let Ok(notice) = self.persist_events_rx.try_recv() {
-            if let PersistNotice::Unpersisted { key, outcome } = notice {
-                let queue = self.fallback_outcomes.entry(key).or_default();
-                if !queue.contains(&outcome) {
-                    queue.push(outcome);
-                }
-            }
-        }
-        let entries: Vec<(ReportKey, Vec<ScheduleRunOutcome>)> = self
-            .fallback_outcomes
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
+        };
+        let mut telling: FuturesUnordered<_> = self
+            .kept
+            .unsafe_runs()
+            .into_iter()
+            .map(|(key, run)| tell(key, run))
             .collect();
-        let flushed =
-            flush_fallback_entries(self.attempt_store.as_ref(), self.clock.as_ref(), entries).await;
-        self.finish_fallback_flush(flushed);
+        let mut next_save = clock.monotonic_now();
+        while !(self.admit_tasks.is_empty() && self.kept.unsafe_runs().is_empty()) {
+            tokio::select! {
+                biased;
+                Some((key, count)) = answers.recv() => self.kept.told(&key, count),
+                Some(joined) = self.admit_tasks.join_next(), if !self.admit_tasks.is_empty() => {
+                    let Ok(admitted) = joined else { continue };
+                    (admitted.reply)(Err(LinkCallRefusal::CentralFault));
+                    if matches!(admitted.admission, Ok(StartAdmission::Execute)) {
+                        let key = (admitted.start.run_id, admitted.start.attempt);
+                        self.keep_unstarted_claim(key.clone());
+                        next_save = clock.monotonic_now();
+                        if let Some(run) = self.kept.untold(&key).cloned() {
+                            telling.push(tell(key, run));
+                        }
+                    }
+                }
+                Some(joined) = self.save_tasks.join_next(), if !self.save_tasks.is_empty() => {
+                    for (key, count) in joined.unwrap_or_default() {
+                        self.kept.saved(&key, count);
+                    }
+                }
+                () = clock.sleep_until(next_save), if self.save_tasks.is_empty() => {
+                    next_save = clock.monotonic_now().after(STOP_RETRY);
+                    self.spawn_save_of(self.kept.unsafe_runs());
+                }
+                Some(()) = telling.next(), if !telling.is_empty() => {}
+            }
+        }
     }
 
     #[cfg(test)]
@@ -416,8 +450,7 @@ impl AttemptDriver {
         &'a self,
         start: &'a StartScheduleRun,
     ) -> BoxFuture<'a, Result<StartAdmission, ScheduleAttemptStoreError>> {
-        self.attempt_store
-            .admit(start, self.available(), self.clock.utc_now())
+        self.attempt_store.admit(start, self.clock.utc_now())
     }
 
     fn schedule_delivery_for(
@@ -434,11 +467,7 @@ impl AttemptDriver {
             return;
         }
         self.active_reports.insert(key.clone());
-        let fallback = self
-            .fallback_outcomes
-            .get(&key)
-            .cloned()
-            .unwrap_or_default();
+        let kept = self.kept.untold(&key).cloned();
         let reporter = make_reporter(key.0.clone(), key.1);
         let store = self.attempt_store.clone();
         let clock = self.clock.clone();
@@ -448,7 +477,7 @@ impl AttemptDriver {
                 store.as_ref(),
                 clock.as_ref(),
                 key,
-                fallback,
+                kept,
                 explicit_replay,
             )
             .await
@@ -474,22 +503,20 @@ impl AttemptDriver {
     ) {
         // Keep all periodic SQLite work off the intake loop so StartScheduleRun intake stays
         // responsive even when SQLite is contended.
-        self.spawn_fallback_flush();
+        self.spawn_save();
         let total_free = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
         if total_free == 0 {
             return;
         }
-        self.prefer_fallback_first = !self.prefer_fallback_first;
-        let fallback_cap = if self.fallback_outcomes.is_empty() {
+        self.prefer_kept_first = !self.prefer_kept_first;
+        let kept_cap = if !self.kept.has_untold() {
             0
         } else if total_free == 1 {
-            usize::from(self.prefer_fallback_first)
+            usize::from(self.prefer_kept_first)
         } else {
             total_free / 2
         };
-        if fallback_cap > 0 {
-            self.schedule_fallback_slice(fallback_cap, make_reporter);
-        }
+        self.schedule_kept_slice(kept_cap, make_reporter);
         let persisted_slots = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
         if persisted_slots > 0 && self.resume_scan_tasks.is_empty() {
             let store = self.attempt_store.clone();
@@ -524,47 +551,24 @@ impl AttemptDriver {
             Err(_) => tracing::warn!("could not read unacknowledged schedule outcomes"),
         }
         let remaining_free = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
-        if remaining_free > 0 && !self.fallback_outcomes.is_empty() {
-            self.schedule_fallback_slice(remaining_free, make_reporter);
-        }
+        self.schedule_kept_slice(remaining_free, make_reporter);
     }
 
-    fn schedule_fallback_slice(
+    fn schedule_kept_slice(
         &mut self,
         limit: usize,
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
     ) {
-        use std::ops::Bound::{Excluded, Unbounded};
-        let mut keys: Vec<ReportKey> = match &self.fallback_cursor {
-            Some(cursor) => self
-                .fallback_outcomes
-                .range((Excluded(cursor.clone()), Unbounded))
-                .filter(|(k, _)| !self.active_reports.contains(*k))
-                .map(|(k, _)| k.clone())
-                .take(limit)
-                .collect(),
-            None => self
-                .fallback_outcomes
-                .keys()
-                .filter(|k| !self.active_reports.contains(*k))
-                .take(limit)
-                .cloned()
-                .collect(),
-        };
-        if keys.is_empty() && self.fallback_cursor.is_some() {
-            keys = self
-                .fallback_outcomes
-                .keys()
-                .filter(|k| !self.active_reports.contains(*k))
-                .take(limit)
-                .cloned()
-                .collect();
+        let free = MAX_REPORT_TASKS.saturating_sub(self.report_tasks.len());
+        let keys = self.kept.untold_after(
+            self.kept_cursor.as_ref(),
+            &self.active_reports,
+            limit.min(free),
+        );
+        if let Some(last) = keys.last() {
+            self.kept_cursor = Some(last.clone());
         }
-        self.fallback_cursor = keys.last().cloned();
         for key in keys {
-            if self.report_tasks.len() >= MAX_REPORT_TASKS {
-                break;
-            }
             self.schedule_delivery_for(key, make_reporter, Vec::new());
         }
     }
@@ -578,12 +582,11 @@ impl AttemptDriver {
         let key = (start.run_id.clone(), start.attempt);
         match admission {
             StartAdmission::Execute => {
-                let (pending, observed) = mpsc::channel(4);
+                let heard = self.heard_tx.clone();
                 let (accepted, deadline) = watch::channel(None);
                 let timeout = Duration::from_secs(u64::from(start.run_timeout_seconds.seconds()));
                 let executor = self.executor.clone();
                 let clock = self.clock.clone();
-                let execution = start.clone();
                 let invoked = Arc::new(AtomicBool::new(false));
                 self.dispatched_handoffs
                     .insert(key.clone(), Arc::clone(&invoked));
@@ -591,9 +594,9 @@ impl AttemptDriver {
                 self.jobs.spawn(async move {
                     observe_attempt(
                         executor.as_ref(),
-                        execution,
+                        start,
                         clock.as_ref(),
-                        pending,
+                        heard,
                         accepted,
                         deadline,
                         timeout,
@@ -602,26 +605,14 @@ impl AttemptDriver {
                     .await;
                     job_key
                 });
-                let persist_store = self.attempt_store.clone();
-                let persist_clock = self.clock.clone();
-                let notices = self.persist_events_tx.clone();
-                let persist_stop = self.persist_stop.subscribe();
-                self.persist_tasks.spawn(async move {
-                    persist_outcomes(
-                        persist_store.as_ref(),
-                        persist_clock.as_ref(),
-                        &start,
-                        observed,
-                        notices,
-                        persist_stop,
-                    )
-                    .await;
-                });
             }
-            StartAdmission::Replay(outcomes) if !outcomes.is_empty() => {
-                self.schedule_delivery_for(key, make_reporter, outcomes);
+            StartAdmission::Replay(outcomes) => {
+                self.kept.tell_again(&key);
+                if !outcomes.is_empty() || self.kept.untold(&key).is_some() {
+                    self.schedule_delivery_for(key, make_reporter, outcomes);
+                }
             }
-            StartAdmission::Replay(_) | StartAdmission::Full | StartAdmission::StoreBusy => {}
+            StartAdmission::StoreBusy => {}
         }
     }
 }

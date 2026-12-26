@@ -24,6 +24,10 @@ impl MacCallSource for ChannelCalls {
     fn next_call(&mut self) -> BoxFuture<'_, Option<ReceivedCall>> {
         Box::pin(self.0.recv())
     }
+
+    fn refuse_the_rest(&mut self) {
+        self.0.close();
+    }
 }
 
 struct DiscardDelivery;
@@ -59,7 +63,7 @@ fn target() -> ScheduleRunTarget {
 }
 
 #[tokio::test]
-async fn shutdown_drains_persist_worker_in_retry_backoff() {
+async fn shutdown_saves_an_outcome_that_waits_for_its_next_try() {
     struct FailFirstFinishStore {
         inner: Arc<Mutex<ScheduleAttemptStore>>,
         fail_finish: AtomicBool,
@@ -70,10 +74,9 @@ async fn shutdown_drains_persist_worker_in_retry_backoff() {
         fn admit<'call>(
             &'call self,
             start: &'call StartScheduleRun,
-            available: bool,
             now: Timestamp,
         ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
-            self.inner.admit(start, available, now)
+            self.inner.admit(start, now)
         }
         fn record<'call>(
             &'call self,
@@ -160,14 +163,14 @@ async fn shutdown_drains_persist_worker_in_retry_backoff() {
         .unwrap();
     assert!(reply_rx.await.unwrap().is_ok());
 
-    // Wait until TurnFinished fails its first write and enters retry backoff (ManualClock is NOT
-    // advanced, so persist_outcomes is asleep in PERSIST_BACKOFF and has NOT emitted Unpersisted).
+    // Wait until TurnFinished fails its first write; ManualClock is NOT advanced, so nothing
+    // tries again before the stop.
     store.failed_once.notified().await;
     for _ in 0..4 {
         tokio::task::yield_now().await;
     }
 
-    // Trigger graceful stop while persist_outcomes is sleeping in backoff; SQLite is now writable.
+    // Trigger graceful stop before the next try; SQLite is now writable.
     stop_tx.send_replace(true);
     loop_task.await.unwrap();
 
@@ -176,7 +179,7 @@ async fn shutdown_drains_persist_worker_in_retry_backoff() {
         .pending_for(&start.run_id, start.attempt)
         .await
         .unwrap()
-        .expect("attempt must survive graceful stop from retry backoff");
+        .expect("attempt must survive a graceful stop before its next try");
     assert_eq!(
         pending.outcomes,
         vec![
@@ -203,10 +206,9 @@ async fn periodic_flush_does_not_block_new_start_intake() {
         fn admit<'call>(
             &'call self,
             start: &'call StartScheduleRun,
-            available: bool,
             now: Timestamp,
         ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
-            self.inner.admit(start, available, now)
+            self.inner.admit(start, now)
         }
         fn record<'call>(
             &'call self,
@@ -529,11 +531,10 @@ async fn graceful_stop_records_start_failed_for_committed_but_undispatched_admis
         fn admit<'call>(
             &'call self,
             start: &'call StartScheduleRun,
-            available: bool,
             now: Timestamp,
         ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
             Box::pin(async move {
-                let res = self.inner.admit(start, available, now).await;
+                let res = self.inner.admit(start, now).await;
                 self.committed.notify_one();
                 self.release_return.notified().await;
                 res
@@ -829,7 +830,10 @@ async fn graceful_stop_settles_unsubmitted_and_preparation_claims_but_preserves_
     driver.dispatch(queued.clone(), StartAdmission::Execute, &|_, _| {
         Arc::new(DiscardDelivery)
     });
-    driver.drain_and_flush_on_stop().await;
+    // With no link only the disk can take them.
+    driver
+        .finish_on_stop(&|_, _| Arc::new(DiscardDelivery) as Arc<dyn OutboundDelivery>)
+        .await;
 
     let mut reopened = ScheduleAttemptStore::open(&path).await.unwrap();
     for (label, s) in [("queued", &queued), ("preparing", &preparing)] {

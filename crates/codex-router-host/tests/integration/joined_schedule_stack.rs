@@ -18,6 +18,9 @@ use stack_fixture::{JoinedScheduleStack, RunOffer};
 #[path = "joined_schedule_stack/failure_cases.rs"]
 mod failure_cases;
 
+#[path = "joined_schedule_stack/stop_cases.rs"]
+mod stop_cases;
+
 const INITIAL_INSTRUCTION: &str = "Check the build results.";
 const UPDATED_INSTRUCTION: &str = "Check the build results and summarize the changes.";
 const PERIOD: Duration = Duration::from_secs(300);

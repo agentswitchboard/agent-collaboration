@@ -15,6 +15,10 @@ impl MacCallSource for ChannelCalls {
     fn next_call(&mut self) -> BoxFuture<'_, Option<ReceivedCall>> {
         Box::pin(self.0.recv())
     }
+
+    fn refuse_the_rest(&mut self) {
+        self.0.close();
+    }
 }
 
 fn call_pair(
@@ -161,7 +165,7 @@ async fn failing_first_page_does_not_starve_thirty_third_healthy_report() {
 }
 
 #[tokio::test]
-async fn saturated_report_tasks_immediately_refuse_unclaimed_starts_with_capacity_full() {
+async fn many_reports_on_their_way_refuse_no_start() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join(MACHINE_LOCAL_DATABASE);
     let claimed = scheduled_start(50);
@@ -180,14 +184,14 @@ async fn saturated_report_tasks_immediately_refuse_unclaimed_starts_with_capacit
             ReportTaskDone {
                 key,
                 progressed: false,
-                drained_fallback: Vec::new(),
+                told: 0,
             }
         });
     }
     let unclaimed = scheduled_start(51);
     assert!(matches!(
         driver.admit(&unclaimed).await.unwrap(),
-        StartAdmission::Full
+        StartAdmission::Execute
     ));
     assert!(matches!(
         driver.admit(&claimed).await.unwrap(),
@@ -205,17 +209,10 @@ impl ScheduleAttemptStorePort for MutexHeldStore {
     fn admit<'call>(
         &'call self,
         start: &'call StartScheduleRun,
-        available: bool,
         now: Timestamp,
     ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
         Box::pin(async move {
             let mut store = self.inner.lock().await;
-            if !available {
-                return Ok(match store.replay(&start.run_id, start.attempt).await? {
-                    Some(outcomes) => StartAdmission::Replay(outcomes),
-                    None => StartAdmission::Full,
-                });
-            }
             Ok(
                 match store
                     .admit_and_claim(&start.run_id, start.attempt, now)
@@ -360,27 +357,11 @@ async fn slow_sqlite_write_does_not_hide_an_on_time_completion() {
 
     let (observed_done, observed_wait) = oneshot::channel();
     let mut observed_done = Some(observed_done);
-    let drive = async {
-        while !driver.jobs.is_empty()
-            || !driver.persist_tasks.is_empty()
-            || !driver.report_tasks.is_empty()
-        {
-            tokio::select! {
-                Some(_) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {
-                    if let Some(tx) = observed_done.take() {
-                        let _ = tx.send(());
-                    }
-                }
-                Some(_) = driver.persist_tasks.join_next(), if !driver.persist_tasks.is_empty() => {}
-                Some(notice) = driver.persist_events_rx.recv() => {
-                    driver.handle_persist_notice(notice, &rep);
-                }
-                Some(done) = driver.report_tasks.join_next(), if !driver.report_tasks.is_empty() => {
-                    driver.finish_report_task(done.unwrap(), &rep);
-                }
-            }
+    let drive = drain_driver_and_note(&mut driver, &rep, || {
+        if let Some(tx) = observed_done.take() {
+            let _ = tx.send(());
         }
-    };
+    });
     tokio::join!(drive, async {
         observed_wait.await.unwrap();
         clock.advance(Duration::from_secs(2)).unwrap();
@@ -433,7 +414,7 @@ async fn partial_capacity_advances_resume_cursor_only_through_queued_rows() {
             ReportTaskDone {
                 key,
                 progressed: false,
-                drained_fallback: Vec::new(),
+                told: 0,
             }
         });
     }
@@ -527,74 +508,62 @@ async fn deferred_report_waits_for_paced_backoff_instead_of_tight_looping() {
     loop_task.await.unwrap();
 }
 
-#[tokio::test]
-async fn fallback_completion_never_drops_or_overtakes_held_acceptance() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join(MACHINE_LOCAL_DATABASE);
-    let start = scheduled_start(94);
-    let clock = Arc::new(router_clock::ManualClock::new(start.due_at));
-    seed_accepted(&path, &start, start.due_at).await;
-    let key = (start.run_id.clone(), start.attempt);
-    let mut driver = reopened_driver(&path, executor(), clock.clone()).await;
+/// Lets the driver take one outcome and give the disk its turn.
+async fn hear_and_save(
+    driver: &mut AttemptDriver,
+    key: &ReportKey,
+    outcome: ScheduleRunOutcome,
+    make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
+) {
+    driver.hear((key.clone(), outcome));
+    let saved = driver.save_tasks.join_next().await.unwrap().unwrap();
+    driver.finish_save(saved, make_reporter);
+}
 
-    // Step 1: TurnAccepted delivery is held in flight during an outage (will fail / return false).
-    let (release_outage, held_outage) = oneshot::channel();
-    let (outage_tx, mut outage_rx) = mpsc::unbounded_channel();
-    let outage_rep = fixed_reporter(Arc::new(Wire {
-        arrived: outage_tx,
-        hold_acceptance: tokio::sync::Mutex::new(Some(held_outage)),
+/// A driver whose run was claimed and accepted, with the report of that held on the wire.
+async fn driver_with_held_acceptance(
+    path: &std::path::Path,
+    start: &StartScheduleRun,
+    clock: &Arc<router_clock::ManualClock>,
+) -> (
+    AttemptDriver,
+    impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
+    mpsc::UnboundedReceiver<ScheduleRunOutcome>,
+    oneshot::Sender<()>,
+) {
+    let mut driver = reopened_driver(path, executor(), clock.clone()).await;
+    assert!(matches!(
+        driver.admit(start).await.unwrap(),
+        StartAdmission::Execute
+    ));
+    let (release, held) = oneshot::channel();
+    let (outage, mut sent) = mpsc::unbounded_channel();
+    let reporter = fixed_reporter(Arc::new(Wire {
+        arrived: outage,
+        hold_acceptance: tokio::sync::Mutex::new(Some(held)),
         acknowledge: false,
     }));
-    driver.handle_persist_notice(PersistNotice::Persisted(key.clone()), &outage_rep);
-    assert_eq!(
-        outage_rx.recv().await,
-        Some(ScheduleRunOutcome::TurnAccepted {
-            accepted_at: start.due_at
-        })
-    );
+    let accepted = ScheduleRunOutcome::TurnAccepted {
+        accepted_at: start.due_at,
+    };
+    let key = (start.run_id.clone(), start.attempt);
+    hear_and_save(&mut driver, &key, accepted.clone(), &reporter).await;
+    assert_eq!(sent.recv().await, Some(accepted));
+    (driver, reporter, sent, release)
+}
 
-    // Step 2: While TurnAccepted is held and unacknowledged, TurnFinished fails SQLite persistence
-    // and arrives as Unpersisted. It MUST NOT overtake TurnAccepted and MUST NOT be dropped!
-    driver.handle_persist_notice(
-        PersistNotice::Unpersisted {
-            key: key.clone(),
-            outcome: ScheduleRunOutcome::TurnFinished {},
-        },
-        &outage_rep,
-    );
-    assert!(
-        outage_rx.try_recv().is_err(),
-        "TurnFinished must never be sent ahead of held TurnAccepted"
-    );
-
-    // Step 3: Even WHILE TurnAccepted is STILL held in flight (active_reports owns key),
-    // a resume tick spawns a background flush that persists TurnFinished to recovered SQLite!
-    assert!(driver.active_reports.contains(&key));
-    drive_resume(&mut driver, &outage_rep).await;
-    let flushed = driver
-        .fallback_flush_tasks
-        .join_next()
-        .await
-        .unwrap()
-        .unwrap();
-    driver.finish_fallback_flush(flushed);
-    assert!(
-        !driver.fallback_outcomes.contains_key(&key),
-        "TurnFinished must persist to recovered SQLite even while TurnAccepted is in flight"
-    );
-    assert!(driver.pending_followup.contains(&key));
-
-    // Step 4: Drop driver BEFORE the held acceptance task exits (simulating shutdown while wire
-    // is still in flight); reopening SQLite replays TurnAccepted then TurnFinished in order!
-    drop(driver);
-    drop(release_outage);
-    let mut reopened = reopened_driver(&path, executor(), clock.clone()).await;
+/// The next Router reports the whole run, in order, and Central's answer settles it.
+async fn assert_reopened_reports_the_whole_run(
+    path: &std::path::Path,
+    start: &StartScheduleRun,
+    clock: &Arc<router_clock::ManualClock>,
+) {
+    let mut reopened = reopened_driver(path, executor(), clock.clone()).await;
     let (restored, mut received) = wire(None);
     let restored_rep = fixed_reporter(restored);
     drive_resume(&mut reopened, &restored_rep).await;
     let recovered = reopened.report_tasks.join_next().await.unwrap().unwrap();
     assert!(recovered.progressed);
-    assert!(recovered.drained_fallback.is_empty());
     reopened.finish_report_task(recovered, &restored_rep);
     assert_eq!(
         received.try_recv().unwrap(),
@@ -618,59 +587,65 @@ async fn fallback_completion_never_drops_or_overtakes_held_acceptance() {
 }
 
 #[tokio::test]
-async fn graceful_stop_flushes_queued_fallback_while_acceptance_in_flight() {
+async fn an_end_never_overtakes_a_held_acceptance_and_reaches_the_disk_meanwhile() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(MACHINE_LOCAL_DATABASE);
+    let start = scheduled_start(94);
+    let clock = Arc::new(router_clock::ManualClock::new(start.due_at));
+    let key = (start.run_id.clone(), start.attempt);
+    let (mut driver, outage_rep, mut sent, release) =
+        driver_with_held_acceptance(&path, &start, &clock).await;
+
+    // Act: the turn ends while its acceptance is still on the wire.
+    hear_and_save(
+        &mut driver,
+        &key,
+        ScheduleRunOutcome::TurnFinished {},
+        &outage_rep,
+    )
+    .await;
+
+    // Assert: not sent ahead, on disk already, and reported whole by the next Router even if
+    // this one goes before the wire answers.
+    assert!(
+        sent.try_recv().is_err(),
+        "TurnFinished must never be sent ahead of held TurnAccepted"
+    );
+    assert!(driver.active_reports.contains(&key));
+    assert!(driver.pending_followup.contains(&key));
+    assert!(
+        !driver.kept.contains(&key),
+        "an ended run that is on disk whole is let go"
+    );
+    drop(driver);
+    drop(release);
+    assert_reopened_reports_the_whole_run(&path, &start, &clock).await;
+}
+
+#[tokio::test]
+async fn graceful_stop_saves_an_end_nobody_took_up_yet_while_acceptance_in_flight() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join(MACHINE_LOCAL_DATABASE);
     let start = scheduled_start(96);
     let clock = Arc::new(router_clock::ManualClock::new(start.due_at));
-    seed_accepted(&path, &start, start.due_at).await;
     let key = (start.run_id.clone(), start.attempt);
-    let mut driver = reopened_driver(&path, executor(), clock.clone()).await;
-
-    let (_release, held) = oneshot::channel();
-    let (outage_tx, mut outage_rx) = mpsc::unbounded_channel();
-    let outage_rep = fixed_reporter(Arc::new(Wire {
-        arrived: outage_tx,
-        hold_acceptance: tokio::sync::Mutex::new(Some(held)),
-        acknowledge: false,
-    }));
-    driver.handle_persist_notice(PersistNotice::Persisted(key.clone()), &outage_rep);
-    assert!(outage_rx.recv().await.is_some());
-    // Buffer Unpersisted completion on persist_events_rx (not yet even drained or resumed).
+    let (mut driver, outage_rep, _sent, _release) =
+        driver_with_held_acceptance(&path, &start, &clock).await;
+    // The observer has handed the end over; the driver has not taken it up.
     driver
-        .persist_events_tx
-        .send(PersistNotice::Unpersisted {
-            key: key.clone(),
-            outcome: ScheduleRunOutcome::TurnFinished {},
-        })
+        .heard_tx
+        .send((key.clone(), ScheduleRunOutcome::TurnFinished {}))
         .unwrap();
 
-    // Graceful stop drains buffered notices and flushes fallback outcomes to SQLite immediately.
-    driver.drain_and_flush_on_stop().await;
-    assert!(!driver.fallback_outcomes.contains_key(&key));
+    driver.finish_on_stop(&outage_rep).await;
+    assert!(!driver.kept.contains(&key));
     drop(driver);
 
-    let mut reopened = reopened_driver(&path, executor(), clock.clone()).await;
-    let (restored, mut received) = wire(None);
-    let restored_rep = fixed_reporter(restored);
-    drive_resume(&mut reopened, &restored_rep).await;
-    let recovered = reopened.report_tasks.join_next().await.unwrap().unwrap();
-    assert!(recovered.progressed);
-    reopened.finish_report_task(recovered, &restored_rep);
-    assert_eq!(
-        received.try_recv().unwrap(),
-        ScheduleRunOutcome::TurnAccepted {
-            accepted_at: start.due_at
-        }
-    );
-    assert_eq!(
-        received.try_recv().unwrap(),
-        ScheduleRunOutcome::TurnFinished {}
-    );
+    assert_reopened_reports_the_whole_run(&path, &start, &clock).await;
 }
 
 #[tokio::test]
-async fn full_fallback_queue_shares_capacity_with_healthy_persisted_reports() {
+async fn many_unsaved_runs_share_capacity_with_healthy_persisted_reports() {
     struct RejectBlockedWrites {
         inner: Arc<dyn ScheduleAttemptStorePort>,
         healthy: ScheduleRunId,
@@ -679,10 +654,9 @@ async fn full_fallback_queue_shares_capacity_with_healthy_persisted_reports() {
         fn admit<'call>(
             &'call self,
             start: &'call StartScheduleRun,
-            available: bool,
             now: Timestamp,
         ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
-            self.inner.admit(start, available, now)
+            self.inner.admit(start, now)
         }
         fn record<'call>(
             &'call self,
@@ -739,12 +713,14 @@ async fn full_fallback_queue_shares_capacity_with_healthy_persisted_reports() {
         healthy: healthy.run_id.clone(),
     });
     let mut driver = AttemptDriver::new(executor(), clock.clone(), store);
-    // Fill 32 volatile fallback entries whose SQLite writes still fail ahead of the healthy row.
+    // 32 runs whose SQLite writes still fail, ahead of the healthy row.
     for ordinal in 0..MAX_REPORT_TASKS {
         let blocked = scheduled_start(300 + u16::try_from(ordinal).unwrap());
-        driver.fallback_outcomes.insert(
+        driver.kept.heard(
             (blocked.run_id, blocked.attempt),
-            vec![ScheduleRunOutcome::TurnFinished {}],
+            ScheduleRunOutcome::StartFailed {
+                reason: StartFailureReason::MacOffline,
+            },
         );
     }
     let healthy_id = healthy.run_id.clone();
@@ -757,17 +733,12 @@ async fn full_fallback_queue_shares_capacity_with_healthy_persisted_reports() {
         })
     };
     drive_resume(&mut driver, &make_reporter).await;
-    let flushed = driver
-        .fallback_flush_tasks
-        .join_next()
-        .await
-        .unwrap()
-        .unwrap();
-    driver.finish_fallback_flush(flushed);
+    let saved = driver.save_tasks.join_next().await.unwrap().unwrap();
+    driver.finish_save(saved, &make_reporter);
     assert_eq!(
-        driver.fallback_outcomes.len(),
+        driver.kept.len(),
         MAX_REPORT_TASKS,
-        "blocked fallback entries must remain queued while SQLite writes fail"
+        "unsaved runs must stay kept while SQLite writes fail"
     );
     let mut delivered_healthy = false;
     while let Some(joined) = driver.report_tasks.join_next().await {
@@ -779,7 +750,7 @@ async fn full_fallback_queue_shares_capacity_with_healthy_persisted_reports() {
     }
     assert!(
         delivered_healthy,
-        "healthy persisted report must not be starved by 32 fallback entries"
+        "healthy persisted report must not be starved by 32 unsaved runs"
     );
     assert!(rx.try_recv().is_ok());
 }
