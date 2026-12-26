@@ -25,7 +25,7 @@ use switchboard_central_link::{
 };
 use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt};
 use switchboard_machine_core_store::{ScheduleAttemptStoreError, ScheduleOutcomeWrite};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 
 use crate::central_work_port::call_on_own_lane;
 use crate::schedule_attempt_book::ScheduleAttemptStorePort;
@@ -347,6 +347,8 @@ pub(crate) trait OutboundDelivery: Send + Sync {
 pub(crate) struct Reporter {
     /// The unit's own lane: a stopping unit still reports on it.
     pub(crate) central: CentralCallHandle,
+    /// Reports queue here for their share of the lane, which refuses a call when it is full.
+    pub(crate) places: Arc<Semaphore>,
     pub(crate) clock: Arc<dyn RuntimeClock>,
     pub(crate) target: ScheduleRunTarget,
     pub(crate) run_id: ScheduleRunId,
@@ -362,6 +364,9 @@ impl OutboundDelivery for Reporter {
                 outcome,
             };
             for retry in 0..=REPORT_RETRIES {
+                let Ok(place) = self.places.acquire().await else {
+                    return false;
+                };
                 let deadline = self.clock.monotonic_now().after(REPORT_BUDGET);
                 let response = call_on_own_lane::<ReportScheduleRunOutcomeRpc>(
                     &self.central,
@@ -370,6 +375,7 @@ impl OutboundDelivery for Reporter {
                     deadline,
                 )
                 .await;
+                drop(place);
                 match classify_report(response) {
                     ReportDisposition::Settled => return true,
                     ReportDisposition::Defer => return false,

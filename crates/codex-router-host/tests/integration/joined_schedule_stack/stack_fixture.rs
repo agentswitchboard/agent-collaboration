@@ -578,19 +578,20 @@ impl JoinedScheduleStack {
             .join(switchboard_message_system::MACHINE_LOCAL_DATABASE)
     }
 
-    /// Stops the Mac and says what Central had of the run by then, or "running" when it never
-    /// heard more. The clock stands still until then, so no deadline of the stop can pass.
-    pub(super) async fn stop_mac(self, run_id: &ScheduleRunId) -> (CentralAlone, String) {
+    /// Stops the Mac and says how many of its runs Central still had as "running" by then. The
+    /// clock stands still until Central has them all, so no deadline of the stop can pass and
+    /// nothing that waits for the clock can help.
+    pub(super) async fn stop_mac(self) -> (CentralAlone, u64) {
         self.api.stop().await.unwrap();
         let central = CentralAlone(self.central);
         let closing = tokio::spawn(self.mac.system.close());
-        let mut state = central.run_state(run_id).await;
+        let mut running = central.runs_running().await;
         for _ in 0..200_000 {
-            if state != "running" || closing.is_finished() {
+            if running == 0 || closing.is_finished() {
                 break;
             }
             tokio::task::yield_now().await;
-            state = central.run_state(run_id).await;
+            running = central.runs_running().await;
         }
         while !closing.is_finished() {
             self.clock.advance(Duration::from_millis(100)).unwrap();
@@ -599,7 +600,7 @@ impl JoinedScheduleStack {
             }
         }
         assert_eq!(closing.await.unwrap(), CloseReport::Closed);
-        (central, state)
+        (central, running)
     }
 
     pub(super) async fn close(self) {
@@ -613,25 +614,19 @@ impl JoinedScheduleStack {
 pub(super) struct CentralAlone(MachineLinkFixture);
 
 impl CentralAlone {
-    async fn run_state(&self, run_id: &ScheduleRunId) -> String {
+    async fn runs_running(&self) -> u64 {
         let central = self.0.host.central(&self.0.organization_id).await.unwrap();
         let rows = central
             .runtime()
             .statement_host()
             .read(central_storage::Statement {
-                sql: "SELECT state FROM automation_schedule_runs WHERE run_id = ?",
-                args: vec![central_storage::SqlValue::Text(run_id.as_str().to_owned())],
+                sql: "SELECT run_id FROM automation_schedule_runs WHERE state = ?",
+                args: vec![central_storage::SqlValue::Text("running".to_owned())],
             })
             .await
             .unwrap()
             .rows;
-        let [row] = rows.as_slice() else {
-            panic!("Central keeps the run")
-        };
-        let [central_storage::SqlValue::Text(state)] = row.as_slice() else {
-            panic!("a run has a state")
-        };
-        state.clone()
+        rows.len().try_into().unwrap()
     }
 
     pub(super) async fn close(self) {

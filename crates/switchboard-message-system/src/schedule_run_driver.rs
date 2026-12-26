@@ -27,7 +27,7 @@ use switchboard_machine_core_store::{
     PendingScheduleCursor, PendingSchedulePage, ScheduleAttemptStoreError,
 };
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{Semaphore, mpsc, watch},
     task::JoinSet,
 };
 use workspace_model::s4b_schedule_wire::StartFailureReason;
@@ -43,6 +43,9 @@ use crate::schedule_run_reporter::{
 /// How many reports are on their way to Central at once. The others wait for the next round;
 /// none is refused or lost.
 const MAX_REPORT_TASKS: usize = 32;
+/// How many reports are in the lane to Central at once: half of its eight places. The others wait
+/// for the next free one, and an agent's own call still finds the lane open during a burst.
+const REPORTS_IN_THE_LANE: usize = 4;
 const REPORT_RESUME_BACKOFF: Duration = Duration::from_secs(5);
 /// How long a stop keeps bringing outcomes to the disk or to Central. The whole link unit has five
 /// seconds to stop (`STOP_BUDGETS.driver`) and is cut off then; the link itself needs the rest.
@@ -61,10 +64,12 @@ pub(crate) async fn run_schedule_calls(
 ) {
     let report_clock = clock.clone();
     let report_target = this_mac.clone();
+    let places = Arc::new(Semaphore::new(REPORTS_IN_THE_LANE));
     let make_reporter =
         move |run_id: ScheduleRunId, attempt: StartAttempt| -> Arc<dyn OutboundDelivery> {
             Arc::new(Reporter {
                 central: central.clone(),
+                places: places.clone(),
                 clock: report_clock.clone(),
                 target: report_target.clone(),
                 run_id,
