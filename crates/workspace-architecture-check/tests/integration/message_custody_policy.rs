@@ -66,7 +66,7 @@ fn permitted_edge(kind: DependencyKind, name: &str, source: CustodyDependencySou
         (DependencyKind::Normal, Workspace) => CUSTODY_CONTRACTS.contains(&name),
         (DependencyKind::Normal, PinnedClock) => name == "runtime-primitives",
         (DependencyKind::Normal, Registry) => matches!(name, "thiserror" | "tokio"),
-        (DependencyKind::Dev, Workspace) => name == "router-clock",
+        (DependencyKind::Dev, Workspace) => matches!(name, "router-clock" | CUSTODY),
         (DependencyKind::Dev, Registry) => {
             matches!(name, "chrono" | "hegeltest" | "tempfile" | "tokio")
         }
@@ -75,7 +75,8 @@ fn permitted_edge(kind: DependencyKind, name: &str, source: CustodyDependencySou
 }
 
 pub(super) fn check_declared(metadata: &CargoMetadata) -> PolicyResult<()> {
-    for dependency in &custody_package(metadata)?.dependencies {
+    let custody = custody_package(metadata)?;
+    for dependency in &custody.dependencies {
         let kind = dependency.kind.unwrap_or(DependencyKind::Normal);
         let source = match dependency.path.as_deref() {
             Some(path)
@@ -113,12 +114,57 @@ pub(super) fn check_declared(metadata: &CargoMetadata) -> PolicyResult<()> {
             ),
             _ => false,
         };
-        if !dependency.features.iter().all(|feature| allowed(feature)) {
+        let features_allowed = match (kind, name) {
+            (DependencyKind::Dev, CUSTODY) => {
+                matches!(dependency.features.as_slice(), [feature] if feature == "test-support")
+            }
+            _ => dependency.features.iter().all(|feature| allowed(feature)),
+        };
+        if !features_allowed {
             return Err(format!(
                 "forbidden declared {kind:?} custody features for {name}: {:?}",
                 dependency.features
             )
             .into());
+        }
+    }
+    check_product_consumers(metadata, custody)
+}
+
+fn check_product_consumers(metadata: &CargoMetadata, custody: &CargoPackage) -> PolicyResult<()> {
+    for consumer in metadata
+        .packages
+        .iter()
+        .filter(|package| workspace_package(metadata, package))
+    {
+        if consumer.name.ends_with("-test-support") {
+            continue;
+        }
+        for dependency in &consumer.dependencies {
+            if dependency.name != CUSTODY
+                || dependency.kind == Some(DependencyKind::Dev)
+                || dependency.path.as_deref() != custody.manifest_path.parent()
+            {
+                continue;
+            }
+            let local_name = dependency.rename.as_deref().unwrap_or(CUSTODY);
+            let forwards_test_support = consumer.package_features.values().flatten().any(|entry| {
+                entry.split_once('/').is_some_and(|(alias, feature)| {
+                    alias.trim_end_matches('?') == local_name && feature.contains("test-support")
+                })
+            });
+            let enables_test_support = dependency
+                .features
+                .iter()
+                .any(|feature| feature.contains("test-support"));
+            if enables_test_support || forwards_test_support {
+                return Err(format!(
+                    "forbidden {:?} product edge enabling {CUSTODY}/test-support: {} -> {CUSTODY}",
+                    dependency.kind.unwrap_or(DependencyKind::Normal),
+                    consumer.name
+                )
+                .into());
+            }
         }
     }
     Ok(())
@@ -160,31 +206,49 @@ pub(super) fn check_resolved(metadata: &CargoMetadata) -> PolicyResult<()> {
 #[derive(Clone, Copy, Debug)]
 enum CustodyBuildView {
     Runtime,
+    AllCustodyFeatures,
     Tests,
 }
 
+impl CustodyBuildView {
+    const fn edge_kinds(self) -> &'static str {
+        match self {
+            Self::Runtime | Self::AllCustodyFeatures => "normal,build",
+            Self::Tests => "normal,build,dev",
+        }
+    }
+
+    const fn feature_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Runtime => &[],
+            Self::AllCustodyFeatures | Self::Tests => &["--all-features"],
+        }
+    }
+}
+
 pub(super) fn check_package_trees(root: &Path) -> PolicyResult<()> {
-    for (view, edges) in [
-        (CustodyBuildView::Runtime, "normal,build"),
-        (CustodyBuildView::Tests, "normal,build,dev"),
+    for view in [
+        CustodyBuildView::Runtime,
+        CustodyBuildView::AllCustodyFeatures,
+        CustodyBuildView::Tests,
     ] {
         let output = Command::new("cargo")
             .args([
                 "tree",
                 "--locked",
                 "--offline",
-                "--all-features",
                 "--color",
                 "never",
                 "-p",
                 CUSTODY,
                 "--edges",
-                edges,
+                view.edge_kinds(),
                 "--prefix",
                 "none",
                 "--format",
                 "{p}\t{f}\t",
             ])
+            .args(view.feature_args())
             .current_dir(root)
             .output()?;
         if !output.status.success() {
@@ -229,14 +293,20 @@ fn check_tree(tree: &str, view: CustodyBuildView) -> PolicyResult<()> {
                     | "fleet-runtime"
                     | "fleet-store-sqlx"
             );
-        if forbidden || (matches!(view, CustodyBuildView::Runtime) && name == "hegeltest") {
+        if forbidden || (!matches!(view, CustodyBuildView::Tests) && name == "hegeltest") {
             return Err(format!("forbidden reachable {view:?} custody dependency {name}").into());
         }
         let leaked_feature = features.split(',').find(|feature| {
             feature.contains("test-support")
-                && !(matches!(view, CustodyBuildView::Tests)
-                    && name == "router-clock"
-                    && *feature == "test-support")
+                && !match view {
+                    CustodyBuildView::Runtime => false,
+                    CustodyBuildView::AllCustodyFeatures => {
+                        name == CUSTODY && *feature == "test-support"
+                    }
+                    CustodyBuildView::Tests => {
+                        matches!(name, "router-clock" | CUSTODY) && *feature == "test-support"
+                    }
+                }
         });
         if let Some(feature) = leaked_feature {
             return Err(
