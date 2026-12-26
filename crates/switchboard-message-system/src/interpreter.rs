@@ -125,6 +125,8 @@ impl Interpreter {
             stored_ending: None,
             ended_enrollment: None,
             enrollment_store: None,
+            lease: None,
+            registered: None,
         });
         let central_calls = CentralWorkPort::new(work_updates, link_status.clone());
         let interpreter = Self {
@@ -349,12 +351,11 @@ impl Interpreter {
     }
 
     fn publish_work_context(&self, state: &State) {
-        let lane = match (state.front(), self.unit.as_ref()) {
-            (Front::Forwarding(requested), Some((held, unit))) if requested == *held => {
-                Some(unit.central_calls.clone())
-            }
+        let unit = match (state.front(), self.unit.as_ref()) {
+            (Front::Forwarding(requested), Some((held, unit))) if requested == *held => Some(unit),
             _ => None,
         };
+        let lane = unit.map(|unit| unit.central_calls.clone());
         let enrollment_store = lane
             .as_ref()
             .and(self.enrollment.as_ref())
@@ -364,6 +365,8 @@ impl Interpreter {
             lane,
             stored_ending: self.stored_ending.as_ref().map(|(_, cause)| *cause),
             enrollment_store,
+            lease: unit.map(|unit| unit.lease.clone()),
+            registered: unit.map(|unit| unit.registered.clone()),
             ended_enrollment: self.stored_ending.as_ref().and_then(|(key, _)| {
                 Some(WorkLinkEnrollment {
                     machine_id: key.machine_id.clone(),

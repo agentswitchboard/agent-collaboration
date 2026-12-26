@@ -26,6 +26,7 @@ test-support = [
 runtime-test-support = [
     "router-clock/test-support",
     "collaboration-runtime/test-support",
+    "switchboard-connector-relay/test-support",
 ]
 keychain-test-support = [
     "codex-router-secret-store/keychain-test-guard",
@@ -46,6 +47,7 @@ cursor-account-adapter.workspace = true
 switchboard-account-contracts.workspace = true
 switchboard-account-profile-lock.workspace = true
 switchboard-account-controller.workspace = true
+switchboard-connector-relay.workspace = true
 switchboard-harness-account-link.workspace = true
 switchboard-account-store.workspace = true
 switchboard-credential-custody.workspace = true
@@ -117,6 +119,9 @@ tracing-subscriber.workspace = true
 switchboard-harness-account-link = { workspace = true, features = ["test-support"] }
 jsonschema.workspace = true
 switchboard-harness-controller = { workspace = true, features = ["test-support"] }
+outbound-tls-peer-test-support.workspace = true
+# A real MCP client as the agent program of the connector journeys.
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 turmoil = { version = "=0.7.2", features = ["unstable-barriers"] }
 switchboard-harness-contracts = { workspace = true, features = ["test-support"] }
 switchboard-account-machines.workspace = true

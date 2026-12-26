@@ -1,0 +1,44 @@
+[package]
+name = "switchboard-connector-relay"
+description = "Relays a session's connector tool calls to its workspace's Portal with a short-lived token the agent program never sees."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[lints]
+workspace = true
+
+[features]
+# Trust one more root, for a stand-in Portal and sign-in on loopback TLS.
+test-support = []
+
+[dependencies]
+base64.workspace = true
+central-link-protocol.workspace = true
+collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.14" }
+futures-util.workspace = true
+http.workspace = true
+httpdate = "1.0.3"
+reqwest.workspace = true
+router-clock.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+switchboard-message-system.workspace = true
+switchboard-session-registration.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+workspace-ids.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+chrono.workspace = true
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+outbound-tls-peer-test-support.workspace = true
+router-clock = { workspace = true, features = ["test-support"] }
+switchboard-outbound-tls.workspace = true

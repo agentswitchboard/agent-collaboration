@@ -557,7 +557,7 @@ async fn real_tools_list_reports_input_and_output_bytes_separately() {
     let config = api_config((test_identity()).build(), directory.path());
     let api = ServedApi::tcp(&config).await;
     let mut tools = Vec::new();
-    for endpoint in collaboration_protocol::McpEndpoint::ALL {
+    for endpoint in collaboration_protocol::McpEndpoint::WITH_ROUTER_TOOLS {
         let (status, response) = api
             .post_to(
                 endpoint,

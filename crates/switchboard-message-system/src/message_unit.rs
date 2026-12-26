@@ -23,7 +23,7 @@ use router_clock::RuntimeClock;
 use switchboard_central_link::{
     central_call_lane::CentralCallHandle,
     link_driver::LinkDriver,
-    link_lane::{ReadyLinkLane as _, link_lane_channel_with_handled_calls},
+    link_lane::{ReadyLinkLane as _, RegisteredConnection, link_lane_channel_with_handled_calls},
     link_policy::LinkStatus,
     mac_call_lane::mac_call_channel,
     ticket_authority_lane::TicketAuthoritySink,
@@ -124,6 +124,7 @@ pub(crate) struct MessageUnit {
     pub(crate) lease: Arc<EnrollmentLeaseSource>,
     pub(crate) front: CustodyTaskHandle,
     pub(crate) central_calls: CentralCallHandle,
+    pub(crate) registered: watch::Receiver<Option<RegisteredConnection>>,
 }
 
 type EnrollmentLinkDriver = LinkDriver<EnrollmentKey, EnrollmentLeaseSource>;
@@ -264,6 +265,7 @@ impl MessageUnit {
         let mac_calls = lane.mac_calls();
         let central_calls = lane.central_calls();
         let registered_watch = lane.watch_registered();
+        let registered = registered_watch.clone();
         let outbox = OutboxWork::new(Box::new(outbox), clock.clone());
         let outbox = match session_proofs.clone() {
             Some(provider) => outbox.with_session_proof(provider),
@@ -549,6 +551,7 @@ impl MessageUnit {
             lease,
             front,
             central_calls,
+            registered,
         })
     }
 }

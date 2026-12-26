@@ -21,8 +21,8 @@ async fn policy(j: &Journey, id: &str) -> Policy {
 #[tokio::test]
 async fn accounts_off_keeps_the_live_machine_without_the_account_lane() {
     let j = Journey::start(false).await;
-    let mut linked = false;
-    for _ in 0..256 {
+    // Ends when the machine is connected and answers that it has no account capability.
+    loop {
         let answer = policy(&j, "019f0000-0000-7000-8000-00000000af16").await;
         if matches!(
             answer,
@@ -30,7 +30,6 @@ async fn accounts_off_keeps_the_live_machine_without_the_account_lane() {
                 reason: Denied::MachineCapabilityUnsupported {}
             }
         ) {
-            linked = true;
             break;
         }
         assert!(matches!(
@@ -41,10 +40,6 @@ async fn accounts_off_keeps_the_live_machine_without_the_account_lane() {
         ));
         tokio::task::yield_now().await;
     }
-    assert!(
-        linked,
-        "expected a connected machine with no account capability"
-    );
     let org = j
         .central
         .host
@@ -83,7 +78,7 @@ async fn sync(j: &Journey, serial: u32, expected: State) {
     let answer=extension(j,json!({"operation":"triggerSync","workspaceId":SESSION_WORKSPACE,"machineId":j.machine,"harness":null,
         "operationId":format!("019f0000-0000-7000-8000-{serial:012x}")})).await;
     assert!(matches!(answer, Reply::SyncRequested {}));
-    for _ in 0..500 {
+    loop {
         let Reply::Projections{projections,..}=extension(j,json!({"operation":"listProjections","workspaceId":SESSION_WORKSPACE,"machineId":j.machine,
             "after":null,"limit":10})).await else{panic!("projection read refused")};
         if projections.len() == 5
@@ -105,7 +100,6 @@ async fn sync(j: &Journey, serial: u32, expected: State) {
         }
         tokio::task::yield_now().await;
     }
-    panic!("sync never produced the five expected results")
 }
 
 #[tokio::test]

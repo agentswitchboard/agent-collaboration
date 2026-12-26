@@ -219,7 +219,7 @@ async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer_on_every_endpoint(
         .chain(RETIRED_JOURNAL_TOOLS)
         .enumerate()
     {
-        for endpoint in collaboration_protocol::McpEndpoint::ALL {
+        for endpoint in collaboration_protocol::McpEndpoint::WITH_ROUTER_TOOLS {
             // Act
             let (_, answer) = api
                 .post_to(
@@ -238,7 +238,7 @@ async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer_on_every_endpoint(
             assert!(answer["error"].get("data").is_none(), "{context}");
         }
     }
-    for endpoint in collaboration_protocol::McpEndpoint::ALL {
+    for endpoint in collaboration_protocol::McpEndpoint::WITH_ROUTER_TOOLS {
         let (_, never_known) = api
             .post_to(
                 endpoint,

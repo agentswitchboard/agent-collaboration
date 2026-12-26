@@ -98,6 +98,8 @@ async fn schedule_proof_wait_spends_the_same_budget_as_the_link() {
         stored_ending: None,
         ended_enrollment: None,
         enrollment_store: None,
+        lease: None,
+        registered: None,
     };
     let link = CentralWorkPort::new(
         watch::channel(context).1,

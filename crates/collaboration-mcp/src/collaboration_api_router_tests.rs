@@ -246,7 +246,7 @@ async fn schema_required_fields_reach_each_tool_without_missing_field_errors() {
     let config = api_config(test_identity().build(), directory.path());
     let api = ServedApi::tcp(&config).await;
     let mut tools = Vec::new();
-    for endpoint in McpEndpoint::ALL {
+    for endpoint in McpEndpoint::WITH_ROUTER_TOOLS {
         let (_, listed) = api
             .post_to(
                 endpoint,

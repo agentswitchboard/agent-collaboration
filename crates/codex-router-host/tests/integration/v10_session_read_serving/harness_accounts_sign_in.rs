@@ -193,7 +193,7 @@ impl Journey {
         else {
             panic!("Begin refused for {harness} {method}")
         };
-        for n in 0..1200 {
+        loop {
             match self.status(&ceremony_id).await {
                 MachineOnboardingReply::Status {
                     challenge: Some(value),
@@ -207,7 +207,10 @@ impl Journey {
                     panic!("challenge unavailable for {harness} {method}")
                 }
             }
-            if n % 20 == 19 {
+            // Codex tries its program's socket every 50 ms of clock. The clock moves only once
+            // that program runs, so a slow start does not spend the sign-in's time.
+            let program = self.root.join("device-release");
+            if harness == "codex" && program.exists() {
                 self.central
                     .clock
                     .advance(Duration::from_millis(50))
@@ -215,7 +218,6 @@ impl Journey {
             }
             tokio::task::yield_now().await;
         }
-        panic!("challenge never arrived")
     }
 
     async fn key(&self) -> String {
@@ -280,7 +282,7 @@ impl Journey {
                 .await
                 .expect("authorize device");
         }
-        for _ in 0..1000 {
+        loop {
             if let MachineOnboardingReply::Status {
                 state, challenge, ..
             } = self.status(&id).await
@@ -297,7 +299,6 @@ impl Journey {
             }
             tokio::task::yield_now().await;
         }
-        panic!("sign-in did not complete")
     }
 
     async fn expect_snapshot(&self, harness: &str, label: &str) {
@@ -307,13 +308,13 @@ impl Journey {
             .central(&self.central.organization_id)
             .await
             .expect("organization");
-        for n in 0..600 {
-            if n % 40 == 0 {
-                self.central
-                    .clock
-                    .advance(Duration::from_secs(2))
-                    .expect("publisher");
-            }
+        let end = self.central.clock.monotonic_now() + PUBLISHER_BUDGET;
+        loop {
+            assert!(
+                self.central.clock.monotonic_now() < end,
+                "saved profile absent from snapshot"
+            );
+            advance_a_waiting_publisher(&self.central.clock);
             let rows=org.runtime().statement_host().read(Statement{sql:"SELECT snapshot_json FROM machine_harness_snapshots WHERE machine_id=? AND harness=?",args:vec![SqlValue::Text(self.machine.as_str().into()),SqlValue::Text(harness.into())]}).await.expect("read published profiles");
             if let Some(SqlValue::Text(body)) = rows.rows.first().and_then(|row| row.first()) {
                 for canary in [
@@ -337,7 +338,6 @@ impl Journey {
                 }
             }
         }
-        panic!("saved profile absent from snapshot")
     }
     async fn close(self) {
         self.runtime.shutdown().await.expect("Host shutdown");
@@ -401,13 +401,7 @@ async fn reconnect_does_not_hold_the_challenge_behind_a_stalled_quota_read() {
         Some((&before, "antigravity")),
     )
     .await;
-    for _ in 0..5000 {
-        if journey.root.join("quota-pid").exists() {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
-    assert!(journey.root.join("quota-pid").exists());
+    until(|| journey.root.join("quota-pid").exists()).await;
     let (id, _) = journey
         .challenge("claude", "browserCodePaste", "pending", 11)
         .await;
@@ -432,13 +426,7 @@ async fn reconnect_does_not_hold_the_challenge_behind_a_stalled_quota_read() {
             ..
         }
     ));
-    for _ in 0..5000 {
-        if !Path::new(path.trim()).exists() {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
-    assert!(!Path::new(path.trim()).exists());
+    until(|| !Path::new(path.trim()).exists()).await;
     assert!(journey.root.join("logout").is_file());
     assert_eq!(
         rustix::process::test_kill_process(pid),
@@ -466,13 +454,7 @@ async fn cancel_and_new_begin_finish_while_the_old_discard_waits_on_logout() {
             ..
         }
     ));
-    for _ in 0..5000 {
-        if journey.root.join("logout").is_file() {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
-    assert!(journey.root.join("logout").is_file());
+    until(|| journey.root.join("logout").is_file()).await;
     let before = journey.central.clock.monotonic_now();
     let replacement = journey
         .begin("claude", "setupToken", "replacement", 82)

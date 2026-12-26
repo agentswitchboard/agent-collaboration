@@ -58,6 +58,11 @@ impl CentralCallHandle {
         })
     }
 
+    /// Waits until a call of `attempt` can be taken.
+    pub async fn call_waiting_for_test(&self, attempt: &ConnectionAttempt) {
+        self.ready_to_write(attempt).await;
+    }
+
     pub fn take_and_answer_next_for_test(
         &self,
         attempt: &ConnectionAttempt,

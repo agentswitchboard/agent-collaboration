@@ -41,6 +41,7 @@ mod application_tool_results;
 pub(crate) mod caller_auth;
 mod carrier_tools;
 mod catalog_descriptions;
+mod connector_http;
 mod conversation_operation_tools;
 mod conversation_tool_requests;
 mod conversation_tool_results;
@@ -63,6 +64,7 @@ mod session_read_http;
 mod session_read_loads;
 mod session_read_tools;
 mod session_tools;
+pub(crate) use connector_http::{ConnectorEndpoint, serve_connectors};
 pub use read_connection_pool::{ReadConnectionPool, ReaderPoolLimits};
 pub(crate) use session_read_http::{
     SessionReadIntercept, is_intercepted_session_tool_call, serve_session_reads,
@@ -166,6 +168,8 @@ fn endpoint_tool_router(endpoint: McpEndpoint) -> ToolRouter<CollaborationMcpSer
                 + CollaborationMcpServer::approval_tool_router()
         }
         McpEndpoint::Workspace => CollaborationMcpServer::link_tool_router(),
+        // The Portal's tools are relayed in front of the MCP library; the Router has none here.
+        McpEndpoint::Connectors => ToolRouter::new(),
     }
 }
 
@@ -187,7 +191,7 @@ pub fn endpoint_tool_names(endpoint: McpEndpoint) -> Vec<String> {
 /// The endpoint that serves `tool`, read from the same routers the endpoints are built from.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn endpoint_serving(tool: &str) -> Option<McpEndpoint> {
-    McpEndpoint::ALL.into_iter().find(|endpoint| {
+    McpEndpoint::WITH_ROUTER_TOOLS.into_iter().find(|endpoint| {
         endpoint_tool_router(*endpoint).has_route(tool)
             || intercepted_tools_served_on(*endpoint).any(|served| served == tool)
     })
@@ -204,7 +208,7 @@ fn intercepted_tools_served_on(endpoint: McpEndpoint) -> impl Iterator<Item = &'
             &session_read_tools::SERVED_READ_TOOLS,
             &session_command_tools::SessionCommandTool::ALL,
         ),
-        McpEndpoint::Coordination | McpEndpoint::Workspace => (&[], &[]),
+        McpEndpoint::Coordination | McpEndpoint::Workspace | McpEndpoint::Connectors => (&[], &[]),
     };
     reads
         .iter()
@@ -218,6 +222,7 @@ const fn server_name(endpoint: McpEndpoint) -> &'static str {
         McpEndpoint::Session => "codex-router-session",
         McpEndpoint::Coordination => "codex-router-coordination",
         McpEndpoint::Workspace => "codex-router-workspace",
+        McpEndpoint::Connectors => "codex-router-connectors",
     }
 }
 
@@ -317,7 +322,7 @@ impl CollaborationMcpServer {
     /// is served.
     #[cfg(test)]
     pub(crate) fn every_endpoint_tools() -> Vec<Tool> {
-        McpEndpoint::ALL
+        McpEndpoint::WITH_ROUTER_TOOLS
             .into_iter()
             .flat_map(|endpoint| ToolSurface::new(endpoint, None).tools)
             .collect()

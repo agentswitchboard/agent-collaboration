@@ -31,6 +31,8 @@ fn running_context(stored_ending: Option<EnrollmentEnd>) -> WorkCallContext {
         stored_ending,
         ended_enrollment: None,
         enrollment_store: None,
+        lease: None,
+        registered: None,
     }
 }
 
@@ -121,6 +123,8 @@ fn durable_enrollment_fallback_allowed_until_authoritative_denial() {
         stored_ending: None,
         ended_enrollment: None,
         enrollment_store: None,
+        lease: None,
+        registered: None,
     };
     let (ctx_tx, ctx_rx) = watch::channel(connecting_context);
     let port = super::CentralWorkPort::new(ctx_rx, link_rx);
@@ -134,6 +138,8 @@ fn durable_enrollment_fallback_allowed_until_authoritative_denial() {
         stored_ending: None,
         ended_enrollment: None,
         enrollment_store: None,
+        lease: None,
+        registered: None,
     });
     assert!(!port.allows_durable_enrollment_fallback());
 

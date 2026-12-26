@@ -173,7 +173,7 @@ async fn all_three_http_catalogs_declare_the_effects_of_every_served_tool() {
     let expected = expected_annotations();
     let mut served = BTreeSet::new();
 
-    for endpoint in McpEndpoint::ALL {
+    for endpoint in McpEndpoint::WITH_ROUTER_TOOLS {
         let (status, response) = api
             .post_to(
                 endpoint,

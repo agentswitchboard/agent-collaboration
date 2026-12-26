@@ -20,14 +20,17 @@ async fn unix_mcp_refuses_browser_origins_but_accepts_an_origin_free_client() {
 
     // Even localhost and the prospective private HTTPS origin are browser Origins, on every
     // endpoint.
-    for (endpoint, origin) in McpEndpoint::ALL.into_iter().flat_map(|endpoint| {
-        [
-            "https://invalid.example",
-            "http://localhost",
-            "https://node.example.ts.net:8443",
-        ]
-        .map(|origin| (endpoint, origin))
-    }) {
+    for (endpoint, origin) in McpEndpoint::WITH_ROUTER_TOOLS
+        .into_iter()
+        .flat_map(|endpoint| {
+            [
+                "https://invalid.example",
+                "http://localhost",
+                "https://node.example.ts.net:8443",
+            ]
+            .map(|origin| (endpoint, origin))
+        })
+    {
         let path = endpoint.path();
         let response_status = tokio::time::timeout(Duration::from_secs(5), async {
             let mut stream = tokio::net::UnixStream::connect(&socket_path)

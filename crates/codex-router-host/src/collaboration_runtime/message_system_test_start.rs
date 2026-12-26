@@ -77,6 +77,27 @@ impl CollaborationRuntime {
         Self::start_message_fixture(inputs, providers, start, clock, true, true).await
     }
 
+    /// The bearer a program of `session` would hold; an earlier one stops working.
+    pub fn session_bearer_for_test(
+        &self,
+        session: &collaboration_protocol::SessionRef,
+    ) -> io::Result<String> {
+        let bound = self.mcp_tokens.mint_bound(session.clone(), None)?;
+        Ok(bound.bearer_token().to_owned())
+    }
+
+    /// A bearer whose session has no id yet.
+    pub fn unbound_bearer_for_test(
+        &self,
+        endpoint: collaboration_protocol::EndpointRef,
+    ) -> io::Result<String> {
+        let operation = String::from(super::new_service_uuid()?)
+            .try_into()
+            .map_err(io::Error::other)?;
+        let pending = self.mcp_tokens.mint_pending(endpoint, operation, None)?;
+        Ok(pending.bearer_token().to_owned())
+    }
+
     pub async fn start_authenticated_account_fixture(
         inputs: CollaborationRuntimeInputs,
         start: MessageSystemTestStart,

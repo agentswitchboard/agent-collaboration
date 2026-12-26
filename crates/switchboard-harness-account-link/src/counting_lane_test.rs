@@ -158,22 +158,14 @@ impl Fixture {
     pub(super) fn readings(&self) -> std::sync::MutexGuard<'_, Input> {
         self.controls.snapshots.input.lock().expect("readings")
     }
+    /// Answers Central's calls until `done`. What `done` reads has many owners (the clock's
+    /// waits, a child task, the probe), so it is read again at each turn. No number of turns
+    /// ends it; a publisher that never gets there is ended by nextest's limit.
     pub(super) async fn drive_until(&mut self, done: impl Fn(&Self) -> bool) {
-        for _ in 0..10000 {
-            if done(self) {
-                return;
-            }
+        while !done(self) {
             self.pump();
             tokio::task::yield_now().await;
         }
-        panic!(
-            "publisher did not reach checkpoint, keys={} snapshots={} refreshes={} reports={} passes={}",
-            self.traffic.keys,
-            self.traffic.snapshots.len(),
-            self.refreshes(),
-            self.traffic.reports.len(),
-            self.passes()
-        );
     }
     pub(super) async fn idle_start() -> Self {
         let mut f = Self::new().await;

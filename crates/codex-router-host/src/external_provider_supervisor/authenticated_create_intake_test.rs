@@ -174,6 +174,7 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
             RouterExecutableRelation::Match,
         )),
         mcp_token_authenticator: Some(mcp_tokens.clone()),
+        connectors: None,
         session_read: None,
         concurrent_requests: 32,
         shutdown: shutdown.clone(),

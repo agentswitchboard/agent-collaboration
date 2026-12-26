@@ -10,6 +10,7 @@ mod interpreter;
 pub mod keep_warm_tool_port;
 mod mac_call_demux;
 mod machine;
+pub mod machine_token_port;
 mod message_events;
 mod message_front;
 mod message_system;

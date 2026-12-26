@@ -49,9 +49,13 @@ fn only_version_four_is_read_and_each_endpoint_has_its_own_url() {
     });
 
     // Assert
-    for endpoint in McpEndpoint::ALL {
+    for endpoint in McpEndpoint::WITH_ROUTER_TOOLS {
         assert!(
-            read.mcp.selector(endpoint).url.ends_with(endpoint.path()),
+            read.mcp
+                .selector(endpoint)
+                .unwrap()
+                .url
+                .ends_with(endpoint.path()),
             "{endpoint:?}"
         );
     }

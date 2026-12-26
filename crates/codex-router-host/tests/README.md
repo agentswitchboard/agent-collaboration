@@ -200,6 +200,12 @@ pagination, failed turns, timeouts, overlap, three retries, skipped disabled
 marks, and the inclusive schedule end. One `ManualClock` drives every mark and
 the live bearer renewals.
 
+`v10_session_read_serving::connector_relay` lets a session's program call its workspace's
+connectors through a real Host, with stand-ins for sign-in and the Portal on loopback TLS: two
+workspaces at once, an hour of waiting with progress, giving up, a lost answer, a dead Portal,
+more than 64 waiting calls, an ended session, who may not reach the endpoint, accounts off, and
+a search for every token in the log and the stored files.
+
 `v10_session_read_serving` runs `mac-cutover/V10` (DEL-15) through the session
 read tools the collaboration runtime composes for its enrollment: a real local
 Central with an active ticket signing key, a Mac enrolled with it whose root is

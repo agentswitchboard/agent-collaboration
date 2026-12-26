@@ -22,15 +22,15 @@ fn invalid(reason: &'static str) -> Error {
     Error::InvalidProfileDirectory { reason }
 }
 
-/// `router-session_`, `router-coordination_` or `router-workspace_` plus an
-/// eight-digit lowercase hexadecimal listener hash.
+/// The name of one of the Router's MCP servers and `_`, plus an eight-digit lowercase
+/// hexadecimal listener hash.
 pub fn is_router_mcp_cache_name(name: &OsStr) -> bool {
     let Some((server_name, hash)) = name.to_str().and_then(|name| name.rsplit_once('_')) else {
         return false;
     };
     matches!(
         server_name,
-        "router-session" | "router-coordination" | "router-workspace"
+        "router-session" | "router-coordination" | "router-workspace" | "agent-router-connectors"
     ) && hash.len() == 8
         && hash
             .bytes()

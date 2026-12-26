@@ -1592,11 +1592,13 @@ dependencies = [
  "nix",
  "node-test-fixture",
  "opentelemetry",
+ "outbound-tls-peer-test-support",
  "owned-process-test-support",
  "provider-session-machines",
  "reach-test-support",
  "reqwest 0.12.28",
  "reqwest-websocket",
+ "rmcp",
  "router-clock",
  "runtime-primitives",
  "rustix",
@@ -1615,6 +1617,7 @@ dependencies = [
  "switchboard-approval-custody",
  "switchboard-approval-ports",
  "switchboard-central-link",
+ "switchboard-connector-relay",
  "switchboard-coordination-ports",
  "switchboard-credential-custody",
  "switchboard-credentials-store",
@@ -2197,6 +2200,7 @@ dependencies = [
  "session-event-model",
  "sqlx",
  "switchboard-central-link",
+ "switchboard-connector-relay",
  "switchboard-coordination-ports",
  "switchboard-outbound-tls",
  "switchboard-session-calls",
@@ -6643,6 +6647,36 @@ dependencies = [
  "turmoil",
  "workspace-ids",
  "workspace-model",
+]
+
+[[package]]
+name = "switchboard-connector-relay"
+version = "0.1.256"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "central-link-protocol",
+ "chrono",
+ "collaboration-protocol",
+ "futures-util",
+ "hegeltest",
+ "http",
+ "httpdate",
+ "outbound-tls-peer-test-support",
+ "reqwest 0.12.28",
+ "router-clock",
+ "serde",
+ "serde_json",
+ "switchboard-message-system",
+ "switchboard-outbound-tls",
+ "switchboard-session-registration",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "workspace-ids",
+ "zeroize",
 ]
 
 [[package]]

@@ -228,8 +228,8 @@ async fn host_composes_discovery_and_retires_only_owned_communication_sockets() 
         collaboration_protocol::ApiSocketPath::ServiceSocket
     );
     assert!(manifest.native_schema_digest.is_some());
-    for endpoint in collaboration_protocol::McpEndpoint::ALL {
-        let selector = manifest.mcp.selector(endpoint);
+    for endpoint in collaboration_protocol::McpEndpoint::WITH_ROUTER_TOOLS {
+        let selector = manifest.mcp.selector(endpoint).unwrap();
         assert_eq!(
             selector.transport,
             collaboration_protocol::McpTransport::StreamableHttp

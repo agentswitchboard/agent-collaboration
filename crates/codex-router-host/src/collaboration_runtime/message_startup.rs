@@ -576,6 +576,10 @@ impl HostMessageStartup {
         self.fixture.as_ref()?.1.clone()
     }
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+    pub(super) fn connector_servers(&self) -> Option<HostConnectorServersFixture> {
+        self.fixture.as_ref()?.2.clone()
+    }
+    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     pub(crate) fn with_fixture(mut self, fixture: Option<HostMessageSystemFixture>) -> Self {
         self.fixture = fixture;
         self
@@ -620,7 +624,19 @@ type StartFixture = dyn Fn(
 /// Supplies an isolated, enrolled message system to the Host lifecycle test.
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
 #[derive(Clone)]
-pub struct HostMessageSystemFixture(Arc<StartFixture>, Option<(PathBuf, PathBuf)>);
+pub struct HostMessageSystemFixture(
+    Arc<StartFixture>,
+    Option<(PathBuf, PathBuf)>,
+    Option<HostConnectorServersFixture>,
+);
+
+/// Stand-ins for sign-in and the Portal on loopback TLS.
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+#[derive(Clone)]
+pub struct HostConnectorServersFixture {
+    pub certificate_pem: String,
+    pub sign_in_origin: String,
+}
 
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
 impl HostMessageSystemFixture {
@@ -635,7 +651,11 @@ impl HostMessageSystemFixture {
         + Sync
         + 'static,
     ) -> Self {
-        Self(Arc::new(start), None)
+        Self(Arc::new(start), None, None)
+    }
+    pub fn with_connector_servers(mut self, servers: HostConnectorServersFixture) -> Self {
+        self.2 = Some(servers);
+        self
     }
     pub fn with_account_executables(mut self, claude: PathBuf, agy: PathBuf) -> Self {
         self.1 = Some((claude, agy));

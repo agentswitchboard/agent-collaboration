@@ -524,7 +524,7 @@ async fn resolve_agent_caller_refuses_unsettled_bearer_without_waiting() {
 #[test]
 fn pending_bypass_matches_the_configured_session_intercept() {
     use crate::mcp_server::is_intercepted_session_tool_call as intercepted;
-    for endpoint in McpEndpoint::ALL {
+    for endpoint in McpEndpoint::WITH_ROUTER_TOOLS {
         for reads in [false, true] {
             for commands in [false, true] {
                 let session = endpoint == McpEndpoint::Session && reads;

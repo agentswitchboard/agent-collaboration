@@ -6,27 +6,19 @@ fn server(name: &str, endpoint: McpEndpoint) -> McpHttpServer {
     McpHttpServer::new(name, format!("http://127.0.0.1:18788{}", endpoint.path()))
         .with_tool_names(collaboration_mcp::endpoint_tool_names(endpoint))
 }
-use collaboration_protocol::{McpEndpoint, McpEndpointSelectors, McpSelector, McpTransport};
+use collaboration_protocol::McpEndpoint;
 
-fn urls() -> McpEndpointSelectors {
-    let selector = |endpoint: McpEndpoint| McpSelector {
-        transport: McpTransport::StreamableHttp,
-        url: format!("http://127.0.0.1:18788{}", endpoint.path()),
-    };
-    McpEndpointSelectors {
-        session: selector(McpEndpoint::Session),
-        coordination: selector(McpEndpoint::Coordination),
-        workspace: selector(McpEndpoint::Workspace),
-    }
+fn url(endpoint: McpEndpoint) -> String {
+    format!("http://127.0.0.1:18788{}", endpoint.path())
 }
 
 #[test]
-fn a_default_harness_gets_exactly_the_three_named_servers() {
+fn without_accounts_a_harness_gets_exactly_the_three_named_servers() {
     // Arrange
-    let endpoints = HarnessMcpEndpoints::default();
+    let endpoints = HarnessMcpEndpoints::for_accounts(false);
 
     // Act
-    let servers = endpoints.servers(&urls());
+    let servers = endpoints.servers(url);
 
     // Assert
     assert_eq!(
@@ -40,6 +32,20 @@ fn a_default_harness_gets_exactly_the_three_named_servers() {
 }
 
 #[test]
+fn with_accounts_a_harness_gets_the_connectors_too_and_none_of_their_tools_is_pre_approved() {
+    let servers = HarnessMcpEndpoints::for_accounts(true).servers(url);
+
+    let (connectors, router_own) = servers.split_last().unwrap();
+    assert_eq!(
+        router_own,
+        HarnessMcpEndpoints::for_accounts(false).servers(url)
+    );
+    assert_eq!(connectors.name, "agent-router-connectors");
+    assert_eq!(connectors.url, "http://127.0.0.1:18788/mcp/connectors");
+    assert!(connectors.tool_names.is_empty());
+}
+
+#[test]
 fn a_narrowed_harness_gets_only_its_endpoints_once_each() {
     // Arrange
     let endpoints = HarnessMcpEndpoints::only([
@@ -49,7 +55,7 @@ fn a_narrowed_harness_gets_only_its_endpoints_once_each() {
     ]);
 
     // Act
-    let servers = endpoints.servers(&urls());
+    let servers = endpoints.servers(url);
 
     // Assert
     assert_eq!(
@@ -65,9 +71,9 @@ fn a_narrowed_harness_gets_only_its_endpoints_once_each() {
 /// without a person is exactly each injected endpoint's own tools.
 #[test]
 fn each_server_carries_exactly_its_endpoint_s_tools() {
-    let servers = HarnessMcpEndpoints::default().servers(&urls());
+    let servers = HarnessMcpEndpoints::for_accounts(false).servers(url);
 
-    for (server, endpoint) in servers.iter().zip(McpEndpoint::ALL) {
+    for (server, endpoint) in servers.iter().zip(McpEndpoint::WITH_ROUTER_TOOLS) {
         assert!(!server.tool_names.is_empty(), "{}", server.name);
         assert_eq!(
             server.tool_names,

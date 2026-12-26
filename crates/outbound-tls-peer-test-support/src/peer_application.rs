@@ -2,15 +2,17 @@
 //! responses (SSE included), or a WebSocket that echoes every message.
 
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use futures_util::{SinkExt as _, StreamExt as _};
 use http::{HeaderMap, Method, Request, Response, StatusCode, Version};
-use http_body_util::{BodyExt as _, Full};
-use hyper::body::Incoming;
+use http_body_util::{BodyExt as _, Full, StreamBody, combinators::UnsyncBoxBody};
+use hyper::body::{Frame, Incoming};
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::mpsc;
+
+type PeerBody = UnsyncBoxBody<Bytes, Infallible>;
 
 /// One request the peer received, with its whole body.
 #[derive(Clone, Debug)]
@@ -39,6 +41,8 @@ pub enum PeerReply {
         /// Response body; an SSE stream is its whole `text/event-stream` body.
         body: Bytes,
     },
+    /// A `text/event-stream` body the test writes piece by piece.
+    EventStream(PeerEventStream),
     /// Accept the WebSocket upgrade and echo every data message back.
     WebSocketEcho,
     /// [`PeerReply::WebSocketEcho`], selecting `subprotocol` in the upgrade
@@ -70,6 +74,15 @@ impl PeerReply {
         }
     }
 
+    /// A `200 OK` event stream and its writer. Dropping the writer ends the body; the writer is
+    /// closed once the client has closed its request.
+    #[must_use]
+    pub fn event_stream() -> (mpsc::UnboundedSender<Bytes>, Self) {
+        let (writer, body) = mpsc::unbounded_channel();
+        let stream = PeerEventStream(Arc::new(Mutex::new(Some(body))));
+        (writer, Self::EventStream(stream))
+    }
+
     /// A `200 OK` with `content-type: text/event-stream`.
     #[must_use]
     pub fn server_sent_events(body: impl Into<Bytes>) -> Self {
@@ -81,6 +94,10 @@ impl PeerReply {
     }
 }
 
+/// The unwritten rest of a body. Only the first clone that answers a request sends it.
+#[derive(Clone, Debug)]
+pub struct PeerEventStream(Arc<Mutex<Option<mpsc::UnboundedReceiver<Bytes>>>>);
+
 /// Decides each reply. Called once per request, on the peer's task.
 pub type PeerApplication = Arc<dyn Fn(&PeerRequest) -> PeerReply + Send + Sync>;
 
@@ -88,7 +105,7 @@ pub(crate) async fn answer_request(
     mut request: Request<Incoming>,
     application: PeerApplication,
     requests: mpsc::UnboundedSender<PeerRequest>,
-) -> Result<Response<Full<Bytes>>, Infallible> {
+) -> Result<Response<PeerBody>, Infallible> {
     let summary_head = PeerRequest {
         method: request.method().clone(),
         path_and_query: request
@@ -106,7 +123,7 @@ pub(crate) async fn answer_request(
             PeerReply::WebSocketEchoSelecting { subprotocol } => {
                 upgrade_to_echo(&mut request, Some(subprotocol))
             }
-            reply @ PeerReply::Http { .. } => http_response(reply),
+            reply @ (PeerReply::Http { .. } | PeerReply::EventStream(_)) => http_response(reply),
         });
     }
     let body = request
@@ -124,14 +141,14 @@ pub(crate) async fn answer_request(
         PeerReply::WebSocketEcho | PeerReply::WebSocketEchoSelecting { .. } => {
             status_only(StatusCode::UPGRADE_REQUIRED)
         }
-        reply @ PeerReply::Http { .. } => http_response(reply),
+        reply @ (PeerReply::Http { .. } | PeerReply::EventStream(_)) => http_response(reply),
     })
 }
 
 fn upgrade_to_echo(
     request: &mut Request<Incoming>,
     subprotocol: Option<&'static str>,
-) -> Response<Full<Bytes>> {
+) -> Response<PeerBody> {
     match hyper_tungstenite::upgrade(request, None) {
         Ok((mut response, websocket)) => {
             tokio::spawn(async move {
@@ -145,7 +162,7 @@ fn upgrade_to_echo(
                     http::HeaderValue::from_static(subprotocol),
                 );
             }
-            response
+            response.map(|body| body.boxed_unsync())
         }
         Err(_not_a_websocket) => status_only(StatusCode::BAD_REQUEST),
     }
@@ -167,26 +184,43 @@ async fn echo_messages(mut stream: hyper_tungstenite::HyperWebsocketStream) {
     let _shutdown = stream.get_mut().shutdown().await;
 }
 
-fn http_response(reply: PeerReply) -> Response<Full<Bytes>> {
-    let PeerReply::Http {
-        status,
-        headers,
-        body,
-    } = reply
-    else {
-        return status_only(StatusCode::INTERNAL_SERVER_ERROR);
+fn http_response(reply: PeerReply) -> Response<PeerBody> {
+    let (status, headers, body) = match reply {
+        PeerReply::Http {
+            status,
+            headers,
+            body,
+        } => (status, headers, Full::new(body).boxed_unsync()),
+        PeerReply::EventStream(PeerEventStream(unwritten)) => {
+            let Some(mut unwritten) = unwritten.lock().ok().and_then(|mut body| body.take()) else {
+                return status_only(StatusCode::INTERNAL_SERVER_ERROR);
+            };
+            let pieces = futures_util::stream::poll_fn(move |context| {
+                unwritten
+                    .poll_recv(context)
+                    .map(|piece| piece.map(|piece| Ok(Frame::data(piece))))
+            });
+            (
+                StatusCode::OK,
+                vec![("content-type", "text/event-stream".to_owned())],
+                StreamBody::new(pieces).boxed_unsync(),
+            )
+        }
+        PeerReply::WebSocketEcho | PeerReply::WebSocketEchoSelecting { .. } => {
+            return status_only(StatusCode::INTERNAL_SERVER_ERROR);
+        }
     };
     let mut builder = Response::builder().status(status);
     for (name, value) in headers {
         builder = builder.header(name, value);
     }
     builder
-        .body(Full::new(body))
+        .body(body)
         .unwrap_or_else(|_invalid_header| status_only(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
-fn status_only(status: StatusCode) -> Response<Full<Bytes>> {
-    let mut response = Response::new(Full::new(Bytes::new()));
+fn status_only(status: StatusCode) -> Response<PeerBody> {
+    let mut response = Response::new(Full::new(Bytes::new()).boxed_unsync());
     *response.status_mut() = status;
     response
 }

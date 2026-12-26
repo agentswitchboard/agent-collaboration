@@ -201,7 +201,7 @@ fn each_endpoint_s_success_schema_keeps_export_bytes() {
 #[test]
 fn each_endpoint_s_tool_catalog_is_exactly_what_it_lists() {
     let mut seen = std::collections::BTreeSet::new();
-    for endpoint in collaboration_protocol::McpEndpoint::ALL {
+    for endpoint in collaboration_protocol::McpEndpoint::WITH_ROUTER_TOOLS {
         let catalog = crate::endpoint_tool_names(endpoint);
         let listed: Vec<String> = {
             let mut names: Vec<String> = super::super::ToolSurface::new(endpoint, None)

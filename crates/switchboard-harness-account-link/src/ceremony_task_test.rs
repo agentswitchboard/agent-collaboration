@@ -303,14 +303,23 @@ impl Fixture {
             _root: root,
             traffic: Default::default(),
         };
-        for _ in 0..10000 {
-            if fixture.account.0.ready.borrow().is_some() {
-                return fixture;
+        let mut ready = fixture.account.0.ready.subscribe();
+        while ready.borrow_and_update().is_none() {
+            tokio::select! {
+                changed = ready.changed() => changed.expect("the account link runs"),
+                () = fixture.call_waiting() => {
+                    fixture.pump();
+                }
             }
-            fixture.pump();
-            tokio::task::yield_now().await;
         }
-        panic!("registration stalled")
+        fixture
+    }
+
+    /// The account store answers from another thread, so no number of loops tells how long a
+    /// call may take; this waits for the call itself.
+    async fn call_waiting(&self) {
+        let attempt = self.registration.link.connection();
+        self.lane.call_waiting_for_test(attempt).await;
     }
 
     fn pump(&mut self) -> Option<ReportMachineOnboardingChallenge> {
@@ -424,7 +433,8 @@ impl Fixture {
                 reason: BeginMachineOnboardingRefusal::CeremonyAlreadyActive {}
             })
         ));
-        for _ in 0..10000 {
+        loop {
+            self.call_waiting().await;
             if let Some(report) = self.pump() {
                 assert_eq!(
                     self.controls.marked_at_start.load(Ordering::SeqCst),
@@ -432,9 +442,7 @@ impl Fixture {
                 );
                 return report;
             }
-            tokio::task::yield_now().await;
         }
-        panic!("missing sign-in challenge")
     }
     async fn stop(self) {
         self.controls.hold.store(false, Ordering::SeqCst);
@@ -534,12 +542,14 @@ fn generated_ceremonies_leave_no_child_or_discarded_saved_profile() {
                             f.account.begin(f.target(), request).await,
                             Ok(BeginMachineOnboardingReply::Accepted {})
                         ) {
-                            for _ in 0..10000 {
+                            // An accepted sign-in tells its challenge or its end.
+                            let ceremony = f.begin(serial).ceremony_id;
+                            while !f.settlements.contains(&ceremony) {
+                                f.call_waiting().await;
                                 if let Some(next) = f.pump() {
                                     challenge = next;
                                     break;
                                 }
-                                tokio::task::yield_now().await;
                             }
                         }
                     }
@@ -554,6 +564,7 @@ fn generated_ceremonies_leave_no_child_or_discarded_saved_profile() {
                         f.account.registration(Some(f.registration.clone()));
                     }
                 }
+                // Only mixes the order of the steps; nothing is waited for here.
                 for _ in 0..8 {
                     f.pump();
                     tokio::task::yield_now().await;

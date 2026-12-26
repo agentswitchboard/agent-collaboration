@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{controller_boundary_policy, session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 84] = [
+const LAYER_POLICY: [(&str, &[&str]); 85] = [
     (
         controller_boundary_policy::CONTROLLER,
         controller_boundary_policy::NORMAL,
@@ -570,9 +570,22 @@ const LAYER_POLICY: [(&str, &[&str]); 84] = [
             "workspace-ids",
         ],
     ),
+    // Speaks to sign-in and the Portal for a session; it holds the session's token.
+    (
+        "switchboard-connector-relay",
+        &[
+            "central-link-protocol",
+            "collaboration-protocol",
+            "router-clock",
+            "switchboard-message-system",
+            "switchboard-session-registration",
+            "workspace-ids",
+        ],
+    ),
     (
         "codex-router-host",
         &[
+            "switchboard-connector-relay",
             "switchboard-harness-account-link",
             controller_boundary_policy::CONTROLLER,
             workspace_boundaries::HARNESS_SHARED_MECHANICS.0,

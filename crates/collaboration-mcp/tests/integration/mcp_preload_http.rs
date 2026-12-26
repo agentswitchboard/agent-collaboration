@@ -167,7 +167,7 @@ async fn all_http_tool_catalogs_serve_re2_schemas_only_for_the_exact_query() {
     let rig = CommandRig::open(ReadTicketFixture::synced(2), None).await;
     let list = list_tools();
     let http = reqwest::Client::new();
-    for endpoint in McpEndpoint::ALL {
+    for endpoint in McpEndpoint::WITH_ROUTER_TOOLS {
         let post = || rig.post(endpoint, &list, &[]);
         let standard_body = response_text(post()).await;
         for query in ["schemaPatterns=re2x", "other=schemaPatterns=re2"] {

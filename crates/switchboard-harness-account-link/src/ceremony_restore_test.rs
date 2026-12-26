@@ -131,12 +131,9 @@ async fn existing_target_restores_old_token_on_every_pre_save_exit() {
             _ => panic!("unknown scenario"),
         }
         if matches!(reason, "confirm" | "save") {
-            for _ in 0..10000 {
+            while fixture.settlements.is_empty() {
+                fixture.call_waiting().await;
                 fixture.pump();
-                if !fixture.settlements.is_empty() {
-                    break;
-                }
-                tokio::task::yield_now().await;
             }
             assert_eq!(fixture.settlements.len(), 1, "{reason}");
         }

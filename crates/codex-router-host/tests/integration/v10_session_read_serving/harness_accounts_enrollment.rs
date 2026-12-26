@@ -1,4 +1,5 @@
 #![deny(clippy::wildcard_enum_match_arm)]
+use super::publisher_clock::{PUBLISHER_BUDGET, advance_a_waiting_publisher, until};
 use super::stack::{
     FixtureSessionKey, central_with_ticket_key, enroll_mac, loopback_link, message_system_fixture,
     private_directory,
@@ -118,7 +119,8 @@ async fn published(
     machine: &workspace_ids::MachineId,
     change: Option<(&BTreeMap<String, i64>, &str)>,
 ) -> BTreeMap<String, i64> {
-    for attempt in 0..1000 {
+    let end = central.clock.monotonic_now() + PUBLISHER_BUDGET;
+    loop {
         let rows = read_snapshots(central, machine).await;
         let published = change.is_none_or(|(old, kind)| rows.get(kind) > old.get(kind));
         if rows.len() == 5 && published {
@@ -135,15 +137,13 @@ async fn published(
             );
             return rows;
         }
-        if attempt % 20 == 19 {
-            central
-                .clock
-                .advance(Duration::from_millis(250))
-                .expect("advance reconnect");
-        }
+        assert!(
+            central.clock.monotonic_now() < end,
+            "expected initial snapshots or changed harness never reached Central"
+        );
+        advance_a_waiting_publisher(&central.clock);
         tokio::task::yield_now().await;
     }
-    panic!("expected initial snapshots or changed harness never reached Central");
 }
 
 async fn owner_call(
@@ -251,8 +251,7 @@ async fn mac_speaks_first_and_sends_only_the_changed_harness_on_reconnect() {
     let MachineOnboardingReply::Status { ceremony_id, .. } = begun else {
         panic!("browser Begin never reached the Mac")
     };
-    let mut settled = false;
-    for _ in 0..256 {
+    loop {
         if let MachineOnboardingReply::Status {
             state: OnboardingCeremonyStateWire::Failed,
             last_error_code,
@@ -264,12 +263,10 @@ async fn mac_speaks_first_and_sends_only_the_changed_harness_on_reconnect() {
         .await
         {
             assert_eq!(last_error_code.as_deref(), Some("profile_not_found"));
-            settled = true;
             break;
         }
         tokio::task::yield_now().await;
     }
-    assert!(settled);
     central.interrupt_link().await.expect("drop link");
     use switchboard_account_contracts::{
         AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,

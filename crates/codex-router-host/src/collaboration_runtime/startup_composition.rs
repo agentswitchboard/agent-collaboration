@@ -314,9 +314,13 @@ impl CollaborationRuntime {
                 inputs.directory.join("mcp-tokens"),
             )?,
         );
-        // Every harness gets all three endpoints until a client's configuration narrows it.
+        // Connector tokens come from the enrollment that accounts and the message system share.
+        let accounts_on = account_root.is_some() && message_roots.is_some();
+        // Every harness gets every endpoint this Router serves until a client's configuration
+        // narrows it.
         let harness_mcp_servers =
-            crate::provider_mcp_servers::HarnessMcpEndpoints::default().servers(&mcp_selectors);
+            crate::provider_mcp_servers::HarnessMcpEndpoints::for_accounts(accounts_on)
+                .servers(|endpoint| collaboration_api.url(endpoint));
         let shutdown = CancellationToken::new();
         let mut tasks = JoinSet::new();
         // The one session-log writer: its startup repair closes the earlier run's open work
@@ -612,6 +616,10 @@ impl CollaborationRuntime {
                 router_proxy_endpoint,
             },
         )?;
+        #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+        let connector_servers = message_roots
+            .as_ref()
+            .and_then(HostMessageStartup::connector_servers);
         let message_services = start_message_services(
             message_roots,
             worker_clock.clone(),
@@ -697,6 +705,16 @@ impl CollaborationRuntime {
         if !enforce_mcp_session_auth && let Some(supervisor) = &external_provider_supervisor {
             supervisor.enable_unregistered_create_for_test();
         }
+        let connectors = super::connector_relay_startup::compose(
+            accounts_on,
+            message_system.as_ref(),
+            &registration,
+            &worker_clock,
+            &shutdown,
+            &mut tasks,
+            #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+            connector_servers,
+        )?;
         let mcp_token_authenticator = enforce_mcp_session_auth.then(|| {
             std::sync::Arc::clone(&mcp_tokens)
                 as std::sync::Arc<dyn collaboration_contracts::SessionMcpTokenAuthenticator>
@@ -711,6 +729,7 @@ impl CollaborationRuntime {
                 router_executable_check,
                 mcp_token_authenticator,
                 session_read: message_services.session_read,
+                connectors,
                 concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
                 shutdown: shutdown.clone(),
             },

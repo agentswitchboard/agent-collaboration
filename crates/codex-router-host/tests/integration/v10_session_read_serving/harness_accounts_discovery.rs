@@ -1,7 +1,8 @@
 //! Use the normal V10 operator create and Central registration, with a managed Claude worker.
+use super::super::publisher_clock::{PUBLISHER_BUDGET, advance_a_waiting_publisher};
 use super::*;
 use central_storage::{SqlValue, Statement};
-use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+use std::{fs, os::unix::fs::PermissionsExt};
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
     CreditUsagePolicy, HarnessAuthMethod, PrincipalSlotId, ProfileAdminStatus,
@@ -99,28 +100,6 @@ for await(const line of createInterface({input:process.stdin})){
         codex_router_host::ExternalProviderStartup::Launch(binding),
         claude,
     )
-}
-
-/// The publisher combines changes for this long. Its first two retries are not longer.
-const PUBLISHER_TIMER: Duration = Duration::from_secs(2);
-
-/// Far more clock time than a publication needs when Central answers.
-const PUBLISHER_BUDGET: Duration = Duration::from_secs(40);
-
-/// Move the clock only when a task waits on a timer as short as the publisher's.
-/// While Central's answer is on its way no such timer runs, however slow the machine is,
-/// so the test neither spends the call's deadline nor gives up on it.
-fn advance_a_waiting_publisher(clock: &ManualClock) {
-    let now = clock.monotonic_now();
-    let waiting = clock.active_waits().into_iter().any(|wait| {
-        wait.deadline > now
-            && wait.first_polled_at.is_some_and(|start| {
-                wait.deadline.saturating_duration_since(start) <= PUBLISHER_TIMER
-            })
-    });
-    if waiting {
-        clock.advance(PUBLISHER_TIMER).expect("publisher timer");
-    }
 }
 
 #[tokio::test]

@@ -104,6 +104,7 @@ fn only_router_cache_directories_are_pruned() {
         "router-session_0123abcd",
         "router-coordination_deadbeef",
         "router-workspace_00000000",
+        "agent-router-connectors_0011aabb",
     ] {
         fs::create_dir(mcp.join(name)).unwrap();
         fs::write(mcp.join(name).join("tools.json"), b"{}").unwrap();
@@ -123,7 +124,7 @@ fn only_router_cache_directories_are_pruned() {
     symlink(&outside, mcp.join("router-workspace_bbbbbbbb")).unwrap();
     assert_eq!(
         homes.prune_stale_router_mcp_cache_dirs(&profile).unwrap(),
-        3
+        4
     );
     let mut left: Vec<_> = fs::read_dir(&mcp)
         .unwrap()

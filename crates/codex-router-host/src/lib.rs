@@ -282,8 +282,8 @@ pub use collaboration_runtime::{
 };
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
 pub use collaboration_runtime::{
-    HostMessageSystemFixture, MessageSystemTestStart, TEST_TAILSCALE_HTTPS_PORT,
-    TestTailscaleExposure,
+    HostConnectorServersFixture, HostMessageSystemFixture, MessageSystemTestStart,
+    TEST_TAILSCALE_HTTPS_PORT, TestTailscaleExposure,
 };
 
 mod native_schema_cache;

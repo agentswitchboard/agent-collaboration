@@ -1,9 +1,11 @@
 //! The collaboration API: three stateless MCP endpoints (R17), `/mcp/session`,
-//! `/mcp/coordination` and `/mcp/workspace`, each serving only its group's tools, mounted on one
+//! `/mcp/coordination` and `/mcp/workspace`, each serving only its group's tools, and
+//! `/mcp/connectors`, which relays to the workspace's Portal, mounted on one
 //! axum router and served on whichever listener the Host hands it. Nothing is served at `/mcp`.
 //! Every call stands alone: there is no session manager and no connection state, and each
-//! listener sheds load past its one request limit, shared by its three endpoints.
-use crate::mcp_server::{CollaborationMcpServer, ToolSurface};
+//! listener sheds load past its one request limit, shared by its three endpoints. A connector
+//! call can wait an hour for a person, so it takes no place in that limit.
+use crate::mcp_server::{CollaborationMcpServer, ConnectorEndpoint, ToolSurface, serve_connectors};
 use crate::native_schema_definitions::NativeSchemaDefinitions;
 use crate::tool_call_registry::ToolCallRegistry;
 use axum::{
@@ -63,6 +65,9 @@ pub struct CollaborationApiConfig {
     /// are checked against and the reader that answers them. Without it the listener takes no
     /// read credential and serves no read tool.
     pub session_read: Option<crate::SessionReadServing>,
+    /// Relays connector calls to the workspace's Portal. Without it, and on every listener but
+    /// the loopback one, `/mcp/connectors` is not served.
+    pub connectors: Option<switchboard_connector_relay::ConnectorRelay>,
     /// Requests one listener runs at once; requests beyond it are shed as `overloaded`.
     pub concurrent_requests: usize,
     /// Cancelling it cancels every in-flight tool call and stops every listener.
@@ -133,6 +138,21 @@ pub(crate) fn collaboration_api_router_with_pending_waiters(
         }
     );
     let owner_socket = matches!(listener, CollaborationApiListener::UnixSocket);
+    let connectors = match &listener {
+        CollaborationApiListener::LoopbackTcp {
+            proxy_authority, ..
+        } => config.connectors.clone().map(|relay| {
+            ConnectorEndpoint::new(
+                relay,
+                proxy_authority.clone(),
+                MAX_REQUEST_BODY_BYTES,
+                config.shutdown.clone(),
+            )
+        }),
+        CollaborationApiListener::UnixSocket | CollaborationApiListener::DaemonMcpUnixSocket => {
+            None
+        }
+    };
     let normalization = match &listener {
         CollaborationApiListener::LoopbackTcp {
             proxy_authority, ..
@@ -166,7 +186,7 @@ pub(crate) fn collaboration_api_router_with_pending_waiters(
     };
     let tool_calls = ToolCallRegistry::new(config.shutdown.clone());
     let mut router = Router::new();
-    for endpoint in McpEndpoint::ALL {
+    for endpoint in McpEndpoint::WITH_ROUTER_TOOLS {
         if daemon && endpoint != McpEndpoint::Session {
             continue;
         }
@@ -192,6 +212,21 @@ pub(crate) fn collaboration_api_router_with_pending_waiters(
         &service_config.allowed_hosts,
         &service_config.allowed_origins,
     );
+    let connector_routes = match connectors {
+        Some(endpoint) => Router::new()
+            .route_service(
+                McpEndpoint::Connectors.path(),
+                endpoint_service(
+                    config,
+                    McpEndpoint::Connectors,
+                    service_config,
+                    &tool_calls,
+                    owner_socket,
+                ),
+            )
+            .layer(middleware::from_fn_with_state(endpoint, serve_connectors)),
+        None => Router::new(),
+    };
     let mut router = router
         .layer(middleware::from_fn_with_state(
             crate::mcp_server::SessionReadIntercept {
@@ -218,6 +253,8 @@ pub(crate) fn collaboration_api_router_with_pending_waiters(
             },
             pending_bearer_settlement::settle_pending_agent_tool_call,
         ))
+        // Joined here: under the caller checks, and beside the shared request limit.
+        .merge(connector_routes)
         .layer(middleware::from_fn_with_state(
             CallerCredentials {
                 daemon,
