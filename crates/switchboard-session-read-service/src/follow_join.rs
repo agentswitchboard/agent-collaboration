@@ -6,7 +6,7 @@ use crate::{
 use std::collections::VecDeque;
 use switchboard_session_calls::UnavailableReason;
 use switchboard_session_events::{
-    SessionLiveChange, SessionLiveChanges, SessionLiveCut, SessionLogWriter,
+    SessionLiveChange, SessionLiveChanges, SessionLiveCut, SessionLiveEntry, SessionLogWriter,
 };
 use switchboard_session_log::SessionLogKey;
 use tokio::sync::broadcast::error::RecvError;
@@ -15,13 +15,13 @@ use super::follow_filter::FollowFilter;
 
 pub(crate) struct FollowJoin {
     pub(crate) cut: SessionLiveCut,
-    pub(super) buffered: VecDeque<SessionLiveChange>,
+    pub(super) buffered: VecDeque<SessionLiveEntry>,
     pub(super) filter: FollowFilter,
 }
 
-fn buffered_bytes(change: &SessionLiveChange) -> usize {
+fn buffered_bytes(entry: &SessionLiveEntry) -> usize {
     // Include identifiers on control changes too. Even empty revisions cost space.
-    let bytes = match change {
+    let bytes = match entry.change() {
         SessionLiveChange::Saved(event) => serde_json::to_vec(&(
             &event.record.payload,
             &event.record.request_id,
@@ -49,7 +49,9 @@ fn buffered_bytes(change: &SessionLiveChange) -> usize {
             serde_json::to_vec(history_id.as_str())
         }
     };
-    bytes.map_or(usize::MAX, |data| data.len())
+    bytes.map_or(usize::MAX, |data| {
+        data.len().saturating_add(entry.history_id().as_str().len())
+    })
 }
 
 impl FollowJoin {
@@ -92,12 +94,12 @@ impl FollowJoin {
             tokio::select! {
                 result = &mut snapshot => break result?,
                 next = subscription.changes.recv() => {
-                    let change = next.map_err(|error| match error {
+                    let entry = next.map_err(|error| match error {
                         RecvError::Lagged(_) => StreamEnding::CancelledOrTimedOut,
                         RecvError::Closed => StreamEnding::Unavailable(UnavailableReason::StoreUnavailable),
                     })?;
-                    remaining = remaining.checked_sub(buffered_bytes(&change)).ok_or(StreamEnding::CancelledOrTimedOut)?;
-                    buffered.push_back(change);
+                    remaining = remaining.checked_sub(buffered_bytes(&entry)).ok_or(StreamEnding::CancelledOrTimedOut)?;
+                    buffered.push_back(entry);
                 }
             }
         };
@@ -111,11 +113,11 @@ impl FollowJoin {
 }
 
 pub(super) async fn next_change(
-    buffered: &mut VecDeque<SessionLiveChange>,
+    buffered: &mut VecDeque<SessionLiveEntry>,
     changes: &mut SessionLiveChanges,
 ) -> Result<SessionLiveChange, RecvError> {
-    while let Some(change) = buffered.pop_front() {
-        if changes.follows_head(&change) {
+    while let Some(entry) = buffered.pop_front() {
+        if let Some(change) = changes.after_head(entry) {
             return Ok(change);
         }
     }

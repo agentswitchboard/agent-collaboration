@@ -211,7 +211,7 @@ mod session_log_live;
 pub(crate) use session_log_live::LiveTextStep;
 pub use session_log_live::{
     LivePartKind, LiveTextAddition, LiveTextRefusal, OpenPartText, SessionLiveChange,
-    SessionLiveChanges, SessionLiveCut, SessionLiveSubscription,
+    SessionLiveChanges, SessionLiveCut, SessionLiveEntry, SessionLiveSubscription,
 };
 #[path = "recording_progress.rs"]
 mod recording_progress;

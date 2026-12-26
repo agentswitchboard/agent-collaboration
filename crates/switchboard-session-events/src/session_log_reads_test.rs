@@ -111,3 +111,28 @@ async fn gap_repair_never_skips_the_first_event_of_a_replacement_history() {
     stop.cancel();
     running.await.unwrap();
 }
+
+#[tokio::test]
+async fn a_missing_reader_file_fails_startup_without_opening_readiness() {
+    // The writer keeps its open file. Only a new connection must resolve the original path.
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("original");
+    std::fs::create_dir(&directory).unwrap();
+    let (writer, _task) = open(&directory, manual_clock()).await;
+    let readiness = writer.readiness();
+    std::fs::rename(&directory, root.path().join("moved")).unwrap();
+    let error = writer
+        .run_startup_recovery()
+        .await
+        .expect_err("reader open must fail");
+    let switchboard_session_log::SessionLogStoreError::Store { source, trouble } = error else {
+        panic!("missing SQLite cause")
+    };
+    assert_eq!(trouble, switchboard_session_log::SessionLogTrouble::Io);
+    assert_eq!(
+        source.as_database_error().unwrap().code().as_deref(),
+        Some("14")
+    );
+    assert!(!readiness.is_ready());
+    assert!(writer.reader.get().is_none());
+}

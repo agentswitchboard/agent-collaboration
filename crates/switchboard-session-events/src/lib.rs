@@ -42,8 +42,8 @@ pub use session_log_writer::draft_journal_writer::{
 pub use session_log_writer::{
     ApprovalWaitRecord, DraftSaveFailure, LivePartKind, LiveTextAddition, LiveTextRefusal,
     OpenPartText, RecoveryReadinessGate, SessionLiveChange, SessionLiveChanges, SessionLiveCut,
-    SessionLiveSubscription, SessionLogCommitFailure, SessionLogCommitted, SessionLogDurableCut,
-    SessionLogReadError, SessionLogWriter, SessionLogWriterTask,
+    SessionLiveEntry, SessionLiveSubscription, SessionLogCommitFailure, SessionLogCommitted,
+    SessionLogDurableCut, SessionLogReadError, SessionLogWriter, SessionLogWriterTask,
 };
 /// The refusal [`SessionLogCommitFailure::Refused`] carries.
 pub use switchboard_session_log::SessionLogEventRefusal;

@@ -11,10 +11,39 @@ use tokio::sync::broadcast::{
     error::{RecvError, TryRecvError},
 };
 
+/// The history at publication matters even for unnumbered text. A replacement
+/// may reuse the same item, part, revision and offset.
+#[derive(Clone, Debug)]
+pub struct SessionLiveEntry {
+    history: SessionLogHistoryId,
+    change: SessionLiveChange,
+}
+
+impl SessionLive {
+    pub(super) fn send(&self, change: SessionLiveChange) {
+        if let Some(history) = &self.history_id {
+            let _no_readers = self.sender.send(SessionLiveEntry {
+                history: history.clone(),
+                change,
+            });
+        }
+    }
+}
+
+impl SessionLiveEntry {
+    pub fn change(&self) -> &SessionLiveChange {
+        &self.change
+    }
+
+    pub fn history_id(&self) -> &SessionLogHistoryId {
+        &self.history
+    }
+}
+
 pub struct SessionLiveSubscription {
     pub history_id: Option<SessionLogHistoryId>,
     pub open_parts: Vec<OpenPartText>,
-    pub changes: Receiver<SessionLiveChange>,
+    pub changes: Receiver<SessionLiveEntry>,
 }
 
 impl SessionLogWriter {
@@ -35,8 +64,8 @@ impl SessionLogWriter {
         })
     }
 
-    /// The command owner's turn-end watch consumes the broadcast directly.
-    /// Byte-bounded follows drain it during the read in the read service.
+    /// Test fixture for observing publications after a known saved prefix.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn capture_head_and_subscribe(
         &self,
         session: &SessionLogKey,
@@ -73,39 +102,37 @@ impl SessionLiveSubscription {
 pub struct SessionLiveChanges {
     history: SessionLogHistoryId,
     through: u64,
-    receiver: Receiver<SessionLiveChange>,
+    receiver: Receiver<SessionLiveEntry>,
     awaiting_replacement: bool,
 }
 
 impl SessionLiveChanges {
     /// Both buffered and newly received changes pass through this same boundary.
-    pub fn follows_head(&mut self, change: &SessionLiveChange) -> bool {
-        if let SessionLiveChange::HistoryReplaced { history_id } = change {
+    pub fn after_head(&mut self, entry: SessionLiveEntry) -> Option<SessionLiveChange> {
+        if let SessionLiveChange::HistoryReplaced { history_id } = &entry.change {
             if *history_id == self.history {
                 self.awaiting_replacement = false;
-                return false;
+                return None;
             }
-            // A command watcher continues across replacements. A follow ends on this change.
-            self.awaiting_replacement = false;
-            self.history = history_id.clone();
-            self.through = 0;
-            return true;
+            // An intermediate replacement precedes the snapshot's marker. A later
+            // replacement ends this follow without changing its replay boundary.
+            return (!self.awaiting_replacement).then_some(entry.change);
         }
-        if self.awaiting_replacement {
-            return false;
+        if self.awaiting_replacement || entry.history != self.history {
+            return None;
         }
-        match change {
-            SessionLiveChange::Saved(event) => {
-                event.history_id == self.history && event.event_number > self.through
-            }
-            _ => true,
+        if let SessionLiveChange::Saved(event) = &entry.change
+            && (event.history_id != self.history || event.event_number <= self.through)
+        {
+            return None;
         }
+        Some(entry.change)
     }
 
     pub async fn recv(&mut self) -> Result<SessionLiveChange, RecvError> {
         loop {
-            let change = self.receiver.recv().await?;
-            if self.follows_head(&change) {
+            let entry = self.receiver.recv().await?;
+            if let Some(change) = self.after_head(entry) {
                 return Ok(change);
             }
         }
@@ -113,8 +140,8 @@ impl SessionLiveChanges {
 
     pub fn try_recv(&mut self) -> Result<SessionLiveChange, TryRecvError> {
         loop {
-            let change = self.receiver.try_recv()?;
-            if self.follows_head(&change) {
+            let entry = self.receiver.try_recv()?;
+            if let Some(change) = self.after_head(entry) {
                 return Ok(change);
             }
         }

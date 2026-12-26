@@ -14,7 +14,7 @@ use switchboard_session_calls::{
 };
 use switchboard_session_events::{
     LivePartKind, LiveTextAddition, OpenPartText, SessionLiveChange, SessionLiveCut,
-    SessionLogWriter,
+    SessionLiveEntry, SessionLogWriter,
 };
 use switchboard_session_log::{SessionLogEventPayload, SessionLogEventRecord, SessionLogHistoryId};
 use switchboard_session_payloads::{BoundedText, ItemId};
@@ -427,7 +427,7 @@ struct LivePump {
 impl LivePump {
     async fn run(
         mut self,
-        mut buffered: VecDeque<SessionLiveChange>,
+        mut buffered: VecDeque<SessionLiveEntry>,
         mut changes: switchboard_session_events::SessionLiveChanges,
         stop: CancellationToken,
     ) {

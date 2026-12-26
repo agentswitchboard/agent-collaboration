@@ -143,7 +143,7 @@ struct PendingLiveEvents {
 struct SessionLive {
     pending: VecDeque<Arc<PendingLiveEvents>>,
     history_id: Option<SessionLogHistoryId>,
-    sender: broadcast::Sender<SessionLiveChange>,
+    sender: broadcast::Sender<SessionLiveEntry>,
     opened_items: BTreeSet<ItemId>,
     finished_items: BTreeSet<ItemId>,
     parts: BTreeMap<(ItemId, PartId), LivePart>,
@@ -161,10 +161,6 @@ impl SessionLive {
         }
     }
 
-    fn send(&self, change: SessionLiveChange) {
-        let _no_readers = self.sender.send(change);
-    }
-
     /// A new history: every part and item of the old one is gone.
     fn start_history(&mut self, history_id: SessionLogHistoryId) {
         self.history_id = Some(history_id);
@@ -174,7 +170,7 @@ impl SessionLive {
     }
 
     /// Binds the live state to the session's history. The first binding keeps what was held
-    /// before it, such as text told before the first save or join (D39); a history other than
+    /// before it, such as text told before the first save (D39); a history other than
     /// the bound one starts over.
     fn bind_history(&mut self, history_id: &SessionLogHistoryId) {
         match &self.history_id {
@@ -411,7 +407,7 @@ pub(crate) struct SessionLogLive {
 
 #[path = "session_log_join.rs"]
 mod session_log_join;
-pub use session_log_join::{SessionLiveChanges, SessionLiveSubscription};
+pub use session_log_join::{SessionLiveChanges, SessionLiveEntry, SessionLiveSubscription};
 
 impl SessionLogLive {
     fn sessions(&self) -> std::sync::MutexGuard<'_, BTreeMap<SessionLogKey, SessionLive>> {

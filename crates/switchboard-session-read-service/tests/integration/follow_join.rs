@@ -307,10 +307,10 @@ async fn check_stream(
     stream: &mut ReadFollow,
     events: &[switchboard_session_log::StoredSessionLogEvent],
     after: u64,
-    finished_at_cut: bool,
+    expected_text: Option<(u32, &str)>,
 ) {
     let mut live = String::new();
-    let mut closed = finished_at_cut;
+    let mut closed = expected_text.is_none();
     let mut copied = false;
     for saved in events.iter().filter(|row| row.event_number > after) {
         loop {
@@ -334,10 +334,15 @@ async fn check_stream(
                 FollowFrame::OpenText {
                     item_id,
                     part_id,
+                    part_revision,
                     text,
                     ..
                 } => {
                     assert!(!closed && !copied && live.is_empty());
+                    assert_eq!(
+                        Some(part_revision),
+                        expected_text.map(|(revision, _)| revision)
+                    );
                     assert_eq!((item_id.as_str(), part_id.as_str()), ("reply", "text"));
                     copied = true;
                     live.push_str(text.text());
@@ -345,11 +350,16 @@ async fn check_stream(
                 FollowFrame::TextAddition {
                     item_id,
                     part_id,
+                    part_revision,
                     from_byte,
                     text,
                     ..
                 } => {
                     assert!(!closed);
+                    assert_eq!(
+                        Some(part_revision),
+                        expected_text.map(|(revision, _)| revision)
+                    );
                     assert_eq!((item_id.as_str(), part_id.as_str()), ("reply", "text"));
                     assert_eq!(usize::try_from(from_byte).expect("offset"), live.len());
                     live.push_str(&text);
@@ -358,10 +368,16 @@ async fn check_stream(
             }
         }
     }
-    assert_eq!(live, if finished_at_cut { "" } else { "abcd" });
+    assert_eq!(live, expected_text.map_or("", |(_, text)| text));
 }
 
-async fn schedule(before: usize, through: usize, correction: usize, landed: bool, restart: bool) {
+async fn schedule(
+    before: usize,
+    through: usize,
+    correction: usize,
+    landed: bool,
+    restart: bool,
+) -> history::Window {
     use std::sync::{Arc, atomic::AtomicBool};
     let trigger = Arc::new(AtomicBool::new(false));
     let rig = Rig::configured(Default::default(), |store| {
@@ -425,22 +441,14 @@ async fn schedule(before: usize, through: usize, correction: usize, landed: bool
         )),
         landed
     );
-    let closed = steps[..through].contains(&Step::Finish);
-    check_stream(&mut start, &file.events, 0, closed).await;
-    check_stream(&mut resumed, &file.events, page.as_of.get(), closed).await;
+    let expected = (!steps[..through].contains(&Step::Finish)).then_some((1, "abcd"));
+    check_stream(&mut start, &file.events, 0, expected).await;
+    check_stream(&mut resumed, &file.events, page.as_of.get(), expected).await;
     if restart {
         drop((start, resumed));
-        let from = after_page(&rig, &session).await;
-        let rig = rig.restart(true).await;
-        let mut follow = follow_from(&rig.connect(), &owner(), &session, from, 1 << 20).await;
-        rig.save(&session, finished("restart", 4, "restarted"))
-            .await;
-        event(&mut follow, file.durable_end + 1, "restarted").await;
+        history::restart_while_joining(rig, &session, file.durable_end).await
     } else {
-        rig.writer
-            .replace_history(&session.key, false)
-            .await
-            .expect("replace");
+        let window = history::replace_while_joining(&rig, &session, correction).await;
         for stream in [&mut start, &mut resumed] {
             assert!(matches!(
                 next(stream).await,
@@ -456,6 +464,7 @@ async fn schedule(before: usize, through: usize, correction: usize, landed: bool
                 }
             ));
         }
+        window
     }
 }
 
@@ -465,6 +474,7 @@ fn joins_match_the_file_through_delayed_publication_and_uncertain_saves() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let slots: [AtomicUsize; 6] = Default::default();
     let outcomes: [AtomicUsize; 4] = Default::default();
+    let windows = history::WindowCounts::default();
     hegel::Hegel::new(|case: hegel::TestCase| {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -478,21 +488,26 @@ fn joins_match_the_file_through_delayed_publication_and_uncertain_saves() {
             let before = case.draw(gs::integers::<u8>().max_value(through));
             let through = usize::from(through);
             let outcome = (phase + through) % 4;
-            runtime.block_on(Box::pin(schedule(
+            let window = runtime.block_on(Box::pin(schedule(
                 usize::from(before),
                 through,
                 correction,
                 outcome % 2 == 1,
                 outcome >= 2,
             )));
+            windows.record(window);
             slots[through].fetch_add(1, Ordering::Relaxed);
             outcomes[outcome].fetch_add(1, Ordering::Relaxed);
         }
     })
     .settings(hegel::Settings::new().test_cases(8))
     .run();
+    windows.assert_covered();
     eprintln!("join pauses {slots:?}, replacement/restart × unsaved/saved {outcomes:?}");
     for count in slots.iter().chain(&outcomes) {
         assert!(count.load(Ordering::Relaxed) > 0);
     }
 }
+
+#[path = "follow_history.rs"]
+mod history;

@@ -198,22 +198,30 @@ async fn watch_turn_ends(
     watched: WatchedSessions,
     shutdown: CancellationToken,
 ) {
-    // A session with no log yet is watched again the next time the owner asks about it.
-    if let Ok(Some(mut cut)) = writer.capture_head_and_subscribe(&session).await {
+    // The watch has no replay. The head only confirms that the log exists.
+    let subscription = writer.subscribe_live(&session).map(|live| live.changes);
+    #[cfg(feature = "test-support")]
+    if subscription.is_ok() {
+        service.core.step(crate::CommandStep::TurnEndSubscribed);
+    }
+    if let Ok(mut changes) = subscription
+        && let Ok(Some(_)) = writer.saved_head(&session).await
+    {
         loop {
             let change = tokio::select! {
                 biased;
                 () = shutdown.cancelled() => break,
-                change = cut.changes.recv() => change,
+                change = changes.recv() => change,
             };
             match change {
-                Ok(SessionLiveChange::Saved(event)) => {
-                    if let SessionLogEventPayload::TurnEnded { turn_id, .. } = &event.record.payload
+                Ok(entry) => {
+                    if let SessionLiveChange::Saved(event) = entry.change()
+                        && let SessionLogEventPayload::TurnEnded { turn_id, .. } =
+                            &event.record.payload
                     {
                         service.turn_ended(&session, turn_id).await;
                     }
                 }
-                Ok(_) => {}
                 // A missed turn end still lets the next waiting prompt run if it may.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     service.dispatch_waiting(&session).await;
