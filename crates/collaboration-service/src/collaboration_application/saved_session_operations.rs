@@ -39,7 +39,11 @@ pub trait SavedSessionControlPort: Send + Sync {
         &'a self,
         target: &'a SessionRef,
     ) -> futures_util::future::BoxFuture<'a, Result<(), ConversationOperationFailureKind>>;
-    fn codex_binding(&self, target: &SessionRef) -> Option<(CodexGeneration, NonEmptyText)>;
+    /// The generation of the server that holds this session's open Codex connection.
+    fn codex_binding<'a>(
+        &'a self,
+        target: &'a SessionRef,
+    ) -> futures_util::future::BoxFuture<'a, Option<(CodexGeneration, NonEmptyText)>>;
     fn release(&self, target: &SessionRef);
     fn change(
         &self,
@@ -210,11 +214,11 @@ impl ConversationOperations {
             .map_err(ConversationFailure::Operation);
         }
         let endpoint = target.endpoint.clone();
-        let binding = match self
-            .saved_control
-            .as_ref()
-            .and_then(|control| control.port.codex_binding(&target))
-        {
+        let binding = match &self.saved_control {
+            Some(control) => control.port.codex_binding(&target).await,
+            None => None,
+        };
+        let binding = match binding {
             Some((generation, listener_path)) => {
                 if expected.is_some_and(|value| value != generation) {
                     return Err(reject(LocalFailure::StaleGeneration));

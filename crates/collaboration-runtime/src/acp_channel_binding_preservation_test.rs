@@ -1,4 +1,5 @@
 use super::*;
+use crate::NativeGenerationGate;
 use codex_acp_adapter::{
     NativeStoredSessions, UnmaterializedBindingStore,
     test_support::{
@@ -199,7 +200,7 @@ impl ListenerFixture {
         let listener = AcpChannelListener::bind(
             &root.path().join("acp.sock"),
             SERVICE.to_owned().try_into()?,
-            gate.clone(),
+            crate::NativeControlBackend::shared_for_test(root.path(), gate.clone()),
             Arc::new(NativeStoredSessions::new(
                 root.path().to_owned(),
                 "fixture".into(),

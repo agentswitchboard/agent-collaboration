@@ -6,6 +6,7 @@ mod acp_connection_router;
 mod acp_connection_transport;
 mod acp_frame_transport;
 mod assistant_text_projection;
+mod codex_connection_servers;
 mod connection_negotiation;
 mod conversation_operation_recorder;
 mod final_reply_selection;

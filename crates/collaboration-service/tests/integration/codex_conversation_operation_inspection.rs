@@ -204,11 +204,12 @@ impl SavedSessionControlPort for RecordedControl {
     ) -> futures_util::future::BoxFuture<'a, Result<(), FailureKind>> {
         Box::pin(std::future::ready(Ok(())))
     }
-    fn codex_binding(&self, _: &SessionRef) -> Option<(CodexGeneration, NonEmptyText)> {
-        Some((
-            self.live.clone()?,
-            NonEmptyText::try_from("codex-acp.sock".to_owned()).ok()?,
-        ))
+    fn codex_binding<'a>(
+        &'a self,
+        _: &'a SessionRef,
+    ) -> futures_util::future::BoxFuture<'a, Option<(CodexGeneration, NonEmptyText)>> {
+        let path = NonEmptyText::try_from("codex-acp.sock".to_owned()).ok();
+        Box::pin(std::future::ready(self.live.clone().zip(path)))
     }
     fn release(&self, _: &SessionRef) {}
     fn change(

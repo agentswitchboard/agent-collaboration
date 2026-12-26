@@ -291,6 +291,8 @@ async fn policy_queue_invalid_effects_never_inspect_or_accept_a_queue_item() {
         if missing_generation {
             effects.generation = None;
         }
+        let servers: Arc<dyn collaboration_runtime::CodexBackendDirectory> =
+            fixture.backend.clone().into();
         let context = collaboration_contracts::AttemptReconciliationContext {
             target: target(),
             prepared_push_id: push.clone(),
@@ -300,7 +302,7 @@ async fn policy_queue_invalid_effects_never_inspect_or_accept_a_queue_item() {
         let observed = tokio::select! {
             biased;
             _=listener.accept()=>panic!("invalid evidence reached queue inspection"),
-            result=collaboration_runtime::test_support::codex_queue_reconciliation::reconcile(&fixture.backend,context)=>result,
+            result=collaboration_runtime::test_support::codex_queue_reconciliation::reconcile(servers.as_ref(),context)=>result,
         };
         assert!(matches!(
             observed,

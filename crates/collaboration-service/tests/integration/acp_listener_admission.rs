@@ -38,7 +38,7 @@ async fn acp_listener_reports_unavailable_codex_without_closing_the_connection()
     let listener = AcpChannelListener::bind(
         &path,
         "00000000-0000-4000-8000-000000000001".to_owned().try_into().unwrap(),
-        gate.clone(),
+        collaboration_runtime::NativeControlBackend::shared_for_test(&root, gate.clone()),
         Arc::new(NativeStoredSessions::new(root.clone(), "fixture".into())),
         Arc::new(UnmaterializedThreadHolder::new()),
         Arc::new(AcceptingConversationRecorder),

@@ -8,29 +8,34 @@ use collaboration_protocol::{
     NativeRenameParams, NativeRenameResult, SessionRef, SettingsObservation,
     SettingsUnavailableReason,
 };
+use collaboration_runtime::{
+    BackendPublicity, CodexBackendDirectory, CodexBackendRefusal, CodexBackendUse, NativeAdmission,
+    NativeControlBackend,
+};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 /// Native session operations admitted by the Router's current generation.
 #[derive(Clone)]
 pub struct NativeSessionControl {
     identity: collaboration_contracts::RouterIdentity,
     directory: collaboration_runtime::EndpointDirectory,
-    native_backend: Option<collaboration_runtime::NativeControlBackend>,
+    servers: Option<Arc<dyn CodexBackendDirectory>>,
     /// Codex sessions' create-time permission-mode reports, for inspection.
-    permission_modes: Option<std::sync::Arc<dyn collaboration_runtime::CodexPermissionModes>>,
+    permission_modes: Option<Arc<dyn collaboration_runtime::CodexPermissionModes>>,
 }
 
 impl NativeSessionControl {
     pub fn new(
         identity: collaboration_contracts::RouterIdentity,
         directory: collaboration_runtime::EndpointDirectory,
-        native_backend: Option<collaboration_runtime::NativeControlBackend>,
-        permission_modes: Option<std::sync::Arc<dyn collaboration_runtime::CodexPermissionModes>>,
+        servers: Option<Arc<dyn CodexBackendDirectory>>,
+        permission_modes: Option<Arc<dyn collaboration_runtime::CodexPermissionModes>>,
     ) -> Self {
         Self {
             identity,
             directory,
-            native_backend,
+            servers,
             permission_modes,
         }
     }
@@ -133,16 +138,16 @@ impl NativeSessionControl {
                 INVALID_NATIVE_PARAMETERS,
             ));
         }
-        let route = self.native_route(&request.target, stage)?;
+        let route = self
+            .native_route(&request.target, stage, CodexBackendUse::Dispatch)
+            .await?;
         let Ok(admission) = route.backend.gate.acquire() else {
             return Err(refused(NativeSessionFailureKind::Unavailable));
         };
         let Some(schemas) = admission.schemas() else {
             return Err(refused(NativeSessionFailureKind::UnsupportedCapability));
         };
-        if route.advertised_generation.as_ref() != Some(admission.generation())
-            || route.advertised_digest.as_deref() != Some(schemas.schema_digest())
-        {
+        if route.publicity(&admission) != BackendPublicity::Published {
             return Err(refused(NativeSessionFailureKind::UnsupportedCapability));
         }
         if !schemas.supports_operation(NativeOperation::SetThreadName) {
@@ -220,12 +225,13 @@ impl NativeSessionControl {
         })
     }
 
-    /// The local Codex endpoint, its advertised native channel and the backend serving it.
-    fn native_route(
+    /// The local Codex endpoint and the server that has the session.
+    async fn native_route(
         &self,
         target: &SessionRef,
         stage: NativeSessionStage,
-    ) -> Result<NativeRoute<'_>, NativeSessionFailure> {
+        purpose: CodexBackendUse,
+    ) -> Result<NativeRoute, NativeSessionFailure> {
         let refused = |kind| NativeSessionFailure::refused(kind, stage);
         if target.endpoint.service_id != *self.identity.service_id() {
             return Err(refused(NativeSessionFailureKind::WrongService));
@@ -235,21 +241,21 @@ impl NativeSessionControl {
             Ok(None) => return Err(refused(NativeSessionFailureKind::EndpointNotFound)),
             Err(_) => return Err(refused(NativeSessionFailureKind::Unavailable)),
         };
-        let Some((advertised_digest, advertised_generation)) = native_channel(&endpoint) else {
+        if !has_native_channel(&endpoint) {
             return Err(refused(NativeSessionFailureKind::UnsupportedCapability));
-        };
-        let Some(backend) = self
-            .native_backend
+        }
+        let Some(servers) = self
+            .servers
             .as_ref()
-            .filter(|backend| backend.endpoint == target.endpoint)
+            .filter(|servers| servers.shared().endpoint == target.endpoint)
         else {
             return Err(refused(NativeSessionFailureKind::UnsupportedCapability));
         };
-        Ok(NativeRoute {
-            advertised_digest,
-            advertised_generation,
-            backend,
-        })
+        let backend = servers
+            .for_session(target, purpose)
+            .await
+            .map_err(|refusal| server_refused(&refusal, stage))?;
+        Ok(NativeRoute { endpoint, backend })
     }
 
     /// Admits one native read or write and runs it, unless the backend retires first.
@@ -262,7 +268,9 @@ impl NativeSessionControl {
         native_params: Value,
     ) -> Result<NativeCall, NativeSessionFailure> {
         let refused = |kind| NativeSessionFailure::refused(kind, stage);
-        let route = self.native_route(target, stage)?;
+        let route = self
+            .native_route(target, stage, CodexBackendUse::Observe)
+            .await?;
         let Ok(admission) = route.backend.gate.acquire() else {
             return Err(refused(NativeSessionFailureKind::Unavailable));
         };
@@ -272,11 +280,14 @@ impl NativeSessionControl {
         let Some(schemas) = admission.schemas() else {
             return Err(refused(NativeSessionFailureKind::UnsupportedCapability));
         };
-        if route.advertised_generation.as_ref() != Some(admission.generation()) {
-            return Err(refused(NativeSessionFailureKind::Unavailable));
-        }
-        if route.advertised_digest.as_deref() != Some(schemas.schema_digest()) {
-            return Err(refused(NativeSessionFailureKind::UnsupportedCapability));
+        match route.publicity(&admission) {
+            BackendPublicity::Published => {}
+            BackendPublicity::OtherGeneration => {
+                return Err(refused(NativeSessionFailureKind::Unavailable));
+            }
+            BackendPublicity::OtherSchema => {
+                return Err(refused(NativeSessionFailureKind::UnsupportedCapability));
+            }
         }
         let retired = admission.retirement();
         let connection = tokio::select! {
@@ -306,10 +317,28 @@ impl NativeSessionControl {
     }
 }
 
-struct NativeRoute<'service> {
-    advertised_digest: Option<String>,
-    advertised_generation: Option<CodexGeneration>,
-    backend: &'service collaboration_runtime::NativeControlBackend,
+struct NativeRoute {
+    endpoint: EndpointDescription,
+    backend: NativeControlBackend,
+}
+
+impl NativeRoute {
+    fn publicity(&self, admission: &NativeAdmission) -> BackendPublicity {
+        self.backend
+            .publicity(std::slice::from_ref(&self.endpoint), admission)
+    }
+}
+
+/// A server that is not running, or an account that may not serve, says so in its own words.
+fn server_refused(
+    refusal: &CodexBackendRefusal,
+    stage: NativeSessionStage,
+) -> NativeSessionFailure {
+    NativeSessionFailure::Refused {
+        kind: NativeSessionFailureKind::Unavailable,
+        stage,
+        message: refusal.to_string(),
+    }
 }
 
 struct NativeCall {
@@ -322,22 +351,11 @@ struct NativeCallError {
     native: Option<Value>,
 }
 
-fn native_channel(
-    endpoint: &EndpointDescription,
-) -> Option<(Option<String>, Option<CodexGeneration>)> {
-    endpoint.channels.iter().find_map(|channel| match channel {
-        ChannelDescription::NativeCodex {
-            schema_digest,
-            generation,
-            ..
-        } => Some((
-            schema_digest
-                .as_ref()
-                .map(|digest| String::from(digest.clone())),
-            generation.clone(),
-        )),
-        _ => None,
-    })
+fn has_native_channel(endpoint: &EndpointDescription) -> bool {
+    endpoint
+        .channels
+        .iter()
+        .any(|channel| matches!(channel, ChannelDescription::NativeCodex { .. }))
 }
 
 fn fit_native_result<TResult: serde::Serialize>(

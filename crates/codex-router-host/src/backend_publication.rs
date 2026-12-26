@@ -1,19 +1,17 @@
 //! Lifecycle-owned endpoint publication without process-control authority in clients.
 use collaboration_protocol::{
     ChannelDescription, CodexGeneration, EndpointAvailability, EndpointDescription, EndpointRef,
-    GenerationNumber, NativeCarrier, NonEmptyText, ObservationTimestamp, SchemaDigest,
-    UuidIdentity,
+    NativeCarrier, NonEmptyText, ObservationTimestamp, SchemaDigest,
 };
 use collaboration_runtime::EndpointDirectory;
-use collaboration_runtime::NativeGenerationGate;
+use collaboration_runtime::{CodexGenerationSequence, NativeGenerationGate};
 use std::io;
 use std::path::PathBuf;
 
 pub struct BackendPublication {
     directory: EndpointDirectory,
     endpoint: EndpointRef,
-    epoch: UuidIdentity,
-    generation: u64,
+    generations: CodexGenerationSequence,
     label: NonEmptyText,
     native_path: NonEmptyText,
     accepting: bool,
@@ -27,7 +25,7 @@ impl BackendPublication {
     pub fn new(
         directory: EndpointDirectory,
         endpoint: EndpointRef,
-        epoch: UuidIdentity,
+        generations: CodexGenerationSequence,
         backend_path: PathBuf,
     ) -> io::Result<Self> {
         if !backend_path.is_absolute() {
@@ -36,8 +34,7 @@ impl BackendPublication {
         Ok(Self {
             directory,
             endpoint,
-            epoch,
-            generation: 0,
+            generations,
             label: NonEmptyText::try_from("Local Codex".to_owned()).map_err(io::Error::other)?,
             native_path: NonEmptyText::try_from("codex-native.sock".to_owned())
                 .map_err(io::Error::other)?,
@@ -73,14 +70,8 @@ impl BackendPublication {
         if self.accepting {
             return Err(io::Error::other("backend already advertised ready"));
         }
-        let next = self
-            .generation
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("generation exhausted"))?;
-        let generation = CodexGeneration {
-            service_epoch: self.epoch.clone(),
-            generation: GenerationNumber::try_from(next).map_err(io::Error::other)?,
-        };
+        // Used up here, so it is never handed out again even if publication fails.
+        let generation = self.generations.next_generation()?;
         self.acp_supported = payload_schemas
             .as_ref()
             .is_some_and(|schemas| schemas.supports_server_messages());
@@ -89,8 +80,6 @@ impl BackendPublication {
             self.backend_path.clone(),
             payload_schemas,
         )?;
-        // A consumed generation is never reused, even if publication fails.
-        self.generation = next;
         if let Err(error) = self.directory.publish(self.description(
             EndpointAvailability::Available { observed_at },
             Some(generation.clone()),

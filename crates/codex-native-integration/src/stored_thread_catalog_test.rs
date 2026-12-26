@@ -55,6 +55,9 @@ async fn active_membership_matches_unfiltered_pages_and_seeks_by_id() {
     .unwrap();
     let page = listing.read_page(&all).await.unwrap();
     for (id, expected) in [("active", true), ("archived", false), ("missing", false)] {
+        // An archived thread still belongs to its folder.
+        let stored = catalog.contains_thread(id).await.unwrap();
+        assert_eq!(stored, id != "missing", "{id}");
         assert_eq!(
             page.iter().any(|row| row.get::<String, _>("id") == id),
             expected

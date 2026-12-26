@@ -265,9 +265,11 @@ async fn attached_session_new_admits_with_three_real_host_sources_and_no_native_
     );
 
     let codex = Arc::new(CodexSessionInventory::new(
-        root.to_owned(),
+        collaboration_runtime::NativeControlBackend::shared_for_test(
+            root,
+            NativeGenerationGate::default(),
+        ),
         holder.clone(),
-        NativeGenerationGate::default(),
     ));
     let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
     let managed = super::managed_inventory(Some(Arc::new(Mutex::new(
@@ -346,8 +348,13 @@ async fn ordinary_load_presence_is_fenced_by_generation_before_frontend_drop() {
     );
     assert!(reply.get("result").is_some(), "{reply}");
     assert!(!holder.contains(SAVED));
-    let codex =
-        CodexSessionInventory::new(root.to_owned(), holder, NativeGenerationGate::default());
+    let codex = CodexSessionInventory::new(
+        collaboration_runtime::NativeControlBackend::shared_for_test(
+            root,
+            NativeGenerationGate::default(),
+        ),
+        holder,
+    );
     assert_eq!(codex.lookup_session(&session_id(SAVED)).await, complete(1));
 
     retirement.cancel();
@@ -371,9 +378,11 @@ async fn materialized_prompt_keeps_presence_through_frontend_eof_and_detached_dr
     );
     assert_eq!(created["result"]["sessionId"], SAVED, "{created}");
     let codex = CodexSessionInventory::new(
-        root.to_owned(),
+        collaboration_runtime::NativeControlBackend::shared_for_test(
+            root,
+            NativeGenerationGate::default(),
+        ),
         holder.clone(),
-        NativeGenerationGate::default(),
     );
     let target = session_id(SAVED);
 

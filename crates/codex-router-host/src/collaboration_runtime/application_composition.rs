@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use collaboration_contracts::{ProviderConversationBackend, RouterIdentity, SessionEventHub};
 use collaboration_runtime::{
-    CodexConversationOperationRecorder, CodexPermissionModes, EndpointDirectory,
-    NativeControlBackend,
+    CodexBackendDirectory, CodexBackendUse, CodexConversationOperationRecorder,
+    CodexPermissionModes, EndpointDirectory,
 };
 use collaboration_service::{
     CodexSessionInventory, CollaborationApplication, ProviderSessionInventory,
@@ -25,7 +25,7 @@ pub(super) struct CollaborationApplicationInputs {
     pub codex_acp_path: collaboration_protocol::NonEmptyText,
     pub identity: RouterIdentity,
     pub endpoint_directory: EndpointDirectory,
-    pub native_backend: NativeControlBackend,
+    pub codex_servers: Arc<dyn CodexBackendDirectory>,
     pub codex_recorder: Option<Arc<CodexConversationOperationRecorder>>,
     pub provider_conversations: Option<Arc<dyn ProviderConversationBackend>>,
     pub provider_store: Option<Arc<Mutex<ProviderOperationStore>>>,
@@ -46,14 +46,14 @@ pub(super) fn compose_collaboration_application(
             registration: inputs.registration,
             holder: inputs.holder,
             codex_acp_path: inputs.codex_acp_path,
-            codex: inputs.native_backend.clone(),
+            codex: inputs.codex_servers.clone(),
         }),
         hub: inputs.provider_session_hub.clone(),
     };
     let native_control = NativeSessionControl::new(
         inputs.identity.clone(),
         inputs.endpoint_directory.clone(),
-        Some(inputs.native_backend.clone()),
+        Some(inputs.codex_servers.clone()),
         inputs
             .codex_recorder
             .clone()
@@ -62,7 +62,8 @@ pub(super) fn compose_collaboration_application(
     let codex_inventory = CodexSessionInventory::new(
         inputs.identity.clone(),
         inputs.endpoint_directory.clone(),
-        Some(inputs.native_backend),
+        // Listing the accounts' own folders as well is Pass 3C.
+        Some(inputs.codex_servers.shared().clone()),
     );
     let shared = inputs.provider_store.clone().map(|store| {
         Arc::new(switchboard_session_store::SharedSessionStore::new(store))
@@ -123,7 +124,7 @@ struct SessionControlAdapter {
     registration: super::managed_codex_composition::RegistrationSlot,
     holder: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
     codex_acp_path: NonEmptyText,
-    codex: NativeControlBackend,
+    codex: Arc<dyn CodexBackendDirectory>,
 }
 
 impl SavedSessionControlPort for SessionControlAdapter {
@@ -146,16 +147,20 @@ impl SavedSessionControlPort for SessionControlAdapter {
         })
     }
 
-    fn codex_binding(&self, target: &SessionRef) -> Option<(CodexGeneration, NonEmptyText)> {
-        if target.endpoint != self.codex.endpoint
-            || !self.holder.session_presence().contains(&target.session_id)
-        {
-            return None;
-        }
-        Some((
-            self.codex.gate.acquire().ok()?.generation().clone(),
-            self.codex_acp_path.clone(),
-        ))
+    fn codex_binding<'a>(
+        &'a self,
+        target: &'a SessionRef,
+    ) -> futures_util::future::BoxFuture<'a, Option<(CodexGeneration, NonEmptyText)>> {
+        Box::pin(async move {
+            if target.endpoint != self.codex.shared().endpoint
+                || !self.holder.session_presence().contains(&target.session_id)
+            {
+                return None;
+            }
+            let server = self.codex.for_session(target, CodexBackendUse::Observe);
+            let admission = server.await.ok()?.gate.acquire().ok()?;
+            Some((admission.generation().clone(), self.codex_acp_path.clone()))
+        })
     }
     fn release(&self, target: &SessionRef) {
         super::managed_codex_composition::codex_release(&self.holder)(target);

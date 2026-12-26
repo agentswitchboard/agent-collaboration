@@ -433,7 +433,7 @@ impl CollaborationRuntime {
         let publication = BackendPublication::new(
             endpoint_directory.clone(),
             endpoint.clone(),
-            service_epoch.clone(),
+            collaboration_runtime::CodexGenerationSequence::new(service_epoch.clone()),
             inputs.backend_socket,
         )?;
         let native_backend = collaboration_runtime::NativeControlBackend {
@@ -441,6 +441,9 @@ impl CollaborationRuntime {
             endpoint,
             gate: publication.admission_gate(),
         };
+        // Every session is on the shared server until managed Codex accounts have their own.
+        let codex_servers: std::sync::Arc<dyn collaboration_runtime::CodexBackendDirectory> =
+            native_backend.into();
         use super::managed_codex_composition::{
             CodexAccess, CodexBearers, CodexCreateAdapter, RegistrationSlot,
         };
@@ -457,7 +460,7 @@ impl CollaborationRuntime {
             Some(lifecycle) => {
                 collaboration_runtime::UnmaterializedThreadHolder::with_managed_access(Arc::new(
                     CodexAccess {
-                        endpoint: native_backend.endpoint.clone(),
+                        endpoint: codex_servers.shared().endpoint.clone(),
                         lifecycle: lifecycle.clone(),
                     },
                 ))
@@ -482,7 +485,7 @@ impl CollaborationRuntime {
                     clock: worker_clock.clone(),
                     provider_endpoints,
                     directory: endpoint_directory.clone(),
-                    native_backend: native_backend.clone(),
+                    codex_servers: codex_servers.clone(),
                     unmaterialized_threads: std::sync::Arc::clone(&unmaterialized_threads),
                     provider_supervisor: external_provider_supervisor.clone(),
                     provider_store: provider_store.clone(),
@@ -513,7 +516,7 @@ impl CollaborationRuntime {
             super::application_composition::CollaborationApplicationInputs {
                 identity,
                 endpoint_directory: endpoint_directory.clone(),
-                native_backend: native_backend.clone(),
+                codex_servers: codex_servers.clone(),
                 registration: registration.clone(),
                 managed: message_roots.is_some(),
                 holder: unmaterialized_threads.clone(),
@@ -552,7 +555,7 @@ impl CollaborationRuntime {
                 application.with_codex_conversation_create(Arc::new(CodexCreateAdapter {
                     lifecycle,
                     holder: unmaterialized_threads.clone(),
-                    gate: publication.admission_gate(),
+                    codex_servers: codex_servers.clone(),
                     recorder: recorder.clone(),
                     scopes: open_scratch_scopes.clone(),
                     servers: harness_mcp_servers,
@@ -565,7 +568,7 @@ impl CollaborationRuntime {
         let acp = collaboration_runtime::AcpChannelListener::bind(
             &inputs.directory.join("codex-acp.sock"),
             service_id.clone(),
-            publication.admission_gate(),
+            codex_servers.clone(),
             stored,
             unmaterialized_threads.clone(),
             recorder,
@@ -602,7 +605,7 @@ impl CollaborationRuntime {
             external_provider_supervisor.as_ref(),
             provider_delivery_route.as_ref(),
             provider_session_hub.as_ref(),
-            native_backend,
+            codex_servers.clone(),
             unmaterialized_threads.clone(),
             worker_clock.clone(),
         );
@@ -640,9 +643,8 @@ impl CollaborationRuntime {
                     .as_ref()
                     .and_then(|accounts| Some((accounts.runtime.clone(), accounts.owner.clone()?))),
                 registration: registration.clone(),
-                codex_home: inputs.codex_home.clone(),
+                codex_servers,
                 unmaterialized_threads: unmaterialized_threads.clone(),
-                native_gate: publication.admission_gate(),
                 service_id: service_id.clone(),
                 machine_label: machine_identity.machine_label().clone(),
                 provider_store: provider_store.clone(),

@@ -28,7 +28,7 @@ async fn replacement_clears_advertised_generation_before_new_readiness() {
     let mut publication = BackendPublication::new(
         directory,
         endpoint,
-        epoch,
+        collaboration_runtime::CodexGenerationSequence::new(epoch),
         "/tmp/debug-native-owner/backend.sock".into(),
     )
     .unwrap_or_else(|e| panic!("publication: {e}"));

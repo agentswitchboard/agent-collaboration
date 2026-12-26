@@ -2,6 +2,8 @@
 
 #[path = "../support/acp_provider_backend.rs"]
 mod acp_provider_backend;
+#[path = "../support/codex_account_rig.rs"]
+mod codex_account_rig;
 #[path = "../support/native_delivery.rs"]
 mod native_delivery;
 #[path = "../support/provider_history.rs"]
@@ -12,6 +14,7 @@ mod served_api;
 
 mod acp_listener_admission;
 mod acp_listener_socket_cleanup;
+mod codex_account_servers;
 mod codex_app_server_delivery_route;
 mod codex_app_server_held_thread_route;
 mod codex_conversation_operation_inspection;

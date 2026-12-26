@@ -1,10 +1,10 @@
 //! Codex app-server delivery owns native admission and its recorded effects.
 use crate::EndpointDirectory;
-use crate::NativeControlBackend;
 use crate::native_message_dispatch::{
     NativeMessageBody, NativeMessageParams, NativeThreadStatus, NativeThreadStatusReadError,
     read_native_thread_status,
 };
+use crate::{CodexBackendDirectory, CodexBackendRefusal, CodexBackendUse};
 use agent_automation::{
     CessationEvidence, NativeEffectEvidence, PreparationEffect, RouteEffectEvidence,
     SubmissionEffect,
@@ -21,16 +21,18 @@ use collaboration_contracts::RoutePresence;
 use collaboration_contracts::RouteUnavailableReason;
 use collaboration_contracts::SessionDeliveryRoute;
 use collaboration_protocol::{
-    ChannelDescription, DeliveryCorrelationId, DeliveryRejectionReason, MachineId, MessageDelivery,
-    MessageText, NativeSendAcceptance, RouterLink, SessionReachability, SessionRef, UuidIdentity,
+    DeliveryCorrelationId, DeliveryRejectionReason, MachineId, MessageDelivery, MessageText,
+    NativeSendAcceptance, RouterLink, SessionReachability, SessionRef, UuidIdentity,
 };
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
+
+const BACKEND_UNAVAILABLE: &str = "Native backend unavailable";
 
 pub struct CodexAppServerDeliveryRoute {
     service_id: UuidIdentity,
     endpoints: EndpointDirectory,
-    backend: NativeControlBackend,
+    servers: Arc<dyn CodexBackendDirectory>,
     holder: std::sync::Arc<crate::UnmaterializedThreadHolder>,
 }
 
@@ -48,13 +50,13 @@ impl CodexAppServerDeliveryRoute {
     pub fn new(
         service_id: UuidIdentity,
         endpoints: EndpointDirectory,
-        backend: NativeControlBackend,
+        servers: impl Into<Arc<dyn CodexBackendDirectory>>,
         holder: std::sync::Arc<crate::UnmaterializedThreadHolder>,
     ) -> Self {
         Self {
             service_id,
             endpoints,
-            backend,
+            servers: servers.into(),
             holder,
         }
     }
@@ -90,14 +92,27 @@ impl CodexAppServerDeliveryRoute {
         request: NativeRouteDeliveryRequest,
         sink: &dyn AttemptEvidenceSink,
     ) -> Result<collaboration_contracts::NativeDeliveryResult, DeliveryContractError> {
-        let Ok(admission) = self.backend.gate.acquire() else {
-            return Ok(not_submitted(
-                "Native backend unavailable",
+        let unavailable = |reason: &str| {
+            Ok(not_submitted(
+                reason,
                 true,
                 collaboration_contracts::UnsentCause::Holdable {
                     otherwise: collaboration_contracts::NativeRefusalCode::NativeUnavailable,
                 },
-            ));
+            ))
+        };
+        // A server that has to start first takes its time here. The time limit of this
+        // attempt begins only afterwards.
+        let server = self
+            .servers
+            .for_session(&request.target, CodexBackendUse::Dispatch)
+            .await;
+        let backend = match server {
+            Ok(backend) => backend,
+            Err(refusal) => return unavailable(&refusal.to_string()),
+        };
+        let Ok(admission) = backend.gate.acquire() else {
+            return unavailable(BACKEND_UNAVAILABLE);
         };
         if let DeliveryPrecondition::EndpointGeneration { expected } = &request.precondition
             && expected != admission.generation()
@@ -186,7 +201,7 @@ impl CodexAppServerDeliveryRoute {
                         params,
                         id: json!(request.attempt.as_str()),
                         service_id: &self.service_id,
-                        backend: &self.backend,
+                        backend: &backend,
                         endpoints: &endpoints,
                         attempt_deadline: Some(deadline),
                         held_connection: Some(binding.connection_mut()),
@@ -243,7 +258,7 @@ impl CodexAppServerDeliveryRoute {
                         params,
                         id: json!(request.attempt.as_str()),
                         service_id: &self.service_id,
-                        backend: &self.backend,
+                        backend: &backend,
                         endpoints: &endpoints,
                         attempt_deadline: Some(deadline),
                         held_connection: None,
@@ -271,14 +286,25 @@ impl CodexAppServerDeliveryRoute {
     }
 
     async fn inspect_thread_presence(&self, target: &SessionRef) -> RoutePresence {
-        if target.endpoint != self.backend.endpoint {
+        if target.endpoint != self.servers.shared().endpoint {
             return RoutePresence::NotMine;
         }
         let session_id = String::from(target.session_id.clone());
         if self.holder.contains(&session_id) {
             return RoutePresence::Running;
         }
-        let Ok(admission) = self.backend.gate.acquire() else {
+        let server = self.servers.for_session(target, CodexBackendUse::Observe);
+        let backend = match server.await {
+            Ok(backend) => backend,
+            // A message starts the server.
+            Err(CodexBackendRefusal::NotRunning) => return RoutePresence::Wakeable,
+            Err(refusal) => {
+                return RoutePresence::Unreachable {
+                    reason: refusal.to_string(),
+                };
+            }
+        };
+        let Ok(admission) = backend.gate.acquire() else {
             return RoutePresence::Unreachable {
                 reason: "native backend is unavailable".to_owned(),
             };
@@ -292,28 +318,16 @@ impl CodexAppServerDeliveryRoute {
             .endpoints
             .subscribe()
             .and_then(|subscription| subscription.snapshot());
-        let Some(endpoint) = endpoint_snapshot.ok().and_then(|snapshot| {
-            snapshot
-                .endpoints
-                .into_iter()
-                .find(|entry| entry.endpoint == target.endpoint)
-        }) else {
+        let endpoints = endpoint_snapshot.map_or_else(|_| Vec::new(), |found| found.endpoints);
+        if !endpoints
+            .iter()
+            .any(|entry| entry.endpoint == target.endpoint)
+        {
             return RoutePresence::Unreachable {
                 reason: "Codex endpoint is not available".to_owned(),
             };
-        };
-        let schema_matches = endpoint.channels.iter().any(|channel| {
-            matches!(
-                channel,
-                ChannelDescription::NativeCodex {
-                    schema_digest: Some(digest),
-                    generation: Some(generation),
-                    ..
-                } if generation == admission.generation()
-                    && String::from(digest.clone()) == schemas.schema_digest()
-            )
-        });
-        if !schema_matches {
+        }
+        if !backend.is_published(&endpoints, &admission) {
             return RoutePresence::Unreachable {
                 reason: "native thread/read schema is unavailable".to_owned(),
             };
@@ -381,14 +395,11 @@ impl SessionDeliveryRoute for CodexAppServerDeliveryRoute {
         &self,
         target: &SessionRef,
     ) -> DeliveryFuture<'_, collaboration_contracts::NativeRouteClaim> {
-        let claim = if target.endpoint != self.backend.endpoint {
-            collaboration_contracts::NativeRouteClaim::not_mine()
-        } else if self.backend.gate.acquire().is_ok() {
-            collaboration_contracts::NativeRouteClaim::holds()
-        } else {
-            collaboration_contracts::NativeRouteClaim::unavailable(
+        use collaboration_contracts::NativeRouteClaim;
+        let unavailable = |reason: String| {
+            NativeRouteClaim::unavailable(
                 RouteUnavailableReason {
-                    reason: "Native backend unavailable".into(),
+                    reason,
                     fix: "retry when the app-server is available".into(),
                 },
                 true,
@@ -397,7 +408,20 @@ impl SessionDeliveryRoute for CodexAppServerDeliveryRoute {
                 },
             )
         };
-        Box::pin(async move { Ok(claim) })
+        let target = target.clone();
+        Box::pin(async move {
+            if target.endpoint != self.servers.shared().endpoint {
+                return Ok(NativeRouteClaim::not_mine());
+            }
+            let server = self.servers.for_session(&target, CodexBackendUse::Observe);
+            Ok(match server.await {
+                Ok(backend) if backend.gate.acquire().is_ok() => NativeRouteClaim::holds(),
+                Ok(_) => unavailable(BACKEND_UNAVAILABLE.to_owned()),
+                // The delivery starts it.
+                Err(CodexBackendRefusal::NotRunning) => NativeRouteClaim::holds(),
+                Err(refusal) => unavailable(refusal.to_string()),
+            })
+        })
     }
 
     fn presence(&self, target: &SessionRef) -> DeliveryFuture<'_, RoutePresence> {
@@ -440,7 +464,7 @@ impl SessionDeliveryRoute for CodexAppServerDeliveryRoute {
         context: AttemptReconciliationContext,
     ) -> DeliveryFuture<'_, AttemptReconciliation> {
         Box::pin(async move {
-            Ok(crate::codex_queue_reconciliation::reconcile(&self.backend, context).await)
+            Ok(crate::codex_queue_reconciliation::reconcile(self.servers.as_ref(), context).await)
         })
     }
 }

@@ -41,10 +41,9 @@ pub(super) struct HostMessageInventory {
     pub(super) harness_accounts_v2: bool,
     pub(super) account_runtime:
         Option<(Arc<crate::HarnessAccountsRuntime>, workspace_ids::PersonId)>,
-    pub(super) codex_home: PathBuf,
+    pub(super) codex_servers: Arc<dyn collaboration_runtime::CodexBackendDirectory>,
     pub(super) registration: super::managed_codex_composition::RegistrationSlot,
     pub(super) unmaterialized_threads: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
-    pub(super) native_gate: collaboration_runtime::NativeGenerationGate,
     pub(super) service_id: collaboration_protocol::UuidIdentity,
     pub(super) machine_label: collaboration_protocol::MachineLabel,
     pub(super) provider_store:
@@ -98,7 +97,7 @@ pub(super) fn schedule_executor(
     supervisor: Option<&Arc<crate::ExternalProviderSupervisor>>,
     route: Option<&Arc<crate::ProviderAcpDeliveryRoute>>,
     hub: Option<&Arc<switchboard_session_events::ProviderSessionEventHub>>,
-    backend: collaboration_runtime::NativeControlBackend,
+    codex_servers: Arc<dyn collaboration_runtime::CodexBackendDirectory>,
     holder: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
     clock: Arc<dyn RuntimeClock>,
 ) -> Arc<dyn ScheduleRunExecutionPort> {
@@ -125,7 +124,7 @@ pub(super) fn schedule_executor(
             });
     schedule_execution_port(
         managed,
-        collaboration_runtime::NativeScheduledPromptRunner::new(backend, holder, clock),
+        collaboration_runtime::NativeScheduledPromptRunner::new(codex_servers, holder, clock),
     )
 }
 
@@ -156,9 +155,8 @@ pub(super) async fn start_message_services(
     let directory = Arc::new(
         CombinedRecipientSessionDirectory::new(RecipientSessionSources {
             codex: Arc::new(CodexSessionInventory::new(
-                inventories.codex_home,
+                inventories.codex_servers,
                 inventories.unmaterialized_threads.clone(),
-                inventories.native_gate,
             )),
             managed_providers: Arc::new(
                 ManagedProviderSessionInventory::new(

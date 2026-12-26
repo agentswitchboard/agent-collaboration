@@ -213,10 +213,10 @@ impl Fixture {
         let scratch = self.root.path().join("scratch").join(&scope);
         std::fs::create_dir_all(&scratch).unwrap();
         std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let admission = self.runner.backend.gate.acquire().unwrap();
+        let admission = self.runner.servers.shared().gate.acquire().unwrap();
         let (connection, mut server) =
             tokio::join!(Connection::connect(admission.backend_path()), self.server());
-        let actor = json!({"endpoint":self.runner.backend.endpoint,"sessionId":OTHER});
+        let actor = json!({"endpoint":self.runner.servers.shared().endpoint,"sessionId":OTHER});
         let cwd = self.root.path();
         let inputs = SessionSetupInputs {
             connection: connection.unwrap(),
@@ -335,7 +335,7 @@ async fn a_close_while_reading_a_sleeping_thread_prevents_resume() {
 #[tokio::test]
 async fn invalid_inputs_are_refused_before_admission() {
     let f = Fixture::new();
-    f.runner.backend.gate.retire().unwrap();
+    f.runner.servers.shared().gate.retire().unwrap();
     for (id, text, reason) in [
         ("invalid", TEXT, SessionGone),
         (THREAD, "", SessionBlocked),
@@ -379,7 +379,7 @@ async fn read_and_resume_refuse_busy_missing_or_invalid_threads_before_submissio
                 5 => server.reject(&resume,"unrelated").await,
                 6 => server.reply(&resume,json!({"thread":{"id":THREAD,"status":{"type":"idle"},"turns":[{"status":"inProgress"}]}})).await,
                 7 => server.reply(&resume,json!({})).await,
-                8 => f.runner.backend.gate.retire().unwrap(),
+                8 => f.runner.servers.shared().gate.retire().unwrap(),
                 _ => f.clock.advance(Duration::from_secs(30)).unwrap(),
             }
         }
@@ -429,7 +429,7 @@ async fn ambiguous_start_never_reports_a_retryable_failure() {
             0 => drop(server),
             1 => server.reply(&start, json!({"turn":{}})).await,
             2 => f.clock.advance(Duration::from_secs(30)).unwrap(),
-            _ => f.runner.backend.gate.retire().unwrap(),
+            _ => f.runner.servers.shared().gate.retire().unwrap(),
         }
         f.check(task, 1, &[]).await;
     }
@@ -481,7 +481,7 @@ async fn only_valid_matching_completed_turn_finishes_even_with_null_notification
             "closed" | "retired" => {
                 if status == "retired" {
                     f.reports.accepted.notified().await;
-                    f.runner.backend.gate.retire().unwrap();
+                    f.runner.servers.shared().gate.retire().unwrap();
                 } else {
                     drop(server);
                 }
@@ -628,7 +628,7 @@ async fn held_unavailable_connection_is_finished_and_healthy_rejection_restored(
         }
         f.runner.holder.restore(*binding);
         if case == "stale" {
-            let gate = &f.runner.backend.gate;
+            let gate = &f.runner.servers.shared().gate;
             let gen2 =
                 serde_json::from_value(json!({"serviceEpoch":OTHER,"generation":2})).unwrap();
             gate.retire().unwrap();

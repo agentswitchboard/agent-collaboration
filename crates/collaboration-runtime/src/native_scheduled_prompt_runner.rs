@@ -11,6 +11,7 @@ use codex_native_integration::{
     NativeConnectionError as Error, NativeOperation as Op, NativePayloadSchemas,
     NativeProtocolConnection as Connection,
 };
+use collaboration_protocol::SessionRef;
 use futures_util::{FutureExt, future::BoxFuture};
 use provider_session_machines::native_scheduled_prompt::{
     HeldBindingDisposition as Held, NativeEntryMode as Entry, NativeObservationEvent as Event,
@@ -25,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 use workspace_model::s4b_schedule_wire::{ScheduleRunOutcome as Outcome, StartFailureReason};
 
 use crate::{
-    NativeControlBackend, UnmaterializedThreadHolder,
+    CodexBackendDirectory, CodexBackendUse, UnmaterializedThreadHolder,
     native_thread_status::{
         NativeThreadStatus as Status, missing_not_loaded, resume_status, thread_status,
     },
@@ -58,7 +59,7 @@ async fn require_schedulable(
 }
 
 pub struct NativeScheduledPromptRunner {
-    backend: NativeControlBackend,
+    servers: Arc<dyn CodexBackendDirectory>,
     holder: Arc<UnmaterializedThreadHolder>,
     clock: Arc<dyn RuntimeClock>,
     active_threads: Mutex<BTreeSet<String>>,
@@ -114,12 +115,12 @@ impl ScheduledPromptTier for NativeScheduledPromptRunner {
 
 impl NativeScheduledPromptRunner {
     pub fn new(
-        backend: NativeControlBackend,
+        servers: impl Into<Arc<dyn CodexBackendDirectory>>,
         holder: Arc<UnmaterializedThreadHolder>,
         clock: Arc<dyn RuntimeClock>,
     ) -> Self {
         Self {
-            backend,
+            servers: servers.into(),
             holder,
             clock,
             active_threads: Mutex::default(),
@@ -139,11 +140,25 @@ impl NativeScheduledPromptRunner {
         PromptContent::text(instruction.to_owned()).map_err(|_| Refusal::SessionBlocked)?;
         require_schedulable(&self.holder, &thread, self.clock.as_ref(), deadline).await?;
         let _lease = ScheduledThreadLease::try_acquire(&self.active_threads, &thread)?;
-        let admission = self
-            .backend
-            .gate
-            .acquire()
-            .map_err(|_| Refusal::SessionBusy)?;
+        let target = SessionRef {
+            endpoint: self.servers.shared().endpoint.clone(),
+            session_id: thread
+                .clone()
+                .try_into()
+                .map_err(|_| Refusal::SessionGone)?,
+        };
+        // A server that has to start first takes its time. The limit before the turn starts
+        // begins again afterwards.
+        let backend = self
+            .servers
+            .for_session(&target, CodexBackendUse::Dispatch)
+            .await
+            .map_err(|refusal| {
+                tracing::warn!(%refusal, "a scheduled run found no Codex server");
+                Refusal::SessionBusy
+            })?;
+        let deadline = self.clock.monotonic_now().after(NATIVE_PRE_START_BUDGET);
+        let admission = backend.gate.acquire().map_err(|_| Refusal::SessionBusy)?;
         let schemas = admission.schemas().ok_or(Refusal::SessionBusy)?;
         if !schemas.supports_server_messages()
             || ![Op::ReadThread, Op::ResumeThread, Op::StartTurn]
@@ -539,6 +554,7 @@ fn native_failure_summary(kind: Failure) -> &'static str {
 #[cfg(test)]
 mod test_support {
     use super::*;
+    use crate::NativeControlBackend;
     use std::sync::atomic::{AtomicUsize, Ordering};
     pub(super) fn backend(
         codex_home: std::path::PathBuf,

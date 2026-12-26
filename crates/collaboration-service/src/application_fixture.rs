@@ -11,6 +11,7 @@ pub struct ApplicationFixture {
     pub(crate) directory: EndpointDirectory,
     clock: Option<std::sync::Arc<dyn router_clock::RuntimeClock>>,
     pub(crate) native_backend: Option<collaboration_runtime::NativeControlBackend>,
+    codex_servers: Option<std::sync::Arc<dyn collaboration_runtime::CodexBackendDirectory>>,
     pub(crate) provider_operations: Option<
         std::sync::Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
     >,
@@ -145,6 +146,17 @@ impl ApplicationFixture {
         Ok(self)
     }
 
+    /// Session control over several Codex servers. The loaded list stays on the shared one.
+    #[must_use]
+    pub fn with_codex_servers(
+        mut self,
+        servers: std::sync::Arc<dyn collaboration_runtime::CodexBackendDirectory>,
+    ) -> Self {
+        self.native_backend = Some(servers.shared().clone());
+        self.codex_servers = Some(servers);
+        self
+    }
+
     /// Registers a bounded inventory without inferring endpoint liveness.
     pub fn with_endpoints(self, endpoints: Vec<EndpointDescription>) -> Result<Self, String> {
         self.directory
@@ -171,6 +183,7 @@ impl ApplicationFixture {
             service_epoch: UuidIdentity::try_from(service_epoch.to_owned())
                 .map_err(|error| error.to_string())?,
             native_backend: None,
+            codex_servers: None,
             provider_operations: None,
             provider_session_hub: None,
             live_hub: None,
@@ -203,7 +216,9 @@ impl ApplicationFixture {
         let native_control = crate::collaboration_application::NativeSessionControl::new(
             self.router_identity(),
             self.directory.clone(),
-            self.native_backend.clone(),
+            self.codex_servers
+                .clone()
+                .or_else(|| self.native_backend.clone().map(Into::into)),
             // As in the Host, the Codex recorder also keeps create-time mode reports.
             self.codex_conversation_recorder.clone().map(|recorder| {
                 recorder as std::sync::Arc<dyn collaboration_runtime::CodexPermissionModes>

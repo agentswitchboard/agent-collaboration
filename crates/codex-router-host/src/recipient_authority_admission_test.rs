@@ -51,9 +51,8 @@ impl HostAdmission {
             }
         }
         let codex = Arc::new(CodexSessionInventory::new(
-            root.to_owned(),
+            collaboration_runtime::NativeControlBackend::shared_for_test(root, native_gate),
             Arc::new(UnmaterializedThreadHolder::new()),
-            native_gate,
         ));
         let provider_store = Arc::new(Mutex::new(
             ProviderOperationStore::open(&root.join("provider.sqlite"))

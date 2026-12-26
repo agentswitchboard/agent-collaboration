@@ -1,14 +1,14 @@
 //! Owner-private ACP ingress for Codex and provider Sessions.
-use crate::NativeGenerationGate;
 use crate::ProviderAcpSessionRoute;
 use crate::private_socket_listener::PrivateSocketListener;
+use crate::{CodexBackendDirectory, CodexBackendUse};
 use codex_acp_adapter::{
     AcpConnectionInputs, AcpSchemaCatalog, AcpSessionRoute, AcpStoredSessions,
     CodexAdmissionSource, lazy_codex_session_route, serve_acp_router_connection_until,
 };
 use collaboration_contracts::SessionCommandPort;
 use collaboration_contracts::SessionEventHub;
-use collaboration_protocol::UuidIdentity;
+use collaboration_protocol::{SessionRef, UuidIdentity};
 use message_board::SessionEndpointRef;
 use std::{io, path::Path, sync::Arc};
 use tokio::{sync::Semaphore, task::JoinSet};
@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 pub struct AcpChannelListener {
     socket: PrivateSocketListener,
     service_id: UuidIdentity,
-    generations: NativeGenerationGate,
+    servers: Arc<dyn CodexBackendDirectory>,
     stored_sessions: Arc<dyn AcpStoredSessions>,
     holder: Arc<crate::UnmaterializedThreadHolder>,
     recorder: Arc<dyn codex_acp_adapter::ConversationOperationRecorder>,
@@ -31,7 +31,7 @@ impl AcpChannelListener {
     pub fn bind(
         path: &Path,
         service_id: UuidIdentity,
-        generations: NativeGenerationGate,
+        servers: impl Into<Arc<dyn CodexBackendDirectory>>,
         stored_sessions: Arc<dyn AcpStoredSessions>,
         holder: Arc<crate::UnmaterializedThreadHolder>,
         recorder: Arc<dyn codex_acp_adapter::ConversationOperationRecorder>,
@@ -41,7 +41,7 @@ impl AcpChannelListener {
         Ok(Self {
             socket: PrivateSocketListener::bind(path)?,
             service_id,
-            generations,
+            servers: servers.into(),
             stored_sessions,
             holder,
             recorder,
@@ -91,7 +91,7 @@ impl AcpChannelListener {
                     let (stream, _) = match accepted { Ok(pair) => pair, Err(error) => break Err(error) };
                     let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() else { continue; };
                     let admission = GateCodexAdmissionSource {
-                        generations: self.generations.clone(),
+                        servers: Arc::clone(&self.servers),
                         stored_sessions: Arc::clone(&self.stored_sessions),
                         holder: Arc::clone(&self.holder),
                         recorder: Arc::clone(&self.recorder),
@@ -130,7 +130,7 @@ impl AcpChannelListener {
         connections_stop.cancel();
         while tasks.join_next().await.is_some() {}
         if result.is_err() {
-            self.generations.retire()?;
+            self.servers.shared().gate.retire()?;
         }
         #[cfg(test)]
         if let Some(probe) = codex_acp_adapter::test_support::binding_preservation::current() {
@@ -149,7 +149,7 @@ struct ProviderRouteBackend {
 }
 
 struct GateCodexAdmissionSource {
-    generations: NativeGenerationGate,
+    servers: Arc<dyn CodexBackendDirectory>,
     stored_sessions: Arc<dyn AcpStoredSessions>,
     holder: Arc<crate::UnmaterializedThreadHolder>,
     recorder: Arc<dyn codex_acp_adapter::ConversationOperationRecorder>,
@@ -161,22 +161,41 @@ impl CodexAdmissionSource for GateCodexAdmissionSource {
         self.holder.managed_access()
     }
 
-    fn acquire(&self) -> io::Result<AcpConnectionInputs> {
-        let admission = self.generations.acquire()?;
-        let schemas = admission
-            .schemas()
-            .filter(|schemas| schemas.supports_server_messages())
-            .ok_or_else(|| io::Error::other("Codex payload schemas unavailable"))?;
-        Ok(AcpConnectionInputs {
-            backend_path: admission.backend_path().to_owned(),
-            generation: admission.generation().clone(),
-            schemas,
-            stored_sessions: Arc::clone(&self.stored_sessions),
-            holder: Arc::clone(&self.holder)
-                as Arc<dyn codex_acp_adapter::UnmaterializedBindingStore>,
-            recorder: Arc::clone(&self.recorder),
-            retired: admission.retirement(),
-            scratch_scopes: Arc::clone(&self.scratch_scopes),
+    fn acquire<'a>(
+        &'a self,
+        session: Option<&'a str>,
+    ) -> futures_util::future::BoxFuture<'a, io::Result<AcpConnectionInputs>> {
+        Box::pin(async move {
+            let shared = self.servers.shared();
+            let backend = match session {
+                None => shared.clone(),
+                Some(session) => {
+                    let target = SessionRef {
+                        endpoint: shared.endpoint.clone(),
+                        session_id: session.to_owned().try_into().map_err(io::Error::other)?,
+                    };
+                    self.servers
+                        .for_session(&target, CodexBackendUse::Dispatch)
+                        .await
+                        .map_err(io::Error::other)?
+                }
+            };
+            let admission = backend.gate.acquire()?;
+            let schemas = admission
+                .schemas()
+                .filter(|schemas| schemas.supports_server_messages())
+                .ok_or_else(|| io::Error::other("Codex payload schemas unavailable"))?;
+            Ok(AcpConnectionInputs {
+                backend_path: admission.backend_path().to_owned(),
+                generation: admission.generation().clone(),
+                schemas,
+                stored_sessions: Arc::clone(&self.stored_sessions),
+                holder: Arc::clone(&self.holder)
+                    as Arc<dyn codex_acp_adapter::UnmaterializedBindingStore>,
+                recorder: Arc::clone(&self.recorder),
+                retired: admission.retirement(),
+                scratch_scopes: Arc::clone(&self.scratch_scopes),
+            })
         })
     }
 }
@@ -184,6 +203,7 @@ impl CodexAdmissionSource for GateCodexAdmissionSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::NativeGenerationGate;
     use codex_acp_adapter::{NativeStoredSessions, UnmaterializedBindingStore};
     use serde_json::json;
     use std::{os::unix::fs::DirBuilderExt, time::Duration};
@@ -216,7 +236,7 @@ mod tests {
                 .to_owned()
                 .try_into()
                 .unwrap(),
-            gate.clone(),
+            crate::NativeControlBackend::shared_for_test(&root, gate.clone()),
             Arc::new(NativeStoredSessions::new(root.clone(), "fixture".into())),
             holder,
             Arc::new(crate::UnavailableConversationOperationRecorder),

@@ -2339,6 +2339,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "workspace-ids",
+ "workspace-model",
  "zeroize",
 ]
 

@@ -2,10 +2,14 @@
 
 use codex_acp_adapter::CodexSessionPresence;
 use codex_native_integration::{NativeOperation, NativeProtocolConnection, StoredThreadCatalog};
-use collaboration_runtime::{NativeAdmission, NativeGenerationGate, UnmaterializedThreadHolder};
+use collaboration_protocol::SessionRef;
+use collaboration_runtime::{
+    CodexBackendDirectory, CodexBackendRefusal, CodexBackendUse, NativeAdmission,
+    UnmaterializedThreadHolder,
+};
 use serde::Deserialize;
 use serde_json::json;
-use std::{path::PathBuf, sync::Arc};
+use std::{path::Path, sync::Arc};
 use switchboard_message_custody::recipient_sessions::{
     InventoryRead, SessionId, SessionInventory, SessionInventoryAnswer,
 };
@@ -27,27 +31,24 @@ impl ThreadObservation {
     }
 }
 
-/// The list is process-wide for this Mac's one managed Codex backend (relay,
+/// Each list is process-wide for one Codex server of the Router (for the shared one: relay,
 /// direct same-process clients and Remote Control on that process). It excludes
 /// internal threads and private samples, and it cannot see a separate Codex
 /// process, which is not a session of this Router.
 pub struct CodexSessionInventory {
-    codex_home: PathBuf,
+    servers: Arc<dyn CodexBackendDirectory>,
     session_presence: CodexSessionPresence,
-    native_gate: NativeGenerationGate,
 }
 
 impl CodexSessionInventory {
     #[must_use]
     pub fn new(
-        codex_home: PathBuf,
+        servers: impl Into<Arc<dyn CodexBackendDirectory>>,
         unmaterialized_threads: Arc<UnmaterializedThreadHolder>,
-        native_gate: NativeGenerationGate,
     ) -> Self {
         Self {
-            codex_home,
+            servers: servers.into(),
             session_presence: unmaterialized_threads.session_presence(),
-            native_gate,
         }
     }
 
@@ -69,7 +70,23 @@ impl CodexSessionInventory {
             return stored;
         }
 
-        let Ok(admission) = self.native_gate.acquire() else {
+        let Ok(native_id) = session_id.as_str().to_owned().try_into() else {
+            return stored;
+        };
+        let target = SessionRef {
+            endpoint: self.servers.shared().endpoint.clone(),
+            session_id: native_id,
+        };
+        let server = self.servers.for_session(&target, CodexBackendUse::Observe);
+        let admission = match server.await {
+            Ok(server) => server.gate.acquire(),
+            // A stopped server has nothing loaded, so the catalogues are the whole answer.
+            Err(CodexBackendRefusal::NotRunning) => return stored,
+            Err(CodexBackendRefusal::Account(_) | CodexBackendRefusal::Unavailable) => {
+                return ThreadObservation::Incomplete;
+            }
+        };
+        let Ok(admission) = admission else {
             return ThreadObservation::Incomplete;
         };
         let retired = admission.retirement();
@@ -105,23 +122,38 @@ impl CodexSessionInventory {
         }
     }
 
+    /// Look in every Codex folder. One that cannot be read hides what the others lack.
     async fn lookup_stored(&self, session_id: &SessionId) -> ThreadObservation {
-        match tokio::fs::try_exists(self.codex_home.join("state_5.sqlite")).await {
-            Ok(false) => return ThreadObservation::Absent,
-            Ok(true) => {}
-            Err(_) => return ThreadObservation::Incomplete,
-        }
-        let Ok(catalog) = StoredThreadCatalog::open_for_recipient_lookup(&self.codex_home).await
-        else {
+        let Ok(catalogues) = self.servers.catalogues().await else {
             return ThreadObservation::Incomplete;
         };
-        let found = catalog.contains_active_thread(session_id.as_str()).await;
-        catalog.close().await;
-        match found {
-            Ok(true) => ThreadObservation::Found,
-            Ok(false) => ThreadObservation::Absent,
-            Err(_) => ThreadObservation::Incomplete,
+        let mut seen = ThreadObservation::Absent;
+        for catalogue in catalogues {
+            match lookup_catalogue(&catalogue.codex_home, session_id).await {
+                ThreadObservation::Found => return ThreadObservation::Found,
+                ThreadObservation::Incomplete => seen = ThreadObservation::Incomplete,
+                ThreadObservation::Absent => {}
+            }
         }
+        seen
+    }
+}
+
+async fn lookup_catalogue(codex_home: &Path, session_id: &SessionId) -> ThreadObservation {
+    match tokio::fs::try_exists(codex_home.join("state_5.sqlite")).await {
+        Ok(false) => return ThreadObservation::Absent,
+        Ok(true) => {}
+        Err(_) => return ThreadObservation::Incomplete,
+    }
+    let Ok(catalog) = StoredThreadCatalog::open_for_recipient_lookup(codex_home).await else {
+        return ThreadObservation::Incomplete;
+    };
+    let found = catalog.contains_active_thread(session_id.as_str()).await;
+    catalog.close().await;
+    match found {
+        Ok(true) => ThreadObservation::Found,
+        Ok(false) => ThreadObservation::Absent,
+        Err(_) => ThreadObservation::Incomplete,
     }
 }
 

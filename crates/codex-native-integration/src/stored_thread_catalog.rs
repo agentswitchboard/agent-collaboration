@@ -7,6 +7,7 @@ use sqlx::{
 use std::{path::Path, time::Duration};
 
 const ACTIVE_THREAD_SQL: &str = "SELECT 1 FROM threads WHERE id = ? AND archived = 0 LIMIT 1";
+const ANY_THREAD_SQL: &str = "SELECT 1 FROM threads WHERE id = ? LIMIT 1";
 
 pub struct StoredThreadCatalog {
     pool: SqlitePool,
@@ -39,7 +40,16 @@ impl StoredThreadCatalog {
     }
 
     pub async fn contains_active_thread(&self, session_id: &str) -> Result<bool, sqlx::Error> {
-        let found: Option<i64> = sqlx::query_scalar(ACTIVE_THREAD_SQL)
+        self.contains(ACTIVE_THREAD_SQL, session_id).await
+    }
+
+    /// Whether the thread is stored in this folder, archived or not.
+    pub async fn contains_thread(&self, session_id: &str) -> Result<bool, sqlx::Error> {
+        self.contains(ANY_THREAD_SQL, session_id).await
+    }
+
+    async fn contains(&self, query: &'static str, session_id: &str) -> Result<bool, sqlx::Error> {
+        let found: Option<i64> = sqlx::query_scalar(query)
             .bind(session_id)
             .fetch_optional(&self.pool)
             .await?;

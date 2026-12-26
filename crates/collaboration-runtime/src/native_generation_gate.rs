@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Default)]
 pub struct NativeGenerationGate {
     state: Arc<Mutex<GenerationState>>,
+    published_by_gate: bool,
 }
 #[derive(Default)]
 struct GenerationState {
@@ -20,8 +21,12 @@ pub struct NativeAdmission {
     generation: CodexGeneration,
     backend_path: PathBuf,
     retirement: CancellationToken,
+    published_by_gate: bool,
 }
 impl NativeAdmission {
+    pub(crate) fn is_published_by_gate(&self) -> bool {
+        self.published_by_gate
+    }
     #[must_use]
     pub fn schemas(&self) -> Option<Arc<codex_native_integration::NativePayloadSchemas>> {
         self.schemas.clone()
@@ -40,6 +45,15 @@ impl NativeAdmission {
     }
 }
 impl NativeGenerationGate {
+    /// The gate of a managed account's server. It opens only once that server is ready with
+    /// its schema, and no endpoint description names the server.
+    #[must_use]
+    pub fn for_account_server() -> Self {
+        Self {
+            state: Arc::default(),
+            published_by_gate: true,
+        }
+    }
     pub fn activate(
         &self,
         generation: CodexGeneration,
@@ -70,6 +84,7 @@ impl NativeGenerationGate {
             generation,
             backend_path,
             retirement: CancellationToken::new(),
+            published_by_gate: self.published_by_gate,
         });
         Ok(())
     }

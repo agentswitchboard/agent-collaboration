@@ -1,6 +1,6 @@
 //! Only a unique exact queue item can resolve an uncertain Codex submission.
 use crate::NativeAdmission;
-use crate::NativeControlBackend;
+use crate::{CodexBackendDirectory, CodexBackendUse};
 use agent_automation::{PreparationEffect, RouteEffectEvidence};
 use codex_native_integration::{NativeConnectionError, NativeOperation, NativeProtocolConnection};
 use collaboration_contracts::AttemptReconciliation;
@@ -12,7 +12,7 @@ use collaboration_protocol::{
 use serde_json::{Value, json};
 
 pub async fn reconcile(
-    backend: &NativeControlBackend,
+    servers: &dyn CodexBackendDirectory,
     context: AttemptReconciliationContext,
 ) -> AttemptReconciliation {
     let AttemptReconciliationContext {
@@ -42,9 +42,13 @@ pub async fn reconcile(
     if prepared_push_id.as_str() != correlation {
         return AttemptReconciliation::StillUnknown;
     }
-    if backend.endpoint != target.endpoint {
+    if servers.shared().endpoint != target.endpoint {
         return AttemptReconciliation::StillUnknown;
     }
+    let server = servers.for_session(&target, CodexBackendUse::Observe);
+    let Ok(backend) = server.await else {
+        return AttemptReconciliation::StillUnknown;
+    };
     let Ok(admission) = backend.gate.acquire() else {
         return AttemptReconciliation::StillUnknown;
     };

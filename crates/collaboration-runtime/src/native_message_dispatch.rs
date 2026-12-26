@@ -7,10 +7,10 @@ use codex_native_integration::{
     NativeConnectionError, NativeOperation, NativePayloadSchemas, NativeProtocolConnection,
 };
 use collaboration_protocol::{
-    AcceptedResumeEffect, ChannelDescription, CodexGeneration, EndpointDescription,
-    MessageDelivery, MessageInputKind, MessageRepresentation, MessageText,
-    NativeDeliveryFailureCause, NativeInputDisposition, NativeInputOperation, NativeSendAcceptance,
-    NativeSendReceipt, NonEmptyText, RenderedMessage, SessionRef, UuidIdentity,
+    AcceptedResumeEffect, CodexGeneration, EndpointDescription, MessageDelivery, MessageInputKind,
+    MessageRepresentation, MessageText, NativeDeliveryFailureCause, NativeInputDisposition,
+    NativeInputOperation, NativeSendAcceptance, NativeSendReceipt, NonEmptyText, RenderedMessage,
+    SessionRef, UuidIdentity,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -136,15 +136,15 @@ pub async fn dispatch_message(mut request: NativeMessageRequest<'_>) -> NativeMe
             effects.failure(NativeFailureKind::WrongService, "inspect"),
         );
     }
-    let Some(endpoint) = request
+    if !request
         .endpoints
         .iter()
-        .find(|e| e.endpoint == params.target.endpoint)
-    else {
+        .any(|e| e.endpoint == params.target.endpoint)
+    {
         return NativeMessageOutcome::Failed(
             effects.failure(NativeFailureKind::EndpointNotFound, "inspect"),
         );
-    };
+    }
     let backend = request.backend;
     if backend.endpoint != params.target.endpoint {
         return NativeMessageOutcome::Failed(effects.local_rejection(
@@ -176,8 +176,7 @@ pub async fn dispatch_message(mut request: NativeMessageRequest<'_>) -> NativeMe
             ),
         ));
     };
-    let advertised = endpoint.channels.iter().any(|c| matches!(c, ChannelDescription::NativeCodex { schema_digest: Some(d), generation: Some(g), .. } if g == admission.generation() && String::from(d.clone()) == schemas.schema_digest()));
-    if !advertised {
+    if !backend.is_published(request.endpoints, &admission) {
         return NativeMessageOutcome::Failed(effects.local_rejection(
             "nativeAdmission",
             "inspect",

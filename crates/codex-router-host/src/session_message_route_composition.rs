@@ -4,8 +4,8 @@ use crate::{ClaudeCodePeerDeliveryRoute, ExternalProviderSupervisor, ProviderAcp
 use claude_code_peer_messaging::{ClaudeCodePeerSocket, ClaudeCodeSessionRegistry};
 use collaboration_contracts::SessionDeliveryRoute;
 use collaboration_protocol::{EndpointId, EndpointRef};
+use collaboration_runtime::CodexBackendDirectory;
 use collaboration_runtime::EndpointDirectory;
-use collaboration_runtime::NativeControlBackend;
 use collaboration_runtime::SessionDeliveryRouter;
 use std::{collections::HashSet, io, path::PathBuf, sync::Arc};
 use switchboard_session_store::ProviderOperationStore;
@@ -22,7 +22,7 @@ pub(crate) struct SessionMessageRouteInputs {
     pub(crate) clock: Arc<dyn router_clock::RuntimeClock>,
     pub(crate) provider_endpoints: HashSet<EndpointRef>,
     pub(crate) directory: EndpointDirectory,
-    pub(crate) native_backend: NativeControlBackend,
+    pub(crate) codex_servers: Arc<dyn CodexBackendDirectory>,
     pub(crate) unmaterialized_threads: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
     pub(crate) provider_supervisor: Option<Arc<ExternalProviderSupervisor>>,
     pub(crate) provider_store: Option<Arc<Mutex<ProviderOperationStore>>>,
@@ -36,18 +36,18 @@ pub(crate) fn compose_session_message_routes(
         clock,
         provider_endpoints,
         directory,
-        native_backend,
+        codex_servers,
         unmaterialized_threads,
         provider_supervisor,
         provider_store,
         peer_registry_directory,
     } = inputs;
-    let service_id = native_backend.endpoint.service_id.clone();
-    let codex_endpoint = native_backend.endpoint.clone();
+    let service_id = codex_servers.shared().endpoint.service_id.clone();
+    let codex_endpoint = codex_servers.shared().endpoint.clone();
     let codex_route = Arc::new(collaboration_runtime::CodexAppServerDeliveryRoute::new(
         service_id.clone(),
         directory.clone(),
-        native_backend,
+        codex_servers,
         unmaterialized_threads,
     ));
     let claude_peer_socket = Arc::new(ClaudeCodePeerSocket::new(peer_registry_directory.clone()));

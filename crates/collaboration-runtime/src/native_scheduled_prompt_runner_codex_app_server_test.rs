@@ -2,7 +2,7 @@
 //! run inside the test future, so cancellation drops both listeners and every stream.
 use super::test_support::{BUSY, Reports, failed};
 use super::*;
-use crate::CompositeScheduledPromptRunner;
+use crate::{CompositeScheduledPromptRunner, NativeControlBackend};
 use codex_native_integration::NativeSchemaBundle;
 use futures_util::{SinkExt, StreamExt};
 use router_clock::ManualClock;

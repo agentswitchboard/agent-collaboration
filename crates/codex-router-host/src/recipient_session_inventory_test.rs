@@ -89,9 +89,11 @@ async fn codex_saved_session_counts_across_pages_with_primary_key_uniqueness() {
     assert!(matches!(duplicate, Err(sqlx::Error::Database(error)) if error.is_unique_violation()));
     connection.close().await.unwrap();
     let inventory = CodexSessionInventory::new(
-        root.path().to_owned(),
+        collaboration_runtime::NativeControlBackend::shared_for_test(
+            root.path(),
+            NativeGenerationGate::default(),
+        ),
         Arc::new(UnmaterializedThreadHolder::new()),
-        NativeGenerationGate::default(),
     );
 
     assert_eq!(
@@ -112,9 +114,11 @@ async fn codex_saved_session_counts_across_pages_with_primary_key_uniqueness() {
 async fn codex_catalog_cannot_assert_absence_on_missing_or_unreadable_state() {
     let root = tempfile::tempdir().unwrap();
     let inventory = CodexSessionInventory::new(
-        root.path().to_owned(),
+        collaboration_runtime::NativeControlBackend::shared_for_test(
+            root.path(),
+            NativeGenerationGate::default(),
+        ),
         Arc::new(UnmaterializedThreadHolder::new()),
-        NativeGenerationGate::default(),
     );
     let target = session_id(SAVED);
 
@@ -308,9 +312,11 @@ async fn managed_claude_takes_precedence_over_the_same_id_in_the_terminal() {
     seed_peer(root.path(), std::process::id(), target.as_str(), true);
     let directory = CombinedRecipientSessionDirectory::new(RecipientSessionSources {
         codex: Arc::new(CodexSessionInventory::new(
-            root.path().to_owned(),
+            collaboration_runtime::NativeControlBackend::shared_for_test(
+                root.path(),
+                NativeGenerationGate::default(),
+            ),
             Arc::new(UnmaterializedThreadHolder::new()),
-            NativeGenerationGate::default(),
         )),
         managed_providers: Arc::new(managed),
         claude_terminal: Arc::new(terminal_inventory(root.path())),
@@ -376,9 +382,11 @@ async fn damaged_endpoint_preserves_other_matches_and_prevents_authoritative_abs
     assert_eq!(inventory.lookup_session(&id).await, AtLeast(1));
     let directory = CombinedRecipientSessionDirectory::new(RecipientSessionSources {
         codex: Arc::new(CodexSessionInventory::new(
-            root.path().to_owned(),
+            collaboration_runtime::NativeControlBackend::shared_for_test(
+                root.path(),
+                NativeGenerationGate::default(),
+            ),
             Arc::new(UnmaterializedThreadHolder::new()),
-            NativeGenerationGate::default(),
         )),
         managed_providers: inventory,
         claude_terminal: Arc::new(terminal_inventory(root.path())),
@@ -430,9 +438,11 @@ async fn a_saved_close_beats_the_codex_catalog_after_restart_and_reopen_counts_o
     ));
     let directory = CombinedRecipientSessionDirectory::new(RecipientSessionSources {
         codex: Arc::new(CodexSessionInventory::new(
-            root.path().to_owned(),
+            collaboration_runtime::NativeControlBackend::shared_for_test(
+                root.path(),
+                NativeGenerationGate::default(),
+            ),
             Arc::new(UnmaterializedThreadHolder::new()),
-            NativeGenerationGate::default(),
         )),
         managed_providers: Arc::new(managed_inventory(Some(store.clone()))),
         claude_terminal: Arc::new(terminal_inventory(root.path())),

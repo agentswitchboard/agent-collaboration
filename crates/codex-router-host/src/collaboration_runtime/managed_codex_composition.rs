@@ -148,7 +148,7 @@ pub(super) fn codex_retirement(
 pub(super) struct CodexCreateAdapter {
     pub lifecycle: Arc<ManagedCodexSessionLifecycle<CodexBearers>>,
     pub holder: Arc<UnmaterializedThreadHolder>,
-    pub gate: NativeGenerationGate,
+    pub codex_servers: Arc<dyn collaboration_runtime::CodexBackendDirectory>,
     pub recorder: Arc<dyn codex_acp_adapter::ConversationOperationRecorder>,
     pub scopes: Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
     pub servers: Vec<McpHttpServer>,
@@ -166,7 +166,8 @@ impl CodexConversationCreatePort for CodexCreateAdapter {
                 params: create.session_new,
                 servers: self.servers.clone(),
                 bridge: self.bridge.clone(),
-                gate: self.gate.clone(),
+                // A managed account's own server comes with the account a create is given.
+                gate: self.codex_servers.shared().gate.clone(),
                 recorder: self.recorder.clone(),
                 scopes: self.scopes.clone(),
                 operation: create.request.operation_id.clone(),

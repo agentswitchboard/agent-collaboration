@@ -1,22 +1,28 @@
 //! Codex route admission scoped to active Codex Sessions, not the ACP socket.
-use crate::acp_connection_dispatch::route_codex_sessions;
+use crate::codex_connection_servers::{ConnectionServers, unavailable};
 use crate::{
-    AcpConnectionContext, AcpConnectionInputs, AcpFrontendClose, AcpOutputSender, AcpRouteFuture,
-    AcpRouterChannels, AcpSessionRoute, bounded_acp_output,
+    AcpConnectionContext, AcpConnectionInputs, AcpFrontendClose, AcpRouteFuture, AcpRouterChannels,
+    AcpSessionRoute, QueuedAcpFrame,
 };
 use collaboration_protocol::UuidIdentity;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, VecDeque},
+    future::Future,
     io,
+    pin::Pin,
     sync::Arc,
 };
-use tokio::{sync::mpsc, task::JoinHandle};
-use tokio_util::sync::CancellationToken;
+use tokio::task::JoinSet;
 
-/// The Host owns the generation gate and constructs one admitted Codex view.
+/// The Host knows which Codex server has a session and admits the connection to it.
 pub trait CodexAdmissionSource: Send + Sync {
-    fn acquire(&self) -> io::Result<AcpConnectionInputs>;
+    /// The server of this session, or the shared one for a call without a session. A server
+    /// that is stopped is started first, so this can take as long as that needs.
+    fn acquire<'a>(
+        &'a self,
+        session: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = io::Result<AcpConnectionInputs>> + Send + 'a>>;
     fn managed_access(&self) -> Option<&dyn CodexSessionAccess> {
         None
     }
@@ -80,43 +86,21 @@ impl AcpSessionRoute for LazyCodexSessionRoute {
     }
 }
 
-struct ActiveGeneration {
-    epoch: u64,
-    input: AcpOutputSender,
-    closed: CancellationToken,
-    retirement: CancellationToken,
-    task: JoinHandle<()>,
-    session_ids: BTreeSet<String>,
-    pending: BTreeMap<String, Value>,
-}
+/// How many frames of one session wait for its server. Held frames count against the byte
+/// budget of the whole connection, so one session must not use it up for the others.
+const HELD_FRAMES: usize = 64;
 
-enum GenerationEvent {
-    Frame { epoch: u64, frame: Value },
-    Retired { epoch: u64 },
-    Closed { epoch: u64 },
-}
+type Acquired = (
+    Option<String>,
+    QueuedAcpFrame,
+    io::Result<AcpConnectionInputs>,
+);
 
-fn unavailable(id: Value, reason: &str) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":reason}})
-}
-
-async fn retire_active_generation(
-    active: &mut Option<ActiveGeneration>,
-    retired_sessions: &mut BTreeSet<String>,
-    output: &AcpOutputSender,
-) -> io::Result<()> {
-    let Some(current) = active.take() else {
-        return Ok(());
-    };
-    current.closed.cancel();
-    current.task.abort();
-    retired_sessions.extend(current.session_ids);
-    for (_, id) in current.pending {
-        output
-            .send(unavailable(id, "Codex generation retired"))
-            .await?;
-    }
-    Ok(())
+/// What waits for a server that is being acquired: one session, or the calls without one.
+#[derive(Default)]
+struct Waiting {
+    /// Later frames of the same session, in the order they came.
+    held: Vec<QueuedAcpFrame>,
 }
 
 async fn serve_lazy_codex_sessions(
@@ -125,186 +109,164 @@ async fn serve_lazy_codex_sessions(
     service_id: UuidIdentity,
     frontend_close: AcpFrontendClose,
 ) -> io::Result<()> {
-    let (event_sender, mut event_receiver) = mpsc::channel::<GenerationEvent>(1024);
-    let mut active: Option<ActiveGeneration> = None;
-    let mut retired_sessions = BTreeSet::<String>::new();
-    let mut next_epoch = 0_u64;
+    let (mut servers, mut events) = ConnectionServers::new(
+        router.output.clone(),
+        router.closed.clone(),
+        service_id,
+        &frontend_close,
+    );
+    // A server may have to start first. Each acquisition runs beside the connection, so
+    // the other sessions go on, and only frames of the waiting session are held.
+    let mut acquiring = JoinSet::<Acquired>::new();
+    let mut waiting = BTreeMap::<Option<String>, Waiting>::new();
+    let mut released = VecDeque::<QueuedAcpFrame>::new();
     loop {
-        tokio::select! {
-            _ = router.closed.cancelled() => break,
-            event = event_receiver.recv() => {
-                let Some(event) = event else { break; };
-                match event {
-                    GenerationEvent::Frame { epoch, frame } => {
-                        let Some(current) = active.as_mut().filter(|current| current.epoch == epoch) else { continue; };
-                        if let Some(id) = frame.get("id") {
-                            let key = id.to_string();
-                            if current.pending.remove(&key).is_some()
-                                && let Some(session_id) = frame.pointer("/result/sessionId").and_then(Value::as_str) {
-                                retired_sessions.remove(session_id);
-                                current.session_ids.insert(session_id.to_owned());
-                            }
-                        }
-                        router.output.send(frame).await?;
-                    }
-                    GenerationEvent::Retired { epoch } | GenerationEvent::Closed { epoch } => {
-                        if active.as_ref().is_none_or(|current| current.epoch != epoch) { continue; }
-                        retire_active_generation(&mut active, &mut retired_sessions, &router.output).await?;
-                    }
-                }
-            }
-            frame = router.input.recv() => {
-                let Some(frame) = frame else { break; };
-                if active.as_ref().is_some_and(|current| current.retirement.is_cancelled()) {
-                    retire_active_generation(&mut active, &mut retired_sessions, &router.output).await?;
-                }
-                let method = frame.get("method").and_then(Value::as_str).unwrap_or("");
-                let id = frame.get("id").cloned();
-                let session_id = frame.pointer("/params/sessionId").and_then(Value::as_str);
-                if let Some(access) = admission.managed_access() {
-                    if method == "session/new" {
-                        if let Some(id) = id {
-                            let operation = frame.pointer("/params/_meta/codexRouter/operationId")
-                                .and_then(Value::as_str)
-                                .and_then(|raw| collaboration_protocol::OperationId::try_from(raw.to_owned()).ok());
-                            let reply = match operation {
-                                Some(operation) => {
-                                    let refusal = access.refuse_unproven(operation);
-                                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":refusal.message,"data":refusal}})
-                                }
-                                None => unavailable(id, "Create requires a UUIDv7 operation ID"),
-                            };
-                            router.output.send(reply).await?;
-                        }
-                        continue;
-                    }
-                    if matches!(method, "session/load" | "session/resume" | "session/prompt")
-                        && let Some(session)=session_id
-                        && let Err(kind)=access.require_open(session).await {
-                        if let Some(id)=id {
-                            use collaboration_protocol::ConversationOperationFailureKind as Kind;
-                            let message=match kind {
-                                Kind::SessionClosed=>"session closed — reopen explicitly before loading or prompting",
-                                Kind::SessionArchived=>"session archived",
-                                _=>"Codex session state unavailable",
-                            };
-                            router.output.send(json!({"jsonrpc":"2.0","id":id,"error":{
-                                "code":-32000,"message":message,"data":{"kind":kind,"stage":"admission","effect":"none","message":message}
-                            }})).await?;
-                        }
-                        continue;
-                    }
-                    if matches!(method, "session/load" | "session/resume") && let Some(session) = session_id
-                        && access.restore(session).await.is_err() {
-                        if let Some(id) = id {
-                            router.output.send(unavailable(id, "Codex session credentials unavailable")).await?;
-                        }
-                        continue;
-                    }
-                }
-                let admission_request = matches!(method, "session/new" | "session/load" | "session/resume" | "session/list");
-                if !admission_request && session_id.is_some_and(|id| retired_sessions.contains(id)) {
-                    if let Some(id) = id { router.output.send(unavailable(id, "Codex session generation retired")).await?; }
+        let frame = if let Some(frame) = released.pop_front() {
+            frame
+        } else {
+            tokio::select! {
+                _ = router.closed.cancelled() => break,
+                event = events.recv() => {
+                    let Some(event) = event else { break; };
+                    servers.receive(event).await?;
                     continue;
                 }
-                if active.is_none() && admission_request {
-                    match admission.acquire() {
-                        Err(error) => {
-                            if let Some(id) = id { router.output.send(unavailable(id, &format!("Codex backend unavailable: {error}"))).await?; }
-                            continue;
-                        }
+                acquired = acquiring.join_next(), if !acquiring.is_empty() => {
+                    let Some(Ok((session, frame, inputs))) = acquired else {
+                        return Err(io::Error::other("Codex server acquisition failed"));
+                    };
+                    match inputs {
                         Ok(inputs) => {
-                            next_epoch = next_epoch.saturating_add(1);
-                            let epoch = next_epoch;
-                            let retired = inputs.retired.clone();
-                            let closed = router.closed.child_token();
-                            let (input, input_receiver) = bounded_acp_output(closed.clone());
-                            let (output, mut output_receiver) = bounded_acp_output(closed.clone());
-                            let inner = AcpRouterChannels { input: input_receiver, output, closed: closed.clone() };
-                            let sender = event_sender.clone();
-                            let local_service = service_id.clone();
-                            let peer_disconnected = frontend_close.peer_disconnected.clone();
-                            let host_tasks = inputs.holder.host_tasks();
-                            #[cfg(feature = "test-support")]
-                            let disposal = crate::test_support::binding_preservation::ObserveGenerationDisposal(crate::test_support::binding_preservation::current());
-                            let generation_task = async move {
-                                #[cfg(feature = "test-support")]
-                                let _disposal = disposal;
-                                let run = route_codex_sessions(inner, inputs, Some(local_service));
-                                let forward = async {
-                                    while let Some(frame) = output_receiver.recv().await {
-                                        if sender.send(GenerationEvent::Frame { epoch, frame: (*frame).clone() }).await.is_err() { break; }
-                                    }
-                                };
-                                // A detached prompt may still own an output sender after handoff.
-                                let forward_until_peer_disconnected = async {
-                                    tokio::select! {
-                                        () = peer_disconnected.cancelled() => {},
-                                        () = forward => {},
-                                    }
-                                };
-                                let (_run_result, ()) = tokio::join!(run, forward_until_peer_disconnected);
-                                let _sent = sender.send(GenerationEvent::Closed { epoch }).await;
-                            };
-                            #[cfg(feature = "test-support")]
-                            let generation_task = crate::test_support::binding_preservation::scope(crate::test_support::binding_preservation::current(), generation_task);
-                            // Count the generation before EOF can detach its outer handle.
-                            let task = host_tasks.spawn(generation_task);
-                            let sender = event_sender.clone();
-                            let watcher_closed = router.closed.clone();
-                            let retirement = retired.clone();
-                            tokio::spawn(async move {
-                                tokio::select! {
-                                    () = retired.cancelled() => {
-                                        let _sent = sender.send(GenerationEvent::Retired { epoch }).await;
-                                    }
-                                    () = watcher_closed.cancelled() => {}
-                                }
-                            });
-                            active = Some(ActiveGeneration { epoch, input, closed, retirement, task, session_ids: BTreeSet::new(), pending: BTreeMap::new() });
+                            let server = servers.open(inputs, session.is_none());
+                            let load = session.as_deref();
+                            servers.send(server, (*frame).clone(), load).await?;
+                        }
+                        Err(error) => {
+                            let id = frame.get("id").cloned();
+                            let reason = format!("Codex backend unavailable: {error}");
+                            servers.refuse(id, &reason).await?;
                         }
                     }
-                }
-                let Some(current) = active.as_mut() else {
-                    if let Some(id) = id { router.output.send(unavailable(id, "Codex session unavailable")).await?; }
+                    if let Some(waited) = waiting.remove(&session) {
+                        released.extend(waited.held);
+                    }
                     continue;
-                };
-                if let Some(id) = id {
-                    current.pending.insert(id.to_string(), id);
                 }
-                current.input.send((*frame).clone()).await?;
+                frame = router.input.recv() => {
+                    let Some(frame) = frame else { break; };
+                    frame
+                }
             }
-        }
-    }
-    if let Some(current) = active {
-        current.closed.cancel();
-        #[cfg(feature = "test-support")]
-        let probe = crate::test_support::binding_preservation::current();
-        #[cfg(feature = "test-support")]
-        if let Some(probe) = &probe {
-            if probe.phase().holds_registry_handoff() {
-                tokio::select! {
-                    () = probe.reached.cancelled() => {},
-                    () = probe.generation_disposed.cancelled() => {},
-                    () = probe.abandoned.cancelled() => {},
-                }
+        };
+        servers.end_retired().await?;
+        let method = frame.get("method").and_then(Value::as_str).unwrap_or("");
+        let method = method.to_owned();
+        let id = frame.get("id").cloned();
+        let session = frame
+            .pointer("/params/sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let Some(waited) = waiting.get_mut(&session) {
+            // A cancel is always kept: it ends work and has no reply that could refuse it.
+            if waited.held.len() < HELD_FRAMES || id.is_none() {
+                waited.held.push(frame);
             } else {
-                tokio::select! {
-                    () = probe.generation_disposed.cancelled() => {},
-                    () = probe.abandoned.cancelled() => {},
-                }
+                servers
+                    .refuse(
+                        id,
+                        "Too many calls wait for this Codex session; send it again",
+                    )
+                    .await?;
             }
+            continue;
         }
-        if !frontend_close.peer_disconnected.is_cancelled()
-            || frontend_close.host_stop.is_cancelled()
-            || current.retirement.is_cancelled()
+        if let Some(refusal) = refused_by_access(admission.as_ref(), &frame).await {
+            if let Some(reply) = refusal {
+                router.output.send(reply).await?;
+            }
+            continue;
+        }
+        let loads = matches!(method.as_str(), "session/load" | "session/resume");
+        let admits = loads || matches!(method.as_str(), "session/new" | "session/list");
+        if !admits
+            && session
+                .as_deref()
+                .is_some_and(|id| servers.lost_session(id))
         {
-            current.task.abort();
+            servers
+                .refuse(id, "Codex session generation retired")
+                .await?;
+            continue;
         }
-        #[cfg(feature = "test-support")]
-        if let Some(probe) = probe {
-            probe.lazy_close_issued.cancel();
+        let known = match session.as_deref() {
+            Some(session) if loads => servers.of_session(session),
+            // A session this connection never opened: whichever server runs refuses it.
+            Some(session) => servers.of_session(session).or_else(|| servers.any()),
+            None => servers.shared(),
+        };
+        if let Some(server) = known {
+            servers.send(server, (*frame).clone(), None).await?;
+        } else if admits {
+            let wanted = session.filter(|_| loads);
+            waiting.insert(wanted.clone(), Waiting::default());
+            let admission = Arc::clone(&admission);
+            acquiring.spawn(async move {
+                let inputs = admission.acquire(wanted.as_deref()).await;
+                (wanted, frame, inputs)
+            });
+        } else {
+            servers.refuse(id, "Codex session unavailable").await?;
         }
     }
+    servers.close(&frontend_close).await;
     Ok(())
+}
+
+/// The refusal of a call that the session's own state or credentials do not allow. The inner
+/// `None` is a notification, which has no reply.
+async fn refused_by_access(
+    admission: &dyn CodexAdmissionSource,
+    frame: &Value,
+) -> Option<Option<Value>> {
+    let access = admission.managed_access()?;
+    let method = frame.get("method").and_then(Value::as_str).unwrap_or("");
+    let id = frame.get("id").cloned();
+    if method == "session/new" {
+        return Some(id.map(|id| {
+            let operation = frame
+                .pointer("/params/_meta/codexRouter/operationId")
+                .and_then(Value::as_str)
+                .and_then(|raw| {
+                    collaboration_protocol::OperationId::try_from(raw.to_owned()).ok()
+                });
+            match operation {
+                Some(operation) => {
+                    let refusal = access.refuse_unproven(operation);
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":refusal.message,"data":refusal}})
+                }
+                None => unavailable(id, "Create requires a UUIDv7 operation ID"),
+            }
+        }));
+    }
+    let session = frame.pointer("/params/sessionId").and_then(Value::as_str)?;
+    if matches!(method, "session/load" | "session/resume" | "session/prompt")
+        && let Err(kind) = access.require_open(session).await
+    {
+        use collaboration_protocol::ConversationOperationFailureKind as Kind;
+        let message = match kind {
+            Kind::SessionClosed => "session closed — reopen explicitly before loading or prompting",
+            Kind::SessionArchived => "session archived",
+            _ => "Codex session state unavailable",
+        };
+        return Some(id.map(|id| {
+            json!({"jsonrpc":"2.0","id":id,"error":{
+                "code":-32000,"message":message,"data":{"kind":kind,"stage":"admission","effect":"none","message":message}
+            }})
+        }));
+    }
+    if matches!(method, "session/load" | "session/resume") && access.restore(session).await.is_err()
+    {
+        return Some(id.map(|id| unavailable(id, "Codex session credentials unavailable")));
+    }
+    None
 }
