@@ -39,8 +39,8 @@ fn build(
     build_launch_spec(home, epoch, mode, AntigravityCredentialSource::OAuth).unwrap()
 }
 
-/// An independent model: a pin is usable only in the generation where attach or a valid
-/// restore last succeeded, and only while that generation is ready.
+/// An independent model: a pin is usable only in the generation where a load on the ready
+/// worker was last confirmed, and only while that generation is ready.
 #[derive(Default)]
 struct PinModel {
     generation: u64,
@@ -67,6 +67,18 @@ impl PinModel {
             );
         }
     }
+}
+
+/// Load the session on the ready worker, as the managed pool does.
+fn load(
+    owner: &mut AntigravityDoorLifecycleOwner,
+    session: &SessionRef,
+    id: AccountProfileId,
+    epoch: DoorEpoch,
+) {
+    owner.begin_load(session, id, epoch).unwrap();
+    assert!(owner.validate_prompt_dispatch(session, id, epoch).is_err());
+    owner.confirm_load(session, id, epoch).unwrap();
 }
 
 struct Sibling {
@@ -108,92 +120,60 @@ struct Restore<'a> {
     previous: DoorEpoch,
 }
 
-fn faulty_spec(
-    fault: u8,
-    r: &Restore<'_>,
-    sibling: &Sibling,
-    mode: LaunchMode,
-) -> (&'static str, AntigravityLaunchSpec) {
-    match fault {
-        0 => ("sibling home", build(&sibling.home, r.epoch, mode)),
-        1 => ("stale builder", build(r.home, r.previous, mode)),
-        2 => ("wrong mode", build(r.home, r.epoch, LaunchMode::Create)),
-        3 => {
-            let mut spec = build(r.home, r.epoch, mode);
-            spec.profile_home = sibling.home.home.clone();
-            ("moved home", spec)
-        }
-        4 => {
-            let mut spec = build(r.home, r.epoch, mode);
-            spec.arguments.clear();
-            ("dropped home", spec)
-        }
-        5 => {
-            let mut spec = build(r.home, r.epoch, mode);
-            spec.arguments[4] = "../sibling".to_owned();
-            ("unpinned token storage", spec)
-        }
-        _ => {
-            let mut spec = build(r.home, r.epoch, mode);
-            spec.arguments[2] = sibling.home.gemini_dir.to_string_lossy().into_owned();
-            ("redirected gemini directory", spec)
-        }
-    }
-}
-
-fn check_wrong_builder(
+/// Only the specification this very start was given confirms it.
+fn check_wrong_confirmation(
     case: &hegel::TestCase,
     r: &mut Restore<'_>,
     sibling: &Sibling,
     reach: &mut ReachTracker,
 ) {
-    let session = r.session.clone();
-    let mode = LaunchMode::RestorePinned {
-        session: session.clone(),
+    let mut spec = build(r.home, r.epoch, LaunchMode::Create);
+    let label = match case.draw(gs::integers::<u8>().max_value(5)) {
+        0 => {
+            spec.epoch = r.previous;
+            "stale confirmation"
+        }
+        1 => {
+            spec.mode = LaunchMode::RestorePinned {
+                session: r.session.clone(),
+            };
+            "wrong mode"
+        }
+        2 => {
+            spec.profile_home = sibling.home.home.clone();
+            "moved home"
+        }
+        3 => {
+            spec.arguments.clear();
+            "dropped home"
+        }
+        4 => {
+            spec.arguments[4] = "../sibling".to_owned();
+            "unpinned token storage"
+        }
+        _ => {
+            spec.arguments[2] = sibling.home.gemini_dir.to_string_lossy().into_owned();
+            "redirected gemini directory"
+        }
     };
-    let fault = case.draw(gs::integers::<u8>().max_value(6));
-    let (label, launch) = faulty_spec(fault, r, sibling, mode);
-    let id = r.home.profile_id;
-    let result = r
-        .owner
-        .restore_pinned_session(&session, id, r.epoch, |_| Ok(launch));
-    assert!(
-        matches!(result, Err(Error::PinnedSessionFenced { .. })),
-        "{label}"
-    );
-    assert!(
-        r.owner
-            .validate_prompt_dispatch(&session, id, r.epoch)
-            .is_err()
-    );
+    assert!(r.owner.confirm_startup(&spec).is_err(), "{label}");
     reach.mark(label);
 }
 
 fn check_wrong_profile(r: &mut Restore<'_>, sibling: &Sibling, reach: &mut ReachTracker) {
     let wrong = sibling.home.profile_id;
-    let mode = LaunchMode::RestorePinned {
-        session: r.session.clone(),
-    };
-    let restore = r
-        .owner
-        .restore_pinned_session(r.session, wrong, sibling.epoch, |mode| {
-            Ok(build(&sibling.home, sibling.epoch, mode))
-        });
+    let load = r.owner.begin_load(r.session, wrong, sibling.epoch);
     assert!(
-        matches!(restore, Err(Error::PinnedProfileMismatch { pinned, requested, .. })
+        matches!(load, Err(Error::PinnedProfileMismatch { pinned, requested, .. })
         if pinned == r.home.profile_id && requested == wrong)
     );
-    let bind = r
-        .owner
-        .prepare_session_door(&sibling.home, r.session, &mode);
-    assert!(matches!(bind, Err(Error::PinnedProfileMismatch { .. })));
     assert!(
         r.owner
             .validate_prompt_dispatch(r.session, wrong, sibling.epoch)
             .is_err()
     );
     sibling.assert_live(r.owner);
-    reach.mark("wrong profile restore refused");
+    reach.mark("wrong profile load refused");
 }
 
 struct History<'a> {
@@ -217,12 +197,10 @@ impl History<'_> {
         assert!(self.owner.on_door_crashed(id, previous).is_err());
         self.model.check(&self.owner, &self.session, id, true);
         if self.model.pinned_generation.is_none() {
-            self.owner
-                .attach_pinned_session(self.session.clone(), id, epoch)
-                .unwrap();
+            load(&mut self.owner, &self.session, id, epoch);
             self.model.pinned_generation = Some(self.model.generation);
             self.model.check(&self.owner, &self.session, id, true);
-            self.reach.mark("attach");
+            self.reach.mark("first load");
             return;
         }
         assert!(
@@ -230,7 +208,7 @@ impl History<'_> {
                 .validate_prompt_dispatch(&self.session, id, epoch)
                 .is_err()
         );
-        self.reach.mark("pre-restore prompt refused");
+        self.reach.mark("prompt before the load refused");
         let mut restore = Restore {
             owner: &mut self.owner,
             session: &self.session,
@@ -239,33 +217,19 @@ impl History<'_> {
             previous,
         };
         check_wrong_profile(&mut restore, &self.sibling, self.reach);
-        for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(4)) {
-            check_wrong_builder(case, &mut restore, &self.sibling, self.reach);
-        }
         if case.draw(gs::booleans()) {
-            let primary = self.primary.clone();
-            let spec = self
-                .owner
-                .restore_pinned_session(&self.session, id, epoch, |mode| {
-                    Ok(build(&primary, epoch, mode))
-                })
-                .unwrap();
-            assert_eq!(
-                spec.mode,
-                LaunchMode::RestorePinned {
-                    session: self.session.clone()
-                }
-            );
-            assert_eq!(
-                (spec.profile_home.clone(), spec.epoch),
-                (self.primary.home.clone(), epoch)
-            );
+            load(&mut self.owner, &self.session, id, epoch);
             self.model.pinned_generation = Some(self.model.generation);
             self.model.check(&self.owner, &self.session, id, true);
             self.owner
                 .validate_prompt_dispatch(&self.session, id, epoch)
                 .unwrap();
-            self.reach.mark("restore then dispatch");
+            self.reach.mark("load then dispatch");
+        } else if case.draw(gs::booleans()) {
+            self.owner.begin_load(&self.session, id, epoch).unwrap();
+            self.owner.fail_load(&self.session, id, epoch).unwrap();
+            self.model.check(&self.owner, &self.session, id, true);
+            self.reach.mark("load failed");
         } else {
             self.model.check(&self.owner, &self.session, id, true);
             self.reach.mark("defer");
@@ -349,11 +313,17 @@ impl History<'_> {
         assert_eq!(epoch.value(), self.model.generation);
         observe_state(&self.owner, id, self.reach, "starting");
         assert!(self.owner.begin_door_start(&self.primary).is_err());
-        assert!(
-            self.owner
-                .attach_pinned_session(self.session.clone(), id, epoch)
-                .is_err()
-        );
+        assert!(self.owner.begin_load(&self.session, id, epoch).is_err());
+        let mut start = Restore {
+            owner: &mut self.owner,
+            session: &self.session,
+            home: &self.primary,
+            epoch,
+            previous,
+        };
+        for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(4)) {
+            check_wrong_confirmation(case, &mut start, &self.sibling, self.reach);
+        }
         assert!(matches!(
             self.owner.confirm_door_ready(id, previous),
             Err(Error::StaleDoorEpoch { .. })
@@ -389,13 +359,12 @@ fn history(case: &hegel::TestCase, reach: &mut ReachTracker) {
         home: sibling_home,
         epoch: sibling_epoch,
     };
-    owner
-        .attach_pinned_session(
-            sibling.session.clone(),
-            sibling.home.profile_id,
-            sibling.epoch,
-        )
-        .unwrap();
+    load(
+        &mut owner,
+        &sibling.session,
+        sibling.home.profile_id,
+        sibling.epoch,
+    );
     let mut run = History {
         session: session(&primary, "primary"),
         owner,
@@ -423,18 +392,18 @@ fn antigravity_door_histories_restore_only_the_pinned_profile_on_the_current_epo
         "unhealthy",
         "stopping",
         "moved home refused",
-        "attach",
-        "pre-restore prompt refused",
-        "wrong profile restore refused",
-        "sibling home",
-        "stale builder",
+        "first load",
+        "prompt before the load refused",
+        "wrong profile load refused",
+        "stale confirmation",
         "wrong mode",
         "moved home",
         "dropped home",
         "unpinned token storage",
         "redirected gemini directory",
-        "restore then dispatch",
+        "load then dispatch",
         "defer",
+        "load failed",
         "liveness cleared",
         "stale epoch prompt refused",
         "sibling unaffected",

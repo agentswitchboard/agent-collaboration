@@ -84,25 +84,9 @@ impl Drop for Door {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LaunchPurpose {
-    Create,
-    Restore,
-}
-
-impl From<&LaunchMode> for LaunchPurpose {
-    fn from(mode: &LaunchMode) -> Self {
-        match mode {
-            LaunchMode::Create => Self::Create,
-            LaunchMode::RestorePinned { .. } => Self::Restore,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionPin {
-    /// Prepared on a door epoch whose worker has not confirmed yet. Never dispatches.
-    Starting {
-        purpose: LaunchPurpose,
+    /// Placed on a ready worker that has not loaded it yet. Never dispatches.
+    Loading {
         profile_id: AccountProfileId,
         epoch: DoorEpoch,
     },
@@ -117,7 +101,7 @@ enum SessionPin {
 impl SessionPin {
     fn profile_id(self) -> AccountProfileId {
         match self {
-            Self::Starting { profile_id, .. }
+            Self::Loading { profile_id, .. }
             | Self::Live { profile_id, .. }
             | Self::NeedsRestorePinned { profile_id } => profile_id,
         }
@@ -155,7 +139,7 @@ impl SessionLoadFences for AntigravityLifecycleFences {
     fn fail_load(&self, session: &SessionRef, profile_id: AccountProfileId, epoch: DoorEpoch) {
         if let Ok(mut owner) = self.0.lock() {
             // A worker that exited meanwhile already fenced the session.
-            let _ = owner.fail_session(session, profile_id, epoch);
+            let _ = owner.fail_load(session, profile_id, epoch);
         }
     }
     fn close_session(&self, session: &SessionRef) {
@@ -322,7 +306,7 @@ impl AntigravityDoorLifecycleOwner {
     fn fence_sessions(&mut self, profile_id: AccountProfileId, epoch: DoorEpoch) {
         for pin in self.sessions.values_mut() {
             if *pin == (SessionPin::Live { profile_id, epoch })
-                || matches!(*pin,SessionPin::Starting{profile_id:id, epoch:current,..} if id==profile_id && current==epoch)
+                || matches!(*pin,SessionPin::Loading{profile_id:id, epoch:current,..} if id==profile_id && current==epoch)
             {
                 *pin = SessionPin::NeedsRestorePinned { profile_id };
             }
@@ -390,150 +374,6 @@ impl AntigravityDoorLifecycleOwner {
         }
     }
 
-    /// A create enters only an unknown session; a restore enters only its own
-    /// session, unknown after a cold Host start or fenced after a crash. Neither
-    /// replaces a starting or live pin.
-    pub(crate) fn check_session_entry(
-        &self,
-        session: &SessionRef,
-        profile_id: AccountProfileId,
-        mode: &LaunchMode,
-    ) -> Result<(), Error> {
-        self.check_pin_owner(session, profile_id)?;
-        let allowed = match (mode, self.sessions.get(session)) {
-            (LaunchMode::Create, None) => true,
-            (
-                LaunchMode::RestorePinned { session: expected },
-                None | Some(SessionPin::NeedsRestorePinned { .. }),
-            ) => expected == session,
-            (
-                LaunchMode::Create,
-                Some(
-                    SessionPin::Starting { .. }
-                    | SessionPin::Live { .. }
-                    | SessionPin::NeedsRestorePinned { .. },
-                ),
-            )
-            | (
-                LaunchMode::RestorePinned { .. },
-                Some(SessionPin::Starting { .. } | SessionPin::Live { .. }),
-            ) => false,
-        };
-        if allowed {
-            Ok(())
-        } else {
-            Err(fenced(session, profile_id))
-        }
-    }
-
-    /// Phase one of a session launch: place the session on its profile's door
-    /// without declaring any worker ready. A starting or ready door for the same
-    /// home is joined; a stopped or recovered door starts a new epoch. The session
-    /// cannot dispatch until `confirm_session` succeeds for this epoch.
-    pub fn prepare_session_door(
-        &mut self,
-        home: &AntigravityProfileHome,
-        session: &SessionRef,
-        mode: &LaunchMode,
-    ) -> Result<DoorEpoch, Error> {
-        let profile_id = home.profile_id;
-        self.check_session_entry(session, profile_id, mode)?;
-        let epoch = match self.doors.get(&profile_id) {
-            Some(door) if &door.home != home => {
-                return Err(Error::InvalidProfileDirectory {
-                    reason: "profile home changed on restart",
-                });
-            }
-            Some(Door {
-                state: RuntimeState::Starting { epoch } | RuntimeState::Ready { epoch },
-                ..
-            }) => *epoch,
-            Some(Door {
-                state:
-                    RuntimeState::Stopped { .. }
-                    | RuntimeState::Unhealthy { .. }
-                    | RuntimeState::Stopping { .. },
-                ..
-            })
-            | None => self.begin_door_start(home)?,
-        };
-        self.sessions.insert(
-            session.clone(),
-            SessionPin::Starting {
-                profile_id,
-                epoch,
-                purpose: mode.into(),
-            },
-        );
-        Ok(epoch)
-    }
-
-    /// Phase two: the worker for this epoch initialized and the session exists in
-    /// it. Only now does the door become ready and the session dispatchable.
-    pub fn confirm_session(
-        &mut self,
-        session: &SessionRef,
-        spec: &AntigravityLaunchSpec,
-    ) -> Result<AntigravityEpochLivenessHandle, Error> {
-        let (profile_id, epoch) = (spec.profile_id, spec.epoch);
-        if self.sessions.get(session)
-            != Some(&SessionPin::Starting {
-                profile_id,
-                epoch,
-                purpose: (&spec.mode).into(),
-            })
-        {
-            return Err(fenced(session, profile_id));
-        }
-        let mode_matches = match &spec.mode {
-            LaunchMode::Create => true,
-            LaunchMode::RestorePinned { session: expected } => expected == session,
-        };
-        let door = self.door_mut(profile_id)?;
-        if !mode_matches || !spec.matches_home(&door.home) {
-            return Err(fenced(session, profile_id));
-        }
-        let handle = if door.state.is_epoch_alive(epoch) {
-            AntigravityEpochLivenessHandle {
-                expected: epoch,
-                ready: door.ready.clone(),
-            }
-        } else {
-            self.confirm_door_ready(profile_id, epoch)?
-        };
-        self.sessions
-            .insert(session.clone(), SessionPin::Live { profile_id, epoch });
-        Ok(handle)
-    }
-
-    /// The worker, or this session inside it, failed to start. A still-starting
-    /// epoch becomes unhealthy with backoff and fences every session waiting on it;
-    /// a door another session already confirmed stays up. Either way this session
-    /// can only come back by restoring onto its pinned profile.
-    pub fn fail_session(
-        &mut self,
-        session: &SessionRef,
-        profile_id: AccountProfileId,
-        epoch: DoorEpoch,
-    ) -> Result<(), Error> {
-        if !matches!(self.sessions.get(session), Some(SessionPin::Starting { profile_id:id, epoch:current,.. }) if *id==profile_id && *current==epoch)
-        {
-            return Err(fenced(session, profile_id));
-        }
-        let starting = matches!(
-            self.door_mut(profile_id)?.state,
-            RuntimeState::Starting { epoch: current } if current == epoch
-        );
-        if starting {
-            self.fail_door_start(profile_id, epoch)?;
-        }
-        self.sessions.insert(
-            session.clone(),
-            SessionPin::NeedsRestorePinned { profile_id },
-        );
-        Ok(())
-    }
-
     /// Place a session about to be loaded on its pinned profile's ready worker: one
     /// unknown after a cold Host start, or fenced by a crash. It cannot dispatch
     /// until `confirm_load`.
@@ -543,11 +383,17 @@ impl AntigravityDoorLifecycleOwner {
         profile_id: AccountProfileId,
         epoch: DoorEpoch,
     ) -> Result<(), Error> {
-        let home = self.ready_home(profile_id, epoch)?.clone();
-        let mode = LaunchMode::RestorePinned {
-            session: session.clone(),
-        };
-        self.prepare_session_door(&home, session, &mode).map(|_| ())
+        self.ready_home(profile_id, epoch)?;
+        self.check_pin_owner(session, profile_id)?;
+        match self.sessions.get(session) {
+            None | Some(SessionPin::NeedsRestorePinned { .. }) => {}
+            Some(SessionPin::Loading { .. } | SessionPin::Live { .. }) => {
+                return Err(fenced(session, profile_id));
+            }
+        }
+        self.sessions
+            .insert(session.clone(), SessionPin::Loading { profile_id, epoch });
+        Ok(())
     }
 
     /// The worker loaded the session: it dispatches on this epoch from now on.
@@ -558,16 +404,28 @@ impl AntigravityDoorLifecycleOwner {
         epoch: DoorEpoch,
     ) -> Result<(), Error> {
         self.ready_home(profile_id, epoch)?;
-        let loading = SessionPin::Starting {
-            profile_id,
-            epoch,
-            purpose: LaunchPurpose::Restore,
-        };
-        if self.sessions.get(session) != Some(&loading) {
+        if self.sessions.get(session) != Some(&SessionPin::Loading { profile_id, epoch }) {
             return Err(fenced(session, profile_id));
         }
         self.sessions
             .insert(session.clone(), SessionPin::Live { profile_id, epoch });
+        Ok(())
+    }
+
+    /// The worker did not load the session. It can be loaded again, on its own account.
+    pub fn fail_load(
+        &mut self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), Error> {
+        if self.sessions.get(session) != Some(&SessionPin::Loading { profile_id, epoch }) {
+            return Err(fenced(session, profile_id));
+        }
+        self.sessions.insert(
+            session.clone(),
+            SessionPin::NeedsRestorePinned { profile_id },
+        );
         Ok(())
     }
 
@@ -580,25 +438,9 @@ impl AntigravityDoorLifecycleOwner {
     pub fn active_sessions(&self) -> Vec<SessionRef> {
         self.sessions
             .iter()
-            .filter(|(_, pin)| matches!(pin, SessionPin::Live { .. } | SessionPin::Starting { .. }))
+            .filter(|(_, pin)| matches!(pin, SessionPin::Live { .. } | SessionPin::Loading { .. }))
             .map(|(session, _)| session.clone())
             .collect()
-    }
-
-    pub fn attach_pinned_session(
-        &mut self,
-        session: SessionRef,
-        profile_id: AccountProfileId,
-        epoch: DoorEpoch,
-    ) -> Result<(), Error> {
-        self.ready_home(profile_id, epoch)?;
-        self.check_pin_owner(&session, profile_id)?;
-        if self.sessions.contains_key(&session) {
-            return Err(fenced(&session, profile_id));
-        }
-        self.sessions
-            .insert(session, SessionPin::Live { profile_id, epoch });
-        Ok(())
     }
 
     pub fn validate_prompt_dispatch(
@@ -625,31 +467,6 @@ impl AntigravityDoorLifecycleOwner {
             .state
             .current_epoch();
         self.validate_prompt_dispatch(session, profile_id, epoch)
-    }
-
-    /// Relaunch a fenced session on its own pinned profile and the door's current epoch.
-    pub fn restore_pinned_session(
-        &mut self,
-        session: &SessionRef,
-        profile_id: AccountProfileId,
-        epoch: DoorEpoch,
-        build: impl FnOnce(LaunchMode) -> Result<AntigravityLaunchSpec, Error>,
-    ) -> Result<AntigravityLaunchSpec, Error> {
-        self.check_pin_owner(session, profile_id)?;
-        let home = self.ready_home(profile_id, epoch)?.clone();
-        if self.sessions.get(session) != Some(&SessionPin::NeedsRestorePinned { profile_id }) {
-            return Err(fenced(session, profile_id));
-        }
-        let mode = LaunchMode::RestorePinned {
-            session: session.clone(),
-        };
-        let spec = build(mode.clone())?;
-        if spec.epoch != epoch || spec.mode != mode || !spec.matches_home(&home) {
-            return Err(fenced(session, profile_id));
-        }
-        self.sessions
-            .insert(session.clone(), SessionPin::Live { profile_id, epoch });
-        Ok(spec)
     }
 }
 

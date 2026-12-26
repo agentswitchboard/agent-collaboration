@@ -188,9 +188,7 @@ impl Matrix {
             let mut expected_epoch = first_epoch();
             for mode in self.modes() {
                 let refreshed = expect_instruction_refresh(&default, &home.config_dir, "CLAUDE.md");
-                let epoch = owner
-                    .prepare_session_door(&home, &self.session, &mode)
-                    .unwrap();
+                let epoch = owner.start_door(&home).unwrap();
                 assert_eq!(epoch, expected_epoch);
                 let spec = self.owner_launch(&adapter, &profile, epoch, &mode).await;
                 refreshed();
@@ -220,7 +218,9 @@ impl Matrix {
                         .validate_prompt_dispatch(&self.session, id, epoch)
                         .is_err()
                 );
-                let handle = owner.confirm_door_ready(&self.session, &spec).unwrap();
+                let handle = owner.mark_ready(id, epoch).unwrap();
+                owner.begin_load(&self.session, id, epoch).unwrap();
+                owner.confirm_load(&self.session, id, epoch).unwrap();
                 owner
                     .validate_prompt_dispatch(&self.session, id, epoch)
                     .unwrap();
@@ -278,9 +278,7 @@ impl Matrix {
             let mut expected_epoch = first_epoch();
             for mode in self.modes() {
                 let refreshed = expect_instruction_refresh(&default, &home.gemini_dir, "GEMINI.md");
-                let epoch = owner
-                    .prepare_session_door(&home, &self.session, &mode)
-                    .unwrap();
+                let epoch = owner.begin_door_start(&home).unwrap();
                 assert_eq!(epoch, expected_epoch);
                 let spec = self.owner_launch(&adapter, &profile, epoch, &mode).await;
                 refreshed();
@@ -309,7 +307,9 @@ impl Matrix {
                         .validate_prompt_dispatch(&self.session, id, epoch)
                         .is_err()
                 );
-                let handle = owner.confirm_session(&self.session, &spec).unwrap();
+                let handle = owner.confirm_door_ready(id, epoch).unwrap();
+                owner.begin_load(&self.session, id, epoch).unwrap();
+                owner.confirm_load(&self.session, id, epoch).unwrap();
                 owner
                     .validate_prompt_dispatch(&self.session, id, epoch)
                     .unwrap();

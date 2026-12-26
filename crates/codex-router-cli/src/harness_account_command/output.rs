@@ -123,7 +123,7 @@ impl Output {
                 )?,
                 Self::Sealed(p) => writeln!(
                     out,
-                    "Sealed {:?} credential for profile {}",
+                    "Sealed {:?} credential for profile {}. It is used from the account's next start: a program that already runs keeps the old one.",
                     p.harness,
                     String::from(p.profile_id)
                 )?,

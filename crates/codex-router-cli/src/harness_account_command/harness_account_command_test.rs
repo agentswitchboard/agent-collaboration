@@ -449,3 +449,35 @@ fn only_the_selected_harness_exposes_its_credential_actions() {
         }
     }
 }
+
+/// The command cannot see a program that the Router runs, so it says when the key counts.
+#[test]
+fn a_sealed_credential_says_that_the_next_start_uses_it() {
+    for harness in [Harness::Claude, Harness::Antigravity] {
+        let mut answer = Vec::new();
+        let profile = AccountProfile {
+            profile_id: AccountProfileId::new_v7(1, [1; 10]),
+            harness,
+            label: "personal".to_owned().try_into().unwrap(),
+            owner_person_id: String::from(AccountProfileId::new_v7(1, [2; 10]))
+                .parse()
+                .unwrap(),
+            auth_method: HarnessAuthMethod::ApiKey,
+            local_principal_digest: None,
+            admin_status: ProfileAdminStatus::Enabled,
+            credit_usage_policy: CreditUsagePolicy::Disallow,
+            weekly_quota_floor_bps: None,
+            principal_slot_id: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+        super::output::Output::Sealed(profile)
+            .write(&mut answer, false)
+            .unwrap();
+        let answer = String::from_utf8(answer).unwrap();
+        assert!(
+            answer.contains("used from the account's next start"),
+            "{answer}"
+        );
+    }
+}

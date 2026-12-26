@@ -10,20 +10,17 @@ use super::{ConnectionShutdown, ExternalProviderBinding, ManagedDoorSaves, Runti
 use collaboration_protocol::{ProviderBindingIdentity, SessionRef};
 use futures_util::future::BoxFuture;
 use older_sessions::{OlderSessions, OlderSessionsBoot};
-use std::{
-    pin::Pin,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfileId, DoorEpoch, SessionLoadFences,
 };
 use switchboard_account_controller::{
     CreateTicket, ManagedAccounts, ManagedWorkerPool, PendingSessionReservation as Pending,
-    ReservationGuard, SpawnFuture, StartAttemptError, StartedWorker, WorkerDoor, WorkerPoolError,
-    WorkerSpawner, WorkerStopper,
+    ReservationGuard, SpawnFuture, StartAttemptError, StartedWorker, WorkerDoor, WorkerGone,
+    WorkerPoolError, WorkerSpawner, WorkerStopper,
 };
 use switchboard_harness_controller::external_provider_supervisor::account_doors::{
     DoorBuilder, EndpointAttachments, apply_attachments_to_door,
@@ -196,8 +193,13 @@ impl crate::managed_login_change::ChangeLogin for ManagedEndpointTopology {
 }
 
 impl WorkerStopper<ManagedDoor> for ManagedEndpointTopology {
-    fn stop(&self, door: ManagedDoor) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        Box::pin(self.stop_door(door))
+    /// In a task of the endpoint, which waits for it when it stops itself.
+    fn stop(&self, ManagedDoor(door, _): ManagedDoor, gone: WorkerGone) {
+        let (saves, join_failed) = (self.saves.clone(), self.join_failed.clone());
+        self.exits.spawn(async move {
+            saves.retire(door, &join_failed).await;
+            gone.report();
+        });
     }
 }
 

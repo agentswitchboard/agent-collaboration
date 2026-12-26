@@ -1,6 +1,6 @@
-//! Two-phase session doors against an independent model: a prepared session never
-//! dispatches before its worker confirms, a failed start fences every session that
-//! waited on it, and only a restore brings a fenced session back.
+//! Sessions of one account against an independent ledger: a session dispatches only once
+//! its load on the ready worker is confirmed, everything on a worker is fenced when that
+//! worker ends, and only a new load on the same account brings a session back.
 use super::*;
 use crate::{ClaudeLaunchAuth, launch_spec::build_launch_spec, test_fixtures::manual_clock};
 use hegel::generators as gs;
@@ -16,263 +16,199 @@ fn epoch_at(value: u64) -> DoorEpoch {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ModelDoor {
+enum Worker {
     Stopped,
-    Starting(u64),
-    Ready(u64),
-    Unhealthy { epoch: u64, until_ms: i64 },
+    Starting,
+    Ready,
+    CoolingUntil(i64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ModelPin {
-    Starting(u64),
-    Live(u64),
-    NeedsRestore,
-}
-
-struct Model {
-    door: ModelDoor,
-    last_epoch: u64,
-    pins: [Option<ModelPin>; SESSIONS],
-}
-
-impl Model {
-    fn fence(&mut self, epoch: u64) {
-        for pin in self.pins.iter_mut().flatten() {
-            if *pin == ModelPin::Starting(epoch) || *pin == ModelPin::Live(epoch) {
-                *pin = ModelPin::NeedsRestore;
-            }
-        }
-    }
-
-    fn may_dispatch(&self, index: usize) -> Option<u64> {
-        match (self.pins[index], self.door) {
-            (Some(ModelPin::Live(pinned)), ModelDoor::Ready(ready)) if pinned == ready => {
-                Some(ready)
-            }
-            (
-                Some(ModelPin::Starting(_) | ModelPin::Live(_) | ModelPin::NeedsRestore) | None,
-                ModelDoor::Stopped
-                | ModelDoor::Starting(_)
-                | ModelDoor::Ready(_)
-                | ModelDoor::Unhealthy { .. },
-            ) => None,
-        }
-    }
+enum Pin {
+    Loading,
+    Live,
+    Fenced,
 }
 
 struct Run {
     owner: ClaudeDoorLifecycleOwner,
     clock: Arc<router_clock::ManualClock>,
     home: ClaudeProfileHome,
-    sessions: Vec<SessionRef>,
-    modes: [LaunchMode; SESSIONS],
-    model: Model,
+    sessions: [SessionRef; SESSIONS],
+    worker: Worker,
+    epoch: u64,
+    pins: [Option<Pin>; SESSIONS],
 }
 
 impl Run {
     fn now_ms(&self) -> i64 {
-        self.clock.utc_now().timestamp_millis()
+        router_clock::RuntimeClock::utc_now(self.clock.as_ref()).timestamp_millis()
     }
 
-    fn spec(&self, epoch: u64, mode: LaunchMode) -> ClaudeLaunchSpec {
-        build_launch_spec(&self.home, epoch_at(epoch), mode, ClaudeLaunchAuth::OAuth).unwrap()
-    }
-
-    /// Every session's dispatch answer, and the door's, match the model.
+    /// Every dispatch answer, the door and the list of active sessions match the ledger.
     fn check(&self) {
         let id = self.home.profile_id;
-        for (index, session) in self.sessions.iter().enumerate() {
-            for epoch in 1..=self.model.last_epoch.max(1) {
-                let allowed = self.model.may_dispatch(index) == Some(epoch);
-                assert_eq!(
-                    self.owner
-                        .validate_prompt_dispatch(session, id, epoch_at(epoch))
-                        .is_ok(),
-                    allowed,
-                    "session {index} epoch {epoch} model {:?}",
-                    self.model.pins
-                );
+        let mut active = Vec::new();
+        for (session, pin) in self.sessions.iter().zip(self.pins) {
+            let live = pin == Some(Pin::Live);
+            assert_eq!(self.owner.validate_warm_dispatch(session, id).is_ok(), live);
+            for epoch in 0..=self.epoch {
+                let answer = self
+                    .owner
+                    .validate_prompt_dispatch(session, id, epoch_at(epoch));
+                assert_eq!(answer.is_ok(), live && epoch == self.epoch, "{pin:?}");
+            }
+            if matches!(pin, Some(Pin::Loading | Pin::Live)) {
+                active.push(session.clone());
             }
         }
-        let state = self
-            .owner
-            .door_state(id)
-            .unwrap_or_else(RuntimeState::initial);
-        let expected = match self.model.door {
-            ModelDoor::Stopped => RuntimeState::initial(),
-            ModelDoor::Starting(epoch) => RuntimeState::Starting {
-                epoch: epoch_at(epoch),
-            },
-            ModelDoor::Ready(epoch) => RuntimeState::Ready {
-                epoch: epoch_at(epoch),
-            },
-            ModelDoor::Unhealthy { epoch, until_ms } => RuntimeState::Unhealthy {
-                last_epoch: epoch_at(epoch),
-                backoff_until_ms: until_ms,
+        active.sort();
+        assert_eq!(self.owner.active_sessions(), active);
+        let epoch = epoch_at(self.epoch);
+        let expected = match self.worker {
+            Worker::Stopped => RuntimeState::Stopped { last_epoch: epoch },
+            Worker::Starting => RuntimeState::Starting { epoch },
+            Worker::Ready => RuntimeState::Ready { epoch },
+            Worker::CoolingUntil(backoff_until_ms) => RuntimeState::Unhealthy {
+                last_epoch: epoch,
+                backoff_until_ms,
             },
         };
-        assert_eq!(state, expected);
+        let state = self.owner.door_state(id);
+        assert_eq!(state.unwrap_or_else(RuntimeState::initial), expected);
     }
 
-    fn prepare(&mut self, index: usize, restore: bool, reach: &mut ReachTracker) {
-        let session = self.sessions[index].clone();
-        let mode = if restore {
-            LaunchMode::RestorePinned {
-                session: session.clone(),
+    fn start(&mut self, reach: &mut ReachTracker) {
+        let started = self.owner.start_door(&self.home);
+        let label = match self.worker {
+            Worker::Starting | Worker::Ready => {
+                assert!(started.is_err());
+                "a second start refused"
             }
+            Worker::CoolingUntil(until) if self.now_ms() < until => {
+                assert!(started.is_err());
+                "a start in the pause refused"
+            }
+            Worker::Stopped | Worker::CoolingUntil(_) => {
+                self.epoch += 1;
+                assert_eq!(started.unwrap(), epoch_at(self.epoch));
+                self.worker = Worker::Starting;
+                "a new epoch starts"
+            }
+        };
+        reach.mark(label);
+    }
+
+    fn confirm_worker(&mut self, reach: &mut ReachTracker) {
+        if self.worker != Worker::Starting {
+            return;
+        }
+        let spec = build_launch_spec(
+            &self.home,
+            epoch_at(self.epoch),
+            LaunchMode::Create,
+            ClaudeLaunchAuth::OAuth,
+        )
+        .unwrap();
+        self.owner.confirm_startup_door(&spec).unwrap();
+        self.worker = Worker::Ready;
+        reach.mark("the worker is ready");
+    }
+
+    /// The worker ends, by a crash or a planned stop: what it held is fenced.
+    fn end_worker(&mut self, crash: bool, reach: &mut ReachTracker) {
+        let id = self.home.profile_id;
+        let epoch = epoch_at(self.epoch);
+        let ended = if crash {
+            self.owner.on_door_crashed(id, epoch)
         } else {
-            LaunchMode::Create
+            self.owner.stop_door(id, epoch)
         };
-        let result = self.owner.prepare_session_door(&self.home, &session, &mode);
-        let entry = match (restore, self.model.pins[index]) {
-            (false, None) | (true, None | Some(ModelPin::NeedsRestore)) => true,
-            (false, Some(_)) | (true, Some(ModelPin::Starting(_) | ModelPin::Live(_))) => false,
+        if !matches!(self.worker, Worker::Starting | Worker::Ready) {
+            assert!(ended.is_err());
+            reach.mark("a worker ends once");
+            return;
+        }
+        ended.unwrap();
+        self.worker = if crash {
+            Worker::CoolingUntil(self.now_ms() + i64::try_from(BACKOFF_MS).unwrap())
+        } else {
+            Worker::Stopped
         };
-        if !entry {
-            assert!(matches!(result, Err(Error::PinnedSessionFenced { .. })));
-            reach.mark(if restore {
-                "restore over a starting or live pin refused"
+        for pin in self.pins.iter_mut().flatten() {
+            reach.mark(match (*pin, crash) {
+                (Pin::Loading, true) => "a crash fences a load",
+                (Pin::Live, true) => "a crash fences a live session",
+                (Pin::Loading, false) => "a stop fences a load",
+                (Pin::Live, false) => "a stop fences a live session",
+                (Pin::Fenced, _) => "a fenced session stays fenced",
+            });
+            *pin = Pin::Fenced;
+        }
+    }
+
+    fn begin_load(&mut self, index: usize, stale: bool, reach: &mut ReachTracker) {
+        let session = &self.sessions[index];
+        let id = self.home.profile_id;
+        if stale {
+            let stale = epoch_at(self.epoch + 1);
+            assert!(self.owner.begin_load(session, id, stale).is_err());
+            reach.mark("a load on another epoch refused");
+            return;
+        }
+        let begun = self.owner.begin_load(session, id, epoch_at(self.epoch));
+        let label = match (self.worker, self.pins[index]) {
+            (Worker::Stopped | Worker::Starting | Worker::CoolingUntil(_), _) => {
+                assert!(begun.is_err());
+                reach.mark("a load without a ready worker refused");
+                return;
+            }
+            (Worker::Ready, Some(Pin::Loading)) => "a load over a load refused",
+            (Worker::Ready, Some(Pin::Live)) => "a load over a live session refused",
+            (Worker::Ready, None) => "a session unknown here loads",
+            (Worker::Ready, Some(Pin::Fenced)) => "a fenced session loads",
+        };
+        if matches!(self.pins[index], None | Some(Pin::Fenced)) {
+            begun.unwrap();
+            self.pins[index] = Some(Pin::Loading);
+        } else {
+            assert!(matches!(begun, Err(Error::PinnedSessionFenced { .. })));
+        }
+        reach.mark(label);
+    }
+
+    fn finish_load(&mut self, index: usize, loaded: bool, stale: bool, reach: &mut ReachTracker) {
+        let session = &self.sessions[index];
+        let id = self.home.profile_id;
+        let epoch = epoch_at(if stale { self.epoch + 1 } else { self.epoch });
+        let finished = if loaded {
+            self.owner.confirm_load(session, id, epoch)
+        } else {
+            self.owner.fail_load(session, id, epoch)
+        };
+        if stale || self.pins[index] != Some(Pin::Loading) {
+            assert!(finished.is_err());
+            reach.mark(if stale {
+                "an answer for another epoch refused"
             } else {
-                "create on a known session refused"
+                "an answer without a load refused"
             });
             return;
         }
-        let now_ms = self.now_ms();
-        let (epoch, joined) = match self.model.door {
-            ModelDoor::Starting(epoch) => (epoch, "prepare joins a starting door"),
-            ModelDoor::Ready(epoch) => (epoch, "prepare joins a ready door"),
-            ModelDoor::Unhealthy { until_ms, .. } if now_ms < until_ms => {
-                assert!(matches!(result, Err(Error::DoorUnavailable)));
-                reach.mark("backoff refuses prepare");
-                return;
-            }
-            ModelDoor::Stopped | ModelDoor::Unhealthy { .. } => {
-                self.model.last_epoch += 1;
-                self.model.door = ModelDoor::Starting(self.model.last_epoch);
-                (self.model.last_epoch, "prepare starts a new epoch")
-            }
-        };
-        assert_eq!(result.unwrap(), epoch_at(epoch));
-        self.model.pins[index] = Some(ModelPin::Starting(epoch));
-        self.modes[index] = mode;
-        self.check();
-        reach.mark(joined);
-        if restore {
-            reach.mark("restore prepared");
-        }
-        reach.mark("starting session refuses dispatch");
-    }
-
-    fn confirm(&mut self, index: usize, fault: u8, reach: &mut ReachTracker) {
-        let Some(ModelPin::Starting(epoch)) = self.model.pins[index] else {
-            let epoch = self.model.last_epoch.max(1);
-            let spec = self.spec(epoch, self.modes[index].clone());
-            assert!(
-                self.owner
-                    .confirm_door_ready(&self.sessions[index], &spec)
-                    .is_err()
-            );
-            reach.mark("confirm without a starting pin refused");
-            return;
-        };
-        let session = self.sessions[index].clone();
-        let other = self.sessions[(index + 1) % SESSIONS].clone();
-        let restoring = matches!(self.modes[index], LaunchMode::RestorePinned { .. });
-        let substitute = match (fault, restoring) {
-            (0, _) => None,
-            (1, _) => Some((
-                self.spec(epoch + 1, self.modes[index].clone()),
-                "stale confirm refused",
-            )),
-            (2, true) => Some((
-                self.spec(epoch, LaunchMode::Create),
-                "create spec refused for a pending restore",
-            )),
-            (2 | 3, false) => Some((
-                self.spec(
-                    epoch,
-                    LaunchMode::RestorePinned {
-                        session: session.clone(),
-                    },
-                ),
-                "restore spec refused for a pending create",
-            )),
-            (_, true) => Some((
-                self.spec(epoch, LaunchMode::RestorePinned { session: other }),
-                "restore spec for another session refused",
-            )),
-            (_, false) => None,
-        };
-        if let Some((spec, label)) = substitute {
-            assert!(
-                self.owner.confirm_door_ready(&session, &spec).is_err(),
-                "{label}"
-            );
-            self.check();
-            reach.mark(label);
-            return;
-        }
-        let spec = self.spec(epoch, self.modes[index].clone());
-        let handle = self
-            .owner
-            .confirm_door_ready(&self.sessions[index], &spec)
-            .unwrap();
-        let readied = match self.model.door {
-            ModelDoor::Starting(_) => "confirm readies the door",
-            ModelDoor::Ready(_) | ModelDoor::Stopped | ModelDoor::Unhealthy { .. } => {
-                "confirm joins a ready door"
-            }
-        };
-        self.model.door = ModelDoor::Ready(epoch);
-        self.model.pins[index] = Some(ModelPin::Live(epoch));
-        assert!(handle.is_alive());
-        self.check();
-        reach.mark(readied);
-    }
-
-    fn fail(&mut self, index: usize, reach: &mut ReachTracker) {
-        let id = self.home.profile_id;
-        let Some(ModelPin::Starting(epoch)) = self.model.pins[index] else {
-            let epoch = epoch_at(self.model.last_epoch.max(1));
-            assert!(
-                self.owner
-                    .fail_door_start(&self.sessions[index], id, epoch)
-                    .is_err()
-            );
-            return;
-        };
-        self.owner
-            .fail_door_start(&self.sessions[index], id, epoch_at(epoch))
-            .unwrap();
-        let failed = if self.model.door == ModelDoor::Starting(epoch) {
-            let until_ms = self.now_ms() + i64::try_from(BACKOFF_MS).unwrap();
-            self.model.door = ModelDoor::Unhealthy { epoch, until_ms };
-            self.model.fence(epoch);
-            "failed start fences its waiters"
+        finished.unwrap();
+        let (pin, label) = if loaded {
+            (Pin::Live, "a loaded session dispatches")
         } else {
-            "failed session keeps a ready door"
+            (Pin::Fenced, "a failed load can be tried again")
         };
-        self.model.pins[index] = Some(ModelPin::NeedsRestore);
-        self.check();
-        reach.mark(failed);
+        self.pins[index] = Some(pin);
+        reach.mark(label);
     }
 
-    fn crash(&mut self, reach: &mut ReachTracker) {
-        let id = self.home.profile_id;
-        match self.model.door {
-            ModelDoor::Starting(epoch) | ModelDoor::Ready(epoch) => {
-                self.owner.on_door_crashed(id, epoch_at(epoch)).unwrap();
-                let fences_starting = self.model.pins.contains(&Some(ModelPin::Starting(epoch)));
-                let until_ms = self.now_ms() + i64::try_from(BACKOFF_MS).unwrap();
-                self.model.door = ModelDoor::Unhealthy { epoch, until_ms };
-                self.model.fence(epoch);
-                self.check();
-                if fences_starting {
-                    reach.mark("crash fences a starting session");
-                }
-            }
-            ModelDoor::Stopped | ModelDoor::Unhealthy { .. } => {}
+    fn close(&mut self, index: usize, reach: &mut ReachTracker) {
+        self.owner.close_session(&self.sessions[index]);
+        if self.pins[index].take().is_some() {
+            reach.mark("a closed session is forgotten");
         }
     }
 }
@@ -289,37 +225,29 @@ fn history(case: &hegel::TestCase, reach: &mut ReachTracker) {
         config_dir,
     };
     let clock = manual_clock();
-    let sessions = (0..SESSIONS)
-        .map(|index| SessionRef {
-            machine_id: String::from(profile_id).parse().unwrap(),
-            session_id: format!("session-{index}").parse().unwrap(),
-        })
-        .collect();
     let mut run = Run {
         owner: ClaudeDoorLifecycleOwner::new(clock.clone(), Duration::from_millis(BACKOFF_MS)),
         clock,
         home,
-        sessions,
-        modes: [LaunchMode::Create, LaunchMode::Create, LaunchMode::Create],
-        model: Model {
-            door: ModelDoor::Stopped,
-            last_epoch: 0,
-            pins: [None; SESSIONS],
-        },
+        sessions: std::array::from_fn(|index| SessionRef {
+            machine_id: String::from(profile_id).parse().unwrap(),
+            session_id: format!("session-{index}").parse().unwrap(),
+        }),
+        worker: Worker::Stopped,
+        epoch: 0,
+        pins: [None; SESSIONS],
     };
-    for _ in 0..case.draw(gs::integers::<u8>().min_value(4).max_value(24)) {
+    for _ in 0..case.draw(gs::integers::<u8>().min_value(12).max_value(40)) {
         let index = usize::from(case.draw(gs::integers::<u8>().max_value(2)));
-        match case.draw(gs::integers::<u8>().max_value(6)) {
-            0 | 1 => run.prepare(index, case.draw(gs::booleans()), reach),
-            2 | 3 => run.confirm(
-                index,
-                case.draw(gs::integers::<u8>().max_value(6))
-                    .saturating_sub(3),
-                reach,
-            ),
-            4 => run.fail(index, reach),
-            5 => run.crash(reach),
-            6.. => {
+        let rarely = case.draw(gs::integers::<u8>().max_value(7)) == 0;
+        match case.draw(gs::integers::<u8>().max_value(13)) {
+            0 | 1 => run.start(reach),
+            2 | 3 => run.confirm_worker(reach),
+            4..=6 => run.begin_load(index, rarely, reach),
+            7..=9 => run.finish_load(index, case.draw(gs::booleans()), rarely, reach),
+            10 => run.end_worker(case.draw(gs::booleans()), reach),
+            11 => run.close(index, reach),
+            _ => {
                 let step = case.draw(gs::integers::<u64>().min_value(1).max_value(BACKOFF_MS));
                 run.clock.advance(Duration::from_millis(step)).unwrap();
             }
@@ -330,30 +258,32 @@ fn history(case: &hegel::TestCase, reach: &mut ReachTracker) {
 }
 
 #[test]
-fn prepared_sessions_never_dispatch_before_their_worker_confirms() {
+fn generated_loads_match_the_ledger_of_one_account() {
     let mut reach = ReachTracker::new(&[
         "history",
-        "prepare starts a new epoch",
-        "prepare joins a starting door",
-        "prepare joins a ready door",
-        "starting session refuses dispatch",
-        "confirm readies the door",
-        "confirm joins a ready door",
-        "stale confirm refused",
-        "create spec refused for a pending restore",
-        "restore spec refused for a pending create",
-        "restore spec for another session refused",
-        "confirm without a starting pin refused",
-        "failed start fences its waiters",
-        "failed session keeps a ready door",
-        "crash fences a starting session",
-        "backoff refuses prepare",
-        "restore prepared",
-        "create on a known session refused",
-        "restore over a starting or live pin refused",
+        "a new epoch starts",
+        "a second start refused",
+        "a start in the pause refused",
+        "the worker is ready",
+        "a worker ends once",
+        "a crash fences a load",
+        "a crash fences a live session",
+        "a stop fences a load",
+        "a stop fences a live session",
+        "a fenced session stays fenced",
+        "a load on another epoch refused",
+        "a load without a ready worker refused",
+        "a load over a load refused",
+        "a load over a live session refused",
+        "a session unknown here loads",
+        "a fenced session loads",
+        "an answer for another epoch refused",
+        "an answer without a load refused",
+        "a loaded session dispatches",
+        "a failed load can be tried again",
+        "a closed session is forgotten",
     ]);
     hegel::Hegel::new(|case| history(&case, &mut reach))
-        // The rarest label needs several ordered steps: 300 histories missed one in 4% of runs.
         .settings(hegel::Settings::new().test_cases(1_500))
         .run();
     reach.assert_all_reached();

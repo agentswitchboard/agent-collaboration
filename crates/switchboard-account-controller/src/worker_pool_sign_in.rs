@@ -3,29 +3,42 @@
 use super::{ManagedWorkerPool, Worker, WorkerDoor, WorkerPoolError};
 use std::{
     future::Future,
-    pin::Pin,
     sync::{Arc, PoisonError},
     time::Duration,
 };
 use switchboard_account_contracts::AccountProfileId;
+use tokio::sync::{OwnedMutexGuard, oneshot};
 
 /// How often a sign-in looks whether the account's worker is idle.
 const SIGN_IN_LOOK: Duration = Duration::from_millis(500);
 
-/// Stops a worker with one signal and answers when its program is gone.
+/// Stops a worker with one signal.
 pub trait WorkerStopper<D>: Send + Sync {
-    fn stop(&self, door: D) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+    /// The stop is the endpoint's own work: it goes on, and reports, also when the
+    /// sign-in that asked for it was cancelled.
+    fn stop(&self, door: D, gone: WorkerGone);
+}
+
+/// What a stop reports once the worker's program is gone. Until then the account takes
+/// no new work, whoever still waits for it.
+pub struct WorkerGone(Box<dyn FnOnce() + Send>);
+
+impl WorkerGone {
+    pub fn report(self) {
+        (self.0)();
+    }
 }
 
 impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P, G> {
     /// Change an account's login. A running worker never changes its login: the account
     /// takes no new work, the worker ends the work it has, it is stopped, and `change`
     /// runs while no worker exists. However this ends, also when the caller gives up, the
-    /// account takes work again, and its next use starts a worker.
+    /// account takes work again once no program is still being stopped, and its next use
+    /// starts a worker.
     ///
     /// It waits as long as a turn runs (D204). `waiting` hears which session it waits for.
     pub async fn change_login<T>(
-        &self,
+        self: &Arc<Self>,
         profile: AccountProfileId,
         stopper: &dyn WorkerStopper<D>,
         waiting: impl Fn(&str) + Send + Sync,
@@ -36,8 +49,7 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
             sign_ins.entry(profile).or_default().clone()
         };
         // A second sign-in joins the wait, and never signals the worker again.
-        let _one_at_a_time = turn.lock().await;
-        let _signing_in = self.begin_sign_in(profile)?;
+        let signing_in = self.begin_sign_in(profile, turn.lock_owned().await)?;
         let mut told = None;
         let stopped = loop {
             match self.take_idle_worker(profile) {
@@ -51,16 +63,30 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
             }
             self.pause(SIGN_IN_LOOK).await?;
         };
-        if let Some(door) = stopped {
-            stopper.stop(door).await;
-        }
+        let _signing_in = match stopped {
+            None => signing_in,
+            Some(door) => {
+                let (stopped, gone) = oneshot::channel();
+                // The account's guard travels with the stop. A sign-in that is no longer
+                // there does not take it back, and only then the account opens again.
+                stopper.stop(
+                    door,
+                    WorkerGone(Box::new(move || {
+                        let _cancelled = stopped.send(signing_in);
+                    })),
+                );
+                gone.await
+                    .map_err(|_| WorkerPoolError::ShuttingDown(self.harness))?
+            }
+        };
         Ok(change.await)
     }
 
     fn begin_sign_in(
-        &self,
+        self: &Arc<Self>,
         profile: AccountProfileId,
-    ) -> Result<SigningIn<'_, D, P, G>, WorkerPoolError> {
+        turn: OwnedMutexGuard<()>,
+    ) -> Result<SigningIn<D, P, G>, WorkerPoolError> {
         let mut state = self.state();
         if state.closed {
             return Err(WorkerPoolError::ShuttingDown(self.harness));
@@ -68,8 +94,9 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
         state.signing_in.insert(profile);
         self.fences.set_signing_in(profile, true);
         Ok(SigningIn {
-            pool: self,
+            pool: self.clone(),
             profile,
+            _one_at_a_time: turn,
         })
     }
 
@@ -98,13 +125,14 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
     }
 }
 
-/// The account takes work again when this is dropped.
-struct SigningIn<'a, D: WorkerDoor, P: Send + 'static, G: Send + 'static> {
-    pool: &'a ManagedWorkerPool<D, P, G>,
+/// The account takes work again when this is dropped, and the next sign-in may begin.
+struct SigningIn<D: WorkerDoor, P: Send + 'static, G: Send + 'static> {
+    pool: Arc<ManagedWorkerPool<D, P, G>>,
     profile: AccountProfileId,
+    _one_at_a_time: OwnedMutexGuard<()>,
 }
 
-impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> Drop for SigningIn<'_, D, P, G> {
+impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> Drop for SigningIn<D, P, G> {
     fn drop(&mut self) {
         let mut state = self.pool.state();
         state.signing_in.remove(&self.profile);

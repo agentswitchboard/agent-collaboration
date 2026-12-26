@@ -268,8 +268,14 @@ fn only_nonempty_allowance_failures_describe_an_exhausted_pool() {
             }
         }
     }
-    assert!(matches!(
-        SelectionError::from_breakdowns(vec![], None, 0),
-        SelectionError::NoneAvailable(_)
-    ));
+    let none = SelectionError::from_breakdowns(vec![], None, 0);
+    assert!(matches!(none, SelectionError::NoneAvailable(_)));
+    let text = format_human_exhaustion_refusal(&scope, &none);
+    let program = scope.harness.display_name();
+    for part in [
+        format!("No {program} account is added or signed in."),
+        "in Switchboard on the Machines page".to_owned(),
+    ] {
+        assert!(text.contains(&part), "{text}");
+    }
 }

@@ -78,29 +78,12 @@ impl Drop for Door {
     }
 }
 
-/// What a prepared session launch is for. Only a specification made for the same
-/// purpose can confirm it: a create never stands in for a restore, nor the reverse.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LaunchPurpose {
-    Create,
-    RestorePinned,
-}
-impl From<&LaunchMode> for LaunchPurpose {
-    fn from(mode: &LaunchMode) -> Self {
-        match mode {
-            LaunchMode::Create => Self::Create,
-            LaunchMode::RestorePinned { .. } => Self::RestorePinned,
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionPin {
-    /// Prepared on a door epoch whose worker has not confirmed yet. Never dispatches.
-    Starting {
+    /// Placed on a ready worker that has not loaded it yet. Never dispatches.
+    Loading {
         profile_id: AccountProfileId,
         epoch: DoorEpoch,
-        purpose: LaunchPurpose,
     },
     Live {
         profile_id: AccountProfileId,
@@ -113,7 +96,7 @@ enum SessionPin {
 impl SessionPin {
     fn profile_id(self) -> AccountProfileId {
         match self {
-            Self::Starting { profile_id, .. }
+            Self::Loading { profile_id, .. }
             | Self::Live { profile_id, .. }
             | Self::NeedsRestorePinned { profile_id } => profile_id,
         }
@@ -151,7 +134,7 @@ impl SessionLoadFences for ClaudeLifecycleFences {
     fn fail_load(&self, session: &SessionRef, profile_id: AccountProfileId, epoch: DoorEpoch) {
         if let Ok(mut owner) = self.0.lock() {
             // A worker that exited meanwhile already fenced the session.
-            let _ = owner.fail_door_start(session, profile_id, epoch);
+            let _ = owner.fail_load(session, profile_id, epoch);
         }
     }
     fn close_session(&self, session: &SessionRef) {
@@ -312,7 +295,7 @@ impl ClaudeDoorLifecycleOwner {
                     profile_id: pinned,
                     epoch: at,
                 }
-                | SessionPin::Starting {
+                | SessionPin::Loading {
                     profile_id: pinned,
                     epoch: at,
                     ..
@@ -370,42 +353,6 @@ impl ClaudeDoorLifecycleOwner {
         }
     }
 
-    /// A create enters only an unknown session; a restore enters only its own
-    /// session, unknown after a cold Host start or fenced after a crash. Neither
-    /// replaces a starting or live pin.
-    fn check_session_entry(
-        &self,
-        session: &SessionRef,
-        profile_id: AccountProfileId,
-        mode: &LaunchMode,
-    ) -> Result<(), Error> {
-        self.check_pin_owner(session, profile_id)?;
-        let allowed = match (mode, self.sessions.get(session)) {
-            (LaunchMode::Create, None) => true,
-            (
-                LaunchMode::RestorePinned { session: expected },
-                None | Some(SessionPin::NeedsRestorePinned { .. }),
-            ) => expected == session,
-            (
-                LaunchMode::Create,
-                Some(
-                    SessionPin::Starting { .. }
-                    | SessionPin::Live { .. }
-                    | SessionPin::NeedsRestorePinned { .. },
-                ),
-            )
-            | (
-                LaunchMode::RestorePinned { .. },
-                Some(SessionPin::Starting { .. } | SessionPin::Live { .. }),
-            ) => false,
-        };
-        if allowed {
-            Ok(())
-        } else {
-            Err(fenced(session, profile_id))
-        }
-    }
-
     /// The door the Host starts at boot, before any session exists: a starting or
     /// ready door for the same home is reused, otherwise a new epoch starts. No
     /// session is bound, so nothing can dispatch on it until a session confirms.
@@ -453,144 +400,6 @@ impl ClaudeDoorLifecycleOwner {
         }
     }
 
-    /// Phase one of a session launch: place the session on its profile's door
-    /// without declaring any worker ready. A starting or ready door for the same
-    /// home is joined; a stopped or recovered door starts a new epoch. The session
-    /// cannot dispatch until `confirm_door_ready` succeeds for this epoch.
-    pub fn prepare_session_door(
-        &mut self,
-        home: &ClaudeProfileHome,
-        session: &SessionRef,
-        mode: &LaunchMode,
-    ) -> Result<DoorEpoch, Error> {
-        let profile_id = home.profile_id;
-        self.check_session_entry(session, profile_id, mode)?;
-        let epoch = match self.doors.get(&profile_id) {
-            Some(door) if &door.home != home => {
-                return Err(Error::InvalidProfileDirectory {
-                    reason: "profile home changed on restart",
-                });
-            }
-            Some(Door {
-                state: RuntimeState::Starting { epoch } | RuntimeState::Ready { epoch },
-                ..
-            }) => *epoch,
-            Some(Door {
-                state:
-                    RuntimeState::Stopped { .. }
-                    | RuntimeState::Unhealthy { .. }
-                    | RuntimeState::Stopping { .. },
-                ..
-            })
-            | None => self.start_door(home)?,
-        };
-        self.sessions.insert(
-            session.clone(),
-            SessionPin::Starting {
-                profile_id,
-                epoch,
-                purpose: mode.into(),
-            },
-        );
-        Ok(epoch)
-    }
-
-    /// Phase two: the worker for this epoch initialized and the session exists in
-    /// it. Only now does the door become ready and the session dispatchable.
-    pub fn confirm_door_ready(
-        &mut self,
-        session: &SessionRef,
-        spec: &ClaudeLaunchSpec,
-    ) -> Result<ClaudeEpochLivenessHandle, Error> {
-        let (profile_id, epoch) = (spec.profile_id, spec.epoch);
-        let prepared = SessionPin::Starting {
-            profile_id,
-            epoch,
-            purpose: (&spec.mode).into(),
-        };
-        if self.sessions.get(session) != Some(&prepared) {
-            return Err(fenced(session, profile_id));
-        }
-        let mode_matches = match &spec.mode {
-            LaunchMode::Create => true,
-            LaunchMode::RestorePinned { session: expected } => expected == session,
-        };
-        let door = self.door_mut(profile_id)?;
-        if !mode_matches || !spec.matches_home(&door.home) {
-            return Err(fenced(session, profile_id));
-        }
-        match door.state {
-            RuntimeState::Starting { epoch: current } if current == epoch => {
-                door.transition(RuntimeEvent::Started { epoch })?;
-            }
-            RuntimeState::Ready { epoch: current } if current == epoch => {}
-            state @ (RuntimeState::Starting { .. }
-            | RuntimeState::Ready { .. }
-            | RuntimeState::Stopped { .. }
-            | RuntimeState::Unhealthy { .. }
-            | RuntimeState::Stopping { .. }) => {
-                return Err(Error::StaleDoorEpoch {
-                    expected: state.current_epoch(),
-                    observed: epoch,
-                });
-            }
-        }
-        let handle = ClaudeEpochLivenessHandle {
-            expected: epoch,
-            ready: door.ready.clone(),
-        };
-        self.sessions
-            .insert(session.clone(), SessionPin::Live { profile_id, epoch });
-        Ok(handle)
-    }
-
-    /// The worker, or this session inside it, failed to start. A still-starting
-    /// epoch becomes unhealthy with backoff and fences every session waiting on it;
-    /// a door another session already confirmed stays up. Either way this session
-    /// can only come back by restoring onto its pinned profile.
-    pub fn fail_door_start(
-        &mut self,
-        session: &SessionRef,
-        profile_id: AccountProfileId,
-        epoch: DoorEpoch,
-    ) -> Result<(), Error> {
-        if !matches!(
-            self.sessions.get(session),
-            Some(SessionPin::Starting { profile_id: pinned, epoch: at, .. })
-                if *pinned == profile_id && *at == epoch
-        ) {
-            return Err(fenced(session, profile_id));
-        }
-        let starting = matches!(
-            self.door_mut(profile_id)?.state,
-            RuntimeState::Starting { epoch: current } if current == epoch
-        );
-        if starting {
-            self.on_door_crashed(profile_id, epoch)?;
-        }
-        self.sessions.insert(
-            session.clone(),
-            SessionPin::NeedsRestorePinned { profile_id },
-        );
-        Ok(())
-    }
-
-    pub fn attach_pinned_session(
-        &mut self,
-        session: SessionRef,
-        profile_id: AccountProfileId,
-        epoch: DoorEpoch,
-    ) -> Result<(), Error> {
-        self.ready_home(profile_id, epoch)?;
-        self.check_pin_owner(&session, profile_id)?;
-        if self.sessions.contains_key(&session) {
-            return Err(fenced(&session, profile_id));
-        }
-        self.sessions
-            .insert(session, SessionPin::Live { profile_id, epoch });
-        Ok(())
-    }
-
     /// Place a session about to be loaded on its pinned profile's ready worker: one
     /// unknown after a cold Host start, or fenced by a crash. It cannot dispatch
     /// until `confirm_load`.
@@ -600,11 +409,17 @@ impl ClaudeDoorLifecycleOwner {
         profile_id: AccountProfileId,
         epoch: DoorEpoch,
     ) -> Result<(), Error> {
-        let home = self.ready_home(profile_id, epoch)?.clone();
-        let mode = LaunchMode::RestorePinned {
-            session: session.clone(),
-        };
-        self.prepare_session_door(&home, session, &mode).map(|_| ())
+        self.ready_home(profile_id, epoch)?;
+        self.check_pin_owner(session, profile_id)?;
+        match self.sessions.get(session) {
+            None | Some(SessionPin::NeedsRestorePinned { .. }) => {}
+            Some(SessionPin::Loading { .. } | SessionPin::Live { .. }) => {
+                return Err(fenced(session, profile_id));
+            }
+        }
+        self.sessions
+            .insert(session.clone(), SessionPin::Loading { profile_id, epoch });
+        Ok(())
     }
 
     /// The worker loaded the session: it dispatches on this epoch from now on.
@@ -615,16 +430,28 @@ impl ClaudeDoorLifecycleOwner {
         epoch: DoorEpoch,
     ) -> Result<(), Error> {
         self.ready_home(profile_id, epoch)?;
-        let loading = SessionPin::Starting {
-            profile_id,
-            epoch,
-            purpose: LaunchPurpose::RestorePinned,
-        };
-        if self.sessions.get(session) != Some(&loading) {
+        if self.sessions.get(session) != Some(&SessionPin::Loading { profile_id, epoch }) {
             return Err(fenced(session, profile_id));
         }
         self.sessions
             .insert(session.clone(), SessionPin::Live { profile_id, epoch });
+        Ok(())
+    }
+
+    /// The worker did not load the session. It can be loaded again, on its own account.
+    pub fn fail_load(
+        &mut self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), Error> {
+        if self.sessions.get(session) != Some(&SessionPin::Loading { profile_id, epoch }) {
+            return Err(fenced(session, profile_id));
+        }
+        self.sessions.insert(
+            session.clone(),
+            SessionPin::NeedsRestorePinned { profile_id },
+        );
         Ok(())
     }
 
@@ -637,7 +464,7 @@ impl ClaudeDoorLifecycleOwner {
     pub fn active_sessions(&self) -> Vec<SessionRef> {
         self.sessions
             .iter()
-            .filter(|(_, pin)| matches!(pin, SessionPin::Live { .. } | SessionPin::Starting { .. }))
+            .filter(|(_, pin)| matches!(pin, SessionPin::Live { .. } | SessionPin::Loading { .. }))
             .map(|(session, _)| session.clone())
             .collect()
     }
@@ -647,7 +474,7 @@ impl ClaudeDoorLifecycleOwner {
         let mut held = BTreeMap::<_, Vec<_>>::new();
         for (session, pin) in &self.sessions {
             match pin {
-                SessionPin::Live { profile_id, .. } | SessionPin::Starting { profile_id, .. } => {
+                SessionPin::Live { profile_id, .. } | SessionPin::Loading { profile_id, .. } => {
                     held.entry(*profile_id).or_default().push(session.clone());
                 }
                 SessionPin::NeedsRestorePinned { .. } => {}
@@ -680,31 +507,6 @@ impl ClaudeDoorLifecycleOwner {
             .state
             .current_epoch();
         self.validate_prompt_dispatch(session, profile_id, epoch)
-    }
-
-    /// Relaunch a fenced session on its own pinned profile and the door's current epoch.
-    pub fn restore_pinned_session(
-        &mut self,
-        session: &SessionRef,
-        profile_id: AccountProfileId,
-        epoch: DoorEpoch,
-        build: impl FnOnce(LaunchMode) -> Result<ClaudeLaunchSpec, Error>,
-    ) -> Result<ClaudeLaunchSpec, Error> {
-        self.check_pin_owner(session, profile_id)?;
-        let home = self.ready_home(profile_id, epoch)?.clone();
-        if self.sessions.get(session) != Some(&SessionPin::NeedsRestorePinned { profile_id }) {
-            return Err(fenced(session, profile_id));
-        }
-        let mode = LaunchMode::RestorePinned {
-            session: session.clone(),
-        };
-        let spec = build(mode.clone())?;
-        if spec.epoch != epoch || spec.mode != mode || !spec.matches_home(&home) {
-            return Err(fenced(session, profile_id));
-        }
-        self.sessions
-            .insert(session.clone(), SessionPin::Live { profile_id, epoch });
-        Ok(spec)
     }
 }
 

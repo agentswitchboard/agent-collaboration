@@ -705,7 +705,7 @@ mod create;
 pub use create::{CreateOnAccount, CreatePlacement, CreateTicket};
 #[path = "worker_pool_sign_in.rs"]
 mod sign_in;
-pub use sign_in::WorkerStopper;
+pub use sign_in::{WorkerGone, WorkerStopper};
 
 #[cfg(test)]
 #[path = "worker_pool_test.rs"]

@@ -28,26 +28,6 @@ fn coordinator() -> (
     (dir, clock, coordinator)
 }
 
-/// Hand the generated histories the actual boot epoch, before the Host confirms it.
-pub(crate) async fn prepare_boot_history(
-    seed: u8,
-) -> (
-    AntigravityDoorLifecycleOwner,
-    Arc<router_clock::ManualClock>,
-    crate::AntigravityProfileHome,
-    AntigravityLaunchSpec,
-) {
-    let (_dir, clock, coordinator) = coordinator();
-    let profile = oauth_profile(seed, 1);
-    let home = coordinator.adapter().homes().home_paths(&profile).unwrap();
-    let spec = coordinator
-        .prepare_worker_launch(&profile, &person(1))
-        .await
-        .unwrap();
-    let lifecycle = Arc::into_inner(coordinator.lifecycle).unwrap();
-    (lifecycle.into_inner().unwrap(), clock, home, spec)
-}
-
 fn session(name: &str) -> SessionRef {
     SessionRef {
         machine_id: String::from(crate::test_fixtures::id(9)).parse().unwrap(),

@@ -42,6 +42,9 @@ fn safe_label(label: &switchboard_account_contracts::ProfileLabel) -> &str {
     }
 }
 
+const SIGN_IN_PLACE: &str =
+    "in Switchboard on the Machines page, under \"Harnesses & accounts\" on this Mac.";
+
 /// Explain a refusal at the point where the caller can still choose what to do.
 pub fn account_refusal(
     label: &switchboard_account_contracts::ProfileLabel,
@@ -57,7 +60,7 @@ pub fn account_refusal(
     } else {
         format!("Account \"{label}\"")
     };
-    let sign_in = "The owner can sign in again in Switchboard on the Machines page, under \"Harnesses & accounts\" on this Mac.";
+    let sign_in = format!("The owner can sign in again {SIGN_IN_PLACE}");
     let other = "Choose another account or ask the owner.";
     let retry = "Try again. The Router keeps starting the program.";
     let until = reset
@@ -257,6 +260,13 @@ fn selection_text(scope: &ExhaustionScope, error: &SelectionError, limit: Option
         SelectionError::Busy(_) => return error.to_string(),
         SelectionError::NoneAvailable(details) => {
             let mut text = error.to_string();
+            if details.per_profile_breakdowns.is_empty() {
+                let harness = scope.harness.display_name();
+                let _ = write!(
+                    text,
+                    "\nNo {harness} account is added or signed in. The owner can sign in {SIGN_IN_PLACE}"
+                );
+            }
             for row in &details.per_profile_breakdowns {
                 let _ = write!(
                     text,

@@ -415,10 +415,7 @@ async fn without_a_usable_account_claude_opens_and_runs_no_worker() {
         assert_eq!(boot.child_environment.is_some(), owned, "{case}");
         if owned {
             let refused = try_create_target(&boot, human()).await.unwrap_err();
-            assert!(
-                refused.contains("No account can be used now"),
-                "{case}: {refused}"
-            );
+            assert!(refused.contains("Machines page"), "{case}: {refused}");
             let last = boot.last_environment();
             assert_eq!(Some(&last), boot.child_environment.as_ref(), "{case}");
         }

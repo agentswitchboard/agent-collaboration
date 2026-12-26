@@ -440,10 +440,7 @@ async fn without_a_usable_account_antigravity_opens_and_runs_no_worker() {
         assert_eq!(boot.child_environment.is_some(), owned, "{case}");
         if owned {
             let refused = try_create(&boot).await.unwrap_err();
-            assert!(
-                refused.contains("No account can be used now"),
-                "{case}: {refused}"
-            );
+            assert!(refused.contains("Machines page"), "{case}: {refused}");
         }
         let accounts = boot.runtime.harness_accounts().unwrap();
         for profile in &profiles {

@@ -131,7 +131,7 @@ async fn the_first_antigravity_account_after_a_start_serves_without_a_restart() 
     let boot = boot(true, &[], Some(owner()), Agent::KeepsSessions).await;
     assert!(boot.available);
     let refused = try_create(&boot).await.unwrap_err();
-    assert!(refused.contains("No account can be used now"), "{refused}");
+    assert!(refused.contains("Machines page"), "{refused}");
     let profile = antigravity_profile(3, owner());
     sign_in_first_account(&boot, &profile).await;
     let target = try_create(&boot).await.unwrap();
@@ -145,7 +145,7 @@ async fn the_first_claude_account_after_a_start_serves_without_a_restart() {
     let boot = super::claude_startup::boot(true, &[], Some(owner()), Agent::KeepsSessions).await;
     assert!(boot.available);
     let refused = try_create_target(&boot, human()).await.unwrap_err();
-    assert!(refused.contains("No account can be used now"), "{refused}");
+    assert!(refused.contains("Machines page"), "{refused}");
     let profile = claude_profile(3, owner());
     sign_in_first_account(&boot, &profile).await;
     let target = try_create_target(&boot, human()).await.unwrap();

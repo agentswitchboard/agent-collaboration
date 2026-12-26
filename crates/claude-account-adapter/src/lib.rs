@@ -35,9 +35,7 @@ pub use launch_spec::{
     ClaudeLaunchAuth, ClaudeLaunchSpec, STRIPPED_LAUNCH_ENV, assert_no_bare_flag,
     signed_out_environment,
 };
-pub use lifecycle::{
-    ClaudeDoorLifecycleOwner, ClaudeEpochLivenessHandle, ClaudeLifecycleFences, LaunchPurpose,
-};
+pub use lifecycle::{ClaudeDoorLifecycleOwner, ClaudeEpochLivenessHandle, ClaudeLifecycleFences};
 pub use profile_directory::{ClaudeDirectoryLockGuard, ClaudeHomeManager, ClaudeProfileHome};
 pub use quota::{ClaudeRateLimitRejection, parse_claude_usage_json, rate_limit_health};
 pub(crate) use runtime_rate_limit::claude_model_limit_named;
