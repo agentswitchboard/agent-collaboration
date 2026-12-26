@@ -122,6 +122,15 @@ pub(crate) async fn queued_order(
     })
 }
 
+// The unary plus keeps SQLite on session_events_by_request: the work follows this
+// request's own events, never the later events of the session.
+pub(crate) const CLAIM_WAS_HELD_SQL: &str = "SELECT e.format_version,e.encoding,e.event_kind,e.body
+         FROM session_command_receipts r
+         JOIN session_events claim ON claim.event_id=r.latest_event_id
+         JOIN session_events e ON e.history_id=r.history_id AND e.request_id=r.request_id
+         WHERE r.session_log_id=? AND r.request_id=? AND +e.event_number>claim.event_number
+         AND e.event_kind='command'";
+
 /// The claimed receipt outlives removal of an uncertain prompt. Its own hold
 /// event records that recovery already returned it to the person once.
 pub(crate) async fn claim_was_held(
@@ -129,19 +138,12 @@ pub(crate) async fn claim_was_held(
     session: &str,
     request: &str,
 ) -> Result<bool, SessionLogStoreError> {
-    let events = sqlx::query(
-        "SELECT e.format_version,e.encoding,e.event_kind,e.body
-         FROM session_command_receipts r
-         JOIN session_events claim ON claim.event_id=r.latest_event_id
-         JOIN session_events e ON e.history_id=r.history_id AND e.request_id=r.request_id
-         WHERE r.session_log_id=? AND r.request_id=? AND e.event_number>claim.event_number
-         AND e.event_kind='command'",
-    )
-    .bind(session)
-    .bind(request)
-    .fetch_all(connection)
-    .await
-    .map_err(SessionLogStoreError::from_sqlx)?;
+    let events = sqlx::query(CLAIM_WAS_HELD_SQL)
+        .bind(session)
+        .bind(request)
+        .fetch_all(connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
     let codec = crate::SessionLogCodec::production();
     for row in events {
         let record = codec

@@ -255,7 +255,7 @@ async fn only_a_success_of_its_own_session_retries_a_persistently_failed_claim()
 
 /// The writer publishes progress before it answers a save. Inspect it once
 /// before starting the listener so a missing wake fails at the save boundary.
-async fn pending_wakes(rig: &Rig) -> Vec<switchboard_session_log::SessionLogKey> {
+pub(super) async fn pending_wakes(rig: &Rig) -> Vec<switchboard_session_log::SessionLogKey> {
     tokio::select! {
         biased;
         ready = rig.writer.recording_wakes() => ready,
@@ -672,7 +672,7 @@ async fn a_directory_commit_settles_a_pending_ending_without_a_log_write() {
 }
 
 #[tokio::test]
-async fn a_body_read_failure_wakes_on_the_existing_store_probe() {
+async fn a_body_read_failure_retries_on_the_live_listener() {
     let rig = Rig::open().await;
     let watches = Watches::start(&rig);
     let session = rig.add_session("unreadable", Some(&workspace(1))).await;

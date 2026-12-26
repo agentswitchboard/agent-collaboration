@@ -325,6 +325,9 @@ impl CommandCore {
         key: &SessionLogKey,
         reason: Option<switchboard_session_payloads::WaitingReason>,
     ) {
+        if reason != Some(switchboard_session_payloads::WaitingReason::TextUnreadable) {
+            self.writer.cancel_text_retry(key, None);
+        }
         let next = reason.map(|reason| switchboard_session_read_service::PassingWait { reason });
         self.waiting_updates(key).send_if_modified(|current| {
             if *current == next {

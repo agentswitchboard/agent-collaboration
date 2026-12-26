@@ -336,6 +336,15 @@ impl CommandCore {
                 .await;
             }
         }
+        if change != QueueChangeKind::SendNow
+            && self
+                .writer
+                .cancel_text_retry(&admitted.log_key, Some(target))
+        {
+            // Removing the unreadable head leaves its runnable neighbour without a wake.
+            self.dispatch_queue(state, &admitted.log_key, QueueTrigger::Next)
+                .await;
+        }
         CommandEnding::QueueChanged {
             event_number,
             change: answer,
@@ -517,6 +526,7 @@ impl CommandCore {
                 );
                 return Err(RecordingBlocked);
             }
+            self.writer.cancel_text_retry(log_key, None);
             self.step(CommandStep::QueueChangeFlushed);
         }
         state.pause_owed = None;
@@ -705,7 +715,10 @@ impl CommandCore {
                     state.pending_hold = Some((entry.request_id.clone(), events));
                     return Err(RecordingBlocked);
                 }
-                QueuedDelivery::TextUnreadable => return Ok(Some(WaitingReason::TextUnreadable)),
+                QueuedDelivery::TextUnreadable => {
+                    self.writer.retry_waiting_text(log_key, &entry.request_id);
+                    return Ok(Some(WaitingReason::TextUnreadable));
+                }
                 QueuedDelivery::HandedBack {
                     reason:
                         reason

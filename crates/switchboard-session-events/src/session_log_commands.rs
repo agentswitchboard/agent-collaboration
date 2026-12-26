@@ -83,16 +83,12 @@ impl SessionLogWriter {
         max_bytes: Option<u64>,
     ) -> Result<BodyBlobRead, SessionLogReadError> {
         self.check_ready()?;
-        let mut store = self.store.lock().await;
-        let result = store
+        Ok(self
+            .store
+            .lock()
+            .await
             .read_body_blob(session, blob_id, offset, max_bytes)
-            .await;
-        if let Err(error) = &result
-            && self.health_state().body_read_failed(error.trouble().into())
-        {
-            self.read_trouble.notify_one();
-        }
-        result.map_err(Into::into)
+            .await?)
     }
 
     /// A request's standing in a session, if it is on record.

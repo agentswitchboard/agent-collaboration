@@ -194,7 +194,10 @@ async fn watch_recording(
                 if changed.is_err() { return; }
                 (service.core.every_owner().into_iter().map(|(key, _)| key).collect(), Wake::Authority)
             }
-            sessions = writer.recording_wakes() => (sessions, Wake::Recording),
+            sessions = writer.recording_wakes() => {
+                if sessions.is_empty() { return; }
+                (sessions, Wake::Recording)
+            }
         };
         for session in sessions {
             let owner = service.core.owner(&session);

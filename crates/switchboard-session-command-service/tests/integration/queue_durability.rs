@@ -27,6 +27,8 @@ mod lifecycle;
 mod recording;
 #[path = "queue_recovery.rs"]
 mod recovery;
+#[path = "queue_text_retry.rs"]
+mod text_retry;
 #[path = "queue_unreadable.rs"]
 mod unreadable;
 
@@ -245,15 +247,6 @@ async fn check_failure(failure: Failure) {
         failure,
         Failure::BodyUnavailable | Failure::BodyReadWithWritableLog
     ) {
-        for _ in 0..2_000 {
-            rig.clock
-                .advance(switchboard_session_events::BUSY_RECOVERY_PROBE_INTERVAL)
-                .expect("advance");
-            tokio::task::yield_now().await;
-            if !rig.writer.recording_health(&session.key).is_behind() {
-                break;
-            }
-        }
         assert!(!rig.writer.recording_health(&session.key).is_behind());
     }
     rig.agent.set_placement(Placement::Place);

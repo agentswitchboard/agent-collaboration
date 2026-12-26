@@ -232,7 +232,6 @@ pub struct SessionLogWriter {
     clock: Arc<dyn RuntimeClock>,
     ready: watch::Sender<bool>,
     health: Mutex<HealthState>,
-    read_trouble: tokio::sync::Notify,
     progress: watch::Sender<recording_progress::RecordingProgress>,
     budget: RecordingBudget,
     known_sessions: Mutex<BTreeMap<SessionLogKey, SessionLogHistoryId>>,
@@ -308,7 +307,6 @@ impl SessionLogWriter {
             clock,
             ready: watch::channel(false).0,
             health: Mutex::default(),
-            read_trouble: tokio::sync::Notify::new(),
             progress: watch::channel(recording_progress::RecordingProgress::default()).0,
             budget,
             known_sessions: Mutex::default(),
@@ -719,7 +717,6 @@ impl SessionLogWriterTask {
                     Some(request) => request,
                     None => return,
                 },
-                () = writer.read_trouble.notified() => continue,
                 () = recovery_probe_due(&writer, &mut full_delay) => {
                     probe_store(&writer).await;
                     continue;
@@ -752,11 +749,9 @@ mod session_log_group;
 async fn recovery_probe_due(writer: &SessionLogWriter, full_delay: &mut RetryDelay) {
     let trouble = writer.health_state().store_trouble();
     match trouble {
-        Some(
-            RecordingBehindReason::Busy
-            | RecordingBehindReason::Unavailable
-            | RecordingBehindReason::Damaged,
-        ) => writer.clock.sleep_for(BUSY_RECOVERY_PROBE_INTERVAL).await,
+        Some(RecordingBehindReason::Busy) => {
+            writer.clock.sleep_for(BUSY_RECOVERY_PROBE_INTERVAL).await
+        }
         Some(RecordingBehindReason::Full) => writer.clock.sleep_for(full_delay.next_pause()).await,
         _ => std::future::pending::<()>().await,
     }

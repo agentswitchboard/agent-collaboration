@@ -291,6 +291,7 @@ impl CommandCore {
             return unknown;
         }
         if waiting.has_queued {
+            self.report_wait(key, None);
             self.step(CommandStep::QueueChangeFlushed);
         }
         let live = self.agent.live_state(key).await;

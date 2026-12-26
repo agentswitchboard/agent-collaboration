@@ -293,3 +293,94 @@ async fn queued_claim_recovery_cost_on_two_consecutive_starts() {
         }
     }
 }
+
+#[tokio::test]
+async fn claim_was_held_cost_by_session_and_request_history() {
+    use crate::command_projection::{CLAIM_WAS_HELD_SQL, claim_was_held};
+    use crate::session_log_test_support::{command_event, queued_command, save_commands};
+    use switchboard_session_payloads::{CommandRefusalCode, WaitingReason};
+    for held in [false, true] {
+        let mut one_claim = Vec::new();
+        for (total, returns) in [(100_u32, 0_u32), (5000, 0), (5000, 250)] {
+            let (_dir, mut store, key) = store_with_session("held-cost").await;
+            let request = store.ids().mint_text(AT_MS);
+            let mut events = vec![command_event(&store, &request, queued_command(1))];
+            for attempt in 0..=returns {
+                events.push(command_event(
+                    &store,
+                    &request,
+                    CommandEvent::Claimed {
+                        turn_id: None,
+                        admission_id: store.ids().mint_text(AT_MS),
+                    },
+                ));
+                if attempt < returns {
+                    events.push(command_event(
+                        &store,
+                        &request,
+                        CommandEvent::HandedBack {
+                            queue_order: 1,
+                            entry_version: attempt + 2,
+                            reason: CommandRefusalCode::TurnRunning,
+                        },
+                    ));
+                }
+            }
+            if held {
+                events.push(command_event(
+                    &store,
+                    &request,
+                    CommandEvent::EntryChanged {
+                        target_request_id: request.parse().expect("request"),
+                        change: crate::WaitingEntryChange::Held {
+                            reason: WaitingReason::MayHaveBeenSent,
+                        },
+                    },
+                ));
+            }
+            let own = events.len();
+            for _ in own..usize::try_from(total).expect("event count") {
+                events.push(event(
+                    &store,
+                    Payload::TitleChanged {
+                        title: "other".into(),
+                    },
+                ));
+            }
+            save_commands(&mut store, &key, events).await;
+            let head = store.head(&key).await.expect("read").expect("head");
+            assert_eq!(head.newest_event_number, u64::from(total));
+            explain(&mut store, CLAIM_WAS_HELD_SQL).await;
+            let steps = Arc::new(AtomicUsize::new(0));
+            let counter = steps.clone();
+            let conn = store.connection.get().await.expect("writer");
+            conn.lock_handle()
+                .await
+                .expect("handle")
+                .set_progress_handler(1, move || {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    true
+                });
+            let result = claim_was_held(conn, &head.session_log_id, &request)
+                .await
+                .expect("probe");
+            let count = steps.load(Ordering::Relaxed);
+            conn.lock_handle()
+                .await
+                .expect("handle")
+                .remove_progress_handler();
+            assert_eq!(result, held);
+            assert!(count > 0);
+            eprintln!(
+                "claim_was_held session_events={total} request_events={own} held={result} vm_steps={count}"
+            );
+            if returns == 0 {
+                one_claim.push(count);
+            }
+        }
+        assert!(
+            matches!(one_claim.as_slice(), [small, large] if *large < 2 * small),
+            "other events of the session cost steps: {one_claim:?}"
+        );
+    }
+}
