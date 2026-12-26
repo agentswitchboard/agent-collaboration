@@ -318,14 +318,29 @@ pub(crate) struct WireTap {
 }
 
 impl WireTap {
-    /// Starts relaying to the Central link served at `upstream_origin` (`http://host:port`).
+    /// Starts relaying to the Central link served at `upstream_origin` (`http://host:port`),
+    /// passing on the Mac's vocabulary header by default.
     pub(super) async fn start(upstream_origin: &str) -> Self {
-        Self::start_with_hold(upstream_origin, None).await
+        Self::start_with_options(upstream_origin, None, false).await
+    }
+
+    /// Starts relaying to `upstream_origin` while dropping `x-switchboard-mac-vocabulary`
+    /// so Central sees the connected Mac as a `v0.1.257` Mac (no vocabulary header).
+    pub(super) async fn start_dropping_vocabulary_header(upstream_origin: &str) -> Self {
+        Self::start_with_options(upstream_origin, None, true).await
     }
 
     pub(crate) async fn start_with_hold(
         upstream_origin: &str,
         registration_hold: Option<Arc<RegistrationHold>>,
+    ) -> Self {
+        Self::start_with_options(upstream_origin, registration_hold, false).await
+    }
+
+    async fn start_with_options(
+        upstream_origin: &str,
+        registration_hold: Option<Arc<RegistrationHold>>,
+        drop_vocabulary_header: bool,
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -343,6 +358,7 @@ impl WireTap {
             upstream,
             Arc::clone(&log),
             registration_hold,
+            drop_vocabulary_header,
         ));
         Self {
             address,
@@ -392,6 +408,7 @@ async fn accept(
     upstream: String,
     log: Arc<watch::Sender<WireLog>>,
     registration_hold: Option<Arc<RegistrationHold>>,
+    drop_vocabulary_header: bool,
 ) {
     while let Ok((socket, _)) = listener.accept().await {
         tokio::spawn(relay(
@@ -399,17 +416,20 @@ async fn accept(
             upstream.clone(),
             Arc::clone(&log),
             registration_hold.clone(),
+            drop_vocabulary_header,
         ));
     }
 }
 
-/// Completes the Mac's upgrade, dials Central with the same path, bearer and vocabulary
-/// number, and relays until either side closes. A refused upstream dial closes the Mac's socket.
+/// Completes the Mac's upgrade, dials Central with the same path, bearer and (unless
+/// `drop_vocabulary_header` is set) vocabulary number, and relays until either side closes.
+/// A refused upstream dial closes the Mac's socket.
 async fn relay(
     socket: TcpStream,
     upstream: String,
     log: Arc<watch::Sender<WireLog>>,
     registration_hold: Option<Arc<RegistrationHold>>,
+    drop_vocabulary_header: bool,
 ) {
     let mut path = None;
     let mut bearer: Option<HeaderValue> = None;
@@ -434,7 +454,7 @@ async fn relay(
     if let Some(bearer) = bearer {
         request.headers_mut().insert(AUTHORIZATION, bearer);
     }
-    if let Some(vocabulary) = vocabulary {
+    if !drop_vocabulary_header && let Some(vocabulary) = vocabulary {
         request
             .headers_mut()
             .insert(MAC_VOCABULARY_HEADER, vocabulary);

@@ -23,9 +23,8 @@ use workspace_model::{
 
 use super::MacVocabulary;
 use crate::{
-    CentralCallReply, DataFrame, DeliveryMessage, LinkCallRefusal, LinkFrame, ReplyPayload,
-    RequestRefusal, RequestStatusAnswer, TypedCallResult,
-    message_wait_rpc::MessageStatusDetailReply,
+    CentralCallReply, DataFrame, DeliveryMessage, LinkFrame, ReplyPayload, RequestRefusal,
+    RequestStatusAnswer, TypedCallResult, message_wait_rpc::MessageStatusDetailReply,
 };
 
 pub(super) fn adapt_link_frame(frame: &LinkFrame, vocabulary: MacVocabulary) -> Option<LinkFrame> {
@@ -235,11 +234,13 @@ fn downgrade_central_call_result_v0(
     match result {
         TypedCallResult::Refused { .. } => None,
         TypedCallResult::Answered { reply } => match reply {
+            // An answer goes only to the Mac that made the call, so never replace a
+            // call reply with a refusal. None of the five v1 closed-session words
+            // appear inside CloseSession, ReopenSession, or ListClosedMachineSessions
+            // (including AlreadyEnded / SessionEnded settlement and listed rows).
             CentralCallReply::CloseSession(_)
             | CentralCallReply::ReopenSession(_)
-            | CentralCallReply::ListClosedMachineSessions(_) => Some(TypedCallResult::Refused {
-                reason: LinkCallRefusal::UnknownCall,
-            }),
+            | CentralCallReply::ListClosedMachineSessions(_) => None,
             CentralCallReply::MessageStatusDetail(envelope) => {
                 let detail = envelope.body.detail?;
                 let status = downgrade_message_status_v0(detail.status)?;

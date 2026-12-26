@@ -30,6 +30,12 @@ shipped in a release, its `mac-vocabulary-<N>.json` file is frozen and must
 never be written again. `BLESS_MAC_VOCABULARY_SCHEMA=1` is only for writing
 the snapshot of a number that no release has yet.
 
+**Never replace the answer to a call that is newer than the reader's number.**
+An answer goes only to the Mac that made the call, so only words inside it get
+an older form — never swap the call reply itself for a refusal. In particular,
+`v0.1.257` sends no header and counts as `0` although it reads and asks for
+`closeSession`, `reopenSession`, and `listClosedMachineSessions`.
+
 ## What JSON Schema cannot see (manual check required)
 
 JSON Schema checks enum variants, struct fields, tag names, and

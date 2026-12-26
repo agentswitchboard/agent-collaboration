@@ -523,6 +523,14 @@ async fn tokio_mac_vocabulary_header_table() -> Result<()> {
     outcome
 }
 
+#[tokio::test]
+async fn tokio_mac_without_vocabulary_header_closes_reopens_and_lists_closed() -> Result<()> {
+    let fixture = TokioPortableFixture::start().await?;
+    let outcome = collaboration_central_conformance::portable_session_scenarios::mac_vocabulary::run_mac_without_vocabulary_header_closes_reopens_and_lists_closed(&fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
 #[path = "mail_batch_proofs.rs"]
 mod mail_batch_proofs;
 #[path = "portable_welcome.rs"]

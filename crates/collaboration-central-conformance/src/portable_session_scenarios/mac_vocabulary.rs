@@ -11,6 +11,8 @@ pub mod header_table;
 mod helpers;
 #[path = "mac_vocabulary_two_mac.rs"]
 mod two_mac;
+#[path = "mac_vocabulary_v0_calls.rs"]
+mod v0_calls;
 
 use std::path::Path;
 
@@ -41,6 +43,7 @@ use workspace_model::{
 
 use self::helpers::{close_session, schedule_create_call, wake_send_call};
 pub use self::two_mac::run_two_mac_vocabulary_scenario;
+pub use self::v0_calls::run_mac_without_vocabulary_header_closes_reopens_and_lists_closed;
 use super::{
     BoundSession, MACHINE_B, MachineHandle, PortableSessionFixture, register_ordinary,
     send_machine_frame, utc, uuid_key,

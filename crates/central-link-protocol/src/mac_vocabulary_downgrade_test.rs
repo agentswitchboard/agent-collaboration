@@ -38,12 +38,52 @@ use super::{
 };
 use crate::{
     CentralCallReply, CorrelationId, DataFrame, DeliveryMessage, EgressReader, FrameDirection,
-    LinkCallRefusal, LinkFrame, MacVocabulary, ReplyPayload, RequestRefusal, RequestStatusAnswer,
-    TypedCallResult, decode_text, encode_central_egress, encode_text,
+    LinkFrame, MacVocabulary, ReplyPayload, RequestRefusal, RequestStatusAnswer, TypedCallResult,
+    decode_text, encode_central_egress, encode_text,
 };
 
 const TOTAL_VARIANTS: usize = 56;
 const FIRST_DOWNGRADE_VARIANT: usize = 40;
+
+/// Call replies introduced in a newer vocabulary are never replaced with a
+/// refusal: an answer goes only to the Mac that made the call (for instance
+/// `v0.1.257` sends no vocabulary header, so Central treats it as `0`, yet it
+/// calls close, reopen, and list closed sessions and reads their answers).
+/// Each exception is listed here with its call name and reason; any answer not
+/// on this list must still validate against every older stored schema.
+struct CallReplySchemaException {
+    sample_label: &'static str,
+    call_name: &'static str,
+    introduced_in: u16,
+    reason: &'static str,
+}
+
+const CALL_REPLY_SCHEMA_EXCEPTIONS: &[CallReplySchemaException] = &[
+    CallReplySchemaException {
+        sample_label: "reply:closeSession",
+        call_name: "closeSession",
+        introduced_in: 1,
+        reason: "0.1.256 never makes this call",
+    },
+    CallReplySchemaException {
+        sample_label: "reply:reopenSession",
+        call_name: "reopenSession",
+        introduced_in: 1,
+        reason: "0.1.256 never makes this call",
+    },
+    CallReplySchemaException {
+        sample_label: "reply:listClosedMachineSessions",
+        call_name: "listClosedMachineSessions",
+        introduced_in: 1,
+        reason: "0.1.256 never makes this call",
+    },
+];
+
+fn call_reply_exception(label: &str, number: u16) -> Option<&'static CallReplySchemaException> {
+    CALL_REPLY_SCHEMA_EXCEPTIONS
+        .iter()
+        .find(|entry| entry.sample_label == label && number < entry.introduced_in)
+}
 
 fn sample_frame_with_ids(ids: &SampleIds, variant: usize) -> (&'static str, LinkFrame) {
     if variant < FIRST_DOWNGRADE_VARIANT {
@@ -125,13 +165,21 @@ fn assert_expected_v0_translation(label: &str, decoded: &LinkFrame) {
             LinkFrame::Data(DataFrame::CentralCallReply { result, .. })
                 if matches!(result.as_ref(), TypedCallResult::Answered { reply: CentralCallReply::ScheduleCommand(envelope) } if matches!(&envelope.body.result, ScheduleResult::Answered(ScheduleAnswer::RunShown { run, .. }) if run.missed_reason() == Some(MissedReason::SessionGone)))
         )),
-        "reply:closeSession" | "reply:reopenSession" | "reply:listClosedMachineSessions" => {
-            assert!(matches!(
-                decoded,
-                LinkFrame::Data(DataFrame::CentralCallReply { result, .. })
-                    if matches!(result.as_ref(), TypedCallResult::Refused { reason: LinkCallRefusal::UnknownCall })
-            ));
-        }
+        "reply:closeSession" => assert!(matches!(
+            decoded,
+            LinkFrame::Data(DataFrame::CentralCallReply { result, .. })
+                if matches!(result.as_ref(), TypedCallResult::Answered { reply: CentralCallReply::CloseSession(_) })
+        )),
+        "reply:reopenSession" => assert!(matches!(
+            decoded,
+            LinkFrame::Data(DataFrame::CentralCallReply { result, .. })
+                if matches!(result.as_ref(), TypedCallResult::Answered { reply: CentralCallReply::ReopenSession(_) })
+        )),
+        "reply:listClosedMachineSessions" => assert!(matches!(
+            decoded,
+            LinkFrame::Data(DataFrame::CentralCallReply { result, .. })
+                if matches!(result.as_ref(), TypedCallResult::Answered { reply: CentralCallReply::ListClosedMachineSessions(_) })
+        )),
         _ => {}
     }
 }
@@ -166,7 +214,20 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
             let reader = EgressReader::Mac(MacVocabulary::new(*number));
             let (text, oversized) = encode_central_egress(&frame, reader).unwrap().into_parts();
             assert_eq!(oversized, None, "unexpected oversized fallback for {label}");
-            if text != "pong" {
+            if let Some(exception) = call_reply_exception(label, *number) {
+                assert!(!exception.reason.is_empty());
+                assert_eq!(
+                    text, raw_original,
+                    "call reply `{label}` ({}) must come out unchanged for MacVocabulary({number})",
+                    exception.reason
+                );
+                let value: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(
+                    value["result"]["reply"]["call"].as_str(),
+                    Some(exception.call_name),
+                    "named exception `{label}` must match its call name"
+                );
+            } else if text != "pong" {
                 let value: Value = serde_json::from_str(&text).unwrap();
                 if let Err(error) = validator.validate(&value) {
                     panic!(
@@ -213,9 +274,17 @@ fn downgrade_step_below_one_keeps_every_v1_word_and_answer_for_explicit_number_o
             None,
             "explicit vocabulary 1 must keep `{label}` untouched even if CURRENT rises"
         );
-        let downgraded = adapt_link_frame_for_number(&frame, 0)
-            .unwrap_or_else(|| panic!("explicit vocabulary 0 must downgrade `{label}`"));
-        assert_expected_v0_translation(label, &downgraded);
+        if call_reply_exception(label, 0).is_some() {
+            assert_eq!(
+                adapt_link_frame_for_number(&frame, 0),
+                None,
+                "call reply `{label}` must stay unchanged even for explicit vocabulary 0"
+            );
+        } else {
+            let downgraded = adapt_link_frame_for_number(&frame, 0)
+                .unwrap_or_else(|| panic!("explicit vocabulary 0 must downgrade `{label}`"));
+            assert_expected_v0_translation(label, &downgraded);
+        }
     }
 }
 

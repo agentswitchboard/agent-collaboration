@@ -52,6 +52,8 @@ mod parent_notice_setting_wait_case;
 mod parent_notice_shutdown_case;
 #[path = "joined_remote_create_stack/parent_notice_wire_cases.rs"]
 mod parent_notice_wire_cases;
+#[path = "joined_remote_create_stack/vocabulary_close_reopen_case.rs"]
+mod vocabulary_close_reopen_case;
 
 use std::time::Duration;
 
