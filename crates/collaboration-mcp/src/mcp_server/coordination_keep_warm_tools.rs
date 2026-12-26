@@ -164,3 +164,7 @@ fn keep_warm_result<T: Serialize>(result: &KeepWarmToolResult<T>, text: String) 
     call.content = vec![ContentBlock::text(text)];
     call
 }
+
+#[cfg(test)]
+#[path = "coordination_keep_warm_tools_test.rs"]
+mod tests;
