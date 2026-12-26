@@ -1,8 +1,9 @@
-//! Fixed-seed Hegel history property for per-session wake handover tasks (T-0188 A & B, CHANGE-2):
-//! injects claim and save faults (before and after write), arriving offers, and a port sharing
-//! a tokio mutex with the recipient directory; proves every started handover ends in a word owed
-//! to Central, no non-deferred wake is submitted twice, each waiting wake is offered at most once
-//! per mark, arrival order holds within each mark, and arriving offers never need the 10 s clock.
+//! Fixed-seed Hegel history property for per-session wake handover tasks (T-0188, T-0220):
+//! injects claim and save faults (before and after write), arriving offers, marks between save
+//! and line exit, and a port sharing a tokio mutex with the recipient directory; proves every
+//! started handover ends in a word owed to Central, no non-deferred wake is submitted twice, no
+//! wake is offered more often than marks have passed since it arrived, arrival order holds within
+//! each line, arriving offers never need the 10 s clock, and unoffered wakes never end NotKnown.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -72,12 +73,22 @@ fn generated_wake_handover_histories_deliver_every_started_word_without_resubmis
                 3 => GenOutcome::Uncertain,
                 _ => GenOutcome::HangUntilStop,
             };
-            let second = match case.draw(gs::integers::<u8>().min_value(0).max_value(2)) {
+            let second = match case.draw(gs::integers::<u8>().min_value(0).max_value(3)) {
+                0 => GenOutcome::Accepted,
+                1 => GenOutcome::Refused,
+                2 => GenOutcome::Deferred,
+                _ => GenOutcome::Uncertain,
+            };
+            let third = match case.draw(gs::integers::<u8>().min_value(0).max_value(2)) {
                 0 => GenOutcome::Accepted,
                 1 => GenOutcome::Refused,
                 _ => GenOutcome::Uncertain,
             };
-            plan.push((u16::try_from(index + 1).unwrap(), sess, first, second));
+            plan.push((
+                u16::try_from(index + 1).unwrap(),
+                sess,
+                [first, second, third],
+            ));
         }
         let claim_fault_kind = case.draw(gs::integers::<u8>().min_value(0).max_value(2));
         let save_fault_kind = case.draw(gs::integers::<u8>().min_value(0).max_value(2));
@@ -102,14 +113,16 @@ fn generated_wake_handover_histories_deliver_every_started_word_without_resubmis
 
             let mut msg_session: BTreeMap<MessageId, u8> = BTreeMap::new();
             let mut msg_rank: BTreeMap<MessageId, usize> = BTreeMap::new();
-            let mut msg_plan: BTreeMap<MessageId, (GenOutcome, GenOutcome)> = BTreeMap::new();
-            for (rank, (n, sess, first, second)) in plan.iter().enumerate() {
+            let mut msg_plan: BTreeMap<MessageId, [GenOutcome; 3]> = BTreeMap::new();
+            let mut marks_before_arrival: BTreeMap<MessageId, usize> = BTreeMap::new();
+            for (rank, (n, sess, outcomes)) in plan.iter().enumerate() {
                 let target = session(&format!("s{sess}"));
                 let record = wake_msg(*n, &target, clock.utc_now());
                 insert_wake(&inbox, &record, BASE_MS + i64::from(*n)).await;
                 msg_session.insert(record.message_id.clone(), *sess);
                 msg_rank.insert(record.message_id.clone(), rank);
-                msg_plan.insert(record.message_id.clone(), (*first, *second));
+                msg_plan.insert(record.message_id.clone(), *outcomes);
+                marks_before_arrival.insert(record.message_id.clone(), 0);
             }
 
             let (tx, mut rx) = mpsc::unbounded_channel();
@@ -166,13 +179,13 @@ fn generated_wake_handover_histories_deliver_every_started_word_without_resubmis
 
             let mut finalized: BTreeSet<MessageId> = BTreeSet::new();
             let mut ever_offered: BTreeSet<MessageId> = BTreeSet::new();
-            let mut deferred_once: BTreeSet<MessageId> = BTreeSet::new();
+            let mut offer_count: BTreeMap<MessageId, usize> = BTreeMap::new();
+            let mut defer_count: BTreeMap<MessageId, usize> = BTreeMap::new();
             let mut hanging_ids: BTreeSet<MessageId> = BTreeSet::new();
             let mut hanging_sessions: BTreeSet<u8> = BTreeSet::new();
             let mut held_until_stop: Vec<HeldOffer> = Vec::new();
             let mut arrival_sent = false;
             let mut injected_after_save = false;
-            let mut offered_by_line: BTreeMap<(u8, usize), BTreeSet<MessageId>> = BTreeMap::new();
             let mut ranks_by_line: BTreeMap<(u8, usize), Vec<usize>> = BTreeMap::new();
             let mut sessions_by_mark: BTreeMap<SyncTime, BTreeSet<u8>> = BTreeMap::new();
             let mut last_offered_at: BTreeMap<MessageId, SyncTime> = BTreeMap::new();
@@ -184,9 +197,13 @@ fn generated_wake_handover_histories_deliver_every_started_word_without_resubmis
                 clock.advance_to(mark).unwrap();
                 marks_advanced += 1;
 
-                // Inject an arriving offer mid-run on mark 0 while lines are actively running
-                // and holding the shared session-store lock. It must complete without clock move.
+                // Inject an arriving offer mid-run on mark 0 once mark 0 has scanned and its
+                // lines are running and contending on the shared session-store lock.
+                // It must complete without moving the clock.
                 let arriving_handle = if arrive_mid_run && !arrival_sent && mark_idx == 0 {
+                    while faults_handle.lock().unwrap().marks_started < marks_advanced {
+                        tokio::task::yield_now().await;
+                    }
                     arrival_sent = true;
                     let arrive_target = session("s3");
                     let arrive_record = wake_msg(90, &arrive_target, clock.utc_now());
@@ -194,8 +211,13 @@ fn generated_wake_handover_histories_deliver_every_started_word_without_resubmis
                     msg_rank.insert(arrive_record.message_id.clone(), 100);
                     msg_plan.insert(
                         arrive_record.message_id.clone(),
-                        (GenOutcome::Accepted, GenOutcome::Accepted),
+                        [
+                            GenOutcome::Accepted,
+                            GenOutcome::Accepted,
+                            GenOutcome::Accepted,
+                        ],
                     );
+                    marks_before_arrival.insert(arrive_record.message_id.clone(), marks_advanced);
                     inserted_after_mark.insert(arrive_record.message_id.clone(), mark);
                     let offer = ValidatedDeliveryOffer::new(
                         Box::new(DeliveryMessage::System(arrive_record)),
@@ -219,23 +241,19 @@ fn generated_wake_handover_histories_deliver_every_started_word_without_resubmis
                 // Drain every offer produced during this mark until start_mark_lines has
                 // finished and every non-hanging session line has exited cleanly.
                 loop {
-                    let next_offer = match rx.try_recv() {
-                        Ok(offer) => Some(offer),
-                        Err(_) => {
-                            let done = {
-                                let f = faults_handle.lock().unwrap();
-                                f.marks_started >= marks_advanced
-                                    && f.running_lines <= hanging_sessions.len()
-                            };
-                            if done {
-                                match rx.try_recv() {
-                                    Ok(offer) => Some(offer),
-                                    Err(_) => None,
-                                }
-                            } else {
-                                tokio::task::yield_now().await;
-                                continue;
-                            }
+                    let next_offer = if let Ok(offer) = rx.try_recv() {
+                        Some(offer)
+                    } else {
+                        let done = {
+                            let f = faults_handle.lock().unwrap();
+                            f.marks_started >= marks_advanced
+                                && f.running_lines <= hanging_sessions.len()
+                        };
+                        if done {
+                            rx.try_recv().ok()
+                        } else {
+                            tokio::task::yield_now().await;
+                            continue;
                         }
                     };
                     let Some(TimedHeldOffer {
@@ -254,12 +272,12 @@ fn generated_wake_handover_histories_deliver_every_started_word_without_resubmis
                         !hanging_sessions.contains(&sess),
                         "session {sess} already has a handover in flight"
                     );
+                    let offers = offer_count.entry(id.clone()).or_insert(0);
+                    *offers += 1;
+                    let marks_since_arrival = marks_advanced - marks_before_arrival[&id];
                     assert!(
-                        offered_by_line
-                            .entry((sess, line_gen))
-                            .or_default()
-                            .insert(id.clone()),
-                        "waiting wake {id} offered more than once within one line (s{sess}, gen {line_gen})"
+                        *offers <= marks_since_arrival,
+                        "wake {id} offered {offers} times with only {marks_since_arrival} marks since arrival"
                     );
                     assert!(
                         !finalized.contains(&id),
@@ -279,12 +297,8 @@ fn generated_wake_handover_histories_deliver_every_started_word_without_resubmis
                     }
                     ranks.push(rank);
 
-                    let (first, second) = msg_plan[&id];
-                    let chosen = if deferred_once.contains(&id) {
-                        second
-                    } else {
-                        first
-                    };
+                    let prior_deferrals = defer_count.get(&id).copied().unwrap_or(0);
+                    let chosen = msg_plan[&id][prior_deferrals.min(2)];
                     match chosen {
                         GenOutcome::Accepted => {
                             counts_ref.accepted.fetch_add(1, Ordering::Relaxed);
@@ -308,7 +322,11 @@ fn generated_wake_handover_histories_deliver_every_started_word_without_resubmis
                         }
                         GenOutcome::Deferred => {
                             counts_ref.deferred.fetch_add(1, Ordering::Relaxed);
-                            deferred_once.insert(id);
+                            let defers = defer_count.entry(id).or_insert(0);
+                            *defers += 1;
+                            if *defers >= 2 {
+                                counts_ref.deferred_twice.fetch_add(1, Ordering::Relaxed);
+                            }
                             if mark_after_save
                                 && !injected_after_save
                                 && arriving_handle.is_none()

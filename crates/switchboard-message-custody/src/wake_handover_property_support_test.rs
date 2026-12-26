@@ -107,6 +107,7 @@ pub(super) struct PropertyCounts {
     pub(super) accepted: AtomicUsize,
     pub(super) refused: AtomicUsize,
     pub(super) deferred: AtomicUsize,
+    pub(super) deferred_twice: AtomicUsize,
     pub(super) uncertain: AtomicUsize,
     pub(super) stopped_in_flight: AtomicUsize,
     pub(super) concurrent_marks: AtomicUsize,
@@ -125,6 +126,10 @@ impl PropertyCounts {
             ("accepted", self.accepted.load(Ordering::Relaxed)),
             ("refused", self.refused.load(Ordering::Relaxed)),
             ("deferred", self.deferred.load(Ordering::Relaxed)),
+            (
+                "deferred_twice",
+                self.deferred_twice.load(Ordering::Relaxed),
+            ),
             ("uncertain", self.uncertain.load(Ordering::Relaxed)),
             (
                 "stopped_in_flight",

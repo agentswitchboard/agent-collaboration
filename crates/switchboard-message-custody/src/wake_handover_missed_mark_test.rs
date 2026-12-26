@@ -446,3 +446,89 @@ async fn a_failed_catch_up_scan_reports_and_waits_for_the_next_mark() {
     stop.request();
     task.await.unwrap();
 }
+
+#[tokio::test]
+async fn a_failed_scan_at_the_mark_still_restarts_a_running_line_when_it_ends() {
+    let root = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::starting_at(SyncTime::from_unix_millis(BASE_MS)).unwrap());
+    let store = InboxStore::new(
+        MachineLocalStore::open(&root.path().join("machine.sqlite"))
+            .await
+            .unwrap(),
+    );
+    let inbox = test_inbox(store, machine(), clock.clone());
+    let target = session("sess-missed-mark-scan-fail-at-mark");
+    let wake = wake_msg(65, &target, clock.utc_now());
+    insert_wake(&inbox, &wake, BASE_MS).await;
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let stop = CustodyStop::new();
+    let runner = WakeHandoverRunner::new(
+        Some(Arc::new(GatePort(tx))),
+        inbox.clone(),
+        clock.clone(),
+        stop.0.subscribe(),
+    );
+    let faults = runner.faults.clone();
+    let scan_err = sqlite_write_failure(root.path()).await;
+    let errors = Arc::new(AtomicUsize::new(0));
+    let err_counter = errors.clone();
+    let task = tokio::spawn(async move {
+        runner
+            .run(|_| {
+                err_counter.fetch_add(1, Ordering::Relaxed);
+            })
+            .await;
+    });
+
+    let mark1 = next_mark_after(clock.now());
+    clock.advance_to(mark1).unwrap();
+    let first = rx.recv().await.unwrap();
+    assert_eq!(first.request.message_id, wake.message_id);
+
+    let (arrived_tx, arrived_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    faults.lock().unwrap().after_save = Some((arrived_tx, release_rx));
+    first
+        .complete
+        .send(Ok(WakeHandoverOutcome::Deferred))
+        .unwrap();
+    arrived_rx.await.unwrap();
+
+    // Fail the scan at mark 2 itself while the line is still running.
+    // start_mark_lines must already have marked the running session before scanning.
+    faults.lock().unwrap().scan_failures.push_back(scan_err);
+    let mark2 = next_mark_after(mark1);
+    clock.advance_to(mark2).unwrap();
+    wait_for_mark_count(&faults, 2).await;
+    assert_eq!(
+        errors.load(Ordering::Relaxed),
+        1,
+        "mark 2 scan failure must be reported"
+    );
+
+    // Releasing the line must still offer the wake immediately without moving the clock.
+    release_tx.send(()).unwrap();
+    let second = next_offer_before_idle(&mut rx, &faults, 1)
+        .await
+        .expect("running line marked before a failed mark scan must still catch up when it ends");
+    assert_eq!(second.request.message_id, wake.message_id);
+    assert_eq!(
+        clock.now(),
+        mark2,
+        "catch-up offer after a failed mark scan must not wait for another mark"
+    );
+    second
+        .complete
+        .send(Ok(WakeHandoverOutcome::Accepted {
+            accepted_at: clock.utc_now(),
+        }))
+        .unwrap();
+    wait_handoff(&inbox, &wake.message_id, |h| {
+        matches!(h, WakeHandoff::Seen { .. })
+    })
+    .await;
+
+    stop.request();
+    task.await.unwrap();
+}

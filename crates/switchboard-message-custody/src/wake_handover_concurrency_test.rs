@@ -497,13 +497,18 @@ async fn startup_writing_recovery_retries_at_marks_before_starting_any_handover(
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let stop = CustodyStop::new();
-    let mut runner = WakeHandoverRunner::new(
+    let runner = WakeHandoverRunner::new(
         Some(Arc::new(GatePort(tx))),
         inbox.clone(),
         clock.clone(),
         stop.0.subscribe(),
     );
-    runner.scan_failure = Some(sqlite_write_failure(root.path()).await);
+    runner
+        .faults
+        .lock()
+        .unwrap()
+        .scan_failures
+        .push_back(sqlite_write_failure(root.path()).await);
     let errors = Arc::new(AtomicUsize::new(0));
     let err_count = errors.clone();
     let task = tokio::spawn(async move {

@@ -9,8 +9,6 @@ use std::{
 };
 
 use router_clock::RuntimeClock;
-#[cfg(test)]
-use switchboard_machine_core_store::InboxStoreError;
 use switchboard_machine_core_store::{
     HandoffCommit, HandoffReceiptState, WakeHandoff, WakeHandoffRow,
 };
@@ -63,8 +61,6 @@ pub(super) struct WakeHandoverRunner {
     startup_recovery_done: bool,
     open_saves: BTreeMap<SessionRef, VecDeque<(MessageId, WakeSettlement)>>,
     #[cfg(test)]
-    scan_failure: Option<InboxStoreError>,
-    #[cfg(test)]
     faults: Arc<std::sync::Mutex<TestFaults>>,
 }
 
@@ -84,8 +80,6 @@ impl WakeHandoverRunner {
             first_mark,
             startup_recovery_done: false,
             open_saves: BTreeMap::new(),
-            #[cfg(test)]
-            scan_failure: None,
             #[cfg(test)]
             faults: Arc::new(std::sync::Mutex::new(TestFaults::default())),
         }
@@ -364,12 +358,12 @@ impl WakeHandoverRunner {
 
     async fn scan(&mut self, report: ReportFailure<'_>) -> Result<Vec<WakeHandoffRow>, ()> {
         #[cfg(test)]
-        if let Some(error) = self.scan_failure.take().or_else(|| {
-            self.faults
-                .lock()
-                .ok()
-                .and_then(|mut f| f.scan_failures.pop_front())
-        }) {
+        if let Some(error) = self
+            .faults
+            .lock()
+            .ok()
+            .and_then(|mut f| f.scan_failures.pop_front())
+        {
             report(error.into());
             return Err(());
         }
