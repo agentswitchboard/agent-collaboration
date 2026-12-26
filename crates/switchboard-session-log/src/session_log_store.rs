@@ -20,9 +20,13 @@ use crate::{
     },
     session_rows::{
         SessionLogSessionInput, SessionRegistrationBinding, bind_registration_in,
-        ensure_session_in, insert_history, stored_count, stored_flag,
+        ensure_session_in, insert_history, stored_count,
     },
 };
+
+#[path = "saved_rows.rs"]
+mod saved_rows;
+pub(crate) use saved_rows::{read_events_after, read_head};
 
 pub(crate) const HEAD_SQL: &str = "SELECT headers.session_log_id, headers.current_history_id, histories.newest_event_number, \
             headers.workspace_id, headers.central_session_id, histories.start_may_be_missing, \
@@ -45,6 +49,7 @@ pub struct SessionLogStore {
 
 #[cfg(feature = "test-support")]
 enum LostAnswer {
+    BeforeSave(std::sync::Arc<std::sync::atomic::AtomicBool>),
     Armed(std::sync::Arc<std::sync::atomic::AtomicBool>),
     FirstLookup,
 }
@@ -252,37 +257,7 @@ impl SessionLogStore {
         &mut self,
         session_key: &SessionLogKey,
     ) -> Result<Option<SessionLogHead>, SessionLogStoreError> {
-        let row = sqlx::query(HEAD_SQL)
-            .bind(session_key.as_str())
-            .fetch_optional(self.connection.get().await?)
-            .await
-            .map_err(SessionLogStoreError::from_sqlx)?;
-        row.map(|row| {
-            Ok(SessionLogHead {
-                session_log_id: row.get(0),
-                history_id: SessionLogHistoryId::from_stored(row.get(1))?,
-                newest_event_number: stored_count(row.get(2), "newest_event_number")?,
-                last_item_place: stored_count(
-                    row.try_get("next_item_place")
-                        .map_err(|_| SessionLogStoreError::InvalidRow("next_item_place"))?,
-                    "next_item_place",
-                )?
-                .checked_sub(1)
-                .ok_or(SessionLogStoreError::InvalidRow("next_item_place"))?,
-                workspace_id: row
-                    .get::<Option<String>, _>(3)
-                    .map(WorkspaceId::try_from)
-                    .transpose()
-                    .map_err(|_| SessionLogStoreError::InvalidRow("workspace_id"))?,
-                central_session_id: row
-                    .get::<Option<String>, _>(4)
-                    .map(CentralSessionId::try_from)
-                    .transpose()
-                    .map_err(|_| SessionLogStoreError::InvalidRow("central_session_id"))?,
-                start_may_be_missing: stored_flag(row.get(5), "start_may_be_missing")?,
-            })
-        })
-        .transpose()
+        read_head(self.connection.get().await?, session_key).await
     }
 
     /// The session's head now and the last turn its current history started, if any: the idle
@@ -320,30 +295,14 @@ impl SessionLogStore {
         after_number: u64,
         limit: u32,
     ) -> Result<Vec<StoredSessionLogEvent>, SessionLogStoreError> {
-        let rows = sqlx::query(
-            "SELECT event_id, event_number, format_version, encoding, event_kind, request_id, body \
-             FROM session_events WHERE history_id = ? AND event_number > ? \
-             ORDER BY event_number LIMIT ?",
+        read_events_after(
+            self.connection.get().await?,
+            &self.codec,
+            history_id,
+            after_number,
+            limit,
         )
-        .bind(history_id.as_str())
-        .bind(i64::try_from(after_number).unwrap_or(i64::MAX))
-        .bind(i64::from(limit))
-        .fetch_all(self.connection.get().await?)
         .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
-        rows.into_iter()
-            .map(|row| {
-                Ok(StoredSessionLogEvent {
-                    event_id: SessionLogEventId::from_stored(row.get(0))?,
-                    history_id: history_id.clone(),
-                    event_number: stored_count(row.get(1), "event_number")?,
-                    record: self
-                        .codec
-                        .decode(row.get(2), row.get(3), row.get(4), row.get(5), row.get(6))
-                        .map_err(SessionLogStoreError::Decode)?,
-                })
-            })
-            .collect()
     }
 
     /// Where an exact event was saved, if it was (R48 reconciliation).
@@ -575,6 +534,16 @@ impl SessionLogStore {
         members: &[SessionLogGroupMember],
         at_ms: i64,
     ) -> Result<Vec<SessionLogMemberOutcome>, SessionLogGroupError> {
+        #[cfg(feature = "test-support")]
+        if let Some(LostAnswer::BeforeSave(trigger)) = &self.lost_answer
+            && members
+                .iter()
+                .any(|member| matches!(member, SessionLogGroupMember::Events { .. }))
+            && trigger.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.lost_answer = Some(LostAnswer::FirstLookup);
+            return Err(SessionLogGroupError::Uncertain(injected_io_failure()));
+        }
         let scope = self
             .save_scope()
             .await
@@ -591,6 +560,17 @@ impl SessionLogStore {
             return Err(SessionLogGroupError::Uncertain(injected_io_failure()));
         }
         Ok(outcomes)
+    }
+
+    /// Counterpart of a lost commit answer when no event reached the file.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_unsaved_group_for_test(
+        mut self,
+        trigger: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.lost_answer = Some(LostAnswer::BeforeSave(trigger));
+        self
     }
 
     /// Once armed, lose one committed event group's answer and its first event lookup.
@@ -620,11 +600,13 @@ impl SessionLogStore {
         self.connection.cap_file_pages(max_pages).await
     }
 
-    /// Test support: closes the writer connection and waits until SQLite has released the
-    /// file, its closing checkpoint included, as a stopped Router's file is released before
-    /// the next run opens it. A connection merely dropped closes later, on its own thread.
+    /// Close the writer after the last reader and await SQLite's closing checkpoint.
+    pub async fn close_writer(&mut self) -> Result<(), SessionLogStoreError> {
+        self.connection.close().await
+    }
+
     #[cfg(feature = "test-support")]
-    pub async fn close(self) -> Result<(), SessionLogStoreError> {
+    pub async fn close(mut self) -> Result<(), SessionLogStoreError> {
         self.connection.close().await
     }
 

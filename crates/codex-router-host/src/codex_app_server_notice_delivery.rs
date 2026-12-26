@@ -199,9 +199,8 @@ impl CodexAppServerNoticeAdapter {
             .await;
         match codex_write_verdict(&result) {
             CodexWriteVerdict::Accepted => Answer::Received,
-            CodexWriteVerdict::SteerRefused
-            | CodexWriteVerdict::NotSubmitted
-            | CodexWriteVerdict::Unknown => Answer::Failed,
+            CodexWriteVerdict::SteerRefused | CodexWriteVerdict::NotSubmitted => Answer::Failed,
+            CodexWriteVerdict::Unknown => Answer::NotKnown,
         }
     }
 

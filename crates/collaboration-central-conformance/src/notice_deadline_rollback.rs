@@ -33,12 +33,20 @@ pub async fn verify_notice_deadline_rollback(
         .close(reqwest_websocket::CloseCode::Normal, None)
         .await?;
 
-    // Put the still-healthy destination first in the actual SQL keyset.
+    // Simulate a legacy ID minted just before the older save. The healthy
+    // destination must be first in the recovery range despite its later deadline.
+    let window_ms = (receipt.window.deadline() - receipt.window.raised_at()).num_milliseconds();
+    let before_older_save = (prepared.at - window_ms - 1).max(0);
+    let earlier_id = format!(
+        "{:08x}-{:04x}-7000-8000-000000000001",
+        before_older_save >> 16,
+        before_older_save & 0xffff
+    );
     host.write(Statement {
         sql: "UPDATE approval_request_destinations
-              SET approval_destination_id='00000000-0000-7000-8000-000000000001'
+              SET approval_destination_id=?2
               WHERE request_id=?1 AND destination_kind='parent_session'",
-        args: vec![text(healthy.request_id().as_str())],
+        args: vec![text(healthy.request_id().as_str()), text(&earlier_id)],
     })
     .await?;
     host.set_time(prepared.at).await?;

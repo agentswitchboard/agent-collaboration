@@ -49,7 +49,7 @@ where
                 evidence: ApprovalTransactionEvidence::default(),
             };
 
-            let mut ids = StoreFixtureIds(&self.fixture.ids);
+            let mut ids = StoreFixtureIds(self.fixture);
             let result = (self.run_command)(&mut transaction, commit, &mut ids).await;
             assert!(
                 transaction.read_fault.is_none(),

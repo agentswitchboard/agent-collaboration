@@ -23,15 +23,16 @@ async fn genesis_index_keeps_rotation_off_full_key_scans() {
             .await
             .unwrap();
         let details: Vec<String> = rows.iter().map(|row| row.get("detail")).collect();
-        let target = if sql == FENCED_INSERT_KEY_SQL {
-            "org_kek_commit_floor"
+        // SQLite 3.51 names the lookup of an EXISTS condition "EXISTS".
+        let expected_seek = if sql == FENCED_INSERT_KEY_SQL {
+            "SEARCH org_kek_commit_floor EXISTS USING "
         } else {
-            "ticket_signing_keys"
+            "SEARCH ticket_signing_keys USING "
         };
         assert!(
             details
                 .iter()
-                .any(|d| d.starts_with(&format!("SEARCH {target} USING ")) && d.contains("INDEX")),
+                .any(|d| d.starts_with(expected_seek) && d.contains("INDEX")),
             "{sql}: {details:?}"
         );
         assert!(

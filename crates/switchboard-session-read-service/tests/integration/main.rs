@@ -6,6 +6,8 @@
     reason = "integration checks fail immediately on an unexpected reply or an unreadable store"
 )]
 
+mod concurrent_reads;
+mod follow_join;
 mod support;
 mod v22_capture;
 mod v22_cutoff_pins_and_restart;

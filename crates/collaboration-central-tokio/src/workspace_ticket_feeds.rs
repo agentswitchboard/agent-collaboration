@@ -29,7 +29,7 @@ fn link(frame: TicketAuthorityFeedFrame) -> LinkFrame {
 
 /// Writes feed frames in order; a failed write ends the socket and with it every session.
 pub(super) async fn send_all(
-    socket: &mut axum::extract::ws::WebSocket,
+    socket: &mut impl super::link_io::LinkSink,
     writes: &super::link_io::LinkWrites<'_>,
     frames: Vec<LinkFrame>,
 ) -> bool {

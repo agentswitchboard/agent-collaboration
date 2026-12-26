@@ -9,7 +9,7 @@ use super::{
 use axum::{
     extract::{
         Path, State, WebSocketUpgrade,
-        ws::{WebSocket, close_code, rejection::WebSocketUpgradeRejection},
+        ws::{close_code, rejection::WebSocketUpgradeRejection},
     },
     http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
@@ -156,6 +156,37 @@ pub(super) async fn renew(
     }
 }
 
+/// Runs beside the link reader after the renewal reply has left the writer.
+pub(super) async fn recover_after_renewal(
+    runtime: Arc<Runtime>,
+    renewed: ValidatedMachineConnection,
+    inbox: crate::machine_call_queue::MacReplyInbox,
+) {
+    let owner = runtime.runtime();
+    if !inbox.renewal_turn().await {
+        return;
+    }
+    let scan = inbox.renewal_scan();
+    let owed = scan
+        .read(
+            owner.statement_host(),
+            renewed.attachment_ref(),
+            owner.clock().now(),
+        )
+        .await;
+    let Ok(owed) = owed else {
+        tracing::warn!("approval renewal read failed");
+        return;
+    };
+    if !owed {
+        return;
+    }
+    let (run, notices) = inbox.reopen_missed();
+    if let Some(recover) = runtime.recover_approval_round(renewed, run, notices) {
+        recover.await;
+    }
+}
+
 pub(super) fn close_ended_enrollment(
     state: &LinkState,
     organization: &OrganizationId,
@@ -178,7 +209,7 @@ pub(super) enum RequestOutcome {
 }
 
 pub(super) async fn reply_to_request(
-    socket: &mut WebSocket,
+    socket: &mut super::MachineWriter,
     writes: &LinkWrites<'_>,
     runtime: &Runtime,
     connection: &ValidatedMachineConnection,

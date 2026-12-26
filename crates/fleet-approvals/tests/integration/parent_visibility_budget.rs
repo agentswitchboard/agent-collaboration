@@ -82,6 +82,39 @@ struct LookupWork {
 }
 
 fn sqlite_lookup(database: &Path, arguments: [&str; 5]) -> LookupWork {
+    let (plan, observed, steps) = sqlite_work(database, PARENT_LOOKUP, arguments);
+    assert!(
+        !observed.contains("malformed"),
+        "admission must only project ownership and timing"
+    );
+    let request_loops = observed
+        .lines()
+        .find_map(|line| {
+            let (_, visits) = line.split_once("SEARCH requests")?;
+            let (_, loops) = visits.split_once("loops=")?;
+            loops.split_whitespace().next()?.parse().ok()
+        })
+        .unwrap_or_else(|| panic!("SQLite shell did not report the request-row loop: {observed}"));
+    LookupWork {
+        plan,
+        rows: observed
+            .lines()
+            .filter(|line| {
+                line.split('|')
+                    .next()
+                    .is_some_and(|id| id.parse::<workspace_ids::RequestId>().is_ok())
+            })
+            .count(),
+        steps,
+        request_loops,
+    }
+}
+
+pub(super) fn sqlite_work<'a>(
+    database: &Path,
+    sql: &str,
+    arguments: impl IntoIterator<Item = &'a str>,
+) -> (Vec<String>, String, u64) {
     let shell = std::env::var_os("SESSION_SQLITE_SCAN_CLI").unwrap_or_else(|| "sqlite3".into());
     let mut child = Command::new(shell)
         .arg("-batch")
@@ -97,7 +130,11 @@ fn sqlite_lookup(database: &Path, arguments: [&str; 5]) -> LookupWork {
     for (index, value) in arguments.into_iter().enumerate() {
         writeln!(input, ".parameter set ?{} '{}'", index + 1, value).unwrap();
     }
-    writeln!(input, "EXPLAIN QUERY PLAN {PARENT_LOOKUP};\n.print DATA\n.scanstats on\n.stats vmstep\n{PARENT_LOOKUP};").unwrap();
+    writeln!(
+        input,
+        "EXPLAIN QUERY PLAN {sql};\n.print DATA\n.scanstats on\n.stats vmstep\n{sql};"
+    )
+    .unwrap();
     drop(input);
     let output = child.wait_with_output().unwrap();
     assert!(
@@ -111,10 +148,6 @@ fn sqlite_lookup(database: &Path, arguments: [&str; 5]) -> LookupWork {
         "{stdout}"
     );
     let (plan, observed) = stdout.split_once("DATA\n").unwrap();
-    assert!(
-        !observed.contains("malformed"),
-        "admission must only project ownership and timing"
-    );
     let steps = observed
         .lines()
         .find_map(|line| {
@@ -122,25 +155,9 @@ fn sqlite_lookup(database: &Path, arguments: [&str; 5]) -> LookupWork {
                 .and_then(|(_, steps)| steps.trim().parse().ok())
         })
         .unwrap_or_else(|| panic!("SQLite shell did not report VM steps: {observed}"));
-    let request_loops = observed
-        .lines()
-        .find_map(|line| {
-            let (_, visits) = line.split_once("SEARCH requests")?;
-            let (_, loops) = visits.split_once("loops=")?;
-            loops.split_whitespace().next()?.parse().ok()
-        })
-        .unwrap_or_else(|| panic!("SQLite shell did not report the request-row loop: {observed}"));
-    LookupWork {
-        plan: plan.lines().map(str::to_owned).collect(),
-        rows: observed
-            .lines()
-            .filter(|line| {
-                line.split('|')
-                    .next()
-                    .is_some_and(|id| id.parse::<workspace_ids::RequestId>().is_ok())
-            })
-            .count(),
+    (
+        plan.lines().map(str::to_owned).collect(),
+        observed.to_owned(),
         steps,
-        request_loops,
-    }
+    )
 }

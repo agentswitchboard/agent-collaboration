@@ -136,8 +136,63 @@ async fn tokio_session_page_and_durable_cutoff() -> Result<()> {
     observed
 }
 
+#[derive(Clone, Default)]
+pub(super) struct CapturedOfferLogs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+static OFFER_LOGS: std::sync::OnceLock<CapturedOfferLogs> = std::sync::OnceLock::new();
+
+impl std::io::Write for CapturedOfferLogs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_| std::io::Error::other("offer log capture poisoned"))?
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl CapturedOfferLogs {
+    pub(super) fn install() -> Result<()> {
+        let logs = Self::default();
+        let writer = logs.clone();
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .without_time()
+                .with_writer(move || writer.clone())
+                .finish(),
+        )?;
+        let _ = OFFER_LOGS.set(logs);
+        Ok(())
+    }
+
+    pub(super) fn missed_offer_count(
+        request_id: &workspace_ids::ApprovalRequestId,
+    ) -> Result<usize> {
+        let Some(logs) = OFFER_LOGS.get() else {
+            return Ok(0);
+        };
+        let bytes = logs
+            .0
+            .lock()
+            .map_err(|_| "offer log capture poisoned")?
+            .clone();
+        Ok(String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter(|line| {
+                line.contains("approval offer missed") && line.contains(request_id.as_str())
+            })
+            .count())
+    }
+}
+
 #[tokio::test]
 async fn tokio_queued_ending_uses_persisted_cutoff() -> Result<()> {
+    CapturedOfferLogs::install()?;
     let fixture = NativeApprovalFixture {
         link: start_session_link_fixture(signed_clock()?).await?,
         before_alarm: Cell::new(0),

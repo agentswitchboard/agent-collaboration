@@ -52,7 +52,8 @@ fn terminal_raise_refusals_exhaust_both_domains() {
         AlreadyStopped,
         SessionEnded,
         ContentsDiffer,
-        TooManyOutstanding
+        TooManyOutstanding,
+        InvalidCall
     );
 }
 

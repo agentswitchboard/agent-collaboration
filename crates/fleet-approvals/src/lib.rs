@@ -13,6 +13,7 @@ mod approval_lifecycle_edges;
 mod approval_lifecycle_effects;
 mod approval_lifecycle_values;
 mod approval_lookup;
+pub mod approval_renewal_debt;
 mod approval_retention;
 mod approval_session_facts;
 mod approval_store_reads;

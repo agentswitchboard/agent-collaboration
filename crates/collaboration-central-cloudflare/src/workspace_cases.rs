@@ -562,6 +562,11 @@ pub(super) async fn control(
             runtime.fail_machine_restore_after(skip, failure);
             Response::from_json(&true)
         }
+        "/test/held-machine-restore-failure" => {
+            let (skip, failure) = request.json().await?;
+            runtime.fail_held_machine_restore_after(skip, failure);
+            Response::from_json(&true)
+        }
         "/test/fail-mail-offer" => {
             runtime.fail_next_mail_offer(request.json().await?);
             Response::from_json(&true)

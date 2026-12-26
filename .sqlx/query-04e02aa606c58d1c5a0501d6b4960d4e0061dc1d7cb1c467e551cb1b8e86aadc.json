@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "-- New destination IDs use the stored save time. The extra day protects older\n-- IDs minted from a raw clock during upgrade. No waiting row means no notices.\nWITH earliest AS MATERIALIZED (\n    SELECT min(deadline_ms) - ?4 AS floor_ms\n    FROM approval_lifecycle_requests INDEXED BY approval_requests_waiting_deadline\n    WHERE record_state = 'waiting' AND deadline_ms IS NOT NULL\n), notices AS NOT MATERIALIZED (\n    SELECT d.approval_destination_id, r.approval_row_id, d.request_id, d.session_id\n    FROM earliest\n    CROSS JOIN actor_machine_sessions AS s INDEXED BY actor_machine_sessions_active_by_enrollment\n    JOIN login_machine_approvals AS e ON e.approval_id = s.current_enrollment_id\n    CROSS JOIN approval_request_destinations AS d INDEXED BY approval_destinations_waiting_parent_session\n    CROSS JOIN approval_lifecycle_requests AS r ON r.approval_row_id = d.approval_row_id\n    WHERE floor_ms IS NOT NULL\n      AND s.current_enrollment_id = ?3 AND s.session_state = 'active' AND s.current_machine_id = ?2\n      AND e.state = 'enrolled' AND e.ended_at IS NULL\n      AND d.organization_id = ?1 AND d.session_id = s.central_session_id\n      AND d.destination_kind = 'parent_session' AND d.first_read_at IS NULL\n      AND d.approval_destination_id > max(coalesce(?5, ''), CASE WHEN floor_ms < 0 THEN '' ELSE\n          printf('%08x-%04x-7000-8000-000000000000', floor_ms >> 16, floor_ms & 65535) END)\n      AND r.organization_id = ?1 AND r.record_state = 'waiting'\n), excluded AS MATERIALIZED (\n    SELECT value AS delivery_key FROM json_each(?8)\n)\nSELECT EXISTS(\n    SELECT 1\n    FROM approval_lifecycle_requests INDEXED BY approval_requests_owed\n    WHERE organization_id = ?1 AND machine_id = ?2 AND enrollment_id = ?3\n      AND router_run_id = ?6 AND record_state = 'ended' AND delivery_state = 'owed'\n      AND (ended_at IS NULL OR ended_at > ?9)\n      AND ('h' || request_id || router_run_id) NOT IN (SELECT delivery_key FROM excluded)\n) OR EXISTS(\n    SELECT 1 FROM notices\n    WHERE ?7 AND ('n' || request_id || session_id) NOT IN (SELECT delivery_key FROM excluded)\n) AS has_debt\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "has_debt",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "04e02aa606c58d1c5a0501d6b4960d4e0061dc1d7cb1c467e551cb1b8e86aadc"
+}

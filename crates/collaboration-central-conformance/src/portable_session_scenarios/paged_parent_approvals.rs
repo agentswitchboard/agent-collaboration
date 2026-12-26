@@ -1,15 +1,80 @@
 //! A real reattach must answer before a damaged notice or a second recovery page.
+use std::collections::VecDeque;
+
+use central_link_protocol::{CentralLinkRpc, CorrelationId};
+use fleet_rpc::Envelope;
+
 use super::super::welcome_paging::write_rows;
 use super::{
-    ApprovalHolderTarget, ApprovalRequestId, DataFrame, LinkFrame, MACHINE_B, MACHINE_C, MacCall,
-    MacCallKind, PortableSessionFixture, ProviderAsk, ReadApprovalForSessionReply,
-    ReadApprovalForSessionRequest, ReadApprovalForSessionRpc, RegisterRunReply, Result,
-    RouterRunId, SqlValue, Statement, TypedCallResult, ack_approval_notice,
-    assert_no_pending_frames, call_approval_rpc, connect_ready_machine,
-    install_owner_and_member_floors, owner_with_fresh_2fa, provider_raise, raise,
-    reattach_and_bind, reattach_and_bind_capturing, receive_frame, register_delegate,
-    register_ordinary, register_run, require_receipt, session_call, text, uuid_key,
+    ApprovalHolderTarget, ApprovalRequestId, ApprovalServiceTarget, BoundSession, DataFrame,
+    LinkFrame, MACHINE_B, MACHINE_C, MacCall, MacCallKind, OrganizationId, PortableSessionFixture,
+    ProviderAsk, ReadApprovalForSessionReply, ReadApprovalForSessionRequest,
+    ReadApprovalForSessionRpc, RegisterRunReply, Result, RouterRunId, SqlValue, Statement,
+    TypedCallResult, WebSocket, ack_approval_notice, assert_no_pending_frames,
+    connect_ready_machine, install_owner_and_member_floors, owner_with_fresh_2fa, provider_raise,
+    raise, reattach_and_bind, reattach_and_bind_capturing, receive_frame, register_delegate,
+    register_ordinary, register_run, require_receipt, send_machine_frame, session_call, text,
+    uuid_key,
 };
+
+async fn read_approval_buffering_notices(
+    socket: &mut WebSocket,
+    org: &OrganizationId,
+    session: &BoundSession,
+    request_id: &ApprovalRequestId,
+    key: u32,
+    pending_notices: &mut VecDeque<LinkFrame>,
+) -> Result<TypedCallResult<ReadApprovalForSessionReply>> {
+    let target = ApprovalServiceTarget {
+        organization_id: org.clone(),
+    };
+    let correlation: CorrelationId = uuid_key(key).parse()?;
+    send_machine_frame(
+        socket,
+        LinkFrame::Data(DataFrame::CallCentral {
+            correlation_id: correlation.clone(),
+            request: Box::new(ReadApprovalForSessionRpc::request(Envelope {
+                target: target.clone(),
+                body: session_call(
+                    session,
+                    ReadApprovalForSessionRequest {
+                        request_id: request_id.clone(),
+                    },
+                ),
+            })),
+        }),
+    )
+    .await?;
+    let raw = loop {
+        match receive_frame(socket).await? {
+            LinkFrame::Data(DataFrame::CentralCallReply {
+                correlation_id: reply_id,
+                result,
+            }) if reply_id == correlation => break *result,
+            frame @ LinkFrame::Data(DataFrame::CallMac { .. }) => {
+                pending_notices.push_back(frame);
+            }
+            other => {
+                return Err(
+                    format!("unexpected frame waiting for approval read reply: {other:?}").into(),
+                );
+            }
+        }
+    };
+    match raw {
+        TypedCallResult::Refused { reason } => Ok(TypedCallResult::Refused { reason }),
+        TypedCallResult::Answered { reply } => {
+            let envelope = ReadApprovalForSessionRpc::take_reply(reply)
+                .ok_or("unexpected approval reply variant")?;
+            if envelope.target != target {
+                return Err("approval reply targeted another organization".into());
+            }
+            Ok(TypedCallResult::Answered {
+                reply: envelope.body,
+            })
+        }
+    }
+}
 
 pub async fn run_paged_parent_approvals(fixture: &impl PortableSessionFixture) -> Result<()> {
     let org = fixture.organization_id()?;
@@ -102,11 +167,16 @@ pub async fn run_paged_parent_approvals(fixture: &impl PortableSessionFixture) -
     .await?;
     assert!(early.is_empty(), "notice overtook Reattached");
     assert_eq!(moved.central_session_id, parent.central_session_id);
+    let mut pending_notices = VecDeque::new();
     for index in 0..105 {
+        let frame = match pending_notices.pop_front() {
+            Some(frame) => frame,
+            None => receive_frame(&mut destination).await?,
+        };
         let LinkFrame::Data(DataFrame::CallMac {
             correlation_id,
             request,
-        }) = receive_frame(&mut destination).await?
+        }) = frame
         else {
             return Err("missing notice".into());
         };
@@ -119,16 +189,13 @@ pub async fn run_paged_parent_approvals(fixture: &impl PortableSessionFixture) -
         assert!(expected.remove(&id), "unexpected or duplicate notice {id}");
         // A network ACK alone keeps the debt in the 96-slot ledger. Reading
         // settles this notice while the attempt is still waiting for its ACK.
-        let result = call_approval_rpc::<ReadApprovalForSessionRpc>(
+        let result = read_approval_buffering_notices(
             &mut destination,
             &org,
-            session_call(
-                &moved,
-                ReadApprovalForSessionRequest {
-                    request_id: id.clone(),
-                },
-            ),
+            &moved,
+            &id,
             0x9100 + index,
+            &mut pending_notices,
         )
         .await?;
         assert!(
@@ -137,5 +204,9 @@ pub async fn run_paged_parent_approvals(fixture: &impl PortableSessionFixture) -
         ack_approval_notice(&mut destination, correlation_id, notice.target).await?;
     }
     assert!(expected.is_empty());
+    assert!(
+        pending_notices.is_empty(),
+        "unexpected extra notices buffered: {pending_notices:?}"
+    );
     assert_no_pending_frames(&mut destination).await
 }

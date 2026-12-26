@@ -28,6 +28,9 @@ mod writer_admission_tests;
 
 #[path = "restore_recovery/restore_readback_test.rs"]
 mod restore_readback_tests;
+#[cfg(unix)]
+#[path = "restore_recovery/restore_saved_mode_test.rs"]
+mod restore_saved_mode_tests;
 
 #[path = "restore_recovery/cancel_confirmation_test.rs"]
 mod cancel_confirmation_tests;

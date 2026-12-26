@@ -91,7 +91,7 @@ async fn a_busy_parent_drains_one_batch_of_the_first_64_and_pages_all_105() {
             .notice_port
             .deliver_notice(proof.central_session_id.clone(), duplicate.clone())
             .await;
-        assert_eq!(answer, ApprovalNoticeDelivery::Received);
+        assert_eq!(answer, ApprovalNoticeDelivery::Kept);
     }
     first_turn.release().await;
     let batch = tap.next().await;
@@ -192,15 +192,19 @@ async fn a_duplicate_offered_while_the_batched_prompt_is_in_flight_wakes_the_par
     let batch = tap.next().await;
     assert!(batch.text.contains(kept.as_str()), "{}", batch.text);
     // Central offers the kept notice again while its batch is in flight.
-    let again = stack
+    let mut again = stack
         .mac_a
         .notice_port
-        .deliver_notice(proof.central_session_id.clone(), kept.clone())
-        .await;
-    assert_eq!(again, ApprovalNoticeDelivery::Received);
-    settling.release();
+        .deliver_notice(proof.central_session_id.clone(), kept.clone());
+    tokio::select! {
+        biased;
+        answer = &mut again => panic!("duplicate answered before batch settlement: {answer:?}"),
+        () = std::future::ready(()) => {}
+    }
     batch.release().await;
     assert_eq!(settling.until_held().await, vec![kept.clone()]);
+    settling.release();
+    assert_eq!(again.await, ApprovalNoticeDelivery::Received);
 
     // Assert: the run's next prompt is a later notice's own, never a second wake for the
     // duplicate, and nothing follows it.
@@ -334,19 +338,20 @@ async fn after_the_link_reconnects_central_offers_again_only_what_the_parent_has
     // Mac answered it.
     notices_answered(&stack, 3).await;
 
-    // Assert (R52, R9): the parent is told again only of the request it has not read.
-    let offered_again = tap.next().await;
+    // Central re-offers unread debt. This Router already handed it to the parent.
     assert!(
-        offered_again.text.contains(unread.as_str()),
-        "{}",
-        offered_again.text
+        tap.none_waiting().await,
+        "reconnect duplicated an accepted prompt"
     );
-    assert!(
-        !offered_again.text.contains(read.as_str()),
-        "{}",
-        offered_again.text
+    assert_eq!(
+        stack
+            .mac_a
+            .notice_port
+            .deliver_notice(parent_central, unread)
+            .await,
+        ApprovalNoticeDelivery::Received
     );
-    offered_again.release().await;
+    assert!(tap.none_waiting().await);
 
     drop(holder);
     stack.close().await;

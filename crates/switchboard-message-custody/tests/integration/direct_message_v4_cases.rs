@@ -294,13 +294,18 @@ async fn a_message_nobody_could_tell_the_session_about_is_read_twenty_minutes_la
         vec![ScriptedSession::NotReady(NoticeDeferred::WaitingForSession); 20],
     )]);
     let mut store = open_inbox(&database).await;
-    let running = start(custody_over(&database, &clock, port.clone()).await);
+    let mut custody = custody_over(&database, &clock, port.clone()).await;
+    let mut handover_marks = custody.observe_handover_marks();
+    let running = start(custody);
     clock.advance(TO_FIRST_MARK).unwrap();
     port.wait_for_ready_calls(1).await;
     // The worker skips marks it is late for, so the last minute ends on one it waits for.
     for step in [MINUTE * 19, MINUTE] {
-        let next_mark = clock.wall_deadline(next_mark_after(clock.now()));
-        clock.not_due_check_now(next_mark).await;
+        let next_mark = next_mark_after(clock.now());
+        handover_marks
+            .wait_for(|mark| *mark >= Some(next_mark))
+            .await
+            .unwrap();
         clock.advance(step).unwrap();
     }
     super::wait_for_stored_handoff(

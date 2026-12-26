@@ -13,7 +13,7 @@ pub(crate) static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migratio
 
 /// A19's allowance for waiting on a lock held by another connection, about 250 ms in all
 /// (unmeasured until A12).
-const A19_LOCK_ALLOWANCE: Duration = Duration::from_millis(250);
+pub(crate) const A19_LOCK_ALLOWANCE: Duration = Duration::from_millis(250);
 
 /// How many save attempts the writer makes against a busy file before it reports busy.
 pub const BUSY_ATTEMPTS_WITHIN_A19: u32 = 5;

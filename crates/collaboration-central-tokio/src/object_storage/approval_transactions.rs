@@ -201,6 +201,10 @@ impl OrganizationApprovalTransactions for NativeSessionTransactions {
                 None
             }
         });
+        #[cfg(feature = "test-support")]
+        if self.storage.approval_write_probe.take_commit_loss() {
+            return Err(StoreFailure::AnswerLost.into());
+        }
         Ok(CommittedApprovalApply {
             output,
             publication_failure,
