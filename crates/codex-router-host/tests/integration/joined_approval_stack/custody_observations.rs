@@ -1,4 +1,6 @@
 //! Link and session-log observations for the joined custody scenarios.
+use router_clock::RuntimeClock as _;
+
 use super::*;
 
 /// Text only the offer and the answer carry; none of it may reach the session log.
@@ -270,26 +272,49 @@ pub(super) async fn drop_link(stack: &mut JoinedApprovalStack) {
     );
 }
 
-/// Central serves the link again; the manual clock is stepped until the Mac has redialled and
-/// the bridge holds a live connection for the same Router run. Bounded by steps, never by time.
+/// Central serves the link again; waits until the link driver is at rest before advancing the
+/// manual clock to any parked retry instant, so the clock never moves while the Mac is dialing or
+/// handshaking.
 pub(super) async fn restore_link(
     stack: &mut JoinedApprovalStack,
     run_before: &workspace_ids::RouterRunId,
 ) {
     stack.central.resume_link().await.unwrap();
     let mut restored = None;
-    'steps: for _ in 0..REDIAL_STEPS {
-        for _ in 0..LINK_YIELDS / 10 {
-            restored = stack.core.link_bridge.current_router_run();
-            if restored.is_some() {
-                break 'steps;
-            }
-            tokio::task::yield_now().await;
+    for _ in 0..REDIAL_STEPS {
+        if let Some(run) = stack.core.link_bridge.current_router_run() {
+            restored = Some(run);
+            break;
         }
-        stack
-            .clock
-            .advance(std::time::Duration::from_millis(250))
-            .unwrap();
+        crate::joined_board_stack::wait_mac_link_at_rest(&stack.clock, &stack.mac).await;
+        let driver = *stack.mac.driver_waits.borrow();
+        let now = stack.clock.monotonic_now();
+        match driver {
+            switchboard_message_system::test_support::DriverWait::SocketlessRetry { until }
+            | switchboard_message_system::test_support::DriverWait::RegistrationRetry { until }
+                if until > now =>
+            {
+                stack
+                    .clock
+                    .advance(until.saturating_duration_since(now))
+                    .unwrap();
+            }
+            switchboard_message_system::test_support::DriverWait::Idle
+            | switchboard_message_system::test_support::DriverWait::Busy
+            | switchboard_message_system::test_support::DriverWait::SocketlessRetry { .. }
+            | switchboard_message_system::test_support::DriverWait::RegistrationRetry { .. } => {
+                for _ in 0..LINK_YIELDS {
+                    restored = stack.core.link_bridge.current_router_run();
+                    if restored.is_some() {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                if restored.is_some() {
+                    break;
+                }
+            }
+        }
     }
     assert_eq!(
         restored.as_ref(),

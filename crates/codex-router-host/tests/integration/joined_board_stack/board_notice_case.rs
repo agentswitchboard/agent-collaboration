@@ -32,6 +32,8 @@ use super::stack_fixture::{AUTHOR, JoinedBoardStack, NEIGHBOUR, request, session
 mod notice_delivery_trace;
 #[path = "notice_reconnect_case.rs"]
 mod notice_reconnect_case;
+#[path = "notice_welcome_anchor_case.rs"]
+mod notice_welcome_anchor_case;
 #[path = "receipt_window_case.rs"]
 mod receipt_window_case;
 
@@ -189,12 +191,17 @@ pub(super) async fn begin_notice_minute(
     let wake = SyncTime::from_unix_millis(minute.unix_millis() + offset);
     let mut first_round = 1;
     if offset < 0 {
+        stack.wait_link_at_rest().await;
+        stack
+            .wait_until_receipt_wake_armed(wake, MAX_ROUNDS, YIELDS_PER_ROUND)
+            .await;
         stack.clock.advance_to(wake).unwrap();
         for _ in 0..YIELDS_PER_ROUND {
             tokio::task::yield_now().await;
         }
         first_round += 1;
     }
+    stack.wait_link_at_rest().await;
     stack.clock.advance_to(minute).unwrap();
     (first_round, (offset > 0).then_some(wake))
 }
@@ -244,12 +251,32 @@ async fn step_to(
         if shown {
             return round;
         }
-        // Keep time fixed at the chosen cadence until the write is observable.
+        // Keep time fixed at the chosen cadence until the write is observable and the link is at
+        // rest. When connected on a Delivered mark, let Central's offer land before moving to the
+        // receipt wake so the armed-wake check verifies the live connection's anchor immediately.
         if let Some(wake) = later_wake
             && (matches!(awaited, AfterMark::Handed) || !central_notices(stack).await.is_empty())
         {
-            stack.clock.advance_to(wake).unwrap();
-            later_wake = None;
+            stack.wait_link_at_rest().await;
+            let waiting_for_offer = matches!(awaited, AfterMark::Delivered)
+                && stack.mac.system.central_calls().registered_link().is_ok()
+                && round < MAX_ROUNDS / 2
+                && stack
+                    .mac_inbox()
+                    .await
+                    .pending_receipts()
+                    .await
+                    .unwrap()
+                    .healthy
+                    .is_empty();
+            if !waiting_for_offer {
+                stack
+                    .wait_until_receipt_wake_armed(wake, MAX_ROUNDS, YIELDS_PER_ROUND)
+                    .await;
+                stack.wait_link_at_rest().await;
+                stack.clock.advance_to(wake).unwrap();
+                later_wake = None;
+            }
         }
     }
     MAX_ROUNDS
