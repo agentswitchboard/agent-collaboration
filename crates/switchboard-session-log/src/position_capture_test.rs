@@ -38,6 +38,8 @@ enum Removal {
     Cancel,
     Expire,
     PullBack,
+    /// Claimed, and then handed back because the agent surely never got it.
+    HandBack,
 }
 
 #[test]
@@ -51,7 +53,12 @@ fn pinned_waiting_entries_match_the_event_fold_at_every_cut_through_restart() {
         );
         let first_place = case.draw(gs::integers::<u64>().min_value(3).max_value(10_000));
         let insert_at = case.draw(gs::integers::<usize>().max_value(orders.len()));
-        let mut removals = vec![Removal::Claim, Removal::Cancel, Removal::Expire];
+        let mut removals = vec![
+            Removal::Claim,
+            Removal::Cancel,
+            Removal::Expire,
+            Removal::HandBack,
+        ];
         if case.draw(gs::booleans()) {
             removals.push(Removal::PullBack);
         }
@@ -78,7 +85,16 @@ fn pinned_waiting_entries_match_the_event_fold_at_every_cut_through_restart() {
     let counts = reach.into_inner().expect("counts");
     eprintln!("capture campaign, cases per path: {counts:?}");
     for path in [
-        "replace", "restart", "pause", "resume", "claim", "cancel", "release", "expire", "skip",
+        "replace",
+        "restart",
+        "pause",
+        "resume",
+        "claim",
+        "cancel",
+        "release",
+        "expire",
+        "hand back",
+        "skip",
         "correct",
     ] {
         assert!(counts.contains_key(path), "missed {path}");
@@ -182,7 +198,12 @@ async fn run_history(
         entries
     );
     for (removal, index) in changes {
-        let id = ids.remove(index % ids.len());
+        // Only a hand-back takes nothing away, so it can come after the last entry left.
+        if ids.is_empty() {
+            continue;
+        }
+        let position = index % ids.len();
+        let id = ids.get(position).expect("waiting").clone();
         let change = |change| CommandEvent::EntryChanged {
             target_request_id: id.parse().expect("id"),
             change,
@@ -198,7 +219,34 @@ async fn run_history(
             Removal::Cancel => ("cancel", change(WaitingEntryChange::Cancelled)),
             Removal::Expire => ("expire", change(WaitingEntryChange::Expired)),
             Removal::PullBack => ("pull back", change(WaitingEntryChange::PulledBack)),
+            Removal::HandBack => {
+                let waiting = check_capture(&mut store, &key, number, highest).await;
+                let entry = waiting.get(index % waiting.len()).expect("waiting");
+                let commands = [
+                    CommandEvent::Claimed {
+                        turn_id: None,
+                        admission_id: "not sent".into(),
+                    },
+                    CommandEvent::HandedBack {
+                        queue_order: entry.order,
+                        entry_version: entry.version + 1,
+                        reason: CommandRefusalCode::TurnRunning,
+                    },
+                ];
+                for (command, left) in commands.into_iter().zip([ids.len() - 1, ids.len()]) {
+                    let saved = command_event(&store, entry.request_id.as_str(), command);
+                    save_commands(&mut store, &key, vec![saved]).await;
+                    number += 1;
+                    assert_eq!(
+                        check_capture(&mut store, &key, number, highest).await.len(),
+                        left
+                    );
+                }
+                reached.push("hand back");
+                continue;
+            }
         };
+        ids.remove(position);
         let entry = command_event(&store, &id, command);
         save_commands(&mut store, &key, vec![entry]).await;
         number += 1;
@@ -286,6 +334,21 @@ async fn every_receipt_transition_including_refusal_and_failed_delivery_matches_
                 admission_id: "claim".into(),
             },
         ),
+        (
+            &one,
+            CommandEvent::HandedBack {
+                queue_order: 1,
+                entry_version: 4,
+                reason: CommandRefusalCode::TurnRunning,
+            },
+        ),
+        (
+            &one,
+            CommandEvent::Claimed {
+                turn_id: None,
+                admission_id: "claim again".into(),
+            },
+        ),
         (&three, queued_command(1)),
         (
             &three,
@@ -328,7 +391,7 @@ async fn every_receipt_transition_including_refusal_and_failed_delivery_matches_
             .paused_sessions,
         1
     );
-    assert_eq!(check_capture(&mut store, &key, 14, 0).await.len(), 2);
+    assert_eq!(check_capture(&mut store, &key, 16, 0).await.len(), 2);
 }
 
 async fn enqueue(store: &mut SessionLogStore, key: &SessionLogKey, count: u32) {
@@ -362,6 +425,7 @@ async fn the_queue_limit_is_checked_after_excluding_the_replaced_history() {
             .waiting_prompts(&key)
             .await
             .expect("session index")
+            .entries
             .len(),
         64
     );
@@ -373,57 +437,107 @@ async fn the_queue_limit_is_checked_after_excluding_the_replaced_history() {
     ));
 }
 
-#[tokio::test]
-async fn corrupt_live_queue_or_place_fails_closed_without_changing_receipts() {
-    const WRONG_EVENT: &str = "UPDATE session_waiting_prompts SET queued_event_id = \
-        (SELECT event_id FROM session_events WHERE event_number = 3) WHERE queue_order = 1";
-    for damage in [
-        "UPDATE session_waiting_prompts SET queue_order = 0 WHERE queue_order = 1",
-        "UPDATE session_waiting_prompts SET entry_version = 0 WHERE queue_order = 1",
-        "UPDATE session_waiting_prompts SET queue_order = 1 WHERE queue_order = 2",
-        WRONG_EVENT,
-        "UPDATE session_histories SET next_item_place = 0",
-    ] {
-        let (_folder, mut store, key) = store_with_session("damaged").await;
-        enqueue(&mut store, &key, 2).await;
-        // Keep the same request id when pointing at the wrong event, isolating its kind.
-        let entries = check_capture(&mut store, &key, 2, 0).await;
-        let pause = command_event(
-            &store,
-            entries.first().expect("first").request_id.as_str(),
-            CommandEvent::QueuePaused {
-                reason: QueuePauseReason::UserInterrupt,
-            },
-        );
-        save_commands(&mut store, &key, vec![pause]).await;
-        let history = store
-            .head(&key)
+/// Two waiting prompts and a pause: three events, the third under the first prompt's id.
+async fn paused_pair() -> (
+    tempfile::TempDir,
+    SessionLogStore,
+    SessionLogKey,
+    Vec<crate::WaitingEntry>,
+) {
+    let (folder, mut store, key) = store_with_session("damaged").await;
+    enqueue(&mut store, &key, 2).await;
+    let entries = check_capture(&mut store, &key, 2, 0).await;
+    let pause = command_event(
+        &store,
+        entries.first().expect("first").request_id.as_str(),
+        CommandEvent::QueuePaused {
+            reason: QueuePauseReason::UserInterrupt,
+        },
+    );
+    save_commands(&mut store, &key, vec![pause]).await;
+    let expected = check_capture(&mut store, &key, 3, 0).await;
+    (folder, store, key, expected)
+}
+
+async fn alter(store: &mut SessionLogStore, sql: &'static str) {
+    assert_eq!(
+        sqlx::query(sql)
+            .execute(store.connection.get().await.expect("writer connection"))
             .await
-            .expect("head")
-            .expect("session")
-            .history_id;
-        let expected = check_capture(&mut store, &key, 3, 0).await;
+            .expect("damage")
+            .rows_affected(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_damaged_waiting_row_is_left_out_and_named_without_changing_receipts() {
+    for (damage, bad) in [
+        (
+            "UPDATE session_waiting_prompts SET queue_order = 0 WHERE queue_order = 1",
+            0,
+        ),
+        (
+            "UPDATE session_waiting_prompts SET entry_version = 0 WHERE queue_order = 1",
+            0,
+        ),
+        (
+            "UPDATE session_waiting_prompts SET queue_order = 1 WHERE queue_order = 2",
+            1,
+        ),
+        // The pause carries the same request id, so only the kind of the event is wrong.
+        (
+            "UPDATE session_waiting_prompts SET queued_event_id = \
+             (SELECT event_id FROM session_events WHERE event_number = 3) WHERE queue_order = 1",
+            0,
+        ),
+    ] {
+        let (_folder, mut store, key, mut expected) = paused_pair().await;
+        alter(&mut store, damage).await;
+
+        let captured = store
+            .capture_position(&key)
+            .await
+            .expect("the session stays readable")
+            .expect("log");
+
+        let folded = store
+            .fold_waiting_prompts(&captured.history_id, 3)
+            .await
+            .expect("events");
+        assert_eq!(folded, expected, "the receipts still name both: {damage}");
+        let left_out = expected.remove(bad);
+        assert_eq!(captured.waiting, expected, "{damage}");
         assert_eq!(
-            sqlx::query(damage)
-                .execute(store.connection.get().await.expect("writer connection"))
-                .await
-                .expect("damage")
-                .rows_affected(),
-            1
-        );
-        let Err(error @ SessionLogStoreError::InvalidRow(_)) = store.capture_position(&key).await
-        else {
-            panic!("expected an invalid row after {damage}");
-        };
-        if damage == WRONG_EVENT {
-            assert_eq!(error.safe_log_detail(), "waiting entry's queued event");
-        }
-        assert_eq!(
-            store
-                .fold_waiting_prompts(&history, 3)
-                .await
-                .expect("events"),
-            expected
+            captured.unreadable_request_ids,
+            [left_out.request_id.to_string()],
+            "{damage}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_damaged_place_still_refuses_the_whole_capture() {
+    let (_folder, mut store, key, _) = paused_pair().await;
+    alter(
+        &mut store,
+        "UPDATE session_histories SET next_item_place = 0",
+    )
+    .await;
+    assert!(matches!(
+        store.capture_position(&key).await,
+        Err(SessionLogStoreError::InvalidRow(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_failed_read_is_never_taken_for_a_damaged_row() {
+    let (_folder, mut store, key, _) = paused_pair().await;
+    sqlx::query("ALTER TABLE session_waiting_prompts RENAME COLUMN paused TO hidden")
+        .execute(store.connection.get().await.expect("writer connection"))
+        .await
+        .expect("fault");
+    assert!(store.capture_position(&key).await.is_err());
+    assert!(store.waiting_prompts(&key).await.is_err());
+    assert!(store.total_waiting_bytes().await.is_err());
 }

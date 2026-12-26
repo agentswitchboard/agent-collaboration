@@ -2,7 +2,7 @@
 use switchboard_session_calls::{
     AuthorizedSessionEnding, InspectRequest, InspectResponse, PageBody, PageRequest, PageResponse,
     PageSelector, ReadContractVersion, SearchHitRef, SessionCallResponse, SessionReadEnding,
-    SessionReadiness, SessionTargetError, StartAgainReason, UnavailableReason, WaitingPromptState,
+    SessionReadiness, SessionTargetError, StartAgainReason, WaitingPromptState,
 };
 use switchboard_session_log::{CommandEvent, SessionLogEventPayload, WaitingState};
 use switchboard_session_ports::SessionReadPort;
@@ -182,7 +182,7 @@ async fn replacement_after_admission_ends_all_three_reads_without_keeping_a_pin(
 }
 
 #[tokio::test]
-async fn invalid_live_queue_fails_fresh_reads_but_never_changes_a_held_position() {
+async fn a_row_out_of_order_is_left_out_of_fresh_reads_and_never_changes_a_held_position() {
     let rig = Rig::open().await;
     let session = open_queue(&rig).await;
     let connection = rig.connect();
@@ -202,12 +202,18 @@ async fn invalid_live_queue_fails_fresh_reads_but_never_changes_a_held_position(
     assert!(
         matches!(waits, SessionCallResponse::Ok { waiting_prompts, body, .. } if waiting_prompts == expected && body.as_of == pin.as_of)
     );
-    assert_endings(
-        fresh_reads(&connection, &session, &pin).await,
-        AuthorizedSessionEnding::Unavailable {
-            address: session.address.clone(),
-            reason: UnavailableReason::StoreUnavailable,
-        },
+    let (newest, around, inspect) = fresh_reads(&connection, &session, &pin).await;
+    for page in [newest, around] {
+        assert!(
+            matches!(&page, SessionCallResponse::Ok { waiting_prompts, body, .. }
+                if *waiting_prompts == expected && body.as_of.get() == pin.as_of.get() + 1),
+            "{page:?}"
+        );
+    }
+    assert!(
+        matches!(&inspect, SessionCallResponse::Ok { waiting_prompts, .. }
+            if *waiting_prompts == expected),
+        "{inspect:?}"
     );
 }
 

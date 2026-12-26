@@ -3,18 +3,83 @@
 
 use switchboard_session_calls::{CommandEnding, QueueChange};
 use switchboard_session_log::{
-    CommandEndOutcome, CommandEvent, CommandReceipt, PromptVerb, QueueChangeKind, QueuePauseReason,
-    ReceiptAction, SessionLogKey, WaitingEntryChange, WaitingState,
+    CommandEndOutcome, CommandEvent, CommandReceipt, NewSessionLogEvent, PromptVerb,
+    QueueChangeKind, QueuePauseReason, ReceiptAction, SessionLogKey, WaitingEntry,
+    WaitingEntryChange, WaitingState,
 };
 use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha256Hex, TurnId};
 
-use crate::command_core::{Admitted, CommandCore, OwnerState};
+use crate::command_core::{Admitted, AfterStop, AuthorityWait, CommandCore, OwnerState};
+use crate::command_ports::{AgentLiveState, TurnEnding};
 use crate::command_steps::CommandStep;
-use crate::command_values::{Delivered, Delivery, EntryChange, command};
-use crate::queued_authority::restored_fence;
+use crate::command_values::{
+    Delivered, Delivery, DeliveryOrigin, EntryChange, QueueTrigger, command,
+};
 use crate::saved_answer::composer_parts;
 
+struct RecordingBlocked;
+
+enum QueuedDelivery {
+    HandedBack {
+        paused: Option<QueuePauseReason>,
+    },
+    RefusalSaved,
+    NotRecorded(CommandRefusalCode),
+    Claimed,
+    PauseForAuthority {
+        saved: bool,
+        retry_after: Option<u64>,
+    },
+}
+
+impl From<Delivered> for QueuedDelivery {
+    fn from(delivered: Delivered) -> Self {
+        match delivered {
+            Delivered::HandedBack { paused, .. } => Self::HandedBack { paused },
+            Delivered::Answered(CommandEnding::Refused {
+                event_number: Some(_),
+                ..
+            }) => Self::RefusalSaved,
+            Delivered::Answered(CommandEnding::Refused {
+                reason,
+                event_number: None,
+                ..
+            }) => Self::NotRecorded(reason),
+            Delivered::Answered(_) => Self::Claimed,
+            Delivered::PauseForAuthority { saved, retry_after } => {
+                Self::PauseForAuthority { saved, retry_after }
+            }
+        }
+    }
+}
+
 impl CommandCore {
+    /// Only an explicit release can reload a session. A failed restore must
+    /// leave the original queue and versions untouched. Keep the snapshot until
+    /// the release commits, including an outside stop not yet seen by the watcher.
+    async fn prepare_release(
+        &self,
+        admitted: &Admitted,
+        request_id: &str,
+        digest: &Sha256Hex,
+    ) -> Result<Option<AgentLiveState>, CommandEnding> {
+        let live = self.agent.live_state(&admitted.log_key).await;
+        if live
+            .as_ref()
+            .is_none_or(|state| state.running_turn().is_none())
+            && let Some(reason) = self.restore_if_unloaded(admitted, live.as_ref()).await
+        {
+            return Err(self.refuse(admitted, request_id, digest, reason).await);
+        }
+        if let Some(refused) = self
+            .refuse_unless_effect_allowed(admitted, request_id, digest)
+            .await
+        {
+            return Err(refused);
+        }
+        Ok(live)
+    }
+
     /// Delete, pull back or send now one waiting entry, named with its version (R67).
     pub(crate) async fn change_entry(
         &self,
@@ -40,7 +105,11 @@ impl CommandCore {
         let Ok(waiting) = self.writer.waiting_prompts(&admitted.log_key).await else {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
-        let Some(entry) = waiting.iter().find(|entry| entry.request_id == *target) else {
+        let Some(entry) = waiting
+            .entries
+            .iter()
+            .find(|entry| entry.request_id == *target)
+        else {
             // Delete wins only before the claim; after it the answer says where it stands.
             return match self
                 .writer
@@ -85,6 +154,24 @@ impl CommandCore {
                 )
                 .await;
         }
+        let mut snapshot = None;
+        let mut renewals = Vec::new();
+        if change == QueueChangeKind::SendNow {
+            renewals = crate::queued_authority::sender_renewals(&admitted.fence, &waiting.entries);
+            snapshot = match self.prepare_release(admitted, request_id, digest).await {
+                Ok(live) => live,
+                Err(refused) => return refused,
+            };
+            // The stop can already be over even though its event is still in flight.
+            // Settle it before composing the named release, so a failed save
+            // leaves the pause owed and does not accept the new release.
+            if let Some(live) = &snapshot
+                && live.running_turn().is_none()
+                && let Some((turn, ending)) = &live.last_ended
+            {
+                state.settle_end(turn, *ending);
+            }
+        }
         let entry = entry.clone();
         let entry_change = match change {
             QueueChangeKind::Delete => WaitingEntryChange::Cancelled,
@@ -100,27 +187,36 @@ impl CommandCore {
                 change,
             },
         };
-        let saved = self
-            .save(
-                &admitted.log_key,
-                request_id,
-                vec![
-                    command(CommandEvent::Received { receipt }),
-                    command(CommandEvent::EntryChanged {
-                        target_request_id: target.clone(),
-                        change: entry_change,
-                    }),
-                    command(CommandEvent::Ended {
-                        outcome: CommandEndOutcome::Done,
-                    }),
-                ],
-            )
-            .await;
-        let Ok(numbers) = saved else {
+        let event = |change| self.writer.new_command_event(request_id, command(change));
+        let mut events = vec![event(CommandEvent::Received { receipt })];
+        if change == QueueChangeKind::SendNow
+            && let Some(reason) = state.pause_owed
+        {
+            // Stage this release alongside any accepted while the stop was
+            // settling. Only the earlier commands survive a failed transaction.
+            let mut releases = state.after_stop.clone();
+            releases.remember_release(target.as_str(), request_id);
+            events.extend(self.pause_events(request_id, reason, &waiting.entries, &releases));
+            self.writer.wait_for_recording(&admitted.log_key);
+        } else {
+            events.push(event(CommandEvent::EntryChanged {
+                target_request_id: target.clone(),
+                change: entry_change,
+            }));
+        }
+        events.push(event(CommandEvent::Ended {
+            outcome: CommandEndOutcome::Done,
+        }));
+        let Ok(saved) = self
+            .writer
+            .commit_events(admitted.log_key.clone(), None, events)
+            .await
+        else {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
+        state.authority_wait = None;
         self.step(CommandStep::QueueChangeFlushed);
-        let event_number = numbers.last().copied().unwrap_or_default();
+        let event_number = saved.events.last().map_or(0, |event| event.event_number);
         let answer = match change {
             QueueChangeKind::Delete => QueueChange::Deleted,
             QueueChangeKind::PullBack => QueueChange::PulledBack {
@@ -130,17 +226,33 @@ impl CommandCore {
         };
         match change {
             QueueChangeKind::Delete => {
-                state.queued_fences.remove(target.as_str());
+                state.renewals.remove(target.as_str());
                 self.release_bodies(&entry.prompt.parts).await;
             }
             // The pulled-back prompt names its body to the composer, and a repeat of this
             // request names it again (R60, R67), so the body stays readable (R78).
             QueueChangeKind::PullBack => {
-                state.queued_fences.remove(target.as_str());
+                state.renewals.remove(target.as_str());
             }
             QueueChangeKind::SendNow => {
-                self.dispatch_named(state, &admitted.log_key, Some(target.as_str()))
-                    .await;
+                state.renewals.extend(renewals);
+                state.accept_release(snapshot.as_ref());
+                if state.stop_fence.is_some() {
+                    state
+                        .after_stop
+                        .remember_release(target.as_str(), request_id);
+                    return CommandEnding::QueueChanged {
+                        event_number,
+                        change: answer,
+                    };
+                }
+                state.after_stop = AfterStop::Pause;
+                self.dispatch_queue(
+                    state,
+                    &admitted.log_key,
+                    QueueTrigger::Named(target.as_str()),
+                )
+                .await;
             }
         }
         CommandEnding::QueueChanged {
@@ -164,6 +276,18 @@ impl CommandCore {
         {
             return refused;
         }
+        let Ok(waiting) = self.writer.waiting_prompts(&admitted.log_key).await else {
+            return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
+        };
+        let renewals = crate::queued_authority::sender_renewals(&admitted.fence, &waiting.entries);
+        let snapshot = if waiting.entries.is_empty() {
+            self.agent.live_state(&admitted.log_key).await
+        } else {
+            match self.prepare_release(admitted, request_id, digest).await {
+                Ok(live) => live,
+                Err(refused) => return refused,
+            }
+        };
         let receipt = CommandReceipt {
             sender: admitted.person.clone(),
             content_sha256: digest.clone(),
@@ -185,8 +309,16 @@ impl CommandCore {
         else {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
+        state.renewals.extend(renewals);
+        state.accept_release(snapshot.as_ref());
+        state.after_stop = if state.stop_fence.is_some() {
+            AfterStop::Resume
+        } else {
+            AfterStop::Pause
+        };
         self.step(CommandStep::QueueChangeFlushed);
-        self.dispatch_named(state, &admitted.log_key, None).await;
+        self.dispatch_queue(state, &admitted.log_key, QueueTrigger::Next)
+            .await;
         CommandEnding::QueueChanged {
             event_number: numbers.last().copied().unwrap_or_default(),
             change: QueueChange::Resumed,
@@ -201,98 +333,244 @@ impl CommandCore {
         log_key: &SessionLogKey,
         turn_id: &TurnId,
     ) {
+        // A matching locally fenced end is conclusive even if the agent
+        // is gone. The dispatch snapshot also covers ends from other clients.
         if state.stop_fence.as_ref() == Some(turn_id) {
-            state.stop_fence = None;
-            let parked_any = self
-                .writer
-                .waiting_prompts(log_key)
-                .await
-                .is_ok_and(|waiting| {
-                    waiting
-                        .iter()
-                        .any(|entry| entry.state == WaitingState::Queued)
-                });
-            if parked_any {
-                let _ = self
-                    .save(
-                        log_key,
-                        "",
-                        vec![command(CommandEvent::QueuePaused {
-                            reason: QueuePauseReason::UserInterrupt,
-                        })],
-                    )
-                    .await;
-                self.step(CommandStep::QueueChangeFlushed);
-            }
-            return;
+            state.settle_end(turn_id, TurnEnding::Cancelled);
         }
-        self.dispatch_named(state, log_key, None).await;
+        self.dispatch_queue(state, log_key, QueueTrigger::TurnEnded(turn_id))
+            .await;
     }
 
-    /// Runs the waiting entry `named`, or the first queued one, when the session is idle, no
-    /// stop is unsettled and recording is current (R66, R68, D41). Entries that may not run
-    /// stay waiting; an entry whose sender may no longer drive is refused (R70).
-    pub(crate) async fn dispatch_named(
+    /// Settle the idle snapshot without dispatching ahead of a direct start.
+    /// A failed pause remains owed and keeps its recording wake.
+    pub(crate) async fn settle_before_start(
         &self,
         state: &mut OwnerState,
         log_key: &SessionLogKey,
-        named: Option<&str>,
+        live: Option<&AgentLiveState>,
+    ) -> bool {
+        let Some((ended, ending)) = live.and_then(|live| live.last_ended.as_ref()) else {
+            return false;
+        };
+        if state.settled_turn.as_ref() == Some(ended) {
+            return false;
+        }
+        state.settle_end(ended, *ending);
+        if *ending != TurnEnding::Cancelled {
+            return false;
+        }
+        self.writer.wait_for_recording(log_key);
+        if self.flush_owed_pause(state, log_key).await.is_ok() {
+            self.writer.clear_recording_wait(log_key);
+        }
+        true
+    }
+
+    /// The pause and each named release are one save. Preserve the request
+    /// that authorized each release, including an earlier one during the stop.
+    fn pause_events(
+        &self,
+        request_id: &str,
+        reason: QueuePauseReason,
+        waiting: &[WaitingEntry],
+        after_stop: &AfterStop,
+    ) -> Vec<NewSessionLogEvent> {
+        let mut events = vec![
+            self.writer
+                .new_command_event(request_id, command(CommandEvent::QueuePaused { reason })),
+        ];
+        if let AfterStop::Named(releases) = after_stop {
+            for entry in waiting {
+                if let Some(request) = releases.get(entry.request_id.as_str()) {
+                    events.push(self.writer.new_command_event(
+                        request,
+                        command(CommandEvent::EntryChanged {
+                            target_request_id: entry.request_id.clone(),
+                            change: WaitingEntryChange::Released,
+                        }),
+                    ));
+                }
+            }
+        }
+        events
+    }
+
+    /// Set the obligation before awaiting either store call. Restart recovery
+    /// independently parks every waiting entry before commands are served.
+    /// Returns true only when the save also released a requested entry.
+    async fn flush_owed_pause(
+        &self,
+        state: &mut OwnerState,
+        log_key: &SessionLogKey,
+    ) -> Result<bool, RecordingBlocked> {
+        let Some(reason) = state.pause_owed else {
+            return Ok(false);
+        };
+        let Ok(waiting) = self.writer.waiting_prompts(log_key).await else {
+            tracing::warn!(?reason, "cannot read waiting prompts to pause them");
+            return Err(RecordingBlocked);
+        };
+        let mut released = false;
+        if waiting.has_queued {
+            let releases =
+                if reason == QueuePauseReason::UserInterrupt && state.stop_fence.is_none() {
+                    &state.after_stop
+                } else {
+                    &AfterStop::Pause
+                };
+            let events = self.pause_events("", reason, &waiting.entries, releases);
+            released = events.len() > 1;
+            if self
+                .writer
+                .commit_events(log_key.clone(), None, events)
+                .await
+                .is_err()
+            {
+                tracing::warn!(
+                    ?reason,
+                    "queue pause not saved; automatic delivery remains blocked"
+                );
+                return Err(RecordingBlocked);
+            }
+            self.step(CommandStep::QueueChangeFlushed);
+        }
+        state.pause_owed = None;
+        if state.stop_fence.is_none() {
+            state.after_stop = AfterStop::Pause;
+        }
+        Ok(released)
+    }
+
+    /// A ready feed releases exactly the entries the outage parked. This is
+    /// never a human resume: it cannot renew authority or restore an agent.
+    async fn release_after_sync(
+        &self,
+        state: &mut OwnerState,
+        log_key: &SessionLogKey,
+    ) -> Result<bool, RecordingBlocked> {
+        let Some(wait) = &state.authority_wait else {
+            return Ok(true);
+        };
+        if !self.gate.ready_since(wait.ready_count) {
+            return Ok(false);
+        }
+        let changes = wait
+            .entries
+            .iter()
+            .map(|target| {
+                self.writer.new_command_event(
+                    target.as_str(),
+                    command(CommandEvent::EntryChanged {
+                        target_request_id: target.clone(),
+                        change: WaitingEntryChange::Released,
+                    }),
+                )
+            })
+            .collect();
+        if self
+            .writer
+            .commit_events(log_key.clone(), None, changes)
+            .await
+            .is_err()
+        {
+            return Err(RecordingBlocked);
+        }
+        state.authority_wait = None;
+        self.step(CommandStep::QueueChangeFlushed);
+        Ok(true)
+    }
+
+    /// Runs the named waiting entry, or the first queued one, when the session is idle, no
+    /// stop is unsettled and recording is current (R66, R68, D41). Entries that may not run
+    /// stay waiting, including any whose sender may no longer drive (R70).
+    pub(crate) async fn dispatch_queue(
+        &self,
+        state: &mut OwnerState,
+        log_key: &SessionLogKey,
+        trigger: QueueTrigger<'_>,
     ) {
+        // Register before any read or save. A recovery between failure and
+        // resumption of this task must remain visible to the single listener.
+        self.writer.wait_for_recording(log_key);
+        let outcome = self.dispatch_pass(state, log_key, trigger).await;
+        if outcome.is_ok() {
+            self.writer.clear_recording_wait(log_key);
+        }
+        #[cfg(feature = "test-support")]
+        if outcome.is_err() {
+            self.step(CommandStep::QueueRecordingFailed);
+        }
+    }
+
+    async fn dispatch_pass(
+        &self,
+        state: &mut OwnerState,
+        log_key: &SessionLogKey,
+        trigger: QueueTrigger<'_>,
+    ) -> Result<(), RecordingBlocked> {
+        if state.pause_owed.is_some()
+            && !self.flush_owed_pause(state, log_key).await?
+            && state.authority_wait.is_none()
+        {
+            return Ok(());
+        }
+        let mut retrying = false;
         loop {
-            if state.stop_fence.is_some() || self.writer.recording_health(log_key).is_behind() {
-                return;
+            if state.stop_fence.is_some() {
+                return Ok(());
+            }
+            if self.writer.recording_health(log_key).is_behind() {
+                return Err(RecordingBlocked);
             }
             let live = self.agent.live_state(log_key).await;
-            if live.as_ref().is_none_or(|live| live.running_turn.is_some()) {
-                return;
-            }
-            let Ok(waiting) = self.writer.waiting_prompts(log_key).await else {
-                return;
-            };
-            let next = waiting.into_iter().find(|entry| {
-                entry.state == WaitingState::Queued
-                    && named.is_none_or(|named| entry.request_id.as_str() == named)
-            });
-            let Some(entry) = next else { return };
-            let request_id = entry.request_id.to_string();
-            if entry.prompt.expires_at_ms <= self.now_ms() {
-                let _ = self
-                    .save(
-                        log_key,
-                        &request_id,
-                        vec![command(CommandEvent::EntryChanged {
-                            target_request_id: entry.request_id.clone(),
-                            change: WaitingEntryChange::Expired,
-                        })],
-                    )
-                    .await;
-                self.release_bodies(&entry.prompt.parts).await;
-                continue;
-            }
-            // R70 at effect: the fence admitted in this run, or, for a prompt admitted in an
-            // earlier run (D35), its kept authority under the feed session ready now.
-            let fence = match state.queued_fences.get(&request_id) {
-                Some(fence) => fence.clone(),
-                None => {
-                    let Some(fence) = restored_fence(&entry.authority, self.gate.ready_epoch())
-                    else {
-                        // Central cannot be asked: the list pauses and nothing is sent.
-                        self.pause_for_authority(log_key).await;
-                        return;
-                    };
-                    fence
+            if let Some(snapshot) = &live
+                && let Some((ended, ending)) = &snapshot.last_ended
+                && (snapshot.running_turn().is_none()
+                    || matches!(trigger, QueueTrigger::TurnEnded(id) if id == ended))
+            {
+                state.settle_end(ended, *ending);
+                if state.pause_owed.is_some() && !self.flush_owed_pause(state, log_key).await? {
+                    return Ok(());
                 }
-            };
-            let Ok(sender) = self
+            }
+            if live.as_ref().is_none_or(|live| !live.loaded) {
+                state.authority_wait = None;
+                state.pause_owed = Some(QueuePauseReason::AgentUnavailable);
+                self.flush_owed_pause(state, log_key).await?;
+                return Ok(());
+            }
+            if live
+                .as_ref()
+                .is_some_and(|live| live.stopping_turn().is_some())
+            {
+                state.authority_wait = None;
+            }
+            if live.is_some_and(|live| live.running_turn().is_some())
+                || !self.release_after_sync(state, log_key).await?
+            {
+                return Ok(());
+            }
+            let waiting = self
+                .writer
+                .waiting_prompts(log_key)
+                .await
+                .map_err(|_| RecordingBlocked)?;
+            let next = waiting.entries.iter().find(|entry| {
+                entry.state == WaitingState::Queued
+                    && !matches!(trigger, QueueTrigger::Named(id) if entry.request_id.as_str() != id)
+            });
+            let Some(entry) = next else { return Ok(()) };
+            let request_id = entry.request_id.to_string();
+            let authority = state.renewals.get(&request_id).unwrap_or(&entry.authority);
+            let sender = self
                 .writer
                 .receipt(log_key, &request_id)
                 .await
-                .map(|receipt| receipt.map(|receipt| receipt.sender_person_id))
-            else {
-                return;
-            };
+                .map_err(|_| RecordingBlocked)?
+                .map(|receipt| receipt.sender_person_id);
             let Some(sender) = sender.and_then(|sender| sender.parse().ok()) else {
-                return;
+                return Ok(());
             };
             let mut prompt = entry.prompt.clone();
             prompt.verb = PromptVerb::Start { auto: false };
@@ -302,17 +580,54 @@ impl CommandCore {
                     request_id: request_id.clone(),
                     sender,
                     prompt,
-                    receipt: None,
-                    fence: Some(fence),
+                    origin: DeliveryOrigin::Waiting {
+                        authority,
+                        order: entry.order,
+                        version: entry.version,
+                        retrying,
+                    },
                 })
                 .await;
-            state.queued_fences.remove(&request_id);
-            match delivered {
-                Delivered::Paused => return,
-                Delivered::Answered(CommandEnding::Refused { .. }) => {
+            match QueuedDelivery::from(delivered) {
+                // The turn may have ended, or the log caught up, before the hand-back was
+                // saved, and then nothing wakes this queue again. The top of the loop looks
+                // at both anew: it waits if one still holds, else tries this entry once more.
+                QueuedDelivery::HandedBack { paused: None } => retrying = true,
+                QueuedDelivery::HandedBack { paused: Some(_) } => return Ok(()),
+                QueuedDelivery::RefusalSaved => {
+                    state.renewals.remove(&request_id);
                     self.release_bodies(&entry.prompt.parts).await;
+                    retrying = false;
                 }
-                Delivered::Answered(_) => return,
+                QueuedDelivery::NotRecorded(reason) => {
+                    // A saved claim already prevents replay. Before a claim, the
+                    // same waiting entry needs both its body and authority.
+                    tracing::warn!(
+                        ?reason,
+                        "queued prompt outcome not saved; stopping dispatch"
+                    );
+                    return Err(RecordingBlocked);
+                }
+                QueuedDelivery::PauseForAuthority { saved, retry_after } => {
+                    state.authority_wait = retry_after.map(|ready_count| AuthorityWait {
+                        ready_count,
+                        entries: waiting
+                            .entries
+                            .iter()
+                            .filter(|e| e.state == WaitingState::Queued)
+                            .map(|e| e.request_id.clone())
+                            .collect(),
+                    });
+                    if !saved {
+                        state.pause_owed = Some(QueuePauseReason::AuthorityUnavailable);
+                        self.flush_owed_pause(state, log_key).await?;
+                    }
+                    return Ok(());
+                }
+                QueuedDelivery::Claimed => {
+                    state.renewals.remove(&request_id);
+                    return Ok(());
+                }
             }
         }
     }

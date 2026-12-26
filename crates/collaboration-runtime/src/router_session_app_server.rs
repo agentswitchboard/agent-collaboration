@@ -142,8 +142,10 @@ enum ThreadMethodError {
     Busy,
     #[error("no active turn to steer")]
     NoActiveTurnToSteer,
+    #[error("no active turn to interrupt")]
+    NoActiveTurnToInterrupt,
     #[error("expected active turn id `{expected}` but found `{actual}`")]
-    SteerTurnMismatch { expected: String, actual: String },
+    TurnMismatch { expected: String, actual: String },
     #[error("invalid thread parameters")]
     InvalidParams,
     #[error("setting context changed")]

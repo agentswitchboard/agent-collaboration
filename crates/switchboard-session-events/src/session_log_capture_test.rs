@@ -214,7 +214,7 @@ async fn a_claim_between_head_and_waiting_reads_breaks_the_pair_but_not_a_captur
     let head = writer.head(key).await.expect("head").expect("log");
     let claimed =
         save_queue_change(&writer, key, &mut expected, FIRST, &claim_prompt(), None).await;
-    let late_queue = writer.waiting_prompts(key).await.expect("waiting");
+    let late_queue = writer.waiting_prompts(key).await.expect("waiting").entries;
     let after = writer
         .capture_position(key)
         .await
@@ -283,6 +283,7 @@ async fn a_capture_queued_before_a_save_reads_the_entire_position_before_that_sa
             .waiting_prompts(key)
             .await
             .expect("waiting")
+            .entries
             .is_empty()
     );
 }

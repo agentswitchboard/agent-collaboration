@@ -36,10 +36,11 @@ pub use provider_conversation_backend::{
     ProviderSettingsFuture,
 };
 pub use session_command_port::{
-    CommandContent, CommandFailure, CommandFuture, CreateSessionCommand, PromptSessionCommand,
-    QueueInputCommand, QueuedInputOutcome, QueuedSessionInput, SessionCommandPort,
-    SessionSettingsCommand, SessionSteerIntent, SessionSteerOutcome, SessionTargetCommand,
-    SessionTurnHandle, SetSessionSettingCommand, SteerSessionCommand,
+    CancelSessionCommand, CancelTurn, CommandContent, CommandFailure, CommandFuture,
+    CreateSessionCommand, PromptSessionCommand, QueueInputCommand, QueuedInputOutcome,
+    QueuedSessionInput, SessionCommandPort, SessionSettingsCommand, SessionSteerIntent,
+    SessionSteerOutcome, SessionTargetCommand, SessionTurnHandle, SetSessionSettingCommand,
+    SteerSessionCommand,
 };
 pub use session_delivery_contract::layer_zero;
 pub use session_delivery_contract::{

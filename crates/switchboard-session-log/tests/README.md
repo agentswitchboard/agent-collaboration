@@ -18,8 +18,8 @@ the owed ones are read through their partial index, and a damaged title row,
 or a stored title Central could never take, is refused.
 
 The capture tests compare the whole live queue with the receipt fold after
-each save, restart and history replacement. They reject damaged rows and
-changes to an item's place. The pinned read and follow cost tests count SQLite
+each save, hand-back, restart and history replacement. A damaged row is left
+out and named; changes to an item's place are rejected. The pinned read and follow cost tests count SQLite
 VM steps at 100 and 5,000 rows. Follow replay is measured separately from
 the baseline.
 

@@ -115,6 +115,12 @@ pub(crate) struct HealthState {
 }
 
 impl HealthState {
+    /// All sessions share the force in flight, including those outside its group.
+    pub(crate) fn force_is_stalled(&self, now: ClockInstant) -> bool {
+        self.force_in_flight_since
+            .is_some_and(|since| now.saturating_duration_since(since) > FORCE_STALL_ALLOWANCE)
+    }
+
     /// A ready log's health for `session` at `now`: the file's trouble first, then a force
     /// stalled past A19's allowance, then the session's own failed work or age limit.
     pub(crate) fn of_session(
@@ -126,10 +132,7 @@ impl HealthState {
         if let Some(trouble) = self.store_trouble {
             return RecordingHealth::Behind(trouble);
         }
-        if self
-            .force_in_flight_since
-            .is_some_and(|since| now.saturating_duration_since(since) > FORCE_STALL_ALLOWANCE)
-        {
+        if self.force_is_stalled(now) {
             return RecordingHealth::Behind(RecordingBehindReason::Stalled);
         }
         let Some(work) = self.unanswered_work.get(session) else {

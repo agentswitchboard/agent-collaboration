@@ -51,6 +51,8 @@ pub struct CapturedPosition {
     pub history_id: SessionLogHistoryId,
     pub cut: ItemCut,
     pub waiting: Vec<crate::WaitingEntry>,
+    /// Waiting rows left out of `waiting` because they are damaged.
+    pub unreadable_request_ids: Vec<String>,
 }
 
 struct PageStatement {

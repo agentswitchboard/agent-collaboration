@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use switchboard_session_command_service::{
-    AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
-    CommandAgentPort, ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome, PortCall,
-    RestoreOutcome, StopOutcome,
+    AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, CentralRefused,
+    CentralSessionCommandPort, CommandAgentPort, ForkOutcome, ForkedChild, HubPlacement,
+    PlacementOutcome, PortCall, RestoreOutcome, StopOutcome, TurnEnding,
 };
 use switchboard_session_events::{ProviderSessionEventHub, hub_session_for_log_key};
 use switchboard_session_log::SessionLogKey;
@@ -24,6 +24,8 @@ pub enum Placement {
     Place,
     /// It refuses before any effect.
     Refuse(CommandRefusalCode),
+    /// The next input cannot leave the session. Subsequent inputs can.
+    NotNow(CommandRefusalCode),
     /// It takes the prompt, and its answer is lost on the way back.
     Lost,
 }
@@ -67,8 +69,12 @@ struct AgentScript {
     reachable: bool,
     loaded: bool,
     running: Option<TurnId>,
+    cancelling: bool,
+    last_end: Option<(TurnId, TurnEnding)>,
     capabilities: AgentCapabilities,
     placement: Placement,
+    /// Answers for the next starts and steers, before `placement` holds again.
+    next_placements: VecDeque<Placement>,
     /// A steer the agent answers by starting this new turn instead (R65).
     steer_starts: Option<TurnId>,
     stop: StopOutcome,
@@ -138,11 +144,14 @@ impl MadeUpAgent {
                 reachable: true,
                 loaded: true,
                 running: None,
+                cancelling: false,
+                last_end: None,
                 capabilities: AgentCapabilities {
                     steer: true,
                     fork: true,
                 },
                 placement: Placement::Place,
+                next_placements: VecDeque::new(),
                 steer_starts: None,
                 stop: StopOutcome::Sent,
                 restore: RestoreOutcome::Restored,
@@ -185,6 +194,16 @@ impl MadeUpAgent {
         self.script().placement = placement;
     }
 
+    /// The next starts and steers get these answers, one each and in this order.
+    pub fn answer_next(&self, placements: impl IntoIterator<Item = Placement>) {
+        self.script().next_placements.extend(placements);
+    }
+
+    /// Whether every scripted answer was used.
+    pub fn answered_all(&self) -> bool {
+        self.script().next_placements.is_empty()
+    }
+
     /// The next placement answers as the hub does for an echo it placed first: the message is
     /// known by the echo's `item_id` and keeps the echo's `first_seen_at_ms`.
     pub fn answer_echo_once(&self, item_id: ItemId, first_seen_at_ms: FirstSeenAtMs) {
@@ -220,12 +239,39 @@ impl MadeUpAgent {
 
     /// A turn begins at the agent without the Router (another screen, the agent itself).
     pub fn begin_turn(&self, turn_id: TurnId) {
-        self.script().running = Some(turn_id);
+        let mut script = self.script();
+        script.last_end = None;
+        script.cancelling = false;
+        script.running = Some(turn_id);
     }
 
-    /// The running turn ends at the agent; the test then tells the command owner.
+    /// Another client stops the running turn; the command owner hears nothing of it.
+    pub fn begin_external_stop(&self) {
+        let mut script = self.script();
+        assert!(script.running.is_some());
+        script.cancelling = true;
+    }
+
+    /// An explicit ending wins over the usual outcome of a stop.
     pub fn end_turn(&self) -> Option<TurnId> {
-        self.script().running.take()
+        let mut script = self.script();
+        let ended = script.running.take();
+        if let Some(turn) = &ended {
+            let cancelled = std::mem::take(&mut script.cancelling);
+            if script.last_end.as_ref().is_none_or(|(id, _)| id != turn) {
+                let ending = if cancelled {
+                    TurnEnding::Cancelled
+                } else {
+                    TurnEnding::Finished
+                };
+                script.last_end = Some((turn.clone(), ending));
+            }
+        }
+        ended
+    }
+
+    pub fn remember_end(&self, turn: TurnId, ending: TurnEnding) {
+        self.script().last_end = Some((turn, ending));
     }
 
     pub fn running(&self) -> Option<TurnId> {
@@ -274,6 +320,18 @@ impl MadeUpAgent {
             .count()
     }
 
+    /// How the call that arrived now is answered; a hand-back is answered once.
+    fn next_placement(script: &mut AgentScript) -> Placement {
+        if let Some(scripted) = script.next_placements.pop_front() {
+            return scripted;
+        }
+        let placement = script.placement;
+        if matches!(placement, Placement::NotNow(_)) {
+            script.placement = Placement::Place;
+        }
+        placement
+    }
+
     /// The next place, under the prompt's own item id and first sight unless the test named
     /// the echo's the hub answers instead, as it does for an echo placed before the Router's
     /// message (R25).
@@ -299,8 +357,13 @@ impl MadeUpAgent {
     fn current_live_state(&self) -> Option<AgentLiveState> {
         let script = self.script();
         script.reachable.then(|| AgentLiveState {
+            last_ended: script.last_end.clone(),
             loaded: script.loaded,
-            running_turn: script.running.clone(),
+            turn: match script.running.clone() {
+                None => AgentTurn::Idle,
+                Some(turn) if script.cancelling => AgentTurn::Stopping(turn),
+                Some(turn) => AgentTurn::Running(turn),
+            },
             capabilities: script.capabilities,
         })
     }
@@ -338,6 +401,23 @@ impl CommandAgentPort for MadeUpAgent {
     ) -> PortCall<'call, PlacementOutcome> {
         let mut script = self.script();
         let running_at_call = script.running.clone();
+        if !script.loaded {
+            return ready(PlacementOutcome::NotNow(
+                CommandRefusalCode::HistoryNotRestored,
+            ));
+        }
+        let answer = match Self::next_placement(&mut script) {
+            Placement::Place => {
+                script.running = Some(turn_id.clone());
+                Self::place(&mut script, turn_id.clone(), prompt)
+            }
+            Placement::Refuse(reason) => PlacementOutcome::Refused(reason),
+            Placement::NotNow(reason) => return ready(PlacementOutcome::NotNow(reason)),
+            Placement::Lost => {
+                script.running = Some(turn_id.clone());
+                PlacementOutcome::Lost
+            }
+        };
         script.prompts.push(prompt.clone());
         script.calls.push(AgentCall::Start {
             request_id: prompt.request_id.clone(),
@@ -345,17 +425,6 @@ impl CommandAgentPort for MadeUpAgent {
             text: prompt.text.clone(),
             running_at_call,
         });
-        let answer = match script.placement {
-            Placement::Place => {
-                script.running = Some(turn_id.clone());
-                Self::place(&mut script, turn_id.clone(), prompt)
-            }
-            Placement::Refuse(reason) => PlacementOutcome::Refused(reason),
-            Placement::Lost => {
-                script.running = Some(turn_id.clone());
-                PlacementOutcome::Lost
-            }
-        };
         ready(answer)
     }
 
@@ -367,14 +436,8 @@ impl CommandAgentPort for MadeUpAgent {
     ) -> PortCall<'call, PlacementOutcome> {
         let mut script = self.script();
         let running_at_call = script.running.clone();
-        script.prompts.push(prompt.clone());
-        script.calls.push(AgentCall::Steer {
-            request_id: prompt.request_id.clone(),
-            turn_id: turn_id.clone(),
-            text: prompt.text.clone(),
-            running_at_call: running_at_call.clone(),
-        });
-        let answer = match (script.placement, script.steer_starts.clone()) {
+        let placement = Self::next_placement(&mut script);
+        let answer = match (placement, script.steer_starts.clone()) {
             (Placement::Place, Some(new_turn)) => {
                 script.running = Some(new_turn.clone());
                 Self::place(&mut script, new_turn, prompt)
@@ -397,8 +460,16 @@ impl CommandAgentPort for MadeUpAgent {
             }
             (Placement::Place, None) => PlacementOutcome::Refused(CommandRefusalCode::TurnEnded),
             (Placement::Refuse(reason), _) => PlacementOutcome::Refused(reason),
+            (Placement::NotNow(reason), _) => return ready(PlacementOutcome::NotNow(reason)),
             (Placement::Lost, _) => PlacementOutcome::Lost,
         };
+        script.prompts.push(prompt.clone());
+        script.calls.push(AgentCall::Steer {
+            request_id: prompt.request_id.clone(),
+            turn_id: turn_id.clone(),
+            text: prompt.text.clone(),
+            running_at_call,
+        });
         ready(answer)
     }
 
@@ -413,7 +484,15 @@ impl CommandAgentPort for MadeUpAgent {
             turn_id: turn_id.clone(),
             running_at_call,
         });
-        ready(script.stop)
+        if script.stop != StopOutcome::Sent {
+            return ready(script.stop);
+        }
+        // The owner refuses a second cancel of a turn it is already cancelling.
+        let running = script.running.is_some();
+        if std::mem::replace(&mut script.cancelling, running) {
+            return ready(StopOutcome::AlreadyStopping);
+        }
+        ready(StopOutcome::Sent)
     }
 
     fn restore_session<'call>(
