@@ -683,6 +683,7 @@ pub(super) async fn control(
         | "/test/store"
         | "/test/store-before-positions"
         | "/test/store-failing-upgrade"
+        | "/test/store-refused"
         | "/test/reset-store"
         | "/test/central-failing-upgrade"
         | "/test/lose-read"

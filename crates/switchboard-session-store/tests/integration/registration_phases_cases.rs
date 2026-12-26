@@ -436,3 +436,94 @@ async fn archive_reopens_generation_seven_for_scoped_history_only() -> TestResul
     assert_eq!(archived.attachment, attachment);
     Ok(())
 }
+
+#[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Report the exact endpoint or collision that changed."
+)]
+async fn exact_work_state_is_local_to_the_endpoint_even_during_settlement() -> TestResult {
+    use switchboard_session_store::SharedSessionStore;
+    use switchboard_session_store_contracts::{
+        SessionDesiredState, SessionStore, SessionStoreError,
+    };
+
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("shared-id.sqlite");
+    let mut store = ProviderOperationStore::open(&path).await?;
+    let claude = record("claude-local", "recorded-unloaded")?;
+    let cursor = record("cursor-local", "recorded-unloaded")?;
+    let id = "recorded-unloaded".parse()?;
+    store.record_session(&claude).await?;
+    store.record_session(&cursor).await?;
+    let closed = SessionDesiredState::Closed { closed_at_ms: 11 };
+    assert!(
+        store
+            .set_session_desired_state(&cursor.target, closed, 11)
+            .await?
+    );
+    assert_eq!(
+        store.session_state_for_target(&claude.target).await?,
+        Some((SessionDesiredState::Open, 0))
+    );
+    assert_eq!(
+        store.session_state_for_target(&cursor.target).await?,
+        Some((closed, 1))
+    );
+    assert!(matches!(
+        store.session_desired_state_by_id(&id).await,
+        Err(ProviderOperationStoreError::SessionIdCollision)
+    ));
+    let mut foreign = cursor.target.clone();
+    foreign.endpoint.service_id = "019abcde-f001-7a23-8b45-6789abcdef29"
+        .to_owned()
+        .try_into()?;
+    assert_eq!(store.session_state_for_target(&foreign).await?, None);
+
+    // Registration admission rejects an ID already in use. Seed the registered
+    // side beside the legacy row, then use the real pre-settlement writer.
+    let attachment = attachment()?;
+    let mut db =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path)).await?;
+    let updated = sqlx::query(
+        "UPDATE provider_session_records SET registration_phase='registered',
+         registration_attachment_json=?, central_session_id=?
+         WHERE target_service_id=? AND target_endpoint_id='cursor-local' AND target_session_id=?",
+    )
+    .bind(serde_json::to_string(&attachment)?)
+    .bind(CENTRAL_ID)
+    .bind(SERVICE_ID)
+    .bind(id.as_str())
+    .execute(&mut db)
+    .await?;
+    assert_eq!(updated.rows_affected(), 1);
+    db.close().await?;
+    store
+        .save_attachment_generation(
+            &cursor.target,
+            &attachment,
+            &CENTRAL_ID.parse()?,
+            workspace_ids::AttachmentGeneration::try_from(7_u64)?,
+            12,
+        )
+        .await?;
+    store.close().await?;
+
+    let reopened = ProviderOperationStore::open(&path).await?;
+    let shared = SharedSessionStore::new(std::sync::Arc::new(tokio::sync::Mutex::new(reopened)));
+    let mut guard = shared.lock().await;
+    assert_eq!(
+        guard.session_state_for_target(&cursor.target).await,
+        Err(SessionStoreError::SettlementPending)
+    );
+    assert_eq!(
+        guard.session_state_for_target(&claude.target).await?,
+        Some((SessionDesiredState::Open, 0))
+    );
+    assert_eq!(
+        guard.session_desired_state_by_id(&id).await,
+        Err(SessionStoreError::SessionIdCollision)
+    );
+    assert!(guard.session_record(&cursor.target).await?.is_some());
+    Ok(())
+}

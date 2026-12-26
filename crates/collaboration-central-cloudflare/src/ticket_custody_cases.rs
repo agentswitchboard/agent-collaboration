@@ -139,6 +139,7 @@ pub(crate) async fn route(
             "set-clock"
             | "set-unavailable"
             | "set-ledger-unavailable"
+            | "refused-calls"
             | "delete-roster-organization"
             | "seed-ledger-v1"
             | "open-ledger-v1"

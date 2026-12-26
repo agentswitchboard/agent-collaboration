@@ -124,6 +124,78 @@ async fn settlement(
     Ok(settlement)
 }
 
+fn asleep_supervisor(
+    fixture: &StoreFixture<router_clock::ManualClock>,
+    hub: Arc<ProviderSessionEventHub>,
+    retirement: CancellationToken,
+) -> ExternalProviderSupervisor {
+    let (supervisor, _) = ExternalProviderSupervisorBuilder {
+        bindings: vec![ExternalProviderBinding::new(
+            fixture.binding.clone(),
+            Arc::new(UnusedProvider),
+            Arc::default(),
+            retirement,
+            None,
+            None,
+            Arc::new(|_| {}),
+        )],
+        store: Arc::new(SharedSessionStore::new(fixture.store.clone())),
+        owner_hub: hub,
+        prepare_scratch: None,
+        clock: fixture.clock.clone(),
+        session_token_at_creation: Arc::new(UnusedProvider),
+        mcp_tokens: None,
+        authority: Arc::new(UnusedProvider),
+        titles: Arc::new(UnusedProvider),
+        central_registration_stop: CancellationToken::new(),
+        operation_tasks: TaskTracker::new(),
+    }
+    .build()
+    .unwrap();
+    supervisor
+}
+
+#[tokio::test]
+async fn work_admission_keeps_identical_session_ids_on_different_endpoints_separate() {
+    use switchboard_session_store_contracts::SavedSessionCommand;
+    let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let fixture = StoreFixture::new(clock.clone()).await;
+    let cursor = fixture.record_session("recorded-unloaded").await;
+    let hub = Arc::new(ProviderSessionEventHub::new(
+        clock,
+        Arc::new(NoCentralRegistration),
+    ));
+    let supervisor = asleep_supervisor(&fixture, hub, CancellationToken::new());
+    let mut store = fixture.store.lock().await;
+    let mut claude = store.session_record(&cursor).await.unwrap().unwrap();
+    claude.target.endpoint.endpoint_id = "claude-local".to_owned().try_into().unwrap();
+    store.record_session(&claude).await.unwrap();
+    assert!(
+        store
+            .set_session_desired_state(
+                &claude.target,
+                SessionDesiredState::Closed { closed_at_ms: 1 },
+                1
+            )
+            .await
+            .unwrap()
+    );
+    drop(store);
+    for command in [SavedSessionCommand::Load, SavedSessionCommand::Prompt] {
+        supervisor
+            .authorize_provider_work(&cursor, command)
+            .await
+            .unwrap();
+        let denied = supervisor
+            .authorize_provider_work(&claude.target, command)
+            .await
+            .unwrap_err();
+        assert_eq!(denied.kind, ConversationOperationFailureKind::SessionClosed);
+        assert_eq!(denied.effect, ProviderOperationEffect::None);
+    }
+    supervisor.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn asleep_session_close_refusal_replay_and_reopen_do_not_start_a_harness() {
     let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
@@ -135,29 +207,7 @@ async fn asleep_session_close_refusal_replay_and_reopen_do_not_start_a_harness()
         Arc::new(NoCentralRegistration),
     ));
     let retirement = CancellationToken::new();
-    let (supervisor, _) = ExternalProviderSupervisorBuilder {
-        bindings: vec![ExternalProviderBinding::new(
-            fixture.binding.clone(),
-            Arc::new(UnusedProvider),
-            Arc::default(),
-            retirement.clone(),
-            None,
-            None,
-            Arc::new(|_| {}),
-        )],
-        store: Arc::new(SharedSessionStore::new(fixture.store.clone())),
-        owner_hub: hub.clone(),
-        prepare_scratch: None,
-        clock,
-        session_token_at_creation: Arc::new(UnusedProvider),
-        mcp_tokens: None,
-        authority: Arc::new(UnusedProvider),
-        titles: Arc::new(UnusedProvider),
-        central_registration_stop: CancellationToken::new(),
-        operation_tasks: TaskTracker::new(),
-    }
-    .build()
-    .unwrap();
+    let supervisor = asleep_supervisor(&fixture, hub.clone(), retirement.clone());
     let record = fixture
         .store
         .lock()

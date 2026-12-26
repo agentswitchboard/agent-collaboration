@@ -44,6 +44,8 @@ workspace-model.workspace = true
 
 [dev-dependencies]
 switchboard-central-link = { workspace = true, features = ["call-lane-test-support"] }
+reach-test-support.workspace = true
+sqlx.workspace = true
 tempfile = "3.27.0"
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 runtime-primitives.workspace = true

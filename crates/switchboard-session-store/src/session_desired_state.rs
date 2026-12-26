@@ -25,6 +25,22 @@ pub(super) fn decode_desired_state(
     }
 }
 
+pub(super) fn decode_work_state(
+    desired_state: &str,
+    closed_at_ms: Option<i64>,
+    closed_count: i64,
+    registration_phase: Option<&str>,
+    attachment_generation: Option<i64>,
+) -> Result<(SessionDesiredState, u64), Error> {
+    if registration_phase == Some("registered") && attachment_generation.is_some() {
+        return Err(Error::SettlementPending);
+    }
+    Ok((
+        decode_desired_state(desired_state, closed_at_ms)?,
+        u64::try_from(closed_count).map_err(|_| Error::InvalidRecord)?,
+    ))
+}
+
 impl ProviderOperationStore {
     /// Includes legacy rows and terminal records whose credentials have been removed.
     pub async fn session_desired_state_by_id(
@@ -48,16 +64,14 @@ impl ProviderOperationStore {
             .await?;
         match rows.as_slice() {
             [] => Ok(None),
-            [row]
-                if row.registration_phase.as_deref() == Some("registered")
-                    && row.attachment_generation.is_some() =>
-            {
-                Err(Error::SettlementPending)
-            }
-            [row] => Ok(Some((
-                decode_desired_state(&row.desired_state, row.closed_at_ms)?,
-                u64::try_from(row.closed_count).map_err(|_| Error::InvalidRecord)?,
-            ))),
+            [row] => decode_work_state(
+                &row.desired_state,
+                row.closed_at_ms,
+                row.closed_count,
+                row.registration_phase.as_deref(),
+                row.attachment_generation,
+            )
+            .map(Some),
             _ => Err(Error::SessionIdCollision),
         }
     }

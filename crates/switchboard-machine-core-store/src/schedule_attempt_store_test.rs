@@ -86,7 +86,11 @@ async fn an_accepted_claim_and_terminal_outcome_survive_reopen_and_prune_on_day_
         0
     );
     assert_eq!(store.prune(deadline).await.unwrap(), 1);
-    assert_eq!(store.replay(&id, attempt).await.unwrap(), None);
+    assert_eq!(
+        store.admit_and_claim(&id, attempt, deadline).await.unwrap(),
+        ScheduleAttemptClaim::Execute,
+        "the pruned claim is gone"
+    );
     store.close().await.unwrap();
 }
 
@@ -132,8 +136,11 @@ async fn empty_claims_survive_restart_and_impossible_reports_are_rejected() {
         ScheduleAttemptClaim::Execute
     );
     assert_eq!(
-        store.replay(&id, StartAttempt::AT_MARK).await.unwrap(),
-        Some(vec![])
+        store
+            .admit_and_claim(&id, StartAttempt::AT_MARK, now)
+            .await
+            .unwrap(),
+        ScheduleAttemptClaim::Replay(vec![])
     );
 }
 

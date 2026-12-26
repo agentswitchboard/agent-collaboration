@@ -67,17 +67,6 @@ impl ScheduleAttemptStore {
         self.0.close().await
     }
 
-    /// Looks up replay without reserving work or updating the store.
-    pub async fn replay(
-        &mut self,
-        run_id: &ScheduleRunId,
-        attempt: StartAttempt,
-    ) -> Result<Option<Vec<ScheduleRunOutcome>>, ScheduleAttemptStoreError> {
-        Ok(read(&mut self.0.connection, run_id)
-            .await?
-            .and_then(|row| row.replay(attempt)))
-    }
-
     pub async fn admit_and_claim(
         &mut self,
         run_id: &ScheduleRunId,
