@@ -1,10 +1,10 @@
 //! What the Mac prepared for one workspace: the list a person reviews and confirms.
 use crate::{
     DeclaredStartup, FilesDigest, PluginError, PluginFailureCode, PluginProgram, PluginReference,
-    PluginSource, folder_contents::FieldDigest,
+    PluginSource, StartupRules, folder_contents::FieldDigest,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use workspace_ids::WorkspaceId;
 
 #[derive(Clone, Debug)]
@@ -45,20 +45,21 @@ pub struct PreparedPlugin {
 pub struct PreparedPlugins {
     workspace_id: WorkspaceId,
     digest: FilesDigest,
-    programs: BTreeSet<PluginProgram>,
+    /// The programs that the review was made for, with the rules that made each list.
+    rules: BTreeMap<PluginProgram, StartupRules>,
     plugins: Vec<PreparedPlugin>,
 }
 
 impl PreparedPlugins {
     pub(crate) fn new(
         workspace_id: WorkspaceId,
-        programs: BTreeSet<PluginProgram>,
+        rules: BTreeMap<PluginProgram, StartupRules>,
         plugins: Vec<PreparedPlugin>,
     ) -> Self {
         Self {
-            digest: digest_of(&workspace_id, &plugins),
+            digest: digest_of(&workspace_id, &rules, &plugins),
             workspace_id,
-            programs,
+            rules,
             plugins,
         }
     }
@@ -66,7 +67,7 @@ impl PreparedPlugins {
     /// A stored list counts only if its digest still describes it.
     pub(crate) fn checked(self, workspace_id: &WorkspaceId) -> Result<Self, PluginError> {
         if self.workspace_id == *workspace_id
-            && self.digest == digest_of(workspace_id, &self.plugins)
+            && self.digest == digest_of(workspace_id, &self.rules, &self.plugins)
         {
             Ok(self)
         } else {
@@ -74,7 +75,8 @@ impl PreparedPlugins {
         }
     }
 
-    /// Over all prepared files. A confirmation names it.
+    /// Over all prepared files and the rules of the lists. A confirmation names it, so an
+    /// old yes does not cover a list that newer rules made longer.
     #[must_use]
     pub const fn digest(&self) -> &FilesDigest {
         &self.digest
@@ -82,8 +84,13 @@ impl PreparedPlugins {
 
     /// The programs that the review was made for.
     #[must_use]
-    pub const fn programs(&self) -> &BTreeSet<PluginProgram> {
-        &self.programs
+    pub fn programs(&self) -> BTreeSet<PluginProgram> {
+        self.rules.keys().copied().collect()
+    }
+
+    #[must_use]
+    pub fn rules(&self, program: PluginProgram) -> Option<&StartupRules> {
+        self.rules.get(&program)
     }
 
     #[must_use]
@@ -92,9 +99,19 @@ impl PreparedPlugins {
     }
 }
 
-fn digest_of(workspace_id: &WorkspaceId, plugins: &[PreparedPlugin]) -> FilesDigest {
-    let mut prepared = FieldDigest::new("switchboard.workspace-plugins.prepared.v1");
+fn digest_of(
+    workspace_id: &WorkspaceId,
+    rules: &BTreeMap<PluginProgram, StartupRules>,
+    plugins: &[PreparedPlugin],
+) -> FilesDigest {
+    let mut prepared = FieldDigest::new("switchboard.workspace-plugins.prepared.v2");
     prepared.field(workspace_id.as_str().as_bytes());
+    prepared.length(rules.len() as u64);
+    for (program, StartupRules { loader, edition }) in rules {
+        prepared.field(program.folder_name().as_bytes());
+        prepared.field(loader.as_bytes());
+        prepared.length(u64::from(*edition));
+    }
     for PreparedPlugin { reference, state } in plugins {
         let PreparedState::Ready { digest, .. } = state else {
             continue;

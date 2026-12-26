@@ -4,6 +4,7 @@ use crate::{
     folder_contents::{read_folder_contents, sorted_names},
     plugin_folders::{plugin_folder, program_folder, result_folder},
     published_record::{PublishedResult, WorkspaceResults},
+    startup_declarations::startup_rules,
 };
 use std::path::{Path, PathBuf};
 use workspace_ids::WorkspaceId;
@@ -21,6 +22,15 @@ pub struct VerifiedPlugins {
     pub folders: Vec<VerifiedFolder>,
     /// Changed or missing. The next Sync fetches them again.
     pub damaged: Vec<PluginName>,
+    /// Undamaged as far as we know, but what they start was read with other rules than
+    /// today's. The next Sync shows a new list, and it needs a new confirmation.
+    pub outdated: Vec<PluginName>,
+}
+
+impl VerifiedPlugins {
+    fn is_good(&self) -> bool {
+        self.damaged.is_empty() && self.outdated.is_empty()
+    }
 }
 
 /// An empty answer means that nothing is published for the program.
@@ -44,9 +54,10 @@ fn verify_result(
 ) -> VerifiedPlugins {
     let root = result_folder(workspace, result.number);
     let mut verified = VerifiedPlugins::default();
-    if !result.prepared.programs().contains(&program) {
+    let Some(rules) = result.prepared.rules(program) else {
         return verified;
-    }
+    };
+    let outdated = *rules != startup_rules(program);
     for plugin in result.prepared.plugins() {
         let name = &plugin.reference.name;
         let PreparedState::Ready {
@@ -56,6 +67,10 @@ fn verify_result(
             continue;
         };
         if !programs.contains(&program) || !result.chosen.contains(name) {
+            continue;
+        }
+        if outdated {
+            verified.outdated.push(name.clone());
             continue;
         }
         let path = plugin_folder(&root, program, name, result.number);
@@ -102,7 +117,8 @@ fn holds_only(result: &Path, folders: &[VerifiedFolder]) -> bool {
 }
 
 /// The published list, when a new Sync of the same plugins for the same programs could
-/// give nothing better: every plugin was usable, was chosen and is undamaged.
+/// give nothing better: every plugin was usable, was chosen, is undamaged and was read with
+/// today's rules.
 pub(crate) fn intact_result_for(
     router_root: &Path,
     request: &PreparationRequest,
@@ -115,7 +131,7 @@ pub(crate) fn intact_result_for(
         Err(error) => return Err(error),
     };
     let prepared = &current.prepared;
-    let complete = prepared.programs() == &request.programs
+    let complete = prepared.programs() == request.programs
         && prepared
             .plugins()
             .iter()
@@ -130,9 +146,9 @@ pub(crate) fn intact_result_for(
 
 pub(crate) fn is_intact(workspace: &Path, result: &PublishedResult) -> bool {
     result_folder(workspace, result.number).is_dir()
-        && result.prepared.programs().iter().all(|program| {
-            verify_result(workspace, result, *program)
-                .damaged
-                .is_empty()
-        })
+        && result
+            .prepared
+            .programs()
+            .into_iter()
+            .all(|program| verify_result(workspace, result, program).is_good())
 }

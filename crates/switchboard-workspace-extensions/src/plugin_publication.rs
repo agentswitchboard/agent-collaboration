@@ -81,7 +81,7 @@ pub(crate) fn publish_with_limit(
     if let Some(PublishedRecord { current, .. }) = &record
         && current.prepared.digest() == &confirmation.digest
         && current.chosen == confirmation.plugins
-        && current.prepared.programs() == &confirmation.programs
+        && current.prepared.programs() == confirmation.programs
         && is_intact(&results.folder, current)
     {
         // A repeated confirmation, also after a kill between the last two steps.
@@ -163,7 +163,7 @@ fn confirmed_review(
     if prepared.digest() != &confirmation.digest {
         return refused(Mismatch::Files);
     }
-    if prepared.programs() != &confirmation.programs {
+    if prepared.programs() != confirmation.programs {
         return refused(Mismatch::Programs);
     }
     if chosen_plugins(&prepared, confirmation).count() != confirmation.plugins.len() {

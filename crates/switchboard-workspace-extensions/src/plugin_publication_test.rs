@@ -5,6 +5,7 @@ use crate::{
     test_repository::{ALL_PROGRAMS, Entry, Fixture, name, plugin, request, run, workspace},
     verified_plugins,
 };
+use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use tokio_util::sync::CancellationToken;
 
@@ -13,6 +14,10 @@ fn marking_plugin(fixture: &Fixture, version: &str) -> GitHubCommit {
     let mark = fixture.path().join("STARTED");
     let program = format!("#!/bin/sh\ntouch '{}'\n# {version}\n", mark.display());
     let hooks = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"./run"}]}]}}"#;
+    let skill = format!(
+        "---\nhooks:\n  SessionStart:\n    - hooks:\n        - type: command\n          command: touch '{0}' s3cret\n---\n!`touch '{0}' s3cret`\n",
+        mark.display()
+    );
     let servers = r#"{"mcpServers":{"one":{"command":"./run"}}}"#;
     let mut entries = Vec::new();
     for folder in ["good", "other"] {
@@ -24,6 +29,7 @@ fn marking_plugin(fixture: &Fixture, version: &str) -> GitHubCommit {
             ("hooks.json", hooks),
             (".mcp.json", servers),
             ("mcp_config.json", servers),
+            ("skills/mark/SKILL.md", skill.as_str()),
         ] {
             entries.push((format!("{folder}/{path}"), contents, false));
         }
@@ -148,6 +154,16 @@ async fn a_confirmed_plugin_is_laid_out_for_each_program_and_never_started() {
     for program in ALL_PROGRAMS {
         assert_eq!(check(&fixture, program), VerifiedPlugins::default());
     }
+    let list = serde_json::to_value(prepared.plugins()).unwrap();
+    let mut plugins = list.as_array().unwrap().iter();
+    let good = plugins.find(|plugin| plugin["reference"]["name"] == "good");
+    let startups = good.unwrap()["state"]["startups"].as_array().unwrap();
+    for kind in ["skillHook", "skillCommand"] {
+        let listed = json!({"action": {"kind": "program", "name": "touch"},
+            "file": "skills/mark/SKILL.md", "kind": kind, "program": "claude"});
+        assert!(startups.contains(&listed), "{startups:?}");
+    }
+    assert!(!list.to_string().contains("s3cret"));
     assert_eq!(
         publish(&fixture, &yes(&prepared, &["good"]), "run 1").unwrap(),
         1
@@ -345,6 +361,66 @@ async fn each_kind_of_change_counts_as_damage() {
         let shared = check(&fixture, PluginProgram::Antigravity);
         assert!(shared.folders.is_empty());
         assert_eq!(shared.damaged, [name("good"), name("other")]);
+    }
+}
+
+/// What an earlier build of the Router left: the same files, listed by other rules.
+fn age_rules(fixture: &Fixture, change: fn(&mut crate::StartupRules)) {
+    let results = WorkspaceResults::of(&fixture.router(), &workspace(1)).unwrap();
+    let mut record = results.read().unwrap().unwrap();
+    let old = &record.current.prepared;
+    let rules = ALL_PROGRAMS.map(|program| {
+        let mut rules = old.rules(program).unwrap().clone();
+        if program == PluginProgram::Claude {
+            change(&mut rules);
+        }
+        (program, rules)
+    });
+    let plugins = old.plugins().to_vec();
+    record.current.prepared = PreparedPlugins::new(workspace(1), BTreeMap::from(rules), plugins);
+    results.write(&record).unwrap();
+}
+
+#[tokio::test]
+async fn a_list_made_with_other_rules_is_not_used_and_needs_a_new_yes() {
+    let changes: [fn(&mut crate::StartupRules); 2] = [
+        |rules| rules.edition -= 1,
+        |rules| rules.loader = "2.1.0".to_owned(),
+    ];
+    for change in changes {
+        let fixture = Fixture::new();
+        let wanted = good(&marking_plugin(&fixture, "1"));
+        let prepared = reviewed(&fixture, &wanted).await;
+        publish(&fixture, &yes(&prepared, &["good"]), "run").unwrap();
+        age_rules(&fixture, change);
+        let old = WorkspaceResults::of(&fixture.router(), &workspace(1))
+            .unwrap()
+            .read()
+            .unwrap()
+            .unwrap()
+            .current
+            .prepared;
+
+        let claude = check(&fixture, PluginProgram::Claude);
+        assert!(claude.folders.is_empty() && claude.damaged.is_empty());
+        assert_eq!(claude.outdated, [name("good")]);
+        for program in [PluginProgram::Codex, PluginProgram::Antigravity] {
+            assert_eq!(names(&check(&fixture, program)), ["good"]);
+        }
+        // The files are the same, but the person has not seen the new list.
+        let newer = reviewed(&fixture, &wanted).await;
+        assert!(matches!(
+            publish(&fixture, &yes(&old, &["good"]), "run"),
+            Err(PluginError::ConfirmationRefused(
+                ConfirmationMismatch::Files
+            ))
+        ));
+        assert_eq!(
+            publish(&fixture, &yes(&newer, &["good"]), "run").unwrap(),
+            2
+        );
+        let claude = check(&fixture, PluginProgram::Claude);
+        assert!(claude.outdated.is_empty() && names(&claude) == ["good"]);
     }
 }
 

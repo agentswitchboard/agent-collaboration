@@ -1,11 +1,13 @@
 //! Claude Code reads fixed places and what the manifest names, and merges both.
 use super::{
-    DeclaredFiles, StartupKind, Startups, declared_files::manifest_path, list, named_servers,
-    object, required_text, unknown_form,
+    DeclaredFiles, StartupKind, Startups, claude_skills, declared_files::manifest_path, list,
+    named_servers, object, required_text, unknown_form,
 };
 use crate::{PluginError, PluginProgram};
 use serde_json::{Map, Value};
 
+/// Edition 2 added the commands inside skills and command files.
+pub(super) const RULES: (&str, u32) = ("2.1.358", 2);
 const MANIFEST: &str = PluginProgram::Claude.manifest_path();
 const HOOKS: &str = "hooks/hooks.json";
 const MCP: &str = ".mcp.json";
@@ -43,6 +45,7 @@ pub(super) fn read(
         language_servers,
     )?;
     monitors(files, manifest, found)?;
+    claude_skills::read(files, manifest, MANIFEST, found)?;
     settings(files)
 }
 
@@ -127,7 +130,7 @@ fn hook_events(
     file: &str,
     found: &mut Startups,
 ) -> Result<(), PluginError> {
-    found.add_hook_events(events, file)
+    found.add_hook_events(StartupKind::Hook, events, file)
 }
 
 fn mcp_file(

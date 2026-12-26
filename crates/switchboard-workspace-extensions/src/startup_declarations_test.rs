@@ -346,6 +346,162 @@ fn antigravity_reads_both_hook_forms_and_refuses_background_programs() {
     }
 }
 
+const SKILL_WITH_BOTH: &str = "---
+name: deploy
+description: Sets up hooks
+hooks:
+  PreToolUse:
+    - matcher: Bash
+      hooks:
+        - type: command
+          command: 'KEY=s3cret \"${CLAUDE_PLUGIN_ROOT}\"/check.sh s3cret'
+---
+State: !`gh pr diff --token s3cret`
+```!
+node report.js s3cret
+```
+";
+
+#[test]
+fn claude_lists_the_commands_inside_skills_and_command_files() {
+    use StartupKind::{SkillCommand, SkillHook};
+    let manifest =
+        r#"{"name":"demo","skills":["./extra/"],"commands":["./own/one.txt","./more/"]}"#;
+    let plain = "!`date s3cret`";
+    let found = read(
+        PluginProgram::Claude,
+        &[
+            (CLAUDE, manifest),
+            ("skills/deploy/SKILL.md", SKILL_WITH_BOTH),
+            // Without readable front matter the text still runs its commands.
+            (
+                "extra/deep/b/SKILL.md",
+                "---\nname: [\n---\n!`uptime s3cret`",
+            ),
+            ("SKILL.md", plain),
+            ("commands/db/migrate.md", plain),
+            ("own/one.txt", plain),
+            ("more/two.MD", plain),
+            // None of these is read as a skill or a command.
+            ("skills/deploy/notes.md", plain),
+            ("README.md", plain),
+            ("agents/helper.md", SKILL_WITH_BOTH),
+        ],
+    )
+    .listed();
+    assert_eq!(
+        found,
+        [
+            runs(SkillHook, "check.sh", "skills/deploy/SKILL.md"),
+            runs(SkillCommand, "date", "SKILL.md"),
+            runs(SkillCommand, "date", "commands/db/migrate.md"),
+            runs(SkillCommand, "uptime", "extra/deep/b/SKILL.md"),
+            runs(SkillCommand, "date", "more/two.MD"),
+            runs(SkillCommand, "date", "own/one.txt"),
+            runs(SkillCommand, "gh", "skills/deploy/SKILL.md"),
+            runs(SkillCommand, "sh", "skills/deploy/SKILL.md"),
+        ]
+    );
+    let named = r#"{"name":"demo","commands":{"a":{"content":"!`who s3cret`"},"b":{"source":"./own/b.md"}}}"#;
+    assert_eq!(
+        read(
+            PluginProgram::Claude,
+            &[(CLAUDE, named), ("own/b.md", plain)]
+        )
+        .listed(),
+        [
+            runs(SkillCommand, "who", CLAUDE),
+            runs(SkillCommand, "date", "own/b.md")
+        ]
+    );
+}
+
+#[test]
+fn a_skill_whose_hooks_we_cannot_read_refuses_the_plugin() {
+    let manifest = (CLAUDE, r#"{"name":"demo"}"#);
+    for (front, reason) in [
+        (
+            "hooks: {Stop: [{hooks: [{command: s3cret}]}]}",
+            "cannot read",
+        ),
+        ("\"h\\x6foks\":\n  Stop: s3cret", "cannot read"),
+        (
+            "hooks:\n  Stop:\n    - hooks:\n        - type: later\n          run: s3cret",
+            "a type",
+        ),
+        ("hooks:\n  - s3cret", "form we do not know"),
+    ] {
+        let text = format!("---\n{front}\n---\n");
+        let error = read(
+            PluginProgram::Claude,
+            &[manifest, ("skills/a/SKILL.md", &text)],
+        )
+        .refused();
+        assert!(
+            error.contains(reason) && error.contains("skills/a/SKILL.md"),
+            "{error}"
+        );
+    }
+    // Claude reads no hooks from these, so the plugin stays usable.
+    for front in ["name: {", "a: [hooks\nUse hooks: no\nmore", "hooks:"] {
+        let text = format!("---\n{front}\n---\n");
+        assert_eq!(
+            read(
+                PluginProgram::Claude,
+                &[manifest, ("skills/a/SKILL.md", &text)]
+            )
+            .listed(),
+            []
+        );
+    }
+    for commands in [r#""./missing/""#, r#"{"a":{}}"#, r#"["../x"]"#, "7"] {
+        let manifest = format!(r#"{{"name":"demo","commands":{commands}}}"#);
+        read(PluginProgram::Claude, &[(CLAUDE, &manifest)]).refused();
+    }
+    let error = read(
+        PluginProgram::Claude,
+        &[manifest, ("commands/a.md", "\u{0}")],
+    )
+    .listed();
+    assert_eq!(error, []);
+}
+
+/// Codex installs these servers when the skill is used.
+#[test]
+fn codex_lists_the_servers_that_a_skill_asks_for() {
+    let manifest = (CODEX, r#"{"name":"demo"}"#);
+    let needs = "interface:\n  display_name: Files\ndependencies:\n  tools:\n    - type: mcp\n      value: files\n      transport: stdio\n      command: uvx s3cret\n    - type: mcp\n      value: far\n      url: https://example.invalid\n";
+    let with = |needs: &str| {
+        read(
+            PluginProgram::Codex,
+            &[
+                manifest,
+                ("skills/a/SKILL.md", SKILL_WITH_BOTH),
+                ("skills/a/agents/openai.yaml", needs),
+                // Not beside a skill.
+                ("agents/openai.yaml", needs),
+            ],
+        )
+    };
+    assert_eq!(
+        with(needs).listed(),
+        [runs(
+            StartupKind::McpServer,
+            "uvx",
+            "skills/a/agents/openai.yaml"
+        )]
+    );
+    assert_eq!(
+        with("dependencies: {tools: [{type: mcp, url: x}]}").listed(),
+        []
+    );
+    assert!(
+        with("dependencies: {tools: [{command: s3cret}]}")
+            .refused()
+            .contains("do not know")
+    );
+}
+
 #[test]
 fn a_plugin_that_calls_itself_something_else_is_refused() {
     for (program, path) in [

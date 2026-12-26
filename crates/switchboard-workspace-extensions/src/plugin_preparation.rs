@@ -8,7 +8,7 @@ use crate::{
     plugin_folders::{ReviewFolder, STAGE_PREFIX, lock_folder, review_root, write_record},
     plugin_verification::intact_result_for,
     skill_projection::move_directory_into_place,
-    startup_declarations::{declared_startups, is_packaged_for},
+    startup_declarations::{declared_startups, is_packaged_for, startup_rules},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -87,7 +87,11 @@ pub async fn prepare_workspace_plugins(
         programs,
         ..
     } = request;
-    let prepared = PreparedPlugins::new(workspace_id.clone(), programs, plugins);
+    let rules = programs
+        .into_iter()
+        .map(|program| (program, startup_rules(program)))
+        .collect();
+    let prepared = PreparedPlugins::new(workspace_id.clone(), rules, plugins);
     write_record(&next.list(), &prepared)?;
     if cancel.is_cancelled() {
         return Err(PluginError::Cancelled);

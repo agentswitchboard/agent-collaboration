@@ -6,6 +6,7 @@ use super::{
 use crate::{PluginError, PluginProgram};
 use serde_json::{Map, Value};
 
+pub(super) const RULES: (&str, u32) = ("1.6.4", 1);
 const MANIFEST: &str = PluginProgram::Antigravity.manifest_path();
 const HOOKS: &str = "hooks.json";
 const MCP: &str = "mcp_config.json";

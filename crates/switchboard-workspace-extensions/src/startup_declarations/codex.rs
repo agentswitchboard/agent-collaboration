@@ -1,12 +1,16 @@
 //! Codex reads its own manifest, unless a root `plugin.json` declares the open
 //! Agent Plugins format. Then that one wins and names other places.
 use super::{
-    DeclaredFiles, StartupKind, Startups, declared_files::manifest_path, named_servers, object,
-    required_text, unknown_form,
+    DeclaredFiles, StartupKind, Startups,
+    declared_files::manifest_path,
+    named_servers, object, required_text, unknown_form,
+    yaml_key::{can_spell, values_of_key},
 };
 use crate::{PluginError, PluginProgram};
 use serde_json::{Map, Value};
 
+/// Edition 2 added the servers that a skill asks Codex to install.
+pub(super) const RULES: (&str, u32) = ("0.179.0", 2);
 const MANIFEST: &str = PluginProgram::Codex.manifest_path();
 const HOOKS: &str = "hooks/hooks.json";
 const MCP: &str = ".mcp.json";
@@ -21,6 +25,7 @@ pub(super) fn read(
     manifest: &Map<String, Value>,
     found: &mut Startups,
 ) -> Result<(), PluginError> {
+    skill_servers(files, found)?;
     // Codex treats an unreadable root manifest as one of another program.
     let open = match files.exists(OPEN_MANIFEST)? {
         true => files.read_object(OPEN_MANIFEST).ok(),
@@ -50,6 +55,37 @@ pub(super) fn read(
     if let Some(extension) = extension {
         let extension = object(extension, OPEN_MANIFEST, "has a Codex part we do not know")?;
         hooks(files, extension.get("hooks"), OPEN_MANIFEST, None, found)?;
+    }
+    Ok(())
+}
+
+/// `agents/openai.yaml` beside a skill can name MCP servers. Codex installs and starts them
+/// when the skill is used, for its own clients without a question if approvals are off.
+fn skill_servers(files: &DeclaredFiles<'_>, found: &mut Startups) -> Result<(), PluginError> {
+    const FORM: &str = "declares what the skill needs in a form we do not know";
+    for folder in files.folders()? {
+        let path = DeclaredFiles::below(&folder, "agents/openai.yaml");
+        if !files.exists(&DeclaredFiles::below(&folder, "SKILL.md"))? || !files.exists(&path)? {
+            continue;
+        }
+        let text = files.read_text(&path)?;
+        // Only a server with a command starts a program here.
+        if !can_spell(&text, "command") {
+            continue;
+        }
+        let needs = values_of_key(&text, "dependencies").map_err(|_| unknown_form(&path, FORM))?;
+        for need in needs.iter().filter(|need| !need.is_null()) {
+            let Some(tools) = object(need, &path, FORM)?.get("tools") else {
+                continue;
+            };
+            for tool in super::list(tools, &path, FORM)? {
+                let tool = object(tool, &path, FORM)?;
+                if tool.contains_key("command") {
+                    let command = required_text(tool, "command", &path)?;
+                    found.add_command(StartupKind::McpServer, command, &path);
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -107,7 +143,7 @@ fn hooks_file(
         return Ok(());
     };
     let events = object(events, file, "has hooks in a form we do not know")?;
-    found.add_hook_events(events, file)
+    found.add_hook_events(StartupKind::Hook, events, file)
 }
 
 fn own_servers(
