@@ -460,15 +460,21 @@ async fn stale_drains_respect_the_per_kind_cap_and_clear_their_attempts() {
     raw(&runtime,"INSERT INTO engine_work_attempts VALUES ('019f0000-0000-7000-8002-000000000001','workspace_drain',?1,'failing',1,?2,'corrupt_row','mail_workspace_drains.drained_through_position',?3,?3,NULL,?3,?3)",
         vec![text(first),stamp(due),stamp(due-chrono::Duration::minutes(5))]).await;
     set_now(&f, due);
-    runtime.after_event().await.unwrap();
     let remaining = "SELECT subject_key FROM engine_due_entries WHERE work_kind='workspace_drain' AND entry_role='item'";
-    assert_eq!(
-        rows(&runtime, remaining, vec![]).await,
-        [[text(format!("019f0000-0000-7000-8001-{:012x}", cap + 1))]]
-    );
-    assert!(record(&runtime, DRAINS, first).await.is_empty());
-    set_now(&f, due + chrono::Duration::seconds(30));
-    runtime.after_event().await.unwrap();
+    super::super::mail::engine_event_support::observe_passes(
+        &runtime,
+        1,
+        runtime.after_event(),
+        async |_| {
+            assert_eq!(
+                rows(&runtime, remaining, vec![]).await,
+                [[text(format!("019f0000-0000-7000-8001-{:012x}", cap + 1))]]
+            );
+            assert!(record(&runtime, DRAINS, first).await.is_empty());
+        },
+    )
+    .await
+    .unwrap();
     assert!(rows(&runtime, remaining, vec![]).await.is_empty());
     super::super::engine_v2_support::assert_drain_parity(&f).await;
     f.host.close().await;

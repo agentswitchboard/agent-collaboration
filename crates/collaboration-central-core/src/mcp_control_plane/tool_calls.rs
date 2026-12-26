@@ -373,7 +373,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         let poll_deadline = approval.poll_deadline();
         let token = self.mint_poll_token()?;
         let rotated = rotate_poll_token(&existing, &token, now)?;
-        if self.commit(vec![rotated], false).await? == Committed::Raced {
+        if self.commit(vec![rotated]).await? == Committed::Raced {
             return Ok(Rejoined::Joined(refused(
                 McpPortalRefusal::OperationConflict,
             )));
@@ -420,7 +420,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             status,
             ..operation
         };
-        let writes = vec![plan_insert_operation(&armed, now)?];
+        let writes = fleet_engine::DueWritePlan::from(vec![plan_insert_operation(&armed, now)?]);
         if self
             .commit_arming(
                 caller,
@@ -502,8 +502,12 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             ..operation
         };
         let [envelope, details] = plan_insert_tool_approval(&approval)?;
-        let mut statements = vec![envelope, plan_insert_operation(&pending, now)?, details];
-        statements.extend(plan_due_entry(
+        let mut statements = fleet_engine::DueWritePlan::from(vec![
+            envelope,
+            plan_insert_operation(&pending, now)?,
+            details,
+        ]);
+        statements.append(plan_due_entry(
             DueKind::McpToolApproval,
             approval_id.as_str(),
             approval.due_at_ms(),
@@ -517,7 +521,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             McpAuditOutcome::Pending,
             now,
         )?);
-        if self.commit(statements, true).await? == Committed::Raced {
+        if self.commit(statements).await? == Committed::Raced {
             return Ok(StartedToolCall {
                 reply: refused(McpPortalRefusal::OperationConflict),
                 raised: None,
@@ -539,7 +543,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         &self,
         operation: &OperationRow,
         now: Timestamp,
-    ) -> Result<Vec<GuardedStatement>, StoreFailure> {
+    ) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
         let due = match &operation.status {
             McpOperationStatus::Armed {
                 armed_deadline_ms, ..

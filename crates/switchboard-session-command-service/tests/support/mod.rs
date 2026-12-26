@@ -5,6 +5,7 @@
     reason = "shared by two test aggregates, each of which uses only part of the rig"
 )]
 
+pub mod authority_feed;
 pub mod command_rig;
 pub mod file_lock;
 pub mod made_up_agent;

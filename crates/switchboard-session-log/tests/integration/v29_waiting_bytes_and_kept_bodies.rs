@@ -1,13 +1,13 @@
 //! R66, A20: the bytes every session's waiting entries hold, a body kept by reference counted
-//! whole, and a waiting row whose queued event is not a queued prompt refused rather than
-//! counted. R78, R60, R67: the restart's body sweep keeps a pulled-back prompt's body, since the
+//! whole, and a waiting row whose queued event is not a queued prompt charged by its
+//! stored size. R78, R60, R67: the restart's body sweep keeps a pulled-back prompt's body, since the
 //! composer got its reference back and a repeat of the pull-back names it again.
 
 use sqlx::{Connection as _, SqliteConnection};
 use switchboard_session_log::{
     AdmittedPart, AdmittedPrompt, BodyBlobInput, BodyBlobRead, CommandEvent, CommandReceipt,
-    PromptVerb, QueueChangeKind, ReceiptAction, SessionLogKey, SessionLogStore,
-    SessionLogStoreError, WaitingEntryChange, WaitingState,
+    PromptVerb, QueueChangeKind, ReceiptAction, SessionLogKey, SessionLogStore, WaitingEntryChange,
+    WaitingState,
 };
 use switchboard_session_payloads::{DecimalCount, LargeBodyRef};
 
@@ -165,7 +165,7 @@ async fn the_waiting_total_counts_every_session_and_a_body_by_reference_whole() 
 }
 
 #[tokio::test]
-async fn a_waiting_row_whose_queued_event_is_not_a_queued_prompt_is_refused() {
+async fn a_waiting_row_pointing_to_a_different_request_is_charged_by_stored_size() {
     // Arrange: a waiting row pointed at the received event of another request.
     let folder = tempfile::tempdir().expect("temp folder");
     let mut store = open_store(folder.path()).await;
@@ -202,16 +202,20 @@ async fn a_waiting_row_whose_queued_event_is_not_a_queued_prompt_is_refused() {
     .execute(&mut raw)
     .await
     .expect("point the row elsewhere");
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT length(CAST(body AS BLOB)) FROM session_events WHERE request_id = ?",
+    )
+    .bind(request(2))
+    .fetch_one(&mut raw)
+    .await
+    .expect("stored size");
     raw.close().await.expect("close");
 
-    // Act
-    let total = store.total_waiting_bytes().await;
-
-    // Assert
-    assert!(
-        matches!(total, Err(SessionLogStoreError::InvalidRow(_))),
-        "{total:?}"
-    );
+    let total = store.total_waiting_bytes().await.expect("total");
+    let waiting = store.waiting_prompts(&key).await.expect("waiting");
+    assert!(waiting.entries.is_empty());
+    assert_eq!(waiting.unreadable_request_ids, [request(1)]);
+    assert_eq!(total, usize::try_from(stored).expect("size"));
 }
 
 #[tokio::test]

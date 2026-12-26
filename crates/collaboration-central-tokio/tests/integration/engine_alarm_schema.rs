@@ -29,10 +29,8 @@ fn catalog(production: bool, include_due_views: bool, include_due_table: bool) -
 }
 
 fn central(path: &Path, migrator: Migrator) -> ObjectStorage {
-    ObjectStorage::new(path.to_path_buf(), Arc::new(migrator)).with_engine_publication(
-        HeldClock::at(0),
-        fleet_runtime::engine_alarm_decider(Arc::new(fleet_runtime::DueBatchState::default())),
-    )
+    ObjectStorage::new(path.to_path_buf(), Arc::new(migrator))
+        .with_engine_publication(HeldClock::at(0), fleet_runtime::engine_alarm_decider())
 }
 
 fn batch(statements: &[&'static str], alarm: AlarmUpdate) -> StatementBatch {
@@ -342,7 +340,105 @@ async fn fractional_alarm_respects_retry_retirement_and_missing_attempts() {
         assert!(matches!(result, BatchOutcome::Applied { .. }), "{result:?}");
         let actual = storage.engine_alarm_inputs().await.unwrap();
         assert_eq!(actual.earliest_on_grid_due_unix_millis, expected, "{sql}");
-        assert_eq!(actual.earliest_legacy_due_unix_millis, None);
+        assert_eq!(
+            actual,
+            central_storage::EngineAlarmTimes {
+                earliest_on_grid_due_unix_millis: expected
+            }
+        );
     }
     storage.close().await;
+}
+
+#[tokio::test]
+async fn release_254_due_entries_of_every_kind_dispatch_after_the_first_answer() {
+    use collaboration_central_conformance::due_drain_scenarios::{
+        RELEASE_ATTEMPTS, SEED_RELEASE_DUE,
+    };
+    use collaboration_central_core::organization_roster::OrganizationRosterRecorder as _;
+    let organization: fleet_identity_protocol::OrganizationId =
+        serde_json::from_value(serde_json::json!("01890f2e-7b4c-7cc0-98c4-000000000021")).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let path = root
+        .path()
+        .join("central")
+        .join(format!("{}.sqlite", organization.as_str()));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let through_37 = Migrator::with_migrations(
+        catalog(true, true, true)
+            .iter()
+            .filter(|migration| migration.version <= 37)
+            .cloned()
+            .collect(),
+    );
+    let old = central(&path, through_37);
+    let mut seed = batch(&[STAMP, SEED_RELEASE_DUE], AlarmUpdate::Unchanged);
+    seed.statements[1].expect = RowExpectation::Exactly(26);
+    assert!(matches!(
+        old.run_batch(seed).await.unwrap(),
+        BatchOutcome::Applied { .. }
+    ));
+    let ledger = snapshot(&old).await.unwrap();
+    assert_eq!(ledger.len(), 37);
+    old.close().await;
+    let clock = Arc::new(
+        router_clock::GatedClock::starting_at(runtime_primitives::SyncTime::from_unix_millis(
+            600_000,
+        ))
+        .unwrap(),
+    );
+    // Release 0.1.254 had this organization in its roster; an unknown one is not opened.
+    let registry = collaboration_central_tokio::NativeFleetRegistry::open_under_root(
+        root.path(),
+        HeldClock::at(0),
+        Arc::new(fleet_runtime::ClockIds::new(
+            crate::storage_support::SharedHeldClock(HeldClock::at(0)),
+        )),
+    );
+    registry
+        .record_provisioned_organization(&organization)
+        .await
+        .unwrap();
+    registry.close().await;
+    let host = collaboration_central_tokio::TokioWorkspaceHost::open(root.path(), clock)
+        .await
+        .unwrap();
+    let runtime = host.central(&organization).await.unwrap();
+    let store = runtime.runtime().statement_host();
+    assert_eq!(&snapshot(store).await.unwrap()[..37], ledger);
+    assert!(runtime.runtime().due_unit_starts().is_empty());
+    collaboration_central_core::fixture_engine_admin(
+        runtime.as_ref(),
+        collaboration_central_core::EngineAdminControl::Health {},
+    )
+    .await
+    .unwrap();
+    let starts = runtime.runtime().due_unit_starts();
+    let attempts = store
+        .read(Statement {
+            sql: RELEASE_ATTEMPTS,
+            args: vec![],
+        })
+        .await
+        .unwrap();
+    assert_eq!(attempts.rows.len(), fleet_engine::DueKind::GRID.len());
+    for kind in fleet_engine::DueKind::GRID {
+        assert_eq!(
+            starts
+                .iter()
+                .filter(|unit| unit.machine_kind == kind.tag())
+                .count(),
+            2,
+            "{kind:?}"
+        );
+        assert!(
+            attempts.rows.contains(&vec![
+                SqlValue::Text(kind.tag().into()),
+                SqlValue::Integer(1.try_into().unwrap()),
+                SqlValue::Text("corrupt_row".into())
+            ]),
+            "{kind:?}"
+        );
+    }
+    host.close().await;
 }

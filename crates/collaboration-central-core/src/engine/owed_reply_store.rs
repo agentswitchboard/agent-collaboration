@@ -143,7 +143,7 @@ impl<R: EngineHost> MachineStoreAdapter<OwedReply> for OwedReplyStore<'_, R> {
         &self,
         key: &InstanceKey,
         effect: &Effect,
-    ) -> Result<Vec<GuardedStatement>, StoreFailure> {
+    ) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
         let now = format_utc_millis(self.0.current_engine_time()?);
         Ok(match effect {
             // One send is counted on the item's group.
@@ -156,7 +156,7 @@ impl<R: EngineHost> MachineStoreAdapter<OwedReply> for OwedReplyStore<'_, R> {
                 "UPDATE engine_probe_items SET completed_claim=claim WHERE item_id=? AND machine_kind='owed_reply'",
                 vec![text(&key.0)],
             )],
-        })
+        }.into())
     }
     fn attempt_failure_writer(&self) -> fleet_engine::SubjectAttemptWriter<Self::Version> {
         |subject, record, prior, version| {

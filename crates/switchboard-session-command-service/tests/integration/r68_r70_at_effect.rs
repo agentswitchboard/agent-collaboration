@@ -492,7 +492,7 @@ async fn a_prompt_whose_sender_is_withdrawn_once_its_claim_is_saved_is_never_sen
 }
 
 #[tokio::test]
-async fn a_queued_prompt_whose_sender_is_withdrawn_once_its_claim_is_saved_is_never_sent_again() {
+async fn a_queued_prompt_whose_sender_is_withdrawn_once_its_claim_is_saved_is_handed_back_paused() {
     // Arrange: person 2's prompt waits behind a running turn.
     let (rig, probe, session) =
         rig_withdrawing_at(CommandStep::ClaimFlushed, "queued-after-claim").await;
@@ -510,7 +510,7 @@ async fn a_queued_prompt_whose_sender_is_withdrawn_once_its_claim_is_saved_is_ne
     // Act: the turn ends and the owner runs the waiting prompt.
     rig.end_turn(&session).await;
 
-    // Assert: claimed, then failed before effect; never sent, never queued again.
+    // Assert: claimed, then handed back and paused without reaching the agent.
     assert!(
         probe.withdrew(),
         "the claim was saved and drive withdrawn after it"
@@ -522,10 +522,23 @@ async fn a_queued_prompt_whose_sender_is_withdrawn_once_its_claim_is_saved_is_ne
         .await
         .expect("receipt")
         .expect("on record");
-    assert_eq!(receipt.state, CommandReceiptState::FailedBeforeEffect);
-    assert!(rig.waiting(&session).await.is_empty(), "not queued again");
+    assert_eq!(receipt.state, CommandReceiptState::Paused);
+    assert!(
+        matches!(rig.waiting(&session).await.as_slice(), [entry] if entry.request_id == request_id)
+    );
     let commands = saved_commands(&rig, &session, &request_id).await;
-    assert!(claimed_then_failed_withdrawn(&commands), "{commands:?}");
+    assert!(
+        matches!(
+            commands.as_slice(),
+            [
+                ..,
+                CommandEvent::Claimed { .. },
+                CommandEvent::HandedBack { .. },
+                CommandEvent::QueuePaused { .. }
+            ]
+        ),
+        "{commands:?}"
+    );
 }
 
 #[tokio::test]

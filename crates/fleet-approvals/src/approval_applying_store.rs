@@ -185,7 +185,7 @@ where
         };
 
         let mut output = ApprovalTransitionOutput::with_reply(None);
-        let mut due_writes = Vec::new();
+        let mut due_writes = fleet_engine::DueWritePlan::default();
         let new_row_id = if prior != &next && row_id.is_none() {
             Some(ApprovalRequestRowId::mint(context.ids)?)
         } else {
@@ -225,7 +225,7 @@ where
                     if next.key() != Some(&key) {
                         return Err(corrupt("approval_requests.due_key").into());
                     }
-                    due_writes.extend(plan_register_approval_deadline(row_id, deadline, at)?);
+                    due_writes.append(plan_register_approval_deadline(row_id, deadline, at)?);
                 }
                 ApprovalEffect::ClearDue { key } => {
                     let row_id = row_id.ok_or_else(|| corrupt("approval_requests.due_key"))?;
@@ -238,18 +238,18 @@ where
                     let cutoff = crate::approval_retention::cutoff_at(closed.ended_at)?;
                     let key = approval_due_key(row_id);
                     due_writes.push(fleet_engine::plan_due_item_attempt_clear(&key));
-                    due_writes.extend(plan_approval_due(key, cutoff, at)?);
+                    due_writes.append(plan_approval_due(key, cutoff, at)?);
                 }
             }
         }
 
         if let Some(row_id) = row_id {
-            let mut writes =
+            let writes =
                 plan_approval_state_change(row_id, scope, prior, &next, workspace, &mut context)?;
-            writes.append(&mut due_writes);
             for write in writes {
                 self.execute_guarded_write(write).await?;
             }
+            self.execute_due_writes(due_writes).await?;
         }
         self.record_settled_mac_calls(scope, prior, &next);
         Ok(output)
@@ -290,6 +290,18 @@ where
             | ApprovalState::StoppedBeforeRaise { .. }
             | ApprovalState::Ended { .. } => {}
         }
+    }
+
+    // Every guarded write marks this loan dirty. Its owner publishes with
+    // the commit for requests and at the end of the pass for due deadlines.
+    async fn execute_due_writes(
+        &mut self,
+        plan: fleet_engine::DueWritePlan,
+    ) -> Result<(), ApprovalApplyFailure> {
+        for write in plan.into_batch().statements {
+            self.execute_guarded_write(write).await?;
+        }
+        Ok(())
     }
 
     async fn execute_guarded_write(

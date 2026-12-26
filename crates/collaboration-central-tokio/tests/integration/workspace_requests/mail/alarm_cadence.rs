@@ -239,6 +239,8 @@ async fn request_event_runs_due_work_inside_the_fifty_second_horizon() {
         .central(fixture.caller.organization_id())
         .await
         .unwrap();
+    // The wake fires in the work after the reply.
+    runtime.runtime().until_reply_drains_settle().await;
     let rows = runtime.runtime().statement_host().read(Statement {
         sql: "SELECT state,(SELECT COUNT(*) FROM mail_messages WHERE message_kind='wake' AND json_extract(body,'$.wakeId')=?),(SELECT COUNT(*) FROM mail_messages WHERE message_kind='direct') FROM automation_wakes WHERE wake_id=?", args: vec![text(&wake_id),text(&wake_id)],
     }).await.unwrap();

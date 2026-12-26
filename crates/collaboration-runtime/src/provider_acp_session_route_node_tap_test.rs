@@ -110,7 +110,10 @@ impl SessionCommandPort for RecordingCommandPort {
     fn queue_cancel(&self, _: SessionTargetCommand, _: String) -> CommandFuture<'_, ()> {
         Box::pin(async { Err(CommandFailure::Unsupported) })
     }
-    fn cancel(&self, command: SessionTargetCommand) -> CommandFuture<'_, ()> {
+    fn cancel(
+        &self,
+        command: collaboration_contracts::CancelSessionCommand,
+    ) -> CommandFuture<'_, ()> {
         self.note("Interrupt", whole_command(&command));
         Box::pin(async { Ok(()) })
     }
@@ -546,4 +549,32 @@ async fn node_tap_n9_usage_metadata_item_must_not_render_as_agent_text() {
     let row = CatalogRowExpectation::new()
         .state_after(NodeStateSnapshot::new().field("session_commands_issued", 1));
     case.finish(&row).assert_settled();
+}
+
+#[tokio::test]
+async fn acp_cancel_without_a_turn_names_the_current_turn() {
+    let mut harness = RouteHarness::start().await;
+    harness.open_session().await;
+    let before = harness.commands.commands();
+    let cancel = json!({"jsonrpc":"2.0","method":"session/cancel","params":{
+        "sessionId":harness.session.session_id.as_str()
+    }});
+    write_acp_frame(&mut harness.write, &cancel)
+        .await
+        .expect("cancel notification");
+    let frames = harness.drain_until_marker().await;
+    assert!(
+        frames.is_empty(),
+        "unexpected notification response: {frames:?}"
+    );
+    let mut expected = before;
+    expected.push((
+        "Interrupt".into(),
+        whole_command(&collaboration_contracts::CancelSessionCommand {
+            target: harness.session.clone(),
+            actor: literal_actor(),
+            turn: collaboration_contracts::CancelTurn::Current,
+        }),
+    ));
+    assert_eq!(harness.commands.commands(), expected);
 }

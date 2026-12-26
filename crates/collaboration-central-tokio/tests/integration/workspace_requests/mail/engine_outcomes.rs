@@ -421,13 +421,13 @@ async fn operational_database_codes_are_never_charged_to_the_item() {
             vec![text("waiting"), integer(0), integer(0)],
             "code {code} is an outage, not the item's failure"
         );
-        let floor = due + chrono::Duration::seconds(30);
+        let fallback = due + chrono::Duration::minutes(5);
         assert_eq!(
             alarm_ms(&runtime),
-            Some(floor.timestamp_millis()),
+            Some(fallback.timestamp_millis()),
             "code {code}"
         );
-        fixture.set_utc(floor).await;
+        fixture.set_utc(fallback).await;
         runtime.after_event().await.unwrap();
         assert_eq!(
             probe_facts(&runtime, item, group).await,

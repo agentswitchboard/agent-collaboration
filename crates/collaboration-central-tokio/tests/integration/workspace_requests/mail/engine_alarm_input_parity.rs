@@ -99,10 +99,7 @@ async fn frozen_view_keeps_its_contract_and_projected_reads_detect_no_raw_grid_w
         );
         let actual = {
             let times = store.engine_alarm_inputs().await.unwrap();
-            [
-                times.earliest_on_grid_due_unix_millis,
-                times.earliest_legacy_due_unix_millis,
-            ]
+            [times.earliest_on_grid_due_unix_millis, None::<i64>]
         };
         assert_eq!(
             actual, scenario.expected_without_projection,
@@ -120,10 +117,7 @@ async fn lone_damaged_workspace_drain_drives_indexed_alarm() {
     let store = runtime.runtime().statement_host();
     let read_alarm = async || {
         let times = store.engine_alarm_inputs().await.unwrap();
-        [
-            times.earliest_on_grid_due_unix_millis,
-            times.earliest_legacy_due_unix_millis,
-        ]
+        [times.earliest_on_grid_due_unix_millis, None::<i64>]
     };
     let apply = async |sql: &[&'static str]| {
         let statements = sql

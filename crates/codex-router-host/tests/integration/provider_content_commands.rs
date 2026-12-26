@@ -224,7 +224,11 @@ async fn active_control_turn_cancel_uses_operation_bound_path_and_settles_after_
         fixture_clock.clone(),
     );
     let idle_cancel = route
-        .cancel_active_turn(target.clone(), target.clone().into())
+        .cancel_active_turn(
+            target.clone(),
+            target.clone().into(),
+            collaboration_contracts::CancelTurn::Current,
+        )
         .await;
     assert!(matches!(
         idle_cancel,
@@ -261,7 +265,11 @@ async fn active_control_turn_cancel_uses_operation_bound_path_and_settles_after_
     let mut other_actor = target.clone();
     other_actor.session_id = SessionId::try_from("other-session".to_owned()).expect("actor ID");
     let cancel = route
-        .cancel_active_turn(target.clone(), other_actor.into())
+        .cancel_active_turn(
+            target.clone(),
+            other_actor.into(),
+            collaboration_contracts::CancelTurn::Current,
+        )
         .await
         .expect("active turn cancel admitted");
     let cancelled = collaboration_contracts::ProviderConversationBackend::wait(
@@ -305,7 +313,11 @@ async fn active_control_turn_cancel_uses_operation_bound_path_and_settles_after_
     );
     assert!(matches!(
         route
-            .cancel_active_turn(target.clone(), target.into())
+            .cancel_active_turn(
+                target.clone(),
+                target.into(),
+                collaboration_contracts::CancelTurn::Current
+            )
             .await,
         Err(codex_router_host::ProviderCancelActiveTurnError::NoActiveTurn)
     ));

@@ -115,6 +115,15 @@ impl NoticeHost for Fixture {
         engine::set_now(self, at);
         assert!(runtime.dispatch_due_alarm().await.unwrap().is_some());
     }
+    async fn settle(&self) {
+        let runtime = engine::runtime(self).await;
+        assert!(
+            runtime
+                .control::<bool>("until-reply-drains-settle", &())
+                .await
+                .unwrap()
+        );
+    }
     async fn counters(&self) -> (u64, u64, u64) {
         let runtime = engine::runtime(self).await;
         let (reads, writes): (u64, u64) = runtime.control("notice-row-counts", &()).await.unwrap();

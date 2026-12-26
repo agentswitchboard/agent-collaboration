@@ -515,7 +515,7 @@ impl SessionCommandPort for HostSessionCommandPort {
                 } => Ok(SessionSteerOutcome::PromptRequired),
                 InputAcceptance::Unsent {
                     reason: Some(provider_session_machines::session_owner::RevokeReason::NamedSteerTurnChanged { actual }),
-                } => Err(CommandFailure::SteerTurnMismatch { expected: command.expected_turn_id, actual: actual.0.to_string() }),
+                } => Err(CommandFailure::TurnMismatch { expected: command.expected_turn_id, actual: actual.0.to_string() }),
                 InputAcceptance::Unsent { reason } => Ok(SessionSteerOutcome::Failed {
                     reason: reason
                         .map_or_else(
@@ -606,19 +606,25 @@ impl SessionCommandPort for HostSessionCommandPort {
         })
     }
 
-    fn cancel(&self, command: SessionTargetCommand) -> CommandFuture<'_, ()> {
+    fn cancel(
+        &self,
+        command: collaboration_contracts::CancelSessionCommand,
+    ) -> CommandFuture<'_, ()> {
         Box::pin(async move {
             let target = self
                 .work_target(&command.target, SavedSessionCommand::Interrupt)
                 .await?;
             self.delivery
-                .cancel_active_turn(target, provider_actor(&command.actor)?)
+                .cancel_active_turn(target, provider_actor(&command.actor)?, command.turn)
                 .await
                 .map_err(|error| match error {
                     ProviderCancelActiveTurnError::SessionNotFound => {
                         CommandFailure::SessionNotFound
                     }
                     ProviderCancelActiveTurnError::NoActiveTurn => CommandFailure::NoActiveTurn,
+                    ProviderCancelActiveTurnError::TurnMismatch { expected, actual } => {
+                        CommandFailure::TurnMismatch { expected, actual }
+                    }
                     ProviderCancelActiveTurnError::Unavailable => CommandFailure::ProviderFailure,
                     ProviderCancelActiveTurnError::Operation(failure) => {
                         map_operation_failure(*failure)
@@ -774,7 +780,7 @@ fn steer_target_failure(
     match (intent, active) {
         (SessionSteerIntent::Named, None) => CommandFailure::NoActiveTurn,
         (SessionSteerIntent::Named, Some(actual)) if actual != expected => {
-            CommandFailure::SteerTurnMismatch {
+            CommandFailure::TurnMismatch {
                 expected: expected.into(),
                 actual: actual.into(),
             }

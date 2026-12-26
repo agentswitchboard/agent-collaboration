@@ -62,7 +62,31 @@ impl SessionCommandService {
     pub async fn dispatch_waiting(&self, session: &SessionLogKey) {
         let owner = self.core.owner(session);
         let mut state = owner.lock().await;
-        self.core.dispatch_named(&mut state, session, None).await;
+        self.dispatch_waiting_locked(&mut state, session).await;
+    }
+
+    pub(crate) async fn dispatch_waiting_locked(
+        &self,
+        state: &mut OwnerState,
+        session: &SessionLogKey,
+    ) {
+        // A lagged watcher may have missed the fenced turn's end. Only a
+        // snapshot naming a different turn (or idle) proves it has settled.
+        if let Some(turn) = state.stop_fence.clone() {
+            if self
+                .core
+                .agent
+                .live_state(session)
+                .await
+                .is_some_and(|live| live.running_turn() != Some(&turn))
+            {
+                self.core.turn_ended(state, session, &turn).await;
+            }
+            return;
+        }
+        self.core
+            .dispatch_queue(state, session, crate::command_values::QueueTrigger::Next)
+            .await;
     }
 
     /// The agent's first output carrying `request_id` arrived (R62).
@@ -229,9 +253,11 @@ impl SessionCommandService {
             None => None,
         };
         Some(
-            saved_answer(&events, &waiting, pulled_back_parts).unwrap_or(CommandEnding::Received {
-                event_number: receipt.receipt_event_number,
-            }),
+            saved_answer(&events, &waiting.entries, pulled_back_parts).unwrap_or(
+                CommandEnding::Received {
+                    event_number: receipt.receipt_event_number,
+                },
+            ),
         )
     }
 

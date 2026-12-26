@@ -164,3 +164,241 @@ async fn on_the_agent_that_cannot_steer() {
 async fn on_the_concurrent_prompt_agent() {
     waiting_prompts_run_in_order(FixtureAgent::Antigravity).await;
 }
+
+/// Hold the command owner's admission after the durable claim. A separate
+/// supervisor prompt takes the idle turn before the queued one can reserve it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_competing_turn_after_claim_leaves_the_prompt_first_in_line() {
+    use collaboration_contracts::ProviderConversationBackend as _;
+    use collaboration_protocol::{
+        ConversationPromptRequest, MessageDelivery, OperationId, ProviderIdentity,
+    };
+    use switchboard_harness_controller::external_provider_supervisor::AdmissionTestPause;
+    use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode};
+    use tokio::sync::oneshot;
+
+    use tokio::io::AsyncWriteExt;
+    let rig = Rig::start(FixtureAgent::HeldQueue, 1, |_| {}).await;
+    let signal = tokio::net::UnixListener::bind(rig.output_signal_path()).expect("output barrier");
+    let mut held;
+    let session = rig.session(1);
+    let first = keep_waiting(&rig, &session, FIRST).await;
+    let second = keep_waiting(&rig, &session, SECOND).await;
+    let mut expected = rig.waiting(&session).await;
+    let (entered, at_reservation) = oneshot::channel();
+    let (proceed, release) = oneshot::channel();
+    *rig.supervisor
+        .test_state()
+        .admission_before_reservation_test_pause
+        .lock()
+        .expect("admission pause") = Some(AdmissionTestPause { entered, release });
+
+    {
+        let dispatch = rig.service.dispatch_waiting(&session.key);
+        tokio::pin!(dispatch);
+        tokio::select! {
+            reached = at_reservation => reached.expect("admission reached"),
+            () = &mut dispatch => panic!("dispatch ended before admission"),
+        }
+        let receipt = rig
+            .writer
+            .receipt(&session.key, first.as_str())
+            .await
+            .expect("read")
+            .expect("claim");
+        assert_eq!(receipt.state, CommandReceiptState::Claimed);
+        let owner = ProviderIdentity::try_human("mac-owner".to_owned()).expect("local owner");
+        rig.supervisor
+            .prompt(ConversationPromptRequest {
+                operation_id: OperationId::generate(),
+                input_id: None,
+                target: session.target.clone(),
+                generation: None,
+                requested_by: owner.clone(),
+                approver: owner,
+                prompt: serde_json::from_value(
+                    serde_json::json!({"kind":"humanUser","text":"competing turn"}),
+                )
+                .expect("prompt"),
+                delivery: MessageDelivery::Auto,
+            })
+            .await
+            .expect("competing prompt admitted");
+        (held, _) = signal.accept().await.expect("competing turn held");
+        proceed.send(()).expect("release admission");
+        dispatch.await;
+    }
+
+    expected.first_mut().expect("first").version += 1;
+    assert_eq!(rig.waiting(&session).await, expected);
+    assert_eq!(rig.held_prompted_texts(), ["competing turn"]);
+    let events = rig
+        .writer
+        .request_events(&session.key, first.as_str())
+        .await
+        .expect("events");
+    assert!(matches!(
+        events.last().map(|event| &event.record.payload),
+        Some(SessionLogEventPayload::Command {
+            command: CommandEvent::HandedBack {
+                queue_order: 1,
+                entry_version: 2,
+                reason: CommandRefusalCode::TurnRunning
+            }
+        })
+    ));
+    held.write_all(b"output").await.expect("end competing turn");
+    let logged = rig.until_user_item_logged(&session, &second).await;
+    assert_eq!(logged.len(), 1);
+    assert_eq!(rig.logged_user_items(&session, &first).await.len(), 1);
+    rig.until_owner_idle(&session).await;
+    assert_eq!(rig.held_prompted_texts(), ["competing turn", FIRST, SECOND]);
+    assert!(rig.waiting(&session).await.is_empty());
+    rig.shutdown().await;
+}
+
+/// Oracle: D41 and D47. The log falls behind between the claim and the session owner's own
+/// look, and the hand-back's save is what makes it current again. No other save, command or
+/// turn end follows, so nothing else would wake the queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_log_that_recovers_with_the_hand_back_starts_the_prompt_by_itself() {
+    use switchboard_harness_controller::external_provider_supervisor::AdmissionTestPause;
+    use switchboard_session_payloads::CommandRefusalCode;
+    use tokio::sync::oneshot;
+
+    let rig = Rig::start(FixtureAgent::NoSteering, 1, |_| {}).await;
+    let session = rig.session(1);
+    let first = keep_waiting(&rig, &session, FIRST).await;
+    let second = keep_waiting(&rig, &session, SECOND).await;
+    let (entered, at_reservation) = oneshot::channel();
+    let (proceed, release) = oneshot::channel();
+    *rig.supervisor
+        .test_state()
+        .admission_before_reservation_test_pause
+        .lock()
+        .expect("admission pause") = Some(AdmissionTestPause { entered, release });
+
+    {
+        let dispatch = rig.service.dispatch_waiting(&session.key);
+        tokio::pin!(dispatch);
+        tokio::select! {
+            reached = at_reservation => reached.expect("admission reached"),
+            () = &mut dispatch => panic!("dispatch ended before admission"),
+        }
+        let mut holder = rig.second_connection("session-log.sqlite").await;
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut holder)
+            .await
+            .expect("hold the log");
+        let title = rig.writer.new_event(SessionLogEventPayload::TitleChanged {
+            title: "not saved".to_owned(),
+        });
+        rig.writer
+            .commit_events(session.key.clone(), None, vec![title])
+            .await
+            .expect_err("the log is held");
+        sqlx::Connection::close(holder).await.expect("let go");
+        assert!(rig.writer.recording_health(&session.key).is_behind());
+        proceed.send(()).expect("release admission");
+        dispatch.await;
+    }
+
+    let waiting: Vec<_> = rig
+        .waiting(&session)
+        .await
+        .into_iter()
+        .map(|entry| entry.request_id)
+        .collect();
+    assert_eq!(
+        waiting,
+        std::slice::from_ref(&second),
+        "the first one started"
+    );
+    let handed_back = rig
+        .writer
+        .request_events(&session.key, first.as_str())
+        .await
+        .expect("events")
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event.record.payload,
+                SessionLogEventPayload::Command {
+                    command: CommandEvent::HandedBack {
+                        reason: CommandRefusalCode::RecordingBehind,
+                        ..
+                    }
+                }
+            )
+        })
+        .count();
+    assert_eq!(handed_back, 1, "the owner refused it once for the late log");
+    rig.until_agent_read("session/prompt", 1).await;
+    rig.release("release");
+    rig.until_agent_read("session/prompt", 2).await;
+    rig.until_user_item_logged(&session, &second).await;
+    assert_eq!(rig.prompted_texts(), [FIRST, SECOND]);
+    rig.shutdown().await;
+}
+
+/// Oracle: D47 and D204. The adapter needs the session's record before it can hand a prompt
+/// over. Without it nothing was sent, so the prompt goes back whole and the queue is paused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_keeps_its_place_while_its_session_record_cannot_be_had() {
+    use switchboard_session_calls::{CommandAction, CommandEnding};
+    use switchboard_session_payloads::CommandRefusalCode;
+
+    for (hide, show, reason) in [
+        (
+            "UPDATE provider_session_records SET requested_policy_json = '!' || requested_policy_json",
+            "UPDATE provider_session_records SET requested_policy_json = substr(requested_policy_json, 2)",
+            CommandRefusalCode::SessionStateChanged,
+        ),
+        (
+            "UPDATE provider_session_records SET target_session_id = '!' || target_session_id",
+            "UPDATE provider_session_records SET target_session_id = substr(target_session_id, 2)",
+            CommandRefusalCode::HistoryNotRestored,
+        ),
+    ] {
+        let rig = super::commands::start(FixtureAgent::NoSteering, 1).await;
+        let session = rig.session(1);
+        let first = keep_waiting(&rig, &session, FIRST).await;
+        keep_waiting(&rig, &session, SECOND).await;
+        let mut expected = rig.waiting(&session).await;
+        rig.alter_file("operations.sqlite", hide).await;
+
+        rig.service.dispatch_waiting(&session.key).await;
+
+        for entry in &mut expected {
+            entry.state = WaitingState::Paused;
+            entry.version += 1;
+        }
+        expected.first_mut().expect("first").version += 1;
+        assert_eq!(rig.waiting(&session).await, expected, "{reason:?}");
+        let events = rig
+            .writer
+            .request_events(&session.key, first.as_str())
+            .await
+            .expect("events");
+        assert!(
+            events.iter().any(|event| matches!(
+                &event.record.payload,
+                SessionLogEventPayload::Command {
+                    command: CommandEvent::HandedBack { reason: saved, .. }
+                } if *saved == reason
+            )),
+            "{reason:?}: {events:?}"
+        );
+        assert!(rig.prompted_texts().is_empty());
+
+        rig.alter_file("operations.sqlite", show).await;
+        let owner = super::commands::local_owner(OWNER_PERSON.parse().expect("person"));
+        let (_, resumed) = rig.send(&owner, 1, CommandAction::ResumeQueue).await;
+        assert!(matches!(resumed, CommandEnding::QueueChanged { .. }));
+        rig.until_agent_read("session/prompt", 1).await;
+        rig.release("release");
+        rig.until_agent_read("session/prompt", 2).await;
+        assert_eq!(rig.prompted_texts(), [FIRST, SECOND]);
+        rig.shutdown().await;
+    }
+}

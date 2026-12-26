@@ -14,7 +14,9 @@ use switchboard_session_payloads::CommandRefusalCode;
 use crate::command_core::{Admitted, CommandCore, OwnerState};
 use crate::command_ports::{AgentLiveState, RestoreOutcome};
 use crate::command_steps::CommandStep;
-use crate::command_values::{Delivered, Delivery, NewPrompt, PromptAsk, command, entry_bytes};
+use crate::command_values::{
+    Delivered, Delivery, DeliveryOrigin, NewPrompt, PromptAsk, command, entry_bytes,
+};
 use crate::queued_authority::queued_authority;
 
 impl CommandCore {
@@ -27,9 +29,8 @@ impl CommandCore {
     ) -> CommandEnding {
         let refuse = |reason| self.refuse(admitted, &prompt.request_id, &prompt.digest, reason);
         let live = self.agent.live_state(&admitted.log_key).await;
-        let running = live.as_ref().and_then(|live| live.running_turn.clone());
+        let running = live.as_ref().and_then(|live| live.running_turn().cloned());
         let can_steer = live.as_ref().is_some_and(|live| live.capabilities.steer);
-        let is_running = running.is_some();
         let verb = match &prompt.ask {
             PromptAsk::Auto => match running {
                 Some(turn_id) if can_steer => PromptVerb::Steer {
@@ -84,10 +85,10 @@ impl CommandCore {
         };
         if matches!(verb, PromptVerb::Queue) {
             return self
-                .queue_or_start(state, admitted, &prompt, receipt, is_running)
+                .queue_or_start(state, admitted, &prompt, receipt, live.as_ref())
                 .await;
         }
-        if matches!(verb, PromptVerb::Start { .. }) {
+        let after_stop = if matches!(verb, PromptVerb::Start { .. }) {
             let unloaded = !live.as_ref().is_some_and(|live| live.loaded);
             if let Some(reason) = self.restore_if_unloaded(admitted, live.as_ref()).await {
                 return refuse(reason).await;
@@ -99,7 +100,7 @@ impl CommandCore {
                     .agent
                     .live_state(&admitted.log_key)
                     .await
-                    .and_then(|live| live.running_turn);
+                    .and_then(|live| live.running_turn().cloned());
                 if let Some(reason) = self
                     .start_refusal(admitted, expected, running_now.as_ref())
                     .await
@@ -107,20 +108,29 @@ impl CommandCore {
                     return refuse(reason).await;
                 }
             }
-        }
+            self.settle_before_start(state, &admitted.log_key, live.as_ref())
+                .await
+        } else {
+            false
+        };
         match self
             .deliver(Delivery {
                 log_key: admitted.log_key.clone(),
                 request_id: prompt.request_id.clone(),
                 sender: admitted.person.clone(),
                 prompt: admitted_prompt,
-                receipt: Some(receipt),
-                fence: Some(admitted.fence.clone()),
+                origin: DeliveryOrigin::Immediate(&receipt, &admitted.fence),
             })
             .await
         {
-            Delivered::Answered(ending) => ending,
-            Delivered::Paused => {
+            Delivered::Answered(ending) => {
+                if after_stop && let CommandEnding::Started { turn_id, .. } = &ending {
+                    state.started_after_stop = Some(turn_id.clone());
+                }
+                ending
+            }
+            Delivered::HandedBack { reason, .. } => crate::command_values::unrecorded(reason),
+            Delivered::PauseForAuthority { .. } => {
                 crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
             }
         }
@@ -156,7 +166,7 @@ impl CommandCore {
 
     /// R64: an idle saved session that is not loaded is restored for the prompt; when the exact
     /// history cannot be restored the prompt is refused before it is sent.
-    async fn restore_if_unloaded(
+    pub(crate) async fn restore_if_unloaded(
         &self,
         admitted: &Admitted,
         live: Option<&AgentLiveState>,
@@ -181,7 +191,7 @@ impl CommandCore {
         admitted: &Admitted,
         prompt: &NewPrompt,
         receipt: CommandReceipt,
-        running: bool,
+        live: Option<&AgentLiveState>,
     ) -> CommandEnding {
         let waiting = match self.writer.waiting_prompts(&admitted.log_key).await {
             Ok(waiting) => waiting,
@@ -189,11 +199,30 @@ impl CommandCore {
                 return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
             }
         };
-        let parked = waiting
-            .iter()
-            .any(|entry| entry.state == WaitingState::Paused);
-        let idle_now = !running && waiting.is_empty() && state.stop_fence.is_none();
+        // A row that cannot be read never runs and nobody can take it away, so it must not
+        // hold up a new prompt. It still counts towards the bounds below.
+        if waiting.entries.is_empty() {
+            state.pause_owed = None;
+        }
+        let follows_new_start = state.stop_fence.is_none()
+            && live
+                .and_then(AgentLiveState::running_turn)
+                .is_some_and(|turn| state.started_after_stop.as_ref() == Some(turn));
+        let parked = !follows_new_start
+            && (state.pause_owed.is_some()
+                || waiting
+                    .entries
+                    .iter()
+                    .any(|entry| entry.state == WaitingState::Paused));
+        let idle_now = live.is_none_or(|live| live.running_turn().is_none())
+            && waiting.entries.is_empty()
+            && state.stop_fence.is_none();
         if idle_now {
+            if let Some(reason) = self.restore_if_unloaded(admitted, live).await {
+                return self
+                    .refuse(admitted, &prompt.request_id, &prompt.digest, reason)
+                    .await;
+            }
             let mut started = receipt.clone();
             if let ReceiptAction::Prompt {
                 prompt: admitted_prompt,
@@ -208,33 +237,42 @@ impl CommandCore {
                 return crate::command_values::unrecorded(CommandRefusalCode::ContentUnsupported);
             };
             let admitted_prompt = admitted_prompt.clone();
-            return match self
+            let result = self
                 .deliver(Delivery {
                     log_key: admitted.log_key.clone(),
                     request_id: prompt.request_id.clone(),
                     sender: admitted.person.clone(),
                     prompt: admitted_prompt,
-                    receipt: Some(started),
-                    fence: Some(admitted.fence.clone()),
+                    origin: DeliveryOrigin::Immediate(&started, &admitted.fence),
                 })
-                .await
-            {
+                .await;
+            if matches!(
+                result,
+                Delivered::Answered(
+                    CommandEnding::Started { .. } | CommandEnding::MayHaveHappened { .. }
+                )
+            ) {
+                state.accept_release(live);
+            }
+            return match result {
                 Delivered::Answered(ending) => ending,
-                Delivered::Paused => {
+                Delivered::HandedBack { reason, .. } => crate::command_values::unrecorded(reason),
+                Delivered::PauseForAuthority { .. } => {
                     crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
                 }
             };
         }
         let waiting_bytes = waiting
+            .entries
             .iter()
             .map(|entry| entry_bytes(&entry.prompt.parts))
-            .fold(0, usize::saturating_add);
+            .fold(waiting.unreadable_bytes, usize::saturating_add);
         // A20: every session's waiting entries together stay under the Router's global cap.
         // A store that cannot say how much waits admits nothing (fails closed).
         let Ok(total_waiting_bytes) = self.writer.total_waiting_bytes().await else {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
-        if waiting.len() >= self.limits.max_waiting_entries
+        if waiting.entry_count() >= self.limits.max_waiting_entries
             || waiting_bytes.saturating_add(prompt.encoded_bytes) > self.limits.max_waiting_bytes
             || total_waiting_bytes.saturating_add(prompt.encoded_bytes)
                 > self.limits.max_waiting_bytes_global
@@ -275,9 +313,16 @@ impl CommandCore {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
         self.step(CommandStep::ReceiptFlushed);
-        state
-            .queued_fences
-            .insert(prompt.request_id.clone(), admitted.fence.clone());
+        state.authority_wait = None;
+        // If the earlier pause is still owed, its eventual queue-wide save
+        // must release this later arrival in the same transaction.
+        if follows_new_start
+            && state.pause_owed == Some(switchboard_session_log::QueuePauseReason::UserInterrupt)
+        {
+            state
+                .after_stop
+                .remember_release(&prompt.request_id, &prompt.request_id);
+        }
         CommandEnding::Queued {
             event_number: numbers.last().copied().unwrap_or_default(),
             order: NonZeroU32::new(order).unwrap_or(NonZeroU32::MIN),

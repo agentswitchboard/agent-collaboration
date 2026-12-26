@@ -5,9 +5,7 @@
 use crate::organization_request_replay::retention_statements;
 use central_engine_model::InstanceKey;
 use central_link_protocol::mcp_control_plane_rpc::McpPersonReply;
-use central_storage::{
-    AlarmUpdate, BatchOutcome, EngineAlarmPlan, GuardedStatement, StatementBatch, StoreFailure,
-};
+use central_storage::{BatchOutcome, GuardedStatement, StoreFailure};
 use fleet_engine::{DueItemKey, DueKind, DueOwnerTiming, DueTableChange, plan_due_table_change};
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
@@ -19,6 +17,7 @@ use workspace_model::{RequestId, Timestamp};
 /// Central's MCP control plane for one organization.
 pub struct McpControlPlane<'plane, Host: CentralStore> {
     pub(crate) host: &'plane Host,
+    pass: Option<&'plane fleet_engine::RunningPass>,
     ids: &'plane dyn IdSource,
     pub(crate) organization: &'plane OrganizationId,
     /// The person write in progress, retained with its answer in the batch
@@ -51,10 +50,16 @@ impl<'plane, Host: CentralStore> McpControlPlane<'plane, Host> {
     ) -> Self {
         Self {
             host,
+            pass: None,
             ids,
             organization,
             person_write: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn for_sweep(mut self, pass: Option<&'plane fleet_engine::RunningPass>) -> Self {
+        self.pass = pass;
+        self
     }
 
     /// Mint one UUIDv7 from the injected id source.
@@ -122,20 +127,11 @@ impl<'plane, Host: CentralStore> McpControlPlane<'plane, Host> {
     /// with the write or not at all.
     pub(crate) async fn commit(
         &self,
-        mut statements: Vec<GuardedStatement>,
-        recompute_alarm: bool,
+        plan: impl Into<fleet_engine::DueWritePlan>,
     ) -> Result<Committed, StoreFailure> {
+        let mut statements = plan.into();
         statements.extend(self.take_staged_retention()?);
-        let alarm = if recompute_alarm {
-            AlarmUpdate::Engine(EngineAlarmPlan::Recompute)
-        } else {
-            AlarmUpdate::Unchanged
-        };
-        match self
-            .host
-            .run_batch(StatementBatch { statements, alarm })
-            .await?
-        {
+        match self.host.run_batch(statements.finish(self.pass)).await? {
             BatchOutcome::Applied { .. } => Ok(Committed::Applied),
             BatchOutcome::GuardFailed { .. } | BatchOutcome::ConstraintViolated { .. } => {
                 Ok(Committed::Raced)
@@ -152,7 +148,7 @@ pub(crate) fn plan_due_entry(
     subject: &str,
     due_ms: Option<i64>,
     now: Timestamp,
-) -> Result<Vec<GuardedStatement>, StoreFailure> {
+) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
     let key = DueItemKey {
         kind,
         subject: InstanceKey(subject.to_owned()),

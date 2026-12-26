@@ -306,22 +306,17 @@ async fn a_damaged_window_retires_alone_stays_visible_and_comes_back_by_retry() 
         )
         .await;
     let attempt = engine.attempt_id(WINDOW, &pair.window_a).await;
-    assert_eq!(
-        engine.retry(&attempt).await,
-        json!({"result":"engineRetried"})
-    );
-    assert!(engine.record(WINDOW, &pair.window_a).await.is_empty());
-    let alarm = engine
-        .alarm_ms()
-        .await
-        .expect("the retry re-arms the alarm");
-    assert_eq!(
-        alarm,
-        (last + chrono::Duration::seconds(30)).timestamp_millis(),
-        "P4 floor after the last batch"
-    );
-    engine.set(chrono::DateTime::from_timestamp_millis(alarm).unwrap());
-    engine.after_event().await;
+    let answer = engine
+        .observe_retry(engine.retry(&attempt), async || {
+            assert!(engine.record(WINDOW, &pair.window_a).await.is_empty());
+            assert_eq!(
+                engine.alarm_ms().await,
+                Some(next_mark(last).timestamp_millis()),
+                "stored fallback before release"
+            );
+        })
+        .await;
+    assert_eq!(answer, json!({"result":"engineRetried"}));
     assert_eq!(notices(&engine, &pair.a).await, 1);
     assert_eq!(window_footprint(&engine, &pair.window_a).await, [0, 0, 0]);
     assert!(engine.record(WINDOW, &pair.window_a).await.is_empty());

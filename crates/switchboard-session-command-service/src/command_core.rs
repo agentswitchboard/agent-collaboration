@@ -19,7 +19,9 @@ use switchboard_session_read_service::{
 use workspace_ids::{MachineId, PersonId, RouterRunId, SessionReadAddress};
 
 use crate::agent_output_correlation::AgentOutputCorrelation;
-use crate::command_ports::{CentralSessionCommandPort, CommandAgentPort};
+use crate::command_ports::{
+    AgentLiveState, CentralSessionCommandPort, CommandAgentPort, TurnEnding,
+};
 use crate::command_steps::{CommandStep, CommandStepProbe};
 use crate::command_values::Stage;
 use crate::stage_reservations::StageReservations;
@@ -85,18 +87,96 @@ pub struct CommandServiceParts {
     pub steps: Arc<dyn CommandStepProbe>,
 }
 
+/// Explicit releases accepted while a stop is settling. Each named release
+/// keeps the command that caused it for the atomic pause and release.
+#[derive(Clone, Default)]
+pub(crate) enum AfterStop {
+    #[default]
+    Pause,
+    Resume,
+    Named(BTreeMap<String, String>),
+}
+
+impl AfterStop {
+    /// A release saved before the stop's queue-wide pause must survive that pause.
+    pub(crate) fn remember_release(&mut self, target: &str, request: &str) {
+        if matches!(self, Self::Pause) {
+            *self = Self::Named(BTreeMap::new());
+        }
+        if let Self::Named(releases) = self {
+            releases.insert(target.to_owned(), request.to_owned());
+        }
+    }
+}
+
 /// One session's in-memory command state, held under its owner's lock. Nothing here is a
 /// second record: it is lost on restart, and the log alone decides every answer after one.
 #[derive(Default)]
 pub(crate) struct OwnerState {
     /// R68: the turn a stop was sent for; no next turn starts until it settles.
     pub(crate) stop_fence: Option<TurnId>,
+    pub(crate) after_stop: AfterStop,
+    /// The last turn whose end was settled. A missed end is settled early, and its event
+    /// can still arrive: it must not pause what someone has resumed since.
+    pub(crate) settled_turn: Option<TurnId>,
+    /// Followers of this direct start do not inherit the previous turn's stop.
+    pub(crate) started_after_stop: Option<TurnId>,
+    /// A settled stop or unavailable authority parks the queue even if the log is down.
+    pub(crate) pause_owed: Option<switchboard_session_log::QueuePauseReason>,
     /// D46: stops sent once while the disk could not write, by request id.
     pub(crate) unrecorded_stops: BTreeMap<String, UnrecordedStop>,
     /// Prompts being sent in pieces, by stage id.
     pub(crate) stages: BTreeMap<String, Stage>,
-    /// The authority each queued prompt was admitted under, for the check at effect (R70).
-    pub(crate) queued_fences: BTreeMap<String, ReleaseFence>,
+    /// A release renews only the sender's entries, and only until restart.
+    pub(crate) renewals: BTreeMap<String, switchboard_session_log::QueuedAuthority>,
+    pub(crate) authority_wait: Option<AuthorityWait>,
+}
+
+impl OwnerState {
+    /// The person's saved release wins over the last end already visible at
+    /// that point. A turn still stopping keeps its existing settlement rules.
+    pub(crate) fn accept_release(&mut self, live: Option<&AgentLiveState>) {
+        self.authority_wait = None;
+        self.pause_owed = None;
+        let Some(live) = live else { return };
+        if live.running_turn().is_none() {
+            if let Some((turn, _)) = &live.last_ended {
+                self.settled_turn = Some(turn.clone());
+                if self.stop_fence.as_ref() == Some(turn) {
+                    self.stop_fence = None;
+                }
+            }
+        } else if self.stop_fence.is_none() {
+            self.stop_fence = live.stopping_turn().cloned();
+        }
+    }
+
+    /// Both a hub event and a snapshot can settle a stop. Only the first
+    /// observation may park the queue or consume a remembered release.
+    pub(crate) fn settle_end(&mut self, turn: &TurnId, ending: TurnEnding) {
+        if self.settled_turn.as_ref() == Some(turn) {
+            return;
+        }
+        self.started_after_stop = None;
+        self.settled_turn = Some(turn.clone());
+        if self.stop_fence.as_ref() == Some(turn) {
+            self.stop_fence = None;
+            if matches!(self.after_stop, AfterStop::Resume) {
+                self.after_stop = AfterStop::Pause;
+                return;
+            }
+        } else if ending != TurnEnding::Cancelled {
+            return;
+        }
+        self.authority_wait = None;
+        self.pause_owed = Some(switchboard_session_log::QueuePauseReason::UserInterrupt);
+    }
+}
+
+/// Only entries runnable before this outage may be released on reconnect.
+pub(crate) struct AuthorityWait {
+    pub(crate) ready_count: u64,
+    pub(crate) entries: Vec<workspace_ids::RequestId>,
 }
 
 /// A stop sent once while the disk could not write (D46): who sent it, what it said and the

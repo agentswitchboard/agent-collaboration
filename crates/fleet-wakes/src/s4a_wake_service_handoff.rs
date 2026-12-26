@@ -28,7 +28,7 @@ pub type PlanWakeOffer<'plan> = &'plan (
            dyn Fn(
     &MessageRecord,
     Option<&CentralSessionId>,
-) -> Result<Vec<GuardedStatement>, StoreFailure>
+) -> Result<fleet_engine::DueWritePlan, StoreFailure>
                + Sync
        );
 
@@ -198,7 +198,10 @@ where
         );
         apply_guarded_statements(
             self.repository.tx,
-            plan_offer(&message, offer.target_central_session_id.as_ref())?,
+            // The checked delivery transaction owns alarm publication for the offer as well.
+            plan_offer(&message, offer.target_central_session_id.as_ref())?
+                .into_batch()
+                .statements,
         )
         .await?;
         Ok(MailDeliveryReady::from(&message))

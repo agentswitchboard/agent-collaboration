@@ -57,10 +57,7 @@ async fn due_comparison_identifies_missing_wrong_stale_and_out_of_band_rows() {
     let policy = DueBatchPolicy::DEFAULT;
     let alarm = AlarmInputs {
         now: epoch,
-        last_batch_start: None,
-        leftovers_beyond_cap: false,
         earliest_on_grid_due: None,
-        earliest_legacy_due: None,
     };
     let differences = compare_due_table(&mut LendingSqlite(&mut tx), due, 1, alarm, &policy)
         .await
@@ -205,10 +202,7 @@ async fn differences(connection: &mut SqliteConnection) -> Vec<DueTableDifferenc
         1,
         AlarmInputs {
             now: EngineTime::UNIX_EPOCH,
-            last_batch_start: None,
-            leftovers_beyond_cap: false,
             earliest_on_grid_due: None,
-            earliest_legacy_due: None,
         },
         &DueBatchPolicy::DEFAULT,
     )

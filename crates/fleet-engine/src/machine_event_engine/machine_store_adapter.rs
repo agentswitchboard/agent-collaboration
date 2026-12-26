@@ -47,7 +47,7 @@ pub trait MachineStoreAdapter<SubjectMachine: Machine>: Sync {
         &self,
         key: &InstanceKey,
         effect: &SubjectMachine::Effect,
-    ) -> Result<Vec<GuardedStatement>, StoreFailure>;
+    ) -> Result<crate::DueWritePlan, StoreFailure>;
     fn mail_ready_from_effect(
         &self,
         _effect: &SubjectMachine::Effect,

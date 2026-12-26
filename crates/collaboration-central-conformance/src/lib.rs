@@ -29,6 +29,7 @@ pub mod crypto_port_vectors;
 pub mod d99_keep_warm_amendment_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod d99_keep_warm_rpc_scenarios;
+pub mod due_drain_scenarios;
 mod machine_allowance_fixture;
 #[cfg(feature = "session-link-test-support")]
 pub mod message_wait_rpc_scenarios;
