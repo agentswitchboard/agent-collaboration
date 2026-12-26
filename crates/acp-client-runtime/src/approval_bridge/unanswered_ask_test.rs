@@ -1,0 +1,188 @@
+//! T-0185: which endings mean that nobody answered, over every reply custody
+//! can hand over, and the words the agent reads for them.
+
+use approval_request_protocol::{
+    CancelReason, DecidedBy, HolderEnding, HolderStopCause, OfferedOptionId, ProviderCancellation,
+    ProviderStopCause, QuestionAnswer, StopReceiptEnding,
+};
+use switchboard_approval_ports::{
+    LocalApprovalRefusal, ProviderAskEnding, ReplyKind, ReplyableStopCause, TerminalRaiseRefusal,
+};
+
+use super::unanswered_ask::{
+    NoAnswerReason::{self, NotAsked, TimedOut},
+    UnansweredAsk, correction_message, no_answer_reason,
+};
+use crate::UnansweredAskKind;
+
+fn person() -> DecidedBy {
+    DecidedBy::Person {
+        person_id: "01900000-0000-7000-8000-000000000099"
+            .parse()
+            .expect("person id"),
+    }
+}
+
+fn permission(ending: HolderEnding<OfferedOptionId, ProviderCancellation>) -> ReplyKind {
+    ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval { ending })
+}
+
+fn question(ending: HolderEnding<QuestionAnswer, ProviderCancellation>) -> ReplyKind {
+    ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion { ending })
+}
+
+#[test]
+fn a_decided_ask_has_an_answer() {
+    let refused_or_allowed = permission(HolderEnding::Decided {
+        answer: OfferedOptionId::new(1).expect("option"),
+        by: person(),
+    });
+    let declined = question(HolderEnding::Decided {
+        answer: QuestionAnswer::Declined {},
+        by: person(),
+    });
+    assert_eq!(no_answer_reason(&refused_or_allowed), None);
+    assert_eq!(no_answer_reason(&declined), None);
+}
+
+#[test]
+fn a_deadline_that_passed_is_a_timeout_for_a_permission_and_a_question() {
+    assert_eq!(
+        no_answer_reason(&permission(HolderEnding::TimedOut {})),
+        Some(TimedOut)
+    );
+    assert_eq!(
+        no_answer_reason(&question(HolderEnding::TimedOut {})),
+        Some(TimedOut)
+    );
+}
+
+#[test]
+fn a_cancelled_ask_was_not_asked_unless_the_agents_own_work_stopped() {
+    let stopped = |cause| ProviderCancellation::Stopped { cause };
+    let expectations: [(ProviderCancellation, Option<NoAnswerReason>); 9] = [
+        (stopped(ProviderStopCause::TurnStopped), None),
+        (stopped(ProviderStopCause::AskReplaced), None),
+        (stopped(ProviderStopCause::AskWithdrawn), None),
+        (stopped(ProviderStopCause::SessionClosed), None),
+        (stopped(ProviderStopCause::ProviderConnectionLost), None),
+        (
+            stopped(ProviderStopCause::HolderRefusedLocally),
+            Some(NotAsked),
+        ),
+        (ProviderCancellation::RequesterGone {}, Some(NotAsked)),
+        (ProviderCancellation::SessionEnded {}, None),
+        (ProviderCancellation::EnrollmentEnded {}, Some(NotAsked)),
+    ];
+    for (reason, expected) in expectations {
+        for reply in [
+            permission(HolderEnding::Cancelled { reason }),
+            question(HolderEnding::Cancelled { reason }),
+        ] {
+            assert_eq!(no_answer_reason(&reply), expected, "{reply:?}");
+        }
+    }
+}
+
+#[test]
+fn a_local_refusal_was_not_asked_unless_the_wait_stopped_or_central_had_an_ending() {
+    use TerminalRaiseRefusal::{
+        AlreadyEnded, AlreadyStopped, ContentsDiffer, InvalidCall, SessionEnded, TooManyOutstanding,
+    };
+    let raise = LocalApprovalRefusal::RaiseRefused;
+    let cancelled = |reason| raise(AlreadyEnded(StopReceiptEnding::Cancelled { reason }));
+    let stopped = |cause| cancelled(CancelReason::Stopped { cause });
+    let expectations = [
+        (
+            LocalApprovalRefusal::UnregisteredSessionBinding,
+            Some(NotAsked),
+        ),
+        (LocalApprovalRefusal::UnknownCentralSession, Some(NotAsked)),
+        (LocalApprovalRefusal::NoRoom, Some(NotAsked)),
+        (
+            LocalApprovalRefusal::WaitStopped(ReplyableStopCause::TurnStopped),
+            None,
+        ),
+        (
+            LocalApprovalRefusal::WaitStopped(ReplyableStopCause::SessionClosed),
+            None,
+        ),
+        (
+            LocalApprovalRefusal::WaitStopped(ReplyableStopCause::AskReplaced),
+            None,
+        ),
+        (raise(InvalidCall), Some(NotAsked)),
+        (raise(ContentsDiffer), Some(NotAsked)),
+        (raise(TooManyOutstanding), Some(NotAsked)),
+        (raise(AlreadyStopped), None),
+        (raise(SessionEnded), None),
+        (
+            raise(AlreadyEnded(StopReceiptEnding::TimedOut {})),
+            Some(TimedOut),
+        ),
+        (
+            raise(AlreadyEnded(StopReceiptEnding::DecidedEarlier {})),
+            None,
+        ),
+        (stopped(HolderStopCause::TurnStopped), None),
+        (stopped(HolderStopCause::AskReplaced), None),
+        (stopped(HolderStopCause::AskWithdrawn), None),
+        (stopped(HolderStopCause::SessionClosed), None),
+        (stopped(HolderStopCause::ProviderConnectionLost), None),
+        (
+            stopped(HolderStopCause::HolderRefusedLocally),
+            Some(NotAsked),
+        ),
+        (cancelled(CancelReason::RequesterGone {}), Some(NotAsked)),
+        (cancelled(CancelReason::SessionEnded {}), None),
+        (cancelled(CancelReason::EnrollmentEnded {}), Some(NotAsked)),
+    ];
+    for (refusal, expected) in expectations {
+        let reply = ReplyKind::LocalRefusal(refusal);
+        assert_eq!(no_answer_reason(&reply), expected, "{reply:?}");
+    }
+}
+
+#[test]
+fn the_words_say_that_nobody_refused_and_why_there_is_no_answer() {
+    assert_eq!(
+        TimedOut.tool_result_words(),
+        "No answer: this approval request timed out after 1 hour. Nobody refused it. It did not \
+         run. You may ask again if you still need it."
+    );
+    assert_eq!(
+        NotAsked.tool_result_words(),
+        "This approval request could not be put to anyone. Nobody refused it. It did not run. \
+         You may ask again if you still need it."
+    );
+}
+
+#[test]
+fn a_correction_names_its_ask_and_lists_several_in_one_message() {
+    let ask = |kind, title: &str, reason| UnansweredAsk {
+        kind,
+        title: title.to_owned(),
+        reason,
+    };
+    let run_tests = ask(UnansweredAskKind::Permission, "Run tests", TimedOut);
+    let pick = ask(UnansweredAskKind::Question, "Which branch?", NotAsked);
+
+    assert_eq!(
+        correction_message(std::slice::from_ref(&run_tests), 0),
+        "[Switchboard] Correction to the last tool result: nobody refused it. The approval \
+         request \"Run tests\" timed out after 1 hour without an answer. It did not run. You may \
+         ask again if you still need it."
+    );
+    assert_eq!(
+        correction_message(std::slice::from_ref(&pick), 0),
+        "[Switchboard] Correction to the last tool result: nobody refused it. The question \
+         \"Which branch?\" could not be put to anyone. You may ask again if you still need it."
+    );
+    assert_eq!(
+        correction_message(&[run_tests, pick], 3),
+        "[Switchboard] Correction to the last tool results: nobody refused these: approval \
+         request \"Run tests\" timed out after 1 hour without an answer; question \"Which \
+         branch?\" could not be put to anyone; and 3 more. None of them ran. You may ask again \
+         if you still need them."
+    );
+}

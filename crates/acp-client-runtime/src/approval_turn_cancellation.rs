@@ -6,7 +6,7 @@ pub(crate) use crate::approval_context::ActiveApprovalContext;
 use crate::{
     AcpRequestPayloads, AcpRequestPolicy, ExternalProviderRuntimeError,
     acp_transport::TransportRun,
-    approval_bridge::{AcpApprovalCustodyAttachment, ConnectionApprovalScope},
+    approval_bridge::{AcpApprovalCustodyAttachment, ConnectionApprovalScope, NoAnswerCarriers},
     approval_drain::OwnerApprovalDrain,
     approval_response_barrier::PermissionResponseBarrier,
 };
@@ -78,12 +78,16 @@ pub struct OwnerApprovalLease<P: AcpRequestPayloads> {
 impl<P: AcpRequestPayloads> ApprovalLease for OwnerApprovalLease<P> {}
 
 impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
-    pub fn attach_approval_custody(&self, attachment: AcpApprovalCustodyAttachment) {
+    pub fn attach_approval_custody(
+        &self,
+        attachment: AcpApprovalCustodyAttachment,
+        no_answer_carriers: NoAnswerCarriers,
+    ) {
         let mut slot = self
             .approval_custody
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *slot = Some(attachment.for_connection());
+        *slot = Some(attachment.for_connection(no_answer_carriers));
     }
 
     pub(crate) fn approval_custody(&self) -> Option<ConnectionApprovalScope> {

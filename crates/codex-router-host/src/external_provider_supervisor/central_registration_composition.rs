@@ -30,7 +30,7 @@ impl HostSupervisor {
     /// isolating each provider endpoint's local session-binding table so identical provider session
     /// IDs across endpoints never collide.
     pub(crate) fn attach_approval_custody(
-        &self,
+        self: &Arc<Self>,
         attachment: AcpApprovalCustodyAttachment,
         session_binding_port: Arc<
             dyn SessionBindingCustodyPort<ManagedAssociation = SessionRef> + Send + Sync,
@@ -38,11 +38,14 @@ impl HostSupervisor {
         owner_values: Arc<SessionOwnerApprovalValues>,
     ) {
         let clock = self.services.clock.clone();
+        let supervisor = Arc::downgrade(self);
         let install = self
             .services
             .approvals
             .set(Arc::new(move |connection, owners| {
-                let endpoint_attachment = attachment.for_endpoint();
+                let endpoint_attachment = attachment.for_endpoint(Self::unanswered_ask_sink(
+                    std::sync::Weak::clone(&supervisor),
+                ));
                 let reg_attachment = endpoint_attachment.clone();
                 let ret_attachment = endpoint_attachment.clone();
                 // Hold a `Weak` back-reference to break the `owners <-> connection` ownership cycle

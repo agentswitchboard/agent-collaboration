@@ -423,7 +423,7 @@ impl ApprovalNoticeAdapter {
     async fn submit(&self, target: &SessionRef, run: ParentRun, text: String) -> SubmissionEnding {
         self.0
             .supervisor
-            .submit_observed_notice(target, run, text)
+            .submit_observed_notice(target, run, NoticePlacement::Direct, text)
             .await
     }
 }
@@ -444,7 +444,7 @@ impl crate::external_provider_supervisor::HostSupervisor {
             return ApprovalNoticeDelivery::NotHere;
         };
         if self
-            .submit_observed_notice(target, run, text)
+            .submit_observed_notice(target, run, NoticePlacement::Direct, text)
             .await
             .settlement
             == DrainSettlement::Accepted
@@ -454,10 +454,24 @@ impl crate::external_provider_supervisor::HostSupervisor {
             ApprovalNoticeDelivery::Failed
         }
     }
+    /// One plain message placed on exactly `run`, and how it ended.
+    pub(super) async fn submit_text_on_observed_run(
+        &self,
+        target: &SessionRef,
+        run: ParentRun,
+        placement: NoticePlacement,
+        text: String,
+    ) -> DrainSettlement {
+        self.submit_observed_notice(target, run, placement, text)
+            .await
+            .settlement
+    }
+
     async fn submit_observed_notice(
         &self,
         target: &SessionRef,
         run: ParentRun,
+        placement: NoticePlacement,
         text: String,
     ) -> SubmissionEnding {
         let definite = SubmissionEnding::before_submission(DrainSettlement::Definite);
@@ -495,7 +509,7 @@ impl crate::external_provider_supervisor::HostSupervisor {
         let notice_run = NoticeRun {
             owner: run.owner,
             generation: run.generation,
-            placement: NoticePlacement::Direct,
+            placement,
         };
         let accepted = supervisor
             .submit_approval_notice_on_observed_run(submission, notice_run)

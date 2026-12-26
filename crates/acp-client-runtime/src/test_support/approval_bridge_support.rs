@@ -13,8 +13,11 @@ use std::sync::{
 
 use crate::{
     AcpRequestPayloads, AgentSessionClient, ApprovalPortOutcome, EventSinkClosed,
-    HistoryReplayFuture, SessionEventSink,
-    approval_bridge::{AcpApprovalCustodyAttachment, AcpApprovalHarness},
+    HistoryReplayFuture, ProviderBehavior, SessionEventSink,
+    approval_bridge::{
+        AcpApprovalCustodyAttachment, AcpApprovalHarness, AskingRun, OpenAskCount, UnansweredAsk,
+        UnansweredAskSink,
+    },
 };
 use provider_session_machines::{
     SessionGeneration, session_owner::OwnerIncarnation, session_turn_machine::TurnId,
@@ -63,7 +66,15 @@ impl RequestCancellationSignal for LiveSignal {
     }
 }
 
+/// What the policy says of an ask that didn't enter custody.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum OutsideCustody {
+    ManagedRefusal,
+    Unavailable,
+}
+
 struct ManagedRefusalPolicy {
+    outside_custody: OutsideCustody,
     managed_cancel_calls: Arc<AtomicUsize>,
 }
 
@@ -74,7 +85,11 @@ impl RequestPolicy<WirePayloads> for ManagedRefusalPolicy {
         _request: ApprovalRequest,
         _cancellation: RequestCancellation,
     ) -> RequestFuture<'_, Decision<ApprovalPortOutcome>> {
-        Box::pin(async { Decision::Answer(ApprovalPortOutcome::Cancelled) })
+        let answer = match self.outside_custody {
+            OutsideCustody::ManagedRefusal => ApprovalPortOutcome::Cancelled,
+            OutsideCustody::Unavailable => ApprovalPortOutcome::Unavailable,
+        };
+        Box::pin(async { Decision::Answer(answer) })
     }
     fn decide_question(
         &self,
@@ -92,7 +107,8 @@ impl RequestPolicy<WirePayloads> for ManagedRefusalPolicy {
     }
     fn bind_owner_scope(&self, _context: &mut u64, _turn: ExactTurn) {}
     fn managed_refusal(&self) -> Option<ManagedInteractionRefusal> {
-        Some(ManagedInteractionRefusal::ApprovalsUnavailableOnBuild)
+        (self.outside_custody == OutsideCustody::ManagedRefusal)
+            .then_some(ManagedInteractionRefusal::ApprovalsUnavailableOnBuild)
     }
     fn cancel_after_managed_refusal(
         &self,
@@ -144,7 +160,11 @@ pub struct ScriptedCustody {
 }
 
 impl ScriptedCustody {
-    fn new() -> Self {
+    #[expect(
+        clippy::new_without_default,
+        reason = "A fixture is built where its test names it."
+    )]
+    pub fn new() -> Self {
         Self {
             admitted: Mutex::new(Vec::new()),
             ended: Mutex::new(Vec::new()),
@@ -216,6 +236,37 @@ impl ApprovalCustodyPort for ScriptedCustody {
     }
 }
 
+/// What the harness told an endpoint about asks nobody answered.
+#[derive(Default)]
+pub struct RecordedUnansweredAsks {
+    pub ended: Mutex<Vec<(AskingRun, UnansweredAsk)>>,
+    pub counts: Mutex<Vec<OpenAskCount>>,
+}
+
+impl RecordedUnansweredAsks {
+    pub fn ended(&self) -> Vec<UnansweredAsk> {
+        let ended = self.ended.lock().expect("lock");
+        ended.iter().map(|(_, ask)| ask.clone()).collect()
+    }
+
+    /// The open-ask counts in the order they were taken.
+    pub fn open(&self) -> Vec<usize> {
+        let mut counts = self.counts.lock().expect("lock").clone();
+        counts.sort_by_key(|count| count.order);
+        counts.iter().map(|count| count.open).collect()
+    }
+}
+
+impl UnansweredAskSink for RecordedUnansweredAsks {
+    fn ask_ended_without_answer(&self, run: AskingRun, ask: UnansweredAsk) {
+        self.ended.lock().expect("lock").push((run, ask));
+    }
+
+    fn open_asks_changed(&self, count: OpenAskCount) {
+        self.counts.lock().expect("lock").push(count);
+    }
+}
+
 pub struct ScriptedPeer {
     lines: tokio::io::Lines<BufReader<ReadHalf<DuplexStream>>>,
     writer: WriteHalf<DuplexStream>,
@@ -275,6 +326,15 @@ pub async fn open_scripted_wire<P: AcpRequestPayloads>(
     policy: Arc<dyn RequestPolicy<P>>,
     clock: Arc<ManualClock>,
 ) -> (AgentSessionClient<P>, ScriptedPeer) {
+    open_scripted_wire_of(policy, Arc::new(TestProviderBehavior), clock).await
+}
+
+/// A scripted wire whose agent behaves as `behavior` declares.
+pub async fn open_scripted_wire_of<P: AcpRequestPayloads>(
+    policy: Arc<dyn RequestPolicy<P>>,
+    behavior: Arc<dyn ProviderBehavior>,
+    clock: Arc<ManualClock>,
+) -> (AgentSessionClient<P>, ScriptedPeer) {
     let (client_stream, agent_stream) = tokio::io::duplex(64 * 1024);
     let mut peer = ScriptedPeer::new(agent_stream);
     let init = AgentSessionClient::initialize_in_process(
@@ -282,7 +342,7 @@ pub async fn open_scripted_wire<P: AcpRequestPayloads>(
         tokio::spawn(std::future::pending()),
         policy,
         Arc::new(NoopSink),
-        Arc::new(TestProviderBehavior),
+        behavior,
         clock,
     );
     let (client, ()) = tokio::join!(init, peer.answer_initialize());
@@ -296,6 +356,7 @@ pub struct ConnectedWireFixture {
     pub harness: Arc<AcpApprovalHarness>,
     pub custody_values: CustodyApprovalValues,
     pub managed_cancel_calls: Arc<AtomicUsize>,
+    pub unanswered_asks: Arc<RecordedUnansweredAsks>,
     pub run: TransportRun,
     pub turn: TurnId,
 }
@@ -309,6 +370,18 @@ pub fn deterministic_turn_id(seq: u64) -> TurnId {
 }
 
 pub async fn setup_connected_client() -> ConnectedWireFixture {
+    setup_connected_client_of(
+        Arc::new(TestProviderBehavior),
+        OutsideCustody::ManagedRefusal,
+    )
+    .await
+}
+
+/// A connected client whose agent behaves as `behavior` declares.
+pub async fn setup_connected_client_of(
+    behavior: Arc<dyn ProviderBehavior>,
+    outside_custody: OutsideCustody,
+) -> ConnectedWireFixture {
     let clock = Arc::new(ManualClock::new(
         "2026-12-03T12:00:00Z".parse().expect("utc"),
     ));
@@ -316,12 +389,14 @@ pub async fn setup_connected_client() -> ConnectedWireFixture {
     let harness_values = Arc::new(harness_values);
     let harness = Arc::new(AcpApprovalHarness::new(Arc::clone(&harness_values)));
     let custody = Arc::new(ScriptedCustody::new());
+    let unanswered_asks = Arc::new(RecordedUnansweredAsks::default());
     let attachment = AcpApprovalCustodyAttachment::new(
         Arc::clone(&custody) as Arc<dyn ApprovalCustodyPort + Send + Sync>,
         Arc::clone(&harness),
         harness_values,
         clock.clone(),
-    );
+    )
+    .for_endpoint(Arc::clone(&unanswered_asks) as Arc<dyn UnansweredAskSink>);
     let binding_nonce: RequestId = "01900000-0000-7000-8000-000000000777"
         .parse()
         .expect("nonce");
@@ -330,9 +405,10 @@ pub async fn setup_connected_client() -> ConnectedWireFixture {
 
     let managed_cancel_calls = Arc::new(AtomicUsize::new(0));
     let policy: Arc<dyn RequestPolicy<WirePayloads>> = Arc::new(ManagedRefusalPolicy {
+        outside_custody,
         managed_cancel_calls: Arc::clone(&managed_cancel_calls),
     });
-    let (client, peer) = open_scripted_wire(policy, clock).await;
+    let (client, peer) = open_scripted_wire_of(policy, behavior, clock).await;
     client.attach_approval_custody(attachment);
 
     let turn = deterministic_turn_id(1);
@@ -357,6 +433,7 @@ pub async fn setup_connected_client() -> ConnectedWireFixture {
         harness,
         custody_values,
         managed_cancel_calls,
+        unanswered_asks,
         run,
         turn,
     }

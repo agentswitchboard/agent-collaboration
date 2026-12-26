@@ -4,6 +4,8 @@
 pub(crate) mod provider_approval_notice_delivery;
 #[path = "provider_schedule_delivery.rs"]
 mod provider_schedule_delivery;
+#[path = "provider_unanswered_ask_delivery.rs"]
+mod provider_unanswered_ask_delivery;
 #[path = "provider_wake_delivery.rs"]
 mod provider_wake_delivery;
 

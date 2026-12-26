@@ -293,6 +293,9 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                         #[cfg(any(test, feature = "test-observation"))]
                         callback_permission_request_count.fetch_add(1, Ordering::Relaxed);
                         let dispatch_state = PermissionDispatchState {
+                            no_answer_carriers: crate::approval_bridge::NoAnswerCarriers::of(
+                                permission_behavior.as_ref(),
+                            ),
                             request_policy: Arc::clone(&callback_interaction_port),
                             approval_bindings: callback_approval_bindings.clone(),
                             callback_claims: Arc::clone(&permission_claims),

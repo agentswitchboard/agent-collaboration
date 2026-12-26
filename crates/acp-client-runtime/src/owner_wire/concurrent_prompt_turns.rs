@@ -51,6 +51,8 @@ pub(super) struct SteerTicket {
 pub(super) enum SteerRpcEnd {
     /// The agent replied, with a prompt result or an error.
     Replied(Result<serde_json::Value, Error>),
+    /// The agent's own error said that it took nothing in.
+    NotTaken,
     /// The connection ended before a usable reply.
     ConnectionLost,
 }
@@ -290,17 +292,22 @@ impl ConcurrentPromptTurns {
                     .and_then(|turn| match turn.primary {
                         PrimaryRpc::Settled(settled) => {
                             let SettledPrimary { terminal, reader } = *settled;
-                            let SteerRpcEnd::Replied(reply) = end else {
-                                return None;
-                            };
-                            let terminal = match reply {
-                                Ok(reply) => terminal.with_wire_result(Ok(reply)),
+                            let terminal = match end {
+                                SteerRpcEnd::ConnectionLost => return None,
+                                SteerRpcEnd::Replied(Ok(reply)) => {
+                                    terminal.with_wire_result(Ok(reply))
+                                }
                                 // A refused steer took nothing in: the prompt's reply stands.
-                                Err(error) if super::owner_output::definite_refusal(&error) => {
+                                SteerRpcEnd::NotTaken => terminal,
+                                SteerRpcEnd::Replied(Err(error))
+                                    if super::owner_output::definite_refusal(&error) =>
+                                {
                                     terminal
                                 }
                                 // The RPC carrying the turn failed: the turn ends with it.
-                                Err(error) => terminal.with_wire_result(Err(error)),
+                                SteerRpcEnd::Replied(Err(error)) => {
+                                    terminal.with_wire_result(Err(error))
+                                }
                             };
                             Some(ReleasedTerminal::Route { terminal, reader })
                         }
@@ -324,7 +331,7 @@ fn hands_over(end: &SteerRpcEnd) -> bool {
             crate::provider_prompt_result_codec::decode_prompt_result(reply)
                 .is_ok_and(|stop_reason| stop_reason != StopReason::Cancelled)
         }
-        SteerRpcEnd::Replied(Err(_)) | SteerRpcEnd::ConnectionLost => false,
+        SteerRpcEnd::Replied(Err(_)) | SteerRpcEnd::NotTaken | SteerRpcEnd::ConnectionLost => false,
     }
 }
 
@@ -335,6 +342,7 @@ fn own_reply_outcome(end: &SteerRpcEnd) -> WireOutcome<()> {
     match end {
         SteerRpcEnd::Replied(Ok(_)) if hands_over(end) => WireOutcome::Confirmed(()),
         SteerRpcEnd::Replied(Ok(_)) => WireOutcome::Unknown,
+        SteerRpcEnd::NotTaken => WireOutcome::Refused,
         SteerRpcEnd::Replied(Err(error)) if super::owner_output::definite_refusal(error) => {
             WireOutcome::Refused
         }

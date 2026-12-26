@@ -303,3 +303,39 @@ fn dispatch_rejects_every_non_object_arguments_type() {
         assert_eq!(selected_option(offer), None, "{arguments}");
     }
 }
+
+#[test]
+fn an_ask_nobody_answered_is_carried_as_this_program_can_hear_it() {
+    use acp_client_runtime::{NoAnswerCarrier, UnansweredAskKind};
+    let behavior = AntigravityAcpBehavior;
+    assert_eq!(
+        [UnansweredAskKind::Permission, UnansweredAskKind::Question]
+            .map(|ask| behavior.no_answer_carrier(ask)),
+        [
+            NoAnswerCarrier::CancelledThenMessage,
+            NoAnswerCarrier::CancelledThenMessage
+        ],
+    );
+}
+
+#[test]
+fn only_agys_own_words_for_an_open_ask_mean_that_a_steer_was_not_taken() {
+    // agy 1.6.4, session/prompt sent while a permission request was open.
+    let refused = "Can't add this prompt to session 9c9c98b8-65fa-4440-ba1c-0b34e2913b0f: the \
+                   running prompt is waiting for a permission or question answer; answer it or \
+                   send session/cancel, then send this prompt again";
+    let not_taken =
+        |code, message: &str| AntigravityAcpBehavior.steer_error_means_not_taken(code, message);
+
+    assert!(not_taken(-32_603, refused));
+    assert!(!not_taken(-32_000, refused));
+    assert!(!not_taken(
+        -32_603,
+        "Can't add this prompt to session 9c9c98b8"
+    ));
+    assert!(!not_taken(
+        -32_603,
+        "the running prompt is waiting for a permission or question answer"
+    ));
+    assert!(!not_taken(-32_603, "Internal error"));
+}
