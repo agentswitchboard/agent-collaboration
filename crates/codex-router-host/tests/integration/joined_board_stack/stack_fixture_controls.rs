@@ -20,14 +20,15 @@ use super::{FLUSH_MARKS_BEFORE_GIVING_UP, JoinedBoardStack, apply_through_port};
 /// and idle (connected with no handshake, renewal, heartbeat, lease acquisition, or call in
 /// flight), or parked on a retry timer strictly ahead of `clock.monotonic_now()`.
 ///
-/// Never moves the clock and never bounds on a count of rounds; if the link never comes to rest,
-/// nextest's own timeout ends the test.
+/// Never moves the clock and never bounds on a count of rounds. Prints each state it has to wait
+/// in, so a test that nextest ends says where the link stood. Panics if the link's task is gone.
 pub(crate) async fn wait_mac_link_at_rest(clock: &ManualClock, mac: &RunningFixtureMac) {
     let mut waits = mac.driver_waits.clone();
     let mut status = mac.system.status();
     let calls = mac.system.central_calls();
     let mut registration = calls.subscribe_registered_link();
     let mut leases = mac.lease_acquisitions.clone();
+    let mut printed = None;
     loop {
         let now = clock.monotonic_now();
         let driver = *waits.borrow_and_update();
@@ -45,28 +46,21 @@ pub(crate) async fn wait_mac_link_at_rest(clock: &ManualClock, mac: &RunningFixt
         if registered_idle || waiting_ahead {
             return;
         }
-        tokio::select! {
-            changed = waits.changed() => {
-                if changed.is_err() {
-                    return;
-                }
-            }
-            changed = status.changed() => {
-                if changed.is_err() {
-                    return;
-                }
-            }
-            changed = registration.changed() => {
-                if changed.is_err() {
-                    return;
-                }
-            }
-            changed = leases.changed() => {
-                if changed.is_err() {
-                    return;
-                }
-            }
+        let seen = (driver, obs, lease_counts);
+        if printed != Some(seen) {
+            eprintln!("waiting for the Mac's link to rest at {now:?}: {seen:?}");
+            printed = Some(seen);
         }
+        let changed = tokio::select! {
+            changed = waits.changed() => changed,
+            changed = status.changed() => changed,
+            changed = registration.changed() => changed,
+            changed = leases.changed() => changed,
+        };
+        assert!(
+            changed.is_ok(),
+            "the Mac's link task ended before the link came to rest: {seen:?}"
+        );
     }
 }
 

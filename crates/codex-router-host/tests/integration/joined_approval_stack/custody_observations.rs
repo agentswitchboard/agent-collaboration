@@ -251,8 +251,10 @@ pub(super) fn observe_raises_at_bridge(
     at_bridge
 }
 
-/// How many quarter-second clock steps the Mac gets to redial once Central serves again.
-pub(super) const REDIAL_STEPS: usize = 480;
+/// How long, on the test clock, the Mac gets to redial once Central serves again.
+pub(super) const REDIAL_BUDGET: std::time::Duration = std::time::Duration::from_mins(2);
+/// How many times one restore looks at a link that came to rest without a live bridge.
+pub(super) const REDIAL_LOOKS: usize = 480;
 /// How many yields one bounded wait for the link spends before giving up.
 pub(super) const LINK_YIELDS: usize = 20_000;
 
@@ -280,8 +282,9 @@ pub(super) async fn restore_link(
     run_before: &workspace_ids::RouterRunId,
 ) {
     stack.central.resume_link().await.unwrap();
+    let resumed_at = stack.clock.monotonic_now();
     let mut restored = None;
-    for _ in 0..REDIAL_STEPS {
+    for _ in 0..REDIAL_LOOKS {
         if let Some(run) = stack.core.link_bridge.current_router_run() {
             restored = Some(run);
             break;
@@ -319,7 +322,15 @@ pub(super) async fn restore_link(
     assert_eq!(
         restored.as_ref(),
         Some(run_before),
-        "the Mac redials within {REDIAL_STEPS} clock steps and keeps the Router run"
+        "the Mac redials and keeps the Router run"
+    );
+    let took = stack
+        .clock
+        .monotonic_now()
+        .saturating_duration_since(resumed_at);
+    assert!(
+        took <= REDIAL_BUDGET,
+        "the Mac took {took:?} of test time to redial, more than {REDIAL_BUDGET:?}"
     );
 }
 
