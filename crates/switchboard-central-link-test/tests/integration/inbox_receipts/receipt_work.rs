@@ -341,6 +341,8 @@ async fn startup_settles_both_interrupted_writes_among_a_thousand_finished_rows(
             .find(|row| row.message_id == key(1002))
             .unwrap()
             .handoff,
-        WakeHandoff::NotKnown
+        WakeHandoff::NotKnown {
+            receipt: switchboard_machine_core_store::HandoffReceiptState::Owed,
+        }
     );
 }

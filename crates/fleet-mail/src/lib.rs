@@ -38,5 +38,7 @@ pub use system_message_expiry::{
 };
 pub use system_message_expiry_store::SystemMessageExpiryStore;
 pub use system_receipt_settlement::refuse_held_wake;
-pub use wake_mail_settlement::{HeldWakeRefusal, SettledWakeOutcome, WakeMailSettled};
+pub use wake_mail_settlement::{
+    HeldWakeNotKnown, HeldWakeRefusal, SettledWakeOutcome, WakeMailSettled,
+};
 pub use wake_offer_expiry::plan_wake_offer_expiry;

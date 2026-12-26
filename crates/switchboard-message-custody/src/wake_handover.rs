@@ -1,19 +1,42 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
-//! Handover of a kept wake to one local harness session.
+//! Handover of kept wakes to local harness sessions: one spawned `JoinSet` task per target
+//! session's line, side by side across sessions, without an artificial per-mark deadline.
 
-use std::time::Duration;
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
 
 use router_clock::RuntimeClock;
+#[cfg(test)]
+use switchboard_machine_core_store::InboxStoreError;
 use switchboard_machine_core_store::{
-    HandoffCommit, HandoffReceiptState, InboxStoreError, NoticeAttemptId, WakeHandoff,
-    WakeHandoffRow,
+    HandoffCommit, HandoffReceiptState, WakeHandoff, WakeHandoffRow,
 };
-use tokio::sync::watch;
-use workspace_ids::{CentralSessionId, MessageId, SessionRef, WakeId};
-pub use workspace_model::central_mail::{MessageDelivery, MessageRefusal};
+use tokio::{
+    sync::{mpsc, watch},
+    task::{JoinError, JoinSet},
+};
+#[cfg(test)]
+use workspace_ids::WakeId;
+use workspace_ids::{MessageId, SessionRef};
+#[cfg(test)]
 use workspace_model::{PostText, Timestamp};
+
+#[path = "wake_handover_line.rs"]
+mod line;
+
+#[cfg(test)]
+use line::{ClaimFault, REOPEN_RETRY_BACKOFF, SaveFault, TestFaults};
+use line::{
+    LineContext, LineOutcome, WakeSettlement, compare, run_session_line,
+    settle_before_stop_with_report,
+};
+pub use line::{
+    MessageDelivery, MessageRefusal, WakeDeliveryFuture, WakeDeliveryPort, WakeDeliveryRequest,
+    WakeHandoverOutcome, WakeHandoverUncertain,
+};
 
 use crate::{
     custody_operator::inbox_scan,
@@ -23,51 +46,6 @@ use crate::{
     recipient_inbox::InboxCustodyError,
 };
 
-const REOPEN_RETRY_LIMIT: usize = 5;
-const REOPEN_RETRY_BACKOFF: Duration = Duration::from_millis(50);
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct WakeDeliveryRequest {
-    pub message_id: MessageId,
-    pub wake_id: WakeId,
-    pub target: SessionRef,
-    pub text: PostText,
-    pub delivery: MessageDelivery,
-    pub generation_guard: Option<CentralSessionId>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WakeHandoverOutcome {
-    Accepted {
-        accepted_at: Timestamp,
-    },
-    Refused(MessageRefusal),
-    /// The harness definitely did not take the wake. It can be offered again.
-    Deferred,
-}
-
-/// The call may have taken effect. Custody preserves the claim and suppresses another offer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct WakeHandoverUncertain;
-
-pub type WakeDeliveryFuture<'call> = Pin<
-    Box<dyn Future<Output = Result<WakeHandoverOutcome, WakeHandoverUncertain>> + Send + 'call>,
->;
-
-pub trait WakeDeliveryPort: Send + Sync {
-    /// Resolve the address to exactly one current session before submitting the wake.
-    /// A present generation guard must match that session's active Central registration.
-    /// A known mismatch is `UnknownSession`; a temporarily unavailable lookup can defer.
-    fn deliver_wake(&self, request: WakeDeliveryRequest) -> WakeDeliveryFuture<'_>;
-}
-
-#[derive(Clone)]
-struct WakeSettlement {
-    target: SessionRef,
-    expected: WakeHandoff,
-    next: WakeHandoff,
-}
-
 type ReportFailure<'report> = &'report mut (dyn FnMut(InboxCustodyError) + Send);
 
 pub(super) struct WakeHandoverRunner {
@@ -76,14 +54,12 @@ pub(super) struct WakeHandoverRunner {
     clock: Arc<dyn RuntimeClock>,
     stop: watch::Receiver<CustodyRunState>,
     first_mark: runtime_primitives::SyncTime,
-    unsettled: Vec<(MessageId, WakeSettlement)>,
+    startup_recovery_done: bool,
+    open_saves: BTreeMap<SessionRef, VecDeque<(MessageId, WakeSettlement)>>,
     #[cfg(test)]
-    reopen_failure: Option<InboxStoreError>,
+    scan_failure: Option<InboxStoreError>,
     #[cfg(test)]
-    before_claim: Option<(
-        tokio::sync::oneshot::Sender<()>,
-        tokio::sync::oneshot::Receiver<()>,
-    )>,
+    faults: Arc<std::sync::Mutex<TestFaults>>,
 }
 
 impl WakeHandoverRunner {
@@ -100,11 +76,12 @@ impl WakeHandoverRunner {
             clock,
             stop,
             first_mark,
-            unsettled: Vec::new(),
+            startup_recovery_done: false,
+            open_saves: BTreeMap::new(),
             #[cfg(test)]
-            reopen_failure: None,
+            scan_failure: None,
             #[cfg(test)]
-            before_claim: None,
+            faults: Arc::new(std::sync::Mutex::new(TestFaults::default())),
         }
     }
 
@@ -113,159 +90,189 @@ impl WakeHandoverRunner {
             return;
         };
         let mut mark = self.first_mark;
-        if let Ok(rows) = self.scan(&mut report).await {
-            for row in rows {
-                if matches!(row.handoff, WakeHandoff::Writing { .. }) {
-                    self.settle(
-                        row.message_id,
-                        WakeSettlement {
-                            target: row.target,
-                            expected: row.handoff,
-                            next: WakeHandoff::NotKnown,
-                        },
-                        &mut report,
-                    )
-                    .await;
-                }
-            }
-        }
+        self.recover_writing(&mut report).await;
+
+        let (error_tx, mut error_rx) = mpsc::unbounded_channel();
+        let mut lines: JoinSet<LineOutcome> = JoinSet::new();
+        let mut running_sessions: BTreeSet<SessionRef> = BTreeSet::new();
+
         loop {
+            let mark_sleep = self.clock.sleep_until(self.clock.wall_deadline(mark));
             tokio::select! {
                 biased;
                 () = wait_for_stop(&mut self.stop) => break,
-                () = self.clock.sleep_until(self.clock.wall_deadline(mark)) => {}
-            }
-            let now = self.clock.now();
-            if now < mark {
-                continue;
-            }
-            let following = next_mark_after(mark);
-            if now < following && !self.visit_mark(port.as_ref(), following, &mut report).await {
-                break;
-            }
-            mark = next_mark_after(now);
-        }
-        self.drain_unsettled_on_stop(&mut report).await;
-    }
-
-    /// Returns false when custody is stopping. Each candidate gets a share of the minute.
-    async fn visit_mark(
-        &mut self,
-        port: &dyn WakeDeliveryPort,
-        following: runtime_primitives::SyncTime,
-        report: ReportFailure<'_>,
-    ) -> bool {
-        for (id, settlement) in std::mem::take(&mut self.unsettled) {
-            self.settle(id, settlement, report).await;
-        }
-        let Ok(rows) = self.scan(report).await else {
-            return true;
-        };
-        let waiting: Vec<_> = rows
-            .into_iter()
-            .filter(|row| row.handoff == WakeHandoff::Waiting)
-            .collect();
-        let count = waiting.len();
-        let end = self.clock.wall_deadline(following);
-        for (index, row) in waiting.into_iter().enumerate() {
-            let now = self.clock.monotonic_now();
-            if now >= end {
-                break;
-            }
-            if self.stop.borrow().stopped {
-                return false;
-            }
-            #[cfg(test)]
-            if let Some((arrived, release)) = self.before_claim.take() {
-                let _ = arrived.send(());
-                let _ = release.await;
-            }
-            let share = end.saturating_duration_since(now)
-                / u32::try_from(count - index).unwrap_or(u32::MAX);
-            let deadline = now.after(share);
-            let claim = WakeHandoff::Writing {
-                attempt: NoticeAttemptId::mint(self.clock.utc_now()),
-            };
-            match self
-                .compare(&row.message_id, &row.target, row.handoff, claim)
-                .await
-            {
-                Ok(HandoffCommit::Committed) => {}
-                Ok(HandoffCommit::ChangedSinceRead) => continue,
-                Err(error) => {
-                    report(error.into());
-                    continue;
+                Some(error) = error_rx.recv() => report(error),
+                Some(joined) = lines.join_next(), if !lines.is_empty() => {
+                    self.handle_line_exit(joined, &mut running_sessions);
+                }
+                () = mark_sleep => {
+                    let now = self.clock.now();
+                    if now < mark {
+                        continue;
+                    }
+                    self.start_mark_lines(
+                        &port,
+                        &error_tx,
+                        &mut lines,
+                        &mut running_sessions,
+                        &mut report,
+                    )
+                    .await;
+                    mark = next_mark_after(now);
                 }
             }
-            let reopen = WakeSettlement {
-                target: row.target.clone(),
-                expected: claim,
-                next: WakeHandoff::Waiting,
-            };
-            if self.stop.borrow().stopped {
-                self.settle_before_stop(&row.message_id, reopen, report)
-                    .await;
-                return false;
-            }
-            if self.clock.monotonic_now() >= deadline {
-                self.settle(row.message_id, reopen, report).await;
-                continue;
-            }
-            // A claim is durable before the port can write. If we lose the answer, only
-            // an explicit Deferred can reopen it for another offer.
-            let target = row.target.clone();
-            let request = WakeDeliveryRequest {
-                message_id: row.message_id.clone(),
-                wake_id: row.wake_id,
-                target: row.target,
-                text: row.text,
-                delivery: row.delivery,
-                generation_guard: row.generation_guard,
-            };
-            let mut port_polled = false;
-            let outcome = tokio::select! {
-                biased;
-                () = wait_for_stop(&mut self.stop) => {
-                    if !port_polled {
-                        self.settle_before_stop(&row.message_id, reopen, report).await;
-                    }
-                    return false;
-                },
-                () = self.clock.sleep_until(deadline) => {
-                    if port_polled { Err(WakeHandoverUncertain) } else { Ok(WakeHandoverOutcome::Deferred) }
-                },
-                answer = async {
-                    port_polled = true;
-                    port.deliver_wake(request).await
-                } => answer,
-            };
-            let next = match outcome {
-                Ok(WakeHandoverOutcome::Accepted { accepted_at }) => WakeHandoff::Seen {
-                    completed_at: accepted_at,
-                    receipt: HandoffReceiptState::Owed,
-                },
-                Ok(WakeHandoverOutcome::Refused(reason)) => WakeHandoff::Refused {
-                    reason,
-                    receipt: HandoffReceiptState::Owed,
-                },
-                Ok(WakeHandoverOutcome::Deferred) => WakeHandoff::Waiting,
-                Err(WakeHandoverUncertain) => WakeHandoff::NotKnown,
-            };
-            self.settle(
-                row.message_id,
-                WakeSettlement {
-                    target,
-                    expected: claim,
-                    next,
-                },
-                report,
-            )
-            .await;
         }
-        true
+
+        // Never abort running lines: every line observes stop itself and finishes any
+        // in-progress save before returning.
+        while !lines.is_empty() {
+            tokio::select! {
+                biased;
+                Some(error) = error_rx.recv() => report(error),
+                Some(joined) = lines.join_next() => {
+                    self.handle_line_exit(joined, &mut running_sessions);
+                }
+            }
+        }
+        drop(error_tx);
+        while let Ok(error) = error_rx.try_recv() {
+            report(error);
+        }
+        self.drain_open_saves_on_stop(&mut report).await;
     }
 
-    async fn scan(&self, report: ReportFailure<'_>) -> Result<Vec<WakeHandoffRow>, ()> {
+    fn handle_line_exit(
+        &mut self,
+        joined: Result<LineOutcome, JoinError>,
+        running_sessions: &mut BTreeSet<SessionRef>,
+    ) {
+        match joined {
+            Ok(outcome) => {
+                running_sessions.remove(&outcome.target);
+                #[cfg(test)]
+                if let Ok(mut faults) = self.faults.lock() {
+                    faults.running_lines = running_sessions.len();
+                }
+                if !outcome.unsettled.is_empty() {
+                    self.open_saves
+                        .entry(outcome.target)
+                        .or_default()
+                        .extend(outcome.unsettled);
+                }
+            }
+            Err(join_error) => {
+                if join_error.is_panic() {
+                    std::panic::resume_unwind(join_error.into_panic());
+                }
+            }
+        }
+    }
+
+    async fn recover_writing(&mut self, report: ReportFailure<'_>) {
+        let Ok(rows) = self.scan(report).await else {
+            return;
+        };
+        for row in rows {
+            if matches!(row.handoff, WakeHandoff::Writing { .. }) {
+                let settlement = WakeSettlement {
+                    target: row.target.clone(),
+                    expected: row.handoff,
+                    next: WakeHandoff::NotKnown {
+                        receipt: HandoffReceiptState::Owed,
+                    },
+                };
+                match compare(
+                    &self.inbox,
+                    &self.clock,
+                    &row.message_id,
+                    &settlement.target,
+                    settlement.expected,
+                    settlement.next,
+                )
+                .await
+                {
+                    Ok(HandoffCommit::Committed | HandoffCommit::ChangedSinceRead) => {}
+                    Err(error) => {
+                        self.open_saves
+                            .entry(row.target)
+                            .or_default()
+                            .push_back((row.message_id, settlement));
+                        report(error.into());
+                    }
+                }
+            }
+        }
+        self.startup_recovery_done = true;
+    }
+
+    async fn start_mark_lines(
+        &mut self,
+        port: &Arc<dyn WakeDeliveryPort>,
+        error_tx: &mpsc::UnboundedSender<InboxCustodyError>,
+        lines: &mut JoinSet<LineOutcome>,
+        running_sessions: &mut BTreeSet<SessionRef>,
+        report: ReportFailure<'_>,
+    ) {
+        if !self.startup_recovery_done {
+            self.recover_writing(report).await;
+            if !self.startup_recovery_done {
+                return;
+            }
+        }
+        let Ok(rows) = self.scan(report).await else {
+            return;
+        };
+        if self.stop.borrow().stopped {
+            return;
+        }
+
+        let mut waiting_by_session: BTreeMap<SessionRef, VecDeque<WakeHandoffRow>> =
+            BTreeMap::new();
+        for row in rows
+            .into_iter()
+            .filter(|row| row.handoff == WakeHandoff::Waiting)
+        {
+            waiting_by_session
+                .entry(row.target.clone())
+                .or_default()
+                .push_back(row);
+        }
+
+        let mut sessions_to_start: BTreeSet<SessionRef> =
+            waiting_by_session.keys().cloned().collect();
+        sessions_to_start.extend(self.open_saves.keys().cloned());
+
+        for target in sessions_to_start {
+            if running_sessions.contains(&target) {
+                continue;
+            }
+            let open_saves = self.open_saves.remove(&target).unwrap_or_default();
+            let line = waiting_by_session.remove(&target).unwrap_or_default();
+            let ctx = LineContext {
+                port: Arc::clone(port),
+                inbox: self.inbox.clone(),
+                clock: Arc::clone(&self.clock),
+                stop: self.stop.clone(),
+                error_tx: error_tx.clone(),
+                #[cfg(test)]
+                faults: Arc::clone(&self.faults),
+            };
+            running_sessions.insert(target.clone());
+            lines.spawn(run_session_line(ctx, target, open_saves, line));
+        }
+        #[cfg(test)]
+        if let Ok(mut faults) = self.faults.lock() {
+            faults.running_lines = running_sessions.len();
+            faults.marks_started += 1;
+        }
+    }
+
+    async fn scan(&mut self, report: ReportFailure<'_>) -> Result<Vec<WakeHandoffRow>, ()> {
+        #[cfg(test)]
+        if let Some(error) = self.scan_failure.take() {
+            report(error.into());
+            return Err(());
+        }
         let mut inbox = self.inbox.lock().await;
         match inbox.store.scan_unfinished_wake_handoffs().await {
             Ok(scan) => Ok(inbox_scan(scan, &mut inbox.operator_events)),
@@ -276,72 +283,24 @@ impl WakeHandoverRunner {
         }
     }
 
-    async fn compare(
-        &self,
-        id: &MessageId,
-        expected_target: &SessionRef,
-        expected: WakeHandoff,
-        next: WakeHandoff,
-    ) -> Result<HandoffCommit, InboxStoreError> {
-        self.inbox
-            .lock()
-            .await
-            .store
-            .compare_and_set_wake_handoff(id, expected_target, expected, next, self.clock.utc_now())
-            .await
-    }
-
-    async fn drain_unsettled_on_stop(&mut self, report: ReportFailure<'_>) {
-        for (id, settlement) in std::mem::take(&mut self.unsettled) {
-            self.settle_before_stop(&id, settlement, report).await;
-        }
-    }
-
-    async fn settle_before_stop(
-        &mut self,
-        id: &MessageId,
-        settlement: WakeSettlement,
-        report: ReportFailure<'_>,
-    ) {
-        for retry in 0..=REOPEN_RETRY_LIMIT {
-            match self.apply_settlement(id, &settlement).await {
-                Ok(HandoffCommit::Committed | HandoffCommit::ChangedSinceRead) => return,
-                Err(error) => report(error.into()),
+    async fn drain_open_saves_on_stop(&mut self, report: ReportFailure<'_>) {
+        for (_, mut saves) in std::mem::take(&mut self.open_saves) {
+            while let Some((id, settlement)) = saves.pop_front() {
+                settle_before_stop_with_report(
+                    &self.inbox,
+                    &self.clock,
+                    #[cfg(test)]
+                    &self.faults,
+                    &id,
+                    &settlement,
+                    report,
+                )
+                .await;
             }
-            if retry < REOPEN_RETRY_LIMIT {
-                self.clock.sleep_for(REOPEN_RETRY_BACKOFF).await;
-            }
-        }
-    }
-
-    async fn apply_settlement(
-        &mut self,
-        id: &MessageId,
-        settlement: &WakeSettlement,
-    ) -> Result<HandoffCommit, InboxStoreError> {
-        #[cfg(test)]
-        if settlement.next == WakeHandoff::Waiting
-            && let Some(error) = self.reopen_failure.take()
-        {
-            return Err(error);
-        }
-        self.compare(id, &settlement.target, settlement.expected, settlement.next)
-            .await
-    }
-
-    async fn settle(
-        &mut self,
-        id: MessageId,
-        settlement: WakeSettlement,
-        report: ReportFailure<'_>,
-    ) {
-        if let Err(error) = self.apply_settlement(&id, &settlement).await {
-            self.unsettled.push((id, settlement));
-            report(error.into());
         }
     }
 }
 
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 #[path = "wake_handover_test.rs"]
 mod tests;

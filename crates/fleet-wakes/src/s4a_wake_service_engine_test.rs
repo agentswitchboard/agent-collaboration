@@ -484,6 +484,60 @@ async fn an_expired_offer_leaves_the_delivery_uncertain_and_reconcile_reads_the_
 }
 
 #[tokio::test]
+async fn a_repeating_wake_with_an_uncertain_delivery_fires_a_new_delivery_at_the_next_due_time() {
+    // Arrange: a repeating wake fires at 10:05 and its first delivery becomes uncertain.
+    let mut ids = Ids(0);
+    let (mut connection, wake_id) = fired_store(&mut ids).await;
+    let first_message = offered(fire(&mut connection, &mut ids, &wake_id, at(5)).await);
+    expire_offer(&mut connection, first_message.as_str()).await;
+    assert_eq!(
+        settle(
+            &mut connection,
+            &mut ids,
+            &first_message,
+            WakeMailOutcome::Expired,
+            at(6),
+        )
+        .await,
+        WakeMailSettlement::Advanced
+    );
+    let (first_delivery, state, ..) = delivery_row(&mut connection, &wake_id).await;
+    assert_eq!(state, "uncertain");
+
+    // Act: the repeating wake reaches its next due time at 10:10.
+    let next_fire = fire(&mut connection, &mut ids, &wake_id, at(10)).await;
+
+    // Assert: a new delivery and message are created; the old uncertain delivery is marked to
+    // discard on a known failure and stays inspectable beside the new one.
+    let second_message = match next_fire {
+        S4aDueResult::Applied {
+            fired: true,
+            offered: Some(ready),
+        } => ready.message_id,
+        other @ (S4aDueResult::Stale | S4aDueResult::Applied { .. }) => panic!(
+            "expected a second delivery to fire at 10:10 while the first is uncertain, got {other:?}"
+        ),
+    };
+    assert_ne!(second_message, first_message);
+    let deliveries: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT delivery_id, state, state_json FROM automation_wake_deliveries WHERE wake_id=? ORDER BY delivery_id",
+    )
+    .bind(wake_id.as_str())
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(deliveries.len(), 2, "{deliveries:?}");
+    assert_eq!(deliveries[0].0, first_delivery.as_str());
+    assert_eq!(deliveries[0].1, "uncertain");
+    assert!(
+        deliveries[0].2.contains("\"discardOnFailure\":true"),
+        "superseded uncertain delivery must be marked discard_on_failure=true: {}",
+        deliveries[0].2
+    );
+    assert_eq!(deliveries[1].1, "dispatching");
+}
+
+#[tokio::test]
 async fn a_reconcile_makes_an_unsettled_expired_offer_uncertain_first() {
     // Arrange: the offer expired, but the delivery never heard (its step did not run).
     let mut ids = Ids(0);
