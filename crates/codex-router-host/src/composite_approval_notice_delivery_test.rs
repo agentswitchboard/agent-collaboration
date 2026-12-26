@@ -49,6 +49,7 @@ async fn foreign_approval_target_never_reaches_a_local_adapter() {
     });
     for machine in [Some(MACHINE.parse().unwrap()), None] {
         let port = CompositeApprovalNoticeDeliveryPort {
+            book: Default::default(),
             machine,
             managed: None,
             lookup: Arc::new(|_| {
@@ -90,6 +91,7 @@ async fn rex_approval_precedence_and_shutdown_deadlines() {
         let hints = Arc::new(Hints::default());
         let clock = manual_clock();
         let port = CompositeApprovalNoticeDeliveryPort {
+            book: Default::default(),
             machine: Some(MACHINE.parse().unwrap()),
             managed: managed.map(|a| Arc::new(Managed(a)) as Arc<dyn ApprovalNoticeDeliveryPort>),
             lookup: Arc::new(|_| Box::pin(std::future::ready(Ok(Some(mail_target(MACHINE)))))),
@@ -213,6 +215,7 @@ async fn rex_ten_second_write_holds_neither_the_notice_gate_nor_wake_delivery() 
     );
     let log = Arc::new(Mutex::new(Vec::new()));
     let approvals = CompositeApprovalNoticeDeliveryPort {
+        book: Default::default(),
         machine: Some(MACHINE.parse().unwrap()),
         managed: None,
         lookup: Arc::new(|_| Box::pin(std::future::ready(Ok(Some(mail_target(MACHINE)))))),
@@ -259,4 +262,35 @@ async fn rex_ten_second_write_holds_neither_the_notice_gate_nor_wake_delivery() 
     assert_eq!(fake.state().sent.first().unwrap().1, RexNudgeKind::Combined);
     stop.cancel();
     task.await;
+}
+
+#[tokio::test]
+async fn two_unknown_writes_use_up_the_one_repeat_across_routes() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let session: CentralSessionId = "01934a50-1000-7000-8000-000000000020".parse().unwrap();
+    let request: ApprovalRequestId = "01934a50-1000-7000-8000-000000000030".parse().unwrap();
+    let mut port = CompositeApprovalNoticeDeliveryPort {
+        book: Default::default(),
+        machine: Some(MACHINE.parse().unwrap()),
+        managed: None,
+        lookup: Arc::new(|_| Box::pin(std::future::ready(Ok(Some(mail_target(MACHINE)))))),
+        codex: tier(Answer::NotKnown, calls.clone(), 1),
+        claude: tier(Answer::NotKnown, calls.clone(), 2),
+        fallback: None,
+        clock: manual_clock(),
+    };
+    assert_eq!(
+        port.deliver_notice(session.clone(), request.clone()).await,
+        Answer::NotKnown
+    );
+    port.codex = tier(Answer::NotHere, calls.clone(), 3);
+    assert_eq!(
+        port.deliver_notice(session.clone(), request.clone()).await,
+        Answer::NotKnown
+    );
+    assert_eq!(
+        port.deliver_notice(session, request).await,
+        Answer::Received
+    );
+    assert_eq!(&*calls.lock().unwrap(), &[1, 3, 2]);
 }

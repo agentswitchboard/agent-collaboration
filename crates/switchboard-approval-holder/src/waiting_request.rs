@@ -63,6 +63,7 @@ pub enum LocalNegative {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RaiseRefusal {
+    InvalidCall,
     AlreadyStopped,
     AlreadyEnded(StopReceiptEnding),
     SessionEnded,
@@ -191,6 +192,15 @@ impl<Responder, Connection> WaitState<Responder, Connection> {
             )
     }
 
+    pub fn claimed_ending_kind(&self) -> &'static str {
+        match self.claim.as_ref().map(|claim| claim.clone().into_ending()) {
+            Some(approval_request_protocol::Ending::Decided { .. }) => "decided",
+            Some(approval_request_protocol::Ending::Cancelled { .. }) => "cancelled",
+            Some(approval_request_protocol::Ending::TimedOut {}) => "timed_out",
+            None => "none claimed",
+        }
+    }
+
     /// The exact response the writer may take through its final permit and start.
     pub fn claimed_reply(&self) -> Option<(&Responder, &ProviderReply)> {
         match &self.custody {
@@ -225,6 +235,9 @@ pub enum LinkAttemptDisposition {
     NotReached,
     /// The frame may have reached Central. The link has no answer for it.
     AnswerLost,
+    CentralFault,
+    AuthorityLapsed,
+    InvalidCall,
     Answered(LinkCallAnswer),
 }
 
@@ -353,9 +366,11 @@ impl<Responder, Connection> EventTag for WaitEvent<Responder, Connection> {
             Self::AttemptSettled { disposition, .. } => match disposition {
                 LinkAttemptDisposition::Answered(LinkCallAnswer::Raise(_)) => "raise_reply",
                 LinkAttemptDisposition::Answered(LinkCallAnswer::Stop(_)) => "stop_reply",
-                LinkAttemptDisposition::NotReached | LinkAttemptDisposition::AnswerLost => {
-                    "call_ended"
-                }
+                LinkAttemptDisposition::NotReached
+                | LinkAttemptDisposition::AnswerLost
+                | LinkAttemptDisposition::InvalidCall
+                | LinkAttemptDisposition::CentralFault
+                | LinkAttemptDisposition::AuthorityLapsed => "call_ended",
             },
             Self::ConnectionRetired { .. } => "connection_retired",
             Self::LocalStop { .. } => "local_stop",
@@ -407,7 +422,10 @@ impl<Responder: Clone + Eq, Connection: Clone + Eq, Enrollment> StateMachine
                     next.receive_stop(call, reply, &mut effects)?
                 }
                 LinkAttemptDisposition::NotReached => next.settle_unanswered(&call, false)?,
-                LinkAttemptDisposition::AnswerLost => next.settle_unanswered(&call, true)?,
+                LinkAttemptDisposition::InvalidCall => next.reject_invalid_call(&call)?,
+                LinkAttemptDisposition::AnswerLost
+                | LinkAttemptDisposition::CentralFault
+                | LinkAttemptDisposition::AuthorityLapsed => next.settle_unanswered(&call, true)?,
             },
             WaitEvent::ConnectionRetired { link } => next.retire_connection(&link)?,
             WaitEvent::LocalStop { cause } => next.stop_locally(cause, &mut effects)?,

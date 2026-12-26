@@ -1,3 +1,5 @@
+#[cfg(feature = "test-support")]
+use crate::approval_round::FixtureMacDeliveryEvent;
 use crate::{
     OrganizationApprovalTransactions,
     approval_dispatch::{
@@ -6,18 +8,17 @@ use crate::{
     },
 };
 use approval_request_protocol::{
-    DeliverEndingRequest, RaiseReply, RegisterRunReply, RouterRunId, RunRefusal, StopReply,
+    DeliverEndingReply, DeliverEndingRequest, Ending, RaiseReply, RegisterRunReply, RouterRunId,
+    RunRefusal, StopReply,
 };
 use central_link_protocol::{
     CentralCallReply, CentralLinkRpc, LinkCallRefusal, MacCallAddress, MacCallDeliveryKey,
     TypedCallResult,
-    approval_rpc::{
-        ApprovalHolderTarget, ApprovalNoticeTarget, ApprovalServiceTarget, DeliverEndingRpc,
-    },
+    approval_rpc::{ApprovalHolderTarget, ApprovalNoticeTarget, ApprovalServiceTarget},
 };
 use central_storage::StoreFailure;
 use collaboration_central_core::{
-    CentralCallWork, LinkCallCompletion, MacCallResult, TargetCheckedCentralCall, TypedCallCarrier,
+    CentralCallWork, LinkCallCompletion, TargetCheckedCentralCall, TypedCallCarrier,
     ValidatedMachineConnection,
 };
 use fleet_approvals::{
@@ -38,44 +39,58 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-/// A local admission skip is a normal outcome, separate from transport failure.
+/// A local admission skip or pre-write settlement is a normal outcome, separate from transport failure.
 pub enum ApprovalMacCall<Attempt> {
     Skipped,
+    Settled,
     Attempted(Attempt),
 }
 
-#[cfg(feature = "test-support")]
-#[derive(Clone, Copy)]
-pub enum FixtureMacDeliveryEvent {
-    BeforeMacEndingOffer,
-    AfterMacEndingOffer,
-    BeforeMacNoticeOffer,
-    AfterMacNoticeOffer,
-    MacEndingRecoveryStarted,
-    MacEndingRecoveryFinished,
+/// Outcome of offering a committed ending on a selected physical socket.
+pub enum EndingSendOutcome {
+    Settled,
+    Replied(TypedCallResult<Envelope<ApprovalHolderTarget, DeliverEndingReply>>),
 }
 
 type EndingFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
+type SendEnding = Box<
+    dyn FnOnce(Box<DeliverEndingRequest>) -> EndingFuture<Result<EndingSendOutcome, CallFailure>>
+        + Send,
+>;
+
 pub type ApplyEndingAnswer =
     Box<dyn FnOnce(ValidatedMachineConnection) -> LinkCallCompletion + Send>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalAttemptEnd {
+    Done,
+    Settled,
+    Missed,
+}
+
 pub struct SelectedApprovalSocket {
+    pub finish: Box<dyn FnOnce(ApprovalAttemptEnd) -> LinkCallCompletion + Send>,
     pub machine: ValidatedMachineConnection,
     pub ended: LinkCallCompletion,
     pub apply_answer: Box<dyn FnOnce(ApplyEndingAnswer) -> LinkCallCompletion + Send>,
-    pub send: Box<
-        dyn FnOnce(Box<DeliverEndingRequest>) -> EndingFuture<MacCallResult<DeliverEndingRpc>>
-            + Send,
-    >,
+    pub send: SendEnding,
 }
 
 /// Select a physical socket once. Its send capability cannot route through a replacement.
 pub trait ApprovalDeliveryTransport: Send + Sync {
+    fn rounds_for(
+        &self,
+        address: &MacCallAddress,
+        first_key: Option<&MacCallDeliveryKey>,
+    ) -> Option<Arc<crate::SocketApprovalRounds>>;
+    fn wait_for_retry(&self) -> LinkCallCompletion;
+
     fn offer_notice(
         &self,
         notice: CommittedApprovalNotice,
-    ) -> EndingFuture<Result<ApprovalMacCall<()>, CallFailure>>;
+        attempt: crate::ApprovalTry,
+    ) -> EndingFuture<Result<ApprovalMacCall<crate::NoticeAnswer>, CallFailure>>;
 
     #[cfg(feature = "test-support")]
     fn fixture_mac_delivery_event(&self, _event: FixtureMacDeliveryEvent) -> LinkCallCompletion {
@@ -91,6 +106,7 @@ pub trait ApprovalDeliveryTransport: Send + Sync {
         &self,
         target: ApprovalHolderTarget,
         request_id: workspace_ids::ApprovalRequestId,
+        attempt: crate::ApprovalTry,
     ) -> EndingFuture<Result<ApprovalMacCall<SelectedApprovalSocket>, CallFailure>>;
 
     fn reclaim_mac_call(
@@ -98,6 +114,9 @@ pub trait ApprovalDeliveryTransport: Send + Sync {
         address: MacCallAddress,
         item: MacCallDeliveryKey,
     ) -> LinkCallCompletion;
+
+    /// Each host prints it. Required, because a host without it would lose the line silently.
+    fn observe(&self, observation: fleet_contracts::CentralObservation);
 }
 
 pub(crate) struct ApprovalDelivery<Transactions> {
@@ -231,6 +250,23 @@ where
         Some(Box::pin(async move {
             delivery.offer_all(offers).await;
             if let Some((machine, run)) = registration {
+                delivery.recover_round(machine, Some(run), false).await;
+            }
+        }))
+    }
+
+    pub(crate) fn recover_round(
+        self,
+        machine: ValidatedMachineConnection,
+        run: Option<RouterRunId>,
+        notices: bool,
+    ) -> LinkCallCompletion {
+        Box::pin(async move {
+            let delivery = self;
+            let mut recovered = CommittedApprovalEffects::default();
+            #[cfg(feature = "test-support")]
+            let has_run = run.is_some();
+            if let Some(run) = run {
                 #[cfg(feature = "test-support")]
                 delivery
                     .transport
@@ -238,14 +274,14 @@ where
                     .await;
                 match delivery
                     .application
-                    .apply_holder(machine, run, HolderCommand::Recover)
+                    .apply_holder(machine.clone(), run, HolderCommand::Recover)
                     .await
                 {
                     Ok(HolderApplied::Answer {
                         reply: HolderReply::Recover(Ok(())),
                         offers,
                         ..
-                    }) => delivery.offer_all(offers).await,
+                    }) => recovered = offers,
                     Ok(HolderApplied::Answer {
                         reply: HolderReply::Recover(Err(refusal)),
                         ..
@@ -266,49 +302,30 @@ where
                     }
                     Err(failure) => tracing::warn!(?failure, "approval ending recovery failed"),
                 }
-                #[cfg(feature = "test-support")]
+            }
+            if notices {
+                delivery
+                    .collect_notice_pages(&machine, &mut recovered)
+                    .await;
+            }
+            delivery
+                .offer_rounds(recovered, crate::ApprovalTry::Recovery)
+                .await;
+            #[cfg(feature = "test-support")]
+            if has_run {
                 delivery
                     .transport
                     .fixture_mac_delivery_event(FixtureMacDeliveryEvent::MacEndingRecoveryFinished)
                     .await;
             }
-        }))
-    }
-
-    pub fn offer_all<'call>(
-        &'call self,
-        offers: CommittedApprovalEffects,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'call>> {
-        Box::pin(async move {
-            self.reclaim_settled(offers.settled_mac_calls).await;
-            for offer in offers.endings {
-                #[cfg(feature = "test-support")]
-                self.transport
-                    .fixture_mac_delivery_event(FixtureMacDeliveryEvent::BeforeMacEndingOffer)
-                    .await;
-                self.offer_one(offer).await;
-                #[cfg(feature = "test-support")]
-                self.transport
-                    .fixture_mac_delivery_event(FixtureMacDeliveryEvent::AfterMacEndingOffer)
-                    .await;
-            }
-            for notice in offers.notices {
-                #[cfg(feature = "test-support")]
-                self.transport
-                    .fixture_mac_delivery_event(FixtureMacDeliveryEvent::BeforeMacNoticeOffer)
-                    .await;
-                if let Err(failure) = self.transport.offer_notice(notice).await {
-                    tracing::debug!(?failure, "approval notice was not acknowledged");
-                }
-                #[cfg(feature = "test-support")]
-                self.transport
-                    .fixture_mac_delivery_event(FixtureMacDeliveryEvent::AfterMacNoticeOffer)
-                    .await;
-            }
         })
     }
 
-    async fn offer_one(&self, offer: CommittedApprovalOffer) {
+    pub(crate) async fn offer_one(
+        &self,
+        offer: CommittedApprovalOffer,
+        attempt: crate::ApprovalTry,
+    ) -> bool {
         let holder = offer.holder_address();
         let target = ApprovalHolderTarget {
             organization_id: holder.organization_id.clone(),
@@ -319,15 +336,20 @@ where
         let run = target.router_run.clone();
         let selected = match self
             .transport
-            .select(target, offer.request_id().clone())
+            .select(target.clone(), offer.request_id().clone(), attempt)
             .await
         {
             Ok(ApprovalMacCall::Attempted(selected)) => selected,
-            Ok(ApprovalMacCall::Skipped) => return,
-            Err(CallFailure::NeverReached) => return,
-            Err(failure @ CallFailure::AnswerLost) => {
-                tracing::debug!(?failure, "approval ending socket selection failed");
-                return;
+            Ok(ApprovalMacCall::Skipped | ApprovalMacCall::Settled) => return false,
+            Err(failure) => {
+                self.transport.observe(attempt.missed_observation(
+                    offer.request_id().clone(),
+                    fleet_contracts::ApprovalOfferKind::Ending,
+                    fleet_contracts::ApprovalOfferStage::Claim,
+                    crate::approval_round::call_failure_miss_cause(failure),
+                    true,
+                ));
+                return true;
             }
         };
         let admission = ApprovalHolderAdmission::for_connection(&selected.machine, run.clone());
@@ -335,12 +357,16 @@ where
             Ok(request) => request,
             Err(failure) => {
                 tracing::error!(?failure, "approval ending selected a different holder");
-                return;
+                return false;
             }
         };
         let answer = match (selected.send)(request.clone()).await {
-            Ok(TypedCallResult::Answered { reply }) => reply.body,
-            Ok(TypedCallResult::Refused {
+            Ok(EndingSendOutcome::Settled) => {
+                (selected.finish)(ApprovalAttemptEnd::Settled).await;
+                return false;
+            }
+            Ok(EndingSendOutcome::Replied(TypedCallResult::Answered { reply })) => reply.body,
+            Ok(EndingSendOutcome::Replied(TypedCallResult::Refused {
                 reason:
                     reason @ (LinkCallRefusal::UnknownCall
                     | LinkCallRefusal::WrongTarget
@@ -348,32 +374,97 @@ where
                     | LinkCallRefusal::SessionProofNotAccepted
                     | LinkCallRefusal::CentralFault
                     | LinkCallRefusal::AuthorityLapsed { .. }),
-            }) => {
-                tracing::debug!(?reason, "approval ending was refused by the link");
-                return;
+            })) => {
+                self.transport.observe(attempt.missed_observation(
+                    request.request_id().clone(),
+                    fleet_contracts::ApprovalOfferKind::Ending,
+                    fleet_contracts::ApprovalOfferStage::Reply,
+                    crate::approval_round::refusal_miss_cause(reason),
+                    false,
+                ));
+                (selected.finish)(ApprovalAttemptEnd::Missed).await;
+                return false;
             }
             Err(failure @ (CallFailure::NeverReached | CallFailure::AnswerLost)) => {
-                tracing::debug!(?failure, "approval ending was not acknowledged");
-                return;
+                let stage = match failure {
+                    CallFailure::NeverReached => fleet_contracts::ApprovalOfferStage::Write,
+                    CallFailure::AnswerLost => fleet_contracts::ApprovalOfferStage::Reply,
+                };
+                self.transport.observe(attempt.missed_observation(
+                    request.request_id().clone(),
+                    fleet_contracts::ApprovalOfferKind::Ending,
+                    stage,
+                    crate::approval_round::call_failure_miss_cause(failure),
+                    true,
+                ));
+                (selected.finish)(ApprovalAttemptEnd::Missed).await;
+                return true;
             }
         };
         let delivery = self.clone();
-        let settled = Arc::new(Mutex::new(Vec::new()));
-        let settlements = settled.clone();
+        let request_id = request.request_id().clone();
+        let saved = Arc::new(Mutex::new(None));
+        let result = saved.clone();
         let apply_answer = (selected.apply_answer)(Box::new(move |current| {
             Box::pin(async move {
                 let committed = delivery
-                    .apply_correlated_answer(current, run, request, answer)
+                    .apply_correlated_answer(current, target, request, answer)
                     .await;
-                *settlements.lock().unwrap_or_else(PoisonError::into_inner) = committed;
+                *result.lock().unwrap_or_else(PoisonError::into_inner) = committed;
             })
         }));
         let _ = select(selected.ended, apply_answer).await;
-        let retired = std::mem::take(&mut *settled.lock().unwrap_or_else(PoisonError::into_inner));
-        self.reclaim_settled(retired).await;
+        let committed = saved.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let retry = committed.is_some() && matches!(answer, DeliverEndingReply::HolderNotReady {});
+        let committed_saved = committed.is_some();
+        let outcome = if let Some(retired) = committed {
+            self.reclaim_settled(retired).await;
+            match answer {
+                DeliverEndingReply::HolderNotReady {} | DeliverEndingReply::StopOwed {} => {
+                    ApprovalAttemptEnd::Missed
+                }
+                DeliverEndingReply::Received {}
+                | DeliverEndingReply::NotHeld {}
+                | DeliverEndingReply::EndingDiffers {} => ApprovalAttemptEnd::Done,
+            }
+        } else {
+            ApprovalAttemptEnd::Missed
+        };
+        if outcome == ApprovalAttemptEnd::Missed {
+            let (stage, cause) = if committed_saved {
+                let cause = match answer {
+                    DeliverEndingReply::HolderNotReady {} => {
+                        fleet_contracts::ApprovalOfferMissCause::HolderNotReady
+                    }
+                    DeliverEndingReply::StopOwed {} => {
+                        fleet_contracts::ApprovalOfferMissCause::StopOwed
+                    }
+                    DeliverEndingReply::Received {}
+                    | DeliverEndingReply::NotHeld {}
+                    | DeliverEndingReply::EndingDiffers {} => {
+                        fleet_contracts::ApprovalOfferMissCause::SaveUnconfirmed
+                    }
+                };
+                (fleet_contracts::ApprovalOfferStage::Reply, cause)
+            } else {
+                (
+                    fleet_contracts::ApprovalOfferStage::Save,
+                    fleet_contracts::ApprovalOfferMissCause::SaveUnconfirmed,
+                )
+            };
+            self.transport.observe(attempt.missed_observation(
+                request_id,
+                fleet_contracts::ApprovalOfferKind::Ending,
+                stage,
+                cause,
+                retry,
+            ));
+        }
+        (selected.finish)(outcome).await;
+        retry
     }
 
-    async fn reclaim_settled(&self, settled: Vec<SettledApprovalMacCall>) {
+    pub(crate) async fn reclaim_settled(&self, settled: Vec<SettledApprovalMacCall>) {
         for item in settled {
             let (address, key) = match item {
                 SettledApprovalMacCall::Ending { holder, request_id } => {
@@ -412,44 +503,93 @@ where
     async fn apply_correlated_answer(
         &self,
         machine: ValidatedMachineConnection,
-        run: RouterRunId,
+        target: ApprovalHolderTarget,
         request: Box<DeliverEndingRequest>,
-        answer: approval_request_protocol::DeliverEndingReply,
-    ) -> Vec<SettledApprovalMacCall> {
-        let apply = self.application.apply_holder(
-            machine,
-            run,
-            HolderCommand::DeliveryAnswer {
-                request,
-                reply: answer,
-            },
-        );
-        match apply.await {
-            Ok(HolderApplied::Answer {
-                reply: HolderReply::DeliveryAnswer,
-                offers,
-                ..
-            }) => {
-                #[cfg(feature = "test-support")]
-                self.transport.fixture_delivery_answer_applied().await;
-                return offers.settled_mac_calls;
-            }
-            Err(failure) => {
-                tracing::warn!(?failure, "could not apply the approval ending answer");
-            }
-            Ok(HolderApplied::AuthorityLapsed(cause)) => {
-                tracing::debug!(?cause, "approval ending answer lost link authority");
-            }
-            Ok(HolderApplied::Answer {
-                reply:
-                    HolderReply::Register(_)
-                    | HolderReply::Raise(_)
-                    | HolderReply::Stop(_)
-                    | HolderReply::Recover(_),
-                ..
-            }) => tracing::error!("approval ending application returned the wrong reply"),
+        answer: DeliverEndingReply,
+    ) -> Option<Vec<SettledApprovalMacCall>> {
+        if matches!(answer, DeliverEndingReply::EndingDiffers {}) {
+            let ending = match request.clone().into_ending() {
+                Ending::Decided { .. } => fleet_contracts::ApprovalEndingKind::Decided,
+                Ending::Cancelled { .. } => fleet_contracts::ApprovalEndingKind::Cancelled,
+                Ending::TimedOut {} => fleet_contracts::ApprovalEndingKind::TimedOut,
+            };
+            self.transport
+                .observe(fleet_contracts::CentralObservation::ApprovalDeliveryFault {
+                    request_id: request.request_id().clone(),
+                    fault: fleet_contracts::ApprovalDeliveryFaultKind::ConflictingEnding { ending },
+                });
         }
-        Vec::new()
+        // The caller retains the admission turn and the socket claim through reconciliation.
+        for save in 1..=2_u8 {
+            let applied = self
+                .application
+                .apply_holder(
+                    machine.clone(),
+                    target.router_run.clone(),
+                    HolderCommand::DeliveryAnswer {
+                        request: request.clone(),
+                        reply: answer,
+                    },
+                )
+                .await;
+            match applied {
+                Ok(HolderApplied::Answer {
+                    reply: HolderReply::DeliveryAnswer,
+                    offers,
+                    ..
+                }) => {
+                    #[cfg(feature = "test-support")]
+                    self.transport.fixture_delivery_answer_applied().await;
+                    return Some(offers.settled_mac_calls);
+                }
+                Ok(HolderApplied::AuthorityLapsed(cause)) => {
+                    tracing::debug!(?cause, "approval ending answer lost link authority");
+                    return None;
+                }
+                Ok(HolderApplied::Answer { .. }) => {
+                    tracing::error!("approval ending application returned the wrong reply");
+                    return None;
+                }
+                Err(failure) => {
+                    self.transport.observe(
+                        fleet_contracts::CentralObservation::ApprovalDeliveryFault {
+                            request_id: request.request_id().clone(),
+                            fault: fleet_contracts::ApprovalDeliveryFaultKind::SaveFailed {
+                                attempt: save,
+                                cause: crate::approval_round::answer_save_cause(failure),
+                            },
+                        },
+                    );
+                    match self.ending_is_owed(&target, request.request_id()).await {
+                        Ok(true) => continue,
+                        Ok(false) => {
+                            return Some(vec![SettledApprovalMacCall::Ending {
+                                holder: ApprovalHolderAdmission::for_connection(
+                                    &machine,
+                                    target.router_run,
+                                )
+                                .holder_scope()
+                                .clone(),
+                                request_id: request.request_id().clone(),
+                            }]);
+                        }
+                        Err(error) => {
+                            self.transport.observe(
+                                fleet_contracts::CentralObservation::ApprovalDeliveryFault {
+                                    request_id: request.request_id().clone(),
+                                    fault:
+                                        fleet_contracts::ApprovalDeliveryFaultKind::ReconcileFailed {
+                                            cause: error,
+                                        },
+                                },
+                            );
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 }
 

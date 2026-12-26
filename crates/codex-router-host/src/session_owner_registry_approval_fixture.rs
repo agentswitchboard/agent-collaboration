@@ -171,9 +171,12 @@ pub(super) struct RecordingLink {
 }
 
 #[derive(Clone)]
-pub(super) struct SharedLink(pub(super) Arc<RecordingLink>);
+pub(super) struct SharedLink(pub(super) Arc<RecordingLink>, Arc<dyn RuntimeClock>);
 
 impl ApprovalLinkPort for SharedLink {
+    fn retry_now(&self) -> router_clock::ClockInstant {
+        self.1.monotonic_now()
+    }
     type Enrollment = u64;
     type Connection = u64;
 
@@ -417,7 +420,7 @@ pub(super) fn build_custody_and_bindings(
         authority.clone(),
         custody_values,
         SharedHarness(Arc::clone(&harness)),
-        SharedLink(Arc::clone(&link)),
+        SharedLink(Arc::clone(&link), clock.clone()),
         FixedSessionRecord(central_session),
         FixedIdMint(request_id),
         Arc::clone(&wait_log)

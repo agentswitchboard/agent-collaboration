@@ -263,8 +263,14 @@ where
         let commands = {
             let mut state = self.lock();
             let ctx = self.step_context();
-            let mut commands =
-                attempt_settled_locked(&mut state, waiting_request, call, disposition, true, &ctx);
+            let mut commands = attempt_settled_locked(
+                &mut state,
+                waiting_request,
+                call,
+                disposition,
+                self.link.retry_now(),
+                &ctx,
+            );
             // If an in-flight call settled and freed a link slot, retry any other due calls.
             publish_all_due_locked(&mut state, &mut commands);
             commands
@@ -288,6 +294,11 @@ where
         let commands = {
             let mut state = self.lock();
             let mut commands = Vec::new();
+            let now = self.link.retry_now();
+            for entry in state.waits.values_mut() {
+                entry.raise_retry.advance(now);
+                entry.stop_retry.advance(now);
+            }
             publish_all_due_locked(&mut state, &mut commands);
             commands
         };
@@ -315,6 +326,7 @@ where
         self.run_due_log_work();
         self.dispatch_wire_calls(&mut pending);
         self.run_due_log_work();
+        self.link.retry_schedule_changed();
     }
 
     fn dispatch_wire_calls(
@@ -348,8 +360,6 @@ where
                                 PublishDispatchOutcome::Dispatched => (false, Vec::new()),
                                 PublishDispatchOutcome::CapacityFull => (true, Vec::new()),
                                 PublishDispatchOutcome::Immediate { call, disposition } => {
-                                    let allow_republish =
-                                        !matches!(disposition, LinkAttemptDisposition::NotReached);
                                     let ctx = self.step_context();
                                     (
                                         false,
@@ -358,7 +368,7 @@ where
                                             &waiting_request,
                                             call,
                                             disposition,
-                                            allow_republish,
+                                            self.link.retry_now(),
                                             &ctx,
                                         ),
                                     )
@@ -501,6 +511,36 @@ where
         event: RunGateEvent<L::Enrollment, L::Connection>,
     ) -> bool {
         self.on_run_gate_event(event)
+    }
+
+    fn next_retry_deadline(&self) -> Option<router_clock::ClockInstant> {
+        let state = self.lock();
+        state.run.as_ref()?.gate.ready_link()?;
+        state
+            .waits
+            .values()
+            .flat_map(|entry| [entry.raise_retry.deadline(), entry.stop_retry.deadline()])
+            .flatten()
+            .min()
+    }
+
+    fn accepted_renewal(&self, connection: &L::Connection) {
+        {
+            let mut state = self.lock();
+            if state
+                .run
+                .as_ref()
+                .and_then(|run| run.gate.ready_link())
+                .is_none_or(|link| &link.connection != connection)
+            {
+                return;
+            }
+            for entry in state.waits.values_mut() {
+                entry.raise_retry.note_event();
+                entry.stop_retry.note_event();
+            }
+        }
+        self.pump_due_calls();
     }
 
     fn pump_due_calls_callback(&self) {

@@ -290,7 +290,7 @@ reqwest = { version = "0.12.24", default-features = false, features = ["blocking
 # (pq-cryptography/DEL-03). The provider is installed by switchboard-outbound-tls.
 rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustix = { version = "1.1.6", features = ["fs", "process", "stdio"] }
-rusqlite = { version = "0.37.0", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.39.0", default-features = false, features = ["bundled"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 serde_json_canonicalizer = "0.3.2"

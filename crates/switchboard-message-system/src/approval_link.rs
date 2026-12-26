@@ -108,6 +108,7 @@ struct ApprovalLinkState {
 pub struct ApprovalLinkBridge {
     clock: Arc<dyn RuntimeClock>,
     state: Arc<Mutex<ApprovalLinkState>>,
+    retry_changed: Arc<tokio::sync::Notify>,
 }
 
 impl ApprovalLinkBridge {
@@ -116,6 +117,7 @@ impl ApprovalLinkBridge {
         Self {
             clock,
             state: Arc::new(Mutex::new(ApprovalLinkState::default())),
+            retry_changed: Arc::default(),
         }
     }
 
@@ -255,6 +257,18 @@ impl ApprovalLinkBridge {
         );
 
         loop {
+            let callbacks = Self::upgrade_callbacks(&self.lock());
+            let due = callbacks
+                .as_ref()
+                .and_then(|callbacks| callbacks.next_retry_deadline());
+            drop(callbacks);
+            let retry = async {
+                if let Some(deadline) = due {
+                    self.clock.sleep_until(deadline).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
             tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stopped| *stopped) => {
@@ -267,6 +281,16 @@ impl ApprovalLinkBridge {
                         return;
                     }
                     let snapshot = registered_rx.borrow_and_update().clone();
+                    if let (Some((id, _, physical)), Some(registered)) = (&active, &snapshot)
+                        && &registered.admitted().connection == physical
+                        && central_calls.registered_work_link().is_ok_and(|link| link.connection() == physical)
+                    {
+                        let callbacks = Self::upgrade_callbacks(&self.lock());
+                        if let Some(callbacks) = callbacks {
+                            callbacks.accepted_renewal(id);
+                        }
+                        continue;
+                    }
                     self.sync_registered(
                         snapshot,
                         &central_calls,
@@ -275,6 +299,8 @@ impl ApprovalLinkBridge {
                         &mut last_enrollment,
                     );
                 }
+                () = self.retry_changed.notified() => {}
+                () = retry, if active.is_some() => self.notify_capacity_available(),
                 freed = capacity_freed_rx.changed(), if active.is_some() => {
                     if freed.is_ok() {
                         self.notify_capacity_available();
@@ -470,135 +496,8 @@ impl ApprovalLinkBridge {
     }
 }
 
-impl ApprovalLinkPort for ApprovalLinkBridge {
-    type Enrollment = WorkLinkEnrollment;
-    type Connection = u64;
-
-    fn send_raise(
-        &self,
-        waiting_request: WaitingRequestId,
-        authority: RunAuthority<Self::Enrollment>,
-        call: CallKey<Self::Connection>,
-        request: Raise,
-    ) -> LinkDispatch {
-        let Some(LiveDispatchTarget {
-            work_link,
-            central_calls,
-            callbacks,
-        }) = self.lookup_live_and_callbacks(&authority, &call)
-        else {
-            return LinkDispatch::Immediate(LinkAttemptDisposition::NotReached);
-        };
-        let target = ApprovalServiceTarget {
-            organization_id: work_link.enrollment().organization_id.clone(),
-        };
-        #[cfg(feature = "test-support")]
-        {
-            let observer = self.lock().raise_observer.clone();
-            if let Some(observer) = observer {
-                observer(&request);
-            }
-        }
-        let work_call = RaiseApprovalRpc::work_request(target, request);
-        let deadline = self.clock.monotonic_now().after(APPROVAL_CALL_BUDGET);
-        match central_calls.submit_on(&work_link, work_call, deadline) {
-            CentralCallSubmission::Accepted(accepted) => {
-                tokio::spawn(async move {
-                    let disposition = match accepted.resolve().await {
-                        CallSettlement::Answered(reply) => {
-                            match RaiseApprovalRpc::take_work_reply(*reply) {
-                                Some(typed) => {
-                                    LinkAttemptDisposition::Answered(LinkCallAnswer::Raise(typed))
-                                }
-                                None => LinkAttemptDisposition::AnswerLost,
-                            }
-                        }
-                        CallSettlement::NotReached(_) => LinkAttemptDisposition::NotReached,
-                        CallSettlement::AnswerLost(_) | CallSettlement::RefusedByCentral(_) => {
-                            LinkAttemptDisposition::AnswerLost
-                        }
-                    };
-                    if let Some(callbacks) = callbacks.upgrade() {
-                        callbacks.on_attempt_settled_callback(&waiting_request, call, disposition);
-                    }
-                });
-                LinkDispatch::InFlight
-            }
-            CentralCallSubmission::NotReached(CallNotReached::LaneFull) => {
-                LinkDispatch::CapacityFull
-            }
-            CentralCallSubmission::RefusedByLink(_) | CentralCallSubmission::NotReached(_) => {
-                LinkDispatch::Immediate(LinkAttemptDisposition::NotReached)
-            }
-        }
-    }
-
-    fn send_stop(
-        &self,
-        waiting_request: WaitingRequestId,
-        authority: RunAuthority<Self::Enrollment>,
-        call: CallKey<Self::Connection>,
-        request: StopRequest,
-    ) -> LinkDispatch {
-        let Some(LiveDispatchTarget {
-            work_link,
-            central_calls,
-            callbacks,
-        }) = self.lookup_live_and_callbacks(&authority, &call)
-        else {
-            return LinkDispatch::Immediate(LinkAttemptDisposition::NotReached);
-        };
-        let target = ApprovalServiceTarget {
-            organization_id: work_link.enrollment().organization_id.clone(),
-        };
-        let work_call = StopApprovalRpc::work_request(target, request);
-        let deadline = self.clock.monotonic_now().after(APPROVAL_CALL_BUDGET);
-        match central_calls.submit_on(&work_link, work_call, deadline) {
-            CentralCallSubmission::Accepted(accepted) => {
-                tokio::spawn(async move {
-                    let disposition = match accepted.resolve().await {
-                        CallSettlement::Answered(reply) => {
-                            match StopApprovalRpc::take_work_reply(*reply) {
-                                Some(typed) => {
-                                    LinkAttemptDisposition::Answered(LinkCallAnswer::Stop(typed))
-                                }
-                                None => LinkAttemptDisposition::AnswerLost,
-                            }
-                        }
-                        CallSettlement::NotReached(_) => LinkAttemptDisposition::NotReached,
-                        CallSettlement::AnswerLost(_) | CallSettlement::RefusedByCentral(_) => {
-                            LinkAttemptDisposition::AnswerLost
-                        }
-                    };
-                    if let Some(callbacks) = callbacks.upgrade() {
-                        callbacks.on_attempt_settled_callback(&waiting_request, call, disposition);
-                    }
-                });
-                LinkDispatch::InFlight
-            }
-            CentralCallSubmission::NotReached(CallNotReached::LaneFull) => {
-                LinkDispatch::CapacityFull
-            }
-            CentralCallSubmission::RefusedByLink(_) | CentralCallSubmission::NotReached(_) => {
-                LinkDispatch::Immediate(LinkAttemptDisposition::NotReached)
-            }
-        }
-    }
-
-    fn retire_connection(&self, link: LinkAttempt<Self::Connection>) {
-        let target = {
-            let state = self.lock();
-            state
-                .current
-                .as_ref()
-                .filter(|live| live.conn_id == link.connection)
-                .map(|live| (live.central_calls.clone(), live.work_link.clone()))
-        };
-        if let Some((central_calls, work_link)) = target {
-            central_calls.request_retirement(&work_link);
-        }
-    }
-}
+#[path = "approval_link_submission.rs"]
+mod submission;
 
 #[cfg(test)]
 #[path = "approval_link_test.rs"]

@@ -143,6 +143,7 @@ pub enum ReplyableStopCause {
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TerminalRaiseRefusal {
+    InvalidCall,
     AlreadyStopped,
     AlreadyEnded(StopReceiptEnding),
     SessionEnded,
