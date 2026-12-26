@@ -51,6 +51,21 @@ impl SessionLogWriter {
         Ok(self.reader()?.saved_head(session).await?)
     }
 
+    /// A first save may still be creating the log or binding its workspace.
+    /// If the saved view cannot confirm it, wait for the writer and return its answer once.
+    pub async fn head_after_first_save(
+        &self,
+        session: &SessionLogKey,
+        saved_matches: impl FnOnce(&SessionLogHead) -> bool,
+    ) -> Result<Option<SessionLogHead>, SessionLogReadError> {
+        if let Some(head) = self.saved_head(session).await?
+            && saved_matches(&head)
+        {
+            return Ok(Some(head));
+        }
+        self.head(session).await
+    }
+
     /// The release check does not wait for a save in progress and sees the workspace from before it.
     pub async fn release_check_head(
         &self,

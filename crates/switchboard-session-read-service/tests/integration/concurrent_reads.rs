@@ -1,19 +1,26 @@
 //! Client results and the authority at delivery while one forced group is in flight.
 use crate::support::{
-    Rig, body_of, finished, limit, newest_page, person, ticket_reader, workspace,
+    Rig, TestSession, body_of, finished, limit, newest_page, person, reply, ticket_reader,
+    workspace,
 };
 use crate::v22_pages_against_live_writer::{follow_from, saved_events_through};
 use std::sync::{Arc, Mutex, mpsc};
 use switchboard_session_calls::{
-    FollowStart, PageRequest, PageSelector, ReadContractVersion, SearchRequest, SearchResponse,
-    SearchSelector, SessionCallResponse, SessionReadEnding,
+    FollowFrame, FollowStart, PageRequest, PageSelector, ReadContractVersion, SearchRequest,
+    SearchResponse, SearchSelector, SessionCallResponse, SessionReadEnding,
 };
-use switchboard_session_log::{SessionLogFaultPoint, SessionRegistrationBinding};
-use switchboard_session_ports::{GuardedSessionReadPort, ReleaseGuard, SessionReadPort};
+use switchboard_session_log::{
+    SessionLogFaultPoint, SessionLogKey, SessionLogSessionInput, SessionRegistrationBinding,
+};
+use switchboard_session_ports::{
+    FollowFrames, GuardedSessionReadPort, ReleaseGuard, SessionReadPort,
+};
+use switchboard_session_read_service::SessionDirectoryEntry;
+use workspace_ids::{AttachmentGeneration, SessionReadAddress};
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn page_search_follow_and_gap_repair_see_the_prior_workspace_until_the_save_is_forced() {
-    type Pause = (tokio::sync::oneshot::Sender<()>, mpsc::Receiver<()>);
+type Pause = (tokio::sync::oneshot::Sender<()>, mpsc::Receiver<()>);
+
+async fn rig_with_commit_gate() -> (Rig, Arc<Mutex<Option<Pause>>>) {
     let gate: Arc<Mutex<Option<Pause>>> = Arc::default();
     let probe = gate.clone();
     let rig = Rig::configured(Default::default(), move |store| {
@@ -27,6 +34,140 @@ async fn page_search_follow_and_gap_repair_see_the_prior_workspace_until_the_sav
         }))
     })
     .await;
+    (rig, gate)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn page_and_follow_wait_for_a_registered_sessions_first_save() {
+    read_during_registration(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn page_and_follow_wait_for_the_first_workspace_binding() {
+    read_during_registration(true).await;
+}
+
+async fn read_during_registration(log_exists: bool) {
+    let (rig, gate) = rig_with_commit_gate().await;
+    let workspace = workspace(1);
+    let reader = ticket_reader(person(2), &[&workspace]);
+    let session = TestSession {
+        key: SessionLogKey::new("service/endpoint/first-save"),
+        address: SessionReadAddress {
+            machine_id: rig.machine_id(),
+            session_id: "first-save".parse().expect("session"),
+            attachment_generation: AttachmentGeneration::INITIAL,
+        },
+    };
+    let input = SessionLogSessionInput {
+        session_key: session.key.clone(),
+        agent_kind: None,
+        agent_session_id: None,
+    };
+    if log_exists {
+        rig.writer
+            .ensure_session(&input)
+            .await
+            .expect("unbound log");
+    }
+    rig.directory.put(
+        session.address.session_id.clone(),
+        SessionDirectoryEntry {
+            workspace_id: Some(workspace.clone()),
+            log_key: session.key.clone(),
+            attachment_generation: AttachmentGeneration::INITIAL,
+            running: true,
+        },
+    );
+    let (entered, held) = tokio::sync::oneshot::channel();
+    let (resume, allowed) = mpsc::channel();
+    *gate.lock().expect("probe") = Some((entered, allowed));
+    let saved = rig
+        .writer
+        .submit_events_with_registration(
+            session.key.clone(),
+            (!log_exists).then_some(input),
+            Some(SessionRegistrationBinding {
+                central_session_id: rig
+                    .writer
+                    .mint_event_id()
+                    .as_str()
+                    .parse()
+                    .expect("central"),
+                workspace_id: Some(workspace),
+            }),
+            vec![rig.writer.new_event(finished("first", 1, "committed"))],
+        )
+        .expect("submit");
+    held.await.expect("before commit");
+
+    let connection = rig.connect();
+    let page = newest_page(&connection, &reader, &session, 3);
+    let follow = async {
+        let mut stream = follow_from(
+            &connection,
+            &reader,
+            &session,
+            FollowStart::BaselineAsOf { as_of: None },
+            1 << 20,
+        )
+        .await;
+        stream.next_frame().await.expect("first frame")
+    };
+    tokio::pin!(page, follow);
+    // Keep both calls in flight while independent reads complete against the old state.
+    let observe = async {
+        for _ in 0..8 {
+            let old = rig
+                .writer
+                .saved_head(&session.key)
+                .await
+                .expect("committed view");
+            assert_eq!(old.is_some(), log_exists);
+            assert!(old.is_none_or(|head| head.workspace_id.is_none()));
+        }
+    };
+    tokio::pin!(observe);
+    let mut early_page = None;
+    let mut early_frame = None;
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut page, if early_page.is_none() => early_page = Some(result),
+            frame = &mut follow, if early_frame.is_none() => early_frame = Some(frame),
+            () = &mut observe => break,
+        }
+    }
+    resume.send(()).expect("resume");
+    assert!(
+        early_page.is_none() && early_frame.is_none(),
+        "answered before commit: page={early_page:?}, follow={early_frame:?}"
+    );
+    let receipt = saved.await.expect("receipt").expect("saved");
+    assert_eq!(receipt.durable_end(), Some(1));
+    // Either call may be first in the writer's queue. Keep polling both.
+    let (page, frame) = tokio::join!(page, follow);
+    let page = body_of(page);
+    assert_eq!(page.history_id.as_str(), receipt.history_id.as_str());
+    assert_eq!(page.as_of.get(), 1);
+    assert_eq!(page.items, [reply("first", 1, "committed")]);
+    let FollowFrame::Baseline {
+        history_id,
+        as_of,
+        items,
+        ..
+    } = frame
+    else {
+        panic!("expected baseline, got {frame:?}")
+    };
+    assert_eq!(history_id, page.history_id);
+    assert_eq!(as_of, page.as_of);
+    assert_eq!(items, page.items);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn page_search_follow_and_gap_repair_see_the_prior_workspace_until_the_save_is_forced() {
+    let (rig, gate) = rig_with_commit_gate().await;
     let old = workspace(1);
     let session = rig.add_session("changing", Some(&old), true).await;
     let reader = ticket_reader(person(2), &[&old]);
