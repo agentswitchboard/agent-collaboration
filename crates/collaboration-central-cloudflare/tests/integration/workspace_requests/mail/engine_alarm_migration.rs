@@ -87,13 +87,13 @@ async fn fresh_production_catalog_contains_machine_allowances_and_an_empty_due_t
         .unwrap();
     let ledger = catalog["ledger"]["rows"].as_array().unwrap();
     let migrations = fleet_storage_schema::workspace_migrations::central_migrator();
-    assert_eq!(ledger.len(), 41);
+    assert_eq!(ledger.len(), 42);
     let full_history = serde_json::from_value(catalog["production_history"].clone()).unwrap();
     collaboration_central_conformance::workspace_schema_fixture::check_applied_migrations(
         &full_history,
         migrations
             .iter()
-            .filter(|migration| migration.version <= 41)
+            .filter(|migration| migration.version <= 42)
             .map(|migration| {
                 (
                     migration.version,
@@ -134,7 +134,7 @@ async fn open_notice_upgrade_preserves_the_window_and_its_retry() {
 
     let after = snapshot("upgradeOpenNoticeIndexes").await;
     let upgraded = after["ledger"]["rows"].as_array().unwrap();
-    assert_eq!(upgraded.len(), 41);
+    assert_eq!(upgraded.len(), 42);
     assert_eq!(&upgraded[..38], history);
     assert_eq!(after["open_notices"], before["open_notices"]);
     assert_eq!(after["alarm"], before["alarm"]);
