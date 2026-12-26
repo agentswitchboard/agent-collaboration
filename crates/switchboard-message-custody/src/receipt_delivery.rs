@@ -237,7 +237,10 @@ impl ReceiptDelivery {
                     handoff_answers.push((receipt.clone(), result));
                 }
                 ReceiptKind::Refused {
-                    reason: MessageRefusal::UnknownSession | MessageRefusal::AmbiguousSession,
+                    reason:
+                        MessageRefusal::UnknownSession
+                        | MessageRefusal::AmbiguousSession
+                        | MessageRefusal::SessionClosed,
                 } => {
                     if pending == Some(receipt_gen) {
                         store
@@ -432,7 +435,7 @@ fn owed_handoff_receipt(handoff: DirectHandoff) -> Option<ReceiptKind> {
         DirectHandoff::Waiting
         | DirectHandoff::Writing { .. }
         | DirectHandoff::NotKnown
-        | DirectHandoff::NotSeen
+        | DirectHandoff::NotSeen { .. }
         | DirectHandoff::Seen { .. }
         | DirectHandoff::NoticeRefused { .. } => None,
     }
@@ -449,6 +452,7 @@ fn receipt_for_decision(stored: InboxReceipt) -> Result<Receipt, ReceiptDelivery
         }
         InboxDecision::Refused { reason } => {
             let reason = match reason {
+                InboxRefusalReason::SessionClosed => MessageRefusal::SessionClosed,
                 InboxRefusalReason::UnknownSession => MessageRefusal::UnknownSession,
                 InboxRefusalReason::AmbiguousSession => MessageRefusal::AmbiguousSession,
             };

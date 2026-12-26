@@ -160,24 +160,30 @@ where
                         let live_recipient = if let WakeOperation::Send { target, .. } = &operation
                         {
                             use workspace_model::s4a_wake_wire::{WakeErrorCode, WakeNextAction};
-                            let refusal =
-                                match recipient_standing(self.repository.tx, target).await? {
-                                    SessionRecipientStanding::Missing => Err(Refusal::invalid(
-                                        WakeErrorCode::RecipientSessionMissing,
-                                        WakeFieldName::Target,
-                                        WakeNextAction::FixRequest,
-                                    )),
-                                    SessionRecipientStanding::Ended => Err(Refusal::invalid(
-                                        WakeErrorCode::RecipientSessionEnded,
-                                        WakeFieldName::Target,
-                                        WakeNextAction::FixRequest,
-                                    )),
-                                    SessionRecipientStanding::WorkspaceNotAllowed
-                                    | SessionRecipientStanding::Detached { .. } => {
-                                        Err(Refusal::not_authorized(WakeFieldName::Target))
-                                    }
-                                    SessionRecipientStanding::Live { session_id } => Ok(session_id),
-                                };
+                            let refusal = match recipient_standing(self.repository.tx, target)
+                                .await?
+                            {
+                                SessionRecipientStanding::Missing => Err(Refusal::invalid(
+                                    WakeErrorCode::RecipientSessionMissing,
+                                    WakeFieldName::Target,
+                                    WakeNextAction::FixRequest,
+                                )),
+                                SessionRecipientStanding::Closed { .. } => Err(Refusal::invalid(
+                                    WakeErrorCode::RecipientSessionClosed,
+                                    WakeFieldName::Target,
+                                    WakeNextAction::FixRequest,
+                                )),
+                                SessionRecipientStanding::Ended => Err(Refusal::invalid(
+                                    WakeErrorCode::RecipientSessionEnded,
+                                    WakeFieldName::Target,
+                                    WakeNextAction::FixRequest,
+                                )),
+                                SessionRecipientStanding::WorkspaceNotAllowed
+                                | SessionRecipientStanding::Detached { .. } => {
+                                    Err(Refusal::not_authorized(WakeFieldName::Target))
+                                }
+                                SessionRecipientStanding::Live { session_id } => Ok(session_id),
+                            };
                             match refusal {
                                 Ok(session_id) => Some(session_id),
                                 Err(refusal) => {

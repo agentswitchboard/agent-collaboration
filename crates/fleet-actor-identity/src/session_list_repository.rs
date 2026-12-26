@@ -250,4 +250,52 @@ where
         }
         Ok((endings, skipped))
     }
+
+    pub(crate) async fn closed_sessions(
+        &mut self,
+        machine: &MachineId,
+        request: &fleet_identity_protocol::ClosedMachineSessions,
+    ) -> Result<Vec<fleet_identity_protocol::ClosedMachineSession>, StoreFailure> {
+        let limit = i64::from(request.limit.get()) + 1;
+        let rows = match (&request.after_closed_at, &request.after_session_id) {
+            (None, None) => {
+                read_many!(
+                    StoredSessionRow,
+                    "src/queries/list_closed_machine_sessions_first.sql",
+                    machine.as_str().to_owned(),
+                    limit
+                )
+                .fetch_all(self.tx.executor())
+                .await
+            }
+            (Some(at), Some(id)) => {
+                read_many!(
+                    StoredSessionRow,
+                    "src/queries/list_closed_machine_sessions_after.sql",
+                    machine.as_str().to_owned(),
+                    at.as_str().to_owned(),
+                    id.as_str().to_owned(),
+                    limit
+                )
+                .fetch_all(self.tx.executor())
+                .await
+            }
+            _ => return Err(corrupt("closed session cursor")),
+        }
+        .map_err(store_error)?;
+        // A missing row in a partial answer could incorrectly reopen a closed session.
+        rows.into_iter()
+            .map(|row| {
+                let SessionState::Closed { session, closed_at } = row.decode()? else {
+                    return Err(corrupt("closed session"));
+                };
+                Ok(fleet_identity_protocol::ClosedMachineSession {
+                    central_session_id: session.launch.session_id,
+                    agent_session_id: session.attachment.agent_session_id,
+                    closed_at: crate::session_machine::wire_time(closed_at)
+                        .map_err(|_| corrupt("closed_at"))?,
+                })
+            })
+            .collect()
+    }
 }

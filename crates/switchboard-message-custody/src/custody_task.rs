@@ -507,6 +507,15 @@ async fn handle_tool(
         CustodyCommand::Waiting { session, reply } => {
             let _ = reply.send(custody.waiting_for_session(&session).await);
         }
+        CustodyCommand::StopWaitingNotices { target, reply } => {
+            let result = custody
+                .inbox
+                .lock()
+                .await
+                .stop_waiting_notices_for_closed_session(&target)
+                .await;
+            let _ = reply.send(result.map_err(CustodyLinkError::from));
+        }
         CustodyCommand::ReadInbox {
             session,
             read,

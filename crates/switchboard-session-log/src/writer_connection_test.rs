@@ -21,6 +21,7 @@ async fn session_log_writer_uses_sqlite_with_the_wal_reset_fix() {
         .try_into()
         .expect("three SQLite version components");
     eprintln!("session log writer SQLite {version}");
+    // SQLite withdrew 3.52.0. It is older than 3.51.3 and may still have the fault.
     assert!(
         components >= [3, 51, 3],
         "SQLite {version} predates the WAL-reset fix"

@@ -111,11 +111,10 @@ fn every_state_event_pair_reaches_exactly_the_declared_edges() {
     assert_eq!(checked, Ok(()));
 }
 
-/// Oracle: M3 and M4. A close ends NotLoaded and the next load starts a
-/// newer generation; the closed run's late load result and publication are
-/// Stale.
+/// After release, a separately admitted load starts a newer generation.
+/// Requests for the old generation remain stale.
 #[test]
-fn a_closed_session_loads_again_and_ignores_its_old_run() {
+fn a_released_run_is_not_loaded_and_its_late_events_are_stale() {
     // Arrange
     let live = SessionLifecycle::Live {
         generation: generation(3),
@@ -148,7 +147,7 @@ fn a_closed_session_loads_again_and_ignores_its_old_run() {
             attempt: load(6),
         },
     )
-    .expect("a closed session loads again");
+    .expect("a new load after release");
     let stale_load = SessionLifecycleMachine::transition(
         &reloading,
         SessionLifecycleEvent::Loaded { attempt: load(1) },
@@ -224,15 +223,82 @@ fn current_generation(state: &SessionLifecycle) -> SessionGeneration {
 /// declared; a refused event leaves the state unchanged; generations never go
 /// back; an actor is registered and activation published only for the run
 /// that just became Live; a hub publication is only for the current run;
-/// Closed is published once per close and leaves NotLoaded.
-#[hegel::test]
-fn any_event_order_keeps_the_lifecycle_rules(case: hegel::TestCase) {
+/// A close completion retires the run. An actor exit only reports unload.
+#[test]
+fn any_event_order_keeps_the_lifecycle_rules() {
+    let mut reach = reach_test_support::ReachTracker::new(&[
+        "actor_exit_unloads",
+        "close_releases",
+        "stale_actor_exit",
+    ]);
+    hegel::Hegel::new(|case| lifecycle_history(&case, &mut reach))
+        .settings(hegel::Settings::new().test_cases(300))
+        .run();
+    eprintln!("Session lifecycle reach: {reach:?}");
+    reach.assert_all_reached();
+}
+
+fn lifecycle_history(case: &hegel::TestCase, reach: &mut reach_test_support::ReachTracker) {
     use hegel::generators as gs;
     let mut state = SessionLifecycle::NotLoaded {
         last: generation(0),
     };
+    // Include releases with matching payloads even when random events are
+    // predominantly stale. The arbitrary suffix also starts from a cold state.
+    let released = generation(case.draw(gs::integers::<u64>()));
+    let live = SessionLifecycle::Live {
+        generation: released,
+    };
+    let stale = SessionLifecycleEvent::ActorExited {
+        generation: generation(released.number().wrapping_add(1)),
+    };
+    assert_eq!(
+        SessionLifecycleMachine::transition(&live, stale),
+        Err(TransitionError::Stale)
+    );
+    reach.mark("stale_actor_exit");
+    if case.draw(gs::booleans()) {
+        let (next, effects) = SessionLifecycleMachine::transition(
+            &live,
+            SessionLifecycleEvent::ActorExited {
+                generation: released,
+            },
+        )
+        .unwrap();
+        assert_eq!(next, SessionLifecycle::NotLoaded { last: released });
+        assert_eq!(
+            effects,
+            [SessionLifecycleEffect::PublishUnloaded {
+                generation: released
+            }]
+        );
+        reach.mark("actor_exit_unloads");
+    } else {
+        let attempt = close(u128::from(case.draw(gs::integers::<u64>())));
+        let (closing, _) = SessionLifecycleMachine::transition(
+            &live,
+            SessionLifecycleEvent::CloseRequested {
+                attempt,
+                turn_running: false,
+            },
+        )
+        .unwrap();
+        let (next, effects) = SessionLifecycleMachine::transition(
+            &closing,
+            SessionLifecycleEvent::CloseDone { attempt },
+        )
+        .unwrap();
+        assert_eq!(next, SessionLifecycle::NotLoaded { last: released });
+        assert_eq!(
+            effects,
+            [SessionLifecycleEffect::PublishClosed {
+                generation: released
+            }]
+        );
+        reach.mark("close_releases");
+    }
     for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(60)) {
-        let event = drawn_event(&case);
+        let event = drawn_event(case);
         let before = state;
         let Ok((next, effects)) = SessionLifecycleMachine::transition(&state, event) else {
             continue;
@@ -258,9 +324,12 @@ fn any_event_order_keeps_the_lifecycle_rules(case: hegel::TestCase) {
             }));
         }
         if taken.event == "actor_exited" {
-            assert!(effects.contains(&SessionLifecycleEffect::PublishUnloaded {
-                generation: current_generation(&before)
-            }));
+            let generation = current_generation(&before);
+            assert_eq!(
+                effects,
+                [SessionLifecycleEffect::PublishUnloaded { generation }]
+            );
+            assert_eq!(next, SessionLifecycle::NotLoaded { last: generation });
         }
         for effect in &effects {
             match effect {

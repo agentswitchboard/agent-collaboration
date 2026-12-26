@@ -557,3 +557,28 @@ fn a_dispatch_before_the_mark_or_a_report_in_the_wrong_state_is_stale() {
     assert_eq!(early, Err(TransitionError::Stale));
     assert_eq!(accepted_while_due, Err(TransitionError::Stale));
 }
+
+#[test]
+fn closing_a_target_prevents_both_the_first_start_and_a_later_retry() {
+    let first = dispatched(MacConnection::SessionClosed);
+    let mark = "2026-12-02T10:05:00Z";
+    let retry = step(
+        &retrying(1, mark),
+        ScheduleRunEvent::RetryDue {
+            mark: at(mark),
+            mac: MacConnection::SessionClosed,
+        },
+        mark,
+    )
+    .unwrap();
+    for (run, effects) in [first, retry] {
+        assert!(matches!(
+            run.state,
+            ScheduleRunState::Missed {
+                reason: MissedReason::SessionClosed,
+                ..
+            }
+        ));
+        assert_eq!(effects, vec![ScheduleRunEffect::ClearSchedule]);
+    }
+}

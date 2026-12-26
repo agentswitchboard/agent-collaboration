@@ -1,11 +1,8 @@
 //! Follow (R38, R54, R37, R39, M20): every saved event after the reader's place, then each
 //! open part's whole text once, then live events and coalesced text, until the stream ends.
 //!
-//! The join is one atomic cut from the writer: saved events up to its head are read back from
-//! the log, and everything after it arrives on the live stream, so nothing is skipped or sent
-//! twice. Every frame, replayed or live, is released through the revocation gate under the
-//! authority the follow was admitted with; a revoked follow ends refused at once, even while
-//! idle.
+//! The join subscribes before reading the saved prefix. The gate checks the admitting
+//! authority at release for both replay and live frames. Revocation ends even an idle follow.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -17,7 +14,7 @@ use switchboard_session_calls::{
 };
 use switchboard_session_events::{
     LivePartKind, LiveTextAddition, OpenPartText, SessionLiveChange, SessionLiveCut,
-    SessionLogWriter,
+    SessionLiveEntry, SessionLogWriter,
 };
 use switchboard_session_log::{SessionLogEventPayload, SessionLogEventRecord, SessionLogHistoryId};
 use switchboard_session_payloads::{BoundedText, ItemId};
@@ -34,6 +31,11 @@ use crate::receipt_frames::published_record;
 use crate::revocation_gate::{ReleaseFence, RevocationGate};
 use crate::text_bounds::bounded_tail;
 
+#[path = "follow_filter.rs"]
+mod follow_filter;
+#[path = "follow_join.rs"]
+mod follow_join;
+pub(crate) use follow_join::FollowJoin;
 #[path = "follow_stream_guarded.rs"]
 mod guarded;
 #[path = "follow_replay.rs"]
@@ -55,7 +57,7 @@ pub(crate) struct AdmittedFollow {
     pub(crate) fence: ReleaseFence,
     pub(crate) address: SessionReadAddress,
     pub(crate) wire_history: HistoryId,
-    pub(crate) cut: SessionLiveCut,
+    pub(crate) join: FollowJoin,
     pub(crate) from: FollowFrom,
     pub(crate) max_bytes: usize,
     pub(crate) limits: ReadLimits,
@@ -124,7 +126,12 @@ impl ReadFollow {
             fence,
             address,
             wire_history,
-            cut,
+            join:
+                FollowJoin {
+                    cut,
+                    buffered,
+                    filter,
+                },
             from,
             max_bytes,
             limits,
@@ -141,6 +148,8 @@ impl ReadFollow {
         let stop = CancellationToken::new();
         let pump = LivePump {
             queue: Arc::clone(&live),
+            writer: Arc::clone(&writer),
+            filter,
             gate: Arc::clone(&gate),
             fence: fence.clone(),
             clock,
@@ -153,7 +162,7 @@ impl ReadFollow {
             last_saved: durable_head,
             receipt_detail,
         };
-        tokio::spawn(pump.run(changes, stop.clone()));
+        tokio::spawn(pump.run(buffered, changes, stop.clone()));
         let mut staged = VecDeque::new();
         let replay_after = match from {
             FollowFrom::After(after) => after,
@@ -403,6 +412,8 @@ async fn sleep_until_if(clock: Arc<dyn RuntimeClock>, deadline: Option<ClockInst
 
 /// Moves one session's live stream into one follower's queue, coalescing text.
 struct LivePump {
+    writer: Arc<SessionLogWriter>,
+    filter: follow_filter::FollowFilter,
     queue: Arc<FollowQueue>,
     gate: Arc<RevocationGate>,
     fence: ReleaseFence,
@@ -416,7 +427,8 @@ struct LivePump {
 impl LivePump {
     async fn run(
         mut self,
-        mut changes: tokio::sync::broadcast::Receiver<SessionLiveChange>,
+        mut buffered: VecDeque<SessionLiveEntry>,
+        mut changes: switchboard_session_events::SessionLiveChanges,
         stop: CancellationToken,
     ) {
         // Subscribed first, then checked: an advance after the follow was admitted and before
@@ -459,7 +471,21 @@ impl LivePump {
                     }
                 },
                 () = send_due => self.send_batch(),
-                change = changes.recv() => self.apply(change),
+                change = follow_join::next_change(&mut buffered, &mut changes) => {
+                    if let Ok(event) = &change {
+                        let eligible = tokio::select! {
+                            () = stop.cancelled() => return,
+                            result = self.filter.accepts(&self.writer, event) => result,
+                        };
+                        match eligible {
+                            Ok(true) => self.apply(change),
+                            Ok(false) => true,
+                            Err(ending) => self.end(ending),
+                        }
+                    } else {
+                        self.apply(change)
+                    }
+                },
             };
             if !keep_going {
                 return;

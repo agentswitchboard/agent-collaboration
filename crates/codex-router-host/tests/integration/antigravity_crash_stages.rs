@@ -82,6 +82,7 @@ async fn history(stage: u8, index: usize, target_recorded: bool) {
         let actor: collaboration_protocol::ProviderIdentity =
             serde_json::from_value(serde_json::json!({"humanId":"fixture-owner"})).unwrap();
         let mut record = ProviderSessionRecord {
+            desired_state: Default::default(),
             target: target.clone(),
             antigravity_account_id: None,
             working_directory: "/fixture/project".to_owned().try_into().unwrap(),

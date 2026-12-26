@@ -8,6 +8,11 @@ use futures_util::future::BoxFuture;
 use switchboard_session_store_contracts::ProviderSessionRecord;
 pub trait FullAccessGuardPort: Send + Sync {
     fn registration_required(&self) -> bool;
+    fn check_session_control_target<'a>(
+        &'a self,
+        operation: &'a OperationId,
+        target: &'a SessionRef,
+    ) -> BoxFuture<'a, Result<(), ConversationOperationFailure>>;
     fn use_elevation_approval<'a>(
         &'a self,
         target: &'a SessionRef,

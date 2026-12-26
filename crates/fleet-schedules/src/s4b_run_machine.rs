@@ -41,6 +41,7 @@ impl StateTag for ScheduleRunRecord {
 /// Whether the run's Mac holds a live link to Central when a try is due.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MacConnection {
+    SessionClosed,
     Connected,
     Offline,
 }
@@ -142,6 +143,7 @@ impl Machine for ScheduleRunMachine {
                 }
                 let too_late = match mac {
                     MacConnection::Offline => MissedReason::MacOffline,
+                    MacConnection::SessionClosed => MissedReason::SessionClosed,
                     MacConnection::Connected => MissedReason::RetryWindowExpired,
                 };
                 try_start(run, StartAttempt::AT_MARK, mac, now, too_late)?
@@ -165,7 +167,7 @@ impl Machine for ScheduleRunMachine {
                         MacConnection::Connected => {
                             ScheduleRunEffect::SendStartToMac(start(run, *attempt, true))
                         }
-                        MacConnection::Offline => {
+                        MacConnection::SessionClosed | MacConnection::Offline => {
                             let mut next = run.clone();
                             next.updated_at = now;
                             ScheduleRunEffect::ScheduleRecoveryAt(
@@ -373,6 +375,14 @@ fn try_start(
         ));
     }
     match mac {
+        MacConnection::SessionClosed => Ok((
+            ScheduleRunState::Missed {
+                missed_at: now,
+                reason: MissedReason::SessionClosed,
+            },
+            attempt,
+            ScheduleRunEffect::ClearSchedule,
+        )),
         MacConnection::Connected => Ok((
             ScheduleRunState::Starting { attempt },
             attempt,

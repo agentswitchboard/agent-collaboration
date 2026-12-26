@@ -77,7 +77,7 @@ impl ProviderSessionEventHub {
             .ok_or(SessionEventHubError::SessionNotFound)
     }
 
-    async fn prepare_history(&self, session: SessionRef) -> Arc<Mutex<SessionHistory>> {
+    pub(super) async fn prepare_history(&self, session: SessionRef) -> Arc<Mutex<SessionHistory>> {
         self.histories
             .lock()
             .await

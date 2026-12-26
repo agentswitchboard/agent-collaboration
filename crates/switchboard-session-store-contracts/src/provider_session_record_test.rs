@@ -31,6 +31,7 @@ fn session_record(
     }))?;
     let authority: ProviderIdentity = serde_json::from_value(json!({"humanId": "fixture-owner"}))?;
     Ok(ProviderSessionRecord {
+        desired_state: Default::default(),
         antigravity_account_id: None,
         target,
         working_directory: "/fixture/project".to_owned().try_into()?,
@@ -50,4 +51,20 @@ fn grok_is_local_but_unknown_endpoints_are_rejected() {
     let unknown = session_record("unknown-local", "local").unwrap();
     assert_eq!(grok.validate(), Ok(()));
     assert_eq!(unknown.validate_common(), Err(InvalidRecord));
+}
+
+#[test]
+fn closed_requires_a_nonnegative_timestamp() {
+    let mut record = session_record("claude-local", "session").unwrap();
+    for closed_at_ms in [-1, 0, 1, i64::MAX] {
+        record.desired_state = super::SessionDesiredState::Closed { closed_at_ms };
+        assert_eq!(
+            record.validate(),
+            if closed_at_ms < 0 {
+                Err(InvalidRecord)
+            } else {
+                Ok(())
+            }
+        );
+    }
 }

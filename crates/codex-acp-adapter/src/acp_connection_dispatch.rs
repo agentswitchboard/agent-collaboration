@@ -61,6 +61,10 @@ pub(crate) async fn route_codex_sessions(
 ) -> io::Result<()> {
     let mut schema = AcpSchemaCatalog::load().map_err(io::Error::other)?;
     let actor_retirement = inputs.retired.child_token();
+    // Every connection drops its own idle bindings. Busy prompts listen to their
+    // individual release token and request interruption on the native transport.
+    let presence = inputs.holder.session_presence().unwrap_or_default();
+    let mut releases = presence.releases();
     let mut sessions = AcpSessionRegistry::new(
         router.output.clone(),
         actor_retirement,
@@ -78,6 +82,11 @@ pub(crate) async fn route_codex_sessions(
             let frame=tokio::select! {
                 _=router.closed.cancelled()=>break Ok(()),
                 _=inputs.retired.cancelled()=>break Ok(()),
+                changed=releases.changed()=> {
+                    if changed.is_err(){break Ok(());}
+                    sessions.release_retired_bindings();
+                    continue;
+                },
                 completed=catalog_requests.join_next(),if !catalog_requests.is_empty()=>{
                     let Some(Ok((id, result)))=completed else {break Err(io::Error::other("ACP catalog task failed"));};
                     let response=match result {
@@ -212,6 +221,9 @@ pub(crate) async fn route_codex_sessions(
                         continue;
                     }
                     let cancellation_barrier=requested_session.as_ref().and_then(|session| sessions.cancellation_barrier(session));
+                    let loading = requested_session.as_ref()
+                        .and_then(|session|collaboration_protocol::SessionId::try_from(session.clone()).ok())
+                        .map(|id|presence.reserve_load(id,inputs.retired.clone()));
                     let setup=SetupTaskInputs {
                         cancellation_barrier,
                         known_session,
@@ -223,7 +235,7 @@ pub(crate) async fn route_codex_sessions(
                         operation_id,
                         recorder: Arc::clone(&inputs.recorder),
                         scratch_scopes: Arc::clone(&inputs.scratch_scopes),
-                        generation_retirement: inputs.retired.clone(),
+                        generation_retirement: loading.as_ref().map_or_else(||inputs.retired.clone(), |lease|lease.claim.as_ref().clone()),
                         session_presence: inputs.holder.session_presence(),
                     };
                     if create_new {
@@ -247,6 +259,7 @@ pub(crate) async fn route_codex_sessions(
                     } else {
                         setup_requests.spawn(async move {
                             let outcome = run_session_setup(setup).await;
+                            drop(loading);
                             drop(frame);
                             (id, requested_session, SetupCompletion::Ordinary(outcome))
                         });

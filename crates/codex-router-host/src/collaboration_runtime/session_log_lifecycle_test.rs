@@ -479,7 +479,8 @@ async fn stopping_during_a_draft_commit_keeps_the_writer_alive_until_the_row_lan
     let (entered, mut pending) = tokio::sync::mpsc::unbounded_channel();
     let (committed, mut observed) = tokio::sync::mpsc::unbounded_channel();
     let draft_commit = Mutex::new(None);
-    let store = SessionLogStore::open(&root.path().join("log.sqlite"))
+    let path = root.path().join("log.sqlite");
+    let store = SessionLogStore::open(&path)
         .await
         .expect("writer")
         .with_probe(Box::new(move |point| match point {
@@ -511,8 +512,7 @@ async fn stopping_during_a_draft_commit_keeps_the_writer_alive_until_the_row_lan
     clock.advance(DRAFT_SAVE_TICK).expect("start save");
     let release = pending.recv().await.expect("draft transaction held");
 
-    let draft_stop = lifecycle.draft_stop.clone();
-    let writer_stop = lifecycle.writer_stop.clone();
+    let (draft_stop, writer_stop) = (lifecycle.draft_stop.clone(), lifecycle.writer_stop.clone());
     let stopping =
         tokio::spawn(async move { lifecycle.drain_then_stop(&CancellationToken::new()).await });
     draft_stop.cancelled().await;
@@ -523,13 +523,12 @@ async fn stopping_during_a_draft_commit_keeps_the_writer_alive_until_the_row_lan
     stopping.await.expect("joined").expect("drained");
     assert!(!stopped_at_commit);
     assert!(writer_stop.is_cancelled());
-    let rows = writer
-        .draft_texts(&key, &id)
-        .await
-        .expect("read committed draft");
+    let mut reopened = SessionLogStore::open(&path).await.expect("reopen");
+    let draft = reopened.draft_texts(&key, id.as_str()).await;
+    let rows = draft.expect("read committed draft");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows.first().expect("draft").text, "in progress");
-    writer.close_when_last().await.expect("close");
+    reopened.close().await.expect("close");
 }
 
 #[tokio::test]
@@ -609,6 +608,7 @@ async fn the_host_observes_either_log_task_stopping_while_the_other_is_live() {
             .drain_then_stop(&CancellationToken::new())
             .await
             .expect("drain the survivor");
+        drop(log.lifecycle);
         assert_eq!(Arc::strong_count(&log.writer), 1);
     }
 }

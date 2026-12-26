@@ -32,7 +32,7 @@ impl ApprovalChainSession {
                 let (scope, parent) = recorded_chain_member(session);
                 Ok(Self::Live { scope, parent })
             }
-            SessionState::Ended { session, .. } => {
+            SessionState::Closed { session, .. } | SessionState::Ended { session, .. } => {
                 let (scope, parent) = recorded_chain_member(session);
                 Ok(Self::Ended { scope, parent })
             }

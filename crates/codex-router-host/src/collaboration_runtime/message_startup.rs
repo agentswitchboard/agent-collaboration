@@ -5,7 +5,8 @@ use super::session_read_composition::{
 };
 use codex_router_secret_store::data_key_custody::KeychainDataKeyCustody;
 use collaboration_service::collaboration_application::message_operations::{
-    MessageCallerAdmission, MessageSessionDirectory, MessageSessionPresence, V0MessageAdmission,
+    AdmittedInboxReader, MessageCallerAdmission, MessageSessionDirectory, MessageSessionPresence,
+    V0MessageAdmission,
 };
 use collaboration_service::collaboration_application::{
     approval_operations::ApprovalOperations, keep_warm_operations::KeepWarmOperations,
@@ -271,6 +272,7 @@ pub(super) async fn start_message_services(
         claude_sessions: claude_sessions_for_push,
         machine_label: inventories.machine_label,
         proof_provider: proof_provider.clone(),
+        directory: directory.clone(),
         clock: clock.clone(),
     });
     events = events.with_approval_notice_delivery(Arc::new(
@@ -344,6 +346,8 @@ pub(super) async fn start_message_services(
         .with_pending_admission_store(&router_root),
     );
     log_bearer_reload(interactive_admission.reload_bearers().await);
+    let release_codex =
+        super::managed_codex_composition::codex_release(&inventories.unmaterialized_threads);
     let close_codex = super::managed_codex_composition::codex_retirement(
         &inventories.unmaterialized_threads,
         &inventories.mcp_tokens,
@@ -366,7 +370,7 @@ pub(super) async fn start_message_services(
             );
         }
         supervisor
-            .start_registration_with_codex(system.status(), close_codex)
+            .start_registration_with_codex(system.status(), close_codex, release_codex)
             .await;
     } else if let Some(store) = &provider_store_for_warm {
         use codex_acp_adapter::UnmaterializedBindingStore as _;
@@ -381,7 +385,7 @@ pub(super) async fn start_message_services(
             )
         });
         if let Err(error) = registrar
-            .start_reconciliation(
+            .start_reconciliation_with_closes(
                 system.status(),
                 inventories.shutdown.clone(),
                 &inventories.unmaterialized_threads.host_tasks(),
@@ -390,6 +394,11 @@ pub(super) async fn start_message_services(
                     close_codex(&session);
                     std::future::ready(())
                 },
+                move |session| {
+                    release_codex(&session);
+                    std::future::ready(())
+                },
+                |_| std::future::ready(()),
             )
             .await
         {
@@ -650,6 +659,7 @@ impl MessageSessionDirectory for LocalMessageDirectory {
                 .await
             {
                 RecipientSessionAnswer::KnownOnce => MessageSessionPresence::KnownOnce,
+                RecipientSessionAnswer::SessionClosed => MessageSessionPresence::SessionClosed,
                 RecipientSessionAnswer::UnknownSession => MessageSessionPresence::UnknownSession,
                 RecipientSessionAnswer::AmbiguousSession => {
                     MessageSessionPresence::AmbiguousSession
@@ -666,6 +676,18 @@ struct HostMessageAdmission {
 }
 
 impl MessageCallerAdmission for HostMessageAdmission {
+    fn admit_inbox_reader(
+        &self,
+        reported: Option<SessionId>,
+    ) -> MessageOperationFuture<'_, AdmittedInboxReader> {
+        Box::pin(async move {
+            let machine_id = self.front.available_machine()?;
+            V0MessageAdmission::new(machine_id, self.directory.clone())
+                .admit_inbox_reader(reported)
+                .await
+        })
+    }
+
     fn admit(
         &self,
         reported: Option<SessionId>,

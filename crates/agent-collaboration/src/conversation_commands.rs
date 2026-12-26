@@ -53,8 +53,10 @@ enum ConversationCommand {
     Load(LoadArguments),
     /// Resume an advertised provider Session without replaying history.
     Resume(LoadArguments),
-    /// Close an advertised provider Session after its running Turn settles.
+    /// Close a session until it is explicitly reopened.
     Close(CloseArguments),
+    /// Reopen a closed session without loading its harness.
+    Reopen(CloseArguments),
     /// Cancel one exact active provider operation.
     Cancel(CancelArguments),
     /// Set or accept the effective settings of a provider Session.
@@ -275,6 +277,7 @@ pub fn run_conversation_command(arguments: Vec<OsString>) -> i32 {
         ConversationCommand::Load(args) => client_commands::run_load(args),
         ConversationCommand::Resume(args) => client_commands::run_resume(args),
         ConversationCommand::Close(args) => client_commands::run_close(args),
+        ConversationCommand::Reopen(args) => client_commands::run_reopen(args),
         ConversationCommand::Cancel(args) => client_commands::run_cancel(args),
         ConversationCommand::Settings(args) => crate::conversation_settings_commands::run(args),
         ConversationCommand::Operation { command } => {

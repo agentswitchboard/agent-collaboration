@@ -87,6 +87,10 @@ pub(super) enum CustodyCommand {
         session: SessionRef,
         reply: oneshot::Sender<Result<Vec<MessageRecord>, CustodyLinkError>>,
     },
+    StopWaitingNotices {
+        target: SessionRef,
+        reply: oneshot::Sender<Result<(), CustodyLinkError>>,
+    },
     ReadInbox {
         session: AdmittedLocalSession,
         read: InboxRead,
@@ -109,6 +113,9 @@ impl CustodyCommand {
                 let _ = reply.send(Err(CustodyLinkError::TaskClosed));
             }
             Self::Waiting { reply, .. } => {
+                let _ = reply.send(Err(CustodyLinkError::TaskClosed));
+            }
+            Self::StopWaitingNotices { reply, .. } => {
                 let _ = reply.send(Err(CustodyLinkError::TaskClosed));
             }
             Self::ReadInbox { reply, .. } => {
@@ -158,6 +165,22 @@ pub(super) fn command_queue(
 }
 
 impl CustodyTaskHandle {
+    pub async fn stop_waiting_notices_for_closed_session(
+        &self,
+        target: SessionRef,
+    ) -> Result<(), CustodyLinkError> {
+        self.reserve()
+            .await
+            .map_err(|_| CustodyLinkError::TaskClosed)?
+            .commit(
+                move |reply| CustodyCommand::StopWaitingNotices { target, reply },
+                Err(CustodyLinkError::TaskClosed),
+                Err(CustodyLinkError::TaskClosed),
+            )
+            .resolve()
+            .await
+    }
+
     pub async fn read_inbox(
         &self,
         session: AdmittedLocalSession,

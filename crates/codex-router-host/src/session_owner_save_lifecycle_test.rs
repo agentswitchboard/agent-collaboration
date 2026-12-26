@@ -6,7 +6,7 @@ use switchboard_session_log::StoredSessionLogEvent;
 use tracing_subscriber::layer::SubscriberExt;
 
 struct ReceiptsAtRecovery {
-    changes: std::sync::Mutex<tokio::sync::broadcast::Receiver<SessionLiveChange>>,
+    changes: std::sync::Mutex<switchboard_session_events::SessionLiveChanges>,
     observed: mpsc::UnboundedSender<Vec<StoredSessionLogEvent>>,
 }
 

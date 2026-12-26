@@ -98,6 +98,22 @@ macro_rules! indexed_inbox_rows {
                ORDER BY created_at, message_id"#,
         )
     };
+    (waiting_direct_by_recipient, $target:expr) => {
+        select_inbox_rows!(
+            "message_json",
+            r#"WHERE json_valid(message_json) = 1
+                 AND (CASE WHEN json_valid(delivery_state_json) THEN
+                      json_extract(delivery_state_json, '$.family') = 'direct'
+                      AND (json_extract(delivery_state_json, '$.handoff.kind') = 'pending'
+                           OR (json_extract(delivery_state_json, '$.handoff.kind') = 'direct'
+                               AND json_extract(delivery_state_json, '$.handoff.state.kind') = 'waiting'))
+                      ELSE 0 END) = 1
+                 AND json_extract(message_json, '$.target.machineId') = ?
+                 AND json_extract(message_json, '$.target.sessionId') = ?
+               ORDER BY created_at, message_id"#,
+            $target.machine_id.as_str(), $target.session_id.as_str(),
+        )
+    };
     (waiting_direct_notices) => {
         select_inbox_rows!(
             "message_json",

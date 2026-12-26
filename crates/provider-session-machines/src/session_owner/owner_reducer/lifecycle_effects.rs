@@ -738,6 +738,9 @@ impl OwnerTransition {
             );
         }
         self.next.ports.close_support = Some((run, request.provider_supports_close));
+        // Resolve questions and permissions now. Dispatch authorizations still
+        // require the writer's acknowledgement before we can free the run.
+        self.resolve_previous_turn_interactions(run.generation);
         self.tag_waiting_inputs(run.generation, super::super::RevokeReason::QueueClosed);
         self.revoke_run(run.generation);
         self.release(SessionOwnerEffect::ArmDeadline(SessionDeadline::Close(run)));

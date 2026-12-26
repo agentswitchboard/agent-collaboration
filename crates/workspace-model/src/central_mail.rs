@@ -164,6 +164,9 @@ pub enum CentralMailRefusal {
     UnknownSession {
         target: SessionRef,
     },
+    RecipientSessionClosed {
+        target: SessionRef,
+    },
     RecipientSessionEnded {
         target: SessionRef,
     },
@@ -262,6 +265,7 @@ pub enum MessageOutcome {
     derive(specta::Type)
 )]
 pub enum MessageRefusal {
+    SessionClosed,
     /// The receiving Router has no harness that owns this session.
     UnknownSession,
     /// More than one local harness claims the same provider session id.

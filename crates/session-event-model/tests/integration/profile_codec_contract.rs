@@ -199,6 +199,26 @@ fn state_notification_round_trips_without_a_session_update_kind() {
 }
 
 #[test]
+fn saved_inactive_states_preserve_their_wire_identity() {
+    for (label, state) in [
+        ("closed", ProfileState::Closed),
+        ("archived", ProfileState::Archived),
+        ("unloaded", ProfileState::Unloaded),
+    ] {
+        let wire = json!({"sessionId":"s1", "state":label});
+        let decoded: StateNotification = serde_json::from_value(wire.clone()).expect("state");
+        assert_eq!(decoded.state, state);
+        assert_eq!(serde_json::to_value(decoded).expect("state wire"), wire);
+        assert!(
+            serde_json::from_value::<StateNotification>(
+                json!({"sessionId":"s1","state":label,"requiresAction":"approval"})
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn state_turn_round_trips_and_absence_omits_turn_field() {
     let running = json!({
         "sessionId":"s1", "state":"running",

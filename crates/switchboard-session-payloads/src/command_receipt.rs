@@ -185,6 +185,8 @@ wire_string_enum! {
         StateExpired,
         /// The session changed since the state the request named (R64).
         SessionStateChanged,
+        SessionClosed,
+        SessionArchived,
         /// A turn is running; steer or queue instead (R64).
         TurnRunning,
         /// No turn is running; send a new prompt (R65).

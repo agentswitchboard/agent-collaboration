@@ -204,6 +204,10 @@ pub enum ConversationBindingIdentity {
         binding: ProviderBindingIdentity,
     },
     #[serde(rename_all = "camelCase")]
+    SavedSession {
+        endpoint: EndpointRef,
+    },
+    #[serde(rename_all = "camelCase")]
     CodexAcp {
         endpoint: EndpointRef,
         listener_path: NonEmptyText,
@@ -216,7 +220,7 @@ impl ConversationBindingIdentity {
     pub fn external_provider(&self) -> Option<&ProviderBindingIdentity> {
         match self {
             Self::ExternalProvider { binding } => Some(binding),
-            Self::CodexAcp { .. } => None,
+            Self::CodexAcp { .. } | Self::SavedSession { .. } => None,
         }
     }
 }
@@ -496,11 +500,17 @@ pub enum ProviderOperationKind {
     ConversationLoad,
     ConversationResume,
     ConversationClose,
+    ConversationReopen,
     ConversationPrompt,
     ConversationCancel,
 }
 
 impl ProviderOperationKind {
+    #[must_use]
+    pub const fn is_session_control(self) -> bool {
+        matches!(self, Self::ConversationClose | Self::ConversationReopen)
+    }
+
     /// A completed load or resume no longer owns local session admission.
     #[must_use]
     pub const fn is_restore(self) -> bool {
@@ -654,6 +664,17 @@ pub struct ConversationCloseRequest {
 
 #[derive(Clone, Debug, JsonSchema, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConversationReopenRequest {
+    pub operation_id: OperationId,
+    pub target: SessionRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<CodexGeneration>,
+    pub requested_by: ProviderIdentity,
+    pub approver: ProviderIdentity,
+}
+
+#[derive(Clone, Debug, JsonSchema, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConversationPromptRequest {
     pub operation_id: OperationId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -749,6 +770,9 @@ pub enum ConversationOperationSettlement {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         router_closed: bool,
     },
+    Reopened {
+        target: SessionRef,
+    },
     PromptCompleted {
         target: SessionRef,
         stop_reason: ProviderPromptStopReason,
@@ -831,6 +855,9 @@ pub enum ConversationOperationFailureKind {
     Busy,
     NotFound,
     ProviderSessionNotFound,
+    SessionClosed,
+    SessionArchived,
+    NotAuthorized,
     StaleGeneration,
     Unavailable,
     ProviderRejected,

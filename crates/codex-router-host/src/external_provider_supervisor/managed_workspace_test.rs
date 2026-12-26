@@ -18,7 +18,7 @@ use collaboration_central_conformance::{
     },
 };
 use collaboration_central_tokio::{ObjectStorage, test_support::start_session_link_fixture};
-use collaboration_contracts::{ProviderConversationBackend, SessionEventHub, SessionEventHubError};
+use collaboration_contracts::{ProviderConversationBackend, SessionEventHub};
 use collaboration_protocol::{
     ConversationCreateRequest, ConversationOperationFailureKind, ConversationOperationFailureStage,
     ConversationOperationSettlement, ConversationOperationWaitOutput,
@@ -354,10 +354,13 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
             .await
             .unwrap(),
     );
-    assert!(matches!(
-        hub.attach(board_parent).await,
-        Err(SessionEventHubError::SessionNotFound)
-    ));
+    // EndedForGood retires the live stream but keeps the archive readable.
+    let archived = hub.attach(board_parent.clone()).await.unwrap();
+    assert!(archived.epoch > attachment.epoch);
+    assert_eq!(
+        hub.state(board_parent).await.unwrap(),
+        session_event_model::SessionState::Archived
+    );
 
     drop(person);
     signin.close().await;

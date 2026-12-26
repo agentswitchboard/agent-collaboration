@@ -1,14 +1,16 @@
 //! Live sessions on a V10 stack (Lead decision G14 option A): created by the owner's operator
 //! start through the runtime's own supervisor and registered with Central in the session
-//! workspace, prompted, closed and loaded with the live agent at `claude-local`.
+//! workspace, prompted, closed, explicitly reopened and loaded at `claude-local`.
 
 use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
 use collaboration_contracts::ProviderConversationBackend as _;
 use collaboration_protocol::{
-    ConversationCloseRequest, ConversationCreateRequest, ConversationOperationSettlement,
+    ConversationCloseRequest, ConversationCreateRequest, ConversationLoadRequest,
+    ConversationOperationFailureKind, ConversationOperationSettlement,
     ConversationOperationWaitOutput, ConversationOperationWaitRequest, ConversationPromptRequest,
-    EndpointRef, MessageContent, OperationId, PositiveSeconds, ProviderRequestedPolicy,
-    ProviderRequestedSettings, ProviderWorkingDirectory, RouterAccess, SessionRef,
+    ConversationReopenRequest, EndpointRef, MessageContent, OperationId, PositiveSeconds,
+    ProviderRequestedPolicy, ProviderRequestedSettings, ProviderWorkingDirectory, RouterAccess,
+    SessionRef,
 };
 use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
 
@@ -227,7 +229,7 @@ async fn registered_sessions(stack: &V10Stack) -> usize {
 
 /// V10 case 3 on a real session (G14 option A): created by the owner's operator start and
 /// registered with Central, prompted once, then closed. Inspect reports it saved but not
-/// loaded with the history it had; a ticket alone never loads it; the owner's load (their
+/// loaded with the history it had; a ticket alone never loads it. After explicit Reopen the owner's load (their
 /// ticket and local owner proof) starts loading it, its query answers the same, and it is then
 /// live; a follow from the baseline sends that history once, as of the saved head. No read
 /// creates a session.
@@ -365,6 +367,58 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
         readiness(inspect().await)["kind"],
         "savedNotLoaded",
         "a refused load starts nothing"
+    );
+
+    // D217: even the owner cannot implicitly reopen a saved Closed session by loading.
+    let refused = stack
+        .supervisor()
+        .load(ConversationLoadRequest {
+            operation_id: operation("019f0000-0000-7000-8000-00000000f005"),
+            target: target.clone(),
+            generation: None,
+            working_directory: ProviderWorkingDirectory::try_from(
+                stack.work_directory().display().to_string(),
+            )
+            .expect("saved work directory"),
+            requested_by: stack.owner(),
+            approver: stack.owner(),
+            requested_policy: ProviderRequestedPolicy {
+                access: RouterAccess::WorkspaceWrite,
+            },
+        })
+        .await
+        .expect_err("Closed must refuse fresh load");
+    assert_eq!(
+        refused.kind,
+        ConversationOperationFailureKind::SessionClosed
+    );
+    assert_eq!(
+        refused.effect,
+        collaboration_protocol::ProviderOperationEffect::None
+    );
+    assert_eq!(readiness(inspect().await), saved);
+
+    let reopen = operation("019f0000-0000-7000-8000-00000000f006");
+    stack
+        .supervisor()
+        .reopen(ConversationReopenRequest {
+            operation_id: reopen.clone(),
+            target: target.clone(),
+            generation: None,
+            requested_by: stack.owner(),
+            approver: stack.owner(),
+        })
+        .await
+        .expect("owner submitted reopen");
+    let result = settled(&stack.supervisor(), reopen).await;
+    assert!(
+        matches!(result, ConversationOperationSettlement::Reopened { target: ref reopened } if reopened == &target),
+        "{result:?}"
+    );
+    assert_eq!(
+        readiness(inspect().await),
+        saved,
+        "reopen itself never loads history"
     );
 
     let loading = json!({

@@ -23,6 +23,13 @@ use crate::read_ticket_fixture::{MACHINE, ReadTicketFixture, v7};
 struct AgentWithRunningTurn;
 
 impl CommandAgentPort for AgentWithRunningTurn {
+    fn check_saved_state<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+    ) -> PortCall<'call, Result<(), switchboard_session_payloads::CommandRefusalCode>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     fn live_state<'call>(
         &'call self,
         _session: &'call SessionLogKey,

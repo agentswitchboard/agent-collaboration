@@ -15,3 +15,7 @@ being written stays, and another session's or an abandoned read changes nothing.
 `inbox_readability_histories` generates arrivals, notice marks, cutoffs, restarts and
 retention over SQLite: an accepted message is in its session's inbox for 60 days unless
 its notice was refused.
+
+`inbox_custody::closed_session_inbox` checks that closing a recipient stops pending
+automatic notices without deleting the message. It reopens SQLite, checks a refused
+new arrival and its generation-bound receipt, and accepts a fresh message after reopen.

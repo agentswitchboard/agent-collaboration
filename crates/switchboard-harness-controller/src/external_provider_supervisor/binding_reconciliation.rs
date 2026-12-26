@@ -45,6 +45,7 @@ impl SupervisorInner {
                             UnknownRecovery::RetiredRestore
                         }
                         RestoreUncertainty::EarlierCloseIncomplete => UnknownRecovery::RetiredClose,
+                        RestoreUncertainty::BlocksRestore if row.kind == collaboration_protocol::ProviderOperationKind::ConversationReopen => UnknownRecovery::SavedChange,
                         RestoreUncertainty::BlocksRestore => UnknownRecovery::Blocks,
                     };
                     unknown.record_scoped_unknown(

@@ -135,6 +135,9 @@ where
         let Some(route) = route else {
             return Ok(permanent(PermanentFailure::SessionGone));
         };
+        if route.session_state == "closed" {
+            return Ok(permanent(PermanentFailure::SessionClosed));
+        }
         if route.session_state != "active" {
             return Ok(permanent(PermanentFailure::SessionGone));
         }

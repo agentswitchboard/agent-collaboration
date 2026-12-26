@@ -8,6 +8,8 @@ use provider_session_machines::{
     session_refusal_answers::{session_busy_answer, settings_hold_answer},
     session_setting_machine::UnresolvedCause,
 };
+use session_event_model::SessionState;
+use switchboard_session_store_contracts::SessionDesiredState;
 
 #[tokio::test]
 async fn connection_loss_during_a_held_opening_refuses_queued_work_and_late_activation() {
@@ -76,7 +78,7 @@ async fn connection_loss_during_a_held_opening_refuses_queued_work_and_late_acti
         ),
         "the owner processed the command after the queued completion"
     );
-    assert_lost_session_is_retained(&rig, &hub, &owner).await;
+    assert_lost_session_is_retained(&rig, &hub, &owner, SessionState::Unloaded).await;
     assert_eq!(rig.wire_receipt()["prompts"], serde_json::json!([]));
     host.shutdown().await.expect("stop Host");
 }
@@ -86,7 +88,7 @@ async fn retired_acp_connection_refuses_host_ready_before_the_owner_consumes_los
     use provider_session_machines::session_owner::{
         PreparationStage, RemoteEffect, RestoreDisposition, RestoreFailure,
     };
-    use session_event_model::{SessionEvent, SessionState};
+    use session_event_model::SessionEvent;
     use std::num::NonZeroUsize;
 
     let rig = RestoreRig::new();
@@ -191,7 +193,7 @@ async fn retired_acp_connection_refuses_host_ready_before_the_owner_consumes_los
         ),
         "known-retired activation must publish no transient Live or replay batch"
     );
-    assert_lost_session_is_retained(&rig, &hub, &owner).await;
+    assert_lost_session_is_retained(&rig, &hub, &owner, SessionState::Unloaded).await;
 
     release_loss
         .send(())
@@ -258,7 +260,7 @@ async fn connection_loss_after_close_is_offered_keeps_the_outcome_unknown() {
         .admit(SessionOwnerCommand::AcceptSettings { generation })
         .await
         .expect_err("the retired attempt is no longer live");
-    assert_lost_session_is_retained(&rig, &hub, &owner).await;
+    assert_lost_session_is_retained(&rig, &hub, &owner, SessionState::Closed).await;
     let durable = rig
         .store()
         .await
@@ -278,6 +280,7 @@ async fn assert_lost_session_is_retained(
     rig: &RestoreRig,
     hub: &switchboard_session_events::ProviderSessionEventHub,
     owner: &crate::session_owner_door::SessionOwnerAddress,
+    expected_hub_state: SessionState,
 ) {
     let snapshot = owner.snapshots().borrow().clone();
     assert!(matches!(
@@ -292,24 +295,26 @@ async fn assert_lost_session_is_retained(
         owner.save_status_for_test(),
         switchboard_session_events::SaveStatus::default()
     );
-    assert_eq!(
-        snapshot.projection.state,
-        session_event_model::SessionState::Unloaded
-    );
+    // The owner lost its run. Only an explicit close also changed the saved session.
+    assert_eq!(snapshot.projection.state, SessionState::Unloaded);
     let target = collaboration_protocol::ProviderIdentity::session_to_board(&rig.target)
         .expect("session identity for the hub");
     assert_eq!(
         hub.live_state(&target).await.expect("existing session"),
-        session_event_model::SessionState::Unloaded
+        expected_hub_state
     );
-    assert!(
-        rig.store()
-            .await
-            .session_record(&rig.target)
-            .await
-            .expect("read session record")
-            .is_some()
-    );
+    let saved = rig
+        .store()
+        .await
+        .session_record(&rig.target)
+        .await
+        .expect("read session record")
+        .expect("session retained");
+    assert!(matches!(
+        (expected_hub_state, saved.desired_state),
+        (SessionState::Unloaded, SessionDesiredState::Open)
+            | (SessionState::Closed, SessionDesiredState::Closed { .. })
+    ));
 }
 
 fn mode_request(rig: &RestoreRig) -> ProviderSettingsSetRequest {

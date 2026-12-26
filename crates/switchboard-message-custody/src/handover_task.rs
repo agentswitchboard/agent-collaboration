@@ -336,6 +336,16 @@ impl HandoverRunner {
             () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),
             answer = lookup => answer,
         };
+        // A crash may have separated the committed mirror from its inbox drain.
+        if recipient == RecipientSessionAnswer::SessionClosed {
+            let (changes, _) = changes_for(&rows, HandoffEvent::SessionClosed)?;
+            self.inbox
+                .lock()
+                .await
+                .commit_direct_handoffs(target, &changes)
+                .await?;
+            return Ok(RecipientTurn::Continue);
+        }
         if recipient != RecipientSessionAnswer::KnownOnce {
             return Ok(RecipientTurn::Continue);
         }

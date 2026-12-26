@@ -3,7 +3,7 @@
 
 use std::{io, sync::Arc};
 
-use switchboard_session_events::{DraftJournalWriter, SessionLogWriterTask};
+use switchboard_session_events::{DraftJournalWriter, SessionLogWriter, SessionLogWriterTask};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -15,6 +15,7 @@ pub(super) struct SessionLogLifecycle {
     /// Stops only the writer.
     writer_stop: CancellationToken,
     writer: JoinSet<()>,
+    log: Arc<SessionLogWriter>,
     draft_stop: CancellationToken,
     drafts: JoinSet<()>,
 }
@@ -27,6 +28,7 @@ impl SessionLogLifecycle {
     ) -> Self {
         let writer_stop = CancellationToken::new();
         let mut writer = JoinSet::new();
+        let log = writer_task.writer_handle();
         writer.spawn(writer_task.run(writer_stop.clone()));
         let draft_stop = CancellationToken::new();
         let mut drafts = JoinSet::new();
@@ -35,6 +37,7 @@ impl SessionLogLifecycle {
             drafts,
             draft_stop,
             approval_log_effects: ApprovalLogEffects::default(),
+            log,
             writer_stop,
             writer,
         }
@@ -87,6 +90,9 @@ impl SessionLogLifecycle {
             if result.is_err() {
                 failure.get_or_insert(io::Error::other("the session log writer task failed"));
             }
+        }
+        if let Err(error) = self.log.close_log(stop_now).await {
+            failure.get_or_insert_with(|| io::Error::other(error));
         }
         failure.map_or(Ok(()), Err)
     }

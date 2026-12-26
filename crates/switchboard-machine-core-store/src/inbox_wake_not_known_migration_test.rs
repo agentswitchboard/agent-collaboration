@@ -100,7 +100,7 @@ async fn filled_store_upgrade_sets_owed_receipt_only_on_legacy_wake_not_known_ro
         ),
         ..Migrator::DEFAULT
     };
-    assert_eq!(previous.iter().count(), 13);
+    assert_eq!(previous.iter().count(), 14);
     previous.run(&mut old).await.unwrap();
 
     let legacy_wake_nk = msg_id(1);

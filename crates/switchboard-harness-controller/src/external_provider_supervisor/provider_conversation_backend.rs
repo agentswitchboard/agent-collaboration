@@ -27,7 +27,7 @@ impl ExternalProviderSupervisor {
         &self,
         request: ConversationCloseRequest,
     ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
-        provider_session_lifecycle::close(self, request)
+        self.close_legacy(request)
     }
 
     pub fn inspect_session(
@@ -105,9 +105,17 @@ impl ExternalProviderSupervisor {
         let backend = self.clone();
         self.retain_operation(operation_id, failure_target, async move {
             let target = request.target.clone();
-            backend
-                .require_registered_target(deadline, &request.operation_id, &target)
-                .await?;
+            if let Some(existing) = backend
+                .replay_before_dispatch(
+                    deadline,
+                    &request.operation_id,
+                    ProviderOperationKind::ConversationLoad,
+                    &target,
+                )
+                .await?
+            {
+                return Ok(existing);
+            }
             let (lease, claude_load) = backend.fence_load(&target, &request.operation_id).await?;
             let deadline = backend.admission_deadline();
             let (binding, runtime) = backend.runtime_binding(
