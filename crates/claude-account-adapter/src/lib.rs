@@ -73,7 +73,7 @@ pub async fn sync_profile_home(
     profile: &switchboard_account_contracts::AccountProfile,
     end: switchboard_account_contracts::WaitEnd,
     clock: &dyn router_clock::RuntimeClock,
-) -> Result<switchboard_credential_custody::skill_projection::WorkspaceResults, ClaudeAdapterError>
+) -> Result<switchboard_workspace_extensions::skill_projection::WorkspaceResults, ClaudeAdapterError>
 {
     let sync = ClaudeHomeManager::for_router_root(router_root, default_home)?
         .sync_profile_with_retry(profile, end, clock)

@@ -15,7 +15,7 @@ use switchboard_account_contracts::{
     ProjectionReport, ProjectionState, WorkspaceSkillBundle as Bundle,
     WorkspaceSkillFile as Document, WorkspaceSkillSpec as Skill, validate_workspace_skill_bundle,
 };
-use switchboard_credential_custody::skill_projection::{
+use switchboard_workspace_extensions::skill_projection::{
     sync_workspace_bundle, workspace_skill_bundle_digest as digest,
 };
 use workspace_ids::WorkspaceId;

@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{controller_boundary_policy, session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 83] = [
+const LAYER_POLICY: [(&str, &[&str]); 84] = [
     (
         controller_boundary_policy::CONTROLLER,
         controller_boundary_policy::NORMAL,
@@ -9,6 +9,7 @@ const LAYER_POLICY: [(&str, &[&str]); 83] = [
     workspace_boundaries::GROK_ACCOUNT_ADAPTER,
     workspace_boundaries::CURSOR_ACCOUNT_ADAPTER,
     workspace_boundaries::CREDENTIAL_CUSTODY,
+    workspace_boundaries::WORKSPACE_EXTENSIONS,
     workspace_boundaries::CODEX_ACCOUNT_ADAPTER,
     workspace_boundaries::CLAUDE_ACCOUNT_ADAPTER,
     workspace_boundaries::ANTIGRAVITY_ACCOUNT_ADAPTER,
@@ -564,6 +565,7 @@ const LAYER_POLICY: [(&str, &[&str]); 83] = [
             workspace_boundaries::ACCOUNT_PROFILE_LOCK.0,
             "switchboard-account-store",
             "switchboard-credential-custody",
+            workspace_boundaries::WORKSPACE_EXTENSIONS.0,
             "switchboard-message-system",
             "workspace-ids",
         ],
@@ -587,6 +589,7 @@ const LAYER_POLICY: [(&str, &[&str]); 83] = [
             "grok-account-adapter",
             "cursor-account-adapter",
             "switchboard-credential-custody",
+            workspace_boundaries::WORKSPACE_EXTENSIONS.0,
             "switchboard-rex-delivery",
             "switchboard-router-broker",
             "switchboard-machine-core-store",

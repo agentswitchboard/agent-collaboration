@@ -8,7 +8,7 @@ use switchboard_account_contracts::{
     WorkspaceSkillBundle, WorkspaceSkillFile, WorkspaceSkillSpec,
 };
 use switchboard_account_store::{AccountStore, HARNESS_ACCOUNTS_DATABASE};
-use switchboard_credential_custody::skill_projection::{
+use switchboard_workspace_extensions::skill_projection::{
     sync_workspace_bundle, workspace_skill_bundle_digest,
 };
 
@@ -101,6 +101,28 @@ for await(const line of createInterface({input:process.stdin})){
     )
 }
 
+/// The publisher combines changes for this long. Its first two retries are not longer.
+const PUBLISHER_TIMER: Duration = Duration::from_secs(2);
+
+/// Far more clock time than a publication needs when Central answers.
+const PUBLISHER_BUDGET: Duration = Duration::from_secs(40);
+
+/// Move the clock only when a task waits on a timer as short as the publisher's.
+/// While Central's answer is on its way no such timer runs, however slow the machine is,
+/// so the test neither spends the call's deadline nor gives up on it.
+fn advance_a_waiting_publisher(clock: &ManualClock) {
+    let now = clock.monotonic_now();
+    let waiting = clock.active_waits().into_iter().any(|wait| {
+        wait.deadline > now
+            && wait.first_polled_at.is_some_and(|start| {
+                wait.deadline.saturating_duration_since(start) <= PUBLISHER_TIMER
+            })
+    });
+    if waiting {
+        clock.advance(PUBLISHER_TIMER).expect("publisher timer");
+    }
+}
+
 #[tokio::test]
 async fn commands_sent_before_account_placement_appear_in_the_next_snapshot() {
     let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("clock")));
@@ -171,7 +193,8 @@ async fn commands_sent_before_account_placement_appear_in_the_next_snapshot() {
         sql:"SELECT snapshot_json FROM machine_harness_snapshots WHERE machine_id=? AND harness='claude'",
         args:vec![SqlValue::Text(stack.machine.as_str().into())]})
     };
-    for i in 0..500 {
+    let publish_by = clock.monotonic_now() + PUBLISHER_BUDGET;
+    loop {
         let page = rows().await.expect("bootstrap snapshot");
         if let Some(SqlValue::Text(body)) = page.rows.first().and_then(|row| row.first())
             && body.contains("unchecked")
@@ -179,22 +202,22 @@ async fn commands_sent_before_account_placement_appear_in_the_next_snapshot() {
         {
             break;
         }
-        if i % 25 == 24 {
-            clock
-                .advance(Duration::from_secs(2))
-                .expect("initial publish");
-        }
-        assert!(i < 499, "bootstrap projection was never published");
+        assert!(
+            clock.monotonic_now() < publish_by,
+            "bootstrap projection was never published"
+        );
+        advance_a_waiting_publisher(&clock);
     }
     let operation = "019f0000-0000-7000-8000-00000000df01";
     let target = super::super::live_session::create_live_session(&stack, operation).await;
+    let publish_by = clock.monotonic_now() + PUBLISHER_BUDGET;
     let mut matched = false;
-    for i in 0..500 {
-        if i % 25 == 0 {
-            clock
-                .advance(Duration::from_secs(2))
-                .expect("publish discovery");
-        }
+    while !matched {
+        assert!(
+            clock.monotonic_now() < publish_by,
+            "early command list did not reach the registered workspace"
+        );
+        advance_a_waiting_publisher(&clock);
         let page = rows().await.expect("updated snapshot");
         if let Some(SqlValue::Text(body)) = page.rows.first().and_then(|row| row.first()) {
             let snapshot: central_link_protocol::person_link_rpc::MachineHarnessSnapshotWire =
@@ -202,15 +225,8 @@ async fn commands_sent_before_account_placement_appear_in_the_next_snapshot() {
             matched=snapshot.profiles.iter().flat_map(|p|&p.extension_discoveries).any(|entry|
                 entry.workspace_id.as_str()==SESSION_WORKSPACE&&entry.discovered_skill_names==["review"]&&entry.missing_skill_names.is_empty()
                 &&entry.discovery_status==central_link_protocol::person_link_rpc::ExtensionDiscoveryStatusWire::Matched);
-            if matched {
-                break;
-            }
         }
     }
-    assert!(
-        matched,
-        "early command list did not reach the registered workspace"
-    );
     let path = stack.collaboration.join("provider-operations.sqlite");
     let operation =
         collaboration_protocol::OperationId::try_from(operation.to_owned()).expect("operation");

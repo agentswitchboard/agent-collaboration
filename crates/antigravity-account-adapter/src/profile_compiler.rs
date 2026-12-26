@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use switchboard_account_contracts::AccountProfile;
-use switchboard_credential_custody::skill_projection::{
+use switchboard_workspace_extensions::skill_projection::{
     ProfileSync, link_if_present, project_workspaces, sync_flat_skills, write_if_changed,
 };
 

@@ -54,7 +54,7 @@ pub enum AntigravityAdapterError {
     #[error("Antigravity door unavailable")]
     DoorUnavailable,
     #[error("Antigravity workspace skill sync failed: {0}")]
-    WorkspaceSync(#[from] switchboard_credential_custody::skill_projection::SkillProjectionError),
+    WorkspaceSync(#[from] switchboard_workspace_extensions::skill_projection::SkillProjectionError),
     #[error("Antigravity profile filesystem operation failed")]
     Io(#[from] std::io::Error),
 }

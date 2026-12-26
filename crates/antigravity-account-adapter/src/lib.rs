@@ -67,7 +67,7 @@ pub async fn sync_profile_home(
     end: switchboard_account_contracts::WaitEnd,
     clock: &dyn AntigravityClock,
 ) -> Result<
-    switchboard_credential_custody::skill_projection::WorkspaceResults,
+    switchboard_workspace_extensions::skill_projection::WorkspaceResults,
     AntigravityAdapterError,
 > {
     let sync = AntigravityHomeManager::for_router_root(router_root, default_gemini_dir)?

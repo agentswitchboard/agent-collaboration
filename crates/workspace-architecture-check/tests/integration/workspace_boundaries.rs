@@ -205,6 +205,7 @@ const MANAGED_ACCOUNT_EDGES: &[&str] = &[
     ACCOUNT_CONTRACTS.0,
     ACCOUNT_MACHINES.0,
     CREDENTIAL_CUSTODY.0,
+    WORKSPACE_EXTENSIONS.0,
     "workspace-ids",
 ];
 pub(super) const GROK_ACCOUNT_ADAPTER: (&str, &[&str]) =
@@ -226,6 +227,7 @@ pub(super) const CODEX_ACCOUNT_ADAPTER: (&str, &[&str]) = (
         ACCOUNT_MACHINES.0,
         ACCOUNT_PROFILE_LOCK.0,
         CREDENTIAL_CUSTODY.0,
+        WORKSPACE_EXTENSIONS.0,
         "vendor-protocol",
         "workspace-ids",
     ],
@@ -241,6 +243,7 @@ pub(super) const CLAUDE_ACCOUNT_ADAPTER: (&str, &[&str]) = (
         ACCOUNT_MACHINES.0,
         ACCOUNT_PROFILE_LOCK.0,
         CREDENTIAL_CUSTODY.0,
+        WORKSPACE_EXTENSIONS.0,
         "workspace-ids",
     ],
 );
@@ -255,6 +258,7 @@ pub(super) const ANTIGRAVITY_ACCOUNT_ADAPTER: (&str, &[&str]) = (
         ACCOUNT_MACHINES.0,
         ACCOUNT_PROFILE_LOCK.0,
         CREDENTIAL_CUSTODY.0,
+        WORKSPACE_EXTENSIONS.0,
         "workspace-ids",
     ],
 );
@@ -271,6 +275,12 @@ pub(super) const ACCOUNT_PROFILE_LOCK: (&str, &[&str]) =
 
 pub(super) const CREDENTIAL_CUSTODY: (&str, &[&str]) = (
     "switchboard-credential-custody",
+    &[ACCOUNT_CONTRACTS.0, "workspace-ids"],
+);
+
+/// The synced skills and the workspace plugins of this Mac. It holds no secret.
+pub(super) const WORKSPACE_EXTENSIONS: (&str, &[&str]) = (
+    "switchboard-workspace-extensions",
     &[ACCOUNT_CONTRACTS.0, "workspace-ids"],
 );
 
@@ -364,10 +374,11 @@ pub(super) use checks::{
     check_harness_layers, is_effectful,
 };
 
-const ACCOUNT_LAYERS: [(&str, &[&str]); 11] = [
+const ACCOUNT_LAYERS: [(&str, &[&str]); 12] = [
     GROK_ACCOUNT_ADAPTER,
     CURSOR_ACCOUNT_ADAPTER,
     CREDENTIAL_CUSTODY,
+    WORKSPACE_EXTENSIONS,
     ACCOUNT_CONTRACTS,
     ACCOUNT_MACHINES,
     ACCOUNT_PROFILE_LOCK,

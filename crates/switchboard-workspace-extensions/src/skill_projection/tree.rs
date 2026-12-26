@@ -25,12 +25,19 @@ pub(super) fn replace_directory(
     fs::create_dir(&next)?;
     build(&next)?;
     File::open(&next)?.sync_all()?;
+    move_directory_into_place(&next, destination)?;
+    Ok(())
+}
+
+/// A directory that was there takes the place of `next`, for the caller to remove.
+pub(crate) fn move_directory_into_place(next: &Path, destination: &Path) -> io::Result<()> {
+    let parent = destination.parent().ok_or(io::ErrorKind::InvalidInput)?;
     match fs::symlink_metadata(destination) {
         Ok(_) => {
             #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
             rustix::fs::renameat_with(
                 rustix::fs::CWD,
-                &next,
+                next,
                 rustix::fs::CWD,
                 destination,
                 rustix::fs::RenameFlags::EXCHANGE,
@@ -40,10 +47,10 @@ pub(super) fn replace_directory(
                 target_os = "linux",
                 target_os = "android"
             )))]
-            return Err(Error::Io(io::ErrorKind::Unsupported.into()));
+            return Err(io::ErrorKind::Unsupported.into());
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => fs::rename(next, destination)?,
-        Err(err) => return Err(err.into()),
+        Err(err) => return Err(err),
     }
     File::open(parent)?.sync_all()?;
     Ok(())

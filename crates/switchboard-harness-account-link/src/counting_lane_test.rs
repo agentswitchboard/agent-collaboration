@@ -1,7 +1,7 @@
 //! A controlled profile source feeding the real publisher, store and registered work lane.
 use super::*;
 use router_clock::ClockInstant;
-use switchboard_credential_custody::skill_projection::{project_workspaces, sync_codex_skills};
+use switchboard_workspace_extensions::skill_projection::{project_workspaces, sync_codex_skills};
 
 #[derive(Default)]
 pub(super) struct Traffic {

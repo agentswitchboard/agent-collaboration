@@ -18,10 +18,10 @@ use switchboard_account_contracts::{
     WorkspaceSkillSpec,
 };
 use switchboard_account_store::ProfileProjection;
-use switchboard_credential_custody::skill_projection::{
+use switchboard_message_system::harness_accounts::HarnessAccountCallFault as Fault;
+use switchboard_workspace_extensions::skill_projection::{
     SkillProjectionError, sync_workspace_bundle, verified_workspaces, verify_workspace_skill_bundle,
 };
-use switchboard_message_system::harness_accounts::HarnessAccountCallFault as Fault;
 use workspace_ids::WorkspaceId;
 
 use crate::projection_state::{Batch, Revision};

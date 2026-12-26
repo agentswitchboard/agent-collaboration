@@ -47,7 +47,7 @@ pub struct GrokProfileHomeManager {
     ambient_home: PathBuf,
 }
 use switchboard_account_contracts::{ProjectionReport, ProjectionState, WorkspaceSkillBundle};
-use switchboard_credential_custody::skill_projection;
+use switchboard_workspace_extensions::skill_projection;
 
 impl GrokProfileHomeManager {
     fn projection_root(&self, profile: &AccountProfile) -> Result<PathBuf, AdapterPortError> {

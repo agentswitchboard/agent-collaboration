@@ -164,7 +164,7 @@ async fn native_account_ports_negotiate_and_preserve_direct_launch() {
     use switchboard_account_contracts::{
         WorkspaceSkillBundle, WorkspaceSkillFile, WorkspaceSkillSpec,
     };
-    use switchboard_credential_custody::skill_projection::{
+    use switchboard_workspace_extensions::skill_projection::{
         sync_workspace_bundle, workspace_skill_bundle_digest,
     };
     let good = "019f0000-0000-7000-8000-000000000011".parse().unwrap();

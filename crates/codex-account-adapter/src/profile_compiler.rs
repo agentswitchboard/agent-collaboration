@@ -1,7 +1,7 @@
 //! Compile only profile entries owned by Switchboard, while the caller holds profile.lock.
 use crate::{CodexAdapterError as Error, profile_config};
 use std::{fs, io::ErrorKind, path::Path};
-use switchboard_credential_custody::skill_projection::{
+use switchboard_workspace_extensions::skill_projection::{
     WorkspaceResults, link_if_present, project_workspaces, sync_codex_skills, write_if_changed,
 };
 

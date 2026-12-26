@@ -12,7 +12,7 @@ use switchboard_account_contracts::{
     AccountDirectoryLockPort, AccountHarnessKind, AccountProfile, AccountProfileId,
     AdapterPortError,
 };
-use switchboard_credential_custody::skill_projection::{ProfileSync, project_workspaces};
+use switchboard_workspace_extensions::skill_projection::{ProfileSync, project_workspaces};
 use unicode_normalization::UnicodeNormalization;
 use workspace_ids::WorkspaceId;
 
@@ -134,7 +134,7 @@ impl ClaudeHomeManager {
         &self,
         workspace_id: &WorkspaceId,
     ) -> Result<Vec<PathBuf>, Error> {
-        switchboard_credential_custody::skill_projection::workspace_plugin_paths(
+        switchboard_workspace_extensions::skill_projection::workspace_plugin_paths(
             &self.router_root,
             workspace_id,
         )
@@ -449,7 +449,7 @@ impl ClaudeHomeManager {
         end: switchboard_account_contracts::WaitEnd,
         clock: &dyn router_clock::RuntimeClock,
     ) -> Result<
-        switchboard_credential_custody::skill_projection::ProfileSync<ClaudeProfileHome>,
+        switchboard_workspace_extensions::skill_projection::ProfileSync<ClaudeProfileHome>,
         Error,
     > {
         self.locks

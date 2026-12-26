@@ -298,7 +298,7 @@ impl AntigravityHomeManager {
         end: switchboard_account_contracts::WaitEnd,
         clock: &dyn crate::AntigravityClock,
     ) -> Result<
-        switchboard_credential_custody::skill_projection::ProfileSync<AntigravityProfileHome>,
+        switchboard_workspace_extensions::skill_projection::ProfileSync<AntigravityProfileHome>,
         Error,
     > {
         self.locks

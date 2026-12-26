@@ -10,7 +10,7 @@ use switchboard_account_contracts::{
     DoorEpoch, HarnessAccountAdapter, LaunchMode, WorkspaceSkillBundle, WorkspaceSkillFile,
     WorkspaceSkillSpec,
 };
-use switchboard_credential_custody::skill_projection::{
+use switchboard_workspace_extensions::skill_projection::{
     sync_workspace_bundle, workspace_skill_bundle_digest,
 };
 use workspace_ids::WorkspaceId;

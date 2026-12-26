@@ -2,7 +2,7 @@
 use crate::ClaudeAdapterError as Error;
 use serde_json::{Map, Value};
 use std::{fs, io::ErrorKind, path::Path};
-use switchboard_credential_custody::skill_projection::{link_if_present, write_if_changed};
+use switchboard_workspace_extensions::skill_projection::{link_if_present, write_if_changed};
 
 type JsonObject = Map<String, Value>;
 

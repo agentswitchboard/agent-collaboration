@@ -15,6 +15,7 @@ use switchboard_account_contracts::{
     ProjectionReport, ProjectionState, SkillBundleValidationError, WorkspaceSkillBundle,
     WorkspaceSkillSpec, canonical_skill_bundle_bytes, validate_compiled_skills,
 };
+pub(crate) use tree::move_directory_into_place;
 pub use workspace_store::{
     ProfileSync, SyncedWorkspace, WorkspaceResults, project_workspaces, sync_workspace_bundle,
     synced_workspaces, verified_workspaces, workspace_plugin_paths,
@@ -49,10 +50,13 @@ impl From<rustix::io::Errno> for Error {
 
 pub fn workspace_skill_bundle_digest(skills: &[WorkspaceSkillSpec]) -> Result<String, Error> {
     let bytes = canonical_skill_bundle_bytes(skills)?;
-    Ok(crate::sealed_envelope::digest_prefix(
-        &bytes,
-        aws_lc_rs::digest::SHA512.output_len(),
-    ))
+    Ok(
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA512, &bytes)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
 }
 
 pub fn valid_skill_digest(value: &str) -> bool {

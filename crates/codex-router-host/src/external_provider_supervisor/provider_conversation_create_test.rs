@@ -270,12 +270,12 @@ async fn check_workspace_plugins(
     store: &Mutex<switchboard_session_store::ProviderOperationStore>,
     endpoint: &collaboration_protocol::EndpointRef,
 ) {
-    use switchboard_credential_custody::skill_projection::{
-        sync_workspace_bundle, workspace_skill_bundle_digest,
-    };
     use switchboard_session_store_contracts::{
         ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
         ProviderSessionBinding, ProviderSessionRecord, StoredHarness, StoredSessionKind,
+    };
+    use switchboard_workspace_extensions::skill_projection::{
+        sync_workspace_bundle, workspace_skill_bundle_digest,
     };
     let workspace: workspace_ids::WorkspaceId =
         "019f0000-0000-7000-8000-00000000d9ff".parse().unwrap();

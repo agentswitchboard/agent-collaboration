@@ -56,7 +56,7 @@ impl HarnessDefaultHomes {
         profile: &AccountProfile,
         clock: Arc<dyn RuntimeClock>,
     ) -> Result<
-        switchboard_credential_custody::skill_projection::WorkspaceResults,
+        switchboard_workspace_extensions::skill_projection::WorkspaceResults,
         HarnessAccountsError,
     > {
         Ok(match profile.harness {

@@ -186,7 +186,7 @@ async fn damaged_workspace_does_not_prevent_account_checks_or_sibling_sync() {
     use switchboard_account_contracts::{
         WorkspaceSkillBundle, WorkspaceSkillFile, WorkspaceSkillSpec,
     };
-    use switchboard_credential_custody::skill_projection::{
+    use switchboard_workspace_extensions::skill_projection::{
         sync_workspace_bundle, workspace_skill_bundle_digest,
     };
     let good = "019f0000-0000-7000-8000-000000000011".parse().unwrap();

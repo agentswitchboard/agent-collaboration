@@ -12,7 +12,7 @@ use switchboard_account_contracts::{
     AccountDirectoryLockPort, AccountHarnessKind, AccountProfile, AccountProfileId,
     AdapterPortError, HarnessAuthMethod,
 };
-use switchboard_credential_custody::skill_projection::ProfileSync;
+use switchboard_workspace_extensions::skill_projection::ProfileSync;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileHomeSpec {
@@ -382,8 +382,10 @@ impl CodexHomeManager {
         profile: &AccountProfile,
         end: switchboard_account_contracts::WaitEnd,
         clock: &dyn router_clock::RuntimeClock,
-    ) -> Result<switchboard_credential_custody::skill_projection::ProfileSync<ProfileHomeSpec>, Error>
-    {
+    ) -> Result<
+        switchboard_workspace_extensions::skill_projection::ProfileSync<ProfileHomeSpec>,
+        Error,
+    > {
         self.locks
             .acquire(
                 profile,

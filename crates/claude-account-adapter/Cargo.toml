@@ -21,6 +21,7 @@ switchboard-account-contracts.workspace = true
 switchboard-account-profile-lock.workspace = true
 switchboard-account-machines.workspace = true
 switchboard-credential-custody.workspace = true
+switchboard-workspace-extensions.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 unicode-normalization = "0.1.25"

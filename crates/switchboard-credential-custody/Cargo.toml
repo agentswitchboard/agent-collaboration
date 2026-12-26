@@ -19,7 +19,6 @@ aws-lc-rs = { version = "=1.18.2", default-features = false, features = ["alloc"
 base64.workspace = true
 rustix.workspace = true
 switchboard-account-contracts.workspace = true
-tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 uuid.workspace = true
@@ -30,6 +29,9 @@ zeroize.workspace = true
 apple-native-keyring-store.workspace = true
 keyring-core.workspace = true
 security-framework.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [[test]]
 name = "integration"

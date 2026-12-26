@@ -453,6 +453,7 @@ dependencies = [
  "switchboard-account-machines",
  "switchboard-account-profile-lock",
  "switchboard-credential-custody",
+ "switchboard-workspace-extensions",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -1210,6 +1211,7 @@ dependencies = [
  "switchboard-account-machines",
  "switchboard-account-profile-lock",
  "switchboard-credential-custody",
+ "switchboard-workspace-extensions",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -1272,6 +1274,7 @@ dependencies = [
  "switchboard-account-machines",
  "switchboard-account-profile-lock",
  "switchboard-credential-custody",
+ "switchboard-workspace-extensions",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -1639,6 +1642,7 @@ dependencies = [
  "switchboard-session-store",
  "switchboard-session-store-contracts",
  "switchboard-ticket-authority",
+ "switchboard-workspace-extensions",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -2583,6 +2587,7 @@ dependencies = [
  "switchboard-account-contracts",
  "switchboard-account-machines",
  "switchboard-credential-custody",
+ "switchboard-workspace-extensions",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -3771,6 +3776,7 @@ dependencies = [
  "switchboard-account-contracts",
  "switchboard-account-machines",
  "switchboard-credential-custody",
+ "switchboard-workspace-extensions",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -6713,6 +6719,7 @@ dependencies = [
  "switchboard-central-link",
  "switchboard-credential-custody",
  "switchboard-message-system",
+ "switchboard-workspace-extensions",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -7225,6 +7232,24 @@ dependencies = [
  "switchboard-central-link",
  "switchboard-session-read-service",
  "workspace-capability-ticket",
+ "workspace-ids",
+]
+
+[[package]]
+name = "switchboard-workspace-extensions"
+version = "0.1.255"
+dependencies = [
+ "aws-lc-rs",
+ "hegeltest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "switchboard-account-contracts",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "tracing",
  "workspace-ids",
 ]
 

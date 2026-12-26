@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfileId, ExtensionDiscoveryProbe, evaluate_extension_discovery,
 };
-use switchboard_credential_custody::skill_projection::verified_workspaces;
+use switchboard_workspace_extensions::skill_projection::verified_workspaces;
 
 impl Service {
     pub(crate) async fn discoveries(

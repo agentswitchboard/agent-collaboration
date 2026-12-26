@@ -49,6 +49,7 @@ switchboard-account-controller.workspace = true
 switchboard-harness-account-link.workspace = true
 switchboard-account-store.workspace = true
 switchboard-credential-custody.workspace = true
+switchboard-workspace-extensions.workspace = true
 getrandom.workspace = true
 switchboard-router-broker.workspace = true
 switchboard-machine-core-store.workspace = true

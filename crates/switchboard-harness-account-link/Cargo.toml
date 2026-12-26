@@ -26,6 +26,7 @@ switchboard-account-controller.workspace = true
 switchboard-account-machines.workspace = true
 switchboard-account-store.workspace = true
 switchboard-credential-custody.workspace = true
+switchboard-workspace-extensions.workspace = true
 switchboard-message-system.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

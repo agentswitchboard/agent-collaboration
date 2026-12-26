@@ -19,7 +19,7 @@ pub use ports::{
 };
 pub use switchboard_account_contracts::OnboardingMethod;
 pub use switchboard_account_controller::PoolRequest;
-pub use switchboard_credential_custody::skill_projection::WorkspaceResults;
+pub use switchboard_workspace_extensions::skill_projection::WorkspaceResults;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
