@@ -126,8 +126,7 @@ async fn concurrent_captures_match_the_queue_at_their_own_committed_event() {
 
     // Race both readers against each commit. The next save cannot start until both
     // captures finish. Either side of this round's commit is valid here.
-    // A single lock hold is tested by
-    // a_capture_queued_before_a_save_reads_the_entire_position_before_that_save.
+    // A held writer is covered separately below.
     let start = Arc::new(Barrier::new(3));
     let rounds = changes.len();
     let start_reader = || {
@@ -234,7 +233,7 @@ async fn a_claim_between_head_and_waiting_reads_breaks_the_pair_but_not_a_captur
 }
 
 #[tokio::test]
-async fn a_capture_queued_before_a_save_reads_the_entire_position_before_that_save() {
+async fn a_capture_completes_while_a_claim_waits_for_the_writer() {
     let folder = tempfile::tempdir().expect("temp folder");
     let (writer, mut task) = open(folder.path(), manual_clock()).await;
     writer.run_startup_recovery().await.expect("repair");
@@ -260,18 +259,15 @@ async fn a_capture_queued_before_a_save_reads_the_entire_position_before_that_sa
     let mut expected = WaitingList::default();
     expected.apply(FIRST, queued, &command);
 
-    // Poll the actual force, not just its receipt. Both futures now wait on the FIFO
-    // mutex. A second lock for the queue would put that read behind the claim.
+    // The claim must wait behind the held writer. The capture can finish independently.
     let held = writer.store.lock().await;
-    let mut capture = pin!(tokio::task::unconstrained(writer.capture_position(key)));
-    assert!(futures_util::poll!(&mut capture).is_pending());
     let claimed = submit(claim_prompt());
     let claim = task.requests.try_recv().expect("claim request");
     let mut save = pin!(tokio::task::unconstrained(task.force_group(vec![claim])));
     assert!(futures_util::poll!(&mut save).is_pending());
+    let position = writer.capture_position(key).await;
     drop(held);
-
-    let (position, ()) = tokio::join!(capture, save);
+    save.await;
     let position = position.expect("capture").expect("log");
     let saved = claimed.await.expect("answered").expect("claim saved");
     assert_eq!(saved.durable_end(), Some(queued + 1));

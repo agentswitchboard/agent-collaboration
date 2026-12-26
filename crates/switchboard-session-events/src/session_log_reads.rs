@@ -1,15 +1,73 @@
-//! The writer's reads: heads, saved events, the durable cut, and the pinned and search reads
-//! (R52, R53, R55). Each read waits for startup repair and goes through the log's one
-//! connection, between forced saves.
-
+//! Client reads use the repaired file. Command and retry decisions stay on the writer.
+use std::sync::Arc;
 use switchboard_session_log::{
     CapturedPosition, HistoryStanding, ItemAsOf, ItemCut, PlaceWindow, SearchHit, SearchReadScope,
-    SessionLogHead, SessionLogHistoryId, SessionLogKey, StoredSessionLogEvent,
+    SessionLogHead, SessionLogHistoryId, SessionLogKey, SessionLogReader, SessionLogStoreError,
+    StoredSessionLogEvent,
 };
+use tokio_util::sync::CancellationToken;
 
 use super::{SessionLogDurableCut, SessionLogReadError, SessionLogWriter};
 
+impl super::SessionLogWriterTask {
+    pub fn writer_handle(&self) -> Arc<SessionLogWriter> {
+        Arc::clone(&self.writer)
+    }
+}
+
 impl SessionLogWriter {
+    fn reader(&self) -> Result<&SessionLogReader, SessionLogReadError> {
+        self.check_ready()?;
+        self.reader.get().ok_or(SessionLogReadError::Recovering)
+    }
+
+    /// After joining the writer task, drain both reader pools before the closing checkpoint.
+    pub async fn close_log(
+        &self,
+        stop_now: &CancellationToken,
+    ) -> Result<(), SessionLogStoreError> {
+        if let Some(reader) = self.reader.get() {
+            tokio::select! {
+                biased;
+                () = reader.close() => {}
+                () = stop_now.cancelled() => {}
+            }
+        }
+        self.store.lock().await.close_writer().await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn close_when_last(self: Arc<Self>) -> Result<(), SessionLogStoreError> {
+        if let Ok(writer) = Arc::try_unwrap(self) {
+            writer.close_log(&CancellationToken::new()).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn saved_head(
+        &self,
+        session: &SessionLogKey,
+    ) -> Result<Option<SessionLogHead>, SessionLogReadError> {
+        Ok(self.reader()?.saved_head(session).await?)
+    }
+
+    /// The release check does not wait for a save in progress and sees the workspace from before it.
+    pub async fn release_check_head(
+        &self,
+        session: &SessionLogKey,
+    ) -> Result<Option<SessionLogHead>, SessionLogReadError> {
+        Ok(self.reader()?.release_head(session).await?)
+    }
+
+    pub async fn item_open_at(
+        &self,
+        history: &SessionLogHistoryId,
+        item: &str,
+        at: u64,
+    ) -> Result<bool, SessionLogReadError> {
+        Ok(self.reader()?.item_open_at(history, item, at).await?)
+    }
+
     /// A session's current history and newest saved number, if it has a log.
     pub async fn head(
         &self,
@@ -38,25 +96,58 @@ impl SessionLogWriter {
         session: &SessionLogKey,
         after: u64,
     ) -> Result<Option<SessionLogDurableCut>, SessionLogReadError> {
-        self.check_ready()?;
-        let mut store = self.store.lock().await;
-        let Some(head) = store.head(session).await? else {
+        self.durable_cut_after(session, None, after).await
+    }
+
+    pub(crate) async fn durable_cut_after(
+        &self,
+        session: &SessionLogKey,
+        covered_history: Option<&SessionLogHistoryId>,
+        after: u64,
+    ) -> Result<Option<SessionLogDurableCut>, SessionLogReadError> {
+        let Some((head, events_after, events)) = self
+            .reader()?
+            .durable_cut(session, covered_history, after)
+            .await?
+        else {
             return Ok(None);
         };
-        let mut events = Vec::new();
-        let mut cursor = after;
-        while cursor < head.newest_event_number {
-            let page = store.events_after(&head.history_id, cursor, 512).await?;
-            let Some(last) = page.last() else { break };
-            cursor = last.event_number;
-            events.extend(page);
-        }
         Ok(Some(SessionLogDurableCut {
             history_id: head.history_id,
-            events_after: after,
+            events_after,
             durable_end: head.newest_event_number,
             events,
         }))
+    }
+
+    pub(crate) async fn retry_events_after(
+        &self,
+        history: &SessionLogHistoryId,
+        after: u64,
+        limit: u32,
+    ) -> Result<Vec<StoredSessionLogEvent>, SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self
+            .store
+            .lock()
+            .await
+            .events_after(history, after, limit)
+            .await?)
+    }
+
+    pub(crate) async fn retry_item_as_of(
+        &self,
+        history: &SessionLogHistoryId,
+        item: &str,
+        at: u64,
+    ) -> Result<Option<ItemAsOf>, SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self
+            .store
+            .lock()
+            .await
+            .item_as_of(history, item, at)
+            .await?)
     }
 
     /// The saved events of a history after `after`, in order, at most `limit`.
@@ -66,23 +157,18 @@ impl SessionLogWriter {
         after: u64,
         limit: u32,
     ) -> Result<Vec<StoredSessionLogEvent>, SessionLogReadError> {
-        self.check_ready()?;
         Ok(self
-            .store
-            .lock()
-            .await
+            .reader()?
             .events_after(history_id, after, limit)
             .await?)
     }
 
-    /// Every save holds this lock through commit, so the event number, last item place
-    /// and waiting queue describe the same moment.
+    /// One read transaction keeps the queue and item cut at the same moment.
     pub async fn capture_position(
         &self,
         session: &SessionLogKey,
     ) -> Result<Option<CapturedPosition>, SessionLogReadError> {
-        self.check_ready()?;
-        let capture = self.store.lock().await.capture_position(session).await;
+        let capture = self.reader()?.capture_position(session).await;
         let capture = capture.map_err(|error| {
             tracing::warn!(
                 session_key = session.as_str(),
@@ -111,13 +197,7 @@ impl SessionLogWriter {
         cut: ItemCut,
         window: PlaceWindow,
     ) -> Result<Vec<ItemAsOf>, SessionLogReadError> {
-        self.check_ready()?;
-        Ok(self
-            .store
-            .lock()
-            .await
-            .items_as_of(history_id, cut, window)
-            .await?)
+        Ok(self.reader()?.items_as_of(history_id, cut, window).await?)
     }
 
     /// One item of `history_id` as of saved event `as_of`.
@@ -127,11 +207,8 @@ impl SessionLogWriter {
         item_id: &str,
         as_of: u64,
     ) -> Result<Option<ItemAsOf>, SessionLogReadError> {
-        self.check_ready()?;
         Ok(self
-            .store
-            .lock()
-            .await
+            .reader()?
             .item_as_of(history_id, item_id, as_of)
             .await?)
     }
@@ -143,13 +220,7 @@ impl SessionLogWriter {
         session: &SessionLogKey,
         history_id: &SessionLogHistoryId,
     ) -> Result<Option<HistoryStanding>, SessionLogReadError> {
-        self.check_ready()?;
-        Ok(self
-            .store
-            .lock()
-            .await
-            .history_standing(session, history_id)
-            .await?)
+        Ok(self.reader()?.history_standing(session, history_id).await?)
     }
 
     /// Search hits within `scope`, filtered by the scope before `limit` is applied.
@@ -159,7 +230,6 @@ impl SessionLogWriter {
         scope: &SearchReadScope,
         limit: u32,
     ) -> Result<Vec<SearchHit>, SessionLogReadError> {
-        self.check_ready()?;
-        Ok(self.store.lock().await.search(words, scope, limit).await?)
+        Ok(self.reader()?.search(words, scope, limit).await?)
     }
 }

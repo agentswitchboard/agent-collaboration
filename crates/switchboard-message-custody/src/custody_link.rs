@@ -127,6 +127,8 @@ pub struct CustodyLink {
     pub(crate) message_waits: Option<Arc<dyn crate::message_waits::MessageWaitPort>>,
     pub(crate) notice_port: Option<Arc<dyn crate::handover_notice::ManagedNoticePort>>,
     pub(crate) wake_delivery_port: Option<Arc<dyn crate::wake_handover::WakeDeliveryPort>>,
+    #[cfg(feature = "test-support")]
+    pub(crate) handover_waiting_for_mark: Option<tokio::sync::watch::Sender<Option<SyncTime>>>,
 }
 
 impl CustodyLink {
@@ -147,6 +149,8 @@ impl CustodyLink {
             message_waits: None,
             notice_port: None,
             wake_delivery_port: None,
+            #[cfg(feature = "test-support")]
+            handover_waiting_for_mark: None,
         }
     }
 
@@ -177,6 +181,17 @@ impl CustodyLink {
     ) -> Self {
         self.wake_delivery_port = Some(port);
         self
+    }
+
+    /// Test support: observes the minute mark the handover task is now waiting for (`None`
+    /// until startup recovery finishes). Each update fires only after the handover task itself
+    /// finishes startup recovery or its previous mark, independent of other tasks on the clock.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn observe_handover_marks(&mut self) -> tokio::sync::watch::Receiver<Option<SyncTime>> {
+        let (sender, receiver) = tokio::sync::watch::channel(None);
+        self.handover_waiting_for_mark = Some(sender);
+        receiver
     }
 
     fn admitted_connection(&self) -> Option<AdmittedConnection> {
