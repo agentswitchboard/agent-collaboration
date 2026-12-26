@@ -52,10 +52,12 @@ pub fn custody_task(
     sink: Arc<dyn CustodyEventSink>,
 ) -> (CustodyTaskHandle, CustodyRunGroup) {
     let stop = CustodyStop::new();
-    let (calls, mut commands) = command_queue(
+    let (mut calls, mut commands) = command_queue(
         MAX_LINK_REQUEST_BATCH_SIZE,
+        custody.clock.clone(),
         StopOnExit::new(&stop, CustodyRunFailure::WorkerPanicked),
     );
+    calls.waits = custody.message_waits.clone();
     let (saved, offers) = mpsc::unbounded_channel();
     let (retry_offers, retries) = mpsc::channel(1);
     let offers_stopped = stop.0.subscribe();
@@ -86,6 +88,7 @@ pub fn custody_task(
                 worker_stopped.clone(),
                 outcomes,
             )
+            .with_message_waits(custody.message_waits.clone())
         });
     let sink: Arc<dyn CustodyEventSink> = match outcomes {
         Some(outcomes) => Arc::new(RecordWriteOutcomes { outcomes, sink }),
@@ -419,6 +422,7 @@ async fn handle_tool(
 ) {
     match command {
         CustodyCommand::Submit {
+            send_before,
             caller,
             payload,
             reply,
@@ -427,7 +431,10 @@ async fn handle_tool(
             if reply.is_closed() {
                 return;
             }
-            match custody.prepare_submission(caller, payload).await {
+            match custody
+                .prepare_submission(caller, payload, send_before)
+                .await
+            {
                 PreparedSubmission::Complete(result) => {
                     let _ = reply.send(result);
                 }
@@ -499,20 +506,35 @@ async fn handle_tool(
             reply,
         } => {
             let result = custody.inbox.lock().await.read_inbox(&session, read).await;
-            if let Ok(page) = &result
-                && let Some(port) = custody
-                    .notice_port
-                    .as_ref()
-                    .and_then(|notices| notices.fallback_nudge())
+            let ids: Vec<_> = result.as_ref().map_or_else(
+                |_| Vec::new(),
+                |page| {
+                    page.messages()
+                        .iter()
+                        .map(|item| item.message_id.clone())
+                        .collect()
+                },
+            );
+            // A caller that went away received nothing, so its read does not count.
+            if reply.send(result).is_err() || ids.is_empty() {
+                return;
+            }
+            if let Some(port) = custody
+                .notice_port
+                .as_ref()
+                .and_then(|notices| notices.fallback_nudge())
             {
-                let ids: Vec<_> = page
-                    .messages()
-                    .iter()
-                    .map(|item| item.message_id.clone())
-                    .collect();
                 port.notify_inbox_read(session.address(), &ids);
             }
-            let _ = reply.send(result);
+            let recorded = custody
+                .inbox
+                .lock()
+                .await
+                .record_inbox_read(&session, &ids)
+                .await;
+            if let Err(error) = recorded {
+                sink.record_event(CustodyTaskEvent::Failed(error.into()));
+            }
         }
     }
 }

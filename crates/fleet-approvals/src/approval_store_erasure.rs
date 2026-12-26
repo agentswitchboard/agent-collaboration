@@ -507,10 +507,8 @@ where
         };
         self.execute_guarded_write(plan_due_item_attempt_clear(&key))
             .await?;
-        for write in plan_approval_due_at(key, occurrence, due, at)? {
-            self.execute_guarded_write(write).await?;
-        }
-        Ok(())
+        self.execute_due_writes(plan_approval_due_at(key, occurrence, due, at)?)
+            .await
     }
 
     async fn remove_approval_due(
@@ -520,10 +518,8 @@ where
     ) -> Result<(), ApprovalApplyFailure> {
         self.execute_guarded_write(plan_due_item_attempt_clear(&key))
             .await?;
-        for write in plan_due_table_change(&DueTableChange::RemoveItem(key), at)? {
-            self.execute_guarded_write(write).await?;
-        }
-        Ok(())
+        self.execute_due_writes(plan_due_table_change(&DueTableChange::RemoveItem(key), at)?)
+            .await
     }
 }
 

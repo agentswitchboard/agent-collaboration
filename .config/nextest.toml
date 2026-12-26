@@ -287,11 +287,11 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 # clock. The runner bounds each case if the frame never arrives (AGENTS.md "Time").
 # The ci override keeps the five-minute ceiling.
 [[profile.default.overrides]]
-filter = "(package(=collaboration-mcp) & test(/^mcp_server::session_read_tools::tests::/)) | (package(=collaboration-central-tokio) & binary(=integration) & test(/^organization_signin::(daemon_ticket_reads|router_ticket_reads)::/))"
+filter = "(package(=collaboration-mcp) & test(/^mcp_server::session_read_tools::tests::/)) | (package(=collaboration-central-tokio) & binary(=integration) & test(/^organization_signin::(daemon_ticket_reads::native_daemon_(person_link_drives_the_read_release_barrier|emergency_key_revocation_cuts_an_active_follow)|router_ticket_reads::native_router_(machine_link_drives_the_read_release_barrier|emergency_key_revocation_cuts_an_active_follow))$/))"
 slow-timeout = { period = "60s", terminate-after = 2 }
 
 [[profile.ci.overrides]]
-filter = "(package(=collaboration-mcp) & test(/^mcp_server::session_read_tools::tests::/)) | (package(=collaboration-central-tokio) & binary(=integration) & test(/^organization_signin::(daemon_ticket_reads|router_ticket_reads)::/))"
+filter = "(package(=collaboration-mcp) & test(/^mcp_server::session_read_tools::tests::/)) | (package(=collaboration-central-tokio) & binary(=integration) & test(/^organization_signin::(daemon_ticket_reads::native_daemon_(person_link_drives_the_read_release_barrier|emergency_key_revocation_cuts_an_active_follow)|router_ticket_reads::native_router_(machine_link_drives_the_read_release_barrier|emergency_key_revocation_cuts_an_active_follow))$/))"
 slow-timeout = { period = "60s", terminate-after = 5 }
 
 # Wait for publication and read-scope changes on the injected clock. Nextest

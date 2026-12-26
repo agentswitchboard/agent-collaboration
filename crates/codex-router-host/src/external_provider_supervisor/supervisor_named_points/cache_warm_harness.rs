@@ -79,6 +79,7 @@ pub struct ProviderFrame {
 #[derive(Default)]
 pub(super) struct MockProviderControls {
     pub(super) spawn_count: AtomicUsize,
+    pub(super) created_sessions: AtomicUsize,
     pub(super) pause_start: Mutex<Option<oneshot::Sender<ChildStart>>>,
     pub(super) fail_start: Mutex<HashSet<Uuid>>,
     pub(super) held_prompts: Mutex<HashMap<String, oneshot::Sender<()>>>,
@@ -299,7 +300,10 @@ async fn serve_agent(
                             "sessionCapabilities":{"resume":{},"close":{}}
                         }
                     }),
-                    "session/new" => setup(&controls, &Uuid::now_v7().to_string()),
+                    "session/new" => {
+                        controls.created_sessions.fetch_add(1, Ordering::SeqCst);
+                        setup(&controls, &Uuid::now_v7().to_string())
+                    }
                     "session/load" | "session/resume" => {
                         observe(&received, account, method, session, None);
                         setup(&controls, session)
@@ -391,11 +395,21 @@ fn model_options(current: &str) -> Value {
 }
 
 #[derive(Default)]
-pub(super) struct Cli(pub(super) AtomicUsize);
+pub(super) struct Cli {
+    pub(super) status_checks: AtomicUsize,
+    /// Receives the release of the next account check, which then waits for it.
+    pub(super) pause_status: Mutex<Option<oneshot::Sender<oneshot::Sender<()>>>>,
+}
 impl AntigravityCliPort for Cli {
     fn status<'a>(&'a self, home: &'a Path) -> Probe<'a, Option<String>> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async {
+        self.status_checks.fetch_add(1, Ordering::SeqCst);
+        let pause = self.pause_status.lock().expect("status pause").take();
+        Box::pin(async move {
+            if let Some(reached) = pause {
+                let (release, resume) = oneshot::channel();
+                reached.send(release).expect("announce account check");
+                resume.await.expect("release account check");
+            }
             Ok(home
                 .file_name()
                 .and_then(|name| name.to_str())

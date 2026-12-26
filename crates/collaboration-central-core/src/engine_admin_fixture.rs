@@ -34,7 +34,9 @@ pub async fn fixture_engine_admin<Host: CentralStore, Stores: WorkspaceStores>(
     control: EngineAdminControl,
 ) -> Result<serde_json::Value, StoreFailure> {
     let answer = apply_engine_fixture(runtime, control).await;
-    let _ = runtime.after_event().await;
+    if let Some(after) = runtime.prepare_after_reply().await {
+        runtime.reply_accepted(after).await;
+    }
     answer
 }
 

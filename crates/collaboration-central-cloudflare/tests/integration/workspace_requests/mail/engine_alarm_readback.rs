@@ -31,7 +31,7 @@ async fn retained_alarm_fires_at(fixture: &Fixture, runtime: &Runtime, time: Tim
     assert!(runtime.dispatch_due_alarm().await.unwrap().is_some());
 }
 /// Restarts the object at `time`: the fresh object publishes its alarm from
-/// the stored rows without a due batch and without a last-batch floor.
+/// the stored rows without a due batch and before any answer.
 async fn publish_on_a_fresh_object_at(fixture: &mut Fixture, time: Time) -> Runtime {
     set_now(fixture, time);
     fixture.reopen().await;
@@ -70,7 +70,7 @@ async fn done_wakes_due_by(runtime: &Runtime, through: Time) -> i64 {
 }
 
 #[tokio::test]
-async fn six_hundred_due_wakes_drain_earliest_first_in_capped_batches_thirty_seconds_apart() {
+async fn six_hundred_due_wakes_drain_earliest_first_in_consecutive_capped_passes() {
     let fixture = Fixture::new().await;
     let runtime = runtime(&fixture).await;
     let start = now(&fixture);
@@ -114,23 +114,27 @@ async fn six_hundred_due_wakes_drain_earliest_first_in_capped_batches_thirty_sec
         600
     );
 
-    due_batch_at(&fixture, &runtime, at(start, 5, 0)).await;
-    assert_eq!(done_wakes(&runtime).await, 250);
-    assert_eq!(
-        done_wakes_due_by(&runtime, due(249)).await,
-        250,
-        "earliest first"
-    );
-
-    retained_alarm_fires_at(&fixture, &runtime, at(start, 5, 30)).await;
-    assert_eq!(done_wakes(&runtime).await, 500);
-    assert_eq!(
-        done_wakes_due_by(&runtime, due(499)).await,
-        500,
-        "earliest first"
-    );
-
-    retained_alarm_fires_at(&fixture, &runtime, at(start, 6, 0)).await;
+    super::engine_event_support::observe_passes(
+        &runtime,
+        3,
+        due_batch_at(&fixture, &runtime, at(start, 5, 0)),
+        async |pass| {
+            let expected = [250, 500, 600][pass - 1];
+            assert_eq!(done_wakes(&runtime).await, expected);
+            let last = usize::try_from(expected - 1).unwrap();
+            assert_eq!(
+                done_wakes_due_by(&runtime, due(last)).await,
+                expected,
+                "earliest first"
+            );
+            assert_eq!(
+                alarm_ms(&runtime).await,
+                ms(at(start, 10, 0)),
+                "stored fallback throughout the drive"
+            );
+        },
+    )
+    .await;
     assert_eq!(done_wakes(&runtime).await, 600);
     assert_eq!(
         count(

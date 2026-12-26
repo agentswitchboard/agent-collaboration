@@ -162,10 +162,15 @@ async fn tick(f: &Fixture) -> m::Timestamp {
     at
 }
 
-/// One committed page: the changes it covered and when it ran.
+/// The changes one drain covers at most.
+const ONE_PAGE: i64 = 250;
+
+/// The pages one event committed: the changes they covered and when they ran.
 struct Page {
     after: i64,
     through: i64,
+    /// How many changes this event may cover: one page for each drain it ran.
+    limit: i64,
     at: m::Timestamp,
 }
 
@@ -272,16 +277,22 @@ async fn an_upgraded_store_catches_up_and_announces_only_the_last_day() {
     .await;
     let released = f.now();
     let mut pages: Vec<Page> = Vec::new();
+    let mut units = f.counters().await.0;
     let mut fresh = None;
     let mut heard_after = None;
     while f.now() < released + chrono::Duration::hours(2) && f.alarm().await.is_some() {
         tick(&f).await;
-        note_page(&f, origin, &mut pages, released).await;
+        let ran = f.counters().await.0 - units;
+        units += ran;
+        note_page(&f, origin, &mut pages, released, ran).await;
         if fresh.is_none() && !pages.is_empty() {
             let posted = i64::try_from(f.post(&first, 9941).await).unwrap();
             fresh = Some((posted, f.now()));
-            // The write drains the next page itself.
-            note_page(&f, origin, &mut pages, released).await;
+            f.settle().await;
+            // The write drains one page itself; the work after its reply counts as units.
+            let ran = f.counters().await.0 - units;
+            units += ran;
+            note_page(&f, origin, &mut pages, released, ran + 1).await;
         }
         if let Some((posted, at)) = fresh
             && heard_after.is_none()
@@ -295,8 +306,12 @@ async fn an_upgraded_store_catches_up_and_announces_only_the_last_day() {
     );
     assert_eq!(position(&f).await, newest);
     assert!(attempt(&f).await.is_empty());
-    assert!(pages.iter().all(|page| page.through - page.after <= 250));
-    let heard_after = heard_after.expect("the post made during the catch-up was never announced");
+    assert!(
+        pages
+            .iter()
+            .all(|page| page.through - page.after <= page.limit)
+    );
+    let heard_after = heard_after.expect("the post made after the first drain was never announced");
     eprintln!(
         "caught up after {} min in {} pages; the new post was announced after {} min",
         (pages.last().unwrap().at - released).num_minutes(),
@@ -310,7 +325,7 @@ async fn an_upgraded_store_catches_up_and_announces_only_the_last_day() {
     ] {
         let (notices, positions) = announced(&f, actor.as_str()).await;
         eprintln!("{name}: notices={notices} items={}", positions.len());
-        // The post made during catch-up joins the same 15-minute window.
+        // The post made after the first drain joins the same 15-minute window.
         assert_eq!(notices, 1, "{name}");
         assert_eq!(positions, expected(&f, thread, &pages).await, "{name}");
     }
@@ -328,7 +343,13 @@ async fn an_upgraded_store_catches_up_and_announces_only_the_last_day() {
     f.host.close().await;
 }
 
-async fn note_page(f: &Fixture, origin: i64, pages: &mut Vec<Page>, released: m::Timestamp) {
+async fn note_page(
+    f: &Fixture,
+    origin: i64,
+    pages: &mut Vec<Page>,
+    released: m::Timestamp,
+    drained: u64,
+) {
     let after = pages.last().map_or(origin, |page| page.through);
     let through = position(f).await;
     if through != after {
@@ -339,6 +360,7 @@ async fn note_page(f: &Fixture, origin: i64, pages: &mut Vec<Page>, released: m:
         pages.push(Page {
             after,
             through,
+            limit: ONE_PAGE * i64::try_from(drained).unwrap(),
             at: f.now(),
         });
     }

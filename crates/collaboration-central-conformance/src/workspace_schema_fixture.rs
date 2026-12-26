@@ -600,4 +600,6 @@ pub const MAIL_MESSAGE_COLUMNS: &[&str] = &[
     "seen_completed_at",
     "deadline_settled_at",
     "target_central_session_id",
+    "wait_reason",
+    "wait_reason_at",
 ];

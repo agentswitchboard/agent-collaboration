@@ -16,9 +16,13 @@ pub(super) struct WorkspaceAlarmOwner {
 }
 
 impl WorkspaceAlarmOwner {
-    pub(super) fn start(runtime: Arc<Runtime>, clock: Arc<dyn RuntimeClock>) -> Self {
+    pub(super) fn start(
+        owner: fleet_engine::AlarmOwner,
+        runtime: Arc<Runtime>,
+        clock: Arc<dyn RuntimeClock>,
+    ) -> Self {
         let stop = CancellationToken::new();
-        let task = tokio::spawn(drive(runtime, clock, stop.clone()));
+        let task = tokio::spawn(drive(owner, runtime, clock, stop.clone()));
         Self {
             stop,
             task: Some(task),
@@ -39,7 +43,12 @@ impl Drop for WorkspaceAlarmOwner {
     }
 }
 
-async fn drive(runtime: Arc<Runtime>, clock: Arc<dyn RuntimeClock>, stop: CancellationToken) {
+async fn drive(
+    owner: fleet_engine::AlarmOwner,
+    runtime: Arc<Runtime>,
+    clock: Arc<dyn RuntimeClock>,
+    stop: CancellationToken,
+) {
     let mut publication = runtime
         .runtime()
         .statement_host()
@@ -79,7 +88,7 @@ async fn drive(runtime: Arc<Runtime>, clock: Arc<dyn RuntimeClock>, stop: Cancel
                 };
                 let result = tokio::select! {
                     () = stop.cancelled() => return,
-                    result = runtime.after_event() => result,
+                    result = runtime.drive_fired_alarm(owner.fired()) => result,
                 };
                 match &result {
                     Ok(_) => {

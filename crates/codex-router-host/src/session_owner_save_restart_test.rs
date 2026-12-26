@@ -331,3 +331,6 @@ async fn stopping_an_idle_session_needs_no_clock_step_or_unsaved_warning() {
     })
     .await;
 }
+
+#[path = "session_owner_finished_tool_test.rs"]
+mod finished_tool;

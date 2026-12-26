@@ -109,7 +109,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         let statement = plan_insert_proposal(&proposal, now)?;
         let answer = McpPersonReply::Proposal { proposal };
         self.stage_person_answer(&answer)?;
-        if self.commit(vec![statement], false).await? == Committed::Raced {
+        if self.commit(vec![statement]).await? == Committed::Raced {
             return Ok(refused(McpPersonRefusal::Conflict));
         }
         Ok(answer)
@@ -152,7 +152,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         if let Some(state) = ending {
             let stale = refused(McpPersonRefusal::StaleRevision);
             self.stage_person_answer(&stale)?;
-            self.commit(vec![plan_end_proposal(proposal, state, None, now)?], false)
+            self.commit(vec![plan_end_proposal(proposal, state, None, now)?])
                 .await?;
             return Ok(stale);
         }

@@ -236,7 +236,7 @@ async fn an_owner_leaving_pauses_the_personal_attachment() {
     .unwrap();
     assert_eq!(statements.len(), 2);
     assert_eq!(
-        world.plane().commit(statements, false).await.unwrap(),
+        world.plane().commit(statements).await.unwrap(),
         super::control_plane::Committed::Applied
     );
     assert_eq!(

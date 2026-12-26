@@ -11,25 +11,41 @@ use fleet_runtime_ports::{
 use workspace_model as m;
 use workspace_model::central_mail as mail;
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
+    #[cfg(feature = "test-support")]
     pub async fn request_central(
         &self,
         caller: &WorkspaceCaller,
         request: mail::CentralMailRequest,
     ) -> Result<mail::CentralMailResult, StoreFailure> {
-        match self.request_central_with_authority(caller, request).await {
+        // Direct fixture calls consume the answer at this boundary. Production
+        // transports carry the token separately through their actual writer.
+        let reply = self.request_central_answer(caller, request).await;
+        if let Some(after) = reply.after_reply {
+            self.reply_accepted(after).await;
+        }
+        reply.answer
+    }
+
+    pub async fn request_central_answer(
+        &self,
+        caller: &WorkspaceCaller,
+        request: mail::CentralMailRequest,
+    ) -> fleet_engine::Answer<Result<mail::CentralMailResult, StoreFailure>> {
+        let result = self.request_central_with_authority(caller, request).await;
+        result.map(|answer| match answer {
             Ok(reply) => Ok(reply),
             Err(ApplyingRequestFailure::Authority(cause)) => {
                 Ok(ReplyPayload::mail_authority_refused(cause))
             }
             Err(ApplyingRequestFailure::Store(error)) => Err(error),
-        }
+        })
     }
 
     pub async fn request_central_with_authority(
         &self,
         caller: &WorkspaceCaller,
         request: mail::CentralMailRequest,
-    ) -> Result<mail::CentralMailResult, ApplyingRequestFailure> {
+    ) -> fleet_engine::Answer<Result<mail::CentralMailResult, ApplyingRequestFailure>> {
         #[cfg(feature = "test-support")]
         self.execution
             .pause_points()
@@ -37,23 +53,32 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .await;
         // The request path answers as on main; the due batch that follows checks
         // the organization stamp once for this event before any unit (P3).
-        let result = self.execute_central(caller, request).await;
+        let turns = fleet_runtime::ReplyTurns::default();
+        let result = self.execute_central(caller, request, &turns).await;
         // Due work and publication cannot replace this event's durable answer.
-        let _ = self.after_event().await;
-        match result {
+        let after_reply = self
+            .prepare_after_reply()
+            .await
+            .map(|work| work.with_turns(turns));
+        let answer = match result {
             Err(ApplyingRequestFailure::Store(
                 StoreFailure::Unavailable | StoreFailure::AnswerLost,
             )) => Ok(mail::CentralMailResult::CentralUnavailable),
             result => result,
+        };
+        fleet_engine::Answer {
+            answer,
+            after_reply,
         }
     }
     async fn execute_central(
         &self,
         caller: &WorkspaceCaller,
         request: mail::CentralMailRequest,
+        turns: &fleet_runtime::ReplyTurns,
     ) -> Result<mail::CentralMailResult, ApplyingRequestFailure> {
         use mail::{CentralMailRefusal as Refusal, CentralMailResult as Result};
-        let _turn = self.execution.take_central_turn().await;
+        let _turn = self.execution.take_central_turn().await.before_reply(turns);
         let checked = match self.authenticate_request_session(caller).await? {
             Ok(actor) => actor,
             Err(reason) => return Ok(Result::Refused(Refusal::Workspace(reason))),
@@ -200,7 +225,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 statements.extend(confirmation);
                 (statements, Result::Done(answer))
             }
-            Err(reason) => (vec![], Result::Refused(reason)),
+            Err(reason) => (
+                fleet_engine::DueWritePlan::default(),
+                Result::Refused(reason),
+            ),
         };
 
         statements.extend(fleet_request_log::retain_organization_request(
@@ -224,10 +252,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         match self
             .execution
             .statement_host()
-            .run_batch(StatementBatch {
-                statements,
-                alarm: alarm_update(),
-            })
+            .run_batch(statements.into_batch())
             .await
         {
             Ok(BatchOutcome::Applied { .. }) => {}
@@ -239,10 +264,6 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             Err(error) => return Err(error.into()),
         }
         drop(_turn);
-        if let Result::Done(mail::CentralMailAnswer::WakeSet { wake_id, due_at }) = &answer {
-            // The committed receipt stands even if the guarded due transition needs recovery.
-            let _ = self.fire_committed_overdue_wake(wake_id, *due_at).await;
-        }
         #[cfg(feature = "test-support")]
         if self.execution.take_lost_reply(&request.request_id) {
             return Ok(Result::OutcomeUnknown);

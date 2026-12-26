@@ -86,6 +86,25 @@ pub(crate) struct AcpToolCallRecord {
 }
 
 impl AcpToolCallRecord {
+    pub(crate) fn is_final(&self) -> bool {
+        final_tool_status(self.status)
+    }
+
+    // Late reports can correct a result, but cannot reopen the call.
+    fn status_after(&self, reported: AcpStatus) -> AcpStatus {
+        if self.is_final() && !final_tool_status(reported) {
+            self.status
+        } else {
+            reported
+        }
+    }
+
+    pub(crate) fn replace_from_call(&mut self, call: &AcpToolCall) {
+        let mut replacement = Self::started(call);
+        replacement.status = self.status_after(call.status);
+        *self = replacement;
+    }
+
     pub(crate) fn started(call: &AcpToolCall) -> Self {
         let mut record = Self::unannounced();
         record.set_name(call.name.as_deref());
@@ -127,7 +146,7 @@ impl AcpToolCallRecord {
             self.set_title(title);
         }
         if let Some(status) = fields.status {
-            self.status = status;
+            self.status = self.status_after(status);
         }
         if let Some(content) = &fields.content {
             self.set_content(content);
@@ -324,6 +343,10 @@ impl AcpToolCallRecord {
                 .as_ref()
                 .map_or(0, |raw| raw.text.kept_bytes())
     }
+}
+
+const fn final_tool_status(status: AcpStatus) -> bool {
+    matches!(status, AcpStatus::Completed | AcpStatus::Failed)
 }
 
 fn kept_input(input: &Value) -> KeptInput {

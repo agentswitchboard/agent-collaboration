@@ -57,13 +57,13 @@ async fn timeless_source_control_row(engine: &EngineOrg, id: &str, kind: &str) {
         .await;
 }
 
-/// Asserts the published alarm asks for the next pass: work due now is published a
-/// short spacing ahead, well inside a minute.
-async fn assert_immediate_pass(engine: &EngineOrg) {
-    let alarm = engine.alarm_ms().await;
-    assert!(
-        alarm.is_some_and(|alarm| alarm <= (engine.now() + minutes(1)).timestamp_millis()),
-        "{alarm:?}"
+/// Asserts the published alarm is only the fallback: the event itself runs the work
+/// due now, and the alarm stands at the next five-minute mark.
+async fn assert_next_mark_pass(engine: &EngineOrg) {
+    assert_eq!(
+        engine.alarm_ms().await,
+        Some(next_mark(engine.now()).timestamp_millis()),
+        "the event runs overdue work; its fallback is the next five-minute mark"
     );
 }
 
@@ -130,7 +130,7 @@ async fn a_live_source_with_no_time_and_an_unreadable_next_try_wakes_central_now
         .await;
 
     // Assert: the source is retried in the next pass rather than held until the wake.
-    assert_immediate_pass(&engine).await;
+    assert_next_mark_pass(&engine).await;
     engine.close().await;
 }
 
@@ -218,23 +218,16 @@ async fn a_notice_window_below_the_publishable_range_wakes_central_and_fails_alo
     let engine = EngineOrg::new().await;
     damaged_notice(&engine, "below-range", NOTICE_AT, BELOW_PUBLISHABLE).await;
 
-    // Act: the wake's write publishes the alarm.
+    // Act: the wake's own event runs the damaged window.
     let wake = engine
         .wake(next_mark(engine.now()) + minutes(60), "later")
         .await;
+    engine.settle_reply_drains().await;
 
-    // Assert: the damaged window asks for the next pass, not the wake's time.
-    assert_immediate_pass(&engine).await;
-
-    // Act: the pass it asked for runs.
-    let alarm = engine.alarm_ms().await.unwrap();
-    engine
-        .set(chrono::DateTime::from_timestamp_millis(alarm).unwrap())
-        .await;
-    engine.after_event().await;
-
-    // Assert: it fails alone on its record; the wake is untouched.
-    failed_alone(&engine, "below-range", alarm).await;
+    // Assert: it fails alone on its record, and Central wakes for its next try, not at
+    // the wake's time; the wake is untouched.
+    assert_next_mark_pass(&engine).await;
+    failed_alone(&engine, "below-range", engine.now().timestamp_millis()).await;
     assert_eq!(engine.wake_messages(&wake).await, 0);
     engine.close().await;
 }
