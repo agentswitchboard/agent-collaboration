@@ -9,6 +9,12 @@
 //! (`provider_session_machines::unanswered_ask_queue`) says that the run can
 //! take it: into the running turn, or as a new turn of an idle run. A session
 //! that isn't live is never loaded for it, and nothing is saved.
+//!
+//! With agy 1.6.4 it is mostly a new turn. agy takes the answer a moment after
+//! it is sent, so the first try is mostly refused; the turn ends within
+//! milliseconds of the denial, and the kept message goes out after that end. It
+//! joins the running turn only if agy has already reported the tool's next
+//! status (UW-23).
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
