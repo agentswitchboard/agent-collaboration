@@ -312,6 +312,15 @@ async fn first_message_local(journey: FirstMessageCase) {
         // without a notice, so the sender is owed Seen (owner, 25 December 2026). The jump
         // over the window leaves this fixture's link down; that Central takes the late
         // receipt is fleet-mail's generated deadline test.
+        // The worker skips marks it is late for, so the message passes its window unseen at the
+        // first mark the worker waits for after the jump.
+        let next_wake = clock.wall_deadline(next_mark_after(clock.now()));
+        clock.not_due_check_now(next_wake).await;
+        move_clock(&clock, next_wake);
+        observe_handoff(&mut inbox, message_id, |state| {
+            state == DirectHandoff::NotSeen
+        })
+        .await;
         read_inbox_once(&mac_b.front, &recipient, message_id).await;
         observe_handoff(&mut inbox, message_id, |state| {
             matches!(state, DirectHandoff::Seen { .. })

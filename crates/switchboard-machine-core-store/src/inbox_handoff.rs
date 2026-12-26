@@ -286,25 +286,23 @@ impl InboxStore {
     }
 
     /// The handover rows of the direct messages among `message_ids` that are
-    /// addressed to `target`, each looked up by its primary key.
+    /// addressed to `target`, found by primary key. Each stored row comes once.
     pub async fn direct_handoffs_among(
         &mut self,
         target: &SessionRef,
         message_ids: &[MessageId],
     ) -> Result<StoreScan<Vec<DirectHandoffRow>>, InboxStoreError> {
-        let mut healthy = Vec::with_capacity(message_ids.len());
-        let mut corrupt_rows = Vec::new();
-        for message_id in message_ids {
-            let row = self
-                .project_delivery(message_id, StoredDelivery::into_direct_handoff)
-                .await?;
-            corrupt_rows.extend(row.corrupt_rows);
-            healthy.extend(row.healthy.filter(|row| &row.target == target));
-        }
-        Ok(StoreScan {
-            healthy,
-            corrupt_rows,
-        })
+        let ids = serde_json::to_string(message_ids)?;
+        let rows = indexed_inbox_rows!(receipt_answer, ids)
+            .fetch_all(&mut self.store.connection)
+            .await?;
+        let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
+        Ok(scan.map_healthy(|rows| {
+            rows.into_iter()
+                .filter_map(StoredDelivery::into_direct_handoff)
+                .filter(|row| &row.target == target)
+                .collect()
+        }))
     }
 
     /// Checks the owed-receipts index for any outstanding handoff receipt. Only tests call this today.

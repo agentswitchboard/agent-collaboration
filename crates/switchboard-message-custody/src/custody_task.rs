@@ -515,17 +515,16 @@ async fn handle_tool(
                         .collect()
                 },
             );
-            if result.is_ok()
-                && let Some(port) = custody
-                    .notice_port
-                    .as_ref()
-                    .and_then(|notices| notices.fallback_nudge())
+            // A caller that went away received nothing, so its read does not count.
+            if reply.send(result).is_err() || ids.is_empty() {
+                return;
+            }
+            if let Some(port) = custody
+                .notice_port
+                .as_ref()
+                .and_then(|notices| notices.fallback_nudge())
             {
                 port.notify_inbox_read(session.address(), &ids);
-            }
-            // A caller that went away received nothing, so its read does not count.
-            if reply.send(result).is_err() {
-                return;
             }
             let recorded = custody
                 .inbox

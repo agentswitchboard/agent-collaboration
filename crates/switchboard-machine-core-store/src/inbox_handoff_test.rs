@@ -590,3 +590,61 @@ async fn owed_seen_is_independent_of_delivery_confirmation_and_sixty_day_retenti
         1
     );
 }
+
+/// The recipient's custody asks for the messages it just handed over. It gets the direct ones
+/// of that session, each once, and hears of a damaged row instead of losing the others.
+#[tokio::test]
+async fn direct_handoffs_among_returns_each_direct_row_of_the_session_once() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("machine_local.sqlite");
+    let mut store = InboxStore::new(MachineLocalStore::open(&path).await.unwrap());
+    let own = message(1);
+    let not_asked_for = message(2);
+    let mut of_another = message(3);
+    of_another.target.session_id = "another".parse().unwrap();
+    let mut wake = message(4);
+    wake.body = MessageBody::Wake {
+        wake_id: "01890f2e-7b4c-7cc0-98c4-0000000000aa".parse().unwrap(),
+        text: "check the build".to_owned().try_into().unwrap(),
+        delivery: None,
+        generation_guard: None,
+    };
+    let damaged = message(5);
+    for delivery in [&own, &not_asked_for, &of_another, &damaged] {
+        keep(&mut store, delivery).await;
+    }
+    store
+        .record_delivery(
+            &wake,
+            InboxDecision::Accepted,
+            ARRIVAL,
+            InboxOfferExpiry::SystemWithoutExpiry,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE inbox_messages SET delivery_state_json = '{' WHERE message_id = ?")
+        .bind(damaged.message_id.as_str())
+        .execute(&mut store.store.connection)
+        .await
+        .unwrap();
+
+    let scan = store
+        .direct_handoffs_among(
+            &own.target,
+            &[
+                own.message_id.clone(),
+                own.message_id.clone(),
+                of_another.message_id.clone(),
+                wake.message_id.clone(),
+                damaged.message_id.clone(),
+                message(6).message_id,
+            ],
+        )
+        .await
+        .unwrap();
+
+    let found: Vec<_> = scan.healthy.iter().map(|row| &row.message_id).collect();
+    assert_eq!(found, [&own.message_id]);
+    let reported: Vec<_> = scan.corrupt_rows.iter().map(|row| &row.key).collect();
+    assert_eq!(reported, [damaged.message_id.as_str()]);
+}

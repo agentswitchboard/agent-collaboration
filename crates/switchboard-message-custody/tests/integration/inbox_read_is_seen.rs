@@ -9,8 +9,8 @@ use std::{future::Future, path::Path, sync::Arc, task::Context};
 
 use router_clock::{ManualClock, RuntimeClock};
 use switchboard_machine_core_store::{
-    DirectHandoff, DirectHandoffChange, HandoffCommit, HandoffReceiptState, InboxStore,
-    NoticeRefusalReason,
+    DirectHandoff, DirectHandoffChange, HandoffCommit, HandoffReceiptState, InboxDecision,
+    InboxOfferExpiry, InboxStore, NoticeRefusalReason, WakeHandoff,
 };
 use switchboard_message_custody::{
     handover_notice::NoticeDeferred,
@@ -24,6 +24,7 @@ use super::{
         before_first_mark, custody_over, direct_offer, keep, session, start, stop, written,
     },
     direct_message_v4_cases::{handoff, open_inbox, single_notice, until_seen},
+    wake_arrival::wake_record,
 };
 
 const MESSAGE: &str = "019f0000-0000-7000-8000-000000000201";
@@ -89,6 +90,10 @@ async fn reading_makes_every_unsettled_message_seen_and_leaves_the_others_alone(
         completed_at: seen_before,
         receipt: HandoffReceiptState::Recorded,
     };
+    let still_owed = DirectHandoff::Seen {
+        completed_at: seen_before,
+        receipt: HandoffReceiptState::Owed,
+    };
     let refused = DirectHandoff::NoticeRefused {
         reason: NoticeRefusalReason::CannotSteer,
         receipt: HandoffReceiptState::Recorded,
@@ -101,6 +106,7 @@ async fn reading_makes_every_unsettled_message_seen_and_leaves_the_others_alone(
             (DirectHandoff::NotKnown, true, true),
             (DirectHandoff::NotSeen, true, true),
             (recorded, true, false),
+            (still_owed, true, false),
             (refused, false, false),
         ] {
             let root = tempfile::tempdir().unwrap();
@@ -140,13 +146,58 @@ async fn reading_makes_every_unsettled_message_seen_and_leaves_the_others_alone(
             }
             assert_eq!(
                 store.has_handoff_receipt_owed().await.unwrap(),
-                becomes_seen
+                becomes_seen || before == still_owed
             );
             let failures = stop(running).await;
             assert!(failures.is_empty(), "{failures:?}");
         }
     }
-    assert_eq!((read_as_seen, left_alone), (6, 4));
+    assert_eq!((read_as_seen, left_alone), (6, 6));
+}
+
+/// The inbox shows wakes too. A wake owes its session a turn, and reading its text must not
+/// take that turn away.
+#[tokio::test]
+async fn a_page_settles_its_direct_message_and_leaves_its_wake_waiting() {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("machine_local.sqlite");
+    let clock = before_first_mark();
+    let wake = wake_record(&clock);
+    let own = wake.target.session_id.to_string();
+    keep(&database, &clock, vec![direct_offer(MESSAGE, &own)]).await;
+    let mut store = open_inbox(&database).await;
+    store
+        .record_delivery(
+            &wake,
+            InboxDecision::Accepted,
+            clock.utc_now().timestamp_millis(),
+            InboxOfferExpiry::SystemWithoutExpiry,
+        )
+        .await
+        .unwrap();
+    let running = custody_that_offers_nothing(&database, &clock).await;
+
+    let mut ids = read_ids(&running, &own, InboxRead::Recent { limit: 20 }).await;
+    let read = InboxRead::Exact {
+        message_id: wake.message_id.clone(),
+    };
+    let exact = read_ids(&running, &own, read).await;
+    after_earlier_reads(&running).await;
+
+    ids.sort_unstable();
+    let mut both = [MESSAGE.to_owned(), wake.message_id.to_string()];
+    both.sort_unstable();
+    assert_eq!(ids, both);
+    assert_eq!(exact, [wake.message_id.to_string()]);
+    let wakes = store.scan_wake_handoffs().await.unwrap().healthy;
+    let wakes: Vec<_> = wakes.iter().map(|row| row.handoff).collect();
+    assert_eq!(wakes, [WakeHandoff::Waiting]);
+    assert!(matches!(
+        handoff(&mut store, MESSAGE).await,
+        DirectHandoff::Seen { .. }
+    ));
+    let failures = stop(running).await;
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 /// A notice may be on its way while the session reads. Its own answer decides; reading does

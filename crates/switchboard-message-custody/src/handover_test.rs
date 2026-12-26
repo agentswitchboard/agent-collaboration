@@ -410,8 +410,42 @@ impl NoticeHistory {
     }
 }
 
-#[hegel::test(test_cases = 250)]
-fn generated_notice_histories_only_retry_proved_unsent_attempts(case: hegel::TestCase) {
+/// What the generated histories have to reach, so that a new event cannot starve an old one.
+const REACHED: [(&str, &str); 14] = [
+    ("Waiting", "EligibleAtMark"),
+    ("Waiting", "Cutoff"),
+    ("Waiting", "ReadBySession"),
+    ("Writing", "Cutoff"),
+    ("Writing", "WriteFinished"),
+    ("Writing", "RecoverWriting"),
+    ("Writing", "ReadBySession"),
+    ("NotKnown", "ReadBySession"),
+    ("NotSeen", "ReadBySession"),
+    ("Seen", "ReadBySession"),
+    ("Seen", "ReceiptAnswered"),
+    ("NoticeRefused", "ReadBySession"),
+    ("NoticeRefused", "ReceiptAnswered"),
+    ("NotKnown", "EligibleAtMark"),
+];
+
+#[test]
+fn generated_notice_histories_only_retry_proved_unsent_attempts() {
+    let reached = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    hegel::Hegel::new(|case: hegel::TestCase| run_notice_history(&case, &reached))
+        .settings(hegel::Settings::new().test_cases(1_000))
+        .run();
+    let reached = reached.into_inner().unwrap();
+    for pair in REACHED {
+        let count = reached.get(&pair).copied().unwrap_or(0);
+        eprintln!("{pair:?}: {count}");
+        assert!(count >= 5, "{pair:?} was reached {count} times");
+    }
+}
+
+fn run_notice_history(
+    case: &hegel::TestCase,
+    reached: &std::sync::Mutex<std::collections::BTreeMap<(&'static str, &'static str), usize>>,
+) {
     let mut state = Handoff {
         expires_at: at(CUTOFF),
         phase: DirectHandoff::Waiting,
@@ -422,6 +456,11 @@ fn generated_notice_histories_only_retry_proved_unsent_attempts(case: hegel::Tes
     for _ in 0..case.draw(gs::integers::<u8>().min_value(8).max_value(45)) {
         let step = case.draw(gs::sampled_from(events(active, stale).to_vec()));
         let expected = reference.apply(step);
+        let pair = (
+            state.state_tag(),
+            state_machine_core::EventTag::event_tag(&step),
+        );
+        *reached.lock().unwrap().entry(pair).or_default() += 1;
         let actual = DirectHandoffMachine::transition(&state, step)
             .map(|(next, effects)| {
                 state = next;
