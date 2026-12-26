@@ -239,17 +239,27 @@ fn generated_clock_jumps_match_a_full_walk_after_first_saves_and_pass_ons() {
         .enable_all()
         .build()
         .unwrap();
+    // Only drawn jumps count here, not the two fixed ones before them.
+    let drawn_kinds = std::cell::RefCell::new(std::collections::BTreeSet::new());
     Hegel::new(|case| {
         let mut jumps = vec![(-48 * HOUR, Some(MINUTE)), (2 * MINUTE, Some(-48 * HOUR))];
         for _ in 0..case.draw(gs::integers::<u8>().max_value(3)) {
+            // The direction is drawn first: over the whole range, a jump
+            // forward would be less than one draw in a hundred.
             let draw = || {
-                case.draw(
-                    gs::integers::<i64>()
-                        .min_value(-72 * HOUR)
-                        .max_value(30 * MINUTE),
-                )
+                let (least, most) = if case.draw(gs::booleans()) {
+                    (1, 30 * MINUTE)
+                } else {
+                    (-72 * HOUR, 0)
+                };
+                case.draw(gs::integers::<i64>().min_value(least).max_value(most))
             };
-            jumps.push((draw(), case.draw(gs::booleans()).then(draw)));
+            let drawn = (draw(), case.draw(gs::booleans()).then(draw));
+            let direction = |offset| if offset > 0 { "forward" } else { "back" };
+            let mut kinds = drawn_kinds.borrow_mut();
+            kinds.insert(("first save", direction(drawn.0)));
+            kinds.insert(("pass-on", drawn.1.map_or("none", direction)));
+            jumps.push(drawn);
         }
         case.note(&format!("(first save, pass-on) clock offsets: {jumps:?}"));
         runtime.block_on(async {
@@ -265,8 +275,18 @@ fn generated_clock_jumps_match_a_full_walk_after_first_saves_and_pass_ons() {
             compare_both(&fixture).await;
         });
     })
-    .settings(Settings::new().test_cases(20))
+    .settings(Settings::new().test_cases(20).seed(Some(711)))
     .run();
+    assert_eq!(
+        drawn_kinds.into_inner().into_iter().collect::<Vec<_>>(),
+        [
+            ("first save", "back"),
+            ("first save", "forward"),
+            ("pass-on", "back"),
+            ("pass-on", "forward"),
+            ("pass-on", "none"),
+        ]
+    );
 }
 
 #[tokio::test]
