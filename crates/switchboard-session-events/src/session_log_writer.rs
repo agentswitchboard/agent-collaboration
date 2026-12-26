@@ -211,7 +211,7 @@ mod session_log_live;
 pub(crate) use session_log_live::LiveTextStep;
 pub use session_log_live::{
     LivePartKind, LiveTextAddition, LiveTextRefusal, OpenPartText, SessionLiveChange,
-    SessionLiveCut,
+    SessionLiveChanges, SessionLiveCut, SessionLiveSubscription,
 };
 #[path = "recording_progress.rs"]
 mod recording_progress;
@@ -228,6 +228,7 @@ pub struct SessionLogWriter {
     #[cfg(any(test, feature = "test-support"))]
     queued_requests: Mutex<usize>,
     store: Arc<tokio::sync::Mutex<SessionLogStore>>,
+    reader: tokio::sync::OnceCell<switchboard_session_log::SessionLogReader>,
     clock: Arc<dyn RuntimeClock>,
     ready: watch::Sender<bool>,
     health: Mutex<HealthState>,
@@ -273,25 +274,6 @@ impl SessionLogWriter {
         Ok(writer)
     }
 
-    /// Test support: ends this writer as a stopped Router's ends. When this is the last handle
-    /// to the writer, its task included, the log's connection is closed and the close waited
-    /// for, so the next run's open never meets the old connection's closing checkpoint. A
-    /// writer still held elsewhere is left open.
-    ///
-    /// # Errors
-    ///
-    /// The close's own failure.
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn close_when_last(self: Arc<Self>) -> Result<(), SessionLogStoreError> {
-        let Ok(writer) = Arc::try_unwrap(self) else {
-            return Ok(());
-        };
-        let Ok(store) = Arc::try_unwrap(writer.store) else {
-            return Ok(());
-        };
-        store.into_inner().close().await
-    }
-
     /// Test support: the durability settings SQLite reports now on the writer's own connection,
     /// the one every group is committed through. Read right after a confirmed save, it is
     /// V36's witness that the commit just made was forced.
@@ -321,6 +303,7 @@ impl SessionLogWriter {
             #[cfg(any(test, feature = "test-support"))]
             queued_requests: Mutex::default(),
             store: Arc::new(tokio::sync::Mutex::new(store)),
+            reader: tokio::sync::OnceCell::new(),
             clock,
             ready: watch::channel(false).0,
             health: Mutex::default(),
@@ -349,11 +332,10 @@ impl SessionLogWriter {
     pub async fn run_startup_recovery(
         &self,
     ) -> Result<SessionLogRepairReport, SessionLogStoreError> {
-        let report = self
-            .store
-            .lock()
-            .await
-            .repair_open_work(self.now_ms())
+        let mut store = self.store.lock().await;
+        let report = store.repair_open_work(self.now_ms()).await?;
+        self.reader
+            .get_or_try_init(|| switchboard_session_log::SessionLogReader::open(&store))
             .await?;
         self.ready.send_replace(true);
         Ok(report)

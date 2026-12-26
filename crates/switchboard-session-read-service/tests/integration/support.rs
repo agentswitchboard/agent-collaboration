@@ -11,7 +11,9 @@ use switchboard_session_calls::{
     FollowFrame, PageRequest, PageResponse, PageSelector, ReadContractVersion, SessionCallResponse,
 };
 use switchboard_session_events::{RecordingBudget, SessionLogWriter};
-use switchboard_session_log::{SessionLogEventPayload, SessionLogKey, SessionLogSessionInput};
+use switchboard_session_log::{
+    SessionLogEventPayload, SessionLogKey, SessionLogSessionInput, SessionLogStore,
+};
 use switchboard_session_payloads::{
     AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder, UserBody,
 };
@@ -262,6 +264,13 @@ impl Rig {
     }
 
     pub async fn open_with(limits: ReadLimits) -> Self {
+        Self::configured(limits, std::convert::identity).await
+    }
+
+    pub async fn configured(
+        limits: ReadLimits,
+        configure: impl FnOnce(SessionLogStore) -> SessionLogStore,
+    ) -> Self {
         let folder = Arc::new(tempfile::tempdir().expect("folder"));
         Self::start(
             folder,
@@ -270,6 +279,7 @@ impl Rig {
             limits,
             RUN,
             true,
+            configure,
         )
         .await
     }
@@ -281,6 +291,7 @@ impl Rig {
         limits: ReadLimits,
         run: &str,
         repaired: bool,
+        configure: impl FnOnce(SessionLogStore) -> SessionLogStore,
     ) -> Self {
         let path = folder
             .path()
@@ -288,13 +299,12 @@ impl Rig {
         let clock = Arc::new(ManualClock::new(
             chrono::DateTime::from_timestamp_millis(1_796_000_000_000).expect("time"),
         ));
-        let (writer, task) = SessionLogWriter::open(
-            &path,
+        let store = SessionLogStore::open(&path).await.expect("writer");
+        let (writer, task) = SessionLogWriter::with_store(
+            configure(store),
             Arc::clone(&clock) as Arc<dyn RuntimeClock>,
             RecordingBudget::default(),
-        )
-        .await
-        .expect("writer");
+        );
         if repaired {
             writer.run_startup_recovery().await.expect("repair");
         }
@@ -357,6 +367,7 @@ impl Rig {
             ReadLimits::default(),
             RESTARTED_RUN,
             repaired,
+            std::convert::identity,
         )
         .await
     }

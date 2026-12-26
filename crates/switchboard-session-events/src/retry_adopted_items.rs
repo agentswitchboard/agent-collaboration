@@ -64,7 +64,7 @@ async fn command_message(
     id: &str,
 ) -> Result<Option<Item>, SessionLogReadError> {
     let Some(saved) = writer
-        .item_as_of(&head.history_id, id, head.newest_event_number)
+        .retry_item_as_of(&head.history_id, id, head.newest_event_number)
         .await?
     else {
         return Ok(None);
@@ -73,7 +73,9 @@ async fn command_message(
     let Some(after) = saved.event_number.checked_sub(2) else {
         return Ok(None);
     };
-    let pair = writer.events_after(&head.history_id, after, 2).await?;
+    let pair = writer
+        .retry_events_after(&head.history_id, after, 2)
+        .await?;
     let [placement, finish] = pair.as_slice() else {
         return Ok(None);
     };

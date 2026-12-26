@@ -10,6 +10,8 @@ use super::*;
 mod position_capture;
 #[path = "session_log_reconciliation_test.rs"]
 mod reconciliation;
+#[path = "session_log_reads_test.rs"]
+mod saved_reads;
 
 fn session_input(name: &str) -> SessionLogSessionInput {
     SessionLogSessionInput {

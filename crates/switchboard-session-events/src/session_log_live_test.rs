@@ -158,17 +158,6 @@ async fn a_join_racing_forced_saves_sees_every_saved_event_exactly_once() {
     }
     saver.await.expect("saver");
 
-    let held = rig
-        .writer
-        .live
-        .joins_holding_store
-        .lock()
-        .expect("probe")
-        .clone();
-    assert!(
-        held.len() == 12 && held.iter().all(|held| *held),
-        "every join holds the store from its head to its subscribe, so no save falls between: {held:?}"
-    );
     for mut cut in joins {
         let mut seen: Vec<u64> = (1..=cut.durable_head).collect();
         loop {

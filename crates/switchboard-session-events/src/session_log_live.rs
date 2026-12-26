@@ -1,13 +1,8 @@
 //! The writer's live publication (M20, R37, R38, R54): every saved event and every addition to
 //! an open part's text, in the one order a reader can join without a gap or a repeat.
 //!
-//! A saved event is published while the writer still holds the store, straight after its
-//! forced commit, so [`SessionLogWriter::capture_head_and_subscribe`] (which holds the store
-//! too) sees each event either at or below the head it reads, or on the stream it subscribes.
-//! Live text never takes the store: it is ordered against a join by the live state's own lock,
-//! under which the join copies every open part's text and subscribes. A part's text carries
-//! its revision and byte offset, which the saved head cannot order (D39): the head divides
-//! numbered events only.
+//! A join subscribes and copies visible parts under the live lock, then reads the committed
+//! head independently. Numbers divide saved events. Part revisions and offsets divide text.
 //!
 //! An item's live text is held until the forced group that opened the item has committed, so
 //! no reader sees text of an item the log does not yet hold. Text for a finished item, an
@@ -110,7 +105,7 @@ pub struct SessionLiveCut {
     pub last_item_place: u64,
     /// Each open part's whole text at the join. Additions after it arrive on `changes`.
     pub open_parts: Vec<OpenPartText>,
-    pub changes: broadcast::Receiver<SessionLiveChange>,
+    pub changes: SessionLiveChanges,
 }
 
 /// Why live text was not published. Nothing reached a reader.
@@ -412,20 +407,13 @@ pub(crate) struct SessionLogLive {
     // Order changes through dispatch so an earlier note cannot overtake a finish or reset.
     drafts: Mutex<(u64, Weak<DraftJournalWriter>)>,
     sessions: std::sync::Mutex<BTreeMap<SessionLogKey, SessionLive>>,
-    /// Test only: whether each join still held the store between its head and its subscribe.
-    #[cfg(test)]
-    joins_holding_store: std::sync::Mutex<Vec<bool>>,
 }
 
-impl SessionLogLive {
-    #[cfg(test)]
-    fn join_probe(&self, store_held: bool) {
-        self.joins_holding_store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(store_held);
-    }
+#[path = "session_log_join.rs"]
+mod session_log_join;
+pub use session_log_join::{SessionLiveChanges, SessionLiveSubscription};
 
+impl SessionLogLive {
     fn sessions(&self) -> std::sync::MutexGuard<'_, BTreeMap<SessionLogKey, SessionLive>> {
         self.sessions
             .lock()
@@ -458,7 +446,7 @@ impl SessionLogLive {
     }
 
     /// Publishes every events member of a forced group that is known saved, in group order.
-    /// The caller still holds the store, so no join can fall between the commit and this.
+    /// The writer serializes publication. A joining reader may already see this commit.
     pub(crate) fn publish_saved(
         &self,
         group: &[WriterRequest],
@@ -551,7 +539,7 @@ impl SessionLogLive {
         }
     }
 
-    /// The writer, retry and join all hold the store while deciding a receipt.
+    /// The writer and retry both hold the store while deciding a receipt.
     /// Leave the front in place across the read, including if the read is cancelled.
     pub(super) async fn resolve_pending(
         &self,
@@ -625,38 +613,6 @@ impl SessionLogWriter {
         let journal = Arc::new(DraftJournalWriter::new(Arc::clone(self), rollout));
         *slot = (slot.0.wrapping_add(1), Arc::downgrade(&journal));
         journal
-    }
-
-    /// A reader's atomic join (M20): the session's saved head, each open part's text so far,
-    /// and a subscription to every later change. `None` when the session has no log.
-    pub async fn capture_head_and_subscribe(
-        &self,
-        session: &SessionLogKey,
-    ) -> Result<Option<SessionLiveCut>, SessionLogReadError> {
-        self.check_ready()?;
-        // Holding the store keeps every commit, and its publication, on one side of the join.
-        let mut store = self.store.lock().await;
-        self.live.resolve_pending(&mut store, session).await?;
-        let Some(head) = store.head(session).await? else {
-            return Ok(None);
-        };
-        #[cfg(test)]
-        self.live.join_probe(self.store.try_lock().is_err());
-        let mut sessions = self.live.sessions();
-        let live = sessions
-            .entry(session.clone())
-            .or_insert_with(SessionLive::new);
-        live.bind_history(&head.history_id);
-        let cut = SessionLiveCut {
-            history_id: head.history_id,
-            durable_head: head.newest_event_number,
-            last_item_place: head.last_item_place,
-            open_parts: live.snapshot(),
-            changes: live.sender.subscribe(),
-        };
-        drop(sessions);
-        drop(store);
-        Ok(Some(cut))
     }
 
     /// Starts a new revision of an open part, empty. Until the item's opening event has
