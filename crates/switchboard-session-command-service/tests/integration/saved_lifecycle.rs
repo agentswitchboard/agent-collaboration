@@ -1,5 +1,6 @@
 //! A saved state survives a new command owner. The model does not call the production gate.
 use crate::queue_hold_steps::{Edit, HOLDS, HeldPrompt, Hold, HoldStep, idle_progress};
+use crate::r67_r66_bodies_and_bytes::QueueFault;
 use crate::support::{
     authority_feed::{snapshot, sync},
     command_rig::{Rig, TestSession, auto, driver, interrupt, person, queue, workspace},
@@ -199,6 +200,7 @@ enum Operation {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum Step {
+    Fault(QueueFault),
     Hold(HoldStep),
     Edit(Edit),
     Prompt,
@@ -330,6 +332,10 @@ async fn history(
         let before = rig.agent.call_count();
         let prior = rig.waiting(&session).await;
         match step {
+            Step::Fault(fault) => {
+                assert!(prior.is_empty());
+                accepted.extend(Box::pin(fault.exercise(&rig, &session)).await);
+            }
             Step::Hold(hold) => {
                 if state != State::Open
                     || (hold.kind == Hold::Withdrawn
@@ -635,12 +641,28 @@ fn generated_saved_state_histories_keep_prompts_and_fork_at_most_once() {
             Step::Close,
             Step::Lost(Operation::Compact, false),
         ])));
+        let mut fault_after = case.draw(
+            hegel::generators::integers::<u8>()
+                .min_value(1)
+                .max_value(4),
+        );
+        let mut try_uncertain = false;
         runtime.block_on(Box::pin(history(
-            22,
+            24,
             |state, running, waiting| {
-                opening
+                if std::mem::take(&mut try_uncertain) {
+                    return Step::Edit(Edit::Send);
+                }
+                if fault_after == 0 && state == State::Open && !waiting {
+                    fault_after = u8::MAX;
+                    return Step::Fault(QueueFault::draw(&case));
+                }
+                fault_after = fault_after.saturating_sub(1);
+                let step = opening
                     .take()
-                    .unwrap_or_else(|| draw::next(&case, state, running, waiting))
+                    .unwrap_or_else(|| draw::next(&case, state, running, waiting));
+                try_uncertain = matches!(step,Step::Hold(hold) if hold.kind==Hold::Uncertain);
+                step
             },
             &coverage,
         )));
@@ -660,6 +682,28 @@ fn assert_reached_all(coverage: Mutex<Coverage>, generated: bool) {
         assert!(hits.states.get(&state).is_some_and(|n| *n > 0), "{state:?}");
     }
     if generated {
+        let mut close = 0;
+        let mut stop = 0;
+        let mut known = 0;
+        let mut unknown = 0;
+        for (step, n) in &hits.steps {
+            match step {
+                Step::Fault(QueueFault::CloseWhileOwed { .. }) => close += n,
+                Step::Fault(QueueFault::StopWhileOwed { .. }) => stop += n,
+                Step::Fault(QueueFault::PartialFeed { known: true, .. }) => known += n,
+                Step::Fault(QueueFault::PartialFeed { known: false, .. }) => unknown += n,
+                _ => {}
+            }
+        }
+        let send = hits
+            .steps
+            .get(&Step::Edit(Edit::Send))
+            .copied()
+            .unwrap_or_default();
+        eprintln!(
+            "lifecycle reached close={close} stop={stop} known={known} unknown={unknown} uncertain_send={send}"
+        );
+        assert!(close > 0 && stop > 0 && known > 0 && unknown > 0 && send > 0);
         for kind in HOLDS {
             let count: usize = hits
                 .steps

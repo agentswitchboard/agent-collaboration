@@ -15,6 +15,7 @@ mod queue_then_change;
 mod reference_model;
 
 use crate::queue_hold_steps::{Edit, HOLDS, HeldPrompt, Hold, HoldStep, idle_progress};
+use crate::r67_r66_bodies_and_bytes::QueueFault;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 
@@ -35,6 +36,11 @@ use crate::support::made_up_agent::AgentCall;
 /// The races the campaign is meant to reach.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Race {
+    CloseWhileOwed,
+    StopWhileOwed,
+    KnownNeighbour,
+    UnknownNeighbour,
+    UncertainSend,
     Held(Hold),
     SteerIntoRunning,
     SteerRefusedTurnEnded,
@@ -53,7 +59,12 @@ enum Race {
     ExplicitStartStarted,
 }
 
-const RACES: [Race; 12] = [
+const RACES: [Race; 17] = [
+    Race::CloseWhileOwed,
+    Race::StopWhileOwed,
+    Race::KnownNeighbour,
+    Race::UnknownNeighbour,
+    Race::UncertainSend,
     Race::SteerIntoRunning,
     Race::SteerRefusedTurnEnded,
     Race::InterruptStaleRefused,
@@ -117,6 +128,7 @@ enum Step {
 
 #[derive(Clone, Copy, Debug)]
 enum DrawnStep {
+    Fault(QueueFault),
     Hold(HoldStep),
     Edit(Edit),
     Restart,
@@ -186,8 +198,15 @@ fn race_campaign(case: hegel::TestCase, reach: &ReachTracker) {
             by_withdrawn: false,
         },
     ]));
+    let fault_at = case.draw(gs::integers::<usize>().min_value(1).max_value(4));
     let steps = std::iter::once(DrawnStep::Single(opening))
-        .chain((1..count).map(|_| draw_step(&case)))
+        .chain((1..count).flat_map(|index| {
+            let fault = (index == fault_at).then(|| DrawnStep::Fault(QueueFault::draw(&case)));
+            let step = draw_step(&case);
+            let send = matches!(step,DrawnStep::Hold(hold) if hold.kind==Hold::Uncertain)
+                .then_some(DrawnStep::Edit(Edit::Send));
+            fault.into_iter().chain([step]).chain(send)
+        }))
         .collect();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -235,6 +254,9 @@ async fn run_schedule(steps: Vec<DrawnStep>, reach: &ReachTracker) {
             continue;
         }
         match step {
+            DrawnStep::Fault(fault) => {
+                schedule.queue_fault(fault, reach).await;
+            }
             DrawnStep::Hold(hold) => {
                 if (hold.kind == Hold::Withdrawn
                     && schedule.holds.iter().any(|h| h.kind == Hold::Withdrawn))
@@ -264,6 +286,9 @@ async fn run_schedule(steps: Vec<DrawnStep>, reach: &ReachTracker) {
                     .find(|h| !h.removed && (edit != Edit::Send || h.kind == Hold::Uncertain))
                 {
                     entry.edit(&schedule.rig, &schedule.session, edit).await;
+                    if edit == Edit::Send {
+                        reach.hit(Race::UncertainSend);
+                    }
                 }
             }
             DrawnStep::Close => {
@@ -349,7 +374,10 @@ async fn run_schedule(steps: Vec<DrawnStep>, reach: &ReachTracker) {
         }
         if !matches!(
             step,
-            DrawnStep::Single(_) | DrawnStep::QueueThenChange { .. } | DrawnStep::Hold(_)
+            DrawnStep::Single(_)
+                | DrawnStep::QueueThenChange { .. }
+                | DrawnStep::Hold(_)
+                | DrawnStep::Fault(_)
         ) {
             check_invariants(&schedule).await;
         }

@@ -30,13 +30,13 @@ impl SessionCommandService {
             Ok(desired) => desired,
             Err(reason) => return previous.unwrap_or_else(|| unrecorded(reason)),
         };
-        if state.pending_hold.is_some()
+        if (state.pending_hold.is_some()
+            || state.pause_owed == Some(switchboard_session_log::QueuePauseReason::SessionClosed))
             && !matches!(request.action, CommandAction::InterruptTurn { .. })
-            && self
+            && !self
                 .core
-                .flush_pending_hold(state, &admitted.log_key)
+                .observe_closures(state, &admitted.log_key, closed_count)
                 .await
-                .is_err()
         {
             return unrecorded(CommandRefusalCode::RecordingBehind);
         }

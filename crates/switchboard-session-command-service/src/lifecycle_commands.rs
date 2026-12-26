@@ -389,7 +389,7 @@ impl CommandCore {
         reason: Reason,
     ) -> Result<(), crate::queue_commands::RecordingBlocked> {
         use crate::queue_commands::RecordingBlocked;
-        self.flush_pending_hold(state, key).await?;
+        self.settle_queue_obligations(state, key).await?;
         let entries = self
             .writer
             .waiting_prompts(key)

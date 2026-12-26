@@ -3,7 +3,7 @@
 use switchboard_session_log::QueueChangeKind;
 use workspace_ids::RequestId;
 
-use super::{ReachTracker, Schedule, Step, check_invariants, person};
+use super::{ModelEntry, QueueFault, Race, ReachTracker, Schedule, Step, check_invariants, person};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum QueuedRace {
@@ -14,6 +14,44 @@ pub(super) enum QueuedRace {
 }
 
 impl Schedule {
+    pub(super) async fn queue_fault(&mut self, fault: QueueFault, reach: &ReachTracker) {
+        if !self.model.queue.is_empty()
+            || !self.holds.is_empty()
+            || !self.model.revoked_senders.is_empty()
+        {
+            return;
+        }
+        let entries = Box::pin(fault.exercise(&self.rig, &self.session)).await;
+        self.model.pause_all();
+        let race = match fault {
+            QueueFault::PartialFeed { known, .. } => {
+                self.model.delivered.extend(entries);
+                if known {
+                    Race::KnownNeighbour
+                } else {
+                    Race::UnknownNeighbour
+                }
+            }
+            _ => {
+                for request in entries {
+                    self.model.queued_history.push(request.clone());
+                    self.model.queue.push_back(ModelEntry {
+                        request,
+                        sender: person(1),
+                        paused: true,
+                    });
+                }
+                if matches!(fault, QueueFault::CloseWhileOwed { .. }) {
+                    Race::CloseWhileOwed
+                } else {
+                    Race::StopWhileOwed
+                }
+            }
+        };
+        check_invariants(self).await;
+        reach.hit(race);
+    }
+
     pub(super) async fn queue_then_change(&mut self, change: QueuedRace, reach: &ReachTracker) {
         let by_withdrawn = matches!(change, QueuedRace::WithdrawWhileWaiting);
         if by_withdrawn && self.model.revoked_senders.contains(&person(3)) {

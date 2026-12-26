@@ -28,13 +28,6 @@ impl CommandCore {
         prompt: NewPrompt,
     ) -> CommandEnding {
         let refuse = |reason| self.refuse(admitted, &prompt.request_id, &prompt.digest, reason);
-        if self
-            .flush_pending_hold(state, &admitted.log_key)
-            .await
-            .is_err()
-        {
-            return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
-        }
         if !self
             .observe_closures(state, &admitted.log_key, prompt.closed_count)
             .await

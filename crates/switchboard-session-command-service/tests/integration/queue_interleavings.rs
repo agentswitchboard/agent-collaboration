@@ -305,3 +305,253 @@ async fn recovered_tie_at_the_cut_keeps_the_earlier_admission() {
     assert_eq!(cut.unreadable_request_ids, [later.to_string()]);
     assert_eq!(cut.waiting, rig.rebuilt(&session).await[..32]);
 }
+
+use crate::support::command_rig::TestSession;
+use switchboard_session_read_service::WaitingReasonPort;
+use workspace_ids::RequestId;
+
+const FAIL_RETURN: &str = "CREATE TRIGGER refuse_return BEFORE INSERT ON session_waiting_prompts
+    WHEN NEW.entry_version > 1 BEGIN SELECT RAISE(ABORT, 'hand-back refused'); END;";
+const REPAIR_RETURN: &str = "DROP TRIGGER refuse_return";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum QueueFault {
+    CloseWhileOwed { beside: bool, again: bool },
+    StopWhileOwed { beside: bool, again: bool },
+    PartialFeed { pull: bool, known: bool },
+}
+
+impl QueueFault {
+    pub(crate) fn draw(case: &hegel::TestCase) -> Self {
+        use hegel::generators as gs;
+        let beside = case.draw(gs::booleans());
+        let again = case.draw(gs::booleans());
+        case.draw(gs::sampled_from(vec![
+            Self::CloseWhileOwed { beside, again },
+            Self::StopWhileOwed { beside, again },
+            Self::PartialFeed {
+                pull: beside,
+                known: true,
+            },
+            Self::PartialFeed {
+                pull: beside,
+                known: false,
+            },
+        ]))
+    }
+
+    // Use the history's current session. The returned prompts stay in its model.
+    pub(crate) async fn exercise(self, rig: &Rig, session: &TestSession) -> Vec<RequestId> {
+        // Reopening the record does not load the agent. This transition
+        // specifically starts from a live agent with a busy turn.
+        rig.agent.set_loaded(true);
+        if rig.agent.running().is_none() {
+            rig.agent
+                .begin_turn(turn(&format!("busy-{}", rig.new_request_id())));
+        }
+        let first = enqueue(rig, session, "waits").await;
+        match self {
+            Self::CloseWhileOwed { beside, again } | Self::StopWhileOwed { beside, again } => {
+                let mut ids = vec![first.clone()];
+                if beside {
+                    ids.push(enqueue(rig, session, "waits").await);
+                }
+                rig.agent
+                    .answer_next([Placement::NotNow(Code::TurnRunning)]);
+                alter_log(rig, FAIL_RETURN).await;
+                rig.end_turn(session).await;
+                assert!(rig.agent.answered_all());
+                assert!(
+                    rig.waiting(session)
+                        .await
+                        .iter()
+                        .all(|entry| entry.request_id != first)
+                );
+                let reason = if matches!(self, Self::CloseWhileOwed { .. }) {
+                    for control in [SessionControl::Close, SessionControl::Reopen] {
+                        assert_eq!(
+                            rig.agent.save_control(&session.key, control).await,
+                            ControlOutcome::Saved
+                        );
+                    }
+                    rig.agent.set_loaded(true);
+                    Why::SessionClosed
+                } else {
+                    rig.agent
+                        .begin_turn(turn(&format!("outside-{}", rig.new_request_id())));
+                    rig.agent.begin_external_stop();
+                    rig.agent.end_turn().expect("outside stop");
+                    Why::Stopped
+                };
+                if again {
+                    rig.service.dispatch_waiting(&session.key).await;
+                    assert!(ids.iter().all(|id| rig.agent.prompt_calls_for(id) == 0));
+                    assert!(
+                        rig.waiting(session)
+                            .await
+                            .iter()
+                            .all(|entry| entry.state == WaitingState::Queued),
+                        "a pause overtook its hand-back"
+                    );
+                }
+                alter_log(rig, REPAIR_RETURN).await;
+                if again {
+                    alter_log(rig, FAIL_PAUSE).await;
+                    rig.service.dispatch_waiting(&session.key).await;
+                    let restored = rig.waiting(session).await;
+                    assert_eq!(restored.len(), ids.len());
+                    assert!(
+                        restored
+                            .iter()
+                            .all(|entry| entry.state == WaitingState::Queued)
+                    );
+                    assert!(ids.iter().all(|id| rig.agent.prompt_calls_for(id) == 0));
+                    alter_log(rig, super::REPAIR_PAUSE).await;
+                }
+                rig.service.dispatch_waiting(&session.key).await;
+                assert!(
+                    ids.iter().all(|id| rig.agent.prompt_calls_for(id) == 0),
+                    "started without release after {self:?}"
+                );
+                let rows = rig.waiting(session).await;
+                assert_eq!(rows, rig.rebuilt(session).await);
+                assert_eq!(rows.len(), ids.len());
+                for (row, id) in rows.iter().zip(&ids) {
+                    assert_eq!(&row.request_id, id);
+                    assert_eq!(row.state, WaitingState::Paused);
+                    assert_eq!(row.hold_reason, Some(reason));
+                }
+                ids
+            }
+            Self::PartialFeed { pull, known } => {
+                let next = rig.new_request_id();
+                let sender = driver(person(if known { 2 } else { 1 }), &workspace(1));
+                assert!(matches!(
+                    rig.ending(&sender, rig.command(session, &next, queue("waits")))
+                        .await,
+                    Ending::Queued { .. }
+                ));
+                let mut partial = snapshot(reconnect_id());
+                partial.floors.retain(|floor|!matches!(floor,AuthorityFloor::Person{person_id,..} if *person_id==person(1)));
+                sync(&rig.feed, partial);
+                rig.end_turn(session).await;
+                let view = rig.service.subscribe(&session.key);
+                assert_eq!(
+                    view.borrow().as_ref().map(|wait| wait.reason),
+                    Some(Why::CentralUnavailable)
+                );
+                let caller = driver_in(reconnect_id(), person(2), &workspace(1));
+                let edit = super::super::entry_change(&first, !pull);
+                assert!(matches!(
+                    rig.ending(&caller, rig.command(session, &rig.new_request_id(), edit))
+                        .await,
+                    Ending::QueueChanged { .. }
+                ));
+                assert_eq!(rig.agent.prompt_calls_for(&first), 0);
+                assert_eq!(
+                    rig.agent.prompt_calls_for(&next),
+                    usize::from(known),
+                    "{self:?}"
+                );
+                assert_eq!(
+                    view.borrow().as_ref().map(|wait| wait.reason),
+                    (!known).then_some(Why::CentralUnavailable)
+                );
+                assert_eq!(rig.waiting(session).await, rig.rebuilt(session).await);
+                sync(&rig.feed, snapshot(fixture_feed_epoch()));
+                if !known {
+                    rig.service.dispatch_waiting(&session.key).await;
+                }
+                assert_eq!(rig.agent.prompt_calls_for(&next), 1);
+                assert!(rig.waiting(session).await.is_empty());
+                vec![next]
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_close_covers_the_owed_hand_back_before_any_new_claim() {
+    for beside in [false, true] {
+        for again in [false, true] {
+            let rig = Rig::open().await;
+            let session = rig.add_session("close", Some(&workspace(1))).await;
+            QueueFault::CloseWhileOwed { beside, again }
+                .exercise(&rig, &session)
+                .await;
+        }
+    }
+}
+#[tokio::test]
+async fn an_outside_stop_covers_the_owed_hand_back_before_any_new_claim() {
+    for beside in [false, true] {
+        for again in [false, true] {
+            let rig = Rig::open().await;
+            let session = rig.add_session("stop", Some(&workspace(1))).await;
+            QueueFault::StopWhileOwed { beside, again }
+                .exercise(&rig, &session)
+                .await;
+        }
+    }
+}
+#[tokio::test]
+async fn removing_the_head_rechecks_the_next_sender_on_the_same_partial_feed() {
+    for pull in [false, true] {
+        for known in [true, false] {
+            let rig = Rig::open().await;
+            let session = rig.add_session("partial", Some(&workspace(1))).await;
+            QueueFault::PartialFeed { pull, known }
+                .exercise(&rig, &session)
+                .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_paused_neighbour_does_not_need_a_running_turn_hint() {
+    let rig = Rig::open().await;
+    let session = rig.add_session("hint", Some(&workspace(1))).await;
+    rig.agent.begin_turn(turn("busy"));
+    enqueue(&rig, &session, "held").await;
+    let second = enqueue(&rig, &session, "run").await;
+    super::stop(&rig, &session).await;
+    rig.end_turn(&session).await;
+    let view = rig.service.subscribe(&session.key);
+    assert_eq!(*view.borrow(), None);
+    assert!(matches!(
+        issue(
+            &rig,
+            &session,
+            Action::SendQueuedNow {
+                target_request_id: second.clone(),
+                expected_version: version(2),
+            }
+        )
+        .await,
+        Ending::QueueChanged { .. }
+    ));
+    assert_eq!(rig.agent.prompt_calls_for(&second), 1);
+    assert!(!view.has_changed().expect("watch"));
+    rig.end_turn(&session).await;
+    assert!(!view.has_changed().expect("watch"));
+}
+
+#[tokio::test]
+async fn a_reopened_session_can_reach_a_new_hand_back_failure() {
+    let rig = Rig::open().await;
+    let session = rig.add_session("reopened", Some(&workspace(1))).await;
+    assert!(matches!(
+        issue(&rig, &session, Action::CloseSession).await,
+        Ending::Closed { .. }
+    ));
+    assert!(matches!(
+        issue(&rig, &session, Action::ReopenSession).await,
+        Ending::Reopened { .. }
+    ));
+    QueueFault::CloseWhileOwed {
+        beside: true,
+        again: true,
+    }
+    .exercise(&rig, &session)
+    .await;
+}

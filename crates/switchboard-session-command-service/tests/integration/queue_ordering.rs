@@ -361,6 +361,15 @@ async fn start_before_outside_end(explicit: bool, fail_pause: bool) {
             rig.waiting(&session).await.first().expect("old").state,
             WaitingState::Queued
         );
+        use switchboard_session_read_service::WaitingReasonPort;
+        assert_eq!(
+            rig.service
+                .subscribe(&session.key)
+                .borrow()
+                .as_ref()
+                .map(|wait| wait.reason),
+            Some(switchboard_session_payloads::WaitingReason::RecordingBehind)
+        );
         alter_log(&rig, REPAIR_PAUSE).await;
     } else {
         check_pastes(&rig, &session, &old, None).await;

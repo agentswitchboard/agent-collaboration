@@ -20,7 +20,7 @@ mod handback;
 #[path = "queue_histories.rs"]
 mod histories;
 #[path = "queue_interleavings.rs"]
-mod interleavings;
+pub(crate) mod interleavings;
 #[path = "queue_lifecycle.rs"]
 mod lifecycle;
 #[path = "queue_recording.rs"]
