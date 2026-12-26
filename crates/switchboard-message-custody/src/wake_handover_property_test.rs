@@ -4,6 +4,8 @@
 //! started handover ends in a word owed to Central, no non-deferred wake is submitted twice, no
 //! wake is offered more often than marks have passed since it arrived, arrival order holds within
 //! each line, arriving offers never need the 10 s clock, and unoffered wakes never end NotKnown.
+//! The arriving wake has a session of its own: one that arrives for a running session after a
+//! passed mark may be offered when that line ends, before a mark of its own.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
