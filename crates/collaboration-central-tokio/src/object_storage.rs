@@ -460,6 +460,15 @@ impl ObjectStorage {
             .transpose()
     }
 
+    /// After a failed write the alarm driver sleeps until the next five-minute
+    /// mark, past an earlier published alarm (`AlarmSchedule::deadline`).
+    pub(crate) fn alarm_waits_for_publication(&self) -> bool {
+        matches!(
+            *self.publication_status.borrow(),
+            AlarmPublicationStatus::Failed { .. }
+        )
+    }
+
     pub(crate) fn subscribe_publication_status(&self) -> watch::Receiver<AlarmPublicationStatus> {
         self.publication_status.subscribe()
     }
