@@ -15,7 +15,11 @@ use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::Envelope;
 use reqwest_websocket::{CloseCode, WebSocket};
 
-use super::{Chain, ParentSetup, Result, acknowledge_notice, option, typed_id};
+use super::mac_call_ledger_scenarios::wait_without_frame;
+use super::{
+    Chain, LedgerFixture, MacDeliveryEvent, ParentSetup, Result, acknowledge_notice, option,
+    typed_id,
+};
 use crate::{
     approval_link_scenarios::{
         ApprovalLinkFixture, heartbeat, raise, receive_frame, require_receipt, send_frame,
@@ -190,7 +194,7 @@ pub async fn pass_notice_survives_origin_loss<F: Future<Output = Result<()>>>(
 }
 
 pub async fn queued_notice_stops_at_deadline<F: Future<Output = Result<()>>>(
-    fixture: &impl ApprovalLinkFixture,
+    fixture: &impl LedgerFixture,
     control: impl Fn(ParentApprovalPause, PauseControl) -> F,
 ) -> Result<()> {
     use ParentApprovalPause::{AfterNoticeAttempt, BeforeNoticeWrite};
@@ -201,6 +205,11 @@ pub async fn queued_notice_stops_at_deadline<F: Future<Output = Result<()>>>(
     }
     fixture.advance(99).await?;
     setup.socket.close(CloseCode::Normal, None).await?;
+    let finished = fixture
+        .mac_event_count(MacDeliveryEvent::AfterNoticeOffer)
+        .await?;
+    let missed_before = fixture.missed_offer_log_count()?;
+    fixture.arm_notice_recovery().await?;
     control(BeforeNoticeWrite, PauseControl::Arm).await?;
     control(AfterNoticeAttempt, PauseControl::Arm).await?;
     let mut socket = fixture.connect().await?;
@@ -209,7 +218,31 @@ pub async fn queued_notice_stops_at_deadline<F: Future<Output = Result<()>>>(
     control(BeforeNoticeWrite, PauseControl::Release).await?;
     control(AfterNoticeAttempt, PauseControl::Wait).await?;
     control(AfterNoticeAttempt, PauseControl::Release).await?;
-    heartbeat(&mut socket).await
+    wait_without_frame(
+        &mut socket,
+        fixture.wait_mac_event_count(MacDeliveryEvent::AfterNoticeOffer, finished + 1),
+    )
+    .await?;
+    let offers_after_first = fixture
+        .mac_event_count(MacDeliveryEvent::BeforeNoticeOffer)
+        .await?;
+    // A notice past its deadline is settled and must not schedule a 1 s second try or log a miss.
+    fixture.advance(1).await?;
+    observe_no_recovered_notice(fixture, &mut socket).await?;
+    assert_eq!(
+        fixture
+            .mac_event_count(MacDeliveryEvent::AfterNoticeOffer)
+            .await?,
+        finished + 1
+    );
+    assert_eq!(
+        fixture
+            .mac_event_count(MacDeliveryEvent::BeforeNoticeOffer)
+            .await?,
+        offers_after_first
+    );
+    assert_eq!(fixture.missed_offer_log_count()?, missed_before);
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

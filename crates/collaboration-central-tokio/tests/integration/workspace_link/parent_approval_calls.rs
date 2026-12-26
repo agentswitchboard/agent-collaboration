@@ -167,6 +167,10 @@ async fn observe_delivery(case: C2DeliveryCase) -> Result<()> {
     use fleet_runtime::PausePoint;
     use std::collections::BTreeMap;
 
+    if matches!(case, C2DeliveryCase::Deadline) {
+        super::approval_erasure_cases::CapturedOfferLogs::install()?;
+    }
+
     let fixture = NativeApprovalFixture {
         link: start_session_link_fixture(signed_clock()?).await?,
         before_alarm: Cell::new(0),

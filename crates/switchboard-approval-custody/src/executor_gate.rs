@@ -109,12 +109,14 @@ where
         | RunGateEvent::AuthenticatedEnrollmentEnded { .. } => None,
     };
 
+    let previous_ready = active.gate.ready_link().cloned();
     let Ok((next_gate, effects)) = RunGate::transition(&active.gate, event) else {
         return (false, Vec::new());
     };
     active.gate = next_gate;
     let authority = active.authority.clone();
-    let is_ready = active.gate.ready_link().is_some();
+    let ready_link = active.gate.ready_link().cloned();
+    let is_ready = ready_link.is_some();
 
     let mut commands = Vec::new();
     if let Some(link) = lost_link {
@@ -137,6 +139,15 @@ where
             RunGateEffect::FenceWaits { .. } => {
                 fence_all_waits_locked(state, ctx, &mut commands);
             }
+        }
+    }
+
+    if let Some(ready) = ready_link
+        && previous_ready.as_ref() != Some(&ready)
+    {
+        for entry in state.waits.values_mut() {
+            entry.raise_retry.note_event();
+            entry.stop_retry.note_ready_link(&ready);
         }
     }
 
@@ -355,10 +366,6 @@ fn retire_connection_on_waits_locked<Enrollment, Connection, Association, H>(
 {
     let ids: Vec<_> = state.wait_order.iter().cloned().collect();
     for waiting_request in ids {
-        if let Some(entry) = state.waits.get_mut(&waiting_request) {
-            entry.raise_retry = crate::approval_retry::CallRetry::Ready;
-            entry.stop_retry = crate::approval_retry::CallRetry::Ready;
-        }
         apply_wait_event_locked(
             state,
             &waiting_request,

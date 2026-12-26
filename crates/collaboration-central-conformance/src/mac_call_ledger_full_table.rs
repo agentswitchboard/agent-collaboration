@@ -32,15 +32,17 @@ struct EvictedNoticeTracker {
     all_unread: Vec<Raise>,
     in_ledger: VecDeque<ApprovalRequestId>,
     pre_renewal_reoffered: BTreeSet<ApprovalRequestId>,
+    max_pre_renewal_reoffers: usize,
 }
 
 impl EvictedNoticeTracker {
-    fn new(parent: workspace_ids::CentralSessionId) -> Self {
+    fn new(parent: workspace_ids::CentralSessionId, max_pre_renewal_reoffers: usize) -> Self {
         Self {
             parent,
             all_unread: Vec::new(),
             in_ledger: VecDeque::new(),
             pre_renewal_reoffered: BTreeSet::new(),
+            max_pre_renewal_reoffers,
         }
     }
 
@@ -85,6 +87,13 @@ impl EvictedNoticeTracker {
             .any(|request| request.request_id() == &id)
         {
             return Err(format!("non-evicted notice arrived before renewal: {id}").into());
+        }
+        if self.pre_renewal_reoffered.len() >= self.max_pre_renewal_reoffers {
+            return Err(format!(
+                "expected at most {} early re-offers before renewal, got extra notice {id}",
+                self.max_pre_renewal_reoffers
+            )
+            .into());
         }
         if !self.pre_renewal_reoffered.insert(id.clone()) {
             return Err(format!("duplicate re-offered notice before renewal: {id}").into());
@@ -155,7 +164,9 @@ pub async fn full_mac_call_ledger_recovers_on_committed_read(
     .await?;
     register(&mut socket, &holder).await?;
     let (parent, child) = parent_and_child(&mut socket, &holder, 101).await?;
-    let mut tracker = EvictedNoticeTracker::new(parent.session_id.clone());
+    let max_pre_renewal_reoffers = usize::from(fixture.hibernates_ledger_socket());
+    let mut tracker =
+        EvictedNoticeTracker::new(parent.session_id.clone(), max_pre_renewal_reoffers);
     for index in 0..MAX_SOCKET_MAC_CALL_ITEMS {
         let request = provider_raise(
             &holder,
@@ -231,6 +242,20 @@ pub async fn full_mac_call_ledger_recovers_on_committed_read(
     tracker.record_ending_reclaimed();
     heartbeat(&mut socket).await?;
 
+    let early_reoffers = tracker.pre_renewal_reoffered.len();
+    if fixture.hibernates_ledger_socket() {
+        if early_reoffers > 1 {
+            return Err(format!(
+                "expected at most 1 early re-offer on Worker before renewal, got {early_reoffers}"
+            )
+            .into());
+        }
+    } else if early_reoffers != 0 {
+        return Err(format!(
+            "expected 0 early re-offers on self-hosted Central before renewal, got {early_reoffers}"
+        )
+        .into());
+    }
     let mut remaining: Vec<Raise> = tracker.evicted().into_iter().cloned().collect();
     if remaining.len() != 2 {
         return Err(format!(

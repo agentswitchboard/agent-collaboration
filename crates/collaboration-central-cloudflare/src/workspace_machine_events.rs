@@ -422,7 +422,11 @@ impl CentralObject {
                     },
                 })
                 .await
-                .map(|deadline| deadline.is_some()),
+                .map(|deadline| {
+                    deadline.is_some_and(|at| {
+                        runtime.runtime().clock().now().unix_millis() < at.timestamp_millis()
+                    })
+                }),
             MacCallDeliveryKey::ScheduleRunStart(..) => {
                 Err(central_storage::StoreFailure::Unavailable)
             }

@@ -571,28 +571,35 @@ where
     Connection: Clone + Eq,
     H: ApprovalHarnessPort,
 {
+    let on_ready_link = state
+        .run
+        .as_ref()
+        .and_then(|run| run.gate.ready_link())
+        .is_some_and(|ready| ready == &call.link);
     if let Some(entry) = state.waits.get_mut(waiting_request) {
         let invalid = matches!(disposition, LinkAttemptDisposition::InvalidCall);
         let failed = !matches!(disposition, LinkAttemptDisposition::Answered(_));
-        let wait_for_link =
-            invalid || matches!(disposition, LinkAttemptDisposition::AuthorityLapsed);
+        // A lapse ends its own connection. The next one is what the call waits for,
+        // so a lapse of an earlier connection must not hold the call on this one.
+        let wait_for_link = invalid
+            || (on_ready_link && matches!(disposition, LinkAttemptDisposition::AuthorityLapsed));
         let attempt = entry
             .raise_retry
             .settled(&call, now, failed, wait_for_link)
-            .map(|number| ("raise", number))
+            .map(|settled| ("raise", settled))
             .or_else(|| {
                 entry
                     .stop_retry
                     .settled(&call, now, failed, wait_for_link)
-                    .map(|number| ("stop", number))
+                    .map(|settled| ("stop", settled))
             });
-        if failed && let Some((kind, number)) = attempt {
+        if failed && let Some((kind, settled)) = attempt {
             let request_id = entry.request_id.as_ref().map(|id| id.as_str());
             if invalid {
-                tracing::error!(request_id, kind, ?number, "invalid approval call");
+                tracing::error!(request_id, kind, number = ?settled.number, "invalid approval call");
             } else {
-                tracing::warn!(request_id, kind, ?number, cause = ?disposition, "approval call missed");
-                if wait_for_link || number == crate::approval_retry::Try::Third {
+                tracing::warn!(request_id, kind, number = ?settled.number, cause = ?disposition, "approval call missed");
+                if settled.waiting_for_event {
                     tracing::warn!(
                         request_id,
                         kind,

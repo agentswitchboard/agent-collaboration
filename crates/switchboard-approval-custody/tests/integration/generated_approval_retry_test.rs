@@ -62,6 +62,7 @@ struct Wait {
     sent: u8,
     due: Option<u64>,
     next_event: bool,
+    renewed: bool,
     stop_confirmed: bool,
 }
 
@@ -70,6 +71,15 @@ impl Wait {
         self.sent = 0;
         self.due = None;
         self.next_event = false;
+        self.renewed = false;
+    }
+
+    fn note_event(&mut self) {
+        if self.open.is_some() {
+            self.renewed = true;
+        } else {
+            self.reset();
+        }
     }
 
     fn finish_local(&mut self, cause: ProviderStopCause) {
@@ -91,11 +101,13 @@ impl Wait {
         use LinkAttemptDisposition as Result;
         match outcome {
             Outcome::Received if self.duty == Duty::Stop => {
+                self.reset();
                 self.duty = Duty::Closed;
                 self.stop_confirmed = true;
                 Result::Answered(LinkCallAnswer::Stop(StopReply::NotVisible {}))
             }
             Outcome::Received => {
+                self.reset();
                 self.exposed = true;
                 self.duty = Duty::Waiting;
                 Result::Answered(LinkCallAnswer::Raise(RaiseReply::Receipt {
@@ -122,18 +134,23 @@ impl Wait {
         if !matches!(disposition, LinkAttemptDisposition::NotReached) {
             self.exposed = true;
         }
-        // A renewal while the old call was open already granted a fresh first send.
-        if self.sent != 0 {
-            if self.sent == 3
-                || matches!(
-                    disposition,
-                    LinkAttemptDisposition::AuthorityLapsed | LinkAttemptDisposition::InvalidCall
-                )
-            {
-                self.next_event = true;
-            } else {
-                self.due = Some(now + if self.sent == 1 { 5 } else { 30 });
-            }
+        assert!(
+            self.sent >= 1 && self.sent <= 3,
+            "open call settled with invalid attempt count {}",
+            self.sent
+        );
+        let renewed = std::mem::take(&mut self.renewed);
+        if matches!(
+            disposition,
+            LinkAttemptDisposition::AuthorityLapsed | LinkAttemptDisposition::InvalidCall
+        ) {
+            self.next_event = true;
+        } else if renewed {
+            self.reset();
+        } else if self.sent == 3 {
+            self.next_event = true;
+        } else {
+            self.due = Some(now + if self.sent == 1 { 5 } else { 30 });
         }
         disposition
     }
@@ -279,6 +296,7 @@ impl Driver {
                     sent: 0,
                     due: None,
                     next_event: false,
+                    renewed: false,
                     stop_confirmed: false,
                 });
                 if self.lane_full {
@@ -337,7 +355,22 @@ impl Driver {
                     return;
                 };
                 let stop = w.duty == Duty::Stop;
+                let was_renewed = w.renewed;
                 let disposition = w.settle(outcome, self.now);
+                if was_renewed {
+                    match disposition {
+                        LinkAttemptDisposition::AuthorityLapsed
+                        | LinkAttemptDisposition::InvalidCall => {
+                            *counts.entry("renewed wait").or_default() += 1;
+                        }
+                        LinkAttemptDisposition::NotReached
+                        | LinkAttemptDisposition::AnswerLost
+                        | LinkAttemptDisposition::CentralFault => {
+                            *counts.entry("renewed retry").or_default() += 1;
+                        }
+                        LinkAttemptDisposition::Answered(_) => {}
+                    }
+                }
                 self.rig
                     .service
                     .on_attempt_settled(&w.id, call, disposition);
@@ -380,8 +413,11 @@ impl Driver {
                 "wrong renewal"
             }
             Step::Renew => {
+                if self.waits.iter().any(|wait| wait.open.is_some()) {
+                    *counts.entry("renew in flight").or_default() += 1;
+                }
                 for wait in &mut self.waits {
-                    wait.reset();
+                    wait.note_event();
                 }
                 self.rig.service.accepted_renewal(&self.link.connection);
                 "renew"
@@ -439,7 +475,43 @@ impl Driver {
 fn script(case: &TestCase) -> Vec<Step> {
     use Outcome::{Fault, Invalid, Lapsed, Lost, Received, Refused, Unsent};
     use Step::{Answer, Ask, Due, Free, Full, Hour, Reconnect, Renew, Stop, StopFull, Wrong};
-    let mut steps = vec![
+    let mut steps = Vec::new();
+    for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(75)) {
+        let index = case.draw(gs::integers::<usize>().max_value(5));
+        let result = case.draw(gs::sampled_from(vec![
+            Fault, Invalid, Lapsed, Lost, Received, Refused, Unsent,
+        ]));
+        let step = case.draw(gs::sampled_from(vec![
+            Ask,
+            Ask,
+            Full,
+            Due,
+            Due,
+            Hour,
+            Wrong,
+            Renew,
+            Renew,
+            Reconnect,
+            Stop(index),
+            Stop(index),
+            StopFull(index),
+            Answer(index, result),
+            Answer(index, result),
+            Answer(index, result),
+        ]));
+        steps.push(step);
+        if matches!(step, Full | StopFull(_)) {
+            steps.push(Free);
+        }
+    }
+    steps
+}
+
+#[test]
+fn scripted_approval_calls_obey_per_event_budgets_and_drain() {
+    use Outcome::{Fault, Invalid, Lapsed, Lost, Received, Refused, Unsent};
+    use Step::{Answer, Ask, Due, Free, Full, Hour, Reconnect, Renew, Stop, StopFull, Wrong};
+    let steps = vec![
         Full,
         Free,
         Answer(0, Unsent),
@@ -469,30 +541,12 @@ fn script(case: &TestCase) -> Vec<Step> {
         Stop(3),
         Ask,
     ];
-    for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(75)) {
-        let index = case.draw(gs::integers::<usize>().max_value(11));
-        let result = case.draw(gs::sampled_from(vec![
-            Fault, Invalid, Lapsed, Lost, Received, Refused, Unsent,
-        ]));
-        let step = case.draw(gs::sampled_from(vec![
-            Ask,
-            Full,
-            Due,
-            Hour,
-            Wrong,
-            Renew,
-            Reconnect,
-            Stop(index),
-            StopFull(index),
-            Answer(index, result),
-            Answer(index, result),
-        ]));
-        steps.push(step);
-        if matches!(step, Full | StopFull(_)) {
-            steps.push(Free);
-        }
+    let mut counts = Counts::new();
+    let mut driver = Driver::new();
+    for step in steps {
+        driver.apply(step, &mut counts);
     }
-    steps
+    driver.drain(&mut counts);
 }
 
 #[test]
@@ -505,7 +559,7 @@ fn generated_approval_calls_obey_per_event_budgets_and_drain() {
         for step in steps {
             driver.apply(step, &mut counts);
         }
-        driver.drain(&mut counts);
+        driver.drain(&mut Counts::new());
     })
     .settings(Settings::new().test_cases(200))
     .run();
@@ -527,6 +581,9 @@ fn generated_approval_calls_obey_per_event_budgets_and_drain() {
         "due",
         "hour",
         "renew",
+        "renew in flight",
+        "renewed wait",
+        "renewed retry",
         "wrong renewal",
         "reconnect",
     ] {

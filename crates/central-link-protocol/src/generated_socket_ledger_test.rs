@@ -13,6 +13,7 @@ enum Step {
     Recover(u8),
     Finish(u8),
     Done(u8),
+    FinishSettled(u8),
     Settle(u8),
     Reopen,
     ReopenEndings,
@@ -114,6 +115,16 @@ impl Ledger {
         pinned < 96 && std::mem::take(&mut self.waiting)
     }
 
+    fn finish_settled(&mut self, id: u8) -> bool {
+        self.order.retain(|(item, _)| *item != id);
+        let pinned = self
+            .order
+            .iter()
+            .filter(|(_, s)| matches!(s, Claim::Open | Claim::Settled))
+            .count();
+        pinned < 96 && std::mem::take(&mut self.waiting)
+    }
+
     fn check(&self, socket: &SocketMacCallState) {
         assert!(socket.items.len() <= 96);
         assert_eq!(socket.items.len(), self.order.len());
@@ -155,6 +166,10 @@ impl Ledger {
             Step::Done(id) => {
                 assert_eq!(socket.finish_done(&key(id)), self.finish(id, Claim::Done));
                 "done"
+            }
+            Step::FinishSettled(id) => {
+                assert_eq!(socket.finish_settled(&key(id)), self.finish_settled(id));
+                "finish settled"
             }
             Step::Settle(id) => {
                 assert_eq!(
@@ -204,9 +219,51 @@ impl Ledger {
     }
 }
 
-fn script(case: &TestCase) -> Vec<Step> {
-    use Step::{Abandon, Begin, Done, Finish, Recover, Reload, Reopen, ReopenEndings, Settle};
+fn script(case: &TestCase) -> (Vec<Step>, Vec<Step>) {
+    use Step::{
+        Abandon, Begin, Done, Finish, FinishSettled, Recover, Reload, Reopen, ReopenEndings, Settle,
+    };
     let offset = case.draw(gs::integers::<u8>().max_value(11)) * 2;
+    let setup: Vec<_> = (offset..offset + 96).map(Begin).collect();
+    let mut steps = Vec::new();
+    for _ in 0..case.draw(gs::integers::<u8>().min_value(12).max_value(80)) {
+        let id = if case.draw(gs::booleans()) {
+            case.draw(gs::integers::<u8>().max_value(119))
+        } else {
+            let pick = case.draw(gs::integers::<u8>().max_value(11));
+            if pick < 6 {
+                offset + pick
+            } else {
+                (offset + 96 + (pick - 6)) % 120
+            }
+        };
+        steps.push(case.draw(gs::sampled_from(vec![
+            Begin(id),
+            Begin(id),
+            Recover(id),
+            Recover(id),
+            Finish(id),
+            Finish(id),
+            Done(id),
+            Done(id),
+            FinishSettled(id),
+            Settle(id),
+            Reopen,
+            ReopenEndings,
+            Abandon(id, false),
+            Abandon(id, true),
+            Reload,
+        ])));
+    }
+    (setup, steps)
+}
+
+#[test]
+fn scripted_socket_ledger_preserves_claims_and_eviction_order() {
+    use Step::{
+        Abandon, Begin, Done, Finish, FinishSettled, Recover, Reload, Reopen, ReopenEndings, Settle,
+    };
+    let offset = 0;
     let mut steps: Vec<_> = (offset..offset + 96).map(Begin).collect();
     steps.extend([
         Settle(offset),
@@ -222,6 +279,8 @@ fn script(case: &TestCase) -> Vec<Step> {
         Recover(119),
         Begin(offset + 1),
         Begin(offset + 3),
+        Begin(120),
+        FinishSettled(offset + 7),
         Finish(offset),
         Abandon(offset + 5, true),
         Abandon(offset + 6, false),
@@ -231,30 +290,28 @@ fn script(case: &TestCase) -> Vec<Step> {
         ReopenEndings,
         Reopen,
     ]);
-    for _ in 0..case.draw(gs::integers::<u8>().max_value(80)) {
-        let id = case.draw(gs::integers::<u8>().max_value(119));
-        steps.push(case.draw(gs::sampled_from(vec![
-            Begin(id),
-            Recover(id),
-            Finish(id),
-            Done(id),
-            Settle(id),
-            Reopen,
-            ReopenEndings,
-            Abandon(id, false),
-            Abandon(id, true),
-            Reload,
-        ])));
+    let mut socket = SocketMacCallState::default();
+    socket
+        .announce(MacCapabilities {
+            handled_calls: vec![MacCallKind::ApprovalNotice, MacCallKind::DeliverEnding]
+                .try_into()
+                .unwrap(),
+        })
+        .unwrap();
+    let mut model = Ledger::default();
+    let mut counts = Counts::new();
+    for step in steps {
+        model.apply(&mut socket, step, &mut counts);
+        model.check(&socket);
     }
-    steps
 }
 
 #[test]
 fn generated_socket_ledger_preserves_claims_and_eviction_order() {
     let mut counts = Counts::new();
     Hegel::new(|case| {
-        let steps = script(&case);
-        case.note(&format!("{steps:?}"));
+        let (setup, steps) = script(&case);
+        case.note(&format!("setup={} {steps:?}", setup.len()));
         let mut socket = SocketMacCallState::default();
         socket
             .announce(MacCapabilities {
@@ -264,6 +321,11 @@ fn generated_socket_ledger_preserves_claims_and_eviction_order() {
             })
             .unwrap();
         let mut model = Ledger::default();
+        let mut setup_counts = Counts::new();
+        for step in setup {
+            model.apply(&mut socket, step, &mut setup_counts);
+            model.check(&socket);
+        }
         for step in steps {
             model.apply(&mut socket, step, &mut counts);
             model.check(&socket);
@@ -277,6 +339,7 @@ fn generated_socket_ledger_preserves_claims_and_eviction_order() {
         "recover",
         "finish",
         "done",
+        "finish settled",
         "settle",
         "reopen",
         "reopen endings",

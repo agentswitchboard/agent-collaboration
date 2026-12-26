@@ -74,6 +74,12 @@ pub trait LedgerFixture: ApprovalLinkFixture {
     fn hibernate_ledger_socket(&self) -> impl Future<Output = Result<()>> {
         async { Ok(()) }
     }
+    fn hibernates_ledger_socket(&self) -> bool {
+        false
+    }
+    fn missed_offer_log_count(&self) -> Result<usize> {
+        Ok(0)
+    }
     fn mac_timer_waits(&self) -> impl Future<Output = Result<u64>>;
 }
 

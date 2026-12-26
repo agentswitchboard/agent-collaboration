@@ -252,10 +252,43 @@ impl Experiment {
     }
 }
 
-fn script(case: &TestCase) -> Vec<Step> {
+fn script(case: &TestCase) -> (Vec<Step>, Vec<Step>) {
     use DrainSettlement::{Accepted, BusyRace, Definite, Terminal, Uncertain};
     use Step::{Advance, Busy, Complete, Idle, Replace, Take};
-    let id = case.draw(gs::integers::<u8>().max_value(69));
+    let offset = case.draw(gs::integers::<u8>().max_value(69));
+    let setup: Vec<_> = (0..64).map(|i| Busy((0, (i + offset) % 70))).collect();
+    let mut steps = Vec::new();
+    for _ in 0..case.draw(gs::integers::<u8>().min_value(12).max_value(80)) {
+        let s = case.draw(gs::integers::<u8>().max_value(1));
+        let item = if case.draw(gs::booleans()) {
+            (offset + 64 + case.draw(gs::integers::<u8>().max_value(2))) % 70
+        } else {
+            case.draw(gs::integers::<u8>().max_value(69))
+        };
+        let key = (s, item);
+        let result = case.draw(gs::sampled_from(vec![
+            Accepted, BusyRace, Definite, Uncertain, Uncertain, Terminal,
+        ]));
+        let seconds = case.draw(gs::integers::<u64>().max_value(7200));
+        steps.push(case.draw(gs::sampled_from(vec![
+            Idle(key),
+            Idle(key),
+            Busy(key),
+            Complete(s, result),
+            Complete(s, result),
+            Take(s),
+            Replace(s),
+            Advance(seconds),
+        ])));
+    }
+    (setup, steps)
+}
+
+#[test]
+fn scripted_busy_and_idle_prompts_share_one_repeat_per_session_and_request() {
+    use DrainSettlement::{Accepted, BusyRace, Definite, Uncertain};
+    use Step::{Advance, Busy, Complete, Idle, Replace, Take};
+    let id = 0;
     let mut steps: Vec<_> = (0..65).map(|i| Busy((0, (i + id) % 70))).collect();
     steps.extend([
         Take(0),
@@ -288,32 +321,24 @@ fn script(case: &TestCase) -> Vec<Step> {
         Complete(1, Accepted),
         Idle((1, id)),
     ]);
-    for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(80)) {
-        let s = case.draw(gs::integers::<u8>().max_value(1));
-        let key = (s, case.draw(gs::integers::<u8>().max_value(69)));
-        let result = case.draw(gs::sampled_from(vec![
-            Accepted, BusyRace, Definite, Uncertain, Terminal,
-        ]));
-        let seconds = case.draw(gs::integers::<u64>().max_value(7200));
-        steps.push(case.draw(gs::sampled_from(vec![
-            Idle(key),
-            Busy(key),
-            Complete(s, result),
-            Take(s),
-            Replace(s),
-            Advance(seconds),
-        ])));
+    let mut counts = Counts::new();
+    let mut test = Experiment::default();
+    for step in steps {
+        test.apply(step, &mut counts);
     }
-    steps
 }
 
 #[test]
 fn generated_busy_and_idle_prompts_share_one_repeat_per_session_and_request() {
     let mut counts = Counts::new();
     Hegel::new(|case| {
-        let steps = script(&case);
-        case.note(&format!("{steps:?}"));
+        let (setup, steps) = script(&case);
+        case.note(&format!("setup={} {steps:?}", setup.len()));
         let mut test = Experiment::default();
+        let mut setup_counts = Counts::new();
+        for step in setup {
+            test.apply(step, &mut setup_counts);
+        }
         for step in steps {
             test.apply(step, &mut counts);
         }

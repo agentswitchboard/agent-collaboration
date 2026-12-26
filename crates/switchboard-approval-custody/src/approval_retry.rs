@@ -1,7 +1,7 @@
 //! One event grants three calls of each kind. A settlement cannot grant another event.
 use router_clock::ClockInstant;
 use std::time::Duration;
-use switchboard_run_gate::CallKey;
+use switchboard_run_gate::{CallKey, LinkAttempt};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum Try {
@@ -11,11 +11,21 @@ pub(crate) enum Try {
     Third,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct SettledTry {
+    pub(crate) number: Try,
+    pub(crate) waiting_for_event: bool,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) enum CallRetry<C> {
     #[default]
     Ready,
-    InFlight(CallKey<C>, Try),
+    InFlight {
+        call: CallKey<C>,
+        attempt: Try,
+        event_seen: bool,
+    },
     Delayed(ClockInstant, Try),
     Due(Try),
     NextEvent,
@@ -26,10 +36,36 @@ impl<C: Eq> CallRetry<C> {
         let attempt = match self {
             Self::Ready => Try::First,
             Self::Due(attempt) => *attempt,
-            Self::InFlight(..) | Self::Delayed(..) | Self::NextEvent => return false,
+            Self::InFlight { .. } | Self::Delayed(..) | Self::NextEvent => return false,
         };
-        *self = Self::InFlight(call, attempt);
+        *self = Self::InFlight {
+            call,
+            attempt,
+            event_seen: false,
+        };
         true
+    }
+
+    pub(crate) fn note_event(&mut self) {
+        match self {
+            Self::InFlight { event_seen, .. } => *event_seen = true,
+            Self::Ready | Self::Delayed(..) | Self::Due(_) | Self::NextEvent => {
+                *self = Self::Ready;
+            }
+        }
+    }
+
+    pub(crate) fn note_ready_link(&mut self, ready: &LinkAttempt<C>) {
+        match self {
+            Self::InFlight { call, .. } if &call.link != ready => {
+                *self = Self::Ready;
+            }
+            Self::Ready
+            | Self::InFlight { .. }
+            | Self::Delayed(..)
+            | Self::Due(_)
+            | Self::NextEvent => self.note_event(),
+        }
     }
 
     pub(crate) fn settled(
@@ -38,32 +74,43 @@ impl<C: Eq> CallRetry<C> {
         now: ClockInstant,
         failed: bool,
         wait_for_link: bool,
-    ) -> Option<Try> {
-        let Self::InFlight(active, attempt) = self else {
+    ) -> Option<SettledTry> {
+        let Self::InFlight {
+            call: active,
+            attempt,
+            event_seen,
+        } = self
+        else {
             return None;
         };
         if active != call {
             return None;
         }
-        let tried = *attempt;
-        *self = if wait_for_link {
+        let number = *attempt;
+        let renewed = *event_seen;
+        *self = if !failed {
+            Self::Ready
+        } else if wait_for_link {
             Self::NextEvent
-        } else if failed {
-            match tried {
+        } else if renewed {
+            Self::Ready
+        } else {
+            match number {
                 Try::First => Self::Delayed(now.after(Duration::from_secs(5)), Try::Second),
                 Try::Second => Self::Delayed(now.after(Duration::from_secs(30)), Try::Third),
                 Try::Third => Self::NextEvent,
             }
-        } else {
-            Self::Ready
         };
-        Some(tried)
+        Some(SettledTry {
+            number,
+            waiting_for_event: matches!(self, Self::NextEvent),
+        })
     }
 
     pub(crate) fn deadline(&self) -> Option<ClockInstant> {
         match self {
             Self::Delayed(at, _) => Some(*at),
-            Self::Ready | Self::Due(_) | Self::NextEvent | Self::InFlight(..) => None,
+            Self::Ready | Self::Due(_) | Self::NextEvent | Self::InFlight { .. } => None,
         }
     }
 

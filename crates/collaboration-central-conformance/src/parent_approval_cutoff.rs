@@ -9,7 +9,8 @@ use reqwest_websocket::CloseCode;
 
 use crate::{
     approval_link_scenarios::{
-        ApprovalLinkFixture, next_ending, raise, register_run, require_receipt, stop, stop_request,
+        ApprovalLinkFixture, heartbeat, next_ending, raise, register_run, require_receipt, stop,
+        stop_request,
     },
     approval_provider_scenarios::{ProviderAsk, provider_raise},
 };
@@ -223,13 +224,23 @@ pub async fn queued_ending_uses_persisted_cutoff(fixture: &impl LedgerFixture) -
     assert_eq!(earlier.request_id(), &id);
     let cutoff = fixture.now_seconds() * 1000 + SIXTY_DAYS_MS;
     setup.socket.close(CloseCode::Normal, None).await?;
-    fixture.set_wall_millis(cutoff - 1).await?;
 
     let before = MacDeliveryEvent::BeforeEndingSocketWrite;
+    let before_offer = MacDeliveryEvent::BeforeEndingOffer;
     let after = MacDeliveryEvent::AfterEndingOffer;
+    let recovery_done = MacDeliveryEvent::EndingRecoveryFinished;
+    // Drain the closed first socket's live offer and its 1 s retry so they cannot
+    // fire during the settled window after the second socket connects.
+    fixture.wait_mac_event_count(after, 1).await?;
+    fixture.advance(1).await?;
+    fixture.wait_mac_event_count(after, 2).await?;
+    fixture.set_wall_millis(cutoff - 1).await?;
+
+    let missed_before = fixture.missed_offer_log_count()?;
     fixture.hold_mac_event(before).await?;
     setup.socket = fixture.connect().await?;
     let finished = fixture.mac_event_count(after).await?;
+    let recoveries = fixture.mac_event_count(recovery_done).await?;
     register_run(&mut setup.socket, &organization, &setup.target.router_run).await?;
     fixture.wait_mac_event_hold(before).await?;
 
@@ -251,6 +262,7 @@ pub async fn queued_ending_uses_persisted_cutoff(fixture: &impl LedgerFixture) -
         fixture.wait_mac_event_count(after, finished + 1),
     )
     .await?;
+    let offers_after_first = fixture.mac_event_count(before_offer).await?;
     assert_eq!(floor(fixture).await?, cutoff);
     let observed = fixture
         .read(Statement {
@@ -259,6 +271,20 @@ pub async fn queued_ending_uses_persisted_cutoff(fixture: &impl LedgerFixture) -
         })
         .await?;
     assert_eq!(observed.rows, [vec![SqlValue::Text("owed".to_owned())]]);
+    // A settled ending must not schedule a 1 s second try or log a missed offer.
+    fixture.advance(1).await?;
+    wait_without_frame(
+        &mut setup.socket,
+        fixture.wait_mac_event_count(recovery_done, recoveries + 1),
+    )
+    .await?;
+    heartbeat(&mut setup.socket).await?;
+    assert_eq!(fixture.mac_event_count(after).await?, finished + 1);
+    assert_eq!(
+        fixture.mac_event_count(before_offer).await?,
+        offers_after_first
+    );
+    assert_eq!(fixture.missed_offer_log_count()?, missed_before);
     setup.socket.close(CloseCode::Normal, None).await?;
     Ok(())
 }

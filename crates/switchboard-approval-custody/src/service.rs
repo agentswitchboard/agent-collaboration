@@ -536,8 +536,8 @@ where
                 return;
             }
             for entry in state.waits.values_mut() {
-                entry.raise_retry = crate::approval_retry::CallRetry::Ready;
-                entry.stop_retry = crate::approval_retry::CallRetry::Ready;
+                entry.raise_retry.note_event();
+                entry.stop_retry.note_event();
             }
         }
         self.pump_due_calls();

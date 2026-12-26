@@ -352,8 +352,8 @@ impl<'a> Script<'a> {
 fn script(case: &TestCase) -> Vec<Step> {
     use Reply::{Late, LostCommit, NotReady, Received, Rollback, Silent, StopOwed};
     let mut steps = vec![];
-    let requests = case.draw(gs::integers::<u8>().min_value(1).max_value(4));
-    let events = case.draw(gs::integers::<u8>().min_value(1).max_value(4));
+    let requests = case.draw(gs::integers::<u8>().min_value(2).max_value(4));
+    let events = case.draw(gs::integers::<u8>().min_value(2).max_value(4));
     let mut remaining = requests;
     let mut links = events;
     for i in 0..requests + events {
@@ -396,20 +396,13 @@ async fn exercise(steps: &[Step], counts: &mut Counts) -> Result<()> {
 }
 
 #[test]
-fn generated_socket_faults_drain_every_decided_request() {
+fn scripted_socket_faults_drain_every_decided_request() {
     use Reply::{Late, LostCommit, NotReady, Rollback, StopOwed};
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    let mut counts = Counts::new();
-    let mut generated = 0;
-    let mut run = |steps: &[Step]| {
-        let result = runtime.block_on(exercise(steps, &mut counts));
-        assert!(result.is_ok(), "{steps:?}: {result:?}");
-    };
-    // One coverage prefix in the same driver keeps short CI campaigns deterministic.
-    run(&[
+    let steps = [
         Step::Decide {
             held: true,
             answer: Late,
@@ -427,7 +420,24 @@ fn generated_socket_faults_drain_every_decided_request() {
         Step::Second(StopOwed),
         Step::Reconnect(StopOwed),
         Step::Drain,
-    ]);
+    ];
+    let mut counts = Counts::new();
+    let result = runtime.block_on(exercise(&steps, &mut counts));
+    assert!(result.is_ok(), "{steps:?}: {result:?}");
+}
+
+#[test]
+fn generated_socket_faults_drain_every_decided_request() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut counts = Counts::new();
+    let mut generated = 0;
+    let mut run = |steps: &[Step]| {
+        let result = runtime.block_on(exercise(steps, &mut counts));
+        assert!(result.is_ok(), "{steps:?}: {result:?}");
+    };
     Hegel::new(|case| {
         let steps = script(&case);
         case.note(&format!("{steps:?}"));

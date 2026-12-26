@@ -3,6 +3,9 @@ use collaboration_central_conformance::approval_link_scenarios::{
     HolderRecoveryOrder, capability_ending_recovery,
 };
 
+#[path = "approval_hibernation_restart.rs"]
+mod approval_hibernation_restart;
+
 #[tokio::test]
 async fn workerd_ending_recovery_waits_for_both_capability_and_run_orders() -> Result<()> {
     for order in [
@@ -93,6 +96,17 @@ impl LedgerFixture for Fixture {
     }
     async fn hibernate_ledger_socket(&self) -> Result<()> {
         <Self as collaboration_central_conformance::approval_link_scenarios::ApprovalLinkFixture>::reopen_after_clock_rollback(self).await
+    }
+    fn hibernates_ledger_socket(&self) -> bool {
+        true
+    }
+    fn missed_offer_log_count(&self) -> Result<usize> {
+        Ok(self
+            .host
+            .captured_logs()
+            .iter()
+            .filter(|line| line.contains("approval offer missed"))
+            .count())
     }
     async fn mac_timer_waits(&self) -> Result<u64> {
         Ok(self.runtime().control::<u64>("mac-call-waits", &()).await?)
