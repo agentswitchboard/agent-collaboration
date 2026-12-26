@@ -1,6 +1,6 @@
 //! A single step consumes its loan before Central can advance the matching wake.
 use crate::{
-    AdmittedReceiptStep, HeldWakeRefusal, SettledReceiptOutcome, WakeMailSettled,
+    AdmittedReceiptStep, HeldWakeNotKnown, HeldWakeRefusal, SettledReceiptOutcome, WakeMailSettled,
     direct_store_writes::{DirectApplyFailure, DirectWriteOutcome, apply_checked_receipt},
 };
 use fleet_lent_transaction::CentralTransaction;
@@ -17,6 +17,7 @@ pub struct AppliedReceiptItem {
     pub outcome: SettledReceiptOutcome,
     pub settled_wake: Option<WakeMailSettled>,
     pub held_wake_refusal: Option<HeldWakeRefusal>,
+    pub held_wake_not_known: Option<HeldWakeNotKnown>,
 }
 
 pub async fn apply_admitted_step<T: CentralTransaction>(
@@ -52,6 +53,7 @@ where
             outcome: applied.outcome.outcome,
             settled_wake: applied.outcome.settled_wake,
             held_wake_refusal: applied.outcome.held_wake_refusal,
+            held_wake_not_known: applied.outcome.held_wake_not_known,
         },
         alarm: applied.alarm,
     })

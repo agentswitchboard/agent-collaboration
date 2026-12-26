@@ -1,6 +1,6 @@
 use super::*;
 use collaboration_central_conformance::portable_session_scenarios::welcome_paging::{
-    queries, receipts,
+    queries, receipts, wake_closed_reattach, wake_not_known,
 };
 use workspace_ids::{MessageId, SessionRef};
 use workspace_model::central_mail::SessionQueue;
@@ -143,6 +143,24 @@ async fn lost_receipt_batch_answer() -> Result<()> {
 async fn transient_receipt_rollback() -> Result<()> {
     let fixture = TokioPortableFixture::start().await?;
     let result = receipts::transient_retry(&fixture).await;
+    fixture.close().await?;
+    result
+}
+
+#[tokio::test]
+async fn wake_not_known_and_repeating_carry_on() -> Result<()> {
+    let mut fixture = TokioPortableFixture::start().await?;
+    let result = wake_not_known::wake_not_known_and_repeating_carry_on(&mut fixture).await;
+    fixture.close().await?;
+    result
+}
+
+#[tokio::test]
+async fn wake_last_word_across_close_enrollment_and_generation() -> Result<()> {
+    let mut fixture = TokioPortableFixture::start().await?;
+    let result =
+        wake_closed_reattach::wake_last_word_across_close_enrollment_and_generation(&mut fixture)
+            .await;
     fixture.close().await?;
     result
 }

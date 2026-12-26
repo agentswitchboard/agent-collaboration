@@ -40,11 +40,21 @@ pub struct HeldWakeRefusal {
     pub refused_at: Timestamp,
 }
 
+/// The Router reported that its hand-over of a wake message it already holds ended without a
+/// known outcome. The mail row stays `delivered` and writes nothing; the composer settles the
+/// matching wake delivery in this same transaction.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeldWakeNotKnown {
+    pub message_id: MessageId,
+    pub settled_at: Timestamp,
+}
+
 /// A receipt's outcome, and the wake mail message it settled, when it settled one.
 pub(crate) struct AppliedReceipt {
     pub outcome: SettledReceiptOutcome,
     pub settled_wake: Option<WakeMailSettled>,
     pub held_wake_refusal: Option<HeldWakeRefusal>,
+    pub held_wake_not_known: Option<HeldWakeNotKnown>,
 }
 
 impl From<SettledReceiptOutcome> for AppliedReceipt {
@@ -53,6 +63,7 @@ impl From<SettledReceiptOutcome> for AppliedReceipt {
             outcome,
             settled_wake: None,
             held_wake_refusal: None,
+            held_wake_not_known: None,
         }
     }
 }
