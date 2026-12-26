@@ -101,7 +101,7 @@ impl ProviderBehavior for AntigravityAcpBehavior {
     /// agy 1.6.4 refuses a prompt while one of its asks is open, with JSON-RPC's
     /// internal error and this sentence (UW-23). Any other wording stays unknown,
     /// so a changed one can cost a message but never send it twice.
-    fn steer_error_means_not_taken(&self, code: i32, message: &str) -> bool {
+    fn steer_error_means_waiting_for_answer(&self, code: i32, message: &str) -> bool {
         code == -32_603
             && message.contains("Can't add this prompt")
             && message.contains("is waiting for a permission or question answer")

@@ -212,6 +212,8 @@ struct Reached {
     refused_by_an_unreported_ask: usize,
     late_count: usize,
     replaced_with_notes: usize,
+    ended_with_notes: usize,
+    held_back: usize,
     into_turn: usize,
     new_turn: usize,
     counted_past_the_list: usize,
@@ -223,6 +225,8 @@ struct Agent {
     open: BTreeSet<u32>,
     turn: Option<u128>,
     last_ended: Option<u128>,
+    /// No cancel, setting change or queued prompt is in the way.
+    takes_message: bool,
     next_ask: u32,
     next_turn: u128,
     order: u64,
@@ -241,7 +245,7 @@ impl Agent {
         RunView {
             turn: self.turn.map(turn),
             last_ended: self.last_ended.map(turn),
-            takes_message: true,
+            takes_message: self.takes_message,
         }
     }
 }
@@ -263,6 +267,8 @@ fn generated_histories_tell_each_ask_once_and_lose_none() {
     assert!(reached.refused_by_an_unreported_ask > 0, "{reached:?}");
     assert!(reached.late_count > 0, "{reached:?}");
     assert!(reached.replaced_with_notes > 0, "{reached:?}");
+    assert!(reached.ended_with_notes > 0, "{reached:?}");
+    assert!(reached.held_back > 0, "{reached:?}");
     assert!(reached.into_turn > 0, "{reached:?}");
     assert!(reached.new_turn > 0, "{reached:?}");
     assert!(reached.counted_past_the_list > 0, "{reached:?}");
@@ -276,6 +282,7 @@ fn history(case: &hegel::TestCase, reached: &mut Reached) {
         open: BTreeSet::new(),
         turn: Some(1),
         last_ended: None,
+        takes_message: true,
         next_ask: 0,
         next_turn: 2,
         order: 0,
@@ -294,7 +301,7 @@ fn history(case: &hegel::TestCase, reached: &mut Reached) {
 
     // Act
     for _ in 0..steps {
-        match case.draw(gs::integers::<u8>().max_value(9)) {
+        match case.draw(gs::integers::<u8>().max_value(10)) {
             0 | 1 => {
                 let burst = if case.draw(gs::booleans()) { 1 } else { 5 };
                 for _ in 0..burst {
@@ -336,20 +343,36 @@ fn history(case: &hegel::TestCase, reached: &mut Reached) {
             }
             7 => {
                 if case.draw(gs::integers::<u8>().max_value(9)) == 0 {
+                    // The run is closed, as its watcher sees it, or replaced under it.
+                    let closed = case.draw(gs::booleans());
                     if ended.len() > told_count {
-                        reached.replaced_with_notes += 1;
+                        if closed {
+                            reached.ended_with_notes += 1;
+                        } else {
+                            reached.replaced_with_notes += 1;
+                        }
+                    }
+                    if closed {
+                        notes.discard(&SESSION, agent.run);
+                        assert_eq!(
+                            notes.next_step(&SESSION, agent.run, agent.view()),
+                            WatcherStep::Stop
+                        );
                     }
                     agent.run += 1;
                     agent.open.clear();
                     agent.turn = None;
                     agent.last_ended = None;
-                    agent.count();
+                    if !closed {
+                        agent.count();
+                    }
                     ended.clear();
                     told.clear();
                     told_count = 0;
                     must_not_retry = false;
                 }
             }
+            8 => agent.takes_message = !agent.takes_message,
             _ => {
                 if let Some(attempt) = out.take() {
                     let live = attempt.run == agent.run;
@@ -380,6 +403,7 @@ fn history(case: &hegel::TestCase, reached: &mut Reached) {
         }
         notes.settle(&SESSION, attempt.run, attempt.batch, attempt.ending);
     }
+    agent.takes_message = true;
     agent.open.clear();
     agent.count();
     while !agent.counts.is_empty() {
@@ -429,8 +453,12 @@ fn attempt(
 ) -> Option<Attempted> {
     let WatcherStep::Send { batch, placement } = notes.next_step(&SESSION, agent.run, agent.view())
     else {
+        if !agent.takes_message && ended.len() > told.len() {
+            reached.held_back += 1;
+        }
         return None;
     };
+    assert!(agent.takes_message, "sent while the run takes no message");
     assert!(!*must_not_retry, "retried with nothing changed");
     assert!(batch.listed().len() <= MAX_LISTED_NOTES);
     assert!(

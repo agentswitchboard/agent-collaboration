@@ -20,7 +20,7 @@ That refusal is an internal error, whose code alone doesn't say whether the prom
 {"code":-32603,"message":"Can't add this prompt to session …: the running prompt is waiting for a permission or question answer; answer it or send session/cancel, then send this prompt again"}
 ```
 
-Antigravity's behavior reads code `-32603` with both parts of that sentence ("Can't add this prompt" and "is waiting for a permission or question answer") as "not taken", so the refused first try, or a message that meets a newly opened request, is kept and sent again. This holds for every message steered into `agy`, wakes and notices too. Any other wording stays "unknown": it can cost a message, never send one twice.
+Antigravity's behavior reads code `-32603` with both parts of that sentence ("Can't add this prompt" and "is waiting for a permission or question answer") as "waits for an answer", which is not a refusal. So the refused first try, or a message that meets a newly opened request, is kept and sent again. The same holds for everything else steered into `agy`: a direct message, a notice or a wake waits and is tried again, and a steer command is told that the turn is running. Any other wording stays "unknown": it can cost a message, never send one twice.
 
 [Reasons and words](../../crates/acp-client-runtime/src/approval_bridge/unanswered_ask.rs) · [When to send](../../crates/provider-session-machines/src/unanswered_ask_queue.rs) · [Delivery](../../crates/codex-router-host/src/external_provider_supervisor/provider_unanswered_ask_delivery.rs) · [Antigravity behavior](../../crates/acp-provider-adapters/src/antigravity_behavior.rs).
 

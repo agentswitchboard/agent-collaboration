@@ -315,3 +315,103 @@ async fn an_ask_that_never_reached_custody_was_not_asked() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_managed_policy_refusal_reads_as_before_for_every_program() {
+    // The label is too long for custody, so the Host's own policy refuses the ask.
+    let overlong = json!([{"optionId": "allow", "name": "a".repeat(400), "kind": "allow_once"}]);
+    for behavior in [PASSES_ERRORS_ON, CALLS_ALL_A_DENIAL] {
+        // Arrange
+        let mut fixture =
+            setup_connected_client_of(Arc::new(behavior), OutsideCustody::ManagedRefusal).await;
+        let lease = fixture
+            .client
+            .owner_approval_bindings()
+            .install(SESSION.to_owned(), fixture.run, fixture.turn, 1)
+            .expect("lease");
+        let mut request = permission_request(10, "Run tests");
+        request["params"]["options"] = overlong.clone();
+
+        // Act
+        fixture.peer.send(request).await;
+        let answered = fixture.peer.read().await;
+        fixture.peer.sync().await;
+
+        // Assert: the policy's own answer, never an error of ours or a correction.
+        assert_eq!(answered, cancelled(10));
+        assert_eq!(
+            fixture
+                .managed_cancel_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the policy refused it"
+        );
+        assert_eq!(fixture.unanswered_asks.ended(), []);
+        drop(lease);
+        fixture.client.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn cursors_question_without_an_answer_is_cancelled_and_reported_once() {
+    // Arrange: Cursor's permission needs no correction, its question does.
+    let cursor = NoAnswerCarrierBehavior {
+        permission: NoAnswerCarrier::Cancelled,
+        question: NoAnswerCarrier::CancelledThenMessage,
+    };
+    let mut fixture =
+        setup_connected_client_of(Arc::new(cursor), OutsideCustody::ManagedRefusal).await;
+    let lease = fixture
+        .client
+        .owner_approval_bindings()
+        .install(SESSION.to_owned(), fixture.run, fixture.turn, 1)
+        .expect("lease");
+    fixture
+        .peer
+        .send(json!({
+            "jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": SESSION,
+                "update": {
+                    "sessionUpdate": "tool_call", "toolCallId": "tool-1", "title": "Ask",
+                    "kind": "other", "status": "pending"
+                }
+            }
+        }))
+        .await;
+    fixture.peer.sync().await;
+    fixture
+        .peer
+        .send(json!({
+            "jsonrpc": "2.0", "id": 11, "method": "cursor/ask_question", "params": {
+                "toolCallId": "tool-1", "title": "Which branch?",
+                "questions": [{
+                    "id": "q1", "prompt": "Pick one",
+                    "options": [{"id": "opt-a", "label": "A"}], "allowMultiple": false
+                }]
+            }
+        }))
+        .await;
+    let waits = fixture.custody.wait_admitted(1).await;
+
+    // Act
+    answer(
+        &fixture,
+        &waits[0],
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
+            ending: HolderEnding::TimedOut {},
+        }),
+    );
+
+    // Assert
+    assert_eq!(fixture.peer.read().await, cancelled(11));
+    assert_eq!(
+        fixture.unanswered_asks.ended(),
+        [unanswered(
+            UnansweredAskKind::Question,
+            "Which branch?",
+            NoAnswerReason::TimedOut
+        )]
+    );
+    drop(lease);
+    fixture.client.shutdown().await;
+}

@@ -217,3 +217,28 @@ fn several_asks_may_be_repeated_only_when_all_are_known_to_have_timed_out() {
         );
     }
 }
+
+#[test]
+fn only_a_list_that_may_hold_an_approval_request_says_that_nothing_ran() {
+    let ask = |kind| UnansweredAsk {
+        kind,
+        title: "Which branch?".to_owned(),
+        reason: TimedOut,
+    };
+    let question = || ask(UnansweredAskKind::Question);
+    let permission = || ask(UnansweredAskKind::Permission);
+
+    let questions = correction_message(&[question(), question()], 0);
+    assert_eq!(
+        questions,
+        "[Switchboard] Correction to the last tool results: nobody refused these: question \
+         \"Which branch?\" timed out after 1 hour without an answer; question \"Which branch?\" \
+         timed out after 1 hour without an answer. You may ask again if you still need them."
+    );
+    for message in [
+        correction_message(&[question(), question()], 1),
+        correction_message(&[question(), permission()], 0),
+    ] {
+        assert!(message.contains(" None of them ran. "), "{message}");
+    }
+}

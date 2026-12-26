@@ -59,9 +59,36 @@ pub(super) fn drain_settlement(
         // nothing was sent, and trying again at once would end the same way. Central keeps
         // the notices.
         Ok(InputAcceptance::Unsent { reason: None }) => DrainSettlement::Definite,
-        Ok(InputAcceptance::Unsent { reason: Some(_) } | InputAcceptance::QueuePlanChanged) => {
-            DrainSettlement::BusyRace
-        }
+        Ok(
+            InputAcceptance::Unsent {
+                reason:
+                    Some(
+                        RevokeReason::EarlierOutcomeUnknown { .. }
+                        | RevokeReason::EarlierSendInFlight { .. }
+                        | RevokeReason::RestoreDidNotActivate
+                        | RevokeReason::QueueCancelled
+                        | RevokeReason::QueueClosed
+                        | RevokeReason::QueueConnectionLost
+                        | RevokeReason::DeliveryEvidenceUnavailable
+                        | RevokeReason::SkillSelectionChanged
+                        | RevokeReason::SettingsUnresolved
+                        | RevokeReason::RunReplaced
+                        | RevokeReason::NamedSteerRunReplaced
+                        | RevokeReason::Cancelled
+                        | RevokeReason::Closed
+                        | RevokeReason::EnqueueExpired
+                        | RevokeReason::RecordingBehind(_)
+                        | RevokeReason::ConnectionLost
+                        | RevokeReason::TurnEnded
+                        | RevokeReason::NamedSteerTurnChanged { .. }
+                        | RevokeReason::NoActiveTurn
+                        | RevokeReason::ProviderSteerRefused
+                        | RevokeReason::ProviderSteerNeedsPrompt
+                        | RevokeReason::ProviderWaitsForAnswer,
+                    ),
+            }
+            | InputAcceptance::QueuePlanChanged,
+        ) => DrainSettlement::BusyRace,
         // The run itself was busy (not idle when submitted, its owner busy with an effect or a
         // setting change, or an earlier send still holding the binding): it took nothing, and
         // the batch waits for its next idle boundary. An admission that ran out of time says

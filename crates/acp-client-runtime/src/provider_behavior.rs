@@ -84,10 +84,10 @@ pub trait ProviderBehavior: Send + Sync {
         NoAnswerCarrier::Cancelled
     }
 
-    /// Whether an error reply to a steer says that the agent took nothing in,
-    /// though its code alone doesn't. The default knows no such reply, and the
-    /// steer's outcome stays unknown.
-    fn steer_error_means_not_taken(&self, _code: i32, _message: &str) -> bool {
+    /// Whether an error reply to a steer says that the agent took nothing in
+    /// because it waits for the answer to one of its own asks. The default knows
+    /// no such reply, and the steer's outcome stays unknown.
+    fn steer_error_means_waiting_for_answer(&self, _code: i32, _message: &str) -> bool {
         false
     }
 

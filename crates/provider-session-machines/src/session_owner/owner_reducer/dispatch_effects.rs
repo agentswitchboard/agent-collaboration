@@ -344,6 +344,13 @@ impl OwnerTransition {
                 };
                 self.refuse_steer(&input, reason)
             }
+            DispatchResult::SteerWaitsForAnswer(authorization) => {
+                let AuthorizedWork::Steer { input, .. } = self.take_wire_result(&authorization)?
+                else {
+                    return Err(OwnerRejection::IgnoredLate);
+                };
+                self.refuse_steer(&input, RevokeReason::ProviderWaitsForAnswer)
+            }
             DispatchResult::SteerInvalidReply(authorization) => {
                 let AuthorizedWork::Steer { input, .. } = self.take_wire_result(&authorization)?
                 else {

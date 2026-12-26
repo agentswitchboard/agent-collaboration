@@ -99,9 +99,19 @@ pub fn correction_message(asks: &[UnansweredAsk], more: usize) -> String {
         "Asking again right away will most likely end the same way: go on without them if you \
          can, or say in your answer that you are waiting for them."
     };
+    // A question doesn't run; the kinds of the asks past the list aren't known.
+    let all_questions = more == 0
+        && asks
+            .iter()
+            .all(|ask| ask.kind == UnansweredAskKind::Question);
+    let none_ran = if all_questions {
+        ""
+    } else {
+        " None of them ran."
+    };
     format!(
-        "[Switchboard] Correction to the last tool results: nobody refused these: {}. \
-         None of them ran. {advice}",
+        "[Switchboard] Correction to the last tool results: nobody refused these: {}.\
+        {none_ran} {advice}",
         endings.join("; ")
     )
 }

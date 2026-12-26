@@ -29,13 +29,18 @@ fn a_taken_steer_the_provider_refused_is_a_steer_refusal_not_a_lost_write() {
 }
 
 #[test]
-fn a_taken_steer_keeps_needs_prompt_retryable_and_an_unknown_answer_uncertain() {
-    assert_eq!(
-        steer_outcome(Ok(InputAcceptance::Unsent {
-            reason: Some(RevokeReason::ProviderSteerNeedsPrompt),
-        })),
-        NoticeWriteOutcome::SteerNotInjected
-    );
+fn a_steer_not_taken_for_now_stays_retryable_and_an_unknown_answer_uncertain() {
+    for reason in [
+        RevokeReason::ProviderSteerNeedsPrompt,
+        RevokeReason::ProviderWaitsForAnswer,
+    ] {
+        assert_eq!(
+            steer_outcome(Ok(InputAcceptance::Unsent {
+                reason: Some(reason),
+            })),
+            NoticeWriteOutcome::SteerNotInjected
+        );
+    }
     for unknown in [
         Ok(InputAcceptance::Unknown),
         Ok(InputAcceptance::Unsent { reason: None }),

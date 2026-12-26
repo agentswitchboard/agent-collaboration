@@ -319,23 +319,21 @@ fn an_ask_nobody_answered_is_carried_as_this_program_can_hear_it() {
 }
 
 #[test]
-fn only_agys_own_words_for_an_open_ask_mean_that_a_steer_was_not_taken() {
+fn only_agys_own_words_for_an_open_ask_mean_that_it_waits_for_an_answer() {
     // agy 1.6.4, session/prompt sent while a permission request was open.
-    let refused = "Can't add this prompt to session 9c9c98b8-65fa-4440-ba1c-0b34e2913b0f: the \
+    let refused = "Can't add this prompt to session 00000000-0000-4000-8000-000000000001: the \
                    running prompt is waiting for a permission or question answer; answer it or \
                    send session/cancel, then send this prompt again";
-    let not_taken =
-        |code, message: &str| AntigravityAcpBehavior.steer_error_means_not_taken(code, message);
+    let waits = |code, message: &str| {
+        AntigravityAcpBehavior.steer_error_means_waiting_for_answer(code, message)
+    };
 
-    assert!(not_taken(-32_603, refused));
-    assert!(!not_taken(-32_000, refused));
-    assert!(!not_taken(
-        -32_603,
-        "Can't add this prompt to session 9c9c98b8"
-    ));
-    assert!(!not_taken(
+    assert!(waits(-32_603, refused));
+    assert!(!waits(-32_000, refused));
+    assert!(!waits(-32_603, "Can't add this prompt to session 00000000"));
+    assert!(!waits(
         -32_603,
         "the running prompt is waiting for a permission or question answer"
     ));
-    assert!(!not_taken(-32_603, "Internal error"));
+    assert!(!waits(-32_603, "Internal error"));
 }
