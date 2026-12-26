@@ -21,6 +21,8 @@ fn locked<T>(facts: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 type Pauses = Arc<Mutex<BTreeMap<AccountProfileId, i64>>>;
+/// Accounts that used up their week.
+type UsedUp = Arc<Mutex<Vec<AccountProfileId>>>;
 
 /// One harness's doors, kept as plain facts.
 struct Doors<const ANTIGRAVITY: bool> {
@@ -63,6 +65,7 @@ impl<const ANTIGRAVITY: bool> ManagedHarness for Doors<ANTIGRAVITY> {
 struct Registry {
     clock: Arc<ManualClock>,
     pauses: Pauses,
+    used_up: UsedUp,
 }
 impl AccountAdapterRegistry for Registry {
     async fn runtime_status(&self, p: &AccountProfile) -> Result<RuntimeStatus, AdapterPortError> {
@@ -77,13 +80,19 @@ impl AccountAdapterRegistry for Registry {
     }
     async fn initial_quota(
         &self,
-        _: &AccountProfile,
+        p: &AccountProfile,
     ) -> Result<ProfileQuotaHealth, AdapterPortError> {
+        let now_ms = self.clock.utc_now().timestamp_millis();
+        let (used, resets) = if locked(&self.used_up).contains(&p.profile_id) {
+            (100, Some(now_ms + 3_600_000))
+        } else {
+            (1, None)
+        };
         Ok(ProfileQuotaHealth {
             observed_at_ms: self.clock.utc_now().timestamp_millis(),
             ordinary_usage_allowed: Some(true),
             spend_control_reached: Some(false),
-            windows: vec![QuotaWindow::from_minutes(10080, 1, None).unwrap()],
+            windows: vec![QuotaWindow::from_minutes(10080, used, resets).unwrap()],
             ..Default::default()
         })
     }
@@ -103,6 +112,7 @@ struct Rig<const ANTIGRAVITY: bool> {
     store: Arc<tokio::sync::Mutex<ProviderOperationStore>>,
     accounts: Arc<HarnessAccountsRuntime<Registry, NoNotices>>,
     doors: Arc<Doors<ANTIGRAVITY>>,
+    used_up: UsedUp,
     calls: ManagedHarnessAccounts<Doors<ANTIGRAVITY>, Registry, NoNotices>,
 }
 
@@ -118,9 +128,11 @@ impl<const ANTIGRAVITY: bool> Rig<ANTIGRAVITY> {
         let machine: workspace_ids::MachineId = String::from(id(1)).parse().unwrap();
         let owner: PersonId = String::from(id(2)).parse().unwrap();
         let pauses = Pauses::default();
+        let used_up = UsedUp::default();
         let registry = Registry {
             clock: clock.clone(),
             pauses: pauses.clone(),
+            used_up: used_up.clone(),
         };
         let accounts = HarnessAccountsRuntime::compose(
             &root,
@@ -180,6 +192,7 @@ impl<const ANTIGRAVITY: bool> Rig<ANTIGRAVITY> {
             store,
             accounts,
             doors,
+            used_up,
         }
     }
 
@@ -315,4 +328,77 @@ async fn a_claude_create_waits_out_a_crash_pause() {
 #[tokio::test]
 async fn an_antigravity_create_waits_out_a_crash_pause() {
     a_create_waits_out_a_crash_pause::<true>().await;
+}
+
+/// An account that used up its week and crashed is not helped by the end of the pause: the
+/// create is refused at once. The clock stands still, so a wait would never end.
+async fn a_create_does_not_wait_for_a_used_up_account<const ANTIGRAVITY: bool>() {
+    let rig = Rig::<ANTIGRAVITY>::new().await;
+    locked(&rig.used_up).extend([id(3), id(4)]);
+    // The usage of both accounts is known before one of them crashes.
+    let refused = rig.calls.select_for_create(None).await.map(drop);
+    assert!(refused.is_err());
+    let now_ms = rig.clock.utc_now().timestamp_millis();
+    locked(&rig.doors.pauses).insert(id(3), now_ms + 1000);
+    tokio::select! {
+        biased;
+        refused = rig.calls.select_for_create(None) => assert!(refused.is_err()),
+        () = rig.clock.not_due_check_now(rig.clock.monotonic_now() + Duration::from_secs(1)) => {
+            panic!("the create waits for an account that cannot serve it")
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_claude_create_does_not_wait_for_a_used_up_account() {
+    a_create_does_not_wait_for_a_used_up_account::<false>().await;
+}
+#[tokio::test]
+async fn an_antigravity_create_does_not_wait_for_a_used_up_account() {
+    a_create_does_not_wait_for_a_used_up_account::<true>().await;
+}
+
+/// A session whose program crashed is loaded again without anybody trying twice: the load
+/// waits out the pause. An account that an administrator closed is refused at once.
+async fn a_load_waits_out_a_crash_pause<const ANTIGRAVITY: bool>() {
+    let rig = Rig::<ANTIGRAVITY>::new().await;
+    let session = rig.session("one").await;
+    let (chosen, pending) = rig.calls.select_for_create(None).await.unwrap();
+    drop(rig.calls.pin_created(&session, pending).await.unwrap());
+    let now_ms = rig.clock.utc_now().timestamp_millis();
+    locked(&rig.doors.pauses).insert(chosen, now_ms + 1000);
+    let pause_ends = rig.clock.monotonic_now() + Duration::from_secs(1);
+    {
+        let mut loading = Box::pin(rig.calls.acquire_pinned(&session));
+        tokio::select! {
+            biased;
+            ended = &mut loading => panic!("the load did not wait: {:?}", ended.map(|(id, _)| id)),
+            () = rig.clock.not_due_check_now(pause_ends) => {}
+        }
+        rig.clock.advance(Duration::from_secs(1)).unwrap();
+        assert_eq!(loading.await.unwrap().0, chosen);
+    }
+
+    let now_ms = rig.clock.utc_now().timestamp_millis();
+    locked(&rig.doors.pauses).insert(chosen, now_ms + 1000);
+    let controller = rig.accounts.controller();
+    controller
+        .set_admin_status(chosen, ProfileAdminStatus::Disabled)
+        .await
+        .unwrap();
+    let pause_ends = rig.clock.monotonic_now() + Duration::from_secs(1);
+    tokio::select! {
+        biased;
+        refused = rig.calls.acquire_pinned(&session) => assert!(refused.is_err()),
+        () = rig.clock.not_due_check_now(pause_ends) => panic!("a closed account is waited for"),
+    }
+}
+
+#[tokio::test]
+async fn a_claude_load_waits_out_a_crash_pause() {
+    a_load_waits_out_a_crash_pause::<false>().await;
+}
+#[tokio::test]
+async fn an_antigravity_load_waits_out_a_crash_pause() {
+    a_load_waits_out_a_crash_pause::<true>().await;
 }

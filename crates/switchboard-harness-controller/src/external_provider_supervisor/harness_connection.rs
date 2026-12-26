@@ -76,6 +76,20 @@ pub enum ConnectionShutdown {
     OwnerFailedToJoin,
 }
 
+impl ConnectionShutdown {
+    /// Log a stop that did not end cleanly, under the name of what was stopped.
+    pub fn logged(self, program: impl std::fmt::Display) -> Self {
+        if matches!(self, Self::OwnerFailedToJoin) {
+            tracing::warn!(
+                %program,
+                reason = "a task that owned its connection failed",
+                "a program did not stop cleanly"
+            );
+        }
+        self
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub type FixtureOwnerDoorSlot =
     Arc<std::sync::OnceLock<Arc<crate::session_owner_door::SessionOwnerDoor>>>;

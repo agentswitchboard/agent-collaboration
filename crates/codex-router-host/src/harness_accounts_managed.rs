@@ -11,10 +11,11 @@ use std::{sync::Arc, time::Duration};
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfileId, AccountProfileStorePort, AccountRouterHookPort,
     DoorEpoch, ExhaustionScope, PersonId, PinnedModelLimit, ProfileAdminStatus,
+    ProfileIneligibilityReason,
 };
 use switchboard_account_controller::{
-    AccountAdapterRegistry, ManagedAccounts, PendingSessionReservation, PoolRequest,
-    ReservationGuard, WorkerPoolError, WorkerPoolFuture,
+    AccountAdapterRegistry, ControllerError, ManagedAccounts, PendingSessionReservation,
+    PoolRequest, ReservationGuard, WorkerPoolError, WorkerPoolFuture,
 };
 use workspace_ids::SessionRef;
 
@@ -103,8 +104,8 @@ where
     }
 
     /// The account a new session runs under. The pause after a crash refuses nothing by
-    /// itself (D204): when no account may serve and one of them is only pausing, this
-    /// waits out the pause and chooses again.
+    /// itself (D204): when no account may serve and the pause is all that stops one of
+    /// them, this waits out the pause and chooses again.
     pub(crate) async fn select_for_create(
         &self,
         model: Option<&str>,
@@ -121,15 +122,18 @@ where
                 Ok(pending) => return Ok((pending.profile_id(), pending)),
                 Err(error) => selection_refusal(&request, error),
             };
-            let Some(pause) = self.shortest_crash_pause().await? else {
+            let Some(pause) = self.shortest_crash_pause(&request).await? else {
                 return Err(refusal);
             };
             self.clock.sleep_for(pause).await;
         }
     }
 
-    async fn shortest_crash_pause(&self) -> Result<Option<Duration>, HarnessAccountsError> {
-        let now_ms = self.clock.utc_now().timestamp_millis();
+    /// The shortest pause that is the only thing between an account and this request.
+    async fn shortest_crash_pause(
+        &self,
+        request: &PoolRequest<'_>,
+    ) -> Result<Option<Duration>, HarnessAccountsError> {
         let profiles = self
             .accounts
             .controller()
@@ -141,16 +145,31 @@ where
             profile.owner_person_id == self.owner
                 && profile.admin_status == ProfileAdminStatus::Enabled
         }) {
-            let Some(ends_at_ms) = self.harness.crash_pause_ends_at_ms(profile.profile_id)? else {
+            let Some(left) = self.crash_pause(profile.profile_id)? else {
                 continue;
             };
-            let left = u64::try_from(ends_at_ms.saturating_sub(now_ms)).unwrap_or(0);
-            let left = Duration::from_millis(left);
-            if !left.is_zero() && shortest.is_none_or(|shortest| left < shortest) {
+            if shortest.is_none_or(|shortest| left < shortest)
+                && self
+                    .accounts
+                    .controller()
+                    .is_kept_out_only_by_its_worker(request, profile.profile_id)
+                    .await?
+            {
                 shortest = Some(left);
             }
         }
         Ok(shortest)
+    }
+
+    /// What is left of the pause after a crash of the account's program, if it is in one.
+    fn crash_pause(&self, id: AccountProfileId) -> Result<Option<Duration>, HarnessAccountsError> {
+        let now_ms = self.clock.utc_now().timestamp_millis();
+        Ok(self
+            .harness
+            .crash_pause_ends_at_ms(id)?
+            .and_then(|ends_at_ms| u64::try_from(ends_at_ms.saturating_sub(now_ms)).ok())
+            .filter(|left_ms| *left_ms > 0)
+            .map(Duration::from_millis))
     }
 
     /// Durably pin a session just created on the chosen account's worker, where the pool
@@ -169,17 +188,42 @@ where
     }
 
     /// The account a session is pinned to, checked by the controller as one that may
-    /// still serve it, with the load the session will hold.
+    /// still serve it, with the load the session will hold. Like a create, it waits out
+    /// the pause after a crash instead of being refused by it (D204).
     pub(crate) async fn acquire_pinned(
         &self,
         session: &SessionRef,
     ) -> Result<(AccountProfileId, ReservationGuard), HarnessAccountsError> {
-        let owner = self.request(None)?;
-        Ok(self
-            .accounts
-            .controller()
-            .acquire_pinned_session(&owner.of_pool(), session, true)
-            .await?)
+        loop {
+            let owner = self.request(None)?;
+            let refusal = match self
+                .accounts
+                .controller()
+                .acquire_pinned_session(&owner.of_pool(), session, true)
+                .await
+            {
+                Ok(acquired) => return Ok(acquired),
+                Err(refusal) => refusal,
+            };
+            let pause = match &refusal {
+                // A closed or signed-out account is refused for that first.
+                ControllerError::Pinned(pinned)
+                    if pinned.reason == ProfileIneligibilityReason::RuntimeUnhealthy =>
+                {
+                    self.crash_pause(pinned.profile_id)?
+                }
+                ControllerError::Pinned(_)
+                | ControllerError::Selection(_)
+                | ControllerError::Port(_)
+                | ControllerError::Floor(_)
+                | ControllerError::OutsideScope
+                | ControllerError::Stale => None,
+            };
+            let Some(pause) = pause else {
+                return Err(refusal.into());
+            };
+            self.clock.sleep_for(pause).await;
+        }
     }
 
     /// Admit work for a session live on `id`'s worker at `epoch`. An administrator

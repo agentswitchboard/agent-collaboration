@@ -24,6 +24,9 @@ pub trait WorkerStopper<D>: Send + Sync {
 pub struct WorkerGone(Box<dyn FnOnce() + Send>);
 
 impl WorkerGone {
+    pub(super) fn new(report: impl FnOnce() + Send + 'static) -> Self {
+        Self(Box::new(report))
+    }
     pub fn report(self) {
         (self.0)();
     }
@@ -71,9 +74,9 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
                 // there does not take it back, and only then the account opens again.
                 stopper.stop(
                     door,
-                    WorkerGone(Box::new(move || {
+                    WorkerGone::new(move || {
                         let _cancelled = stopped.send(signing_in);
-                    })),
+                    }),
                 );
                 gone.await
                     .map_err(|_| WorkerPoolError::ShuttingDown(self.harness))?
@@ -93,6 +96,7 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
         }
         state.signing_in.insert(profile);
         self.fences.set_signing_in(profile, true);
+        self.sign_in_began.send_replace(());
         Ok(SigningIn {
             pool: self.clone(),
             profile,

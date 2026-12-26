@@ -1,10 +1,8 @@
-//! Switchboard endpoint availability, generation and advertised capabilities.
+//! Switchboard endpoint availability and generation.
 use crate::built_in_provider_profile::built_in_provider_profile;
 use collaboration_protocol::{
     EndpointAvailability, EndpointDescription, EndpointId, EndpointRef, GenerationNumber,
-    NonEmptyText, ObservationTimestamp, ProviderCapabilities, ProviderCapability,
-    ProviderCapabilityEvidence, ProviderCapabilityName, ProviderCapabilityStatus, ProviderKind,
-    UuidIdentity,
+    NonEmptyText, ObservationTimestamp, ProviderKind, UuidIdentity,
 };
 use std::io;
 pub(super) fn provider_startup_failure_reason(
@@ -56,88 +54,4 @@ pub(super) fn text(value: &str) -> io::Result<NonEmptyText> {
 pub(super) fn generation_number(provider: ProviderKind) -> io::Result<GenerationNumber> {
     GenerationNumber::try_from(built_in_provider_profile(provider).generation_ordinal)
         .map_err(io::Error::other)
-}
-
-/// How an agent's sessions reach the Router's MCP endpoints, if at all.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum CollaborationMcpRoute {
-    /// The agent advertised HTTP MCP.
-    AdvertisedHttp,
-    /// Every ACP agent runs client-supplied stdio MCP servers; the Router
-    /// supplies its bridge.
-    RouterStdioBridge,
-    Unavailable,
-}
-
-pub(super) const fn collaboration_mcp_route(
-    supports_mcp_http: bool,
-    has_stdio_bridge: bool,
-) -> CollaborationMcpRoute {
-    match (supports_mcp_http, has_stdio_bridge) {
-        (true, _) => CollaborationMcpRoute::AdvertisedHttp,
-        (false, true) => CollaborationMcpRoute::RouterStdioBridge,
-        (false, false) => CollaborationMcpRoute::Unavailable,
-    }
-}
-
-pub(super) fn provider_capabilities(
-    supports_load: bool,
-    collaboration_mcp: CollaborationMcpRoute,
-) -> io::Result<ProviderCapabilities> {
-    ProviderCapabilities::try_from(vec![
-        ProviderCapability {
-            name: ProviderCapabilityName::Create,
-            status: ProviderCapabilityStatus::Supported,
-            evidence: ProviderCapabilityEvidence::Advertised,
-        },
-        ProviderCapability {
-            name: ProviderCapabilityName::Prompt,
-            status: ProviderCapabilityStatus::Supported,
-            evidence: ProviderCapabilityEvidence::Advertised,
-        },
-        ProviderCapability {
-            name: ProviderCapabilityName::Load,
-            status: if supports_load {
-                ProviderCapabilityStatus::Supported
-            } else {
-                ProviderCapabilityStatus::Unsupported
-            },
-            evidence: if supports_load {
-                ProviderCapabilityEvidence::Advertised
-            } else {
-                ProviderCapabilityEvidence::NotAvailable
-            },
-        },
-        ProviderCapability {
-            name: ProviderCapabilityName::Cancel,
-            status: ProviderCapabilityStatus::Supported,
-            evidence: ProviderCapabilityEvidence::Advertised,
-        },
-        ProviderCapability {
-            name: ProviderCapabilityName::Permissions,
-            status: ProviderCapabilityStatus::Unverified,
-            evidence: ProviderCapabilityEvidence::NotAvailable,
-        },
-        ProviderCapability {
-            name: ProviderCapabilityName::CollaborationMcp,
-            status: match collaboration_mcp {
-                CollaborationMcpRoute::AdvertisedHttp
-                | CollaborationMcpRoute::RouterStdioBridge => ProviderCapabilityStatus::Supported,
-                CollaborationMcpRoute::Unavailable => ProviderCapabilityStatus::Unsupported,
-            },
-            evidence: match collaboration_mcp {
-                CollaborationMcpRoute::AdvertisedHttp => ProviderCapabilityEvidence::Advertised,
-                CollaborationMcpRoute::RouterStdioBridge => {
-                    ProviderCapabilityEvidence::RouterQualified
-                }
-                CollaborationMcpRoute::Unavailable => ProviderCapabilityEvidence::NotAvailable,
-            },
-        },
-        ProviderCapability {
-            name: ProviderCapabilityName::CallerDetach,
-            status: ProviderCapabilityStatus::Supported,
-            evidence: ProviderCapabilityEvidence::RouterQualified,
-        },
-    ])
-    .map_err(io::Error::other)
 }

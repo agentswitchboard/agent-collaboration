@@ -1,7 +1,8 @@
 //! One create waits for an agent or ends with an unknown outcome. That concerns its
 //! own account only: creates and prompts on the owner's other accounts go on.
-use super::claude_session_life::{create_on, pair, set_status, starts};
-use super::claude_startup::*;
+use super::both_harnesses::*;
+use super::claude_session_life::{set_status, starts};
+use super::claude_startup::{Boot, HostHome, account_folder, prompt_and_wait};
 use super::*;
 use collaboration_protocol::{ConversationOperationReconcileRequest, OperationId};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -35,20 +36,16 @@ async fn replace_binding(boot: &Boot, operation: &OperationId, binding: &str) ->
     held
 }
 
-async fn one_create_does_not_hold_up_the_others(row_is_readable: bool) {
-    let (first, second) = pair();
-    let boot = boot(
-        true,
-        &[first.clone(), second.clone()],
-        Some(owner()),
-        Agent::KeepsSessions,
-    )
-    .await;
-    assert!(boot.available);
+async fn one_create_does_not_hold_up_the_others(
+    harness: AccountHarnessKind,
+    row_is_readable: bool,
+) {
+    let [first, second] = two_accounts(harness);
+    let boot = boot_on(harness, HostHome::new(), &[first.clone(), second.clone()]).await;
     let folder = account_folder(&boot, &first);
     std::fs::write(folder.join("hold-create"), []).unwrap();
     set_status(&boot, &second, ProfileAdminStatus::Disabled).await;
-    let request = claude_create_request(&boot, human()).await;
+    let request = request_on(&boot, harness).await;
     let operation_id = request.operation_id.clone();
     let mut held = Box::pin(
         crate::provider_conversation_submission::create_provider_conversation(
@@ -65,7 +62,7 @@ async fn one_create_does_not_hold_up_the_others(row_is_readable: bool) {
     set_status(&boot, &second, ProfileAdminStatus::Enabled).await;
 
     // While it waits.
-    let (other, _) = create_on(&boot, &second, &first, human()).await;
+    let other = create_on_account(&boot, &second, &first).await;
     prompt_and_wait(&boot, &other, &second).await;
 
     // After it ended without anyone knowing whether the agent made a session.
@@ -82,7 +79,7 @@ async fn one_create_does_not_hold_up_the_others(row_is_readable: bool) {
     assert!(killed.success());
     assert!(held.await.is_err());
     prompt_and_wait(&boot, &other, &second).await;
-    create_on(&boot, &second, &first, human()).await;
+    create_on_account(&boot, &second, &first).await;
 
     if let Some(binding) = binding {
         replace_binding(&boot, &operation_id, &binding).await;
@@ -94,28 +91,36 @@ async fn one_create_does_not_hold_up_the_others(row_is_readable: bool) {
             })
             .await
             .unwrap();
-        create_on(&boot, &second, &first, human()).await;
+        create_on_account(&boot, &second, &first).await;
         prompt_and_wait(&boot, &other, &second).await;
     }
     // Its own account is released as well, on a fresh worker.
     std::fs::remove_file(folder.join("hold-create")).unwrap();
     boot.clock.advance(Duration::from_secs(1)).unwrap();
-    create_on(&boot, &first, &second, human()).await;
+    create_on_account(&boot, &first, &second).await;
 
     let home = boot.stop().await;
-    let next = boot_in(home, true, &[], Some(owner()), Agent::KeepsSessions).await;
-    create_on(&next, &second, &first, human()).await;
-    create_on(&next, &first, &second, human()).await;
+    let next = boot_on(harness, home, &[]).await;
+    create_on_account(&next, &second, &first).await;
+    create_on_account(&next, &first, &second).await;
     next.runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]
 async fn a_waiting_or_uncertain_claude_create_concerns_its_own_account_only() {
-    one_create_does_not_hold_up_the_others(true).await;
+    one_create_does_not_hold_up_the_others(AccountHarnessKind::Claude, true).await;
+}
+#[tokio::test]
+async fn a_waiting_or_uncertain_antigravity_create_concerns_its_own_account_only() {
+    one_create_does_not_hold_up_the_others(AccountHarnessKind::Antigravity, true).await;
 }
 
 /// The last write of the uncertain create fails too, and its row cannot be read.
 #[tokio::test]
 async fn an_unreadable_uncertain_claude_create_concerns_its_own_account_only() {
-    one_create_does_not_hold_up_the_others(false).await;
+    one_create_does_not_hold_up_the_others(AccountHarnessKind::Claude, false).await;
+}
+#[tokio::test]
+async fn an_unreadable_uncertain_antigravity_create_concerns_its_own_account_only() {
+    one_create_does_not_hold_up_the_others(AccountHarnessKind::Antigravity, false).await;
 }

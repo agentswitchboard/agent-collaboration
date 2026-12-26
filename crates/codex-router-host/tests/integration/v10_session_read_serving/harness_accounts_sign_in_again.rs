@@ -12,22 +12,55 @@ use serde_json::json;
 use std::time::Duration;
 
 const LOOK: Duration = Duration::from_millis(500);
+const CREATE: &str = "019f0000-0000-7000-8000-00000000df21";
 
 struct SigningIn {
     host: Accounts,
-    target: SessionRef,
     root: PathBuf,
 }
 
 impl SigningIn {
-    /// A Host with one account, whose worker holds one session.
-    async fn new(operation: &str) -> Self {
-        let mut host = Accounts::new(AccountHarnessKind::Claude).await;
+    /// A Host with one account.
+    async fn new(harness: AccountHarnessKind) -> Self {
+        let mut host = Accounts::new(harness).await;
         host.start(true).await;
-        let target = host.create(operation).await;
-        host.prompt(&target).await.expect("a first turn");
         let root = host.stack.router_root.clone();
-        Self { host, target, root }
+        Self { host, root }
+    }
+
+    /// A session on the account's worker, after its first turn.
+    async fn session(&self) -> SessionRef {
+        let target = self.host.create(CREATE).await;
+        self.host.prompt(&target).await.expect("a first turn");
+        target
+    }
+
+    async fn stop(mut self) {
+        self.host.stop().await;
+        self.host.stack.central.close().await.expect("stop Central");
+    }
+
+    fn hold(&self, what: &str) {
+        fs::write(self.root.join(what), []).expect("hold the program");
+    }
+
+    /// Look three times while the program still works, let it go on, and let `work` finish.
+    /// Then the worker stops.
+    async fn waits_for<T>(&self, held: &str, work: impl Future<Output = T>) -> T {
+        for _look in 0..3 {
+            self.next_look().await;
+        }
+        assert!(self.worker_runs(), "its work still runs");
+        assert!(self.worker_at_sign_in().is_empty());
+        fs::remove_file(self.root.join(held)).expect("let the program go on");
+        let finished = work.await;
+        while self.worker_runs() {
+            tokio::select! {
+                () = self.next_look() => {}
+                () = until(|| !self.worker_runs()) => {}
+            }
+        }
+        finished
     }
 
     fn worker(&self) -> String {
@@ -48,13 +81,19 @@ impl SigningIn {
 
     /// Ask for a new sign-in on the account and paste the code of `person`.
     async fn begin(&self, person: &str, serial: u32) -> CeremonyIdWire {
+        self.begin_with(person, "again-fixture", serial).await
+    }
+
+    async fn begin_with(&self, person: &str, code: &str, serial: u32) -> CeremonyIdWire {
+        let endpoint = self.host.harness.canonical_endpoint_id();
+        let harness = endpoint.trim_end_matches("-local");
         fs::write(self.root.join("next-person"), person).expect("next person");
         let central = &self.host.stack.central;
         let machine = &self.host.stack.machine;
         let begun = owner_call(
             central,
             json!({"operation":"begin","operationId":format!("019f0000-0000-7000-8000-{serial:012x}"),
-                "machineId":machine,"harness":"claude","method":"browserCodePaste",
+                "machineId":machine,"harness":harness,"method":"browserCodePaste",
                 "profileLabel":"reopen","targetProfileId":String::from(account_id()),"expiresInSeconds":60}),
         )
         .await;
@@ -75,7 +114,7 @@ impl SigningIn {
         let envelope = switchboard_harness_account_link::test_support::answer(
             &machine_handoff_key(central, machine).await,
             &challenge,
-            "again-fixture",
+            code,
         )
         .expect("authenticate challenge")
         .expect("a sealed answer");
@@ -113,33 +152,39 @@ impl SigningIn {
     }
 }
 
-#[tokio::test]
-async fn a_new_sign_in_waits_for_the_running_turn_and_the_session_goes_on_after_it() {
-    let journey = SigningIn::new("019f0000-0000-7000-8000-00000000df21").await;
-    let SigningIn { host, target, root } = &journey;
+/// The running turn and the message queued behind it are both answered on the old worker.
+/// Then the login changes, and the session goes on under the same account.
+async fn a_new_sign_in_waits_for_accepted_work(harness: AccountHarnessKind) {
+    let journey = SigningIn::new(harness).await;
+    let target = &journey.session().await;
+    let SigningIn { host, root } = &journey;
     let old_worker = journey.worker();
-    fs::write(root.join("hold-turn"), []).expect("hold the turn");
-    let mut turn = Box::pin(host.prompt(target));
+    journey.hold("hold-turn");
+    let turn = host.prompt(target);
+    let queued = async {
+        until(|| root.join("turn-held").exists()).await;
+        host.prompt(target).await
+    };
+    let mut both = Box::pin(async { tokio::join!(turn, queued) });
+    let supervisor = host.stack.supervisor();
     tokio::select! {
-        early = &mut turn => panic!("the turn ended before it was released: {early:?}"),
-        () = until(|| root.join("turn-held").exists()) => {}
+        early = &mut both => panic!("a turn ended before it was released: {early:?}"),
+        // The running turn stays in the queue as a started entry.
+        () = until(|| {
+            root.join("turn-held").exists()
+                && supervisor.owner_session_snapshot(target).is_some_and(|session| {
+                    session.queue.iter().any(|entry| !entry.started)
+                })
+        }) => {}
     }
+    // The Host's own stop waits for everyone who holds it.
+    drop(supervisor);
     let sign_in = journey.begin("first", 0xa1).await;
-    for _look in 0..3 {
-        journey.next_look().await;
-    }
-    assert!(journey.worker_runs(), "its turn still runs");
-    assert!(journey.worker_at_sign_in().is_empty());
+    journey.next_look().await;
     assert!(host.load(target).await.is_err(), "no new work meanwhile");
-
-    fs::remove_file(root.join("hold-turn")).expect("release the turn");
-    turn.await.expect("the running turn finished");
-    while journey.worker_runs() {
-        tokio::select! {
-            () = journey.next_look() => {}
-            () = until(|| !journey.worker_runs()) => {}
-        }
-    }
+    let (turn, queued) = journey.waits_for("hold-turn", both).await;
+    turn.expect("the running turn finished");
+    queued.expect("the queued message was sent");
     assert_eq!(journey.ended(&sign_in).await, State::Completed);
     assert_eq!(journey.worker_at_sign_in(), ["gone"]);
 
@@ -157,17 +202,64 @@ async fn a_new_sign_in_waits_for_the_running_turn_and_the_session_goes_on_after_
     assert!(host.load(target).await.is_err());
     assert_eq!(host.programs(), programs, "nothing ran as the other person");
     assert_eq!(host.row(target).await, (SessionDesiredState::Open, account));
-    let mut host = journey.host;
-    host.stop().await;
-    host.stack.central.close().await.expect("stop Central");
+    journey.stop().await;
+}
+
+#[tokio::test]
+async fn a_new_claude_sign_in_waits_for_accepted_work_and_the_session_goes_on_after_it() {
+    a_new_sign_in_waits_for_accepted_work(AccountHarnessKind::Claude).await;
+}
+#[tokio::test]
+async fn a_new_antigravity_sign_in_waits_for_accepted_work_and_the_session_goes_on_after_it() {
+    a_new_sign_in_waits_for_accepted_work(AccountHarnessKind::Antigravity).await;
+}
+
+/// A create in progress ends first, on the worker it began on. Then a sign-in with a wrong
+/// code fails: the account works again under the login it had.
+async fn a_create_ends_first_and_a_failed_sign_in_keeps_the_login(harness: AccountHarnessKind) {
+    let journey = SigningIn::new(harness).await;
+    let SigningIn { host, root } = &journey;
+    journey.hold("hold-create");
+    let mut creating = Box::pin(host.create(CREATE));
+    tokio::select! {
+        early = &mut creating => panic!("the create ended before it was released: {early:?}"),
+        () = until(|| root.join("create-held").exists()) => {}
+    }
+    let sign_in = journey.begin("first", 0xc1).await;
+    let target = &journey.waits_for("hold-create", creating).await;
+    assert_eq!(journey.ended(&sign_in).await, State::Completed);
+    assert_eq!(journey.worker_at_sign_in(), ["gone"]);
+    host.load(target).await.expect("the created session");
+    host.prompt(target).await.expect("its first turn");
+
+    let failed = journey.begin_with("second", "wrong-code", 0xc2).await;
+    assert_eq!(journey.ended(&failed).await, State::Failed);
+    assert_eq!(journey.worker_at_sign_in(), ["gone"], "no login changed");
+    host.load(target).await.expect("the old login still serves");
+    host.prompt(target)
+        .await
+        .expect("a turn under the old login");
+    let account = Some(account_id().as_uuid());
+    assert_eq!(host.row(target).await, (SessionDesiredState::Open, account));
+    journey.stop().await;
+}
+
+#[tokio::test]
+async fn a_claude_create_ends_first_and_a_failed_sign_in_keeps_the_login() {
+    a_create_ends_first_and_a_failed_sign_in_keeps_the_login(AccountHarnessKind::Claude).await;
+}
+#[tokio::test]
+async fn an_antigravity_create_ends_first_and_a_failed_sign_in_keeps_the_login() {
+    a_create_ends_first_and_a_failed_sign_in_keeps_the_login(AccountHarnessKind::Antigravity).await;
 }
 
 #[tokio::test]
 async fn a_cancelled_new_sign_in_leaves_the_running_worker_and_its_login() {
-    let journey = SigningIn::new("019f0000-0000-7000-8000-00000000df22").await;
-    let SigningIn { host, target, root } = &journey;
+    let journey = SigningIn::new(AccountHarnessKind::Claude).await;
+    let target = &journey.session().await;
+    let SigningIn { host, root } = &journey;
     let worker = journey.worker();
-    fs::write(root.join("hold-turn"), []).expect("hold the turn");
+    journey.hold("hold-turn");
     let mut turn = Box::pin(host.prompt(target));
     tokio::select! {
         early = &mut turn => panic!("the turn ended before it was released: {early:?}"),
@@ -196,7 +288,5 @@ async fn a_cancelled_new_sign_in_leaves_the_running_worker_and_its_login() {
     assert_eq!(journey.worker(), worker);
     assert!(journey.worker_runs());
     assert!(journey.worker_at_sign_in().is_empty());
-    let mut host = journey.host;
-    host.stop().await;
-    host.stack.central.close().await.expect("stop Central");
+    journey.stop().await;
 }

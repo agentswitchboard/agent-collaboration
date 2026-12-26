@@ -9,7 +9,7 @@
 //! task of its own, one per account: a caller that gives up leaves the start running
 //! and the next caller joins it. A start has no time limit. One that fails is tried
 //! again by the rule in `worker_start_retries`.
-use crate::worker_start_retries::{PAUSE_AFTER_EXIT, StartAttemptError, start_with_retries};
+use crate::worker_start_retries::{PAUSE_AFTER_EXIT, StartAttemptError};
 use router_clock::{ClockInstant, RuntimeClock};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -128,8 +128,8 @@ pub type SpawnFuture<'a, D> = Pin<
 /// `ManagedWorkerPool::on_worker_exited`.
 pub trait WorkerSpawner<D>: Send + Sync {
     fn spawn_worker(&self, profile: AccountProfileId) -> SpawnFuture<'_, D>;
-    /// Stop a worker the pool no longer holds.
-    fn discard(&self, door: D);
+    /// Stop a worker the pool no longer holds, and report once its program is gone.
+    fn discard(&self, door: D, gone: WorkerGone);
 }
 
 /// Work the pool admitted on one account: a create, a load or a turn. The account's
@@ -220,6 +220,8 @@ pub struct ManagedWorkerPool<D: WorkerDoor, P: Send + 'static, G: Send + 'static
     state: Mutex<PoolState<D, G>>,
     /// Turns true once, when the pool closes, and ends every pause between starts.
     closing: watch::Sender<bool>,
+    /// Changes when a sign-in begins, and ends the pauses between that account's starts.
+    sign_in_began: watch::Sender<()>,
     /// One change of login at a time for each account.
     sign_ins: Mutex<BTreeMap<AccountProfileId, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -249,6 +251,7 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
                 closed: false,
             }),
             closing: watch::channel(false).0,
+            sign_in_began: watch::channel(()).0,
             sign_ins: Mutex::default(),
         }
     }
@@ -304,15 +307,15 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
     }
 
     /// An account's worker without a session, for a sign-in or quota check. Started when
-    /// none is running.
+    /// none is running. The lease keeps a change of login from stopping it during the check.
     pub async fn running_worker(
         self: &Arc<Self>,
         profile: AccountProfileId,
         spawner: Arc<dyn WorkerSpawner<D>>,
-    ) -> Result<D, WorkerPoolError> {
-        self.worker_for(profile, spawner)
-            .await
-            .map(|(door, _)| door)
+    ) -> Result<(D, WorkLease), WorkerPoolError> {
+        let work = self.lease(&mut self.state(), profile)?;
+        let (door, _) = self.worker_for(profile, spawner).await?;
+        Ok((door, work))
     }
 
     /// The live worker for `profile`. When none is running this joins the start that is,
@@ -338,13 +341,7 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
                 None => {
                     let (outcome, progress) = watch::channel(None);
                     state.starts.insert(profile, progress.clone());
-                    let start = WorkerStart {
-                        pool: self.clone(),
-                        profile,
-                        spawner,
-                        outcome,
-                    };
-                    tokio::spawn(start.run());
+                    tokio::spawn(WorkerStart::new(self.clone(), profile, spawner, outcome).run());
                     progress
                 }
             }
@@ -545,116 +542,26 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
         }) else {
             return Err(WorkerPoolError::LoadAbandoned(self.harness));
         };
-        if let LoadSettled::Loaded(created) = settled {
-            self.fences
-                .confirm_load(session, profile, epoch)
-                .map_err(|error| WorkerPoolError::Fence(self.harness, error))?;
-            placed.loading = None;
-            if created.is_some() {
-                placed._load = created;
-            }
-        } else {
-            self.fences.fail_load(session, profile, epoch);
-            state.sessions.remove(session);
-        }
-        Ok(())
-    }
-}
-
-/// One start of one profile's worker, in a task of its own.
-struct WorkerStart<D: WorkerDoor, P: Send + 'static, G: Send + 'static> {
-    pool: Arc<ManagedWorkerPool<D, P, G>>,
-    profile: AccountProfileId,
-    spawner: Arc<dyn WorkerSpawner<D>>,
-    outcome: watch::Sender<Option<StartOutcome<D>>>,
-}
-
-impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> WorkerStart<D, P, G> {
-    async fn run(self) {
-        let started = start_with_retries(|| self.attempt(), |delay| self.pool.pause(delay)).await;
-        if let Err(ended) = started {
-            let error = match ended {
-                StartAttemptError::Refused(error) => error,
-                StartAttemptError::Failed(reason) => WorkerPoolError::StartFailed {
-                    harness: self.pool.harness,
-                    reason,
-                },
-            };
-            self.answer(&mut self.pool.state(), Err(error));
-        }
-    }
-
-    /// The start is over: nobody joins it any more, and whoever waits has the answer.
-    fn answer(&self, state: &mut PoolState<D, G>, outcome: StartOutcome<D>) {
-        state.starts.remove(&self.profile);
-        self.outcome.send_replace(Some(outcome));
-    }
-
-    /// Start the worker once and publish it.
-    async fn attempt(&self) -> Result<(), StartAttemptError<WorkerPoolError>> {
-        let pool = &self.pool;
-        let refused = StartAttemptError::Refused;
-        let (dead, restart_at) = {
-            let state = pool.state();
-            // The endpoint can have closed before this attempt began.
-            if state.closed {
-                return Err(refused(WorkerPoolError::ShuttingDown(pool.harness)));
-            }
-            let dead = state.workers.get(&self.profile).map(|worker| worker.epoch);
-            (dead, state.restart_at.get(&self.profile).copied())
-        };
-        // A dead worker whose exit was not reported yet still owns the old epoch.
-        let restart_at = match dead {
-            Some(epoch) => {
-                if let Some(door) = pool.on_worker_exited(self.profile, epoch) {
-                    self.spawner.discard(door);
+        let refused = match settled {
+            LoadSettled::Loaded(created) => {
+                match self.fences.confirm_load(session, profile, epoch) {
+                    Ok(()) => {
+                        placed.loading = None;
+                        if created.is_some() {
+                            placed._load = created;
+                        }
+                        return Ok(());
+                    }
+                    Err(error) => Err(WorkerPoolError::Fence(self.harness, error)),
                 }
-                pool.state().restart_at.get(&self.profile).copied()
             }
-            None => restart_at,
+            LoadSettled::NotLoaded => Ok(()),
         };
-        if let Some(at) = restart_at {
-            pool.pause_until(at).await.map_err(refused)?;
-        }
-        let started = self.spawner.spawn_worker(self.profile).await;
-        if let Err(StartAttemptError::Failed(_)) = &started {
-            // Its door is in the pause after a crash, for whoever starts it next.
-            pool.pause_program(&mut pool.state(), self.profile);
-        }
-        let StartedWorker { door, epoch } = started?;
-        let failure = {
-            let mut state = pool.state();
-            if state.closed {
-                refused(WorkerPoolError::ShuttingDown(pool.harness))
-            } else if !door.is_live() {
-                StartAttemptError::Failed("it stopped right after it started".to_owned())
-            } else {
-                door.apply_attachments(&state.attachments);
-                state.restart_at.remove(&self.profile);
-                state.workers.insert(
-                    self.profile,
-                    Worker {
-                        door: door.clone(),
-                        epoch,
-                    },
-                );
-                self.answer(&mut state, Ok((door, epoch)));
-                return Ok(());
-            }
-        };
-        pool.fences.worker_exited(self.profile, epoch);
-        pool.pause_program(&mut pool.state(), self.profile);
-        self.spawner.discard(door);
-        Err(failure)
-    }
-}
-
-impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> Drop for WorkerStart<D, P, G> {
-    /// A start that ended without an answer is not joined again.
-    fn drop(&mut self) {
-        if self.outcome.borrow().is_none() {
-            self.pool.state().starts.remove(&self.profile);
-        }
+        // A refused confirmation is a failed load: nothing of it stays, so the session can
+        // be loaded again.
+        self.fences.fail_load(session, profile, epoch);
+        state.sessions.remove(session);
+        refused
     }
 }
 
@@ -706,6 +613,9 @@ pub use create::{CreateOnAccount, CreatePlacement, CreateTicket};
 #[path = "worker_pool_sign_in.rs"]
 mod sign_in;
 pub use sign_in::{WorkerGone, WorkerStopper};
+#[path = "worker_pool_start.rs"]
+mod start;
+use start::WorkerStart;
 
 #[cfg(test)]
 #[path = "worker_pool_test.rs"]

@@ -240,10 +240,7 @@ impl WorkerSpawner<ManagedDoor> for ManagedSpawner {
             })
         })
     }
-    fn discard(&self, door: ManagedDoor) {
-        let topology = self.topology.clone();
-        self.topology
-            .exits
-            .spawn(async move { topology.stop_door(door).await });
+    fn discard(&self, door: ManagedDoor, gone: WorkerGone) {
+        self.topology.stop(door, gone);
     }
 }

@@ -92,6 +92,29 @@ async fn two_accounts_run_a_program_each_at_the_same_time() {
     boot.stop().await;
 }
 
+/// One of two programs dies. The other account's session goes on, and the dead one's opens
+/// again on its own account.
+#[tokio::test]
+async fn the_end_of_one_program_leaves_the_other_accounts_session() {
+    let both = pair();
+    let boot = boot(true, &both, Some(owner()), Agent::KeepsSessions).await;
+    let [first, second] = &both;
+    let one = create_on(&boot, first, second).await;
+    let two = create_on(&boot, second, first).await;
+    super::both_harnesses::kill_program(&boot, first).await;
+    assert_eq!((active(&boot, first), active(&boot, second)), (0, 1));
+    prompt_and_wait(&boot, &two, second).await;
+    after_the_crash_pause(&boot.clock, load(&boot, &one))
+        .await
+        .unwrap();
+    prompt_and_wait(&boot, &one, first).await;
+    prompt_and_wait(&boot, &two, second).await;
+    assert_eq!(pinned(&boot, &one).await, Some(first.profile_id));
+    assert_eq!(starts(&boot, first).len(), 2);
+    assert_eq!(starts(&boot, second).len(), 1);
+    boot.stop().await;
+}
+
 #[tokio::test]
 async fn a_closed_session_starts_no_program_and_opens_on_its_own_account() {
     let both = pair();
@@ -154,7 +177,10 @@ async fn the_first_claude_account_after_a_start_serves_without_a_restart() {
 }
 
 /// The session the agent named last, and the account its row was stored with.
-async fn stored_session(boot: &Boot, profile: &AccountProfile) -> Option<(Target, Option<String>)> {
+pub(super) async fn stored_session(
+    boot: &Boot,
+    profile: &AccountProfile,
+) -> Option<(Target, Option<String>)> {
     use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
     let database = boot.home.service.path().join("provider-operations.sqlite");
     let mut db = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(database))

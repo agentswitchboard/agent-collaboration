@@ -15,6 +15,7 @@ fn a_start_is_attempted_five_times_with_growing_pauses() {
         let attempts = RefCell::new(0);
         let pauses = RefCell::new(Vec::new());
         let answer = futures_util::FutureExt::now_or_never(start_with_retries(
+            "a program",
             || {
                 let attempt = attempts.replace_with(|count| *count + 1);
                 ready(if attempt < fails {
@@ -66,4 +67,57 @@ fn a_start_is_attempted_five_times_with_growing_pauses() {
     .run();
     eprintln!("{reach:?}");
     reach.assert_all_reached();
+}
+
+#[derive(Clone, Default)]
+struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut log = self
+            .0
+            .lock()
+            .map_err(|_| std::io::Error::other("poisoned"))?;
+        log.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A caller hears only the last reason. The log has the reason of every attempt.
+#[test]
+fn every_attempt_that_brought_no_worker_is_logged_with_its_reason() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let attempts = RefCell::new(0);
+    let answer: Result<(), _> = tracing::subscriber::with_default(subscriber, || {
+        futures_util::FutureExt::now_or_never(start_with_retries(
+            "Claude for account 7",
+            || {
+                ready(Err(match attempts.replace_with(|count| *count + 1) {
+                    0 => StartAttemptError::Failed("first reason".to_owned()),
+                    1 => StartAttemptError::Failed("second reason".to_owned()),
+                    _ => StartAttemptError::Refused("sign in again"),
+                }))
+            },
+            |_| ready(Ok(())),
+        ))
+        .unwrap()
+    });
+    assert!(matches!(answer, Err(StartAttemptError::Refused(_))));
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let lines: Vec<_> = log.lines().collect();
+    assert_eq!(lines.len(), 3, "{log}");
+    for (line, reason) in lines
+        .iter()
+        .zip(["first reason", "second reason", "sign in again"])
+    {
+        assert!(line.contains(reason), "{line}");
+        assert!(line.contains("Claude for account 7"), "{line}");
+    }
 }

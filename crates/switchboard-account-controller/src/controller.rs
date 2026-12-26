@@ -530,6 +530,30 @@ impl<
         }
     }
 
+    /// Whether a new session could run under this profile if its worker were running: its
+    /// program is the one thing that keeps it out.
+    pub async fn is_kept_out_only_by_its_worker(
+        &self,
+        request: &PoolRequest<'_>,
+        id: AccountProfileId,
+    ) -> Result<bool, ControllerError> {
+        let Some(profile) = self
+            .store
+            .load_profile(id)
+            .await?
+            .filter(|profile| request.allows(profile))
+        else {
+            return Ok(false);
+        };
+        let now = self.now();
+        let candidate = SelectionCandidate {
+            runtime_alive: true,
+            cooldown_until_ms: None,
+            ..self.candidate(profile, now).await?
+        };
+        Ok(request.health(&candidate, now).is_ok())
+    }
+
     /// The profile a session the harness has not named yet will be created under.
     /// The returned selection reserves its load until it is settled or dropped.
     pub async fn select_for_new_session(

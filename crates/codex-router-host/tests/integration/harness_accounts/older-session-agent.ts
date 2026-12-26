@@ -55,7 +55,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     answer({ protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: "history", version: "1" } });
   } else if (method === "session/new") {
-    writeFileSync(history, "");
+    // A held create keeps its session at once. Others are kept from their first turn on.
+    const held = existsSync(join(root, "hold-create"));
+    if (held) {
+      writeFileSync(join(root, "create-held"), "");
+      while (existsSync(join(root, "hold-create"))) await setImmediate();
+    }
+    writeFileSync(history, held ? sessionId + "\n" : "");
     answer({ sessionId, ...settings });
   } else if (method === "session/load") {
     if (!existsSync(history) || !readFileSync(history, "utf8").split("\n").includes(params.sessionId)) {

@@ -389,6 +389,14 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .get_or_init(tokio::sync::Notify::new);
     }
 
+    /// Let one create go on that `hold_create_until_commands_for_test` holds.
+    #[cfg(feature = "runtime-test-support")]
+    pub fn release_held_create_for_test(&self) {
+        if let Some(gate) = self.wait_for_unplaced_commands.get() {
+            gate.notify_one();
+        }
+    }
+
     #[cfg(feature = "runtime-test-support")]
     pub fn enrolled_machine_for_test(&self) -> &workspace_ids::MachineId {
         &self.pins.machine

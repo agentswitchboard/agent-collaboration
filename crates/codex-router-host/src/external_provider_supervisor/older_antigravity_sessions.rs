@@ -42,8 +42,90 @@ pub(crate) type OlderAccountOpener = Arc<
 #[derive(Default)]
 struct State {
     accounts: BTreeMap<Uuid, Arc<ManagedDoors>>,
-    sessions: BTreeMap<String, Uuid>,
     attachments: EndpointAttachments,
+}
+
+/// An older session on its account's program: while it is being loaded, and once it is open.
+struct Placed {
+    account: Uuid,
+    open: bool,
+}
+
+/// The older sessions that are open or being loaded, and the account of each.
+#[derive(Default)]
+struct PlacedSessions(Mutex<BTreeMap<String, Placed>>);
+
+impl PlacedSessions {
+    fn all(&self) -> MutexGuard<'_, BTreeMap<String, Placed>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn account(&self, session: &str) -> Option<Uuid> {
+        self.all().get(session).map(|placed| placed.account)
+    }
+    fn close(&self, session: &str) -> bool {
+        self.all().remove(session).is_some()
+    }
+    /// The session has its place while it loads, because the load itself asks for its
+    /// account. A load that fails leaves none.
+    fn begin_load(self: &Arc<Self>, session: String, account: Uuid) -> LoadTicket {
+        let mut all = self.all();
+        let open = all.get(&session).is_some_and(|placed| placed.open);
+        all.insert(session.clone(), Placed { account, open });
+        let load = LoadingSession {
+            sessions: self.clone(),
+            session,
+        };
+        Box::new(move || {
+            load.confirm();
+            Ok(())
+        })
+    }
+}
+
+struct LoadingSession {
+    sessions: Arc<PlacedSessions>,
+    session: String,
+}
+impl LoadingSession {
+    fn confirm(&self) {
+        if let Some(placed) = self.sessions.all().get_mut(&self.session) {
+            placed.open = true;
+        }
+    }
+}
+impl Drop for LoadingSession {
+    fn drop(&mut self) {
+        let mut all = self.sessions.all();
+        if all.get(&self.session).is_some_and(|placed| !placed.open) {
+            all.remove(&self.session);
+        }
+    }
+}
+
+/// Accounts whose program ended and whose last records are still being written.
+#[derive(Default)]
+struct LastRecords {
+    writing: TaskTracker,
+    stop_now: CancellationToken,
+}
+impl LastRecords {
+    fn write<F: Future<Output = ()> + Send + 'static>(
+        &self,
+        finish: impl FnOnce(CancellationToken) -> F,
+    ) {
+        self.writing.spawn(finish(self.stop_now.clone()));
+    }
+    /// Wait for all of them. Once the Host says stop they end, and are waited for then too.
+    async fn finish(&self, stop_now: &CancellationToken) {
+        self.writing.close();
+        tokio::select! {
+            biased;
+            () = self.writing.wait() => return,
+            () = stop_now.cancelled() => {}
+        }
+        self.stop_now.cancel();
+        self.writing.wait().await;
+    }
 }
 
 pub(in crate::external_provider_supervisor) struct OlderAntigravitySessions {
@@ -52,10 +134,11 @@ pub(in crate::external_provider_supervisor) struct OlderAntigravitySessions {
     approvals: ApprovalInstaller,
     store: Arc<dyn SessionStore>,
     state: Mutex<State>,
+    sessions: Arc<PlacedSessions>,
     /// One start at a time for each account.
     starting: Mutex<BTreeMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
     closed: CancellationToken,
-    ended: TaskTracker,
+    last_records: LastRecords,
     join_failed: Arc<AtomicBool>,
 }
 
@@ -73,9 +156,10 @@ impl OlderAntigravitySessions {
             approvals,
             store,
             state: Mutex::default(),
+            sessions: Arc::default(),
             starting: Mutex::default(),
             closed: CancellationToken::new(),
-            ended: TaskTracker::new(),
+            last_records: LastRecords::default(),
             join_failed,
         })
     }
@@ -95,20 +179,17 @@ impl OlderAntigravitySessions {
 
     /// The account a session is open on, while that account's program runs.
     fn account_of(&self, target: &SessionRef) -> Option<Arc<ManagedDoors>> {
-        let state = self.state();
-        let account = state
-            .sessions
-            .get(&String::from(target.session_id.clone()))?;
-        state
+        let account = self.pool_account(target)?;
+        self.state()
             .accounts
-            .get(account)
+            .get(&account)
             .filter(|doors| !doors.live_doors().is_empty())
             .cloned()
     }
 
     pub(super) fn pool_account(&self, target: &SessionRef) -> Option<Uuid> {
         let id = String::from(target.session_id.clone());
-        self.state().sessions.get(&id).copied()
+        self.sessions.account(&id)
     }
 
     pub(super) fn live(&self) -> Vec<Door> {
@@ -133,7 +214,7 @@ impl OlderAntigravitySessions {
     }
     pub(super) fn close_session(&self, target: &SessionRef) -> bool {
         let id = String::from(target.session_id.clone());
-        self.state().sessions.remove(&id).is_some()
+        self.sessions.close(&id)
     }
 
     #[expect(
@@ -180,10 +261,12 @@ impl OlderAntigravitySessions {
             .running(account, &builder)
             .await
             .map_err(|reason| refusal(&reason))?;
-        self.state()
-            .sessions
-            .insert(String::from(target.session_id.clone()), account);
-        doors.load(builder, target, operation).await
+        let id = String::from(target.session_id.clone());
+        // Dropped with any error below, it takes the place back.
+        let place = self.sessions.begin_load(id, account);
+        // The older pool's own load is over with its lease, and has no ticket.
+        let (lease, _) = doors.load(builder, target, operation).await?;
+        Ok((lease, Some(place)))
     }
 
     /// The account's own instance of the older pool, with its program running.
@@ -210,6 +293,7 @@ impl OlderAntigravitySessions {
             self.finish(doors).await;
         }
         let (runtime, profile) = start_with_retries(
+            format!("Antigravity for the older account {account}"),
             || (self.open)(account),
             |delay| async move {
                 tokio::select! {
@@ -255,9 +339,8 @@ impl OlderAntigravitySessions {
             self.join_failed.store(true, Ordering::Release);
         }
         // Its last records are still written while a new program may already run.
-        let never = CancellationToken::new();
-        self.ended
-            .spawn(async move { doors.finish_saves(&never).await });
+        self.last_records
+            .write(|stop_now| async move { doors.finish_saves(&stop_now).await });
     }
 
     pub(super) async fn shutdown(&self) {
@@ -281,17 +364,16 @@ impl OlderAntigravitySessions {
                 self.join_failed.store(true, Ordering::Release);
             }
         }
-        self.ended.close();
     }
 
     pub(super) async fn finish_saves(&self, stop_now: &CancellationToken) {
         for doors in self.accounts() {
             doors.finish_saves(stop_now).await;
         }
-        tokio::select! {
-            biased;
-            () = self.ended.wait() => {}
-            () = stop_now.cancelled() => {}
-        }
+        self.last_records.finish(stop_now).await;
     }
 }
+
+#[cfg(test)]
+#[path = "older_antigravity_sessions_test.rs"]
+mod tests;

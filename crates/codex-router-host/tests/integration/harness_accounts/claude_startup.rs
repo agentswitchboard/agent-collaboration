@@ -641,11 +641,7 @@ async fn retiring_a_worker_invalidates_its_confirmed_epoch() {
 /// The settings folder of an account, also before any program ran in it.
 pub(super) fn account_folder(boot: &Boot, profile: &AccountProfile) -> PathBuf {
     use std::os::unix::fs::DirBuilderExt;
-    let folder = boot
-        .root
-        .join("accounts/claude")
-        .join(String::from(profile.profile_id))
-        .join("config");
+    let folder = program_folder(boot, profile);
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -654,18 +650,22 @@ pub(super) fn account_folder(boot: &Boot, profile: &AccountProfile) -> PathBuf {
     folder
 }
 
-/// The lines a fixture program wrote to `name` in the account's own folder.
-pub(super) fn written_under(boot: &Boot, profile: &AccountProfile, name: &str) -> Vec<String> {
+/// The folder an account's program takes its settings from.
+pub(super) fn program_folder(boot: &Boot, profile: &AccountProfile) -> PathBuf {
     let id = String::from(profile.profile_id);
-    let folder = if profile.harness == AccountHarnessKind::Antigravity {
+    if profile.harness == AccountHarnessKind::Antigravity {
         boot.root
             .join("accounts/antigravity")
             .join(id)
             .join("gemini")
     } else {
         boot.root.join("accounts/claude").join(id).join("config")
-    };
-    std::fs::read_to_string(folder.join(name))
+    }
+}
+
+/// The lines a fixture program wrote to `name` in the account's own folder.
+pub(super) fn written_under(boot: &Boot, profile: &AccountProfile, name: &str) -> Vec<String> {
+    std::fs::read_to_string(program_folder(boot, profile).join(name))
         .unwrap_or_default()
         .lines()
         .map(str::to_owned)

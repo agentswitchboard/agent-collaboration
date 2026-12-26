@@ -175,3 +175,116 @@ async fn a_sign_in_cancelled_during_the_stop_keeps_the_account_closed_until_the_
     ticket.confirm().unwrap();
     assert_eq!(rig.spawner.started.lock().unwrap().len(), starts + 1);
 }
+
+/// A sign-in on an account whose worker only starts. It answers what the waiting create
+/// got, and the login changed once no program was left.
+async fn signs_in_during_a_start(
+    rig: &Rig,
+    create: Pin<&mut impl Future<Output = Result<(Door, Create), WorkerPoolError>>>,
+    during: impl AsyncFnOnce(),
+) {
+    let stopper = Stopper::default();
+    let changed = AtomicBool::new(false);
+    let mut sign_in = Box::pin(rig.pool.change_login(profile(2), &stopper, |_| {}, async {
+        changed.store(true, Ordering::SeqCst);
+    }));
+    sign_in_waits(rig, sign_in.as_mut()).await;
+    during().await;
+    let refused = create.await.map(|_| ());
+    assert!(matches!(refused, Err(WorkerPoolError::SigningIn(_))));
+    assert!(!changed.load(Ordering::SeqCst));
+    // The clock moves once, to the sign-in's own next look, and through no pause.
+    rig.clock.advance(Duration::from_millis(500)).unwrap();
+    sign_in.await.unwrap();
+    assert!(changed.load(Ordering::SeqCst));
+    assert!(stopper.signals.lock().unwrap().is_empty());
+}
+
+/// The next create starts a worker without waiting, so the clock may stand still.
+async fn the_next_create_starts_at_once(rig: &Rig) {
+    let paused = rig.pool.state().restart_at.contains_key(&profile(2));
+    assert!(!paused, "a start that a sign-in ended is no crash");
+    rig.begin_create().await.unwrap();
+}
+
+/// The start would try for 15 seconds. The sign-in does not wait for that, and the create
+/// hears why it has to come again.
+#[tokio::test]
+async fn a_sign_in_ends_the_pause_between_two_starts() {
+    let rig = Rig::new();
+    rig.spawner
+        .plans([1, 2, 3, 4].map(|_| Plan::Fails("no such model")));
+    *rig.accounts.next.lock().unwrap() = profile(2);
+    let mut create = Box::pin(rig.begin_create());
+    assert!(futures_poll(create.as_mut()).is_pending());
+    rig.start_pauses_for(Duration::from_secs(1)).await;
+    signs_in_during_a_start(&rig, create.as_mut(), async || {}).await;
+    assert_eq!(*rig.spawner.asked.borrow(), 1);
+}
+
+/// The program is up when the sign-in has begun. It is never published, and the login
+/// changes only after it ended.
+#[tokio::test]
+async fn a_worker_that_starts_during_a_sign_in_is_stopped_before_the_login_changes() {
+    let rig = Rig::new();
+    let released = Arc::new(tokio::sync::Notify::new());
+    rig.spawner.plans([Plan::StartsWhen(released.clone())]);
+    rig.spawner.stops_slowly.store(true, Ordering::SeqCst);
+    *rig.accounts.next.lock().unwrap() = profile(2);
+    let mut create = Box::pin(rig.begin_create());
+    assert!(futures_poll(create.as_mut()).is_pending());
+    rig.spawner.asked_at_least(1).await;
+    signs_in_during_a_start(&rig, create.as_mut(), async || {
+        released.notify_one();
+        rig.spawner.asked_to_stop.notified().await;
+        // Still the account's start, so the sign-in goes on waiting.
+        assert!(rig.pool.state().starts.contains_key(&profile(2)));
+        assert_eq!(rig.pool.live_doors().len(), 1, "only the other account");
+        rig.spawner.stops_slowly.store(false, Ordering::SeqCst);
+        let gone = rig.spawner.stopping.lock().unwrap().pop().unwrap();
+        gone.report();
+    })
+    .await;
+    the_next_create_starts_at_once(&rig).await;
+}
+
+/// Antigravity's doors refuse to start while their account signs in, which looks like any
+/// failed start. It ends the start as well, and is not tried five times.
+#[tokio::test]
+async fn a_start_that_fails_during_a_sign_in_is_not_tried_again() {
+    let rig = Rig::new();
+    let released = Arc::new(tokio::sync::Notify::new());
+    rig.spawner
+        .plans([Plan::FailsWhen(released.clone(), "the door is closed")]);
+    *rig.accounts.next.lock().unwrap() = profile(2);
+    let mut create = Box::pin(rig.begin_create());
+    assert!(futures_poll(create.as_mut()).is_pending());
+    rig.spawner.asked_at_least(1).await;
+    signs_in_during_a_start(&rig, create.as_mut(), async || released.notify_one()).await;
+    assert_eq!(*rig.spawner.asked.borrow(), 1);
+    the_next_create_starts_at_once(&rig).await;
+}
+
+/// A quota check holds its account like a turn does: the worker it uses is not stopped
+/// below it.
+#[tokio::test]
+async fn a_sign_in_waits_for_a_check_on_the_worker() {
+    let rig = Rig::new();
+    let (door, checking) = rig
+        .pool
+        .running_worker(profile(1), rig.spawner.clone())
+        .await
+        .unwrap();
+    let stopper = Stopper::default();
+    let mut sign_in =
+        Box::pin(
+            rig.pool
+                .change_login(profile(1), &stopper, |_| {}, std::future::ready(())),
+        );
+    sign_in_waits(&rig, sign_in.as_mut()).await;
+    assert!(door.is_live());
+    drop(checking);
+    rig.clock.advance(Duration::from_millis(500)).unwrap();
+    sign_in.await.unwrap();
+    assert!(!door.is_live());
+}

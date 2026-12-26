@@ -1,5 +1,5 @@
 //! When a worker that would not start is started again, and when to stop trying (D205).
-use std::time::Duration;
+use std::{fmt::Display, time::Duration};
 
 /// Four pauses (1, 2, 4, 8 s) give a passing fault 15 seconds plus the starts
 /// themselves, while bounding the number of failures a waiting caller sees.
@@ -29,7 +29,10 @@ impl<E> StartAttemptError<E> {
 /// Attempt a start until it succeeds, is refused, or failed five times in a row.
 /// `Failed` then holds the last reason. A slow attempt is not a failed one: nothing
 /// here limits how long it takes. `pause` ends with an error to stop trying.
-pub async fn start_with_retries<T, E, A, P>(
+///
+/// Every attempt that brought no worker is logged with its reason, under the name `program`.
+pub async fn start_with_retries<T, E: Display, A, P>(
+    program: impl Display,
     mut attempt: impl FnMut() -> A,
     pause: impl Fn(Duration) -> P,
 ) -> Result<T, StartAttemptError<E>>
@@ -42,6 +45,7 @@ where
         match attempt().await {
             Err(StartAttemptError::Failed(reason)) => {
                 failed += 1;
+                tracing::warn!(%program, attempt = failed, %reason, "a program did not start");
                 if failed == START_ATTEMPTS {
                     return Err(StartAttemptError::Failed(reason));
                 }
@@ -49,7 +53,11 @@ where
                     .await
                     .map_err(StartAttemptError::Refused)?;
             }
-            ended @ (Ok(_) | Err(StartAttemptError::Refused(_))) => return ended,
+            Err(StartAttemptError::Refused(refusal)) => {
+                tracing::warn!(%program, attempt = failed + 1, reason = %refusal, "a program was not started");
+                return Err(StartAttemptError::Refused(refusal));
+            }
+            Ok(started) => return Ok(started),
         }
     }
 }

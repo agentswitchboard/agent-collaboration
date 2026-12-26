@@ -97,12 +97,10 @@ impl Accounts {
             let node = node_test_fixture::node_executable().expect("node");
             fs::write(
                 &agy,
-                format!(
-                    "#!/bin/sh\nif [ \"$1\" = login ]; then echo 'Signed in as synthetic-user (Google OAuth)'; exit; fi\nif [ \"$1\" = usage ]; then echo '{}'; exit; fi\nexec '{}' '{}' \"$@\"\n",
-                    r#"{"groups":[{"buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":1}]}]}"#,
-                    node.display(),
-                    program.display()
-                ),
+                include_str!("antigravity-sign-in-program.sh")
+                    .replace("@ROOT@", &root.display().to_string())
+                    .replace("@NODE@", &node.display().to_string())
+                    .replace("@PROGRAM@", &program.display().to_string()),
             )
             .expect("Antigravity program");
             fs::set_permissions(&agy, fs::Permissions::from_mode(0o700)).expect("private program");

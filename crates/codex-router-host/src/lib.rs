@@ -151,6 +151,7 @@ pub use router_settings::{
     load_or_create_provider_settings, read_provider_settings, read_router_settings_section_json,
     router_settings_path,
 };
+mod provider_endpoint_capabilities;
 mod provider_mcp_servers;
 mod provider_startup_composition;
 pub use provider_session_machines::ProviderSessionActivity;

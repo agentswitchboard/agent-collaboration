@@ -51,7 +51,10 @@ impl ManagedDoorSaves {
         door.retirement.cancel();
         door.owners.finish_agent_work().await;
         if matches!(
-            door.connection.shutdown().await,
+            door.connection
+                .shutdown()
+                .await
+                .logged(String::from(door.identity.endpoint.endpoint_id.clone())),
             ConnectionShutdown::OwnerFailedToJoin
         ) {
             join_failed.store(true, Ordering::Release);

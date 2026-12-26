@@ -7,6 +7,7 @@ mod launch_inputs;
 mod managed_endpoint_startup;
 use crate::built_in_provider_profile::built_in_provider_profile;
 use crate::external_provider_supervisor::ProfileLaunch;
+use crate::provider_endpoint_capabilities::published_capabilities;
 use crate::{ExternalProviderLaunchBinding, ExternalProviderRuntime, ExternalProviderSupervisor};
 #[cfg(test)]
 pub(crate) use antigravity_startup::start_profiles as start_fixture_profiles;
@@ -17,16 +18,13 @@ use collaboration_protocol::{
 };
 use collaboration_runtime::new_service_uuid;
 use endpoint_description::{
-    collaboration_mcp_route, generation_number, observed_at, provider_capabilities,
-    provider_startup_failure_reason, text, unavailable_endpoint,
+    generation_number, observed_at, provider_startup_failure_reason, text, unavailable_endpoint,
 };
 pub use launch_inputs::ExternalProviderStartup;
 pub(crate) use launch_inputs::resolve_account_cli_paths;
 #[cfg(test)]
 use launch_inputs::resolve_account_executable;
-use managed_endpoint_startup::{
-    ManagedEndpointInputs, open_managed_endpoint, published_capabilities,
-};
+use managed_endpoint_startup::{ManagedEndpointInputs, open_managed_endpoint};
 use std::{io, sync::Arc};
 use switchboard_session_events::ProviderSessionEventHub;
 use switchboard_session_store::ProviderOperationStore;

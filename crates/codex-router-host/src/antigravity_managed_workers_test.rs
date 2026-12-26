@@ -119,6 +119,7 @@ async fn check_api_key_worker(refuse: bool) {
             hub_endpoint: serde_json::from_value(serde_json::to_value(&endpoint).unwrap()).unwrap(),
             clock,
             endpoint_id: "antigravity-local".to_owned(),
+            has_stdio_bridge: false,
         },
     };
     let binding = ProviderBindingIdentity {

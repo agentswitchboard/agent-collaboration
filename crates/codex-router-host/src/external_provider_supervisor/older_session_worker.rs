@@ -163,6 +163,7 @@ impl OlderSessionWorker {
             ),
         };
         start_with_retries(
+            "Claude for older sessions",
             || async {
                 if self.closed.is_cancelled() {
                     return Err(StartAttemptError::Refused(OpenError::Closed));

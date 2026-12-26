@@ -6,11 +6,14 @@ use crate::{
     external_provider_supervisor::{
         ExternalProviderBinding, ManagedWorkerStarter, WorkerStartFuture,
     },
+    provider_endpoint_capabilities::published_capabilities,
 };
-use acp_client_runtime::{ExternalProviderRuntimeError, ProviderBehavior, StartWait};
+use acp_client_runtime::{
+    ExternalProviderAdmission, ExternalProviderRuntimeError, ProviderBehavior, StartWait,
+};
 use collaboration_protocol::{
-    ProviderBindingIdentity, ProviderCapability, ProviderCapabilityName, ProviderCapabilityStatus,
-    ProviderKind,
+    ProviderBindingIdentity, ProviderCapabilities, ProviderCapability, ProviderCapabilityName,
+    ProviderCapabilityStatus, ProviderKind,
 };
 use futures_util::future::BoxFuture;
 use std::sync::Arc;
@@ -30,6 +33,8 @@ pub(crate) struct WorkerTemplate {
     pub(crate) hub_endpoint: message_board::SessionEndpointRef,
     pub(crate) clock: Arc<dyn router_clock::RuntimeClock>,
     pub(crate) endpoint_id: String,
+    /// Whether the Router offers its MCP servers over its own bridge program.
+    pub(crate) has_stdio_bridge: bool,
 }
 
 impl WorkerTemplate {
@@ -53,6 +58,40 @@ impl WorkerTemplate {
         runtime.set_endpoint_id(self.endpoint_id.clone()).await;
         Ok(runtime)
     }
+}
+
+/// The endpoint published what the program could do when the Host started. The program can
+/// be replaced since then, and one that can do less must not serve.
+fn missing_capability(
+    published: &ProviderCapabilities,
+    admission: &ExternalProviderAdmission,
+    has_stdio_bridge: bool,
+) -> Option<String> {
+    let now = match published_capabilities(admission, has_stdio_bridge) {
+        Ok(now) => supported(&now),
+        Err(error) => return Some(error.to_string()),
+    };
+    let missing: Vec<_> = supported(published)
+        .into_iter()
+        .filter(|name| !now.contains(name))
+        .map(|name| format!("{name:?}"))
+        .collect();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "the program can no longer do what it could when the Router started: {}. Install a version that can, or restart the Router",
+            missing.join(", ")
+        )
+    })
+}
+
+fn supported(capabilities: &ProviderCapabilities) -> Vec<ProviderCapabilityName> {
+    Vec::from(capabilities.clone())
+        .into_iter()
+        .filter(|capability: &ProviderCapability| {
+            capability.status == ProviderCapabilityStatus::Supported
+        })
+        .map(|capability| capability.name)
+        .collect()
 }
 
 /// A program that cannot be run at all is missing, and trying again would not change
@@ -135,10 +174,16 @@ impl<P: AccountProgram> ManagedWorkers<P> {
             .run(launch, behavior, StartWait::UntilStopped(stopping))
             .await
             .map_err(|error| start_failure(&error))?;
-        let ready = missing_capability(&identity, &runtime)
-            .map_or_else(|| self.program.confirm(&door.spec), Err);
+        let ready = missing_capability(
+            &identity.capabilities,
+            runtime.admission(),
+            self.template.has_stdio_bridge,
+        )
+        .map_or_else(|| self.program.confirm(&door.spec), Err);
         if let Err(reason) = ready {
-            let _stopped = crate::HarnessConnection::shutdown(&runtime).await;
+            crate::HarnessConnection::shutdown(&runtime)
+                .await
+                .logged(&self.template.endpoint_id);
             return Err(refused(reason));
         }
         door.confirmed = true;
@@ -147,24 +192,6 @@ impl<P: AccountProgram> ManagedWorkers<P> {
         binding.bind_account_login(&self.accounts, profile, epoch);
         Ok((binding, epoch))
     }
-}
-
-/// The endpoint published what the program could do when the Host started. The program can
-/// be replaced since then.
-fn missing_capability(
-    identity: &ProviderBindingIdentity,
-    runtime: &ExternalProviderRuntime,
-) -> Option<String> {
-    let published_load =
-        Vec::from(identity.capabilities.clone())
-            .iter()
-            .any(|capability: &ProviderCapability| {
-                capability.name == ProviderCapabilityName::Load
-                    && capability.status == ProviderCapabilityStatus::Supported
-            });
-    (published_load && !runtime.admission().supports_load).then(|| {
-        "the program can no longer load a saved session, which it could when the Router started. Install a version that can, or restart the Router".to_owned()
-    })
 }
 
 impl<P: AccountProgram> ManagedWorkerStarter for ManagedWorkers<P> {
@@ -181,3 +208,7 @@ impl<P: AccountProgram> ManagedWorkerStarter for ManagedWorkers<P> {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "managed_worker_start_test.rs"]
+mod tests;

@@ -143,6 +143,10 @@ struct Spawner {
     asked: watch::Sender<usize>,
     started: Mutex<Vec<(AccountProfileId, Door)>>,
     discarded: AtomicUsize,
+    /// Whether a discarded program takes its time to end, until the test lets it.
+    stops_slowly: AtomicBool,
+    stopping: Mutex<Vec<WorkerGone>>,
+    asked_to_stop: tokio::sync::Notify,
     template: Mutex<Door>,
     /// What the next starts do. Empty: they succeed.
     plan: Mutex<std::collections::VecDeque<Plan>>,
@@ -151,6 +155,7 @@ enum Plan {
     Fails(&'static str),
     Refuses,
     StartsWhen(Arc<tokio::sync::Notify>),
+    FailsWhen(Arc<tokio::sync::Notify>, &'static str),
 }
 impl WorkerSpawner<Door> for Spawner {
     fn spawn_worker(&self, id: AccountProfileId) -> SpawnFuture<'_, Door> {
@@ -166,6 +171,10 @@ impl WorkerSpawner<Door> for Spawner {
                     return Err(StartAttemptError::Refused(refusal));
                 }
                 Some(Plan::StartsWhen(released)) => released.notified().await,
+                Some(Plan::FailsWhen(released, reason)) => {
+                    released.notified().await;
+                    return Err(StartAttemptError::Failed(reason.to_owned()));
+                }
                 None => {}
             }
             let refused = |error| StartAttemptError::Refused(refused(error));
@@ -189,8 +198,14 @@ impl WorkerSpawner<Door> for Spawner {
             Ok(StartedWorker { door, epoch })
         })
     }
-    fn discard(&self, _: Door) {
+    fn discard(&self, _: Door, gone: WorkerGone) {
         self.discarded.fetch_add(1, Ordering::SeqCst);
+        if self.stops_slowly.load(Ordering::SeqCst) {
+            self.stopping.lock().unwrap().push(gone);
+            self.asked_to_stop.notify_one();
+        } else {
+            gone.report();
+        }
     }
 }
 fn refused(error: claude_account_adapter::ClaudeAdapterError) -> WorkerPoolError {
@@ -218,7 +233,54 @@ fn home(id: AccountProfileId) -> ClaudeProfileHome {
 
 type Create = CreateTicket<Door, (AccountProfileId, Load), Load>;
 type Pool = ManagedWorkerPool<Door, (AccountProfileId, Load), Load>;
+/// The lifecycle's own fences, which refuse as many confirmed loads as the test says.
+struct Fences {
+    lifecycle: ClaudeLifecycleFences,
+    refuse_loads: AtomicUsize,
+}
+impl SessionLoadFences for Fences {
+    fn begin_load(
+        &self,
+        session: &SessionRef,
+        id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), SessionFenceError> {
+        self.lifecycle.begin_load(session, id, epoch)
+    }
+    fn confirm_load(
+        &self,
+        session: &SessionRef,
+        id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), SessionFenceError> {
+        let refuse = |left: usize| left.checked_sub(1);
+        let refused = self
+            .refuse_loads
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, refuse);
+        if refused.is_ok() {
+            return Err(SessionFenceError::Unavailable);
+        }
+        self.lifecycle.confirm_load(session, id, epoch)
+    }
+    fn fail_load(&self, session: &SessionRef, id: AccountProfileId, epoch: DoorEpoch) {
+        self.lifecycle.fail_load(session, id, epoch);
+    }
+    fn close_session(&self, session: &SessionRef) {
+        self.lifecycle.close_session(session);
+    }
+    fn worker_exited(&self, id: AccountProfileId, epoch: DoorEpoch) {
+        self.lifecycle.worker_exited(id, epoch);
+    }
+    fn worker_stopped(&self, id: AccountProfileId, epoch: DoorEpoch) {
+        self.lifecycle.worker_stopped(id, epoch);
+    }
+    fn set_signing_in(&self, id: AccountProfileId, signing_in: bool) {
+        self.lifecycle.set_signing_in(id, signing_in);
+    }
+}
+
 struct Rig {
+    fences: Arc<Fences>,
     pool: Arc<Pool>,
     accounts: Arc<Accounts>,
     spawner: Arc<Spawner>,
@@ -244,12 +306,16 @@ impl Rig {
             load: Arc::default(),
             settled: Mutex::default(),
         });
+        let fences = Arc::new(Fences {
+            lifecycle: ClaudeLifecycleFences(lifecycle.clone()),
+            refuse_loads: AtomicUsize::new(0),
+        });
         let boot = Door::running();
         let pool = Arc::new(Pool::new(
             AccountHarnessKind::Claude,
             clock.clone(),
             accounts.clone(),
-            Arc::new(ClaudeLifecycleFences(lifecycle.clone())),
+            fences.clone(),
         ));
         pool.adopt_started(
             profile(1),
@@ -259,6 +325,7 @@ impl Rig {
             },
         );
         Self {
+            fences,
             pool,
             accounts,
             spawner: Arc::new(Spawner {
@@ -266,6 +333,9 @@ impl Rig {
                 asked: watch::Sender::new(0),
                 started: Mutex::default(),
                 discarded: AtomicUsize::new(0),
+                stops_slowly: AtomicBool::new(false),
+                stopping: Mutex::default(),
+                asked_to_stop: tokio::sync::Notify::new(),
                 template: Mutex::default(),
                 plan: Mutex::default(),
             }),
@@ -669,7 +739,7 @@ async fn an_empty_pool_starts_a_worker_when_a_session_or_a_check_needs_one() {
     rig.pool.on_worker_exited(profile(1), rig.boot_epoch);
     assert!(rig.pool.is_open());
     assert!(rig.pool.live_doors().is_empty());
-    let checked = rig
+    let (checked, _work) = rig
         .pool
         .running_worker(profile(2), rig.spawner.clone())
         .await
@@ -698,121 +768,6 @@ async fn a_create_knows_its_account_before_the_worker_runs() {
     assert!(futures_poll(starting.as_mut()).is_pending());
     released.notify_one();
     starting.await.unwrap();
-}
-
-/// A worker that needs a day is slow, not broken: one start, no second program, and the
-/// create that waited gets it.
-#[tokio::test]
-async fn a_start_that_needs_a_day_is_waited_for() {
-    let rig = Rig::new();
-    let released = Arc::new(tokio::sync::Notify::new());
-    rig.spawner.plans([Plan::StartsWhen(released.clone())]);
-    *rig.accounts.next.lock().unwrap() = profile(2);
-    let mut create = Box::pin(rig.begin_create());
-    assert!(futures_poll(create.as_mut()).is_pending());
-    rig.spawner.asked_at_least(1).await;
-    rig.clock.advance(DAY).unwrap();
-    assert!(futures_poll(create.as_mut()).is_pending());
-    released.notify_one();
-    create.await.unwrap();
-    assert_eq!(*rig.spawner.asked.borrow(), 1);
-}
-
-/// Giving up ends the wait at once. The start goes on, and the next caller joins it.
-#[tokio::test]
-async fn a_caller_that_gives_up_leaves_the_start_to_the_next_one() {
-    let rig = Rig::new();
-    let released = Arc::new(tokio::sync::Notify::new());
-    rig.spawner.plans([Plan::StartsWhen(released.clone())]);
-    *rig.accounts.next.lock().unwrap() = profile(2);
-    let mut given_up = Box::pin(rig.begin_create());
-    assert!(futures_poll(given_up.as_mut()).is_pending());
-    rig.spawner.asked_at_least(1).await;
-    assert_eq!(rig.load(), 1);
-    drop(given_up);
-    assert_eq!(rig.load(), 0, "the reservation is released at once");
-    let mut next = Box::pin(rig.begin_create());
-    assert!(futures_poll(next.as_mut()).is_pending());
-    released.notify_one();
-    next.await.unwrap();
-    assert_eq!(*rig.spawner.asked.borrow(), 1);
-}
-
-#[tokio::test]
-async fn a_worker_that_fails_four_times_and_then_starts_serves_the_waiting_create() {
-    let rig = Rig::new();
-    rig.spawner
-        .plans([1, 2, 3, 4].map(|_| Plan::Fails("no such model")));
-    *rig.accounts.next.lock().unwrap() = profile(2);
-    let mut create = Box::pin(rig.begin_create());
-    assert!(futures_poll(create.as_mut()).is_pending());
-    for seconds in [1, 2, 4, 8] {
-        rig.start_pauses_for(Duration::from_secs(seconds)).await;
-        assert!(futures_poll(create.as_mut()).is_pending());
-        rig.clock.advance(Duration::from_secs(seconds)).unwrap();
-    }
-    create.await.unwrap();
-    assert_eq!(*rig.spawner.asked.borrow(), 5);
-}
-
-/// The fifth failure answers everyone who waits with the program's own reason. The next
-/// call tries again, and nothing tries by itself.
-#[tokio::test]
-async fn five_failed_starts_answer_with_the_programs_reason() {
-    let rig = Rig::new();
-    rig.spawner
-        .plans([1, 2, 3, 4, 5].map(|_| Plan::Fails("no such model")));
-    *rig.accounts.next.lock().unwrap() = profile(2);
-    let mut first = Box::pin(rig.begin_create());
-    let mut second = Box::pin(rig.begin_create());
-    assert!(futures_poll(first.as_mut()).is_pending());
-    assert!(futures_poll(second.as_mut()).is_pending());
-    for seconds in [1, 2, 4, 8] {
-        rig.start_pauses_for(Duration::from_secs(seconds)).await;
-        rig.clock.advance(Duration::from_secs(seconds)).unwrap();
-    }
-    for create in [first, second] {
-        let message = create.await.err().unwrap().to_string();
-        assert!(
-            message.contains("Claude could not start: no such model"),
-            "{message}"
-        );
-        assert!(message.contains("try again"), "{message}");
-    }
-    assert_eq!(rig.load(), 0);
-    rig.clock.advance(DAY).unwrap();
-    assert_eq!(*rig.spawner.asked.borrow(), 5);
-    rig.begin_create().await.unwrap();
-    assert_eq!(*rig.spawner.asked.borrow(), 6);
-}
-
-/// An account that needs a sign-in, or a missing program, is not tried five times.
-#[tokio::test]
-async fn a_refused_start_answers_at_once() {
-    let rig = Rig::new();
-    rig.spawner.plans([Plan::Refuses]);
-    *rig.accounts.next.lock().unwrap() = profile(2);
-    let message = rig.begin_create().await.err().unwrap().to_string();
-    assert_eq!(message, "sign in again");
-    assert_eq!(*rig.spawner.asked.borrow(), 1);
-}
-
-/// Closing ends the pause between two starts, and `finish_starts` waits for that end.
-#[tokio::test]
-async fn closing_the_pool_ends_a_pause_between_starts() {
-    let rig = Rig::new();
-    rig.spawner.plans([Plan::Fails("no such model")]);
-    *rig.accounts.next.lock().unwrap() = profile(2);
-    let mut create = Box::pin(rig.begin_create());
-    assert!(futures_poll(create.as_mut()).is_pending());
-    rig.start_pauses_for(Duration::from_secs(1)).await;
-    rig.pool.close();
-    rig.pool.finish_starts().await;
-    assert!(matches!(
-        create.await.map(|_| ()),
-        Err(WorkerPoolError::ShuttingDown(_))
-    ));
-    assert_eq!(*rig.spawner.asked.borrow(), 1);
 }
 
 /// From the moment the agent names a session until its create settles, it has a place on
@@ -844,5 +799,39 @@ async fn a_created_session_is_placed_before_it_settles() {
     assert_eq!(*rig.accounts.settled.lock().unwrap(), [named]);
 }
 
+/// The fence refuses to open a loaded session. The load failed then: the session is not
+/// "being loaded" for ever, its load is given back, and the next load opens it.
+#[tokio::test]
+async fn a_session_whose_load_cannot_be_confirmed_can_be_loaded_again() {
+    let rig = Rig::new();
+    let created = session("created");
+    let (_, ticket) = rig.begin_create().await.unwrap();
+    rig.fences.refuse_loads.store(1, Ordering::SeqCst);
+    let refused = ticket.settle(&created).await;
+    assert!(matches!(refused, Err(WorkerPoolError::Fence(..))));
+    assert_eq!(rig.load(), 0);
+    assert!(rig.active().is_empty());
+    assert!(rig.pool.door_for(&created).is_none());
+    assert_eq!(
+        *rig.accounts.settled.lock().unwrap(),
+        std::slice::from_ref(&created)
+    );
+
+    rig.fences.refuse_loads.store(1, Ordering::SeqCst);
+    let ticket = rig.begin_load(&created).await.unwrap().unwrap();
+    assert!(matches!(ticket.confirm(), Err(WorkerPoolError::Fence(..))));
+    assert_eq!(rig.load(), 0);
+
+    let ticket = rig.begin_load(&created).await.unwrap().unwrap();
+    ticket.confirm().unwrap();
+    rig.pool
+        .admit_dispatch(&created, PinnedModelLimit::AnyBucket)
+        .await
+        .unwrap();
+    assert_eq!(rig.load(), 1);
+}
+
 #[path = "worker_pool_sign_in_test.rs"]
 mod sign_in;
+#[path = "worker_pool_start_test.rs"]
+mod start;

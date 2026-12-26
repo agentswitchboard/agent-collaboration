@@ -1,10 +1,7 @@
 //! Opens a Claude or Antigravity endpoint of managed accounts. No account has to be signed
 //! in: the program runs once in an empty home to tell what it can do, and every worker
 //! starts under an account when a session needs it.
-use super::{
-    antigravity_startup, collaboration_mcp_route, provider_capabilities,
-    provider_startup_failure_reason,
-};
+use super::{antigravity_startup, provider_startup_failure_reason};
 use crate::{
     ExternalProviderLaunch, ExternalProviderLaunchBinding, HarnessAccountsRuntime,
     antigravity_managed_workers::AntigravityProgram,
@@ -112,6 +109,7 @@ pub(super) async fn open_managed_endpoint(
         hub_endpoint,
         clock: clock.clone(),
         endpoint_id: String::from(binding.endpoint_id.clone()),
+        has_stdio_bridge: binding.mcp_stdio_bridge.is_some(),
     };
     let (admission, auto) = learn_capabilities(&template, accounts)
         .await
@@ -222,7 +220,9 @@ async fn learn_capabilities(
         .map_err(|error| provider_startup_failure_reason(&executable, &error))?;
     let admission = runtime.admission().clone();
     // The program is gone before its home is deleted.
-    let _stopped = crate::HarnessConnection::shutdown(&runtime).await;
+    crate::HarnessConnection::shutdown(&runtime)
+        .await
+        .logged(&template.endpoint_id);
     drop(home);
     Ok((admission, auto))
 }
@@ -252,15 +252,4 @@ async fn signed_out(
         launch,
         Arc::new(acp_provider_adapters::AntigravityAcpBehavior::default()),
     ))
-}
-
-/// The capabilities an endpoint publishes for what its program told.
-pub(super) fn published_capabilities(
-    admission: &acp_client_runtime::ExternalProviderAdmission,
-    has_stdio_bridge: bool,
-) -> std::io::Result<collaboration_protocol::ProviderCapabilities> {
-    provider_capabilities(
-        admission.supports_load,
-        collaboration_mcp_route(admission.supports_mcp_http, has_stdio_bridge),
-    )
 }

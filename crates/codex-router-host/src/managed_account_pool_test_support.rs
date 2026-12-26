@@ -16,7 +16,7 @@ use switchboard_account_contracts::{
 use switchboard_account_controller::{
     AccountAdapterRegistry, ManagedAccounts, ManagedWorkerPool, PendingSessionReservation,
     ReservationGuard, SpawnFuture, StartAttemptError, StartedWorker, WorkLease, WorkerDoor,
-    WorkerPoolError, WorkerSpawner,
+    WorkerGone, WorkerPoolError, WorkerSpawner,
 };
 use workspace_ids::SessionRef;
 
@@ -115,8 +115,9 @@ impl<R: AccountAdapterRegistry + 'static, K: AccountRouterHookPort + 'static>
             })
         })
     }
-    fn discard(&self, door: ProgramForTest) {
+    fn discard(&self, door: ProgramForTest, gone: WorkerGone) {
         door.live.store(false, Ordering::Release);
+        gone.report();
     }
 }
 
